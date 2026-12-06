@@ -595,6 +595,11 @@ func TestBoardPageRedirectConfigUnknown(t *testing.T) {
 					}
 					close(gate)
 					page.waitAcross(`performance.timeOrigin !== ` + timeOrigin + ` && location.pathname === '/' && ` + liveSession)
+					// Only the first request is held, so a second request would be answered at once: one read means
+					// the transition's read and the click's ensureConfig shared one in-flight request.
+					if reads := fixture.configReads(); reads != 1 {
+						t.Fatalf("auth/config read %d times, want 1 shared read", reads)
+					}
 				}
 				starts := fixture.starts()
 				if len(starts) != 1 || starts[0].Body != `{"return_to":"/"}` {
@@ -801,6 +806,88 @@ func TestBoardPageAutoSignInSuppressed(t *testing.T) {
 				if fixture.authorizations.Load() != 0 {
 					t.Fatalf("reload after %s reached the issuer", transition)
 				}
+			})
+		}
+	}
+}
+
+// refuseSessionStorageWrites makes every sessionStorage write in the page throw, as a full quota does, while
+// reads keep working and return nothing.
+const refuseSessionStorageWrites = `(() => {
+	const setItem = Storage.prototype.setItem;
+	Storage.prototype.setItem = function (key, value) {
+		if (this === window.sessionStorage) throw new DOMException('quota exceeded', 'QuotaExceededError');
+		return setItem.call(this, key, value);
+	};
+})()`
+
+// TestBoardPageAutoSignInStorageRefused checks that silent sign-in fails closed when the tab cannot store its
+// suppression flag: with a live issuer session, neither landing nor reloading after sign-out, expiry or
+// revocation sends a silent start.
+func TestBoardPageAutoSignInStorageRefused(t *testing.T) {
+	boardBrowserPath(t)
+	for _, transition := range []string{"landing", "sign-out", "expiry", "revocation"} {
+		for _, anonymous := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s anonymous reads %t", transition, anonymous), func(t *testing.T) {
+				fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{anonymous: anonymous, auto: true})
+				fixture.signedInAtIssuer("pat")
+				page := fixture.page
+				page.call("Page.addScriptToEvaluateOnNewDocument", map[string]string{"source": refuseSessionStorageWrites}, true)
+				fallback := requiredUI
+				if anonymous {
+					fallback = anonymousUI
+				}
+				fallback += ` && ` + signInButton + ` && !` + pageAlert
+				check := func(when string, signedIn bool) {
+					t.Helper()
+					if starts := fixture.starts(); len(starts) != 0 {
+						t.Fatalf("%s started sign-in with storage refused: %+v", when, starts)
+					}
+					if fixture.authorizations.Load() != 0 {
+						t.Fatalf("%s reached the issuer with storage refused", when)
+					}
+					if flag := page.sessionStorage(autoSignInKey); flag != nil {
+						t.Fatalf("%s stored the auto sign-in flag %q despite refused writes", when, *flag)
+					}
+					if fixture.whoamiSession() != signedIn {
+						t.Fatalf("%s: board session %t, want %t", when, !signedIn, signedIn)
+					}
+				}
+				if transition == "landing" {
+					page.navigate("/")
+					page.waitFor(fallback)
+					check("landing", false)
+					page.reload()
+					page.waitAcross(fallback)
+					check("reload", false)
+					return
+				}
+				session := fixture.seedSession("pat")
+				page.setSessionCookie(session.Name, session.Value)
+				page.navigate("/")
+				page.waitFor(liveSession)
+				check("signed-in landing", true)
+				switch transition {
+				case "sign-out":
+					page.eval(`Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Sign out').click()`)
+					page.waitFor(`(` + requiredUI + ` || ` + anonymousUI + `) && ` + signInButton)
+				case "expiry":
+					page.allowOptionalErrors(browserErrorEntry{"/v1/board", 401}, browserErrorEntry{"/v1/events", 401})
+					fixture.offset.Store(int64(2 * time.Hour))
+					boardRefresh(page)
+					page.waitFor(requiredUI + `?.textContent.includes('session expired')`)
+				case "revocation":
+					page.allowOptionalErrors(browserErrorEntry{"/v1/board", 403}, browserErrorEntry{"/v1/events", 403})
+					boardRequireResult(t)(fixture.eng.RemoveOwner(t.Context(), "operator", "", "default", "pat"))
+					boardRefresh(page)
+					page.waitFor(requiredUI + `?.textContent.includes('no longer authorized')`)
+				}
+				if fixture.whoami(session) != nil {
+					t.Fatalf("%s left the server session live", transition)
+				}
+				page.reload()
+				page.waitAcross(fallback)
+				check("reload after "+transition, false)
 			})
 		}
 	}

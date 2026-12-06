@@ -160,16 +160,18 @@ export function useBoard() {
       session = undefined;
       window.clearTimeout(expiry);
       // Only the end of a session suppresses silent sign-in for the tab. A plain signed-out landing that reaches
-      // the sign-in-required view (reason undefined) leaves the flag alone, so a later load can still try.
+      // the sign-in-required view (reason undefined) leaves the flag alone, so a later load can still try. If the
+      // write does not stick, a later load's own write cannot stick either, and signInSilently then never posts.
       if (reason) suppressAutoSignIn();
       setAuth({ state: 'sign-in-required', ...mode(), reason });
       void readConfig();
     }
-    // signInSilently tries prompt=none sign-in once per page load. It writes the tab flag before posting, so
-    // whatever happens next this tab never tries again. It returns true only when the page is navigating away.
+    // signInSilently tries prompt=none sign-in once per page load. It writes the tab flag before posting and posts
+    // only when the flag reads back as set, so whatever happens next this tab never tries again and a tab that
+    // cannot store the flag never tries at all. It returns true only when the page is navigating away.
     async function signInSilently(stale: () => boolean) {
       if (!browserSessions || boardSignIn !== 'redirect' || !boardAutoSignIn || signedOut || autoSignInSuppressed()) return false;
-      suppressAutoSignIn();
+      if (!suppressAutoSignIn()) return false;
       try {
         const response = await boardPost('/v1/session/start',
           JSON.stringify({ return_to: location.pathname + location.search, silent: true }), requestID(), stop.signal);

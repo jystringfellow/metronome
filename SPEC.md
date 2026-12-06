@@ -986,15 +986,20 @@ for the config read (retrying it if the last one failed) and shows a retryable e
 the mode is still unknown. In redirect mode Sign in posts `{"return_to": location.pathname +
 location.search}`, accepts only an absolute `http(s)` `authorization_url`, calls `location.assign` in
 the same tab and keeps the button disabled as "Signing in…" while the browser leaves; a `user_code`
-response falls back to the device flow. Without `board_client_id` the device flow is unchanged.
+response falls back to the device flow. Without `board_client_id` the device flow is unchanged. A
+navigation the browser blocks or cancels leaves the button busy until a reload (a known limit).
 
 Silent sign-in. With `board_auto_sign_in`, a page load whose first `whoami` is `401` tries
 `{"return_to", "silent": true}` at most once, only after `/v1/auth/config` reported redirect mode with
 auto sign-in, and never after an in-page sign-out or from the `403` path. A per-tab `sessionStorage` flag
 (`metronome.auto_sign_in`) is written before every silent start, on Sign out, on session expiry and on
 revocation, and nothing clears it, so a tab that tried once, or whose user signed out or lost the session,
-never tries again, including across reloads; a new tab starts without it. A storage error counts as the
-flag being set, so silent sign-in fails closed. A failed silent start (non-`200`, malformed body or an
+never tries again, including across reloads; a new tab starts without it. A storage error, on read or
+write, counts as the flag being set: a silent start is posted only after the flag is written and read back,
+so silent sign-in fails closed. The flag is written on expiry or revocation only when an open page notices
+it; a tab that reloads after its cookie expired while the page was closed or discarded tries once. If the
+browser blocks a silent attempt's navigation, the page stays paused with no sign-in controls until a reload,
+which does not try again (a known limit). A failed silent start (non-`200`, malformed body or an
 invalid URL) falls through to the read-only board, or the sign-in-required view when anonymous reads are
 off, with Sign in available; a failed silent callback returns there through its quiet `303`.
 With `cli_token: id_token` a board session ends when its ID token expires, so a short-lived ID token means

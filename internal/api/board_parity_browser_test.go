@@ -151,12 +151,16 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 		} else {
 			requests.entries = append(requests.entries, entry)
 		}
-		if path == "/v1/whoami" && response.Code == http.StatusOK {
-			var identity api.Identity
-			if err := json.Unmarshal(response.Body.Bytes(), &identity); err != nil {
-				t.Errorf("invalid whoami response: %v", err)
-			} else {
-				requests.identity = &identity
+		if path == "/v1/whoami" {
+			// identity is the last whoami's answer, so a refused whoami clears an earlier identity.
+			requests.identity = nil
+			if response.Code == http.StatusOK {
+				var identity api.Identity
+				if err := json.Unmarshal(response.Body.Bytes(), &identity); err != nil {
+					t.Errorf("invalid whoami response: %v", err)
+				} else {
+					requests.identity = &identity
+				}
 			}
 		}
 		requests.mu.Unlock()

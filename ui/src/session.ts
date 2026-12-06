@@ -56,7 +56,9 @@ export function verificationLink(value?: string) {
 }
 
 // The tab's auto sign-in flag lives in sessionStorage: it survives reloads in the same tab and a new tab
-// starts without it. Nothing clears it. Any storage failure counts as suppressed, so silent sign-in fails closed.
+// starts without it. Nothing clears it. It fails closed: a read error counts as suppressed, and
+// suppressAutoSignIn reports the flag as stored only when it reads it back, so a refused write never lets a
+// silent attempt through.
 const autoSignInKey = 'metronome.auto_sign_in';
 
 export function autoSignInSuppressed() {
@@ -67,8 +69,11 @@ export function autoSignInSuppressed() {
   }
 }
 
+// suppressAutoSignIn writes the flag and returns whether it is now set. A write that throws or does not stick
+// returns false, so the caller must not try a silent sign-in.
 export function suppressAutoSignIn() {
   try {
     window.sessionStorage.setItem(autoSignInKey, '1');
   } catch {}
+  return autoSignInSuppressed();
 }

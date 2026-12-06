@@ -188,13 +188,19 @@ On the board, Sign in then takes the browser to the issuer in the same tab and b
 and query it started from, signed in. The button stays disabled as "Signing in…" while the browser leaves,
 and no device code is shown. Until the board has read `/v1/auth/config` it does not know the sign-in mode:
 Sign in waits for that read, retries it if it failed, and shows a retryable error rather than guessing.
+If the browser blocks or cancels the navigation to the issuer, the button stays "Signing in…" until the
+page is reloaded; a reload recovers.
 
 With `board_auto_sign_in: true`, opening the board signed out tries a silent sign-in once. If the issuer
 session is live and the person is an operator or workstream owner, the board signs in without a click;
 otherwise it quietly shows the read-only board (or the sign-in-required view when anonymous reads are off)
 with a Sign in button. Each browser tab remembers in `sessionStorage` that it tried, and also that its user
 signed out or that its session expired or was revoked, so that tab does not try again, even after a
-reload. A new tab starts fresh. If the browser refuses `sessionStorage`, the tab never tries.
+reload. A new tab starts fresh. If the browser refuses `sessionStorage`, on a read or a write, the tab
+never tries. The tab notes an expiry or revocation only when an open board page notices it: a tab that was
+closed or discarded and is reopened or reloaded after its session expired has no note, so it tries once and,
+while the issuer session lasts, signs in again. If the browser blocks the navigation of a silent attempt, the
+board stays without sign-in controls until the page is reloaded; the reload does not try again.
 
 With `cli_token: id_token`, a board session ends when the ID token expires, so an issuer with short-lived
 ID tokens gives short board sessions.
