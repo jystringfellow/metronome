@@ -821,8 +821,24 @@ func ValidTeamThread(thread string) bool {
 }
 
 func DecodeTeamThread(raw json.RawMessage) (string, bool) {
+	thread, ok := decodeTeamText(raw)
+	return thread, ok && ValidTeamThread(thread)
+}
+
+const MaxTeamNoticeState = MaxPublisherState
+
+func ValidTeamNoticeState(state string) bool {
+	return len(state) <= MaxTeamNoticeState && utf8.ValidString(state) && !strings.ContainsRune(state, 0)
+}
+
+func DecodeTeamNoticeState(raw json.RawMessage) (string, bool) {
+	state, ok := decodeTeamText(raw)
+	return state, ok && ValidTeamNoticeState(state)
+}
+
+func decodeTeamText(raw json.RawMessage) (string, bool) {
 	var thread string
-	if !utf8.Valid(raw) || json.Unmarshal(raw, &thread) != nil || !ValidTeamThread(thread) {
+	if !utf8.Valid(raw) || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &thread) != nil {
 		return "", false
 	}
 	if replacements := strings.Count(thread, "\uFFFD"); replacements > 0 {
@@ -878,8 +894,11 @@ func (e *Engine) RecordPREnded(ctx context.Context, actor, key, state string, st
 	})
 }
 
-func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []TeamNotice) (Result, error) {
+func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []TeamNotice, state *string) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		if state != nil && !ValidTeamNoticeState(*state) {
+			return fail(CodeInvalid, "invalid team notice state")
+		}
 		if len(notices) < 1 || len(notices) > 100 {
 			return fail(CodeInvalid, "record requires 1 to 100 PR notices")
 		}
@@ -898,6 +917,7 @@ func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []
 		if len(event.Notices) > 0 {
 			d.emit(EvPRNoticesRecorded, event)
 		}
+		d.updateTeamNoticeState(state)
 		return nil
 	})
 }
@@ -924,8 +944,11 @@ func (s *State) validStageNotice(notice TeamStageNotice) bool {
 
 func ValidTeamNoticeHead(head string) bool { return mergeCommitSHA.MatchString(head) }
 
-func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices []TeamStageNotice) (Result, error) {
+func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices []TeamStageNotice, state *string) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		if state != nil && !ValidTeamNoticeState(*state) {
+			return fail(CodeInvalid, "invalid team notice state")
+		}
 		if len(notices) < 1 || len(notices) > 100 {
 			return fail(CodeInvalid, "record requires 1 to 100 PR stage notices")
 		}
@@ -955,8 +978,40 @@ func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices [
 		if len(event.Notices) > 0 {
 			d.emit(EvPRStageNoticesRecorded, event)
 		}
+		d.updateTeamNoticeState(state)
 		return nil
 	})
+}
+
+type teamNoticeStateUpdated struct {
+	State string `json:"state"`
+}
+
+func (e *Engine) TeamNoticeState() string {
+	var state string
+	e.View(func(s *State) { state = s.teamNoticeState })
+	return state
+}
+
+func (d *decider) updateTeamNoticeState(state *string) {
+	if state != nil && *state != d.s.teamNoticeState {
+		d.emit(EvTeamNoticeStateUpdated, teamNoticeStateUpdated{State: *state})
+	}
+}
+
+func (s *State) applyTeamNoticeStateUpdated(event Event) error {
+	var payload struct {
+		State json.RawMessage `json:"state"`
+	}
+	if err := decodeTeamEvent(event.Data, &payload); err != nil {
+		return err
+	}
+	state, ok := DecodeTeamNoticeState(payload.State)
+	if !ok {
+		return fmt.Errorf("invalid team notice state")
+	}
+	s.teamNoticeState = state
+	return nil
 }
 
 func (e *Engine) RecordPRReopened(ctx context.Context, actor, key string) (Result, error) {

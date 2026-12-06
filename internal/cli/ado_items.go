@@ -110,8 +110,9 @@ func (a *app) ado(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.errOut, note)
 	}
 	return writeJSON(a.out, struct {
-		Items []flow.BacklogItem `json:"items"`
-	}{result.Items})
+		Items   []flow.BacklogItem `json:"items"`
+		Ignored []string           `json:"ignored,omitempty"`
+	}{result.Items, result.Ignored})
 }
 
 func parseTakeAssigned(value string, set bool) ([]string, error) {

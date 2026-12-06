@@ -19,6 +19,12 @@ import (
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
+func TestNoticeStateReservedDBEnv(t *testing.T) {
+	if ValidDBEnv("METRONOME_NOTICE_STATE") || ValidDBEnv("metronome_notice_state") {
+		t.Fatal("notice state environment is not reserved")
+	}
+}
+
 func TestForksConfig(t *testing.T) {
 	for _, example := range []struct {
 		body  string
@@ -1875,6 +1881,49 @@ func TestGitHubAppCommentClaimIdentity(t *testing.T) {
 		var profile Connector
 		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"name":"example","kind":%q,"claim_login":"example-app[bot]"}`, kind)), &profile); err == nil {
 			t.Fatal("claim_login accepted for", kind)
+		}
+	}
+}
+
+func TestConnectorProviderFieldBoundaries(t *testing.T) {
+	ado := Connector{Name: "boards", Kind: "ado", Instance: "team", Org: "https://dev.azure.com/example", Assignee: "team@example.com", Projects: []string{"Team"}, SliceTypes: []string{"Task"}}
+	github := Connector{Name: "issues", Kind: "github", Instance: "team", Assignee: "pat", Repos: []string{"acme/app"}, Publish: true, ClaimLogin: "example-app[bot]"}
+	for _, test := range []struct {
+		name    string
+		profile Connector
+		change  func(*Connector)
+		paths   []string
+	}{
+		{"valid ADO", ado, func(*Connector) {}, nil},
+		{"valid GitHub", github, func(*Connector) {}, nil},
+		{"ADO publish", ado, func(c *Connector) { c.Publish = true }, []string{"publish"}},
+		{"ADO claim identity", ado, func(c *Connector) { c.ClaimLogin = "pat" }, []string{"claim_login"}},
+		{"GitHub slice types", github, func(c *Connector) { c.SliceTypes = []string{"Task"} }, []string{"slice_types"}},
+		{"independent errors", ado, func(c *Connector) {
+			c.Publish = true
+			c.ClaimLogin = "pat"
+			c.SliceTypes = []string{"Task", "TASK"}
+		}, []string{"publish", "claim_login", "slice_types.1"}},
+	} {
+		for _, all := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/all=%v", test.name, all), func(t *testing.T) {
+				profile := test.profile
+				test.change(&profile)
+				issues := &validation.Issues{All: all}
+				policy := (Config{Connectors: []Connector{profile}}).CheckLoopPolicy(nil, AppInactive, issues)
+				want := test.paths
+				if !all && len(want) > 1 {
+					want = want[:1]
+				}
+				if issues.Count() != len(want) || (policy != nil) != (len(want) == 0) {
+					t.Fatalf("policy=%v issues=%v; want paths %v", policy, issues.List, want)
+				}
+				for index, path := range want {
+					if issues.List[index].Path != "connectors.0."+path {
+						t.Fatalf("issue=%v; want %s", issues.List[index], path)
+					}
+				}
+			})
 		}
 	}
 }

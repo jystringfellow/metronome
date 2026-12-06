@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"html"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +43,13 @@ type Issuer struct {
 	Discovery func(map[string]any)
 	// Authorize, when set, receives the query of each request to the authorization endpoint.
 	Authorize func(url.Values)
+	// AuthorizeRedirect, when set and returning a non-empty URL, answers the authorization endpoint with a
+	// 302 to that URL, as an issuer does when it sends the browser back to the client.
+	AuthorizeRedirect func(url.Values) string
+	// AuthorizePage, when set and returning true for a request, sends the browser to AuthorizeRedirect's URL
+	// from a committed HTML page with a meta refresh, as an issuer's own sign-in page does, instead of a 302.
+	// A navigation from that page is initiated by the issuer's site, not by the site that started sign-in.
+	AuthorizePage func(url.Values) bool
 }
 
 func New(t testing.TB) *Issuer {
@@ -64,6 +73,19 @@ func New(t testing.TB) *Issuer {
 		case "/authorize":
 			if i.Authorize != nil {
 				i.Authorize(r.URL.Query())
+			}
+			if i.AuthorizeRedirect != nil {
+				if location := i.AuthorizeRedirect(r.URL.Query()); location != "" {
+					if i.AuthorizePage != nil && i.AuthorizePage(r.URL.Query()) {
+						w.Header().Set("Content-Type", "text/html; charset=utf-8")
+						w.Header().Set("Cache-Control", "no-store")
+						_, _ = io.WriteString(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Issuer sign-in</title><link rel="icon" href="data:,">`+
+							`<meta http-equiv="refresh" content="0;url=`+html.EscapeString(location)+`"></head><body><p>Signing in.</p></body></html>`)
+						return
+					}
+					http.Redirect(w, r, location, http.StatusFound)
+					return
+				}
 			}
 			w.WriteHeader(204)
 			return

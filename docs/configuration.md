@@ -7,6 +7,10 @@ team_notify, publish and GitHub polling in a JSON file. Start the service with
 The database is chosen by `serve --db` or `--db-env`, not by the configuration file. For hosted PostgreSQL
 instances use `metronome serve --db-env METRONOME_DB --config instance.json` with a URL supplied securely.
 
+Database environment names cannot use reserved process/runtime variables. In particular,
+`METRONOME_PUBLISH_ROUND`, `METRONOME_PUBLISHER_ADOPTED_AWAY`, `METRONOME_PUBLISHER_CONFIG` and
+`METRONOME_BOARD_URL` are reserved, including case variants. Custom names such as `METRONOME_DB` remain valid.
+
 For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--drain-delay 3s`.
 Durations must be nonnegative; standby is not supported with SQLite. During `taking_over`, the
 candidate replays the log and applies the instance file and owner seeds locally while external
@@ -232,15 +236,18 @@ for chart checks and image upgrades.
   list of CIDR networks used only for client bucket selection on board sign-in. It defaults to no trusted
   peers. Use network addresses without host bits, no duplicates and no IPv4-mapped IPv6 prefixes. A
   supplied timeout or non-empty proxy list requires `board_origin`. All three settings are instance-file
-  only, with no serve flags. `board_client_id` (instance-file only, backend only until the board UI uses
-  it) switches board sign-in to an authorization code flow with PKCE for that public client. It requires
+  only, with no serve flags. `board_client_id` (instance-file only) switches board
+  sign-in to a same-tab authorization code flow with PKCE for that public client. It requires
   `board_origin` and `openid` in the effective `scopes`, must differ from `audience` and from a non-empty
   `client_id`, and lets `board_origin` work without `client_id`. It also makes API bearers whose `aud`
-  names the board client invalid. `board_auto_sign_in` (instance-file only, default `false`) allows silent
-  `prompt=none` starts and requires `board_client_id`. Redirect flows and sessions live on one replica,
+  names the board client invalid. `board_auto_sign_in` (instance-file only, default `false`) requires
+  `board_client_id` and makes the board try one silent `prompt=none` sign-in when a tab opens it signed
+  out; each tab stops trying after one attempt, a sign-out, an expiry or a revocation. Board Sign out
+  leaves the issuer session alive, so a new tab can sign in again silently: do not enable it on shared
+  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows and sessions live on one replica,
   so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
   (keeping `client_id`), or also remove `board_origin` if there is no `client_id`. See
-  [redirect sign-in](authentication.md#redirect-sign-in-backend-only). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
+  [redirect sign-in](authentication.md#redirect-sign-in). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
   Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
   in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).
@@ -582,6 +589,12 @@ connector actor counts as a configured intake actor for applying source owner ch
   the flat entries if present or the process preset otherwise. Use known transitions and existing
   State names. Type keys cannot contain `:` or `=` or match a transition name or another type key
   case-insensitively. State and type names must be nonempty, trimmed and safe to display.
+  Optional `slice_types`, for example `["Product Backlog Item","Task"]`, declares allowed child types
+  for future mirroring. It is allowed only on `ado` connectors; omission or an empty list allows none.
+  Names must be nonempty, trimmed, valid UTF-8, at most 256 bytes, free of controls, safe to display,
+  and cannot start with `-`, contain `:` or `=`, match a transition name, or duplicate another name
+  case-insensitively. This declaration does not enable mirroring: source `slice_type` parameters are
+  still rejected, and no children are created.
   See [Azure publishing](intake.md#built-in-azure-devops-publisher) for flags and failure handling.
 - `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
   on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
