@@ -878,12 +878,16 @@ complete settled reviews, no blocking findings, every PR of the item approved, a
 One eligible approval suffices on an opted-in tier, including tier 3; repositories needing more enforce
 that count in GitHub rules. Eligible single-repository items enter an event-sourced `auto_merge_hold` after ordinary readiness passes.
 The tracker re-reads the latest current-head GitHub approval for every unmerged sibling, including its
-actual author, account type and repository permission. Caller-supplied approval fields alone cannot
-start a hold. Unverified kinds, adoption, a standing veto, manual fallback on this head, and multi-repo
-items stay manual. The hold releases Execute and Review capacity, has no ask timeout, and expires after
+actual author, account type from `__typename`, APPROVED state, head SHA and repository permission.
+Caller-supplied approval fields alone cannot start a hold. Unverified kinds, adoption, a standing veto,
+manual fallback on this head, and items with unmerged PRs in multiple repositories stay manual. The hold releases Execute and Review capacity, has no ask timeout, and expires after
 `auto_merge_delay`. Cancelled holds advance a generation so the same head can enter a fresh hold.
 Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, drop/park,
 merge and review or eligibility-changing merge settings cancel unattempted holds.
+On opted-in confirmed tiers, ready polling reconsiders an existing manual merge ask against fresh
+live approval evidence. It can become a hold when missing sibling reviews arrive or the last unmerged
+foreign-repository sibling merges. An active hold keeps its original deadline; a head pinned to manual
+merge by expiry or human veto override remains manual.
 
 The item owner, named item/slice approver, workstream owner or operator can veto with a required reason
 through `POST /v1/slices/{id}/auto-merge/veto`; run tokens are refused. Veto revokes approval and queues

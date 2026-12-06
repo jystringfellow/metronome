@@ -339,25 +339,42 @@ func TestAutoMergeVetoCannotBeClearedWithForgedApproval(t *testing.T) {
 }
 
 func TestRestoreApprovalDoesNotResurrectRemovedDelegate(t *testing.T) {
-	for _, field := range []string{"approvers", "auto_tiers"} {
+	for _, field := range []string{"approvers", "auto_tiers", "inherit approvers", "inherit auto_tiers", "unchanged"} {
 		t.Run(field, func(t *testing.T) {
-			h, id := autoHoldHarness(t)
-			// Record genuine delegate classification before the red checks.
-			h.eng.View(func(s *flow.State) { sl := s.Slices[id]; sl.PR.ApprovedKind = "delegate" })
-			h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{Approvers: new([]string{"rev"})}))
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItemAt("I1", 1, 1)
+			h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1}), Approvers: new([]string{"rev"})}))
+			id := h.claim("runner").SliceID
+			h.toReview(id)
 			head := h.slice(id).PR.HeadSHA
+			h.ok(h.eng.PRApprovedWith(ctx(), "github", "", id, head, "rev", "Bot", false))
+			if h.slice(id).PR.ApprovedKind != "delegate" {
+				t.Fatal("fixture did not record a delegate approval")
+			}
 			h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
 			h.ok(h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeChecksFailedAfterApproval, "red", flow.ReworkOutcome{}))
-			partial := flow.PartialMergeSettings{Approvers: new([]string{})}
-			if field == "auto_tiers" {
-				partial = flow.PartialMergeSettings{AutoTiers: new([]int{})}
+			switch field {
+			case "approvers":
+				h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{Approvers: new([]string{})}))
+			case "auto_tiers":
+				h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})}))
+			case "inherit approvers":
+				h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"merge.approvers"}))
+			case "inherit auto_tiers":
+				h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"merge.auto_tiers"}))
 			}
-			h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", partial))
 			pr := h.slice(id).PR
 			h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, pr.Repo, pr.Number, head, ""))
-			if got := h.slice(id); got.Status == flow.SliceApproved || got.PR.ApprovedKind == "delegate" {
+			got := h.slice(id)
+			if field == "unchanged" {
+				if got.Status != flow.SliceApproved || got.PR.ApprovedKind != "delegate" {
+					t.Fatal("eligible delegate was not restored", got)
+				}
+			} else if got.Status == flow.SliceApproved || got.PR.ApprovedKind == "delegate" {
 				t.Fatal("stale delegate restored", got)
 			}
+			identicalReplay(h, id)
 		})
 	}
 }
@@ -458,5 +475,51 @@ func TestAutoMergeHoldSlackProjection(t *testing.T) {
 	}
 	if !found {
 		t.Fatal(asks)
+	}
+}
+
+// Both siblings are created, approved and withdrawn through commands so replay
+// also verifies the item-wide cancellation and release-capacity accounting.
+func TestAutoMergeSiblingWithdrawalCancelsAllHolds(t *testing.T) {
+	h := newHarness(t, func(c *flow.Config) { c.ApprovalVerifier = approvalVerifierFunc(verifiedApproval) })
+	h.backlog(1)
+	h.approvedItemAt("I1", 2, 1)
+	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})}))
+	for i := range 2 {
+		claim := h.claim("runner")
+		id, head := claim.SliceID, "head-"+claim.SliceID
+		h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "metronome/"+id))
+		h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 10+i, head))
+		h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, true))
+		h.ok(h.eng.ReadyForReview(ctx(), "github", "", id))
+		h.ok(h.eng.PRApprovedWith(ctx(), "github", "", id, head, "rev", "User", true))
+	}
+	for _, id := range []string{"I1.1", "I1.2"} {
+		readyHold(h, id)
+		if projected(h, id).AutoMergeHold == nil {
+			t.Fatal("missing sibling hold", id)
+		}
+	}
+	identicalReplay(h, "I1.1")
+	pr := h.slice("I1.2").PR
+	result := h.ok(h.eng.PROpened(ctx(), "github", "", "I1.2", pr.Repo, pr.Number, "new-sibling-head"))
+	cancelled := 0
+	for _, event := range result.Events {
+		if event.Type == flow.EvAutoMergeHoldCancelled {
+			cancelled++
+		}
+	}
+	if cancelled != 2 {
+		t.Fatal("expected one cancellation per sibling", result)
+	}
+	for _, id := range []string{"I1.1", "I1.2"} {
+		if sl := projected(h, id); sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.AutoMergeHoldGen != 2 {
+			t.Fatal(sl)
+		}
+		identicalReplay(h, id)
+	}
+	readyHold(h, "I1.1")
+	if sl := projected(h, "I1.1"); sl.AutoMergeHold != nil || sl.MergeAsk != nil {
+		t.Fatal("unapproved sibling allowed readiness", sl)
 	}
 }

@@ -708,6 +708,15 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 			after = "none"
 		}
 		fact = fmt.Sprintf("merge-ready:%s:after:%s:hold-gen:%d", req.HeadSHA, after, sl.AutoMergeHoldGen)
+	case req.Success && sl.MergeAsk != nil && sl.Status == flow.SliceApproved:
+		item, policy := res.items[sl.ItemID], res.mergeSettings[sl.Workstream]
+		if !item.PlanConfirmedTier || !policy.AutoTierAllowed(item.ConfirmedTier) || sl.Adopted != nil || sl.AutoMergeVeto != nil || sl.AutoMergeManualHead == req.HeadSHA {
+			return
+		}
+		// Live sibling reviews or item scope can improve without changing this
+		// ask or head. A fresh observation lets the tracker verify eligibility
+		// again; replaying an earlier readiness result would keep it manual.
+		fact = fmt.Sprintf("merge-ready:%s:ask:%s:hold-gen:%d:poll:%s", req.HeadSHA, sl.MergeAsk.ID, sl.AutoMergeHoldGen, res.pollID)
 	case !req.Success && (sl.MergeAsk != nil || sl.AutoMergeHold != nil):
 		if sl.MergeAsk != nil {
 			fact = "merge-unready:" + sl.MergeAsk.ID

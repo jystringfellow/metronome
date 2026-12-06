@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -296,5 +297,114 @@ func TestPollClosedDifferentHeadCancelsAutoMergeHold(t *testing.T) {
 		}
 		snap.HeadSHA = "new-closed-head"
 		snap.State = github.PRClosed
+	}
+}
+
+// Exercise real GitHub activity decoding and permission reads, with the gh
+// command boundary installed for both reviews and merge operations. Tracker
+// HTTP traffic alone cannot detect a separate GitHub merge write.
+func TestAutoMergeDecisionNeverWritesGitHubMerge(t *testing.T) {
+	for _, mode := range []string{"missing review", "unknown author type", "valid expiry"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Now().UTC()
+			review := `{"id":"review-1","author":{"login":"pat","__typename":"User"},"state":"APPROVED","commit":{"oid":"abc"},"submittedAt":"2026-12-01T09:00:00Z"}`
+			if mode == "missing review" {
+				review = ""
+			} else if mode == "unknown author type" {
+				review = strings.ReplaceAll(review, `"User"`, `"Mannequin"`)
+			}
+			reads, permissions := 0, 0
+			gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				call := strings.Join(args, " ")
+				switch {
+				case call == "api repos/acme/app/collaborators/pat/permission":
+					permissions++
+					return []byte(`{"permission":"write"}`), nil
+				case strings.HasPrefix(call, "api graphql ") && !strings.Contains(call, "mutation"):
+					reads++
+					return fmt.Appendf(nil, `{"data":{"viewer":{"login":"poller"},"repository":{"visibility":"PRIVATE","pullRequest":{"headRefOid":"abc","author":{"login":"runner","__typename":"User"},"reviewThreads":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviews":{"totalCount":%d,"nodes":[%s]}}}}}`, boolInt(review != ""), review), nil
+				default:
+					t.Errorf("unexpected GitHub command (no merge write is allowed): %s", call)
+					return nil, errors.New("unexpected GitHub command")
+				}
+			}}
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = github.LiveReviews{Source: gh}
+			eng := discoveryEngineWithConfig(t, cfg, func() time.Time { return now }, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1}), AutoMergeDelay: new("1s")})
+			must(t, result, err)
+			client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}
+			for _, entry := range []struct {
+				event string
+				req   api.GitHubRequest
+			}{
+				{"pr-opened", api.GitHubRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, HeadSHA: "abc"}},
+				{"checks", api.GitHubRequest{SliceID: "I1.1", HeadSHA: "abc", Success: true}},
+				{"ready-for-review", api.GitHubRequest{SliceID: "I1.1"}},
+				{"approved", api.GitHubRequest{SliceID: "I1.1", HeadSHA: "abc", By: "pat", AuthorType: "User", AuthorCanWrite: true}},
+				{"merge-ready", api.GitHubRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, HeadSHA: "abc", Success: true}},
+			} {
+				if err := client.Post(t.Context(), "/v1/github/"+entry.event, "", entry.req, nil); err != nil {
+					t.Fatal(entry.event, err)
+				}
+			}
+			sl := slice(t, eng)
+			if reads == 0 || (sl.AutoMergeHold != nil) != (mode == "valid expiry") {
+				t.Fatal("GitHub review was not authoritative", sl, reads)
+			}
+			if mode == "valid expiry" {
+				if permissions == 0 {
+					t.Fatal("review author permission was not checked")
+				}
+				snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: []github.Review{{ID: "review-1", Author: "pat", AuthorPerson: true, State: github.ReviewApproved, CommitSHA: "abc"}}}
+				poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: gh, Merges: gh, Now: func() time.Time { return now }}
+				now = sl.AutoMergeHold.ExpiresAt
+				pollMerge(t, poller)
+				pollMerge(t, poller)
+				sl = slice(t, eng)
+				if sl.AutoMergeHold != nil || sl.AutoMergeManualHead != "abc" || openMergeAsk(eng) == nil {
+					t.Fatal("expiry did not remain manual", sl)
+				}
+			} else if openMergeAsk(eng) == nil {
+				t.Fatal("unverified approval did not fall back to manual merge")
+			}
+		})
+	}
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func TestPollRedChecksCancelHoldBeforeRerun(t *testing.T) {
+	at := time.Now().Add(-time.Minute)
+	snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: []github.Review{{ID: "r1", Author: "pat", AuthorPerson: true, CommitSHA: "abc", State: github.ReviewApproved, SubmittedAt: at}}}
+	reviews := &approvalReviews{fakeReviews: settledReviews(snap), write: true}
+	reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "r1", Author: github.Author{Login: "pat", Person: true}, CreatedAt: at}, State: github.ReviewApproved, CommitSHA: "abc"}}
+	cfg := operatedConfig()
+	cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+	eng := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+	result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})})
+	must(t, result, err)
+	merges := &fakeMerges{}
+	poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews, Merges: merges}
+	pollMerge(t, poller)
+	if slice(t, eng).AutoMergeHold == nil {
+		t.Fatal("initial hold missing")
+	}
+	snap.HeadChecks = github.ChecksFailure
+	pollMerge(t, poller)
+	sl := slice(t, eng)
+	if merges.reruns != 1 || sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.AutoMergeHoldGen != 2 || openMergeAsk(eng) != nil {
+		t.Fatal("rerun retained an auto-merge hold", merges.reruns, sl)
+	}
+	// A green rerun on the same head can enter a fresh generation.
+	snap.HeadChecks = github.ChecksSuccess
+	pollMerge(t, poller)
+	if sl := slice(t, eng); sl.AutoMergeHold == nil || sl.AutoMergeHold.Generation != 3 {
+		t.Fatal("same-head rerun did not restart hold", sl)
 	}
 }

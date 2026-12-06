@@ -180,5 +180,6 @@ Other refused clicks get a generic best-effort reply. Health reports `busy` and 
 answered. Authorized signed-in board users can enter a Veto reason in the item dialog. The veto
 persists across new heads and sends its reason to the rework runner. Clearing it requires an
 explicit authorized clear or a live verified write-access human approval. There are no new Slack
-write controls. Interim expiry closes the hold into a manual merge ask; no GitHub merge write occurs
-until Slice 3.
+write controls. A verified human override clears the veto but keeps that head manual, even if auto
+tiers remain enabled. Interim expiry closes the hold into a manual merge ask; no GitHub merge write
+occurs until Slice 3.

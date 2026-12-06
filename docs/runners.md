@@ -361,9 +361,11 @@ gates still apply; existing Slack eligibility for auto-approved and adopted item
 On explicitly configured `merge.auto_tiers`, plan-confirmed single-repository items can enter an
 `auto_merge_hold` once every PR is approved, checks are green and review activity is settled. Human
 and plan-gate plan approvals both confirm the tier. The tracker verifies real current-head GitHub
-reviews for every unmerged sibling; recorded approval fields alone are insufficient. Holds release
-Execute/Review slots and appear on the board with a countdown and approval provenance. They cannot
-be answered through `answer`, proposals or MCP; Slack includes the veto command.
+reviews for every unmerged sibling, including author account type, APPROVED state, head SHA and
+current repository permission; recorded approval fields alone are insufficient. Already merged PRs
+in another repository do not block a hold. Holds release Execute/Review slots and appear on the board
+with a countdown and approval provenance. They cannot be answered through `answer`, proposals or MCP;
+Slack includes the veto command.
 
 An item owner, named item/slice approver, workstream owner or operator may use:
 
@@ -381,6 +383,9 @@ cannot override a veto. Signed-in board sessions can submit a Veto reason, with 
 Interim expiry is manual: the poller observes `expires_at`, closes the hold into a merge ask and pins
 that head to manual merge. No GitHub merge write occurs until Slice 3. Repeated head observations do
 not reset this fallback. Holds cancelled by failed gates or changed policy may restart on the same head.
+A manual ask without this fallback is reconsidered on ready polls of an opted-in confirmed tier. Once
+missing sibling review evidence arrives, or a foreign-repository sibling merges leaving one repository,
+it can become a hold on the same head. Polling does not extend an active hold's deadline.
 
 
 The poller continues checking approved PRs. Current unset settings use manual `AskMerge` at every tier,

@@ -1,8 +1,13 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -138,6 +143,23 @@ func TestAutoMergeExpiryAPI(t *testing.T) {
 		t.Fatal(result, err)
 	}
 	now = now.Add(10 * time.Minute)
+	for _, field := range []string{"repo", "number", "head", "generation"} {
+		stale := req
+		switch field {
+		case "repo":
+			stale.Repo = "example/other"
+		case "number":
+			stale.Number++
+		case "head":
+			stale.HeadSHA = "old-head"
+		case "generation":
+			stale.AutoMergeHoldGen++
+		}
+		before := eng.LastSeq()
+		if err := client.Post(t.Context(), "/v1/github/auto-merge-hold-expire", "stale-"+field, stale, &result); err != nil || len(result.Events) != 0 || eng.LastSeq() != before {
+			t.Fatal("stale expiry changed state", field, result, err)
+		}
+	}
 	if err := client.Post(t.Context(), "/v1/github/auto-merge-hold-expire", "due", req, &result); err != nil {
 		t.Fatal(err)
 	}
@@ -149,5 +171,127 @@ func TestAutoMergeExpiryAPI(t *testing.T) {
 	})
 	if err := client.Post(t.Context(), "/v1/github/auto-merge-hold-expire", "due", req, &result); err != nil || !result.Duplicate {
 		t.Fatal(result, err)
+	}
+}
+
+func TestAutoMergeVetoAndClearAPIAuthority(t *testing.T) {
+	for _, role := range []struct{ name, actor string }{
+		{"item owner", "pat"},
+		{"item approver", "plan-approver"},
+		{"slice approver", "review-approver"},
+		{"workstream owner", "stream-owner"},
+		{"operator", "operator"},
+		{"unrelated", "outsider"},
+	} {
+		t.Run(role.name, func(t *testing.T) {
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = boardApprovalVerifier{}
+			_, storage := boardEngine(t)
+			now := time.Now()
+			eng, err := flow.NewEngine(t.Context(), cfg, storage, func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok, ctx := boardRequireResult(t), t.Context()
+			// Each identity holds exactly one of the five authorized roles.
+			ok(eng.AddOwner(ctx, "operator", "", "default", "stream-owner"))
+			ok(eng.SyncBacklog(ctx, "operator", "", "", []flow.BacklogItem{{Ref: "EX-1", Title: "Example", Owner: "pat", PredictedTier: new(1)}}))
+			ok(eng.StartPlan(ctx, "pat", "", "", "I1"))
+			ok(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "example/app", Approvers: []string{"review-approver"}}}, "plan-approver"))
+			ok(eng.ApprovePlan(ctx, "plan-approver", "", "I1", new(1)))
+			ok(eng.SetMergeSettings(ctx, "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})}))
+			ok(eng.Claim(ctx, "runner", "", "runner", "", "I1.1"))
+			ok(eng.Submit(ctx, "runner", "", "R1", "example-branch"))
+			ok(eng.PROpened(ctx, "github", "", "I1.1", "example/app", 1, "head"))
+			ok(eng.ChecksCompleted(ctx, "github", "", "I1.1", "head", true))
+			ok(eng.ReadyForReview(ctx, "github", "", "I1.1"))
+			ok(eng.PRApprovedWith(ctx, "github", "", "I1.1", "head", "review-approver", "User", true))
+			ok(eng.MergeReadiness(ctx, "github", "", "I1.1", "example/app", 1, "head", "", true, ""))
+			eng.View(func(s *flow.State) {
+				if sl := s.SliceView("I1.1"); sl.AutoMergeHold == nil || sl.AutoMergeHoldAsk == nil {
+					t.Fatal("fixture did not establish an auto-merge hold", sl)
+				}
+			})
+			server := httptest.NewServer(api.Handler(eng))
+			t.Cleanup(server.Close)
+			state := func() []byte {
+				t.Helper()
+				var data []byte
+				eng.View(func(s *flow.State) {
+					data, err = json.Marshal(s)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			post := func(actor, path, key, body string, want int) flow.Result {
+				t.Helper()
+				before, seq := state(), eng.LastSeq()
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set(api.HeaderActor, actor)
+				req.Header.Set(api.HeaderRequestID, key)
+				resp, err := server.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				data, err := io.ReadAll(resp.Body)
+				if err != nil || resp.StatusCode != want {
+					t.Fatalf("%s by %s: got %d, want %d: %s (%v)", path, actor, resp.StatusCode, want, data, err)
+				}
+				var result flow.Result
+				if want == http.StatusOK {
+					if err := json.Unmarshal(data, &result); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if want != http.StatusOK || result.Duplicate {
+					if eng.LastSeq() != seq || !bytes.Equal(before, state()) {
+						t.Fatal("refusal or duplicate changed state/events", path)
+					}
+				}
+				return result
+			}
+			const path = "/v1/slices/I1.1/auto-merge/veto"
+			const body = `{"reason":"Please revise"}`
+			actor := role.actor
+			if role.name == "unrelated" {
+				post(actor, path, "refused-veto", body, http.StatusForbidden)
+				// Establish a real veto before checking clear refusal.
+				post("pat", path, "owner-veto", body, http.StatusOK)
+				post(actor, path+"/clear", "refused-clear", `{}`, http.StatusForbidden)
+				return
+			}
+			post(actor, path, "blank-reason", `{"reason":""}`, http.StatusBadRequest)
+			post(actor, path, "whitespace-reason", `{"reason":" \t\n "}`, http.StatusBadRequest)
+			veto := post(actor, path, "veto-1", body, http.StatusOK)
+			eng.View(func(s *flow.State) {
+				sl := s.SliceView("I1.1")
+				if sl.AutoMergeVeto == nil || sl.AutoMergeVeto.By != actor || sl.AutoMergeVeto.Reason != "Please revise" || sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.PR.ApprovedSHA != "" || sl.Status != flow.SliceQueued || sl.ReworkReason != flow.ResumeAutoMergeVeto {
+					t.Fatal("veto did not withdraw approval and queue rework", sl)
+				}
+			})
+			if retry := post(actor, path, "veto-1", body, http.StatusOK); !retry.Duplicate || !reflect.DeepEqual(veto.Events, retry.Events) {
+				t.Fatal("veto retry did not return original events", veto, retry)
+			}
+			clear := post(actor, path+"/clear", "clear-1", `{}`, http.StatusOK)
+			if len(clear.Events) != 1 || clear.Events[0].Type != flow.EvAutoMergeVetoCleared {
+				t.Fatal("clear did not record its lifecycle event", clear)
+			}
+			eng.View(func(s *flow.State) {
+				sl := s.SliceView("I1.1")
+				if sl.AutoMergeVeto != nil || sl.PR.ApprovedSHA != "" || sl.PR.ApprovedKind != "" || sl.Status != flow.SliceQueued || sl.AutoMergeHold != nil || sl.MergeAsk != nil {
+					t.Fatal("clear restored approval or readiness", sl)
+				}
+			})
+			if retry := post(actor, path+"/clear", "clear-1", `{}`, http.StatusOK); !retry.Duplicate || !reflect.DeepEqual(clear.Events, retry.Events) {
+				t.Fatal("clear retry did not return original events", clear, retry)
+			}
+		})
 	}
 }
