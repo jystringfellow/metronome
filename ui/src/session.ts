@@ -45,3 +45,35 @@ export async function postAction(path: string, body: string | undefined, id: str
   }
   return boardPost(path, body, id, signal);
 }
+
+// verificationLink returns value only when it is an absolute http(s) URL, so a server response can never
+// navigate the board to another scheme.
+export function verificationLink(value?: string) {
+  try {
+    const url = new URL(value ?? '');
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url.href;
+  } catch {}
+}
+
+// The tab's auto sign-in flag lives in sessionStorage: it survives reloads in the same tab and a new tab
+// starts without it. Nothing clears it. It fails closed: a read error counts as suppressed, and
+// suppressAutoSignIn reports the flag as stored only when it reads it back, so a refused write never lets a
+// silent attempt through.
+const autoSignInKey = 'metronome.auto_sign_in';
+
+export function autoSignInSuppressed() {
+  try {
+    return window.sessionStorage.getItem(autoSignInKey) !== null;
+  } catch {
+    return true;
+  }
+}
+
+// suppressAutoSignIn writes the flag and returns whether it is now set. A write that throws or does not stick
+// returns false, so the caller must not try a silent sign-in.
+export function suppressAutoSignIn() {
+  try {
+    window.sessionStorage.setItem(autoSignInKey, '1');
+  } catch {}
+  return autoSignInSuppressed();
+}

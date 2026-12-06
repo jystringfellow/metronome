@@ -582,3 +582,107 @@ func TestTeamNotifyPathDeliveryGapSkipsRouting(t *testing.T) {
 		})
 	}
 }
+
+func TestTeamNotifyPathsDurableAndTemporaryOutcomes(t *testing.T) {
+	f := newPathFixture(t, 5)
+	for number := 1; number <= 4; number++ {
+		f.add("acme/app", number, github.ChecksNone)
+	}
+	f.report("",
+		routeOutcome("pr", "acme/app#1", "unroutable", "No owning team"),
+		routeOutcome("pr", "acme/app#2", "gap", "Ownership needs review"),
+		routeOutcome("pr", "acme/app#3", "retry", "Lookup unavailable"),
+		pathEntry("acme/app#4", pathTeam("example")))
+	f.destinations = nil
+	loop := f.loop()
+	health := runTeamHealth(f.teamNotifyFixture, loop)
+	status := health.Snapshot().Loops[0]
+	if status.Unroutable == nil || status.Unroutable.Count != 1 || status.Unroutable.PRs[0].PR != "acme/app#1" || status.Unroutable.PRs[0].Reason != "No owning team" || !strings.Contains(status.Summary, "1 unroutable") {
+		t.Fatalf("durable preview missing: %+v", status)
+	}
+	assertTeamGap(t, health, teamPRGap, "acme/app#2", "Ownership needs review")
+	markers := f.markers()
+	if len(markers) != 2 || markers[0].PR != "acme/app#1" || markers[0].Unroutable == nil || len(markers[0].Teams) != 0 || markers[1].PR != "acme/app#4" || markers[1].Unroutable != nil {
+		t.Fatalf("temporary outcomes persisted or durable outcome lost: %+v", markers)
+	}
+	for number := 1; number <= 4; number++ {
+		if got := !f.registered(fmt.Sprintf("acme/app#%d", number)).NoticedAt.IsZero(); got != (number == 4) {
+			t.Fatalf("unexpected receipt for PR %d", number)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(f.dir, "route-attempt"))
+	var attempt teamRouteAttempt
+	if err != nil || json.Unmarshal(data, &attempt) != nil || len(attempt.PRs) != 4 {
+		t.Fatalf("route input: %s, %v", data, err)
+	}
+	for _, pr := range attempt.PRs {
+		if pr.BaseRef != "main" || pr.Workstream != "default" || pr.Item == "" || pr.Ref == "" || pr.Owner == "" || pr.SourceOwner == "" {
+			t.Fatalf("missing upstream metadata: %+v", pr)
+		}
+	}
+	// Resolving the retry tells only that PR; the gap and durable marker survive.
+	f.report("")
+	f.round(loop, nil, "acme/app#3|example|ready")
+	if len(f.markers()) != 3 {
+		t.Fatal("retry did not resolve independently")
+	}
+}
+
+func TestTeamNotifyPathsMixedOutcomeKindsFailClosed(t *testing.T) {
+	for _, kind := range []string{"gap", "retry"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newPathFixture(t, 5)
+			for number := 1; number <= 3; number++ {
+				f.add("acme/app", number, github.ChecksNone)
+			}
+			f.report("", routeOutcome("pr", "acme/app#1", "gap", "Temporary gap"),
+				`{"pr":"acme/app#2","unroutable":{"reason":"No owning team"},"`+kind+`":{"reason":"Unavailable"}}`,
+				pathEntry("acme/app#3", pathTeam("example")))
+			f.destinations = nil
+			loop := f.loop()
+			f.round(loop, teamRouteErrors.report)
+			if len(f.markers()) != 0 || f.recordCalls != 0 {
+				t.Fatal("invalid report applied partial outcomes")
+			}
+			f.report("")
+			health := runTeamHealth(f.teamNotifyFixture, loop)
+			if len(health.Snapshot().Loops[0].Gaps) != 0 || len(f.markers()) != 3 {
+				t.Fatal("invalid report retained a gap or advanced discovery")
+			}
+			for number := 1; number <= 3; number++ {
+				if f.registered(fmt.Sprintf("acme/app#%d", number)).NoticedAt.IsZero() {
+					t.Fatalf("invalid report suppressed PR %d", number)
+				}
+			}
+		})
+	}
+}
+
+func TestTeamNotifyPathsOutcomeRequiresConfirmedBaseRef(t *testing.T) {
+	f := newPathFixture(t, 5)
+	pr := f.add("acme/app", 1, github.ChecksNone)
+	f.add("acme/app", 2, github.ChecksNone)
+	f.onRead = func(key string) error {
+		if key == "acme/app#1" {
+			confirmed := *pr
+			confirmed.BaseRef = "other"
+			f.source.prs[key] = &confirmed
+		}
+		return nil
+	}
+	f.report("", routeOutcome("pr", "acme/app#1", "gap", "Needs review"),
+		routeOutcome("pr", "acme/app#2", "unroutable", "No owning team"))
+	f.destinations = nil
+	loop := f.loop()
+	lookup := f.round(loop, teamRouteErrors.report)
+	if len(lookup.PRs) != 1 || lookup.PRs[0].PR != "acme/app#2" || len(f.markers()) != 0 || f.recordCalls != 0 {
+		t.Fatalf("unconfirmed PR outcome applied: %+v", lookup)
+	}
+	f.onRead = nil
+	f.report("")
+	health := runTeamHealth(f.teamNotifyFixture, loop)
+	status := health.Snapshot().Loops[0]
+	if len(status.Gaps) != 0 || status.Unroutable != nil || len(f.markers()) != 2 {
+		t.Fatalf("invalid report mutated outcomes or cursor: %+v", status)
+	}
+}

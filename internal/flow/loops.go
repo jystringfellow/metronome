@@ -176,10 +176,11 @@ func (p DispatcherPatch) Apply(d *DispatcherSpec) {
 
 type StoredSource struct {
 	SourceSpec
-	Revision      int64  `json:"revision"`
-	Target        string `json:"target,omitempty"`
-	PublishTarget string `json:"publish_target,omitempty"`
-	Paired        bool   `json:"paired,omitempty"`
+	Revision         int64  `json:"revision"`
+	Target           string `json:"target,omitempty"`
+	PublishTarget    string `json:"publish_target,omitempty"`
+	Paired           bool   `json:"paired,omitempty"`
+	SliceMirrorSince int64  `json:"slice_mirror_since,omitempty"`
 }
 
 type StoredDispatcher struct {
@@ -288,7 +289,14 @@ func (s *State) applyManagement(ev Event) error {
 			p.PublishTarget = p.Target
 			p.Target = intakeTargetFromLegacy(p.Target)
 		}
-		ws.Sources[p.Name] = &StoredSource{SourceSpec: p.SourceSpec, Revision: ev.Seq, Target: p.Target, PublishTarget: p.PublishTarget, Paired: p.Paired}
+		var mirrorSince int64
+		if p.Params["slice_type"] != "" {
+			mirrorSince = ev.Seq
+			if prior := ws.Sources[p.Name]; prior != nil && prior.Target == p.Target && prior.PublishTarget == p.PublishTarget && prior.Params["slice_type"] == p.Params["slice_type"] {
+				mirrorSince = prior.SliceMirrorSince
+			}
+		}
+		ws.Sources[p.Name] = &StoredSource{SourceSpec: p.SourceSpec, Revision: ev.Seq, Target: p.Target, PublishTarget: p.PublishTarget, Paired: p.Paired, SliceMirrorSince: mirrorSince}
 	case EvDispatcherSet:
 		var p dispatcherSet
 		if err := json.Unmarshal(ev.Data, &p); err != nil {

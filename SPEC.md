@@ -241,6 +241,28 @@ pills and slices and asks as inset bordered list cards.
   Azure Boards takes details from description headings, paragraphs and list items, in order, after removing
   `Repo:` and `PR:` directives. It separates blocks with blank lines, prefixes list items with `- `, and ends
   details with an ellipsis when capped.
+- ADO item intake is work-item-type agnostic. Every source excludes work items tagged with an active
+  `metronome:slice:` or retired `metronome:slice-retired:` prefix and a nonempty suffix, case-insensitively,
+  from any instance, even without slice configuration or `--instance`. Exclusions are noted on stderr,
+  reported as `ignored` refs, and removed before predecessor mapping so offered items never depend on them.
+- Intake command stdout must be valid UTF-8 for every source, including commands run without redaction.
+  Invalid byte sequences fail the round before JSON decoding, without backlog changes, rather than being
+  replaced with U+FFFD.
+- Intake optionally accepts `ignored` refs: nonempty, trimmed, valid UTF-8 strings without controls,
+  duplicates or overlap with items. These request-scoped observations preserve matching tracked items,
+  including Ready capacity and item-level and planned-slice dependency edges; they neither import unknown
+  refs nor shelve, unlist or report missing-source notes for tracked exclusions. Ordinary source and target
+  ownership still applies. Later snapshots without an exclusion reconcile missing refs normally.
+- ADO profiles may declare allowed child types in `slice_types`; other connector kinds reject it.
+  Entries follow work-item-type validation and are case-insensitively unique. This declaration prepares
+  mirroring only: source `slice_type` parameters and child writes remain disabled.
+- ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
+  omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
+  clear them. Failed `az` calls classify HTTP 403/429 with fixed codes and bounded stderr capture without
+  exposing stdout, stderr or credentials in errors. Child-only State lookup uses the selected map as a full
+  replacement and falls back from `merged` to `done` only when `merged` is absent. Explicit empty mappings
+  disable writes. Parent State lookup is unchanged. These helpers do not enable child writes; live ADO
+  behavior remains Unverified.
 - Item ownership on leaving Ready: each workstream defaults to `owner_on_claim: keep`. With `driver`, a
   planning claim uses the assigner, or the signed-in claimant if there is no assignment. `plan start`
   uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
@@ -279,6 +301,28 @@ pills and slices and asks as inset bordered list cards.
   across a return to the same source. Notion uses the page identity and departure sequence to retire an
   older pending status write before other records run. Adoption does not cancel in-flight writes or
   filter standalone publish streams. See [migration steps](docs/intake.md#migrate-open-items-to-a-stored-source).
+- Stored source replay records `slice_mirror_since` at the source event enabling a nonempty `slice_type`
+  or changing that type or either target. Unrelated edits retain the sequence; removing the type clears it.
+- Publisher batches may opt into slice lifecycle records with `slice_lifecycle=1` (standalone CLI:
+  `--slice-lifecycle`). The original feed and pagination remain the default. Slice identity consists
+  of a plan generation and creation sequence; amendments preserve identity of replacements. New slices
+  carry title and predecessor identities. Creations precede execution (and adoption); amendments emit
+  appended creations before changed replacements, and withdrawal supersedes slices before item status.
+  Legacy filtering happens before pagination, omitting all new metadata. Opted-in batches mark missing
+  or older-generation slices superseded. Paired cutover is the maximum of a positive stored source
+  cutover and item adoption; standalone cutover stays zero. Creation must strictly follow cutover to
+  qualify for future child mirroring. See
+  [the publisher contract](docs/intake.md) for lifecycle ordering and cutover annotations.
+- Publisher health may request empty-input housekeeping once per idle round with no cursor advance.
+  The generic `metronome_health` envelope requests work through `has_pending`, a checked nonempty
+  changed `config`, or `tracked_refs` older than a matching `adopted_away` departure. Ordinary empty
+  publishers run no subprocess, and nonempty rounds add no idle drain. Every page receives the same fresh
+  `METRONOME_PUBLISH_ROUND`; config-aware invocations also receive `METRONOME_PUBLISHER_CONFIG`.
+  Successfully committed issues and overflow appear immediately and persist across clean rounds until
+  cleared. Fixed-format per-slice and invalid-State stderr warnings are redacted before bounded summaries.
+  See [the publisher contract](docs/intake.md) for fields, cleanup and existing failure semantics.
+  These hooks do not enable ADO slice configuration or child writes; publisher state limits and completed
+  bookkeeping remain unchanged.
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
@@ -372,6 +416,10 @@ pills and slices and asks as inset bordered list cards.
   read fails, it matches by PR head alone rather than using the PR's reported base SHA. GitHub's request
   guards the PR head, not the observed base. An in-flight, unrefused attempt recorded without a base
   matches any base at the same PR head until rework or refusal resolves the wait, or the PR head moves.
+  Before recording an update or rerun intent, a failed board read prevents the action. After the intent
+  is acknowledged, a failed board read is reported but the GitHub action and any resulting rework
+  proceed; a successful read proving changed state still prevents them. Fail-safe merge-ask withdrawals
+  need no further board read: the tracker conditions them on the recorded PR head and ask ID.
   A 422 queues rework; accepted or unknown results wait for the head to move, then normally rework after
   15 minutes using the attempt's recorded base and ordinal without assuming acceptance. After terminal
   rework, a same-head resubmission does not retry or queue another timeout while the base is unreadable
@@ -616,7 +664,14 @@ for replanning, not active answers on the board or in MCP; this history retires 
   incomplete parts. The poller does not post this note for a merged slice or a done item. Reports apply only to the
   current PR generation (repo, number, head SHA and when the head was first seen). Each part is ordered by its
   own observation time: a complete read clears that part, and a part not attempted leaves its previous
-  observation alone. The note raises or withdraws no ask, adds no event, and does not change slice status or
+  observation alone. The poller sends a review-read request only when any attempted part has new or
+  changed incomplete counts (read, total or threads) or reason, or when a visible incomplete part clears.
+  That request includes all attempted parts, including unchanged and complete parts; observation
+  timestamps alone do not cause a post.
+  With concurrent pollers, an older delayed incomplete observation can become visible after another
+  poller observed completion while no note was present. It remains until the first later eligible round
+  that both observes that part complete and sees the note; unattempted parts are left alone.
+  The note raises or withdraws no ask, adds no event, and does not change slice status or
   the poller's existing error reporting. It is lost on server restart until the next poll reports incomplete
   data again.
 
@@ -671,16 +726,34 @@ Humans are a flag and an inbox, not a stage.
   not prove the stage was reached after the cutoff. The staged loop revisits PRs while a receipt
   can be owed and retries undurable receipts before issuing new ones.
   `route_paths: true` requires `route_command` and also opts into staged mode. The private router input
-  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON). A capped list is
+  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON),
+  accompanied by the base branch name, registered workstream, linked item ID, ref, effective owner
+  and source owner (empty when defaulted), as `base_ref`, `workstream`, `item`, `ref`, `owner`,
+  and `source_owner`, always present. Unlinked PRs have empty `ref`, `owner` and `source_owner`. A missing
+  or changed base branch name on confirmation skips the PR; matching durable markers remain keyed
+  by the revision SHA pair, so retargeting to another branch at the same SHA may not trigger routing.
+  A capped list is
   marked truncated only when filenames remain. A short final page below `changedFiles` is incomplete
   even if it fits the byte cap exactly. An incomplete uncapped read, a failed or malformed
   page (including a duplicated filename), or a change to either head or base on the recheck skips
   the PR without carry.
   A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
-  with up to ten distinct teams, each with its own identity cutoff and configured stages. A report
-  that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
-  marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
-  team names; a matching marker without an owed reached stage avoids the files read and lookup.
+  with one to ten distinct teams, each with its own identity cutoff and configured stages, or an
+  explicit unroutable reason, or a temporary gap/retry outcome described below. Durable unroutable
+  reasons must be 1–256 UTF-8 bytes without surrounding whitespace, control characters,
+  Unicode line separators or run tokens. `routes` remains required even when empty. An explicit
+  unroutable outcome records zero teams. A report that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
+  marker or cursor state. The durable `pr_routed` fact stores the PR, revision pair and eligible
+  team names or an optional unroutable reason; a matching marker without an owed reached stage avoids the files read and lookup.
+  Loop health exposes up to 20 active unroutable PRs, with the last routed revision pair and reason.
+  A failed reroute retains the previous marker and shows its provenance while the loop is failing.
+  Observed close or merge removes the PR from the active preview. The board, CLI and
+  `GET /v1/team-notify/unroutable` page through overflow from durable state, within the discovery scope.
+  The endpoint uses board authentication, including board sessions and configured anonymous reads,
+  and refuses run tokens.
+  Reasons are persisted verbatim in `pr_routed`, readable through `/v1/events` without board
+  redaction. Board/health displays sanitize each reason and allow anonymous readers when configured;
+  routers must never include secrets, file paths or private destinations in reasons.
   Routing adds at most three file pages and one confirmation PR read per PR, with one shared router
   invocation per round that needs a lookup.
   Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly
@@ -702,7 +775,10 @@ Humans are a flag and an inbox, not a stage.
   entries as `gap: {reason}` or `retry: {reason}` after the entire report validates. Other entries
   continue; malformed or incomplete unmarked reports still fail closed atomically. Route omissions
   request fallback; delivery reports must cover every issued ID exactly once. Outcomes cannot mix
-  with destination or thread fields. Reasons are strict safe-to-display, trimmed UTF-8 strings of
+  with destination or thread fields, or with durable `unroutable`. Different PR entries may mix
+  teams, durable unroutable, temporary gap and retry outcomes in one report; only durable outcomes
+  write routing markers. The durable unroutable preview remains independent of gap expiry.
+  Reasons are strict safe-to-display, trimmed UTF-8 strings of
   1–256 bytes without controls. Adapters must not include secrets, paths, destinations or raw output.
   Repo gaps suppress fallback for 24 hours (TTL only). PR route and notice-scoped delivery gaps
   expire after 24 hours or a valid live read proving a different nonempty valid head. A notice gap
@@ -874,7 +950,7 @@ hop encountered during the walk or a chain with no untrusted IP falls back to th
 headers are untrusted everywhere else, including for identity, authorization and origin checks.
 Both settings are instance-file only; a supplied timeout or non-empty proxy list requires `board_origin`.
 
-Board redirect sign-in (backend only until the board UI uses it). Setting the instance-file-only
+Board redirect sign-in. Setting the instance-file-only
 `auth.board_client_id` alongside `board_origin` switches board sign-in from the device flow to an
 authorization code flow with PKCE (S256) for that public client. `board_client_id` requires `board_origin`
 and `openid` in the effective `scopes`, and must differ from `audience` and from a non-empty `client_id`;
@@ -917,8 +993,9 @@ bootstrapping and not yet ready) returns `503` with `Retry-After: 1`; a method o
 client key (the sign-in client, so `trusted_proxies` applies), bounded to 4,096 keys, separate from the
 in-progress caps and not tied to the starting client. Clients behind one NAT or proxy share its budget,
 and a flood of callbacks from one key can delay that key's legitimate callbacks. These early refusals
-are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP, `no-store`,
-`no-referrer`) with an escaped link back to `/`. Trusted-local callbacks, callbacks outside redirect
+are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP that allows only
+same-origin images, `no-store`, `no-referrer`) with an escaped link back to `/` and the board's `/favicon.svg` as
+its icon, so browsers make no default `/favicon.ico` request. Trusted-local callbacks, callbacks outside redirect
 mode and every other route keep the JSON `503` while starting.
 
 Callback contract. Every response is `no-store` and `no-referrer`. The callback matches exactly one
@@ -949,6 +1026,35 @@ escaped link back to it. Refusals leave existing sessions intact.
 
 Redirect pending flows and sessions live in one replica's memory, so a multi-replica deployment needs
 one replica or sticky routing for both `/v1/session/start` and `/v1/session/callback`.
+
+Board UI in redirect mode. The board reads `/v1/auth/config` and treats the sign-in mode as unknown until
+a read returns `200`; concurrent reads share one request, a failed read is retried by the next caller
+whether or not polling is paused, and sign-out, expiry and revocation each start a read. While the mode is
+unknown, Sign in stays enabled but never posts `/v1/session/start` or shows a device code: a click waits
+for the config read (retrying it if the last one failed) and shows a retryable error, without posting, if
+the mode is still unknown. In redirect mode Sign in posts `{"return_to": location.pathname +
+location.search}`, accepts only an absolute `http(s)` `authorization_url`, calls `location.assign` in
+the same tab and keeps the button disabled as "Signing in…" while the browser leaves; a `user_code`
+response falls back to the device flow. Without `board_client_id` the device flow is unchanged. A
+navigation the browser blocks or cancels leaves the button busy until a reload (a known limit).
+
+Silent sign-in. With `board_auto_sign_in`, a page load whose first `whoami` is `401` tries
+`{"return_to", "silent": true}` at most once, only after `/v1/auth/config` reported redirect mode with
+auto sign-in, and never after an in-page sign-out or from the `403` path. A per-tab `sessionStorage` flag
+(`metronome.auto_sign_in`) is written before every silent start, on Sign out, on session expiry and on
+revocation, and nothing clears it, so a tab that tried once, or whose user signed out or lost the session,
+never tries again, including across reloads; a new tab starts without it. A storage error, on read or
+write, counts as the flag being set: a silent start is posted only after the flag is written and read back,
+so silent sign-in fails closed. The flag is written on expiry or revocation only when an open page notices
+it; a tab that reloads after its cookie expired while the page was closed or discarded tries once. If the
+browser blocks a silent attempt's navigation, the page stays paused with no sign-in controls until a reload,
+which does not try again (a known limit). A failed silent start (non-`200`, malformed body or an
+invalid URL) falls through to the read-only board, or the sign-in-required view when anonymous reads are
+off, with Sign in available; a failed silent callback returns there through its quiet `303`.
+With `cli_token: id_token` a board session ends when its ID token expires, so a short-lived ID token means
+a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
+sign in again silently while the issuer session lasts, so leave `board_auto_sign_in` off on shared
+devices.
 The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry

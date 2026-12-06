@@ -151,6 +151,7 @@ type Item struct {
 
 	sourceAdoptedSeq int64
 	takeoverSeq      int64
+	planGen          int
 }
 
 func (it *Item) backlogAuthored() bool { return len(it.PlannedSlices) > 0 && it.Started == "" }
@@ -268,6 +269,8 @@ type Slice struct {
 	ReviewOverflowPR      *HistoryPR      `json:"-"`
 
 	keptApproval keptApproval
+	planGen      int
+	createdSeq   int64
 }
 
 func (sl *Slice) clearKeptApproval() {

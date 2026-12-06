@@ -218,19 +218,25 @@ type RoutedTeam struct {
 	Since                        time.Time
 }
 
+type PRRoute struct {
+	Gap, Retry string
+	Teams      []RoutedTeam
+	Unroutable *flow.PRUnroutable
+}
+
 func ParseRouteReport(data []byte, asked map[string]bool) ([]RoutedTeam, error) {
 	routes, _, err := parseRouteReport(data, asked, nil)
 	return routes, err
 }
 
-func ParsePathRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, map[string][]RoutedTeam, error) {
+func ParsePathRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, map[string]PRRoute, error) {
 	if prs == nil {
 		prs = map[string]bool{}
 	}
 	return parseRouteReport(data, asked, prs)
 }
 
-func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, map[string][]RoutedTeam, error) {
+func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, map[string]PRRoute, error) {
 	invalid := fmt.Errorf("invalid team route report")
 	var report map[string]json.RawMessage
 	if !utf8.Valid(data) || !json.Valid(data) || decodeTeamObject(data, &report) != nil {
@@ -263,7 +269,7 @@ func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, ma
 		seen[route.Repo] = true
 		routes = append(routes, route)
 	}
-	byPR := map[string][]RoutedTeam{}
+	prRoutes := map[string]PRRoute{}
 	if raw := report["pr_routes"]; raw != nil {
 		if json.Unmarshal(raw, &entries) != nil || entries == nil {
 			return nil, nil, invalid
@@ -271,7 +277,12 @@ func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, ma
 		for _, entry := range entries {
 			var fields map[string]json.RawMessage
 			var pr string
-			if decodeTeamObject(entry, &fields) != nil || len(fields) != 2 || json.Unmarshal(fields["pr"], &pr) != nil || !prs[pr] || byPR[pr] != nil {
+			var teams []json.RawMessage
+			if decodeTeamObject(entry, &fields) != nil || len(fields) != 2 || json.Unmarshal(fields["pr"], &pr) != nil ||
+				!prs[pr] {
+				return nil, nil, invalid
+			}
+			if _, duplicate := prRoutes[pr]; duplicate {
 				return nil, nil, invalid
 			}
 			repo, number, err := github.ParsePRRef(pr)
@@ -279,13 +290,25 @@ func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, ma
 				return nil, nil, invalid
 			}
 			if gap, retry, ok := DecodeTeamOutcome(entry, "pr"); ok {
-				byPR[pr] = []RoutedTeam{{Gap: gap, Retry: retry}}
+				prRoutes[pr] = PRRoute{Gap: gap, Retry: retry}
 				continue
 			}
-			var teams []json.RawMessage
+			if raw := fields["unroutable"]; raw != nil {
+				var reason map[string]json.RawMessage
+				if decodeTeamObject(raw, &reason) != nil || len(reason) != 1 {
+					return nil, nil, invalid
+				}
+				value, ok := flow.DecodeTeamThread(reason["reason"])
+				if !ok || !flow.ValidUnroutableReason(value) {
+					return nil, nil, invalid
+				}
+				prRoutes[pr] = PRRoute{Unroutable: &flow.PRUnroutable{Reason: value}}
+				continue
+			}
 			if json.Unmarshal(fields["teams"], &teams) != nil || len(teams) < 1 || len(teams) > 10 {
 				return nil, nil, invalid
 			}
+			var route PRRoute
 			seenTeams := map[string]bool{}
 			for _, rawTeam := range teams {
 				team, ok := parseRoutedTeam(rawTeam, false)
@@ -293,11 +316,12 @@ func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, ma
 					return nil, nil, invalid
 				}
 				seenTeams[team.Team] = true
-				byPR[pr] = append(byPR[pr], team)
+				route.Teams = append(route.Teams, team)
 			}
+			prRoutes[pr] = route
 		}
 	}
-	return routes, byPR, nil
+	return routes, prRoutes, nil
 }
 
 // DecodeTeamOutcome accepts exactly an identity and one explicit team-report outcome.

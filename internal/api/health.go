@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,19 +19,29 @@ type Pinger interface {
 }
 
 type Service struct {
-	auth        AuthOptions
-	ready       atomic.Pointer[readyService]
-	health      atomic.Pointer[supervise.Health]
-	brand       atomic.Pointer[brand.Assets]
-	reviews     atomic.Pointer[ReviewReader]
-	sources     atomic.Pointer[SourceReader]
-	reviewReads *reviewReadStore
+	auth            AuthOptions
+	ready           atomic.Pointer[readyService]
+	health          atomic.Pointer[supervise.Health]
+	teamNotifyScope atomic.Pointer[teamNotifyScope]
+	brand           atomic.Pointer[brand.Assets]
+	reviews         atomic.Pointer[ReviewReader]
+	sources         atomic.Pointer[SourceReader]
+	reviewReads     *reviewReadStore
 	boardSessions
 	admission sync.Mutex
 	state     string
 	hold      time.Duration
 	wake      chan struct{}
 	inflight  sync.WaitGroup
+}
+
+type teamNotifyScope struct {
+	since       time.Time
+	workstreams []string
+}
+
+func (s *Service) TeamNotifyScope(since time.Time, workstreams []string) {
+	s.teamNotifyScope.Store(&teamNotifyScope{since: since, workstreams: slices.Clone(workstreams)})
 }
 
 type readyService struct {
@@ -69,7 +80,7 @@ func (s *Service) Ready(eng *flow.Engine, store Pinger) {
 	if s.state == "fenced" || s.state == "stopped" || s.state == "draining" {
 		return
 	}
-	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReader(), s.reviewReads, s.sourceReader())})
+	s.ready.Store(&readyService{eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReader(), s.reviewReads, s.sourceReader(), s)})
 	s.state = "ready"
 	if s.wake != nil {
 		close(s.wake)
@@ -99,7 +110,7 @@ func (s *Service) SetStatus(status string) {
 func (s *Service) WaitHandlers() { s.inflight.Wait() }
 
 func (s *Service) Bootstrap(eng *flow.Engine, store Pinger) {
-	s.ready.Store(&readyService{starting: true, eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReader(), s.reviewReads, nil)})
+	s.ready.Store(&readyService{starting: true, eng: eng, store: store, handler: handler(eng, s.health.Load(), s.brand.Load(), s.reviewReader(), s.reviewReads, nil, s)})
 }
 
 func (s *Service) Sources(reader SourceReader) {

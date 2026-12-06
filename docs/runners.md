@@ -469,6 +469,12 @@ without changing status. Later polls show the note without queuing rework. After
 reading a known base or observing a new PR head permits a fresh attempt. Otherwise, check the installation's
 permissions and wait for the base to move, update the branch manually, or use `--on-behind rework`.
 
+A failed board read before recording an update or rerun intent prevents the action. Once the intent is
+acknowledged, a failed board read is reported but the GitHub action and any resulting rework proceed;
+a successful read proving changed state still prevents them. Fail-safe merge-ask withdrawals need no
+further board read: the tracker conditions them on the recorded PR head and ask ID. These checks preserve a read-to-action window;
+they do not make the action atomic with tracker changes.
+
 If recording an attempt fails, the poller does not call GitHub. It retries an unrecorded attempt with the same
 request ID if the head and base are unchanged. If the tracker recorded the attempt but its acknowledgment was
 lost, the poller will not resend the GitHub update and uses the same 15-minute recovery. If the outcome write
@@ -653,6 +659,12 @@ same-head approval recovery while review data is incomplete, but still records v
 Unknown readiness neither raises a new ask nor withdraws an existing one; definite blockers still withdraw asks.
 The CLI and web board show one "review data incomplete" note on the affected slice with the PR, parts, counts
 and reasons. The note raises no ask and changes no status; the CLI can show it alongside "ready to merge".
+The poller sends a review-read request only when any attempted part has new or changed incomplete counts
+(read, total or threads) or reason, or when a visible gap clears. That request includes all attempted parts,
+including unchanged and complete parts; timestamps alone do not cause posts. With concurrent pollers an older
+delayed incomplete observation can appear after another poller observes completion while no note is present.
+It remains until the first later eligible round that observes that part complete and sees the note;
+unattempted parts are left alone. A single poller reports or clears a gap within its eligible round.
 It clears as the missing parts are read or the PR generation changes, stops appearing once the slice is merged
 or its item is done, and is lost on server restart until the next poll reports it again.
 

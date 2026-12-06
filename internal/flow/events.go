@@ -433,7 +433,9 @@ func (s *State) apply(e Event) error {
 		it.tierConfirmed = !it.TierDefaulted && !p.TierDefaulted
 		it.PlanConfirmedTier = false
 		it.PlanApprovedBy = ""
+		it.planGen++
 		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
+		s.Slices[p.SliceID].planGen, s.Slices[p.SliceID].createdSeq = it.planGen, e.Seq
 		it.Slices = append(it.Slices, p.SliceID)
 		s.Slices[p.SliceID].PushRepo = p.HeadRepo
 		if p.HeadRepo == "" {
@@ -791,6 +793,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("item", p.ItemID)
 		}
 		it.Status, it.HoldsPlan, it.PredictedTier = ItemExecuting, false, p.ConfirmedTier
+		it.planGen++
 		it.PlanApprovedBy = e.Actor
 		it.PlanConfirmedTier = true
 		it.ApprovedRevision = it.ProposalRevision
@@ -817,6 +820,7 @@ func (s *State) apply(e Event) error {
 				after = append(after, p.SliceIDs[position-1])
 			}
 			s.Slices[id] = &Slice{
+				planGen: it.planGen, createdSeq: e.Seq,
 				Notes:      spec.Notes,
 				Workstream: it.Workstream,
 				ID:         id, ItemID: it.ID, Seq: i + 1, Title: spec.Title, Repo: spec.Repo,

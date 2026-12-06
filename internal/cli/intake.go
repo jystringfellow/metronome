@@ -175,7 +175,7 @@ func (a *app) readIntake(ctx context.Context, ws, owner, permissions string, arg
 	if err := ctx.Err(); err != nil {
 		return api.IntakeRequest{}, err
 	}
-	if options.redact != nil && !utf8.Valid(stdout.Bytes()) {
+	if !utf8.Valid(stdout.Bytes()) {
 		return api.IntakeRequest{}, fmt.Errorf("source output is not UTF-8")
 	}
 	req, err := decodeIntake(&stdout, ws)
@@ -250,6 +250,9 @@ func decodeIntake(reader io.Reader, ws string) (api.IntakeRequest, error) {
 	}
 	if req.Workstream != "" && req.Workstream != ws {
 		return req, fmt.Errorf("workstream flag and command output disagree")
+	}
+	if err := flow.ValidateIgnoredRefs(*req.Items, req.Ignored); err != nil {
+		return req, err
 	}
 	req.Workstream = ws
 	return req, nil

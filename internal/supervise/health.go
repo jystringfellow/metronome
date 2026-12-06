@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,9 +36,10 @@ type LoopStatus struct {
 	StoppedAt     time.Time `json:"stopped_at,omitzero"`
 	NextRunAt     time.Time `json:"next_run_at,omitzero"`
 
-	SlackAsks  *SlackAskStatus `json:"slack_asks,omitempty"`
-	MergeHolds int             `json:"merge_holds"`
-	Gaps       []LoopGap       `json:"gaps,omitempty"`
+	SlackAsks  *SlackAskStatus       `json:"slack_asks,omitempty"`
+	MergeHolds int                   `json:"merge_holds"`
+	Gaps       []LoopGap             `json:"gaps,omitempty"`
+	Unroutable *TeamNotifyUnroutable `json:"unroutable,omitempty"`
 }
 
 // LoopGap describes a temporarily suppressed unit of loop work.
@@ -49,6 +51,9 @@ type LoopGap struct {
 	RecordedAt time.Time `json:"recorded_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
 }
+
+type UnroutablePR = flow.UnroutablePR
+type TeamNotifyUnroutable = flow.TeamUnroutablePage
 
 type SlackAskStatus struct {
 	Skipped map[string]int `json:"skipped"`
@@ -140,6 +145,14 @@ func (h *Health) Snapshot() Report {
 		if len(loops[index].Gaps) == 0 {
 			loops[index].Gaps = nil
 		}
+		if status := loops[index].Unroutable; status != nil {
+			copy := *status
+			copy.PRs = slices.Clone(status.PRs)
+			if status.Next != nil {
+				copy.Next = new(*status.Next)
+			}
+			loops[index].Unroutable = &copy
+		}
 		if status := loops[index].SlackAsks; status != nil {
 			copy := *status
 			copy.Skipped = maps.Clone(status.Skipped)
@@ -149,13 +162,15 @@ func (h *Health) Snapshot() Report {
 	return Report{Since: h.since, Loops: loops}
 }
 
+func (h *Health) Sanitize(value string) string { return h.sanitize(value) }
+
 func (h *Health) sanitize(value string) string {
-	if h.redact != nil {
+	if h != nil && h.redact != nil {
 		value = h.redact(value)
 	}
 	value = flow.RedactRunTokens(githubapp.Redact(value))
 	value = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
 			return ' '
 		}
 		return r
@@ -165,6 +180,31 @@ func (h *Health) sanitize(value string) string {
 		return string(runes[:300]) + "…"
 	}
 	return value
+}
+
+func (r *Reporter) TeamNotifyUnroutable(page *TeamNotifyUnroutable) {
+	if r == nil || r.health == nil {
+		return
+	}
+	if page == nil || page.Count == 0 {
+		r.update(func(loop *LoopStatus) { loop.Unroutable = nil })
+		return
+	}
+	copy := *page
+	copy.PRs = slices.Clone(page.PRs[:min(len(page.PRs), flow.TeamNotifyUnroutablePreviewLimit)])
+	if len(page.PRs) > len(copy.PRs) {
+		last := copy.PRs[len(copy.PRs)-1].PR
+		repo, number, _ := strings.Cut(last, "#")
+		value, _ := strconv.Atoi(number)
+		copy.Next, copy.Exhausted = &flow.PRCursor{Repo: repo, Number: value}, false
+	} else if page.Next != nil {
+		copy.Next = new(*page.Next)
+	}
+	for index := range copy.PRs {
+		row := &copy.PRs[index]
+		row.PR, row.Head, row.Base, row.Reason = r.sanitize(row.PR), r.sanitize(row.Head), r.sanitize(row.Base), r.sanitize(row.Reason)
+	}
+	r.update(func(loop *LoopStatus) { loop.Unroutable = &copy })
 }
 
 type reporterKey struct{}

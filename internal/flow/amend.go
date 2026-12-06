@@ -384,7 +384,7 @@ func (s *State) applyAmend(e Event) error {
 		it.Amend.Phase, it.Amend.Revision, it.Amend.Patch = "proposed", e.Seq, payload.Slices
 		it.Amend.ProposedBy, it.Amend.Source, it.Amend.Approver, it.Amend.RunID = e.Actor, payload.Source, payload.Approver, payload.RunID
 	case EvAmendApproved:
-		s.applyAmendPatch(it)
+		s.applyAmendPatch(it, e.Seq)
 		it.Amend, it.HoldsPlan = nil, false
 	case EvAmendCancelled:
 		it.withdrawnDecisions = it.Decisions
@@ -407,7 +407,7 @@ func (s *State) applyAmend(e Event) error {
 	return nil
 }
 
-func (s *State) applyAmendPatch(it *Item) {
+func (s *State) applyAmendPatch(it *Item, seq int64) {
 	firstAppend := len(it.Slices) + 1
 	for _, spec := range it.Amend.Patch {
 		if spec.Replaces == 0 {
@@ -424,7 +424,7 @@ func (s *State) applyAmendPatch(it *Item) {
 		id := it.Slices[position-1]
 		slice := s.Slices[id]
 		if slice == nil {
-			slice = &Slice{ID: id, ItemID: it.ID, Workstream: it.Workstream, Seq: position, Status: SliceQueued}
+			slice = &Slice{ID: id, ItemID: it.ID, Workstream: it.Workstream, Seq: position, Status: SliceQueued, planGen: it.planGen, createdSeq: seq}
 			s.Slices[id] = slice
 		}
 		slice.Title, slice.Repo, slice.Notes = spec.Title, spec.Repo, spec.Notes

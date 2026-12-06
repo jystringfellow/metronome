@@ -2,6 +2,7 @@ package instance
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,7 @@ func TestTeamRouteOutcomes(t *testing.T) {
 	good := `{"repo":"acme/third","team":"example","channel":"#example","mention":"@example"}`
 	body := `{"routes":[{"repo":"ACME/APP","gap":{"reason":"unavailable"}},{"repo":"acme/other","retry":{"reason":"later"}},` + good + `],"pr_routes":[{"pr":"acme/app#1","gap":{"reason":"missing owner"}},{"pr":"acme/app#2","retry":{"reason":"temporary"}}]}`
 	routes, byPR, err := ParsePathRouteReport([]byte(body), asked, prs)
-	if err != nil || len(routes) != 3 || routes[0].Repo != "acme/app" || routes[0].Gap != "unavailable" || routes[1].Retry != "later" || byPR["acme/app#1"][0].Gap != "missing owner" || byPR["acme/app#2"][0].Retry != "temporary" {
+	if err != nil || len(routes) != 3 || routes[0].Repo != "acme/app" || routes[0].Gap != "unavailable" || routes[1].Retry != "later" || byPR["acme/app#1"].Gap != "missing owner" || byPR["acme/app#2"].Retry != "temporary" {
 		t.Fatalf("%+v %+v %v", routes, byPR, err)
 	}
 	if routes, err := ParseRouteReport([]byte(`{"routes":[]}`), asked); err != nil || len(routes) != 0 {
@@ -72,5 +73,40 @@ func TestTeamOutcomeReasons(t *testing.T) {
 	raw = append(raw[:1], append([]byte{0xff}, raw[1:]...)...)
 	if _, _, ok := DecodeTeamOutcome(append(append([]byte(`{"id":"one","gap":{"reason":`), raw...), []byte(`}}`)...), "id"); ok {
 		t.Fatal("invalid UTF-8 accepted")
+	}
+}
+
+func TestPathRouteOutcomeKinds(t *testing.T) {
+	asked := map[string]bool{"acme/app": true}
+	prs := map[string]bool{}
+	for _, pr := range []string{"acme/app#1", "acme/app#2", "acme/app#3", "acme/app#4"} {
+		prs[pr] = true
+	}
+	kinds := []string{
+		`"teams":[{"team":"example","channel":"#example","mention":"@example"}]`,
+		`"unroutable":{"reason":"No owning team"}`,
+		`"gap":{"reason":"Ownership needs review"}`,
+		`"retry":{"reason":"Lookup unavailable"}`,
+	}
+	var entries []string
+	for index, kind := range kinds {
+		entries = append(entries, `{"pr":"acme/app#`+strconv.Itoa(index+1)+`",`+kind+`}`)
+	}
+	_, routes, err := ParsePathRouteReport([]byte(`{"routes":[],"pr_routes":[`+strings.Join(entries, ",")+`]}`), asked, prs)
+	if err != nil || len(routes) != 4 || len(routes["acme/app#1"].Teams) != 1 || routes["acme/app#2"].Unroutable == nil || routes["acme/app#3"].Gap != "Ownership needs review" || routes["acme/app#4"].Retry != "Lookup unavailable" {
+		t.Fatalf("combined outcomes: %+v, %v", routes, err)
+	}
+	for _, left := range kinds {
+		for _, right := range kinds {
+			for _, body := range []string{
+				`{"routes":[],"pr_routes":[{"pr":"acme/app#1",` + left + `,` + right + `}]}`,
+				`{"routes":[],"pr_routes":[{"pr":"acme/app#1",` + left + `},{"pr":"acme/app#1",` + right + `}]}`,
+			} {
+				repos, routes, err := ParsePathRouteReport([]byte(body), asked, prs)
+				if repos != nil || routes != nil || err == nil || err.Error() != "invalid team route report" {
+					t.Fatalf("accepted mixed or duplicate outcomes %s: %+v %+v %v", body, repos, routes, err)
+				}
+			}
+		}
 	}
 }
