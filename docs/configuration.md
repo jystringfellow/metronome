@@ -591,7 +591,8 @@ connector actor counts as a configured intake actor for applying source owner ch
   Names must be nonempty, trimmed, valid UTF-8, at most 256 bytes, free of controls, safe to display,
   and cannot start with `-`, contain `:` or `=`, match a transition name, or duplicate another name
   case-insensitively. This declaration does not enable mirroring: source `slice_type` parameters are
-  still rejected, and no children are created.
+  still rejected. Standalone `ado publish --slice-type` can create children; source parameter wiring
+  remains follow-up work.
   See [Azure publishing](intake.md#built-in-azure-devops-publisher) for flags and failure handling.
 - `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
   on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
@@ -638,3 +639,48 @@ items. Each publishing target has its own cursor and state. Changing the intake 
 Azure organization or project, or claim instance still shelves Ready items for the old target.
 Older paired GitHub logs are normalized on replay: existing items keep their intake provenance,
 and the original Project cursor and state are reused. No source re-save is needed.
+
+### Standalone Azure slice publishing
+
+`ado publish --slice-type TYPE` mirrors post-cutover slices one level below their parent; it requires a
+persistent publisher state file and a `publish --slice-lifecycle` feed. Choose exactly one of
+`--slice-since SEQ` (including explicit zero) and `--server-cutover` (positive per-record cutover).
+Creation must strictly follow cutover; older slices retain parent routing. `--max-children-per-item`
+defaults to 10, must be positive and counts across pages using `METRONOME_PUBLISH_ROUND`.
+`--board-url` (fallback `METRONOME_BOARD_URL`) optionally supplies a safe HTTP(S) board Hyperlink.
+State overrides use the existing per-type `--map`; explicit empty maps suppress child State writes,
+while absent `merged` falls back to `done`. PR links belong to the child; parent ownership effects stay
+on the parent. Stored source `slice_type` parameters are not enabled by these standalone flags.
+
+Active tags are `metronome:slice:INSTANCE:SLICE_ID:gN`; retirement swaps them to
+`metronome:slice-retired:INSTANCE:SLICE_ID:gN` without deleting children. Tags and children accumulate in
+ADO. Changing or removing slice type or `METRONOME_PUBLISHER_CONFIG` clears local mirroring, leaving
+previous children open with active markers. `METRONOME_PUBLISHER_ADOPTED_AWAY` names a JSON ref-to-sequence
+file for local departure pruning, including empty-input housekeeping. Tracked refs, pruning and record
+filtering share the adoption sequence watermark (zero for original-source work), preserving equality
+without requesting housekeeping forever. Departed records are acknowledged without fetching their ADO
+parents, so unavailable departed items do not block live items. Retired-marker lookups preserve rejected
+retirement-State evidence during deferred drains as well as direct lookups. Health persists configuration,
+tracked refs, pending work and fixed failures (`create_failed`, `create_ambiguous`, `create_forbidden`,
+`create_rate_limited`, `invalid_state`, `child_missing`, `ambiguous_marker`, `marker_elsewhere`,
+`lookup_failed`, `child_update_failed`, `retire_failed`) in loop summaries.
+
+Never-attempted creates superseded in the current page are canceled before draining; later-page
+supersession retires any attempted child. Unbound superseded or canceled history and retired-marker
+execution do not report `child_missing`; a visible retired marker also clears stale lookup and missing-child
+issues while preserving rejected-State evidence from tag-only retirement. Parent ownership effects still
+apply. Ambiguous creates remain lookup-only, including after send-back, and drain normally before
+current-page retirement runs in record order.
+A 100-operation cap counts pending, ambiguous and retained issues, with at most 20 issues and overflow
+counted separately. Informational issues yield space rather than causing queue saturation. A 240 KiB
+active-plan/state ceiling reserves headroom below 256 KiB for `queue_full`/`state_budget` diagnostics and
+completed progress; saturation holds the cursor. Parent writes reserve both intermediate ownership
+checkpoints with prior completion keys and final completion state before PATCHing, using JSON-escaped
+string sizes for the byte budget. Transient diagnostics are cleared before retrying a
+drain. Deferred work drains acknowledged updates before current-page records apply chronologically,
+and bound retries retain earlier PR links and titles alongside the latest State. A rejected dropped
+State can complete retirement through a tag-only PATCH while retaining its `invalid_state` health issue. Recover non-destructively by draining after a hold or
+pruning multiple items through AdoptedAway before replay. Removing slice type is a destructive escape
+hatch that discards mirroring for the blocked page, leaves remote children open and does not solve the
+single-sequence 240 KiB ceiling. Live POST/WIQL behavior and the crash-plus-WIQL-lag residual are
+**Unverified**. See [slice children](intake.md#opt-in-slice-children) for routing, retries and recovery details.

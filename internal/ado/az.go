@@ -64,7 +64,7 @@ func runAZ(ctx context.Context, args ...string) ([]byte, error) {
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && ctx.Err() == nil {
-			return nil, newAZExit(exit.ExitCode(), classifyAZStatus(stderr.data))
+			return nil, newAZExit(exit.ExitCode(), classifyAZInvocationStatus(stderr.data, args))
 		}
 		return nil, errors.New("az failed to start or was canceled")
 	}
@@ -83,9 +83,29 @@ func (b *azStderr) Write(p []byte) (int, error) {
 
 // Match HTTP diagnostics, never arbitrary exit codes or unrelated digit strings.
 var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+(403|429|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
+var azCreateHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+(4[0-9]{2}|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
 
-func classifyAZStatus(data []byte) int {
-	matches := azHTTPStatus.FindAllSubmatch(data, -1)
+func classifyAZStatus(data []byte) int { return classifyHTTPStatus(data, azHTTPStatus) }
+
+// Only creation needs definite rejection codes beyond the legacy 403/429 classification.
+func classifyAZInvocationStatus(data []byte, args []string) int {
+	resource, method := "", ""
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--resource" {
+			resource = args[i+1]
+		}
+		if args[i] == "--http-method" {
+			method = args[i+1]
+		}
+	}
+	if resource == "workitems" && method == "POST" {
+		return classifyHTTPStatus(data, azCreateHTTPStatus)
+	}
+	return classifyAZStatus(data)
+}
+
+func classifyHTTPStatus(data []byte, pattern *regexp.Regexp) int {
+	matches := pattern.FindAllSubmatch(data, -1)
 	status := 0
 	for _, match := range matches {
 		for _, group := range match[1:] {
@@ -116,7 +136,7 @@ type azExitError struct {
 
 func newAZExit(exitCode, statusCode int) *azExitError {
 	message := fmt.Sprintf("exit status %d", exitCode)
-	if statusCode != 0 {
+	if statusCode == 403 || statusCode == 429 {
 		message += fmt.Sprintf(" (HTTP %d)", statusCode)
 	}
 	return &azExitError{message: message, ExitCode: exitCode, StatusCode: statusCode}
@@ -164,7 +184,7 @@ func (az AZ) invoke(ctx context.Context, org, project, resource string, route, q
 		if errors.As(err, &classified) {
 			classified = newAZExit(classified.ExitCode, classified.StatusCode)
 		} else if errors.As(err, &exit) {
-			classified = newAZExit(exit.ExitCode(), classifyAZStatus(exit.Stderr[:min(len(exit.Stderr), maxAZStderr)]))
+			classified = newAZExit(exit.ExitCode(), classifyAZInvocationStatus(exit.Stderr[:min(len(exit.Stderr), maxAZStderr)], args))
 		}
 		if classified != nil {
 			status = classified.Error()

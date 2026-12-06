@@ -255,14 +255,61 @@ pills and slices and asks as inset bordered list cards.
   ownership still applies. Later snapshots without an exclusion reconcile missing refs normally.
 - ADO profiles may declare allowed child types in `slice_types`; other connector kinds reject it.
   Entries follow work-item-type validation and are case-insensitively unique. This declaration prepares
-  mirroring only: source `slice_type` parameters and child writes remain disabled.
+  mirroring configuration: source `slice_type` parameters remain disabled. Standalone
+  `ado publish --slice-type` enables child writes as described below.
 - ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
   omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
   clear them. Failed `az` calls classify HTTP 403/429 with fixed codes and bounded stderr capture without
   exposing stdout, stderr or credentials in errors. Child-only State lookup uses the selected map as a full
   replacement and falls back from `merged` to `done` only when `merged` is absent. Explicit empty mappings
-  disable writes. Parent State lookup is unchanged. These helpers do not enable child writes; live ADO
-  behavior remains Unverified.
+  disable writes. Parent State lookup is unchanged; live ADO behavior remains Unverified.
+- Standalone ADO child publishing: `--slice-type TYPE` requires persisted state, a `--slice-lifecycle`
+  feed and exactly one of `--slice-since SEQ` (explicit zero allowed) or `--server-cutover`. Validate the
+  entire batch before any ADO call: positive generation/creation sequence, valid `I1.1` slice identity,
+  and positive server cutover in server mode. Only creation strictly after cutover mirrors; older slice
+  execution and PRs keep parent routing. `--max-children-per-item` is positive, defaults to 10 and counts
+  create attempts across pages by `METRONOME_PUBLISH_ROUND` (per invocation if unset). `--board-url`,
+  falling back to `METRONOME_BOARD_URL`, optionally adds a safe HTTP(S) board Hyperlink.
+  Children have a 255-rune title, Hierarchy-Reverse parent and active generation tag
+  `metronome:slice:INSTANCE:SLICE_ID:gN`. Project-scoped `@project` WIQL looks up active and retired tags
+  before POST, with exact client-side matching. Active matches bind; retired matches suppress replay;
+  `ambiguous_marker` and `marker_elsewhere` forbid POST and candidate writes. An uncertain create stores
+  `create_ambiguous` and a pre-POST durable lookup-only fence; absent lookups never authorize another POST.
+  HTTP 403/429 hold creates (`create_forbidden`/`create_rate_limited`); definite rejection reports
+  `create_failed`. Invalid child State and missing child report `invalid_state` and `child_missing` without
+  parent fallback. Other retries report `lookup_failed`, `child_update_failed` or `retire_failed`.
+  Issues persist in health and loop summaries while other work continues. Child State uses per-type maps
+  with absent-only merged-to-done fallback; PRs belong only to children. Parent claims, assignments,
+  takeovers, claim release and parent-level States remain on parents. Child claim release writes State
+  only when mapped. `slice_updated` edits bound or pending titles; deferred creates coalesce States/PRs.
+  After config/departure housekeeping and before draining, current-page supersession cancels every matching
+  never-attempted create. Unbound superseded history and retired-marker execution do not report
+  `child_missing`; parent ownership effects still apply. Bound and ambiguous work drains normally before
+  current-page retirement runs in record order. Later-page supersession cannot cancel an earlier POST. It retires the child to
+  mapped dropped State and swaps to `metronome:slice-retired:INSTANCE:SLICE_ID:gN`, never deleting it.
+  Invisible uncertain creates remain lookup-only retirement work, independently of later generations.
+  ADO tags and children grow over time. Completed retirements, item done/drop and adopted-away departures
+  prune local work; a newly rejected retirement State remains a health issue after tag-only retirement.
+  Tracking, departure pruning and record filtering consistently use adoption sequence, not slice creation.
+  Departed records are acknowledged without fetching their parents, so unavailable departed items do not
+  block live work. Both direct and deferred retired-marker lookups preserve rejected-State evidence.
+  Deferred work drains previously acknowledged updates before current-page records apply chronologically;
+  bound retries retain all coalesced State/title/PR updates. Transient saturation diagnostics are removed
+  before retrying a drain so diagnostic headroom cannot prevent space-freeing progress. Changing/removing slice type or configuration clears local mirroring, leaving previous
+  remote children open with active markers; empty-input cleanup makes no ADO calls for that cleanup.
+  Health tracks config (environment identity or slice type), refs, pending operations and issues. Pending,
+  ambiguous and retained issues share a 100-operation cap; at most 20 issues are retained, with overflow
+  counted and informational issues yielding space. Whole state, including Items/Completed/health and both
+  possible create outcomes, is checked against 240 KiB before external work. Parent ownership reservations
+  cover both the intermediate checkpoint with old completion keys and the final completed record,
+  comparing string sizes after JSON escaping. A retired-marker lookup clears stale lookup and missing-child
+  issues while preserving rejected-State evidence from a tag-only retirement. Saturation saves completed
+  progress and queue_full/state_budget within the 256 KiB limit and exits nonzero with cursor held. Drain
+  queues or prune multiple departed items before replay for non-destructive recovery; removing slice type
+  destructively discards mirroring on the blocked page. The single-sequence/irreducible active-set ceiling
+  remains 240 KiB. Predecessor links and stored source wiring are follow-ups. Live POST/WIQL and the narrow
+  acceptance/crash/checkpoint plus WIQL-indexing-lag residual remain **Unverified**; fixtures are not live
+  evidence. See [slice children](docs/intake.md#opt-in-slice-children).
 - Item ownership on leaving Ready: each workstream defaults to `owner_on_claim: keep`. With `driver`, a
   planning claim uses the assigner, or the signed-in claimant if there is no assignment. `plan start`
   uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
@@ -321,8 +368,8 @@ pills and slices and asks as inset bordered list cards.
   Successfully committed issues and overflow appear immediately and persist across clean rounds until
   cleared. Fixed-format per-slice and invalid-State stderr warnings are redacted before bounded summaries.
   See [the publisher contract](docs/intake.md) for fields, cleanup and existing failure semantics.
-  These hooks do not enable ADO slice configuration or child writes; publisher state limits and completed
-  bookkeeping remain unchanged.
+  These hooks support standalone ADO child publishing; stored source `slice_type` wiring remains follow-up
+  work. Completed-record replay remains unchanged; child state uses the bounded contract below.
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
