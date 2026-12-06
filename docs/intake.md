@@ -511,7 +511,8 @@ The named workstream must exist. Each name has a durable cursor scoped to that w
 starts at the beginning of the log. Use one running command per name; a concurrent cursor advance is
 rejected, but commands may already have made external changes. The service hands the publisher transitions
 in batches of at most `--batch` (default 100, range 1–1000), except that transitions from one event are never
-split across batches. One round drains available batches and never invokes a command for an empty batch.
+split across batches. One round drains available batches. Ordinary empty batches do not invoke a command; publishers
+with stored health can request the idle housekeeping described below.
 Without `--every`, or with `--every 0`, it runs once. A positive interval runs immediately and periodically
 until interrupted. Do not use `--request-id`.
 
@@ -596,6 +597,67 @@ pair's intake target, restricted to departures after the pair's cursor. The chil
 a JSON file at `METRONOME_PUBLISHER_ADOPTED_AWAY` (empty when absent). Before processing the batch, use the
 map to retire only matching obsolete pending targets whose recorded sequences precede the departure. Use the
 same entity identity as normal transition handling and persist cleanup even if a later transition fails.
+Stored source metadata records `slice_mirror_since` when a nonempty `slice_type` is first recorded or
+when that type or either target changes. Unrelated edits preserve it; removing the type clears it.
+Publishers opt into slice lifecycle records with `--slice-lifecycle` on standalone `metronome publish`,
+or `?slice_lifecycle=1` on either batch route:
+
+- `/v1/workstreams/{name}/publishers/{publisher}/batch`
+- `/v1/workstreams/{name}/sources/{loop}/publisher/batch` (in-process loops only)
+
+An absent or empty query value keeps legacy behavior; other nonempty values are invalid. Without opt-in,
+lifecycle records are filtered before pagination and all new metadata is omitted. Page sizes, `more`,
+cursors and original records stay unchanged. Records sharing an event sequence are never split.
+
+Approval emits `slice_created` in slice order before `executing`. Adoption emits `slice_created`,
+`adopted`, then `executing`. Amendments emit all appended creations before `slice_updated` for replaced
+slices whose title or predecessors changed; notes-only edits emit no update. Withdrawal emits
+`slice_superseded` in withdrawn slice order before the item's `planning` or `ready` transition.
+Every slice record carries `plan_gen` and `slice_created_seq`. Replacements preserve both; appended slices
+use the current generation and amend sequence. Replanning increments the generation even when IDs are reused.
+Creations and updates also carry `slice_title`, `slice_after` (predecessor IDs) and `slice_after_seq`
+(predecessor ID to original creation sequence); empty values are omitted. `superseded: true` marks
+any slice record for a missing slice or an older generation.
+
+Paired batches with a positive stored mirror cutover report `slice_cutover`, the maximum of
+`slice_mirror_since` and the item's source adoption sequence. Standalone batches leave it zero (omitted).
+Only slices with `slice_created_seq > slice_cutover` qualify for future paired child mirroring;
+older slices remain pre-cutover and keep routing to the parent. These are generic metadata and hooks:
+ADO `slice_type` configuration and child writes are not enabled by this slice. Changing or removing a future
+mirroring configuration does not change intake/publish targets or Ready items. Children already created under
+an old configuration remain open with their active markers; they are not automatically retired.
+
+Every publisher invocation in a round receives the same fresh `METRONOME_PUBLISH_ROUND`; the next round
+gets a new value. Config-aware loops also provide `METRONOME_PUBLISHER_CONFIG`, including an explicitly
+empty desired config. Inherited values cannot override these variables. The optional `metronome_health`
+object in opaque publisher state has this shape:
+
+```json
+{"metronome_health":{"has_pending":true,"config":"example-config","tracked_refs":{"ACME-1":42},"issues":[{"key":"I1.1","code":"pending","summary":"Waiting for a dependency"}],"issues_overflow":0}}
+```
+
+An empty first page permits at most one invocation with empty stdin when `has_pending` is true,
+a checked nonempty stored `config` differs from the desired config, or an `adopted_away` departure
+strictly exceeds the same ref's `tracked_refs` sequence. Equal, older and untracked departures do not
+trigger cleanup. Missing or malformed health requests no work. A round processing nonempty pages does
+not add an idle drain. Housekeeping can save valid state but never advances the cursor; clearing pending
+work, config or tracked refs stops subsequent invocations for that cause.
+
+Persisted `issues` and `issues_overflow` appear in the same successful round's loop summary and stay visible
+on later clean rounds until the publisher clears them. Overflow without an issue is visible too.
+Publishers clear issues when resolved, including successful create/link, merge, withdrawal, item completion
+or drop, departure, and configuration change/removal as applicable. Fixed-format stderr warnings
+`slice <id>: ...` and `AB#<id>: slice <id>: ...` are captured alongside invalid-State warnings.
+Summaries redact secrets before truncating and retain bounded Unicode text. Invalid state, command failure,
+interruption and optimistic cursor conflicts retain the existing failure and partial-state rules.
+
+The publisher state limit remains 256 KiB and built-in completed-record bookkeeping is unchanged.
+Future child mirroring uses a 240 KiB soft budget. Queue saturation can drain automatically when holds lift;
+multi-item budget recovery can prune departed bindings while holding the cursor and preserving completed
+progress. If a single sequence or irreducible active set exceeds that budget, removing `slice_type` is a
+destructive escape hatch: it clears mirroring state and discards unprocessed mirroring on the blocked page
+so the cursor can advance. This slice does not implement those provider-specific queues or recovery paths.
+
 Custom publishers using a GitHub App get read-only tokens by default; publishers that write must set
 `github_permissions: write` or pass `--github-permissions write`.
 

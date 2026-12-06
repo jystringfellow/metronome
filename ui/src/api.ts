@@ -8,8 +8,17 @@ type Counts = Record<Lowercase<Stage>, number>;
 export type Gate = { approval?: string; human_from_tier?: number };
 export type Member = { actor: string; file: boolean; runtime: boolean; active: boolean; reason: string };
 export type Workstream = { name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
+export type UnroutablePR = { pr: string; head: string; base: string; reason: string };
+export type TeamNotifyUnroutable = { count: number; prs: UnroutablePR[]; next?: { repo: string; number: number }; exhausted: boolean };
 export type Loop = { workstream?: string; kind: string; target?: string; stage?: string; state: string;
-  running?: boolean; last_run_at?: string; last_error?: string; summary?: string; failing_since?: string; stopped_at?: string; merge_holds?: number };
+  running?: boolean; last_run_at?: string; last_error?: string; summary?: string; failing_since?: string; stopped_at?: string; merge_holds?: number; unroutable?: TeamNotifyUnroutable };
+
+export async function readUnroutable(after: NonNullable<TeamNotifyUnroutable['next']>, signal: AbortSignal): Promise<TeamNotifyUnroutable> {
+  const query = new URLSearchParams({ after: `${after.repo}#${after.number}` });
+  const response = await fetch(`/v1/team-notify/unroutable?${query}`, { credentials: 'same-origin', cache: 'no-store', signal });
+  if (!response.ok) throw new Error('Could not load unroutable PRs');
+  return response.json();
+}
 
 export type MergeHold = { repo: string; pr_number: number; head_sha: string; waits_on_pr: number;
   waits_on_slice: string; reason: string; held_at: string; expires_at: string };

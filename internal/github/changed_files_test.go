@@ -141,13 +141,13 @@ func TestPRChangedFilesEncodedByteCapAcrossPages(t *testing.T) {
 func TestNumberedPRRouteMetadata(t *testing.T) {
 	reader := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		fields := strings.Split(args[len(args)-1], ",")
-		if !slices.Contains(fields, "baseRefOid") || !slices.Contains(fields, "changedFiles") {
+		if !slices.Contains(fields, "baseRefOid") || !slices.Contains(fields, "baseRefName") || !slices.Contains(fields, "changedFiles") {
 			t.Fatalf("missing route fields: %v", args)
 		}
-		return []byte(`{"number":7,"headRefOid":"head","baseRefOid":"base","changedFiles":0}`), nil
+		return []byte(`{"number":7,"headRefOid":"head","baseRefOid":"base","baseRefName":"main","changedFiles":0}`), nil
 	}}
 	pr, err := reader.PR(t.Context(), "acme/app", 7)
-	if err != nil || pr.HeadSHA != "head" || pr.BaseSHA != "base" || pr.ChangedFiles == nil || *pr.ChangedFiles != 0 {
+	if err != nil || pr.HeadSHA != "head" || pr.BaseSHA != "base" || pr.BaseRef != "main" || pr.ChangedFiles == nil || *pr.ChangedFiles != 0 {
 		t.Fatalf("numbered PR: %+v (%v)", pr, err)
 	}
 	missing, err := ParsePR("acme/app", []byte(`{"number":7}`))

@@ -170,3 +170,23 @@ func TestPublisherPeriodicRetryAndCancel(t *testing.T) {
 		t.Fatal(batch, err)
 	}
 }
+
+func TestPublisherSliceLifecycleFlag(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "intake", "--workstream", "default", "--", "echo", `{"items":[{"ref":"ACME-1","title":"Example","owner":"pat","slices":[{"title":"Slice","repo":"acme/app"}]}]}`)
+	e.ok("pat", "plan", "start")
+	e.ok("pat", "plan", "approve", "I1")
+	for _, lifecycle := range []bool{false, true} {
+		name := "legacy"
+		args := []string{"publish", "--workstream", "default", "--batch", "1"}
+		if lifecycle {
+			name = "lifecycle"
+			args = append(args, "--slice-lifecycle")
+		}
+		args = append(args, "--name", name, "--", "cat")
+		out := e.ok("pat", args...)
+		if strings.Contains(out, `"transition":"slice_created"`) != lifecycle || strings.Contains(out, `"slice_created_seq":`) != lifecycle {
+			t.Fatal(out)
+		}
+	}
+}

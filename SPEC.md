@@ -157,7 +157,10 @@ workstream's own value wins, then any instance-wide default for that field, then
 This includes runtime-created workstreams and the implicit `default`. Setting a field pins it even if it
 already has that effective value; `workstream set NAME --inherit FIELD,...` clears the named overrides.
 Instance defaults come from the instance file's `workstream_defaults`, apply on restart, and have no
-runtime API or event. File declarations reapply their overrides at restart. Startup application holds
+runtime API or dedicated event. Live-eligible `slice_claimed` events snapshot effective review settings at
+claim time, so changed defaults on restart do not alter an already-claimed run's live review scope.
+Legacy claims without the snapshot retain replay-time inheritance. File declarations reapply their overrides
+at restart. Startup application holds
 Release admission until the first tick after startup completes, whether scheduled, explicit, or implicit
 before a command.
 The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, `defaults`, or `built_in`
@@ -276,6 +279,28 @@ pills and slices and asks as inset bordered list cards.
   across a return to the same source. Notion uses the page identity and departure sequence to retire an
   older pending status write before other records run. Adoption does not cancel in-flight writes or
   filter standalone publish streams. See [migration steps](docs/intake.md#migrate-open-items-to-a-stored-source).
+- Stored source replay records `slice_mirror_since` at the source event enabling a nonempty `slice_type`
+  or changing that type or either target. Unrelated edits retain the sequence; removing the type clears it.
+- Publisher batches may opt into slice lifecycle records with `slice_lifecycle=1` (standalone CLI:
+  `--slice-lifecycle`). The original feed and pagination remain the default. Slice identity consists
+  of a plan generation and creation sequence; amendments preserve identity of replacements. New slices
+  carry title and predecessor identities. Creations precede execution (and adoption); amendments emit
+  appended creations before changed replacements, and withdrawal supersedes slices before item status.
+  Legacy filtering happens before pagination, omitting all new metadata. Opted-in batches mark missing
+  or older-generation slices superseded. Paired cutover is the maximum of a positive stored source
+  cutover and item adoption; standalone cutover stays zero. Creation must strictly follow cutover to
+  qualify for future child mirroring. See
+  [the publisher contract](docs/intake.md) for lifecycle ordering and cutover annotations.
+- Publisher health may request empty-input housekeeping once per idle round with no cursor advance.
+  The generic `metronome_health` envelope requests work through `has_pending`, a checked nonempty
+  changed `config`, or `tracked_refs` older than a matching `adopted_away` departure. Ordinary empty
+  publishers run no subprocess, and nonempty rounds add no idle drain. Every page receives the same fresh
+  `METRONOME_PUBLISH_ROUND`; config-aware invocations also receive `METRONOME_PUBLISHER_CONFIG`.
+  Successfully committed issues and overflow appear immediately and persist across clean rounds until
+  cleared. Fixed-format per-slice and invalid-State stderr warnings are redacted before bounded summaries.
+  See [the publisher contract](docs/intake.md) for fields, cleanup and existing failure semantics.
+  These hooks do not enable ADO slice configuration or child writes; publisher state limits and completed
+  bookkeeping remain unchanged.
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
@@ -369,6 +394,10 @@ pills and slices and asks as inset bordered list cards.
   read fails, it matches by PR head alone rather than using the PR's reported base SHA. GitHub's request
   guards the PR head, not the observed base. An in-flight, unrefused attempt recorded without a base
   matches any base at the same PR head until rework or refusal resolves the wait, or the PR head moves.
+  Before recording an update or rerun intent, a failed board read prevents the action. After the intent
+  is acknowledged, a failed board read is reported but the GitHub action and any resulting rework
+  proceed; a successful read proving changed state still prevents them. Fail-safe merge-ask withdrawals
+  need no further board read: the tracker conditions them on the recorded PR head and ask ID.
   A 422 queues rework; accepted or unknown results wait for the head to move, then normally rework after
   15 minutes using the attempt's recorded base and ordinal without assuming acceptance. After terminal
   rework, a same-head resubmission does not retry or queue another timeout while the base is unreadable
@@ -587,6 +616,9 @@ for replanning, not active answers on the board or in MCP; this history retires 
   by the cap separately. The rework event keeps a second bounded page for the same PR. Runners can reply
   using IDs from either stored page; only explicitly reported entries receive a reply on page two. If the
   submitted head is unchanged, pending replies are posted as unaddressed and no threads are resolved.
+  Claims eligible for live feedback persist their effective review settings; legacy claims without the snapshot
+  retain replay-time resolution of inherited defaults. Unknown reply IDs reject submission without recording replies,
+  listing at most 20 unknown IDs in submission order with quoted tokens capped at 100 bytes and a remaining count.
 - Replies clear only their run's commands, even for a shared thread. Submit clears carried commands without an
   entry; other run closes release ownership. Approval and merge clear uncarried commands. A fix outside a run
   clears only uncarried commands present when a command-triggered rework started. Other rework preserves them.
@@ -610,7 +642,14 @@ for replanning, not active answers on the board or in MCP; this history retires 
   incomplete parts. The poller does not post this note for a merged slice or a done item. Reports apply only to the
   current PR generation (repo, number, head SHA and when the head was first seen). Each part is ordered by its
   own observation time: a complete read clears that part, and a part not attempted leaves its previous
-  observation alone. The note raises or withdraws no ask, adds no event, and does not change slice status or
+  observation alone. The poller sends a review-read request only when any attempted part has new or
+  changed incomplete counts (read, total or threads) or reason, or when a visible incomplete part clears.
+  That request includes all attempted parts, including unchanged and complete parts; observation
+  timestamps alone do not cause a post.
+  With concurrent pollers, an older delayed incomplete observation can become visible after another
+  poller observed completion while no note was present. It remains until the first later eligible round
+  that both observes that part complete and sees the note; unattempted parts are left alone.
+  The note raises or withdraws no ask, adds no event, and does not change slice status or
   the poller's existing error reporting. It is lost on server restart until the next poll reports incomplete
   data again.
 
@@ -665,16 +704,33 @@ Humans are a flag and an inbox, not a stage.
   not prove the stage was reached after the cutoff. The staged loop revisits PRs while a receipt
   can be owed and retries undurable receipts before issuing new ones.
   `route_paths: true` requires `route_command` and also opts into staged mode. The private router input
-  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON). A capped list is
+  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON),
+  accompanied by the base branch name, registered workstream, linked item ID, ref, effective owner
+  and source owner (empty when defaulted), as `base_ref`, `workstream`, `item`, `ref`, `owner`,
+  and `source_owner`, always present. Unlinked PRs have empty `ref`, `owner` and `source_owner`. A missing
+  or changed base branch name on confirmation skips the PR; matching durable markers remain keyed
+  by the revision SHA pair, so retargeting to another branch at the same SHA may not trigger routing.
+  A capped list is
   marked truncated only when filenames remain. A short final page below `changedFiles` is incomplete
   even if it fits the byte cap exactly. An incomplete uncapped read, a failed or malformed
   page (including a duplicated filename), or a change to either head or base on the recheck skips
   the PR without carry.
   A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
-  with up to ten distinct teams, each with its own identity cutoff and configured stages. A report
-  that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
-  marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
-  team names; a matching marker without an owed reached stage avoids the files read and lookup.
+  with one to ten distinct teams, each with its own identity cutoff and configured stages, or an
+  explicit unroutable reason (1–256 UTF-8 bytes without surrounding whitespace, control characters,
+  Unicode line separators or run tokens). `routes` remains required even when empty. An explicit
+  unroutable outcome records zero teams. A report that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
+  marker or cursor state. The durable `pr_routed` fact stores the PR, revision pair and eligible
+  team names or an optional unroutable reason; a matching marker without an owed reached stage avoids the files read and lookup.
+  Loop health exposes up to 20 active unroutable PRs, with the last routed revision pair and reason.
+  A failed reroute retains the previous marker and shows its provenance while the loop is failing.
+  Observed close or merge removes the PR from the active preview. The board, CLI and
+  `GET /v1/team-notify/unroutable` page through overflow from durable state, within the discovery scope.
+  The endpoint uses board authentication, including board sessions and configured anonymous reads,
+  and refuses run tokens.
+  Reasons are persisted verbatim in `pr_routed`, readable through `/v1/events` without board
+  redaction. Board/health displays sanitize each reason and allow anonymous readers when configured;
+  routers must never include secrets, file paths or private destinations in reasons.
   Routing adds at most three file pages and one confirmation PR read per PR, with one shared router
   invocation per round that needs a lookup.
   Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly
@@ -692,6 +748,12 @@ Humans are a flag and an inbox, not a stage.
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID, including
   when an undurable receipt causes the same ID to be reissued after restart.
+  Both legacy and staged notices include `title`, `author`, `author_is_bot`, `item_owner`, `source_owner`,
+  and `head_sha`, empty or false when unknown. The title and author describe the PR; real `gh` bot logins
+  such as `app/example-bot` are preserved, the bot flag also recognizes `[bot]` suffixes, and the missing-author
+  sentinel `app/` maps to empty/false. Owners are the current tracker owner and last source-reported owner,
+  carried within the existing candidate budget (oversized candidates are skipped). Legacy heads pass through;
+  staged heads are validated. `stage` and `thread` remain staged-only.
   `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
   `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.
@@ -1138,9 +1200,12 @@ Bundle layers (kind, resolver rank in parentheses):
 - Review feedback: page one stores up to 100 entries at 8 KiB of text each; page two stores up to 100 more
   at 1,000 runes each, including the truncation suffix. The rework event stores both pages and counts the
   remainder. When there is unstored feedback, brief pages 3 and up read it live from GitHub using claim-time
-  eligibility and the rework-time cutoff. Unresolved threads can predate the PR's first observation;
+  eligibility, review settings persisted at claim, and the rework-time cutoff. Legacy claims without settings
+  retain the fallback to replay-time settings, including inherited defaults. Activity and permissions remain live.
+  Unresolved threads can predate the PR's first observation;
   live conversation comments and review bodies cannot. Submit verifies replies to live entries with
-  a fresh GitHub read and records only the entry metadata needed to post them.
+  a fresh GitHub read and records only the entry metadata needed to post them. Unknown-ID errors display at most
+  20 quoted IDs, each at most 100 bytes including escapes, and the count of further unknown IDs.
 - Plan and slice: approved plan, this slice's scope, acceptance criteria, out of scope. Authored (rank 3). Owned by the plan approver.
 - Repo guidance: AGENTS.md, repo skills, conventions files, code owners. Authored (rank 2). Read at the default branch tip. Owned by the repo team.
 - Related work: dependency map, linked PRs, prior decisions, past review findings. Generated (rank 5).
