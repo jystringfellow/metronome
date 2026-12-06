@@ -1,0 +1,705 @@
+package ado
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
+)
+
+type slicePublisher struct {
+	az         AZ
+	ctx        context.Context
+	o          PublishOptions
+	state      publishState
+	durable    publishState
+	types      workItemTypes
+	out, notes io.Writer
+	hold       bool
+	counts     map[string]int
+}
+
+func lifecycle(t string) bool {
+	return t == flow.TransitionSliceCreated || t == flow.TransitionSliceUpdated || t == flow.TransitionSliceSuperseded
+}
+func (o PublishOptions) mirrored(r flow.Transition) bool {
+	cutover := o.SliceSince
+	if o.ServerCutover {
+		cutover = r.SliceCutover
+	}
+	return r.SliceID != "" && r.SliceCreatedSeq > cutover
+}
+func workFor(r flow.Transition) sliceWork {
+	return sliceWork{Ref: r.Ref, ItemID: r.ItemID, SliceID: r.SliceID, Gen: r.PlanGen, Created: r.SliceCreatedSeq, Adopted: r.AdoptedSeq}
+}
+
+func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishState, input io.Reader, out, notes io.Writer) error {
+	if o.StateFile == "" {
+		return fmt.Errorf("--slice-type requires METRONOME_PUBLISHER_STATE")
+	}
+	if !ValidSliceType(o.SliceType) || o.ServerCutover == o.SliceSinceSet || o.SliceSince < 0 || o.MaxChildrenPerItem < 0 {
+		return fmt.Errorf("--slice-type requires exactly one of --server-cutover and --slice-since and a positive cap")
+	}
+	if o.MaxChildrenPerItem == 0 {
+		o.MaxChildrenPerItem = 10
+	}
+	if err := ValidateBoardURL(o.BoardURL); err != nil {
+		return err
+	}
+	var records []flow.Transition
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		var r flow.Transition
+		if err := json.Unmarshal(scanner.Bytes(), &r); err != nil {
+			return fmt.Errorf("transition: %w", err)
+		}
+		if r.Seq <= 0 || r.ItemID == "" || r.Ref == "" || r.Transition == "" {
+			return fmt.Errorf("transition needs seq, item_id, ref and transition")
+		}
+		if r.SliceID != "" || lifecycle(r.Transition) {
+			if !validSliceID(r.SliceID) {
+				return fmt.Errorf("invalid SliceID")
+			}
+			if r.PlanGen <= 0 || r.SliceCreatedSeq <= 0 {
+				return fmt.Errorf("slice metadata requires --slice-lifecycle")
+			}
+			if o.ServerCutover && r.SliceCutover <= 0 {
+				return fmt.Errorf("--server-cutover requires positive slice cutover from --slice-lifecycle")
+			}
+		}
+		if github.KnownTransition(r.Transition) || lifecycle(r.Transition) {
+			records = append(records, r)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	config := o.Config
+	if !o.ConfigSet && config == "" {
+		config = o.SliceType
+	}
+	if state.SliceType != o.SliceType || state.Config != config {
+		// An empty tracking envelope can still carry this round's completed creates.
+		var round *sliceRound
+		if state.SliceType == "" && state.Config == "" && state.MetronomeHealth == nil && len(state.Slices)+len(state.Pending)+len(state.Ambiguous) == 0 && state.Round != nil && state.Round.ID == o.RoundID {
+			round = state.Round
+		}
+		state.resetMirror()
+		state.Round = round
+	}
+	state.initMirror(o)
+	// Diagnostics may use the emergency headroom; remove them before admitting a drain.
+	state.Failure = ""
+	state.clearIssue("", "queue_full")
+	state.clearIssue("", "state_budget")
+	for ref, seq := range o.AdoptedAway {
+		state.prune(ref, seq)
+	}
+	// Cancel before any drain, including work deferred on a previous page or round.
+	canceled := map[string]bool{}
+	for _, r := range records {
+		if r.Transition == flow.TransitionSliceSuperseded {
+			key := workFor(r).key()
+			if w, ok := state.Pending[key]; ok {
+				if !w.Retire && !w.LookupOnly && w.ID == 0 {
+					delete(state.Pending, key)
+					state.clearIssue(key, "")
+					canceled[key] = true
+				}
+			}
+		}
+	}
+	p := &slicePublisher{az: az, ctx: ctx, o: o, state: state, durable: clonePublishState(state), types: workItemTypes{}, out: out, notes: notes, counts: map[string]int{}}
+	// Commit local cleanup before reads, then initialize the working envelope as needed.
+	if err := p.commit(); err != nil {
+		return err
+	}
+	p.state.initMirror(o)
+	if o.RoundID != "" {
+		p.counts = p.state.Round.Counts
+	}
+	keys := make([]string, 0, len(p.state.Pending)+len(p.state.Ambiguous))
+	for key := range p.state.Pending {
+		keys = append(keys, key)
+	}
+	for key := range p.state.Ambiguous {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		w, ok := p.state.Pending[key]
+		if !ok {
+			w = p.state.Ambiguous[key]
+			w.LookupOnly = true
+		}
+		if err := p.apply(w); err != nil {
+			return err
+		}
+		if err := p.commit(); err != nil {
+			return err
+		}
+	}
+	var ids []int
+	seen := map[int]bool{}
+	for _, r := range records {
+		if !p.state.completed(r) {
+			id := workItemID(r.Ref)
+			if id > 0 && !seen[id] {
+				ids = append(ids, id)
+				seen[id] = true
+			}
+		}
+	}
+	parents, err := az.WorkItems(ctx, o.Org, o.Project, ids)
+	if err != nil {
+		return err
+	}
+	byID := map[int]WorkItem{}
+	for _, item := range parents {
+		byID[item.ID] = item
+	}
+	for _, r := range records {
+		if p.state.completed(r) {
+			continue
+		}
+		p.state.initMirror(o)
+		w := workFor(r)
+		if departure := o.AdoptedAway[r.Ref]; departure > r.AdoptedSeq {
+			p.state.complete(r)
+			if err := p.commit(); err != nil {
+				return err
+			}
+			continue
+		}
+		item := byID[workItemID(r.Ref)]
+		if item.ID == 0 || !strings.EqualFold(item.Project, o.Project) {
+			p.state.complete(r)
+			if err := p.commit(); err != nil {
+				return err
+			}
+			continue
+		}
+		// Reserve bookkeeping before a parent or child external write.
+		candidate := clonePublishState(p.state)
+		post := o.mirrored(r)
+		parentEffect := !post || r.SliceID == "" || r.Transition == "claimed" || r.Transition == "adopted" || r.Transition == flow.TransitionClaimReleased
+		if releasing(r.Transition) && r.SliceID == "" {
+			candidate.prune(r.Ref, 0)
+		} else if !lifecycle(r.Transition) && parentEffect && !releasing(r.Transition) {
+			parentEntry := candidate.Items[r.Ref]
+			if r.AdoptedSeq > 0 && r.AdoptedSeq != parentEntry.AdoptedSeq {
+				parentEntry = publishedItem{AdoptedSeq: r.AdoptedSeq}
+			}
+			takeover := !parentEntry.Taken && parentEntry.Assigned == "" && r.Takeover != nil && includesFold(o.TakeAssigned, r.Takeover.Assignee)
+			reserveString := func(old, next string) string {
+				if len(old) > len(next) {
+					return old
+				}
+				return next
+			}
+			parentEntry.State = reserveString(parentEntry.State, o.targetState(item.Type, r.Transition))
+			parentEntry.Baseline = reserveString(parentEntry.Baseline, "metronome")
+			parentEntry.Assigned = reserveString(parentEntry.Assigned, o.Assignee)
+			if takeover {
+				parentEntry.Taken = true
+				if r.AdoptedSeq == 0 {
+					parentEntry.State = reserveString(parentEntry.State, r.Takeover.State)
+				}
+			}
+			if r.PR != nil && !post {
+				parentEntry.Linked = append(parentEntry.Linked, github.FormatPRRef(r.PR.Repo, r.PR.Number))
+			}
+			candidate.Items[r.Ref] = parentEntry
+		}
+		if post && parentEffect && !lifecycle(r.Transition) && !releasing(r.Transition) {
+			// Ownership is checkpointed with the previous sequence before child work.
+			if code := candidate.check(); code != "" {
+				return p.saturated(code)
+			}
+		}
+		candidate.complete(r)
+		if code := candidate.check(); code != "" {
+			return p.saturated(code)
+		}
+		p.state.complete(r)
+		if !lifecycle(r.Transition) {
+			parentRecord := r
+			if post {
+				parentRecord.PR = nil
+			}
+			// An unknown child cannot cause a parent fallback write. Ownership events still belong to the parent.
+			if parentEffect {
+				updated, entry, err := az.publishRecord(ctx, o, p.types, item, p.state.Items[r.Ref], parentRecord, out, notes)
+				if err != nil {
+					p.state = p.durable
+					return err
+				}
+				byID[item.ID] = updated
+				if releasing(r.Transition) {
+					delete(p.state.Items, r.Ref)
+				} else {
+					p.state.Items[r.Ref] = entry
+				}
+				if post {
+					// Save ownership baselines without acknowledging unrepresented child work.
+					seq, completed := p.state.Seq, p.state.Completed
+					p.state.Seq, p.state.Completed = p.durable.Seq, slices.Clone(p.durable.Completed)
+					if err := p.commit(); err != nil {
+						return err
+					}
+					p.state.Seq, p.state.Completed = seq, completed
+					p.state.initMirror(o)
+				}
+			}
+		}
+		if releasing(r.Transition) && r.SliceID == "" {
+			p.state.prune(r.Ref, 0)
+		} else if post {
+			key := w.key()
+			_, pending := p.state.Pending[key]
+			_, bound := p.state.Slices[key]
+			_, ambiguous := p.state.Ambiguous[key]
+			if r.Transition == flow.TransitionSliceCreated && r.Superseded { /* lifecycle history already retired */
+			} else if r.Transition == flow.TransitionSliceSuperseded {
+				if err := p.supersede(w); err != nil {
+					return err
+				}
+			} else if (r.Superseded || canceled[key]) && !pending && !bound && !ambiguous {
+				// Historical execution records for an uncreated generation have no child effects.
+			} else {
+				if pending, ok := p.state.Pending[key]; ok {
+					w = pending
+				} else if bound, ok := p.state.Slices[key]; ok {
+					w = bound
+				} else if ambiguous, ok := p.state.Ambiguous[key]; ok {
+					w = ambiguous
+					w.LookupOnly = true
+				}
+				w = p.coalesce(w, r)
+				if w.ID > 0 {
+					if err := p.update(w); err != nil {
+						return err
+					}
+				} else if _, ok := p.state.Pending[key]; ok {
+					p.state.Pending[key] = w
+				} else if _, ok := p.state.Ambiguous[key]; ok {
+					p.state.Ambiguous[key] = w
+				} else if r.Transition == flow.TransitionSliceCreated {
+					if err := p.apply(w); err != nil {
+						return err
+					}
+				} else {
+					child, retired, code, err := az.findSlice(ctx, o, w)
+					if err != nil || code != "" {
+						if code == "" {
+							code = "lookup_failed"
+						}
+						p.state.issue(w, code, notes)
+						w.LookupOnly = true
+						if err := p.deferWork(w); err != nil {
+							return err
+						}
+					} else if retired {
+						// A retired marker is durable evidence that this generation is finished.
+					} else if child.ID > 0 {
+						w.ID = child.ID
+						if err := p.update(w); err != nil {
+							return err
+						}
+					} else {
+						p.state.issue(w, "child_missing", notes)
+					}
+				}
+			}
+			if r.Transition == "merged" {
+				p.state.clearIssue(w.key(), "create_failed")
+			}
+		}
+		if err := p.commit(); err != nil {
+			return err
+		}
+	}
+	p.state.clearIssue("", "queue_full")
+	p.state.clearIssue("", "state_budget")
+	p.state.Failure = ""
+	return p.commit()
+}
+
+func (p *slicePublisher) coalesce(w sliceWork, r flow.Transition) sliceWork {
+	if r.Transition == flow.TransitionSliceCreated || r.Transition == flow.TransitionSliceUpdated {
+		w.Title = childTitle(r.SliceTitle)
+	}
+	if target := p.o.childTargetState(p.o.SliceType, r.Transition); target != "" {
+		w.State = target
+	}
+	if r.PR != nil && r.PR.Number > 0 {
+		pr := github.FormatPRRef(r.PR.Repo, r.PR.Number)
+		if repo, num, err := github.ParsePRRef(pr); err == nil {
+			link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, num)
+			if !includesFold(w.Links, link) {
+				w.Links = append(w.Links, link)
+			}
+		}
+	}
+	return w
+}
+func (p *slicePublisher) commit() error {
+	if code := p.state.check(); code != "" {
+		return p.saturated(code)
+	}
+	if err := savePublishState(p.o.StateFile, p.state); err != nil {
+		return err
+	}
+	p.durable = clonePublishState(p.state)
+	return nil
+}
+func (p *slicePublisher) saturated(code string) error {
+	s := clonePublishState(p.durable)
+	s.initMirror(p.o)
+	s.clearIssue("", "queue_full")
+	s.clearIssue("", "state_budget")
+	fmt.Fprintf(p.notes, "slice publisher: %s\n", code)
+	s.Failure = code
+	if !slices.ContainsFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool { return i.Code == code }) && len(s.Pending)+len(s.Ambiguous) < mirrorOperationCap {
+		h := s.MetronomeHealth
+		for len(h.Issues) >= mirrorIssueCap || len(s.Pending)+len(s.Ambiguous)+len(h.Issues) >= mirrorOperationCap {
+			h.Issues = h.Issues[:len(h.Issues)-1]
+			h.IssuesOverflow++
+		}
+		h.Issues = append(h.Issues, mirrorIssue{Code: code, Summary: code})
+	}
+	// The failure field keeps the diagnostic durable even when all 100 slots hold work.
+	// Diagnostic headroom is deliberately outside the active 240 KiB budget.
+	s.health()
+	if err := savePublishState(p.o.StateFile, s); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s: publisher progress saved; cursor must stay unchanged", code)
+}
+func (p *slicePublisher) deferWork(w sliceWork) error {
+	p.state.initMirror(p.o)
+	if w.LookupOnly && w.Attempted && !w.Retire && w.ID == 0 {
+		p.state.Ambiguous[w.key()] = w
+		delete(p.state.Pending, w.key())
+	} else {
+		p.state.Pending[w.key()] = w
+		if w.LookupOnly {
+			delete(p.state.Ambiguous, w.key())
+		}
+	}
+	return p.commit()
+}
+func (p *slicePublisher) apply(w sliceWork) error {
+	p.state.initMirror(p.o)
+	key := w.key()
+	if w.ID > 0 {
+		items, err := p.az.WorkItems(p.ctx, p.o.Org, p.o.Project, []int{w.ID})
+		if err != nil {
+			code := "child_update_failed"
+			if w.Retire {
+				code = "retire_failed"
+			}
+			p.state.issue(w, code, p.notes)
+			return p.deferWork(w)
+		}
+		if w.Retire {
+			return p.retire(w, items[0])
+		}
+		return p.updateItem(w, items[0])
+	}
+	child, retired, code, err := p.az.findSlice(p.ctx, p.o, w)
+	if err != nil {
+		p.state.issue(w, "lookup_failed", p.notes)
+		return p.deferWork(w)
+	}
+	if code != "" {
+		p.state.issue(w, code, p.notes)
+		return p.deferWork(w)
+	}
+
+	p.state.clearIssue(key, "lookup_failed")
+	p.state.clearIssue(key, "ambiguous_marker")
+	p.state.clearIssue(key, "marker_elsewhere")
+	if retired {
+		delete(p.state.Pending, key)
+		delete(p.state.Ambiguous, key)
+		delete(p.state.Slices, key)
+		p.state.clearIssue(key, "")
+		return nil
+	}
+	if child.ID > 0 {
+		w.ID = child.ID
+		delete(p.state.Ambiguous, key)
+		p.state.clearIssue(key, "create_ambiguous")
+		p.state.clearIssue(key, "create_failed")
+		if w.Retire {
+			return p.retire(w, child)
+		}
+		return p.updateItem(w, child)
+	}
+	if w.LookupOnly && !w.Attempted {
+		delete(p.state.Pending, key)
+		delete(p.state.Ambiguous, key)
+		if w.Retire {
+			p.state.clearIssue(key, "")
+		} else {
+			p.state.issue(w, "child_missing", p.notes)
+		}
+		return nil
+	}
+	if w.LookupOnly || w.Retire {
+		return p.deferWork(w)
+	}
+	if p.hold || p.counts[w.Ref] >= p.o.MaxChildrenPerItem {
+		return p.deferWork(w)
+	}
+	// Persist a lookup-only fence before POST. Both success and uncertainty must fit.
+	candidate := clonePublishState(p.state)
+	delete(candidate.Pending, key)
+	reserved := w
+	reserved.Attempted, reserved.LookupOnly = true, true
+	candidate.Ambiguous[key] = reserved
+	candidate.issue(w, "create_ambiguous", nil)
+	candidate.Round.Counts[w.Ref]++
+	if code := candidate.check(); code != "" {
+		return p.saturated(code)
+	}
+	success := clonePublishState(candidate)
+	delete(success.Ambiguous, key)
+	success.clearIssue(key, "create_ambiguous")
+	if !hasMirrorIssue(candidate, key, "create_ambiguous") {
+		success.MetronomeHealth.IssuesOverflow--
+	}
+	bound := w
+	bound.ID = int(^uint(0) >> 1)
+	bound.Title = ""
+	bound.State = ""
+	bound.Links = nil
+	success.Slices[key] = bound
+	// A following child update must also fit as durable retry work.
+	retry := w
+	retry.ID = bound.ID
+	success.Pending[key] = retry
+	if code := success.check(); code != "" {
+		return p.saturated(code)
+	}
+	p.state = candidate
+	if err := p.commit(); err != nil {
+		return err
+	}
+	speculativeSpill := !hasMirrorIssue(p.state, key, "create_ambiguous")
+	p.counts[w.Ref]++
+	if p.o.RoundID != "" {
+		p.counts = p.state.Round.Counts
+	}
+	active, _ := w.markers(p.o.Instance)
+	ops := []patchOp{{"add", "/fields/System.Title", w.Title}, {"add", "/fields/System.Tags", active}, {"add", "/relations/-", map[string]string{"rel": "System.LinkTypes.Hierarchy-Reverse", "url": parentURL(p.o, w.Ref)}}}
+	if p.o.BoardURL != "" {
+		ops = append(ops, patchOp{"add", "/relations/-", map[string]string{"rel": "Hyperlink", "url": strings.TrimRight(p.o.BoardURL, "/") + "/items/" + url.PathEscape(w.ItemID)}})
+	}
+	child, err = p.az.CreateWorkItem(p.ctx, p.o.Org, p.o.Project, p.o.SliceType, ops)
+	if err == nil && (child.Parent != workItemID(w.Ref) || !includesFold(child.Tags, active)) {
+		err = errors.New("inconsistent child creation identity")
+	}
+	if err != nil {
+		var exit *azExitError
+		if errors.As(err, &exit) && exit.StatusCode >= 400 && exit.StatusCode < 500 && exit.StatusCode != 408 {
+			delete(p.state.Ambiguous, key)
+			if speculativeSpill {
+				p.state.MetronomeHealth.IssuesOverflow--
+			}
+			p.state.clearIssue(key, "create_ambiguous")
+			w.Attempted = true
+			code := "create_failed"
+			if exit.StatusCode == 403 {
+				code = "create_forbidden"
+				p.hold = true
+			} else if exit.StatusCode == 429 {
+				code = "create_rate_limited"
+				p.hold = true
+			}
+			p.state.issue(w, code, p.notes)
+			return p.deferWork(w)
+		}
+		fmt.Fprintf(p.notes, "%s: slice %s: create_ambiguous\n", w.Ref, w.SliceID)
+		return nil
+	}
+	w.ID = child.ID
+	if speculativeSpill {
+		p.state.MetronomeHealth.IssuesOverflow--
+	}
+	delete(p.state.Ambiguous, key)
+	delete(p.state.Pending, key)
+	p.state.clearIssue(key, "")
+	p.state.clearIssue("", "create_forbidden")
+	p.state.clearIssue("", "create_rate_limited")
+	// Retain the binding before a follow-up State/PR patch can fail.
+	binding := w
+	binding.Title = ""
+	binding.State = ""
+	binding.Links = nil
+	p.state.Slices[key] = binding
+	p.state.Pending[key] = w
+	if err := p.commit(); err != nil {
+		return err
+	}
+	return p.updateItem(w, child)
+}
+func (p *slicePublisher) update(w sliceWork) error {
+	items, err := p.az.WorkItems(p.ctx, p.o.Org, p.o.Project, []int{w.ID})
+	if err != nil {
+		p.state.issue(w, "child_update_failed", p.notes)
+		return p.deferWork(w)
+	}
+	return p.updateItem(w, items[0])
+}
+func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
+	if !strings.EqualFold(item.Project, p.o.Project) || !strings.EqualFold(item.Type, p.o.SliceType) || item.Parent != workItemID(w.Ref) {
+		p.state.issue(w, "marker_elsewhere", p.notes)
+		return p.deferWork(w)
+	}
+	var ops []patchOp
+	if w.Title != "" && item.Title != w.Title {
+		ops = append(ops, patchOp{"add", "/fields/System.Title", w.Title})
+	}
+	stateIndex := -1
+	if w.State != "" && !strings.EqualFold(w.State, item.State) {
+		stateIndex = len(ops)
+		ops = append(ops, patchOp{"add", "/fields/System.State", w.State})
+	}
+	for _, link := range w.Links {
+		if !includesFold(item.Links, link) {
+			ops = append(ops, patchOp{"add", "/relations/-", map[string]string{"rel": "Hyperlink", "url": link}})
+		}
+	}
+	// Reserve the complete binding and retry payload before any PATCH.
+	candidate := clonePublishState(p.state)
+	candidate.initMirror(p.o)
+	delete(candidate.Ambiguous, w.key())
+	candidate.Pending[w.key()] = w
+	candidate.Slices[w.key()] = sliceBinding(w)
+	if code := candidate.check(); code != "" {
+		return p.saturated(code)
+	}
+	if len(ops) > 0 {
+		_, err := p.az.patch(p.ctx, p.o, item, ops, "")
+		var exit *azExitError
+		if err != nil && errors.As(err, &exit) && stateIndex >= 0 && p.az.invalidState(p.ctx, p.o, p.types, item, w.State, len(ops) == 1) {
+			p.state.issue(w, "invalid_state", p.notes)
+			ops = slices.Delete(ops, stateIndex, stateIndex+1)
+			err = nil
+			if len(ops) > 0 {
+				_, err = p.az.patch(p.ctx, p.o, item, ops, "")
+			}
+			w.State = ""
+		} else if err == nil && stateIndex >= 0 {
+			p.state.clearIssue(w.key(), "invalid_state")
+		}
+		if err != nil {
+			p.state.issue(w, "child_update_failed", p.notes)
+			return p.deferWork(w)
+		}
+	}
+	p.state.initMirror(p.o)
+	delete(p.state.Pending, w.key())
+	delete(p.state.Ambiguous, w.key())
+	p.state.clearIssue(w.key(), "marker_elsewhere")
+	p.state.clearIssue(w.key(), "child_update_failed")
+	p.state.clearIssue(w.key(), "child_missing")
+	p.state.clearIssue(w.key(), "create_ambiguous")
+	p.state.Slices[w.key()] = sliceBinding(w)
+	return nil
+}
+func sliceBinding(w sliceWork) sliceWork {
+	w.Title, w.State = "", ""
+	w.Links = nil
+	w.Attempted, w.LookupOnly = false, false
+	return w
+}
+func (p *slicePublisher) supersede(w sliceWork) error {
+	key := w.key()
+	p.state.clearIssue(key, "create_failed")
+	if pending, ok := p.state.Pending[key]; ok {
+		if pending.ID == 0 && !pending.LookupOnly && !pending.Retire {
+			delete(p.state.Pending, key)
+			p.state.clearIssue(key, "")
+			return nil
+		}
+		w = pending
+	} else if ambiguous, ok := p.state.Ambiguous[key]; ok {
+		w = ambiguous
+		w.LookupOnly = true
+	} else if bound, ok := p.state.Slices[key]; ok {
+		w = bound
+	} else {
+		p.state.clearIssue(key, "child_missing")
+		return nil
+	}
+	w.Retire = true
+	if w.ID > 0 {
+		items, err := p.az.WorkItems(p.ctx, p.o.Org, p.o.Project, []int{w.ID})
+		if err != nil {
+			p.state.issue(w, "retire_failed", p.notes)
+			return p.deferWork(w)
+		}
+		return p.retire(w, items[0])
+	}
+	return p.apply(w)
+}
+func (p *slicePublisher) retire(w sliceWork, item WorkItem) error {
+	if !strings.EqualFold(item.Project, p.o.Project) || !strings.EqualFold(item.Type, p.o.SliceType) || item.Parent != workItemID(w.Ref) {
+		p.state.issue(w, "marker_elsewhere", p.notes)
+		return p.deferWork(w)
+	}
+	active, retired := w.markers(p.o.Instance)
+	tags := slices.DeleteFunc(slices.Clone(item.Tags), func(tag string) bool { return strings.EqualFold(tag, active) })
+	if !includesFold(tags, retired) {
+		tags = append(tags, retired)
+	}
+	ops := []patchOp{{"add", "/fields/System.Tags", strings.Join(tags, "; ")}}
+	target := p.o.childTargetState(p.o.SliceType, "dropped")
+	if target != "" && !strings.EqualFold(item.State, target) {
+		ops = append(ops, patchOp{"add", "/fields/System.State", target})
+	}
+	candidate := clonePublishState(p.state)
+	candidate.initMirror(p.o)
+	candidate.Pending[w.key()] = w
+	delete(candidate.Ambiguous, w.key())
+	if code := candidate.check(); code != "" {
+		return p.saturated(code)
+	}
+	_, err := p.az.patch(p.ctx, p.o, item, ops, "")
+	var exit *azExitError
+	invalidRetirementState := false
+	if err != nil && errors.As(err, &exit) && len(ops) > 1 && p.az.invalidState(p.ctx, p.o, p.types, item, target, false) {
+		invalidRetirementState = true
+		p.state.issue(w, "invalid_state", p.notes)
+		_, err = p.az.patch(p.ctx, p.o, item, ops[:1], "")
+	}
+	if err != nil {
+		p.state.issue(w, "retire_failed", p.notes)
+		return p.deferWork(w)
+	}
+	delete(p.state.Slices, w.key())
+	delete(p.state.Pending, w.key())
+	delete(p.state.Ambiguous, w.key())
+	if invalidRetirementState {
+		p.state.MetronomeHealth.Issues = slices.DeleteFunc(p.state.MetronomeHealth.Issues, func(i mirrorIssue) bool { return i.Key == w.key() && i.Code != "invalid_state" })
+	} else {
+		p.state.clearIssue(w.key(), "")
+	}
+	return nil
+}
+
+func hasMirrorIssue(s publishState, key, code string) bool {
+	return s.MetronomeHealth != nil && slices.ContainsFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool { return i.Key == key && i.Code == code })
+}

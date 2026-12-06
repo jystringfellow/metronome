@@ -24,6 +24,11 @@ type PublishOptions struct {
 	Mapping                                     map[string]string
 	TypeMapping                                 map[string]map[string]string
 	TakeAssigned                                []string
+	SliceType, BoardURL, RoundID, Config        string
+	ConfigSet, SliceSinceSet, ServerCutover     bool
+	SliceSince                                  int64
+	MaxChildrenPerItem                          int
+	AdoptedAway                                 map[string]int64
 }
 
 func ValidStateMapType(name string) bool {
@@ -147,9 +152,17 @@ type publishedItem struct {
 }
 
 type publishState struct {
-	Items     map[string]publishedItem `json:"items"`
-	Seq       int64                    `json:"seq,omitempty"`
-	Completed []string                 `json:"completed,omitempty"`
+	Failure         string                   `json:"failure,omitempty"`
+	SliceType       string                   `json:"slice_type,omitempty"`
+	Config          string                   `json:"config,omitempty"`
+	Slices          map[string]sliceWork     `json:"slices,omitempty"`
+	Pending         map[string]sliceWork     `json:"pending,omitempty"`
+	Ambiguous       map[string]sliceWork     `json:"ambiguous,omitempty"`
+	Round           *sliceRound              `json:"round,omitempty"`
+	MetronomeHealth *mirrorHealth            `json:"metronome_health,omitempty"`
+	Items           map[string]publishedItem `json:"items"`
+	Seq             int64                    `json:"seq,omitempty"`
+	Completed       []string                 `json:"completed,omitempty"`
 }
 
 func loadPublishState(path string) (publishState, error) {
@@ -225,6 +238,15 @@ func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reade
 	state, err := loadPublishState(options.StateFile)
 	if err != nil {
 		return err
+	}
+	if options.SliceType != "" {
+		return az.publishSlices(ctx, options, state, input, out, notes)
+	}
+	if state.Failure != "" || state.SliceType != "" || state.Config != "" || state.Slices != nil || state.Pending != nil || state.Ambiguous != nil || state.Round != nil || state.MetronomeHealth != nil {
+		state.resetMirror()
+		if err := savePublishState(options.StateFile, state); err != nil {
+			return err
+		}
 	}
 	if options.StateFile == "" {
 		fmt.Fprintln(notes, "publisher state is not persisted; use metronome publish")
