@@ -37,6 +37,10 @@ type Issuer struct {
 	Device  func(url.Values) map[string]any
 	Token   func(url.Values) map[string]any
 	Hook    func(*http.Request)
+	// Discovery, when set, may change the metadata document before it is served.
+	Discovery func(map[string]any)
+	// Authorize, when set, receives the query of each request to the authorization endpoint.
+	Authorize func(url.Values)
 }
 
 func New(t testing.TB) *Issuer {
@@ -51,7 +55,18 @@ func New(t testing.TB) *Issuer {
 		var response any
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			response = map[string]string{"issuer": i.URL, "jwks_uri": i.URL + "/keys", "device_authorization_endpoint": i.URL + "/device", "token_endpoint": i.URL + "/token"}
+			metadata := map[string]any{"issuer": i.URL, "jwks_uri": i.URL + "/keys", "device_authorization_endpoint": i.URL + "/device",
+				"token_endpoint": i.URL + "/token", "authorization_endpoint": i.URL + "/authorize"}
+			if i.Discovery != nil {
+				i.Discovery(metadata)
+			}
+			response = metadata
+		case "/authorize":
+			if i.Authorize != nil {
+				i.Authorize(r.URL.Query())
+			}
+			w.WriteHeader(204)
+			return
 		case "/keys":
 			i.Fetches.Add(1)
 			response = map[string]any{"keys": []map[string]string{

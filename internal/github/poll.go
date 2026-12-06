@@ -70,6 +70,7 @@ type PollResult struct {
 	Coverage                  []Coverage
 	missing                   map[string]bool
 	settings                  map[string]flow.ReviewSettings
+	items                     map[string]flow.Item
 	itemOwners                map[string]string
 	permissions               map[string]bool
 }
@@ -88,9 +89,11 @@ func (res *PollResult) reviewSettings(board api.Board) {
 }
 
 func (res *PollResult) readItemOwners(board api.Board) {
+	res.items = make(map[string]flow.Item, len(board.Items))
 	res.itemOwners = make(map[string]string, len(board.Items))
 	for _, item := range board.Items {
 		res.itemOwners[item.ID] = item.Owner
+		res.items[item.ID] = item
 	}
 }
 
@@ -190,6 +193,19 @@ func discovers(sl flow.Slice) bool {
 	return sl.Status == flow.SliceSubmitted && sl.PR == nil && sl.Adopted == nil && !sl.Rework && sl.Repo != "" && sl.Branch != ""
 }
 
+// A rework submission can change Branch while PR still identifies the previous branch's PR.
+// Its number and repositories remain authoritative; adoption always keeps its exact branch.
+func checkRecordedForkHead(sl flow.Slice, pr *PullRequest, repo string, number int) error {
+	if pr.Number != number {
+		return fmt.Errorf("PR %s returned number %d", FormatPRRef(repo, number), pr.Number)
+	}
+	branch := sl.Branch
+	if sl.Adopted == nil && sl.Status == flow.SliceSubmitted && pr.HeadRef != "" {
+		branch = pr.HeadRef
+	}
+	return CheckForkHead(pr, sl.Repo, sl.PushRepo, branch)
+}
+
 func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]dependencyWaiter, res *PollResult) {
 	res.reviewHeld(sl)
 	defer func() {
@@ -220,8 +236,65 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}()
 	}
 	var discovered bool
+	replacement := false
 	finder, canDiscover := p.Source.(BranchPRFinder)
-	if sl.Adopted != nil && p.Adopt != nil {
+	fork := sl.PushRepo != "" && !strings.EqualFold(sl.PushRepo, sl.Repo)
+	if fork {
+		var pr *PullRequest
+		if sl.PR != nil || sl.Adopted != nil {
+			if p.Adopt == nil {
+				err = fmt.Errorf("recorded fork PR lookup is unavailable")
+			} else {
+				number := 0
+				repo := sl.Repo
+				if sl.PR != nil {
+					number = sl.PR.Number
+					repo = sl.PR.Repo
+				}
+				if sl.Adopted != nil {
+					number = sl.Adopted.Number
+					repo = sl.Adopted.Repo
+				}
+				pr, err = p.Adopt.PR(ctx, repo, number)
+				if err == nil && pr != nil {
+					err = checkRecordedForkHead(sl, pr, repo, number)
+				}
+			}
+			if deferred && sl.PR != nil {
+				res.cacheMergeIdentity(sl, pr, err)
+			}
+			if err == nil && pr != nil && sl.Adopted == nil && sl.Status == flow.SliceSubmitted && pr.HeadRef != sl.Branch {
+				if deferred && pr.State == PROpen {
+					// The new branch cannot retire a still-open recorded blocker or reset its age.
+					snap = &pr.Snapshot
+					res.Notes = append(res.Notes, fmt.Sprintf("%s: recorded PR %s is still open; waiting for closure before discovering the new branch", sl.ID, FormatPRRef(pr.Repo, pr.Number)))
+					return
+				}
+				if !deferred && pr.State != PRMerged {
+					pr = nil
+				}
+			}
+		}
+		if err == nil && sl.Adopted == nil && (pr == nil && (!deferred || sl.PR == nil) || pr != nil && pr.State == PRClosed) {
+			forkFinder, ok := p.Source.(ForkPRFinder)
+			if !ok {
+				err = fmt.Errorf("fork PR lookup is unavailable")
+			} else {
+				var replacement *PullRequest
+				replacement, err = forkFinder.ForkPR(ctx, sl.Repo, sl.PushRepo, sl.Branch, false)
+				if err == nil && replacement != nil {
+					err = CheckForkHead(replacement, sl.Repo, sl.PushRepo, sl.Branch)
+				}
+				if err == nil && (pr == nil || (replacement != nil && replacement.State == PROpen)) {
+					pr, discovered = replacement, true
+				}
+			}
+		}
+		if pr != nil {
+			snap = &pr.Snapshot
+		}
+		replacement = discovered && sl.PR != nil && snap != nil && snap.State == PROpen && !matchesMergePR(sl, snap)
+	} else if sl.Adopted != nil && p.Adopt != nil {
 		var pr *PullRequest
 		pr, err = p.Adopt.PR(ctx, sl.Adopted.Repo, sl.Adopted.Number)
 		if pr != nil {
@@ -249,8 +322,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		res.repoError(repo, sl.ID, err)
 		return
 	}
-	replacement := false
-	if p.Adopt != nil && sl.Adopted == nil && sl.PR != nil && (deferred || canMergeRework(sl)) && !matchesMergePR(sl, snap) {
+	if !fork && p.Adopt != nil && sl.Adopted == nil && sl.PR != nil && (deferred || canMergeRework(sl)) && !matchesMergePR(sl, snap) {
 		var pr *PullRequest
 		pr, err = p.Adopt.PR(ctx, sl.PR.Repo, sl.PR.Number)
 		var observed *Snapshot
@@ -395,7 +467,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		if p.Reviews != nil && inReview {
 			if read.captured {
-				decision := EvaluateHumanReview(sl, review, settings, snap, &read, p.now(), p.canWrite(ctx, snap.Repo, res))
+				decision := EvaluateHumanReview(sl, review, settings, snap, &read, p.now(), p.canWrite(ctx, snap.Repo, res), res.items[sl.ItemID])
 				p.reportHumanReview(sl, snap, &read, decision, res)
 				if decision.Verdict != nil {
 					p.recordActions(ctx, []Action{*decision.Verdict}, res)
@@ -408,7 +480,10 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 			if recovering && p.Reviews != nil && sl.TracksReviewCommands(snap.Repo, snap.Number) && (read.Truncated || !read.captured) {
 				observed.ReviewsIncomplete = true
 			}
-			verdicts, verdictNotes := reconcileInPhase(sl, &observed, settings, review, false, phaseVerdicts)
+			verdicts, verdictNotes := reconcileInPhase(sl, &observed, settings, review, false, phaseVerdicts, approvalPolicy{
+				item: res.items[sl.ItemID], merge: settings, review: review, canWrite: p.canWrite(ctx, snap.Repo, res),
+				requiredReviewReady: HumanReviewReadiness(review, settings, &observed, &read).Readiness == ReadinessReady,
+			})
 			res.Notes = append(res.Notes, verdictNotes...)
 			p.recordActions(ctx, verdicts, res)
 		}
@@ -542,6 +617,9 @@ func CachedReviewPermission(ctx context.Context, source ReviewSource, repo strin
 		key := strings.ToLower(repo + "/" + login)
 		if value, ok := permissions[key]; ok {
 			return value, nil
+		}
+		if source == nil {
+			return false, fmt.Errorf("review permission source unavailable")
 		}
 		value, err := source.CanWrite(ctx, repo, login)
 		if err == nil {
@@ -858,7 +936,7 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 			res.Notes = append(res.Notes, it.ID+": "+err.Error())
 			continue
 		}
-		if pr.CrossRepository || !strings.EqualFold(pr.Repo, pr.HeadRepo) {
+		if !adoptableHead(b.Forks, pr) {
 			res.Notes = append(res.Notes, FormatPRRef(pr.Repo, pr.Number)+" comes from a fork; runners cannot push to it; not adopted")
 			continue
 		}
@@ -896,13 +974,17 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 					res.Notes = append(res.Notes, ref+" has multiple workstream adoption labels; a person must decide")
 					continue
 				}
-				if entry.CrossRepository {
+				if entry.CrossRepository && b.Forks[strings.ToLower(repo)] == "" {
 					res.Notes = append(res.Notes, ref+" is labelled "+ws.AdoptLabel+" but comes from a fork; runners cannot push to it; not adopted")
 					continue
 				}
 				pr, err := p.Adopt.PR(ctx, repo, entry.Number)
 				if err != nil {
 					res.repoError(repo, "", err)
+					continue
+				}
+				if pr != nil && !adoptableHead(b.Forks, pr) {
+					res.Notes = append(res.Notes, ref+" comes from a fork; runners cannot push to it; not adopted")
 					continue
 				}
 				req, err := AdoptionFor(pr)
@@ -915,6 +997,10 @@ func (p Poller) adoptAll(ctx context.Context, b api.Board, res *PollResult) {
 			}
 		}
 	}
+}
+
+func adoptableHead(forks map[string]string, pr *PullRequest) bool {
+	return ValidRepo(pr.HeadRepo) && ((!pr.CrossRepository && strings.EqualFold(pr.Repo, pr.HeadRepo)) || strings.EqualFold(forks[strings.ToLower(pr.Repo)], pr.HeadRepo))
 }
 
 func (p Poller) observeSourcePRs(ctx context.Context, it flow.Item, res *PollResult) (flow.Item, []*PullRequest, int64, bool) {

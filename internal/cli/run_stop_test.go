@@ -584,7 +584,9 @@ func TestCommandExitedWhileStopped(t *testing.T) {
 				if errors.Is(err, syscall.EINTR) {
 					continue
 				}
-				if err != nil || !status.Stopped() {
+				// Darwin interprets SIGSTOP as continued in WaitStatus.Stopped.
+				// The raw stopped encoding recognizes SIGSTOP on both platforms.
+				if err != nil || status&0xff != 0x7f {
 					t.Fatalf("observe stopped child: status=%v err=%v", status, err)
 				}
 				break
@@ -608,5 +610,34 @@ func TestCommandExitedWhileStopped(t *testing.T) {
 				t.Fatalf("escalated before grace deadline: %s", elapsed)
 			}
 		})
+	}
+}
+
+// Confirmed closure must not erase an independent error in runner output.
+func TestRejectedClosedSubmitPreservesReplyError(t *testing.T) {
+	replies := filepath.Join(t.TempDir(), "replies.json")
+	if err := os.WriteFile(replies, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var reads, submits int
+	client := &http.Client{Transport: diagnosticTransport(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/v1/runs/R1/submit":
+			submits++
+			return closedHeartbeatResponse(), nil
+		case req.Method == http.MethodGet && req.URL.Path == "/v1/runs/R1":
+			reads++
+			return closedRunResponse(), nil
+		default:
+			t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
+			return nil, errors.New("unexpected request")
+		}
+	})}
+	a := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: client}, out: io.Discard, errOut: io.Discard, now: time.Now}
+	b := serverClosureBrief("execute")
+	var result runResult
+	err := a.closeAfterExit(t.Context(), b, "example", "example/branch", "", b.Claim.LeaseUntil, nil, &result, "", replies)
+	if err == nil || !strings.Contains(err.Error(), "invalid replies file") || result.supersededClose || result.branch != "" || submits != 1 || reads != 1 {
+		t.Fatalf("err=%v result=%+v submits=%d reads=%d", err, result, submits, reads)
 	}
 }

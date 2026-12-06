@@ -86,6 +86,44 @@ func TestBranchUpdateRefusalKeepsEarlierSliceViewUnchanged(t *testing.T) {
 	}
 }
 
+func TestSliceViewDetachesPRState(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("laptop").SliceID
+	view := func() (out flow.Slice) {
+		h.eng.View(func(state *flow.State) { out = state.SliceView(id) })
+		return out
+	}
+	if got := view(); got.PR != nil {
+		t.Fatalf("unsubmitted slice has a PR: %+v", got.PR)
+	}
+	h.ok(h.eng.Submit(ctx(), "runner", "", h.slice(id).RunID, "metronome/"+id))
+	h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 10, "head"))
+	before := view()
+	want := *before.PR
+
+	h.ok(h.eng.ChecksCompletedWith(ctx(), "github", "", id, "head", true, true))
+	if *before.PR != want {
+		t.Fatalf("checks mutated the earlier PR snapshot: got %+v, want %+v", *before.PR, want)
+	}
+	after := view()
+	if !after.PR.ChecksGreen || !after.PR.ChecksRecorded || after.PR.ReadySince.IsZero() {
+		t.Fatalf("fresh view is missing checks: %+v", after.PR)
+	}
+	h.eng.View(func(state *flow.State) {
+		if before.PR == state.Slices[id].PR || after.PR == state.Slices[id].PR || before.PR == after.PR {
+			t.Fatal("PR snapshots share mutable tracker state")
+		}
+	})
+	want = *after.PR
+	after.PR.HeadSHA = "changed-by-reader"
+	after.PR.ChecksGreen = false
+	if got := view(); *got.PR != want {
+		t.Fatalf("mutating a view changed the tracker: got %+v, want %+v", *got.PR, want)
+	}
+}
+
 func TestLegacyBranchUpdateAndReworkReplay(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
@@ -604,7 +642,7 @@ func TestChecksRerunRequiresApprovedFailure(t *testing.T) {
 
 func TestMergeHoldTimeoutValidation(t *testing.T) {
 	defaults := flow.DefaultMergeSettings()
-	if defaults.LandOlderFirst || defaults.HoldTimeout != "4h0m0s" || defaults.HoldTimeoutDuration() != 4*time.Hour || (flow.MergeSettings{}).Normalized() != defaults {
+	if defaults.LandOlderFirst || defaults.HoldTimeout != "4h0m0s" || defaults.HoldTimeoutDuration() != 4*time.Hour || !reflect.DeepEqual((flow.MergeSettings{}).Normalized(), defaults) {
 		t.Fatal(defaults)
 	}
 	for input, want := range map[string]string{"1s": "1s", "240m": "4h0m0s", "168h": "168h0m0s", "1.5m": "1m30s"} {
@@ -631,7 +669,7 @@ func TestSetMergeSettingsValidationAndNoOp(t *testing.T) {
 	wantEventTypes(t, result, flow.EvWorkstreamMergeSet)
 	h.eng.View(func(s *flow.State) {
 		ws := s.Workstreams["default"]
-		if ws.SourcesForSettings()["merge.on_behind"] != flow.SettingSourceWorkstream || ws.MergeSettings() != flow.DefaultMergeSettings() {
+		if ws.SourcesForSettings()["merge.on_behind"] != flow.SettingSourceWorkstream || !reflect.DeepEqual(ws.MergeSettings(), flow.DefaultMergeSettings()) {
 			t.Fatal("pin changed the effective merge settings or did not become own")
 		}
 	})
@@ -643,7 +681,7 @@ func TestSetMergeSettingsValidationAndNoOp(t *testing.T) {
 	h.eng.View(func(s *flow.State) {
 		want := flow.DefaultMergeSettings()
 		want.OnBehind = ignore
-		if got := s.Workstreams["default"].MergeSettings(); got != want {
+		if got := s.Workstreams["default"].MergeSettings(); !reflect.DeepEqual(got, want) {
 			t.Fatal(got)
 		}
 	})

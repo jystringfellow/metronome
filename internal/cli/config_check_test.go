@@ -114,6 +114,8 @@ func TestConfigCheckParity(t *testing.T) {
 		{name: "policy veto", body: checkFixture(`"connectors":[{"name":"fixture-value","kind":"http","allowed_prefixes":["https://example.com/"],"token_envs":["EXAMPLE_AUTH"]}]`), setup: func(t *testing.T) { t.Setenv("EXAMPLE_AUTH", "fixture-value") }, serveMessage: "invalid or duplicate connector name", checkPath: "connectors.0.name"},
 		{name: "policy veto with short Notion token", body: checkFixture(strings.TrimSuffix(checkNeutralNotion, "]") + `,{"name":"tiny","kind":"http","allowed_prefixes":["https://example.com/"]}]`), setup: func(t *testing.T) { t.Setenv("EXAMPLE_NOTION", "tiny") }, serveMessage: "invalid or duplicate connector name", checkPath: "connectors.1.name", hidden: "tiny"},
 		{name: "policy veto with mounted Notion token", body: checkFixture(strings.TrimSuffix(checkNeutralNotion, "]") + `,{"name":"feed-opaque-key","kind":"http","allowed_prefixes":["https://example.com/"]}]`), flags: []string{"--secret-file", "EXAMPLE_NOTION"}, setup: func(t *testing.T) { writeSecretTestFile(t, "EXAMPLE_NOTION", "opaque-key") }, serveMessage: "invalid or duplicate connector name", checkPath: "connectors.1.name", hidden: "opaque-key"},
+		{name: "merge approver defaults trailing hyphen", body: checkFixture(`"workstream_defaults":{"merge":{"approvers":["bad-"]}}`), serveMessage: "invalid GitHub login", checkPath: "workstream_defaults.merge.approvers.0"},
+		{name: "merge approver workstream trailing hyphen", body: checkFixture(`"workstreams":[{"name":"team","merge":{"approvers":["bad-"]}}]`), serveMessage: "invalid GitHub login", checkPath: "workstreams.0.merge.approvers.0"},
 		{name: "defaults", body: checkFixture(`"workstream_defaults":{"review":{"fix_command":"invalid"}}`), serveMessage: "workstream_defaults: invalid", checkPath: "workstream_defaults.review.fix_command"},
 		{name: "folded workstreams", body: checkFixture(`"workſtreams":[{"name":"example","review":{"quiet_period":"bad"}}]`), serveMessage: "invalid review quiet_period", checkPath: "workstreams.0.review.quiet_period"},
 		{name: "folded defaults", body: checkFixture(`"workſtream_defaults":{"review":{"trust":[]}}`), serveMessage: "empty review trust list", checkPath: "workstream_defaults.review.trust"},
@@ -125,6 +127,11 @@ func TestConfigCheckParity(t *testing.T) {
 		{name: "Notion DB collision", body: checkFixture(checkNotion), flags: []string{"--db-env", "EXAMPLE_CREDENTIAL"}, setup: func(t *testing.T) { t.Setenv("EXAMPLE_CREDENTIAL", "example-neutral-value") }, serveMessage: "cannot also be used by --db-env", checkPath: "--db-env"},
 		{name: "secret file", body: checkBase, flags: []string{"--secret-file", "PATH"}, serveMessage: "invalid --secret-file name", checkPath: "--secret-file.0"},
 		{name: "files-only", body: checkBase, flags: []string{"--secret-files-only"}, setup: func(t *testing.T) { t.Setenv("EXAMPLE_TOKEN", "example-private-value") }, serveMessage: "--secret-files-only refuses", checkPath: "--secret-files-only.EXAMPLE_TOKEN"},
+		{name: "board client without origin", body: checkFixture(`"auth":{"issuer":"https://example.com","audience":"metronome","actor_claim":"email","client_id":"cli","board_client_id":"board-web"}`), serveMessage: "board_client_id requires board_origin", checkPath: "auth.board_client_id"},
+		{name: "board client without openid", body: checkFixture(`"auth":{"issuer":"https://example.com","audience":"metronome","actor_claim":"email","board_client_id":"board-web","board_origin":"https://board.example.com","scopes":["email"]}`), serveMessage: "requires the openid scope", checkPath: "auth.board_client_id"},
+		{name: "board client equals audience", body: checkFixture(`"auth":{"issuer":"https://example.com","audience":"metronome","actor_claim":"email","board_client_id":"metronome","board_origin":"https://board.example.com"}`), serveMessage: "must differ from audience", checkPath: "auth.board_client_id"},
+		{name: "board client equals client_id", body: checkFixture(`"auth":{"issuer":"https://example.com","audience":"metronome","actor_claim":"email","client_id":"board-web","board_client_id":"board-web","board_origin":"https://board.example.com"}`), serveMessage: "must differ from client_id", checkPath: "auth.board_client_id"},
+		{name: "board auto sign-in without client", body: checkFixture(`"auth":{"issuer":"https://example.com","audience":"metronome","actor_claim":"email","client_id":"cli","board_origin":"https://board.example.com","board_auto_sign_in":true}`), serveMessage: "board_auto_sign_in requires board_client_id", checkPath: "auth.board_auto_sign_in"},
 		{name: "auth override", body: checkBase, flags: []string{"--auth-issuer", "invalid"}, serveMessage: "valid HTTPS issuer", checkPath: "auth.issuer"},
 		{name: "missing target", serveMessage: "no such file", checkPath: "<root>", checkCode: 1},
 		{name: "sqlite flag", body: checkBase, flags: []string{"--db", "host=example.com"}, serveMessage: "expected an SQLite file path", checkPath: "--db", storeCalls: 1},
@@ -611,5 +618,28 @@ func TestConfigCheckIsolation(t *testing.T) {
 	code := Run(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--config", path, "--db", filepath.Join(t.TempDir(), "calibration.sqlite")}, io.Discard, io.Discard)
 	if code != 0 || !started.Load() || stores.Load() != 1 || sqlite.Load() != 1 || loops.Load() != 1 || supervisors.Load() != 1 || runs.Load() != 1 {
 		t.Fatalf("serve did not exercise production boundaries: exit=%d store=%d sqlite=%d loops=%d new=%d run=%d", code, stores.Load(), sqlite.Load(), loops.Load(), supervisors.Load(), runs.Load())
+	}
+}
+
+func TestConfigCheckAutoMergePolicyOffline(t *testing.T) {
+	for _, scope := range []string{"workstream_defaults", "workstreams"} {
+		field := `"workstream_defaults":{"merge":{"auto_tiers":[4],"approvers":["bad/login"],"auto_merge_delay":"0s"}}`
+		if scope == "workstreams" {
+			field = `"workstreams":[{"name":"team","merge":{"auto_tiers":[4],"approvers":["bad/login"],"auto_merge_delay":"0s"}}]`
+		}
+		file := writeCheckFile(t, checkFixture(field))
+		code, out, errOut := checkRun(t, file)
+		if code == 0 {
+			t.Fatal(out, errOut)
+		}
+		for _, key := range []string{"auto_tiers", "approvers", "auto_merge_delay"} {
+			if !strings.Contains(out+errOut, key) {
+				t.Fatal(out, errOut)
+			}
+		}
+	}
+	file := writeCheckFile(t, checkFixture(`"workstream_defaults":{"merge":{"auto_tiers":[1,3],"approvers":["example[bot]"],"auto_merge_delay":"1s"}}`))
+	if code, out, errOut := checkRun(t, file); code != 0 {
+		t.Fatal(out, errOut)
 	}
 }

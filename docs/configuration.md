@@ -122,6 +122,18 @@ for chart checks and image upgrades.
 
 ## File contract
 
+- `forks`: optional map from upstream `OWNER/NAME` to a distinct fork `OWNER/NAME`, for example
+  `{"acme/app":"example/app"}`. At most 50 mappings are allowed; names are validated and lowercased,
+  identity mappings and duplicate upstream names ignoring case are refused. Both repositories must be
+  complete `OWNER/NAME` names. The first execute claim or PR adoption pins the push repository for that slice,
+  including upstream when no fork is configured. Changing or removing the map does not redirect existing
+  claims or rework. Historical claim and adoption events without a push target mean upstream on replay.
+  Scheduled and standalone GitHub pollers read the map from `/v1/board`; its optional `forks` key is omitted
+  when there are no mappings.
+  Fork contributors without upstream write access should configure workstream `review.trust` with an array
+  of explicit trusted reviewer logins, for example `"review":{"trust":["pat","sam"]}` (the `logins` trust mode),
+  instead of requiring collaborator permission reads. The fork map grants no GitHub permissions and does not
+  enable issue comment claims.
 - `version`: required, currently `1`. Version 1 evolves by adding optional fields with defaults that preserve
   existing meaning; incompatible changes require a new version. Unknown fields and trailing JSON values are refused.
 - `teams`: requires `team_notify`; optional when `team_notify.route_command` is set. Team names are unique and use
@@ -183,11 +195,11 @@ for chart checks and image upgrades.
   paths resolve against the instance file's directory. Files are read and validated once before
   startup; invalid files prevent the instance from starting. See [theming](theming.md).
 - `auth`: optional OIDC authentication. Set `issuer` (HTTPS, or loopback HTTP), `audience`, and `actor_claim`.
-  Optional fields are `actor_domain`, `client_id` (required for CLI and board sign-in), `cli_token` (`access_token`
+  Optional fields are `actor_domain`, `client_id` (required for CLI and device board sign-in), `cli_token` (`access_token`
   by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),
   and `anonymous_reads` (defaults to false). The corresponding `--auth-*` serve flags override file
   fields; `--auth-scopes` accepts comma-separated values. `board_origin` enables board sign-in and
-  requires `client_id`. It must be the exact external HTTPS origin (HTTP only on loopback), with a
+  requires `client_id` unless `board_client_id` is set. It must be the exact external HTTPS origin (HTTP only on loopback), with a
   lowercase host and no path, even `/`, query, fragment or user info. Omit default ports (HTTPS 443,
   HTTP 80); other ports must be decimal from 1 to 65535 with no leading zeros. Omit an empty port's
   trailing colon. `board_sign_in_timeout` limits pending device sign-in from registration; it defaults
@@ -195,7 +207,15 @@ for chart checks and image upgrades.
   list of CIDR networks used only for client bucket selection on board sign-in. It defaults to no trusted
   peers. Use network addresses without host bits, no duplicates and no IPv4-mapped IPv6 prefixes. A
   supplied timeout or non-empty proxy list requires `board_origin`. All three settings are instance-file
-  only, with no serve flags. Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
+  only, with no serve flags. `board_client_id` (instance-file only, backend only until the board UI uses
+  it) switches board sign-in to an authorization code flow with PKCE for that public client. It requires
+  `board_origin` and `openid` in the effective `scopes`, must differ from `audience` and from a non-empty
+  `client_id`, and lets `board_origin` work without `client_id`. It also makes API bearers whose `aud`
+  names the board client invalid. `board_auto_sign_in` (instance-file only, default `false`) allows silent
+  `prompt=none` starts and requires `board_client_id`. Redirect flows and sessions live on one replica,
+  so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
+  (keeping `client_id`), or also remove `board_origin` if there is no `client_id`. See
+  [redirect sign-in](authentication.md#redirect-sign-in-backend-only). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
   Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
   in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).
@@ -275,7 +295,8 @@ for chart checks and image upgrades.
   empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
   `required_ai_reviewers` lists GitHub logins expected to review the current head. Like `trusted_bots`, it
   trims whitespace, lowercases logins, and strips `[bot]`. It grants no rework trust: add a login to
-  `trusted_bots` for that. Reviews from either list never approve a slice. The empty default turns the
+  `trusted_bots` for that. Reviews from either list do not approve a slice unless the identity also qualifies as a
+  `merge.approvers` delegate on a plan-confirmed `merge.auto_tiers` tier. The empty default turns the
   human-review readiness signal off. See [human review readiness](runners.md#human-review-readiness).
   `ready_requires` governs non-terminal [team notices](team-notify.md) for this workstream. `checks`
   (default) adds no activity requirement; `complete_activity` requires a complete read of current-head
@@ -328,6 +349,40 @@ for chart checks and image upgrades.
   Both keys inherit independently from `workstream_defaults.merge` or the built-ins. Set either key to pin
   it (including explicit `false`), or use `workstream set NAME --inherit merge.land_older_first,merge.hold_timeout`
   to clear both pins.
+  `auto_tiers` is a sorted unique list of integer tiers 0..3, default `[]`; tier 3 requires explicit opt-in too.
+  `approvers` is a list of GitHub logins, default `[]`, trimmed, lowercased, stripped of terminal `[bot]`,
+  sorted and deduplicated. Validation is offline syntax-only using the same login syntax as review
+  settings: after bot-suffix removal, 1–39 characters consisting of ASCII letters, digits and single
+  hyphens between alphanumeric groups (no leading, trailing or consecutive hyphens). There is no GitHub account-existence
+  lookup. A syntactically valid misspelling simply never matches.
+  `auto_merge_delay` is a positive whole-second Go duration from `1s` through `168h`, default `10m0s`,
+  stored canonically. It is separate from the conflict `hold_timeout` above.
+  All three keys inherit independently from `workstream_defaults.merge`. Explicit `[]` pins empty lists;
+  omitted keys inherit. Use `--inherit merge.auto_tiers,merge.approvers,merge.auto_merge_delay` to clear pins.
+  Only workstream owners and instance operators may change them; run tokens are refused.
+  For example, `metronome workstream set team --auto-tiers 0,1 --merge-approvers 'example[bot]'
+  --auto-merge-delay 10m` corresponds to `POST /v1/workstreams/team/merge` with
+  `{"auto_tiers":[0,1],"approvers":["example[bot]"],"auto_merge_delay":"10m"}`.
+  Empty CLI list arguments (`--auto-tiers '' --merge-approvers ''`) pin empty lists.
+
+  Delegation requires a plan-confirmed tier: both human plan approval and `plan_gate` automatic approval
+  count, send-back clears confirmation, and adopted PRs remain unconfirmed and manual. Thus a plan gate
+  with `human_from_tier: 2` composes with `auto_tiers: [0,1]`. Configured approvers may overlap trusted bots
+  and required AI reviewers; they override `CanApprove` only for approval eligibility on these tiers.
+  Rework trust and required-review gating remain intact: before recording delegate approval or raising
+  a merge ask, the poller requires complete current-head required AI reviews and no unresolved threads
+  opened by those reviewers. Missing, stale or unread evidence cannot satisfy that gate.
+  Slice named approvers still restrict eligibility.
+  Human evidence requires a GitHub User with verified repository write, maintain or admin access;
+  delegate evidence requires an eligible configured identity. Other accepted approvals are unverified.
+  On non-auto or unconfirmed tiers a listed User must pass `CanApprove` and the write permission check;
+  listed bots or unverified listed Users cannot delegate there.
+
+  With empty `merge.approvers`, `merge.auto_tiers` still requires a write-access human approval and only
+  skips the merge click once automated execution arrives. Unset settings preserve current manual
+  `AskMerge` behavior on all tiers, including tier 0, distinct from SPEC §6's tier-0 design.
+  Interim: this slice stores policy and approval evidence; hold lifecycle and automated execution come
+  in later slices, so all merges still require a person's action. Existing checks and review gates remain.
   See [merge readiness](runners.md#merge-readiness) for update outcomes and recovery.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
@@ -336,6 +391,9 @@ for chart checks and image upgrades.
 - `plan_gate`: optional plan approval policy, for example `{"approval":"human_from_tier","human_from_tier":2}`.
   `approval` can also be `always` or `never`; omit `human_from_tier` for those modes. With
   `human_from_tier` approval, the tier must be 1–3. Omitting `plan_gate` leaves the existing override alone.
+  Automatic approval establishes `PlanConfirmedTier` for `merge.auto_tiers` just like human approval;
+  `human_from_tier: 2` can compose with `merge.auto_tiers: [0,1]`. Send-back clears confirmation and
+  adoption never establishes it. The other execution, review and release gates still apply.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).

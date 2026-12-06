@@ -67,7 +67,14 @@ func (s *mcpSession) mergeTarget(ctx context.Context, client api.Client, actor s
 	}
 	for _, ws := range board.Workstreams {
 		if ws.Name == slice.Workstream {
-			return flag, github.MergeTarget{Host: s.mergeHost, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, Approvers: slice.Approvers, RequiredAI: ws.Review.RequiredAIReviewers}, nil
+			var delegates []string
+			for _, item := range board.Items {
+				if item.ID == slice.ItemID && item.PlanConfirmedTier && ws.Merge.AutoTierAllowed(item.ConfirmedTier) {
+					delegates = slices.Clone(ws.Merge.Approvers)
+					slices.Sort(delegates)
+				}
+			}
+			return flag, github.MergeTarget{Delegates: delegates, Host: s.mergeHost, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, Approvers: slice.Approvers, RequiredAI: ws.Review.RequiredAIReviewers}, nil
 		}
 	}
 	return flag, github.MergeTarget{}, &flow.Error{Code: flow.CodeConflict, Message: "workstream review policy is unavailable"}
@@ -93,7 +100,7 @@ func (s *mcpSession) commitMerge(ctx context.Context, client api.Client, actor s
 		return nil, &flow.Error{Code: flow.CodeConflict, Message: err.Error()}
 	}
 	if flag != pin.Flag || target.Host != pin.Target.Host || target.Repo != pin.Target.Repo || target.Number != pin.Target.Number ||
-		!slices.Equal(target.Approvers, pin.Target.Approvers) || !slices.Equal(target.RequiredAI, pin.Target.RequiredAI) {
+		!slices.Equal(target.Delegates, pin.Target.Delegates) || !slices.Equal(target.Approvers, pin.Target.Approvers) || !slices.Equal(target.RequiredAI, pin.Target.RequiredAI) {
 		return nil, &flow.Error{Code: flow.CodeConflict, Message: "the confirmed merge ask or PR changed"}
 	}
 	result, err := s.mergeGitHub.MergePR(ctx, pin.Target, pin.Preview)

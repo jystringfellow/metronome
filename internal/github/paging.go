@@ -41,7 +41,7 @@ const commentConnection = cursorFields + ` nodes{` + commentFields + `}`
 const reviewFields = `id url body submittedAt state commit{oid} author{login __typename}`
 const activityPagedQuery = `query($owner:String!,$name:String!,$number:Int!,$threads:String,$comments:String,$reviews:String,$withThreads:Boolean!,$withComments:Boolean!,$withReviews:Boolean!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviewThreads(first:100,after:$threads) @include(if:$withThreads){` + cursorFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + commentConnection + `}}} comments(last:100,before:$comments) @include(if:$withComments){` + commentConnection + `} reviews(last:100,before:$reviews) @include(if:$withReviews){` + cursorFields + ` nodes{` + reviewFields + `}}}}}`
 const threadCommentsQuery = `query($owner:String!,$name:String!,$number:Int!,$id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{comments(first:100,after:$after){` + commentConnection + `}}} repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid}}}`
-const reviewsQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviews(first:100,after:$after){` + cursorFields + ` nodes{id state submittedAt commit{oid} author{login}}}}}}`
+const reviewsQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviews(first:100,after:$after){` + cursorFields + ` nodes{id state submittedAt commit{oid} author{login __typename}}}}}}`
 
 type wireThread struct {
 	ID, Path               string
@@ -71,7 +71,7 @@ func (wire wireReview) body() ReviewBody {
 }
 
 func (body ReviewBody) verdict() Review {
-	return Review{ID: body.ID, Author: body.Author.Login, State: body.State, CommitSHA: body.CommitSHA, SubmittedAt: body.CreatedAt}
+	return Review{AuthorPerson: body.Author.Person, AuthorBot: body.Author.Bot, ID: body.ID, Author: body.Author.Login, State: body.State, CommitSHA: body.CommitSHA, SubmittedAt: body.CreatedAt}
 }
 
 type activityPage struct {

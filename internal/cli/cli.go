@@ -95,6 +95,7 @@ Workstreams:
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
+  workstream set NAME --auto-tiers 0,1 --merge-approvers LOGIN,... --auto-merge-delay DURATION
   workstream set NAME --land-older-first on|off --hold-timeout DURATION
   merge-hold release SLICE_ID  release the merge hold for the current PR head
   workstream list [--group NAME] [--json]  limits and usage per workstream
@@ -616,6 +617,7 @@ func (a *app) serve(ctx context.Context) error {
 		<-shutdownDone
 	}()
 	engineConfig := flow.DefaultConfig()
+	engineConfig.Forks = cfg.Forks
 	engineConfig.WorkstreamDefaults = defaults
 	engineConfig.SignIn = cfg.Auth != nil
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
@@ -972,6 +974,9 @@ func sliceStatus(sl flow.Slice, incomplete bool) string {
 
 func itemStatus(it flow.Item, releaseRun flow.Run) string {
 	var parts, waits []string
+	if it.SendBackReasonStale && (it.Status == flow.ItemReady || it.Status == flow.ItemPlanning && it.PlanRunID == "" && len(it.Proposal) == 0) {
+		parts = append(parts, "refreshed since send-back")
+	}
 	if it.Status == flow.ItemExecuting && it.AutoApproval != nil {
 		parts = append(parts, "approved automatically")
 	}
@@ -1359,6 +1364,9 @@ func (b brief) writeText(w io.Writer) error {
 	}
 	writeHandoffHistory(&text, b.History.Handoff)
 	fmt.Fprintf(&text, "slice:     %s %s\nrepo:      %s\n", b.Slice.ID, b.Slice.Title, b.Slice.Repo)
+	if b.Slice.PushRepo != "" && !strings.EqualFold(b.Slice.PushRepo, b.Slice.Repo) {
+		fmt.Fprintf(&text, "push to:   %s\n", b.Slice.PushRepo)
+	}
 	if len(b.Slice.ItemDependencies) > 0 {
 		var names []string
 		for _, dep := range b.Slice.ItemDependencies {
@@ -1887,7 +1895,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		for _, ws := range views {
 			l, u := ws.Limits, ws.Usage
 			merge := ws.Merge
-			mergeText := strings.Join([]string{merge.OnConflict, merge.OnBehind, merge.OnRedAfterApproval, merge.UpdateBehind, fmt.Sprintf("land_older_first=%t", merge.LandOlderFirst), "hold_timeout=" + merge.HoldTimeout}, ",")
+			mergeText := strings.Join([]string{merge.OnConflict, merge.OnBehind, merge.OnRedAfterApproval, merge.UpdateBehind, fmt.Sprintf("land_older_first=%t", merge.LandOlderFirst), "hold_timeout=" + merge.HoldTimeout, fmt.Sprintf("auto_tiers=%v", merge.AutoTiers), "approvers=" + strings.Join(merge.Approvers, ";"), "auto_merge_delay=" + merge.AutoMergeDelay}, ",")
 			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), mergeText, ws.PlanGate)
 		}
 		if err := tw.Flush(); err != nil {
@@ -1924,14 +1932,17 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var adoptLabel, runAs, repos, groups, ownerOnClaim *string
 	var settings flow.PartialReviewSettings
 	var merge flow.PartialMergeSettings
+	var autoTiers, mergeApprovers *string
 	mergeFlags := map[string]*string{}
-	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout}
+	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay}
 	var landOlderFirst *string
 	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
 	}
 	if sub == "set" {
+		autoTiers = fs.String("auto-tiers", "", "")
+		mergeApprovers = fs.String("merge-approvers", "", "")
 		landOlderFirst = fs.String("land-older-first", "", "")
 		inherit = fs.String("inherit", "", "")
 		releaseTiers = fs.String("release-claim-tiers", "", "")
@@ -2038,6 +2049,25 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	fs.Visit(func(f *flag.Flag) {
 		if dest, ok := mergeValues[f.Name]; ok {
 			*dest = mergeFlags[f.Name]
+		} else if f.Name == "auto-tiers" {
+			tiers := []int{}
+			if *autoTiers != "" {
+				for _, raw := range strings.Split(*autoTiers, ",") {
+					tier, err := strconv.Atoi(strings.TrimSpace(raw))
+					if err != nil {
+						settingErr = usagef("invalid auto-tiers")
+						break
+					}
+					tiers = append(tiers, tier)
+				}
+			}
+			merge.AutoTiers = &tiers
+		} else if f.Name == "merge-approvers" {
+			logins := []string{}
+			if *mergeApprovers != "" {
+				logins = strings.Split(*mergeApprovers, ",")
+			}
+			merge.Approvers = &logins
 		} else if f.Name == "land-older-first" {
 			value := *landOlderFirst == "on"
 			if *landOlderFirst != "on" && *landOlderFirst != "off" {

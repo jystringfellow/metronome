@@ -23,6 +23,7 @@ export type Item = {
   labels?: string[]; assignment?: { runner: string; by?: string; at?: string }; claimed_by?: string; approver?: string;
   previous_owner?: string; added_at?: string; predicted_tier?: number; confirmed_tier?: number;
   dependencies?: ItemDependency[]; shelved_reason?: string; plan_resume?: string;
+  send_back_reason?: string; send_back_reason_stale?: boolean;
   proposal?: ProposedSlice[]; proposed_by?: string; proposal_runner?: string; proposal_revision?: number;
   proposal_decisions?: PlanDecision[]; decisions?: DecisionAnswer[]; decision_revision?: number;
   holds_plan?: boolean; amend?: { affected: number[]; phase: string; revision?: number; patch?: ProposedSlice[]; source?: string; approver?: string; proposed_by?: string };

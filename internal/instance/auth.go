@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,8 @@ type Auth struct {
 	Scopes               []string        `json:"scopes"`
 	AnonymousReads       bool            `json:"anonymous_reads"`
 	BoardOrigin          string          `json:"board_origin,omitempty"`
+	BoardClientID        string          `json:"board_client_id,omitempty"`
+	BoardAutoSignIn      bool            `json:"board_auto_sign_in,omitempty"`
 	RequireEmailVerified bool            `json:"require_email_verified,omitempty"`
 	BoardSignInTimeout   json.RawMessage `json:"board_sign_in_timeout,omitempty"`
 	TrustedProxies       []string        `json:"trusted_proxies,omitempty"`
@@ -56,7 +59,7 @@ func (a *Auth) Check(issues *validation.Issues) {
 		}
 	}
 	if a.BoardOrigin != "" {
-		if strings.TrimSpace(a.ClientID) == "" && add("client_id", fmt.Errorf("auth board_origin requires client_id")) {
+		if strings.TrimSpace(a.ClientID) == "" && a.BoardClientID == "" && add("client_id", fmt.Errorf("auth board_origin requires client_id")) {
 			return
 		}
 		if add("board_origin", validateBoardOrigin(a.BoardOrigin)) {
@@ -123,6 +126,33 @@ func (a *Auth) Check(issues *validation.Issues) {
 				return
 			}
 		}
+	}
+	if a.BoardClientID != "" {
+		switch {
+		case strings.TrimSpace(a.BoardClientID) != a.BoardClientID || strings.ContainsFunc(a.BoardClientID, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }):
+			if add("board_client_id", fmt.Errorf("auth board_client_id must not contain spaces or control characters")) {
+				return
+			}
+		case a.BoardOrigin == "":
+			if add("board_client_id", fmt.Errorf("auth board_client_id requires board_origin")) {
+				return
+			}
+		case !slices.Contains(a.Scopes, "openid"):
+			if add("board_client_id", fmt.Errorf("auth board_client_id requires the openid scope")) {
+				return
+			}
+		case a.BoardClientID == a.Audience:
+			if add("board_client_id", fmt.Errorf("auth board_client_id must differ from audience")) {
+				return
+			}
+		case a.BoardClientID == a.ClientID:
+			if add("board_client_id", fmt.Errorf("auth board_client_id must differ from client_id")) {
+				return
+			}
+		}
+	}
+	if a.BoardAutoSignIn && a.BoardClientID == "" && add("board_auto_sign_in", fmt.Errorf("auth board_auto_sign_in requires board_client_id")) {
+		return
 	}
 }
 
