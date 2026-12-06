@@ -175,11 +175,13 @@ Other refused clicks get a generic best-effort reply. Health reports `busy` and 
 
 ### Auto-merge hold notices
 
-`auto_merge_hold` asks are delivered with the PR, hold deadline and board link. They include
+`auto_merge_hold` asks are delivered with the PR, hold deadline and board link. Holds require
+current-head required AI reviews, whether approved by a human or delegate. Notices include
 `metronome merge veto I1.1 --reason TEXT` instead of an answer hint; these system asks cannot be
 answered. Authorized signed-in board users can enter a Veto reason in the item dialog. The veto
 persists across new heads and sends its reason to the rework runner. Clearing it requires an
 explicit authorized clear or a live verified write-access human approval. There are no new Slack
 write controls. A verified human override clears the veto but keeps that head manual, even if auto
-tiers remain enabled. Interim expiry closes the hold into a manual merge ask; no GitHub merge write
+tiers remain enabled. Settled activity still gates merge readiness.
+Interim expiry closes the hold into a manual merge ask; no GitHub merge write
 occurs until Slice 3.

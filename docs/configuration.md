@@ -363,7 +363,8 @@ for chart checks and image upgrades.
   `AskMerge` behavior on all tiers, including tier 0, distinct from SPEC §6's tier-0 design.
   Eligible items now enter `auto_merge_hold` for `auto_merge_delay` after all readiness gates and live
   GitHub approval verification for every unmerged sibling pass. Adopted, unverified and multi-repository
-  items stay manual. Only unmerged PRs count for the single-repository gate; already merged PRs in
+  items stay manual. Required AI reviews must pass for human-approved holds as well as delegate holds.
+  Only unmerged PRs count for the single-repository gate; already merged PRs in
   another repository do not block a hold. Holds release Execute/Review slots; they have no ask timeout
   and cannot be answered.
   Review settings changes cancel holds; losing effective auto-tier/delegate eligibility cancels them too,

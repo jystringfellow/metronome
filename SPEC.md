@@ -880,7 +880,8 @@ that count in GitHub rules. Eligible single-repository items enter an event-sour
 The tracker re-reads the latest current-head GitHub approval for every unmerged sibling, including its
 actual author, account type from `__typename`, APPROVED state, head SHA and repository permission.
 Caller-supplied approval fields alone cannot start a hold. Unverified kinds, adoption, a standing veto,
-manual fallback on this head, and items with unmerged PRs in multiple repositories stay manual. The hold releases Execute and Review capacity, has no ask timeout, and expires after
+and missing current-head required AI reviews block a hold even when the approving identity is human.
+Manual fallback on this head and items with unmerged PRs in multiple repositories stay manual. The hold releases Execute and Review capacity, has no ask timeout, and expires after
 `auto_merge_delay`. Cancelled holds advance a generation so the same head can enter a fresh hold.
 Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, drop/park,
 merge and review or eligibility-changing merge settings cancel unattempted holds.

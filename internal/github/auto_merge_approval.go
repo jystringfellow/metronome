@@ -64,7 +64,10 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 				return none, fmt.Errorf("review activity not settled")
 			}
 		}
-		if kind == "delegate" && len(scope.Review.RequiredAIReviewers) > 0 {
+		// Every automatic hold needs the required reviews, even when a human
+		// supplied its approval. A human veto override only clears the veto;
+		// ordinary readiness still gates the subsequent manual merge.
+		if (scope.RequireSettled || kind == "delegate") && len(scope.Review.RequiredAIReviewers) > 0 {
 			ready := HumanReviewReadiness(scope.Review, scope.Merge, snap, read)
 			if ready.Readiness != ReadinessReady {
 				return none, fmt.Errorf("required reviews not ready")

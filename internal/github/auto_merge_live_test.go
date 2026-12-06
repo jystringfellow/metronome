@@ -15,7 +15,7 @@ import (
 )
 
 func TestLiveAutoMergeApprovalRequiresMatchingGitHubReview(t *testing.T) {
-	for _, mode := range []string{"valid human", "valid delegate", "absent", "wrong head", "wrong author", "unknown type", "changes requested", "old changes requested", "unsettled hold", "unsettled approval", "dismissed", "superseded", "incomplete", "permission error", "read only", "required reviewer missing"} {
+	for _, mode := range []string{"valid human", "valid delegate", "absent", "wrong head", "wrong author", "unknown type", "changes requested", "old changes requested", "unsettled hold", "unsettled approval", "dismissed", "superseded", "incomplete", "permission error", "read only", "required reviewer missing", "human required reviewer missing", "human required reviewer stale", "human required reviewer present", "human override before required review"} {
 		t.Run(mode, func(t *testing.T) {
 			author := github.Author{Login: "pat", Person: true}
 			activity := &github.Activity{HeadSHA: "head", Viewer: "poller", ReviewBodies: []github.ReviewBody{{Comment: github.Comment{ID: "review-1", Author: author, CreatedAt: time.Now()}, State: github.ReviewApproved, CommitSHA: "head"}}}
@@ -62,10 +62,22 @@ func TestLiveAutoMergeApprovalRequiresMatchingGitHubReview(t *testing.T) {
 				scope.Merge.Approvers = []string{"pat"}
 				scope.Review.RequiredAIReviewers = []string{"reviewer"}
 				reviews.write = false
+			case "human required reviewer missing", "human required reviewer stale", "human required reviewer present", "human override before required review":
+				scope.Review.RequiredAIReviewers = []string{"reviewer"}
+				if mode == "human override before required review" {
+					scope.RequireSettled = false
+				}
+				if mode == "human required reviewer stale" || mode == "human required reviewer present" {
+					head := "head"
+					if mode == "human required reviewer stale" {
+						head = "old-head"
+					}
+					activity.ReviewBodies = append(activity.ReviewBodies, github.ReviewBody{Comment: github.Comment{ID: "required-review", Author: github.Author{Login: "reviewer[bot]", Bot: true}}, State: github.ReviewCommented, CommitSHA: head})
+				}
 			}
 			reviews.activity = *activity
 			got, err := (github.LiveReviews{Source: reviews}).VerifyApproval(t.Context(), scope)
-			valid := mode == "valid human" || mode == "valid delegate" || mode == "unsettled approval"
+			valid := mode == "valid human" || mode == "valid delegate" || mode == "unsettled approval" || mode == "human required reviewer present" || mode == "human override before required review"
 			if (err == nil) != valid || (got.ReviewID != "") != valid {
 				t.Fatal(got, err)
 			}
@@ -304,7 +316,7 @@ func TestPollClosedDifferentHeadCancelsAutoMergeHold(t *testing.T) {
 // command boundary installed for both reviews and merge operations. Tracker
 // HTTP traffic alone cannot detect a separate GitHub merge write.
 func TestAutoMergeDecisionNeverWritesGitHubMerge(t *testing.T) {
-	for _, mode := range []string{"missing review", "unknown author type", "valid expiry"} {
+	for _, mode := range []string{"missing review", "unknown author type", "human missing required review", "valid expiry"} {
 		t.Run(mode, func(t *testing.T) {
 			now := time.Now().UTC()
 			review := `{"id":"review-1","author":{"login":"pat","__typename":"User"},"state":"APPROVED","commit":{"oid":"abc"},"submittedAt":"2026-12-01T09:00:00Z"}`
@@ -333,6 +345,10 @@ func TestAutoMergeDecisionNeverWritesGitHubMerge(t *testing.T) {
 			eng := discoveryEngineWithConfig(t, cfg, func() time.Time { return now }, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
 			result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1}), AutoMergeDelay: new("1s")})
 			must(t, result, err)
+			if mode == "human missing required review" {
+				result, err = eng.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{RequiredAIReviewers: new([]string{"reviewer"})})
+				must(t, result, err)
+			}
 			client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}
 			for _, entry := range []struct {
 				event string

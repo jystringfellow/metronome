@@ -363,7 +363,8 @@ On explicitly configured `merge.auto_tiers`, plan-confirmed single-repository it
 and plan-gate plan approvals both confirm the tier. The tracker verifies real current-head GitHub
 reviews for every unmerged sibling, including author account type, APPROVED state, head SHA and
 current repository permission; recorded approval fields alone are insufficient. Already merged PRs
-in another repository do not block a hold. Holds release Execute/Review slots and appear on the board
+in another repository do not block a hold. Required AI reviews must be current even for a human-approved
+hold. Holds release Execute/Review slots and appear on the board
 with a countdown and approval provenance. They cannot be answered through `answer`, proposals or MCP;
 Slack includes the veto command.
 
