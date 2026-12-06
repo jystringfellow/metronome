@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,5 +43,26 @@ func TestGitHubPublisherFlagsAndInput(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatal(calls)
+	}
+}
+
+func TestGitHubCommentPublisherFlags(t *testing.T) {
+	calls := 0
+	stub := publisherStub(func(options github.PublishOptions, _ io.Reader) error {
+		calls++
+		if options.Claim != "comment" || options.ClaimLogin != "pat" || options.Project.Owner != "" {
+			t.Fatal(options)
+		}
+		return nil
+	})
+	var out, notes bytes.Buffer
+	base := []string{"github", "publish", "--instance=a"}
+	for _, flags := range [][]string{nil, {"--claim=invalid"}, {"--claim=comment", "--claim-login="}, {"--claim=comment", "--claim-login=bad\n"}, {"--claim=comment", "--assignee="}} {
+		if code := cli.RunWithDeps(t.Context(), append(slices.Clone(base), flags...), &out, &notes, cli.Deps{Projects: stub}); code != 2 {
+			t.Fatal(flags, code, notes.String())
+		}
+	}
+	if code := cli.RunWithDeps(t.Context(), append(base, "--claim=comment", "--claim-login=pat"), &out, &notes, cli.Deps{Projects: stub}); code != 0 || calls != 1 {
+		t.Fatal(code, calls, notes.String())
 	}
 }

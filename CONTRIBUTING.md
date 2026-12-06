@@ -38,29 +38,72 @@ if you think one should be Ready or ranked differently.
 
 ## 3. Run your instance
 
-Build Metronome and run an instance with your own instance name, here `laptop-pat`. The `--instance` name marks your
-claims, so pick one that is unique among contributors.
+Fork the upstream repository on GitHub, clone your fork locally and sign `gh` in as your own
+account. Build Metronome with the Go version in `go.mod`. Pick a unique instance name, for example
+`laptop-pat`, so other contributors can distinguish your claims.
 
 ```sh
 go build -o metronome ./cmd/metronome
-./metronome serve --db metronome.db &
-./metronome workstream create default
-./metronome intake --workstream default --every 10m -- \
-  ./metronome github issues --repo jystringfellow/metronome --project jystringfellow/1 --rank-field Rank \
-  --owner YOUR_LOGIN --instance laptop-pat --plan
-./metronome publish --workstream default --name github --every 1m -- \
-  ./metronome github publish --project jystringfellow/1 --instance laptop-pat
+```
+
+Create `instance.json` using your upstream, fork and GitHub login. This neutral example keeps PRs
+against `acme/app` and pushes branches to `pat/app`:
+
+```json
+{
+  "version": 1,
+  "actor": "pat",
+  "operators": ["pat"],
+  "forks": {"acme/app": "pat/app"},
+  "connectors": [{
+    "name": "upstream", "kind": "github", "instance": "laptop-pat",
+    "repos": ["acme/app"], "projects": ["acme/3"], "assignee": "pat", "publish": true
+  }],
+  "workstreams": [{
+    "name": "default", "owners": ["pat"],
+    "review": {"trust": ["sam", "maintainer"]}
+  }]
+}
+```
+
+The explicit reviewer list selects `review.trust: logins` (JSON uses a login array). Replace it with
+upstream maintainer logins: contributors may lack permission to read collaborators, so the automatic
+write-permission trust check is unsuitable. `publish: true` is your operator authorization for comment
+writes. With your own `gh` token, `assignee: pat` also supplies your claim author login without an
+`api user` lookup. Comment mode does not assign issues. If using a GitHub App instead, add
+`"claim_login": "example-app[bot]"` to the GitHub profile, replacing the value with the App's actual
+bot login as shown on its comments. App-backed comment sources require this explicit identity and
+pass it to both children as `--claim-login`; `assignee` remains a separate required profile setting.
+Use credentials belonging to the configured comment author for publishing and releasing claims.
+
+Start the service in a terminal, then add a stored source from another terminal:
+
+```sh
+./metronome serve --db metronome.db --config instance.json
+```
+
+```sh
+./metronome source add default upstream --command upstream --every 10m \
+  --param repo=acme/app --param project=acme/3 --param rank_field=Rank \
+  --param owner=pat --param comment_claims=write
 ./metronome --as github github poll --every 1m
 ```
 
-When your instance starts work on an issue, the publisher labels it `metronome:claimed:laptop-pat`, and other
-instances skip issues claimed by someone else. Claims are read on each intake round, not held as a lock, so two
-instances can occasionally start the same issue in the same window. If you find another PR for your issue, the
-second one to open drops its run and says so on the issue.
+For this project's backlog, use its upstream repository and project from section 2 in both the profile
+and source parameters. Omit the project/rank parameters (and profile project entry) if you cannot read
+the project; labelled issues are then ordered by age. A selected project ranks intake but comment
+publishing never changes its Status. The stored source starts its paired publisher automatically.
+
+Claims post `/metronome claim laptop-pat` on the upstream issue without upstream write access;
+other instances need `--claim-comments` or a comment-enabled source to observe them. Explicitly dropping
+the final held run releases the comment on the next publisher round, and finishing releases it too.
+For manual cleanup post `/metronome unclaim laptop-pat` as the same author before removing a source.
+See [claim comments](docs/intake.md#github-claim-comments) for abuse handling, legacy drops and the
+snapshot race. If duplicate PRs appear, the second opener drops its run and explains on the issue.
 
 Set the workstream's limits to what your machine and attention can carry, for example
-`./metronome workstream set default --execute 2 --review 4`. See [docs/configuration.md](docs/configuration.md) and
-[docs/intake.md](docs/intake.md) for the rest.
+`./metronome workstream set default --execute 2 --review 4`. See [configuration](docs/configuration.md)
+and [intake](docs/intake.md) for the full setup.
 
 ## 4. Bring your own runners
 
@@ -81,8 +124,8 @@ reports, keep each run's checkout separate, and never put a credential in a bran
 ## 5. Pull requests and review
 
 - **Branches live upstream or in a configured fork.** Metronome can open and adopt PRs from an instance's
-  configured fork; claiming issues without upstream write access is a separate limitation.
-  [#248](https://github.com/jystringfellow/metronome/issues/248) tracks working from a fork.
+  configured fork. Runners push to the brief's pinned `slice.push_repo`; `--open-pr` opens against
+  upstream with head `FORK_OWNER:branch`. Polling tracks upstream checks, review, rework and merge.
 - **PR descriptions:** record the PR's decisions under a Decisions heading and its open questions under an Open
   questions heading, as [AGENTS.md](AGENTS.md) asks. If behaviour changes, update SPEC.md and the docs in the same PR.
 - **Checks:** CI must pass on every job. Format with the Go version in `go.mod`, and run `go vet ./...` and the
@@ -93,7 +136,7 @@ reports, keep each run's checkout separate, and never put a credential in a bran
 
 ### Hand-written PRs
 
-Changes written by hand are welcome too. Open an issue first. Then push a branch to this repository, open the PR
+Changes written by hand are welcome too. Open an issue first. Then push a branch to your configured fork or upstream, open the upstream PR
 and link it to the issue with a closing reference (`Fixes #N`) or a `PR:` line in the issue. Metronome adopts the
 PR and tracks it through review like any other slice. A contributor's instance can adopt PRs from its configured fork.
 

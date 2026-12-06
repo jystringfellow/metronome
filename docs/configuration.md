@@ -565,8 +565,11 @@ connector actor counts as a configured intake actor for applying source owner ch
 - `github`: `instance` is the claim marker name. Allow at least one `repos` entry (`OWNER/NAME`), and
   list any allowed `projects` (`OWNER/NUMBER`). `assignee` is required for publishing with a GitHub
   App and should also be set for App intake, even without a project; otherwise claim-owner detection
-  can fall back to the authenticated login. `github_owner` optionally selects an App
-  installation owner; without it the owner is inferred as with other intake/publish commands.
+  can fall back to the authenticated login. Optional operator-bound `claim_login` identifies the
+  comment author and is required when an App-backed source selects either comment mode; use the
+  App's actual `SLUG[bot]` login, not its assignee. `github_owner` optionally selects an App
+  installation owner. Without it, paired comment publishers infer the owner from their scoped
+  repository, even when a selected project has another owner; label publishers retain project inference.
 - `ado`: bind the organization URL (`org`), the claim `instance`, an `assignee` and the allowed
   `projects`. `process` defaults to `scrum`; `agile`, `basic` and `cmmi` also work. `wiql` optionally
   maps names to readable nonempty **absolute** query files. Workstream owners can select a name, not
@@ -599,6 +602,26 @@ connector actor counts as a configured intake actor for applying source owner ch
   status mapping when `status_map` is absent; an explicit object **replaces**, rather than overlays,
   the defaults. `{}` schedules no new status writes but still permits PR link appends. Use known transitions
   and existing status names; mapping `planning` requires mapping `ready`.
+
+GitHub source parameters include `repo`, `label`, `project`, `rank_field`, `status_field`, `owner`
+and optional `comment_claims=read|write`. Both comment modes enable intake's `--claim-comments`.
+`read` keeps the existing publisher choice (label publishing with a project, otherwise intake only).
+`write` requires an operator-owned GitHub profile with `publish: true` and creates exactly one
+`github publish --claim=comment` publisher, with or without a project. This permission cannot be
+selected through a source parameter. GitHub App profiles with either projects or `publish: true`
+require an explicit `assignee`, passed to both children; intake still receives read-only credentials
+and the publisher uses the write-token path. Both App comment modes also require the profile's
+`claim_login` to match the App's bot author. It is forwarded as `--claim-login` to comment intake
+and publishing, overriding the assignee for claim identity; source parameters cannot override it.
+Without comment mode the field has no effect on commands or targets. Repository and project allowlists
+still apply.
+
+In comment write mode a selected project/rank field still ranks intake, while publishing only
+coordinates comments and PR links. Its effective Status map is `{}`; a configured `status_field`
+is accepted with a project for compatibility and has no write effect. Intake identity is unchanged.
+The publishing target retains any project component and adds ` claims=comment` so it has its own
+cursor and state. Without `comment_claims`, existing commands, targets and maps are unchanged.
+See [claim comments](intake.md#github-claim-comments) for identity, trust, cleanup and race semantics.
 
 Use `metronome source list WS --json` to see effective maps for paired connectors. It shows the
 current profile's mapping only while both targets still match the stored pair.

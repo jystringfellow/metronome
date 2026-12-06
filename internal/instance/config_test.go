@@ -3,6 +3,7 @@ package instance
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -1735,5 +1736,145 @@ func TestBoardClientIDConfig(t *testing.T) {
 				t.Fatalf("unexpected auth config: %+v, %v", cfg.Auth, err)
 			}
 		})
+	}
+}
+
+func TestGitHubCommentClaimConnector(t *testing.T) {
+	for _, project := range []string{"", "acme/3"} {
+		for _, mode := range []string{"", "read", "write", "invalid"} {
+			for _, authorized := range []bool{false, true} {
+				profile := Connector{Name: "issues", Kind: "github", Instance: "team", Assignee: "pat", Repos: []string{"acme/app"}, Projects: []string{"acme/3"}, Publish: authorized}
+				encoded, err := json.Marshal(profile)
+				var restored Connector
+				if err != nil || json.Unmarshal(encoded, &restored) != nil || restored.Publish != authorized {
+					t.Fatal(string(encoded), err)
+				}
+				policy, err := (Config{Connectors: []Connector{restored}}).LoopPolicy(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				params := map[string]string{"repo": "acme/app"}
+				if project != "" {
+					params["project"] = project
+					params["rank_field"] = "Priority"
+					params["status_field"] = "State"
+				}
+				if mode != "" {
+					params["comment_claims"] = mode
+				}
+				resolved, err := policy.ResolveSource("default", "app", "issues", params)
+				if mode == "invalid" || mode == "write" && !authorized {
+					if err == nil {
+						t.Fatal("unauthorized mode", project, mode, authorized)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				intake := []string{"github", "issues", "--repo=acme/app", "--label=metronome", "--instance=team", "--assignee=pat"}
+				var publish []string
+				target := "github acme/app instance=team"
+				publishTarget := ""
+				if project != "" {
+					intake = append(intake, "--project=acme/3", "--rank-field=Priority")
+					publish = []string{"github", "publish", "--project=acme/3", "--instance=team", "--status-field=State", "--assignee=pat"}
+					publishTarget = target + " project=acme/3"
+				}
+				if mode != "" {
+					intake = append(intake, "--claim-comments")
+				}
+				if mode == "write" {
+					publish = []string{"github", "publish", "--claim=comment", "--instance=team"}
+					if project != "" {
+						publish = append(publish, "--project=acme/3")
+					}
+					publish = append(publish, "--assignee=pat")
+					if publishTarget == "" {
+						publishTarget = target
+					}
+					publishTarget += " claims=comment"
+					if resolved.StateMap == nil || len(resolved.StateMap) != 0 {
+						t.Fatal(resolved.StateMap)
+					}
+				}
+				if !slices.Equal(resolved.Intake.Command, intake) || !slices.Equal(resolved.Publish, publish) || resolved.Target != target || resolved.PublishTarget != publishTarget {
+					t.Fatal(project, mode, resolved)
+				}
+				for key, value := range map[string]string{"repo": "other/app", "project": "other/3", "assignee": "other", "publish": "true"} {
+					altered := maps.Clone(params)
+					altered[key] = value
+					if _, err := policy.ResolveSource("default", "app", "issues", altered); err == nil {
+						t.Fatal("allowlist or operator field bypass", key)
+					}
+				}
+			}
+		}
+	}
+	cfg := Config{Connectors: []Connector{{Name: "issues", Kind: "github", Instance: "team", Repos: []string{"acme/app"}, Publish: true}}}
+	if _, err := cfg.LoopPolicy(nil, true); err == nil {
+		t.Fatal("App comment publisher accepted without assignee")
+	}
+	cfg.Connectors[0].Publish = false
+	if _, err := cfg.LoopPolicy(nil, true); err != nil {
+		t.Fatal("read-only App profile rejected", err)
+	}
+}
+
+func TestGitHubAppCommentClaimIdentity(t *testing.T) {
+	for _, appActive := range []bool{false, true} {
+		for _, login := range []string{"", "example-app[bot]"} {
+			for _, mode := range []string{"", "read", "write"} {
+				t.Run(fmt.Sprintf("app=%v/login=%s/mode=%s", appActive, login, mode), func(t *testing.T) {
+					profile := Connector{Name: "issues", Kind: "github", Instance: "team", Assignee: "pat", ClaimLogin: login, Repos: []string{"acme/app"}, Publish: true}
+					encoded, err := json.Marshal(profile)
+					var restored Connector
+					if err != nil || json.Unmarshal(encoded, &restored) != nil || restored.ClaimLogin != login {
+						t.Fatal(string(encoded), err)
+					}
+					policy, err := (Config{Connectors: []Connector{restored}}).LoopPolicy(nil, appActive)
+					if err != nil {
+						t.Fatal(err)
+					}
+					params := map[string]string{"repo": "acme/app"}
+					if mode != "" {
+						params["comment_claims"] = mode
+					}
+					resolved, err := policy.ResolveSource("default", "app", "issues", params)
+					if appActive && mode != "" && login == "" {
+						if err == nil || !strings.Contains(err.Error(), "claim_login") {
+							t.Fatal("App comment mode accepted without author identity", err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					wantFlag := mode != "" && login != ""
+					if slices.Contains(resolved.Intake.Command, "--claim-login="+login) != wantFlag {
+						t.Fatal(resolved.Intake.Command)
+					}
+					if slices.Contains(resolved.Publish, "--claim-login="+login) != (wantFlag && mode == "write") {
+						t.Fatal(resolved.Publish)
+					}
+					params["claim_login"] = "another-app[bot]"
+					if _, err := policy.ResolveSource("default", "app", "issues", params); err == nil {
+						t.Fatal("source could override claim identity")
+					}
+				})
+			}
+		}
+	}
+	for _, login := range []string{" ", "bad\nlogin", "-argument"} {
+		cfg := Config{Connectors: []Connector{{Name: "issues", Kind: "github", Instance: "team", Repos: []string{"acme/app"}, ClaimLogin: login}}}
+		if _, err := cfg.LoopPolicy(nil); err == nil {
+			t.Fatal("invalid operator identity accepted", login)
+		}
+	}
+	for _, kind := range []string{"notion", "ado", "http"} {
+		var profile Connector
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"name":"example","kind":%q,"claim_login":"example-app[bot]"}`, kind)), &profile); err == nil {
+			t.Fatal("claim_login accepted for", kind)
+		}
 	}
 }
