@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,17 @@ type LoopStatus struct {
 
 	SlackAsks  *SlackAskStatus `json:"slack_asks,omitempty"`
 	MergeHolds int             `json:"merge_holds"`
+	Gaps       []LoopGap       `json:"gaps,omitempty"`
+}
+
+// LoopGap describes a temporarily suppressed unit of loop work.
+type LoopGap struct {
+	Kind       string    `json:"kind"`
+	Target     string    `json:"target"`
+	Reason     string    `json:"reason"`
+	Head       string    `json:"head,omitempty"`
+	RecordedAt time.Time `json:"recorded_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
 }
 
 type SlackAskStatus struct {
@@ -120,7 +132,14 @@ func (h *Health) Snapshot() Report {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	loops := append(make([]LoopStatus, 0, len(h.loops)), h.loops...)
+	now := h.now().UTC()
 	for index := range loops {
+		loops[index].Gaps = slices.DeleteFunc(slices.Clone(loops[index].Gaps), func(gap LoopGap) bool {
+			return !gap.ExpiresAt.IsZero() && !now.Before(gap.ExpiresAt)
+		})
+		if len(loops[index].Gaps) == 0 {
+			loops[index].Gaps = nil
+		}
 		if status := loops[index].SlackAsks; status != nil {
 			copy := *status
 			copy.Skipped = maps.Clone(status.Skipped)
@@ -232,6 +251,46 @@ func (r *Reporter) SlackAskCounts(status SlackAskStatus) {
 	}
 	status.Skipped = maps.Clone(status.Skipped)
 	r.update(func(loop *LoopStatus) { loop.SlackAsks = &status })
+}
+
+// SetGaps publishes a bounded, sanitized snapshot of active gaps.
+func (r *Reporter) SetGaps(gaps []LoopGap) {
+	if r == nil || r.health == nil {
+		return
+	}
+	gaps = slices.Clone(gaps)
+	now := r.health.now().UTC()
+	gaps = slices.DeleteFunc(gaps, func(gap LoopGap) bool {
+		return !gap.ExpiresAt.IsZero() && !now.Before(gap.ExpiresAt)
+	})
+	for index := range gaps {
+		gaps[index].Reason = r.sanitize(gaps[index].Reason)
+	}
+	slices.SortFunc(gaps, func(left, right LoopGap) int {
+		if order := strings.Compare(left.Kind, right.Kind); order != 0 {
+			return order
+		}
+		if order := strings.Compare(left.Target, right.Target); order != 0 {
+			return order
+		}
+		if order := strings.Compare(left.Head, right.Head); order != 0 {
+			return order
+		}
+		if order := left.RecordedAt.Compare(right.RecordedAt); order != 0 {
+			return order
+		}
+		if order := left.ExpiresAt.Compare(right.ExpiresAt); order != 0 {
+			return order
+		}
+		return strings.Compare(left.Reason, right.Reason)
+	})
+	if len(gaps) > 100 {
+		gaps = slices.Clone(gaps[:100])
+	}
+	if len(gaps) == 0 {
+		gaps = nil
+	}
+	r.update(func(loop *LoopStatus) { loop.Gaps = gaps })
 }
 
 func (r *Reporter) MergeHoldCount(count int) bool {
