@@ -114,11 +114,14 @@ func writeCallbackPage(w http.ResponseWriter, status int, message, link string) 
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	// The page declares the board's public favicon and allows same-origin images, so a browser loads that icon
+	// instead of asking for the default /favicon.ico.
+	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	h.Set("Cache-Control", "no-store")
 	h.Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(status)
-	_, _ = io.WriteString(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Metronome sign-in</title></head><body><p>`+
+	_, _ = io.WriteString(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Metronome sign-in</title>`+
+		`<link rel="icon" href="/favicon.svg" type="image/svg+xml"></head><body><p>`+
 		html.EscapeString(message)+`</p><p><a href="`+html.EscapeString(link)+`">Return to the board</a></p></body></html>`)
 }
 

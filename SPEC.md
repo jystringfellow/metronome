@@ -160,7 +160,10 @@ workstream's own value wins, then any instance-wide default for that field, then
 This includes runtime-created workstreams and the implicit `default`. Setting a field pins it even if it
 already has that effective value; `workstream set NAME --inherit FIELD,...` clears the named overrides.
 Instance defaults come from the instance file's `workstream_defaults`, apply on restart, and have no
-runtime API or event. File declarations reapply their overrides at restart. Startup application holds
+runtime API or dedicated event. Live-eligible `slice_claimed` events snapshot effective review settings at
+claim time, so changed defaults on restart do not alter an already-claimed run's live review scope.
+Legacy claims without the snapshot retain replay-time inheritance. File declarations reapply their overrides
+at restart. Startup application holds
 Release admission until the first tick after startup completes, whether scheduled, explicit, or implicit
 before a command.
 The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, `defaults`, or `built_in`
@@ -241,6 +244,28 @@ pills and slices and asks as inset bordered list cards.
   Azure Boards takes details from description headings, paragraphs and list items, in order, after removing
   `Repo:` and `PR:` directives. It separates blocks with blank lines, prefixes list items with `- `, and ends
   details with an ellipsis when capped.
+- ADO item intake is work-item-type agnostic. Every source excludes work items tagged with an active
+  `metronome:slice:` or retired `metronome:slice-retired:` prefix and a nonempty suffix, case-insensitively,
+  from any instance, even without slice configuration or `--instance`. Exclusions are noted on stderr,
+  reported as `ignored` refs, and removed before predecessor mapping so offered items never depend on them.
+- Intake command stdout must be valid UTF-8 for every source, including commands run without redaction.
+  Invalid byte sequences fail the round before JSON decoding, without backlog changes, rather than being
+  replaced with U+FFFD.
+- Intake optionally accepts `ignored` refs: nonempty, trimmed, valid UTF-8 strings without controls,
+  duplicates or overlap with items. These request-scoped observations preserve matching tracked items,
+  including Ready capacity and item-level and planned-slice dependency edges; they neither import unknown
+  refs nor shelve, unlist or report missing-source notes for tracked exclusions. Ordinary source and target
+  ownership still applies. Later snapshots without an exclusion reconcile missing refs normally.
+- ADO profiles may declare allowed child types in `slice_types`; other connector kinds reject it.
+  Entries follow work-item-type validation and are case-insensitively unique. This declaration prepares
+  mirroring only: source `slice_type` parameters and child writes remain disabled.
+- ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
+  omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
+  clear them. Failed `az` calls classify HTTP 403/429 with fixed codes and bounded stderr capture without
+  exposing stdout, stderr or credentials in errors. Child-only State lookup uses the selected map as a full
+  replacement and falls back from `merged` to `done` only when `merged` is absent. Explicit empty mappings
+  disable writes. Parent State lookup is unchanged. These helpers do not enable child writes; live ADO
+  behavior remains Unverified.
 - Item ownership on leaving Ready: each workstream defaults to `owner_on_claim: keep`. With `driver`, a
   planning claim uses the assigner, or the signed-in claimant if there is no assignment. `plan start`
   uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
@@ -279,6 +304,28 @@ pills and slices and asks as inset bordered list cards.
   across a return to the same source. Notion uses the page identity and departure sequence to retire an
   older pending status write before other records run. Adoption does not cancel in-flight writes or
   filter standalone publish streams. See [migration steps](docs/intake.md#migrate-open-items-to-a-stored-source).
+- Stored source replay records `slice_mirror_since` at the source event enabling a nonempty `slice_type`
+  or changing that type or either target. Unrelated edits retain the sequence; removing the type clears it.
+- Publisher batches may opt into slice lifecycle records with `slice_lifecycle=1` (standalone CLI:
+  `--slice-lifecycle`). The original feed and pagination remain the default. Slice identity consists
+  of a plan generation and creation sequence; amendments preserve identity of replacements. New slices
+  carry title and predecessor identities. Creations precede execution (and adoption); amendments emit
+  appended creations before changed replacements, and withdrawal supersedes slices before item status.
+  Legacy filtering happens before pagination, omitting all new metadata. Opted-in batches mark missing
+  or older-generation slices superseded. Paired cutover is the maximum of a positive stored source
+  cutover and item adoption; standalone cutover stays zero. Creation must strictly follow cutover to
+  qualify for future child mirroring. See
+  [the publisher contract](docs/intake.md) for lifecycle ordering and cutover annotations.
+- Publisher health may request empty-input housekeeping once per idle round with no cursor advance.
+  The generic `metronome_health` envelope requests work through `has_pending`, a checked nonempty
+  changed `config`, or `tracked_refs` older than a matching `adopted_away` departure. Ordinary empty
+  publishers run no subprocess, and nonempty rounds add no idle drain. Every page receives the same fresh
+  `METRONOME_PUBLISH_ROUND`; config-aware invocations also receive `METRONOME_PUBLISHER_CONFIG`.
+  Successfully committed issues and overflow appear immediately and persist across clean rounds until
+  cleared. Fixed-format per-slice and invalid-State stderr warnings are redacted before bounded summaries.
+  See [the publisher contract](docs/intake.md) for fields, cleanup and existing failure semantics.
+  These hooks do not enable ADO slice configuration or child writes; publisher state limits and completed
+  bookkeeping remain unchanged.
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
@@ -372,6 +419,10 @@ pills and slices and asks as inset bordered list cards.
   read fails, it matches by PR head alone rather than using the PR's reported base SHA. GitHub's request
   guards the PR head, not the observed base. An in-flight, unrefused attempt recorded without a base
   matches any base at the same PR head until rework or refusal resolves the wait, or the PR head moves.
+  Before recording an update or rerun intent, a failed board read prevents the action. After the intent
+  is acknowledged, a failed board read is reported but the GitHub action and any resulting rework
+  proceed; a successful read proving changed state still prevents them. Fail-safe merge-ask withdrawals
+  need no further board read: the tracker conditions them on the recorded PR head and ask ID.
   A 422 queues rework; accepted or unknown results wait for the head to move, then normally rework after
   15 minutes using the attempt's recorded base and ordinal without assuming acceptance. After terminal
   rework, a same-head resubmission does not retry or queue another timeout while the base is unreadable
@@ -634,6 +685,9 @@ for replanning, not active answers on the board or in MCP; this history retires 
   by the cap separately. The rework event keeps a second bounded page for the same PR. Runners can reply
   using IDs from either stored page; only explicitly reported entries receive a reply on page two. If the
   submitted head is unchanged, pending replies are posted as unaddressed and no threads are resolved.
+  Claims eligible for live feedback persist their effective review settings; legacy claims without the snapshot
+  retain replay-time resolution of inherited defaults. Unknown reply IDs reject submission without recording replies,
+  listing at most 20 unknown IDs in submission order with quoted tokens capped at 100 bytes and a remaining count.
 - Replies clear only their run's commands, even for a shared thread. Submit clears carried commands without an
   entry; other run closes release ownership. Approval and merge clear uncarried commands. A fix outside a run
   clears only uncarried commands present when a command-triggered rework started. Other rework preserves them.
@@ -657,7 +711,14 @@ for replanning, not active answers on the board or in MCP; this history retires 
   incomplete parts. The poller does not post this note for a merged slice or a done item. Reports apply only to the
   current PR generation (repo, number, head SHA and when the head was first seen). Each part is ordered by its
   own observation time: a complete read clears that part, and a part not attempted leaves its previous
-  observation alone. The note raises or withdraws no ask, adds no event, and does not change slice status or
+  observation alone. The poller sends a review-read request only when any attempted part has new or
+  changed incomplete counts (read, total or threads) or reason, or when a visible incomplete part clears.
+  That request includes all attempted parts, including unchanged and complete parts; observation
+  timestamps alone do not cause a post.
+  With concurrent pollers, an older delayed incomplete observation can become visible after another
+  poller observed completion while no note was present. It remains until the first later eligible round
+  that both observes that part complete and sees the note; unattempted parts are left alone.
+  The note raises or withdraws no ask, adds no event, and does not change slice status or
   the poller's existing error reporting. It is lost on server restart until the next poll reports incomplete
   data again.
 
@@ -712,16 +773,33 @@ Humans are a flag and an inbox, not a stage.
   not prove the stage was reached after the cutoff. The staged loop revisits PRs while a receipt
   can be owed and retries undurable receipts before issuing new ones.
   `route_paths: true` requires `route_command` and also opts into staged mode. The private router input
-  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON). A capped list is
+  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON),
+  accompanied by the base branch name, registered workstream, linked item ID, ref, effective owner
+  and source owner (empty when defaulted), as `base_ref`, `workstream`, `item`, `ref`, `owner`,
+  and `source_owner`, always present. Unlinked PRs have empty `ref`, `owner` and `source_owner`. A missing
+  or changed base branch name on confirmation skips the PR; matching durable markers remain keyed
+  by the revision SHA pair, so retargeting to another branch at the same SHA may not trigger routing.
+  A capped list is
   marked truncated only when filenames remain. A short final page below `changedFiles` is incomplete
   even if it fits the byte cap exactly. An incomplete uncapped read, a failed or malformed
   page (including a duplicated filename), or a change to either head or base on the recheck skips
   the PR without carry.
   A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
-  with up to ten distinct teams, each with its own identity cutoff and configured stages. A report
-  that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
-  marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
-  team names; a matching marker without an owed reached stage avoids the files read and lookup.
+  with one to ten distinct teams, each with its own identity cutoff and configured stages, or an
+  explicit unroutable reason (1–256 UTF-8 bytes without surrounding whitespace, control characters,
+  Unicode line separators or run tokens). `routes` remains required even when empty. An explicit
+  unroutable outcome records zero teams. A report that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
+  marker or cursor state. The durable `pr_routed` fact stores the PR, revision pair and eligible
+  team names or an optional unroutable reason; a matching marker without an owed reached stage avoids the files read and lookup.
+  Loop health exposes up to 20 active unroutable PRs, with the last routed revision pair and reason.
+  A failed reroute retains the previous marker and shows its provenance while the loop is failing.
+  Observed close or merge removes the PR from the active preview. The board, CLI and
+  `GET /v1/team-notify/unroutable` page through overflow from durable state, within the discovery scope.
+  The endpoint uses board authentication, including board sessions and configured anonymous reads,
+  and refuses run tokens.
+  Reasons are persisted verbatim in `pr_routed`, readable through `/v1/events` without board
+  redaction. Board/health displays sanitize each reason and allow anonymous readers when configured;
+  routers must never include secrets, file paths or private destinations in reasons.
   Routing adds at most three file pages and one confirmation PR read per PR, with one shared router
   invocation per round that needs a lookup.
   Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly
@@ -739,8 +817,25 @@ Humans are a flag and an inbox, not a stage.
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID, including
   when an undurable receipt causes the same ID to be reissued after restart.
+  Both legacy and staged notices include `title`, `author`, `author_is_bot`, `item_owner`, `source_owner`,
+  and `head_sha`, empty or false when unknown. The title and author describe the PR; real `gh` bot logins
+  such as `app/example-bot` are preserved, the bot flag also recognizes `[bot]` suffixes, and the missing-author
+  sentinel `app/` maps to empty/false. Owners are the current tracker owner and last source-reported owner,
+  carried within the existing candidate budget (oversized candidates are skipped). Legacy heads pass through;
+  staged heads are validated. `stage` and `thread` remain staged-only.
   `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
+  The notice command alone receives `METRONOME_NOTICE_STATE`, a private file containing instance-local
+  durable text (initially empty). Valid UTF-8 without NUL, at most 256 KiB, is preserved byte for byte;
+  atomic regular-file replacement is supported, and truncation clears state. Reads stay bound to the
+  original input directory if its pathname is replaced: valid unchanged original state succeeds, and
+  missing or invalid original state is refused regardless of replacement-directory contents. Changed state
+  commits with receipts only after a successful round. Refusal preserves old state and valid receipts, reports failing
+  health without contents, and does not charge delivery retries. Known pre-commit failures discard new
+  state; pending staged receipts retry without state and are not durable until committed. Lost commit
+  acknowledgments may replay both receipts and state. Adapters must deduplicate by ID despite stale state.
+  HTTP event and record responses redact state; the local-only GET, raw store, backups and migrations retain
+  it. Never store credentials. `team_notice_state_updated` is forward-only once changed state commits.
   `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
@@ -886,7 +981,7 @@ hop encountered during the walk or a chain with no untrusted IP falls back to th
 headers are untrusted everywhere else, including for identity, authorization and origin checks.
 Both settings are instance-file only; a supplied timeout or non-empty proxy list requires `board_origin`.
 
-Board redirect sign-in (backend only until the board UI uses it). Setting the instance-file-only
+Board redirect sign-in. Setting the instance-file-only
 `auth.board_client_id` alongside `board_origin` switches board sign-in from the device flow to an
 authorization code flow with PKCE (S256) for that public client. `board_client_id` requires `board_origin`
 and `openid` in the effective `scopes`, and must differ from `audience` and from a non-empty `client_id`;
@@ -929,8 +1024,9 @@ bootstrapping and not yet ready) returns `503` with `Retry-After: 1`; a method o
 client key (the sign-in client, so `trusted_proxies` applies), bounded to 4,096 keys, separate from the
 in-progress caps and not tied to the starting client. Clients behind one NAT or proxy share its budget,
 and a flood of callbacks from one key can delay that key's legitimate callbacks. These early refusals
-are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP, `no-store`,
-`no-referrer`) with an escaped link back to `/`. Trusted-local callbacks, callbacks outside redirect
+are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP that allows only
+same-origin images, `no-store`, `no-referrer`) with an escaped link back to `/` and the board's `/favicon.svg` as
+its icon, so browsers make no default `/favicon.ico` request. Trusted-local callbacks, callbacks outside redirect
 mode and every other route keep the JSON `503` while starting.
 
 Callback contract. Every response is `no-store` and `no-referrer`. The callback matches exactly one
@@ -961,6 +1057,35 @@ escaped link back to it. Refusals leave existing sessions intact.
 
 Redirect pending flows and sessions live in one replica's memory, so a multi-replica deployment needs
 one replica or sticky routing for both `/v1/session/start` and `/v1/session/callback`.
+
+Board UI in redirect mode. The board reads `/v1/auth/config` and treats the sign-in mode as unknown until
+a read returns `200`; concurrent reads share one request, a failed read is retried by the next caller
+whether or not polling is paused, and sign-out, expiry and revocation each start a read. While the mode is
+unknown, Sign in stays enabled but never posts `/v1/session/start` or shows a device code: a click waits
+for the config read (retrying it if the last one failed) and shows a retryable error, without posting, if
+the mode is still unknown. In redirect mode Sign in posts `{"return_to": location.pathname +
+location.search}`, accepts only an absolute `http(s)` `authorization_url`, calls `location.assign` in
+the same tab and keeps the button disabled as "Signing in…" while the browser leaves; a `user_code`
+response falls back to the device flow. Without `board_client_id` the device flow is unchanged. A
+navigation the browser blocks or cancels leaves the button busy until a reload (a known limit).
+
+Silent sign-in. With `board_auto_sign_in`, a page load whose first `whoami` is `401` tries
+`{"return_to", "silent": true}` at most once, only after `/v1/auth/config` reported redirect mode with
+auto sign-in, and never after an in-page sign-out or from the `403` path. A per-tab `sessionStorage` flag
+(`metronome.auto_sign_in`) is written before every silent start, on Sign out, on session expiry and on
+revocation, and nothing clears it, so a tab that tried once, or whose user signed out or lost the session,
+never tries again, including across reloads; a new tab starts without it. A storage error, on read or
+write, counts as the flag being set: a silent start is posted only after the flag is written and read back,
+so silent sign-in fails closed. The flag is written on expiry or revocation only when an open page notices
+it; a tab that reloads after its cookie expired while the page was closed or discarded tries once. If the
+browser blocks a silent attempt's navigation, the page stays paused with no sign-in controls until a reload,
+which does not try again (a known limit). A failed silent start (non-`200`, malformed body or an
+invalid URL) falls through to the read-only board, or the sign-in-required view when anonymous reads are
+off, with Sign in available; a failed silent callback returns there through its quiet `303`.
+With `cli_token: id_token` a board session ends when its ID token expires, so a short-lived ID token means
+a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
+sign in again silently while the issuer session lasts, so leave `board_auto_sign_in` off on shared
+devices.
 The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
@@ -1124,6 +1249,32 @@ Local vs cloud:
 - Liveness: the platform tracks cloud jobs. Local relies on heartbeats and is lost when the laptop sleeps.
 - Evidence trust: cloud runs in a controlled environment. Local evidence is a claim until CI confirms it.
 
+Local runner closure (2026-12-05): a heartbeat conflict identifying the held run as `superseded`, `released`
+or `lease_expired` stops its command once: SIGTERM followed by SIGKILL after 30 seconds if needed, with
+no new CLI flag. Standalone `run` keeps the shared terminal process group and signals only the child PID;
+orphaned descendants can survive. `dispatch` owns a separate group and escalates against surviving group
+members even after leader exit. Local inherited-output draining is bounded to five seconds after teardown,
+including escaped descendants. For an unstopped command, forced draining warns that inherited output
+pipes were closed and may truncate late output; it does not fail the run. Genuine output errors still fail.
+Leader exit is observed separately from output EOF, including before reaping; a nonzero exit observed
+before signalling cannot be reclassified by a queued stop notification. After a delivered server stop,
+no submit, drop, proposal, release report or PR creation follows, even with an existing artifact.
+Command-initiated (`submitted`, `flagged`, `proposed`, `reported`) and unknown close reasons stop renewal
+without stopping the child. Other heartbeat errors retain retries. Remote submit, polling, recovery and
+failure accounting are unchanged.
+
+Dispatch reuses a server-stopped local slot after bounded teardown without a post-exit run GET. A local
+superseded stop logs `run RN closed by the server (superseded); stopped its command` and is neutral:
+it neither increments nor resets consecutive failures, adds no failure backoff and introduces no drain
+failure. An unstopped zero child exit with an independently confirmed rejected superseded close is also
+neutral, including execute conflict and planning/release run-token 401; its log omits the stopped suffix.
+This excludes dispatch cancellation and ordinary wrapper-credential refusals and requires no unrelated
+artifact, output, flush, wrapper or run-read error. Nonzero exits before stop delivery remain failures;
+a nonzero cleanup exit after delivery does not defeat neutrality. Released and lease-expired stops remain
+failures. Service shutdown, caller cancellation, dispatch drain and stored
+dispatcher changes alone retain SIGTERM-only behavior, without force-killing. An independently observed
+qualifying server closure still starts the server-stop deadline. See docs/runners.md for the full contract.
+
 ## 9. Context bundle and resolution
 
 Every runner receives the same bundle from one resolver, wherever work starts. The resolver is a context service, reached over MCP.
@@ -1134,9 +1285,12 @@ Bundle layers (kind, resolver rank in parentheses):
 - Review feedback: page one stores up to 100 entries at 8 KiB of text each; page two stores up to 100 more
   at 1,000 runes each, including the truncation suffix. The rework event stores both pages and counts the
   remainder. When there is unstored feedback, brief pages 3 and up read it live from GitHub using claim-time
-  eligibility and the rework-time cutoff. Unresolved threads can predate the PR's first observation;
+  eligibility, review settings persisted at claim, and the rework-time cutoff. Legacy claims without settings
+  retain the fallback to replay-time settings, including inherited defaults. Activity and permissions remain live.
+  Unresolved threads can predate the PR's first observation;
   live conversation comments and review bodies cannot. Submit verifies replies to live entries with
-  a fresh GitHub read and records only the entry metadata needed to post them.
+  a fresh GitHub read and records only the entry metadata needed to post them. Unknown-ID errors display at most
+  20 quoted IDs, each at most 100 bytes including escapes, and the count of further unknown IDs.
 - Plan and slice: approved plan, this slice's scope, acceptance criteria, out of scope. Authored (rank 3). Owned by the plan approver.
 - Repo guidance: AGENTS.md, repo skills, conventions files, code owners. Authored (rank 2). Read at the default branch tip. Owned by the repo team.
 - Related work: dependency map, linked PRs, prior decisions, past review findings. Generated (rank 5).
@@ -1389,6 +1543,63 @@ Unverified (check):
 - The `aud` and `azp` shape of the issuer's ID tokens for the board client, and that its API access tokens
   never name the board client in `aud`.
 - Whether the issuer sends the RFC 9207 `iss` response parameter and honours `response_mode=query`.
+
+### PostgreSQL writer handoff
+
+Several replicas are no longer out of scope for PostgreSQL handoff, but exactly one writer owns the
+instance. A standby does not preload state or run loops: it waits for the main session advisory lock,
+then cold-replays the log, applies configuration and seeds owners before admitting external traffic.
+SQLite and ordinary PostgreSQL opens retain their existing single-writer startup rules.
+
+Keys are FNV-1a hashes of `metronome:<schema>` (main), `metronome-handoff-v1:<schema>` (shared session
+marker), and `metronome-gate-v1:<schema>` (gate). A writer with positive drain takes the marker before
+main; append and schema setup take the exclusive transaction gate. A candidate takes the shared gate
+before establishing its read-only repeatable-read snapshot, checks the target schema and known event
+types, and verifies any main holder has the marker on the same PID before trying main. It releases the
+gate between attempts and repeats compatibility checks in a fresh exclusive-gated transaction under
+main before create-only setup. Resolve the target schema once; qualify catalog lookups and DDL so
+later search-path schemas cannot supply the target tables. Check the complete stored type set on
+every attempt and again under main, rather than trusting an unchanged sequence watermark: old rows
+can change without advancing max(seq). Each attempt holds the shared gate during the full scan, so
+cooperating appends wait for it. Attempts retry after 100ms plus check time; scan cost grows with the
+log and may delay incumbent writes throughout a long standby wait. The 2,000-event rehearsal provides
+evidence at that scale, not a general throughput bound. Recognized event types come from the replay
+dispatcher, so supported additions cannot be omitted from a separate compatibility list. Retain
+relation locks through validation/setup; no DDL precedes the successful
+under-main check. The unsigned high/low halves of bigint keys match `pg_locks` with `objsubid=1`;
+marker detection uses the actual main holder PID and requires no monitoring or superuser role.
+Advisory locks protect cooperating writers, not arbitrary ungated DDL. Future format changes require
+a durable gated compatibility barrier rejected by older candidates, including under main; a future
+`event_format_raised` event must reach the ordinary `matchRules` path in `events.go`, before any
+writer uses the new format. Do not copy a switch arm that returns early. A marker advertises the
+handoff protocol, not schema or payload compatibility; cold replay can still refuse invalid data.
+The fresh check catches ungated changes committed before it; arbitrary concurrent SQL outside
+the protocol after validation is outside this guarantee.
+
+Readiness is 503 starting, 200 standby after compatibility, 200 taking_over after acquisition, 200
+ready after startup, and 503 draining or fenced. After configuration and owner seeding, startup
+reconciles stored loops (registering them in health and starting their supervision) and registers the
+stored source reader before publishing the complete handler in one Ready transition. Configured
+loops start after Ready. Bootstrap keeps the source reader unavailable to local management calls.
+External requests wait through standby and takeover for up to `--standby-hold` (25s), before
+authentication; timeout or failed startup returns 503 with `Retry-After: 1`. The rollout client latency
+budget is 27s. With readiness measurement interval M, routing propagation P and overlap S, the supported routing condition is `P <= M + S` and `S < drain`.
+The default `--drain-delay` is 3s; a signal marks readiness draining immediately but serves ordinary
+requests during that interval. Parent cancellation does not add a drain. The shutdown budget is 15s
+after drain: stop HTTP admission, shut down HTTP (up to 5s), finish admitted handlers, cancel and join
+loops, close store admission, release main then marker, and close the session. Already admitted
+appends must finish, while queued appends after admission closes fail with `ErrReleased`. Deadline
+expiry closes store admission atomically, without waiting for its mutex; it does not close the
+connection beneath a transaction. The 15s budget is a graceful orchestration budget, not an absolute
+exit limit: a previously admitted append may finish within its existing 30s cancellation-independent
+transaction bound, followed by bounded release/close. Loop joins end at the graceful deadline,
+reporting overdue loops and continuing to release. Release takes the store mutex, so admitted
+appends finish before unlock without an unbounded wait for unrelated loop work. Stop/join the
+watchdog before explicit main unlock (which must return true), then shared marker unlock, then
+session close. A 2s watchdog
+detects idle session loss; if safe reconnect cannot recover exclusive ownership and the same log,
+fencing preempts drain, cancels loops and exits nonzero with an error wrapping `store.ErrFenced`.
+Board sign-in sessions and pending device flows are replica-local and do not transfer.
 
 ## 13. Build order and how to work
 

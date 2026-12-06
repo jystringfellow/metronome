@@ -229,7 +229,7 @@ func boardRead(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/v1/whoami", "/v1/board", "/v1/events", "/v1/workstreams":
+	case "/v1/whoami", "/v1/board", "/v1/events", "/v1/workstreams", "/v1/team-notify/unroutable":
 		return true
 	}
 	id, ok := strings.CutPrefix(r.URL.Path, "/v1/proposals/")

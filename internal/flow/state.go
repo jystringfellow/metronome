@@ -153,6 +153,7 @@ type Item struct {
 
 	sourceAdoptedSeq int64
 	takeoverSeq      int64
+	planGen          int
 }
 
 func (it *Item) backlogAuthored() bool { return len(it.PlannedSlices) > 0 && it.Started == "" }
@@ -274,6 +275,8 @@ type Slice struct {
 	ReviewOverflowPR      *HistoryPR      `json:"-"`
 
 	keptApproval keptApproval
+	planGen      int
+	createdSeq   int64
 }
 
 func (sl *Slice) clearKeptApproval() {
@@ -439,24 +442,25 @@ type State struct {
 	Handoffs    map[string]*Handoff        `json:"handoffs"`
 	Proposals   map[string]*Proposal       `json:"-"`
 
-	personSettings map[string]PersonSettings
-	slackDigests   map[string]slackDigestBasis
-	slackAskOwners map[string][]slackAskOwner
-	proposalEvents map[string]string
-	inReviewSeq    map[string]int64
-	inReviewAt     map[string]time.Time
-	waitWorkstream map[string]string
-	notified       map[string]time.Time
-	rules          map[string]*Rule
-	liveRules      map[ruleIndex][]string
-	rulePending    map[string]RuleMatch
-	ruleReleased   map[string]string
-	nextRule       int
-	prRegistry     map[string]RegisteredPR
-	seen           map[string]struct{}
-	lastSeq        int64
-	lastEvent      Event
-	counter        int
+	personSettings  map[string]PersonSettings
+	slackDigests    map[string]slackDigestBasis
+	slackAskOwners  map[string][]slackAskOwner
+	proposalEvents  map[string]string
+	inReviewSeq     map[string]int64
+	inReviewAt      map[string]time.Time
+	waitWorkstream  map[string]string
+	notified        map[string]time.Time
+	rules           map[string]*Rule
+	liveRules       map[ruleIndex][]string
+	rulePending     map[string]RuleMatch
+	ruleReleased    map[string]string
+	nextRule        int
+	prRegistry      map[string]RegisteredPR
+	teamNoticeState string
+	seen            map[string]struct{}
+	lastSeq         int64
+	lastEvent       Event
+	counter         int
 }
 
 func NewState() *State {
@@ -490,7 +494,18 @@ func NewState() *State {
 	}
 }
 
-func (s *State) sliceHistory(sl *Slice) SliceHistory {
+func (sl *Slice) liveReviewEligible() bool {
+	return sl.ReviewOverflowOmitted > 0 && sl.ReviewOverflowPR != nil && sl.MatchesPR(sl.ReviewOverflowPR.Repo, sl.ReviewOverflowPR.Number) && sl.PR != nil && !sl.ReworkAt.IsZero()
+}
+
+func (s *State) liveReviewSettings(sl *Slice) ReviewSettings {
+	if ws := s.Workstreams[sl.Workstream]; ws != nil {
+		return ws.ReviewSettings()
+	}
+	return DefaultReviewSettings()
+}
+
+func (s *State) sliceHistory(sl *Slice, recorded *ReviewSettings) SliceHistory {
 	item := s.Items[sl.ItemID]
 	history := SliceHistory{
 		ReviewTrigger: sl.ReviewTrigger, ReworkBy: sl.ReworkBy, ReviewComments: append([]ReviewComment{}, sl.ReviewComments...),
@@ -511,15 +526,24 @@ func (s *State) sliceHistory(sl *Slice) SliceHistory {
 		history.ReviewCommentsUnstored = sl.ReviewOverflowOmitted
 	}
 	sl.addCommandHistory(&history)
-	if history.ReviewCommentsUnstored > 0 && sl.PR != nil && !sl.ReworkAt.IsZero() {
+	if sl.liveReviewEligible() {
 		scope := ReviewScope{
 			Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, FirstSeenAt: sl.PR.FirstSeenAt,
 			Cutoff: sl.ReworkAt, SliceID: sl.ID, Approvers: slices.Clone(sl.Approvers),
 			Handled: slices.Clone(sl.ReviewHandled), Replies: slices.Clone(sl.ReviewReplies), Live: true,
-			Settings: DefaultReviewSettings(),
+			Settings: s.liveReviewSettings(sl),
 		}
-		if ws := s.Workstreams[sl.Workstream]; ws != nil {
-			scope.Settings = ws.ReviewSettings()
+		if recorded != nil {
+			scope.Settings = recorded.clone()
+			if scope.Settings.TrustedBots == nil {
+				scope.Settings.TrustedBots = []string{}
+			}
+			if scope.Settings.RequiredAIReviewers == nil {
+				scope.Settings.RequiredAIReviewers = []string{}
+			}
+			if scope.Settings.FallbackApprovers == nil {
+				scope.Settings.FallbackApprovers = []string{}
+			}
 		}
 		for _, cmd := range sl.ReviewCommands {
 			if cmd.CarriedBy != "" && sl.MatchesPR(cmd.Repo, cmd.Number) {

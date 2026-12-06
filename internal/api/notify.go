@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -92,12 +93,14 @@ type TeamNotifyEndedRequest struct {
 }
 
 type TeamNotifyRecordRequest struct {
+	State        *string                `json:"state,omitempty"`
 	Notices      []flow.TeamNotice      `json:"notices,omitempty"`
 	StageNotices []flow.TeamStageNotice `json:"stage_notices,omitempty"`
 }
 
 func (req *TeamNotifyRecordRequest) UnmarshalJSON(data []byte) error {
 	var wire struct {
+		State        json.RawMessage `json:"state"`
 		Notices      json.RawMessage `json:"notices"`
 		StageNotices json.RawMessage `json:"stage_notices"`
 	}
@@ -109,6 +112,14 @@ func (req *TeamNotifyRecordRequest) UnmarshalJSON(data []byte) error {
 	if (wire.Notices == nil) == (wire.StageNotices == nil) {
 		return fmt.Errorf("record requires exactly one of notices or stage_notices")
 	}
+	req.State = nil
+	if wire.State != nil {
+		state, ok := flow.DecodeTeamNoticeState(wire.State)
+		if !ok {
+			return fmt.Errorf("invalid team notice state")
+		}
+		req.State = &state
+	}
 	payload, target := wire.Notices, any(&req.Notices)
 	if wire.StageNotices != nil {
 		payload, target = wire.StageNotices, &req.StageNotices
@@ -116,6 +127,10 @@ func (req *TeamNotifyRecordRequest) UnmarshalJSON(data []byte) error {
 	decoder = json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(target)
+}
+
+type TeamNotifyStateResponse struct {
+	State string `json:"state"`
 }
 
 type TeamNotifyReopenedRequest struct {
@@ -129,6 +144,14 @@ type TeamNotifyObserveRequest struct {
 func redactTeamThreads(events []flow.Event) []flow.Event {
 	cloned := false
 	for index, event := range events {
+		if event.Type == flow.EvTeamNoticeStateUpdated {
+			if !cloned {
+				events = slices.Clone(events)
+				cloned = true
+			}
+			events[index].Data = json.RawMessage(`{"redacted":true}`)
+			continue
+		}
 		if event.Type != flow.EvPRStageNoticesRecorded {
 			continue
 		}
@@ -167,7 +190,11 @@ func localNotify[T any](defaults T, handle func(*http.Request, T) (any, error)) 
 		var body []byte
 		var err error
 		if r.Body != nil {
-			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			limit := int64(1 << 20)
+			if _, ok := any(defaults).(TeamNotifyRecordRequest); ok {
+				limit += 6*flow.MaxTeamNoticeState + (1 << 10)
+			}
+			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		}
 		body = bytes.TrimLeft(body, " \t\r\n")
 		dec := json.NewDecoder(bytes.NewReader(body))
@@ -186,7 +213,50 @@ func localNotify[T any](defaults T, handle func(*http.Request, T) (any, error)) 
 	}
 }
 
-func registerNotify(mux *routeMux, eng *flow.Engine) {
+func registerNotify(mux *routeMux, eng *flow.Engine, service *Service) {
+	mux.HandleFunc("GET /v1/team-notify/state", func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(localRequest{}) != true {
+			writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "notify requires an in-process loop"})
+			return
+		}
+		writeJSON(w, http.StatusOK, TeamNotifyStateResponse{State: eng.TeamNoticeState()})
+	})
+	mux.HandleFunc("GET /v1/team-notify/unroutable", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		limit := 50
+		var err error
+		if query.Has("limit") {
+			limit, err = strconv.Atoi(query.Get("limit"))
+		}
+		var after *flow.PRCursor
+		if value := query.Get("after"); value != "" {
+			repo, number, ok := strings.Cut(value, "#")
+			parsed, parseErr := strconv.Atoi(number)
+			normalized, normalizeErr := flow.NormalisePRs([]string{value})
+			if !ok || parseErr != nil || parsed < 1 || strconv.Itoa(parsed) != number || normalizeErr != nil || len(normalized) != 1 || normalized[0] != value {
+				err = fmt.Errorf("invalid PR cursor")
+			}
+			after = &flow.PRCursor{Repo: repo, Number: parsed}
+		}
+		if err != nil || limit < 1 || limit > 100 {
+			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "invalid unroutable page query"})
+			return
+		}
+		page := flow.TeamUnroutablePage{PRs: []flow.UnroutablePR{}, Exhausted: true}
+		if scope := service.teamNotifyScope.Load(); scope != nil {
+			page, err = eng.TeamNotifyUnroutable(scope.since, scope.workstreams, after, limit)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			health := service.health.Load()
+			for index := range page.PRs {
+				row := &page.PRs[index]
+				row.PR, row.Head, row.Base, row.Reason = health.Sanitize(row.PR), health.Sanitize(row.Head), health.Sanitize(row.Base), health.Sanitize(row.Reason)
+			}
+		}
+		writeJSON(w, http.StatusOK, page)
+	})
 	mux.HandleFunc("POST /v1/workstreams/{name}/notify/rules/batch", localNotify(RuleBatchRequest{Limit: 100}, func(r *http.Request, req RuleBatchRequest) (any, error) {
 		ws := r.PathValue("name")
 		matches, err := eng.RuleBatch(ws, req.Carry, req.Limit)
@@ -212,7 +282,11 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 		return eng.RecordWaitsNotified(r.Context(), actor, r.PathValue("name"), req.Waits)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/repos", localNotify(TeamNotifyReposRequest{Limit: 200}, func(_ *http.Request, req TeamNotifyReposRequest) (any, error) {
-		return eng.TeamNotifyRepos(req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
+		result, err := eng.TeamNotifyRepos(req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
+		if err == nil && req.RoutePaths {
+			service.TeamNotifyScope(req.Since, req.Workstreams)
+		}
+		return result, err
 	}))
 	mux.HandleFunc("POST /v1/team-notify/candidates", localNotify(TeamNotifyCandidatesRequest{Limit: 50}, func(_ *http.Request, req TeamNotifyCandidatesRequest) (any, error) {
 		if req.RoutePaths && req.Repos != nil && req.Routes == nil {
@@ -253,8 +327,8 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 			return nil, &flow.Error{Code: flow.CodeInvalid, Message: "record requires exactly one of notices or stage_notices"}
 		}
 		if req.StageNotices != nil {
-			return eng.RecordStageNotices(r.Context(), actor, req.StageNotices)
+			return eng.RecordStageNotices(r.Context(), actor, req.StageNotices, req.State)
 		}
-		return eng.RecordTeamNotices(r.Context(), actor, req.Notices)
+		return eng.RecordTeamNotices(r.Context(), actor, req.Notices, req.State)
 	}))
 }

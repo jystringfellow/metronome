@@ -152,14 +152,76 @@ Using `--db-env` keeps the URL out of process arguments; Metronome does not prin
 credentials. Give the instance its own database or an existing dedicated schema (set `search_path` in the URL).
 Use a `postgres://` or `postgresql://` URL; keyword/value connection strings and malformed URL schemes
 are rejected rather than interpreted as file paths.
-The database role needs permission to create tables and write events in that schema. Use a direct or
+The database role needs schema USAGE/CREATE and table SELECT/INSERT rights in that schema.
+Standby holder/marker checks work with those schema-only rights; no monitoring role is required. Use a direct or
 session-preserving connection, not transaction pooling. Schema setup is automatic and versioned. Configure
 TLS according to your database provider, for example with `sslmode=verify-full`.
 
-Only one writer may hold the database/schema's advisory lock. A second instance refuses to start, so use
-a stop-then-start (Recreate) rollout, not overlapping replicas. If a connection is lost, Metronome reconnects
-and takes the lock again before accessing the log. If another writer holds the lock or the log sequence
-or schema version has changed, readiness fails and the instance refuses further writes. Restart it to replay the log.
+Schema setup and event append transactions acquire an exclusive transaction advisory gate, keyed by
+FNV-1a over `metronome-gate-v1:<schema>`. The gate serialises these operations with cooperating database
+sessions that take its shared counterpart; it is not a substitute for the exclusive writer lock.
+
+Only one writer may hold the database/schema's advisory lock. Ordinary startup still refuses a second
+writer. For overlapping PostgreSQL rollouts, `serve --standby` waits behind a handoff-capable writer:
+positive `--drain-delay` (default 3s) advertises a shared marker on the writer's lock session. The
+candidate takes the shared gate before checking the target schema, event types and holder marker,
+then tries the writer lock. After acquisition it rechecks compatibility and cold-replays before
+applying configuration and starting loops. Rollback requires a compatible schema and handoff-capable
+incumbent; use Recreate for legacy binaries. The candidate resolves the target schema once and
+checks its own relations, even with same-named tables later in `search_path`. Every attempt scans
+all stored event types and checks the current main holder's marker before trying main. Under main,
+a fresh exclusive-gated transaction checks compatibility before create-only setup; it never migrates
+v1 or repairs incompatible tables. The checks retain relation locks through setup. This catches
+ungated changes committed before the final check; arbitrary concurrent SQL outside the protocol
+after validation is outside the guarantee.
+
+Complete type scans are intentional: an unchanged max(seq) cannot prove that old rows still contain
+known types, including after ungated edits or table replacement. Each attempt holds the shared gate
+during its full scan, blocking cooperating appends that need the exclusive gate. Attempts retry after
+100ms plus check time, so scan cost grows with the log and can delay incumbent writes throughout a
+long standby wait. The 2,000-event rehearsal provides evidence at that scale, not a general throughput
+bound; account for this cost when sizing a rollout.
+
+The main key is FNV-1a(`metronome:<schema>`), the shared session marker is
+FNV-1a(`metronome-handoff-v1:<schema>`), and the gate key is described above. The marker is taken
+before main on initial connection and reconnect when drain is positive. Gate snapshots begin only
+after the candidate has obtained the shared session gate, which it releases between attempts.
+A marker advertises handoff capability, not compatibility: cold replay may still reject payloads.
+The event-type check uses the replay dispatcher, so every type this binary can replay is recognized;
+payload validation still happens during cold replay.
+
+On SIGTERM readiness immediately reports draining and traffic continues for the drain delay. After
+drain, HTTP admission stops, HTTP shuts down, admitted handlers finish and loops cancel and join
+against a shared 15s graceful shutdown deadline (HTTP gets at most 5s). At expiry, store admission
+closes immediately, outside the append mutex: queued operations fail with `ErrReleased`, while an
+already admitted append may finish within its existing 30s transaction bound. The 15s deadline is
+not an absolute exit limit. Loop joins stop at the graceful deadline and report overdue loops.
+Stop/join the watchdog, then let lock release wait on the store mutex for admitted transactions
+to finish; it never closes the connection beneath a transaction. Explicitly unlock main (requiring
+true), unlock the shared marker, and close the session. Allow termination grace for the drain, admitted-write exception and bounded cleanup.
+A fenced writer cuts off new requests, wakes held requests, cancels loops and exits nonzero with `ErrFenced`,
+including during drain. An idle writer checks its session every 2s. Parent cancellation adds no drain.
+For routing requirements see [Kubernetes](kubernetes.md).
+
+For an executable rehearsal, set `METRONOME_TEST_POSTGRES_URL` using your secret delivery and run:
+
+```sh
+go test -count=1 -run TestServePostgresStandbyRehearsal -v ./cmd/metronome
+```
+
+It tests two successive handoffs, routing failure controls, acknowledged-write durability after
+SIGKILL and cold replay. By default its restart uses the same binary: this is same-format restart
+evidence, not historical version rollback evidence. Set `METRONOME_TEST_ROLLBACK_BINARY` to an
+absolute path to a designated earlier compatible handoff-capable executable to exercise that
+version with the unchanged config and resulting v2 log; it is never downloaded by the test.
+
+For an actual version rollback, retain the previous image digest and config, verify that both
+versions implement this marker/gate protocol and accept the stored schema and event types, then
+start the earlier version with `--standby`. Observe 200 standby/taking_over, drain the incumbent,
+and verify 200 ready plus persisted reads/writes on the earlier version before completing the
+rollout. If compatibility fails, keep the incumbent and use Recreate for a compatible legacy
+binary; an incompatible older schema requires restoring its pre-upgrade backup with all writers
+stopped. Same-binary rehearsals do not replace staged version rollback and release-gate evidence.
 
 Use your database provider's backups and point-in-time restore, or PostgreSQL's `pg_dump` and `pg_restore`.
 Stop the instance and its writers before restoring and verify `/readyz` afterwards. The `metronome backup`
@@ -198,7 +260,27 @@ curl -i http://127.0.0.1:7340/readyz
 - `/readyz` returns 503 `{"status":"starting"}` during replay. After replay it checks that the event table
   is readable and returns 200 `{"status":"ready","last_seq":0}` (the sequence is zero for an empty log).
   A failed database check returns 503 `{"status":"unavailable","error":"..."}`. Use this for readiness.
-- Other routes return 503 with `Retry-After: 1` until replay completes.
+- In standby mode `/readyz` reports 200 `standby` after compatibility and 200 `taking_over` during
+  cold replay and configuration. External requests wait up to `--standby-hold` (default 25s), then
+  return 503 with `Retry-After: 1` if startup is not complete. Shutdown or startup failure wakes
+  waiters with 503. Readiness reports 503 `draining` or `fenced` on those transitions. Without standby,
+  other routes return 503 with `Retry-After: 1` until replay completes.
+
+Readiness deliberately allows bounded waiting traffic before an engine exists:
+
+| State | `/readyz` | External application requests |
+| --- | --- | --- |
+| starting | 503 | Held in standby mode; otherwise startup 503 |
+| standby | 200 | Held, before authentication |
+| taking_over | 200 | Held through check, replay, config and owner seeding |
+| ready | 200 with `last_seq` | Served |
+| draining | 503 | Served until drain ends |
+| fenced or stopped | 503 | Immediate 503; all waiters wake |
+
+A request gets one arrival-based hold deadline across standby and takeover, not a fresh timeout
+per state. GET/HEAD probes remain accessible; `/healthz` never requires a database check. Local
+configuration calls bypass only the hold, using the existing trusted local transport. External
+callers cannot opt into that bypass. Terminal states cannot be reopened by a late Ready callback.
 
 Supervised loop health is on the board. `/healthz` also includes aggregate [Slack ask counts](slack.md#ask-dms)
 after the first configured Slack pass; those counts do not change its liveness status.
@@ -210,6 +292,16 @@ and reports why (`server: null` and a non-empty `server_error` in JSON). A statu
 the server version as `unknown`.
 
 ## SQLite backup
+
+Team notice adapters may persist `METRONOME_NOTICE_STATE`: private UTF-8 text up to 256 KiB with no NUL,
+supporting atomic regular-file replacement and truncate-to-clear. State commits only on successful rounds;
+refused writes retain old state and valid receipts while loop health fails. State can lag deliveries after
+refusal or transient record failure (pending receipts retry without state), so adapters must deduplicate by ID.
+A lost commit acknowledgment may still replay committed state and receipts. HTTP event/record responses redact
+state, but the local-only state endpoint, raw event store, backups and migrations retain it. Do not store
+credentials. Once an adapter writes changed state and `team_notice_state_updated` commits, older binaries
+cannot replay the forward-only event; rollback requires restoring a compatible pre-event backup, losing
+subsequent events. See [team notices](team-notify.md).
 
 Run the backup command where the database is mounted, even while `serve` runs:
 

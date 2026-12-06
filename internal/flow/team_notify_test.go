@@ -199,6 +199,98 @@ func TestTeamNotifyPathEvidencePaging(t *testing.T) {
 	}
 }
 
+func TestTeamNoticeState(t *testing.T) {
+	ctx := t.Context()
+	storage := &holdTestStore{}
+	eng, err := NewEngine(ctx, DefaultConfig(), storage, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo, key, head = "acme/app", "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if _, err := eng.AdoptPR(ctx, "instance", "", Adoption{Repo: repo, HeadRepo: repo, Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	notices := []TeamNotice{{PR: key, Team: "example"}}
+	stages := []TeamStageNotice{{TeamNotice: notices[0], TeamStageAck: TeamStageAck{Stage: "ready", Head: head}}}
+	before := eng.LastSeq()
+	count := len(storage.events)
+	for _, invalid := range []string{strings.Repeat("a", MaxTeamNoticeState+1), "\x00", "\xff"} {
+		if _, err := eng.RecordTeamNotices(ctx, "instance", notices, &invalid); CodeOf(err) != CodeInvalid {
+			t.Fatalf("expected invalid state error: %v", err)
+		}
+		if _, err := eng.RecordStageNotices(ctx, "instance", stages, &invalid); CodeOf(err) != CodeInvalid {
+			t.Fatalf("expected invalid staged state error: %v", err)
+		}
+		if eng.LastSeq() != before || len(storage.events) != count {
+			t.Fatal("invalid state appended events")
+		}
+	}
+	for _, step := range []struct {
+		state  string
+		events []string
+	}{
+		{"", []string{EvPRNoticesRecorded}},
+		{"line\n\t界", []string{EvTeamNoticeStateUpdated}},
+		{"line\n\t界", nil},
+		{"", []string{EvTeamNoticeStateUpdated}},
+	} {
+		result, err := eng.RecordTeamNotices(ctx, "instance", notices, &step.state)
+		var types []string
+		for _, event := range result.Events {
+			types = append(types, event.Type)
+		}
+		if err != nil || !slices.Equal(types, step.events) || eng.TeamNoticeState() != step.state {
+			t.Fatalf("state update: events %v, error %v", types, err)
+		}
+		eng, err = NewEngine(ctx, DefaultConfig(), storage, time.Now)
+		if err != nil || eng.TeamNoticeState() != step.state {
+			t.Fatalf("replay did not restore state: %v", err)
+		}
+	}
+	for _, raw := range []string{`null`, `"\ud800"`, `"\udc00"`, `"\u0000"`} {
+		if _, ok := DecodeTeamNoticeState(json.RawMessage(raw)); ok {
+			t.Errorf("accepted invalid state: %s", raw)
+		}
+	}
+	for _, step := range []struct {
+		state  string
+		events []string
+	}{
+		{"", []string{EvPRStageNoticesRecorded}},
+		{strings.Repeat("a", MaxTeamNoticeState), []string{EvTeamNoticeStateUpdated}},
+		{strings.Repeat("a", MaxTeamNoticeState), nil},
+		{"", []string{EvTeamNoticeStateUpdated}},
+	} {
+		result, err := eng.RecordStageNotices(ctx, "instance", stages, &step.state)
+		var types []string
+		for _, event := range result.Events {
+			types = append(types, event.Type)
+		}
+		if err != nil || !slices.Equal(types, step.events) || eng.TeamNoticeState() != step.state {
+			t.Fatalf("staged update: %v (%v)", types, err)
+		}
+		eng, err = NewEngine(ctx, DefaultConfig(), storage, time.Now)
+		if err != nil || eng.TeamNoticeState() != step.state {
+			t.Fatalf("staged replay: %v", err)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"state":null}`, `{"state":"ok","unknown":true}`, `{"state":"\ud800"}`, `{"state":"\u0000"}`, `{"state":"` + strings.Repeat("a", MaxTeamNoticeState+1) + `"}`} {
+		if err := eng.state.applyTeamNoticeStateUpdated(Event{Data: json.RawMessage(raw)}); err == nil {
+			t.Fatal("invalid event accepted")
+		}
+	}
+	for raw, want := range map[string]string{`"�"`: "�", `"\ufffd"`: "�", `"\ud83d\ude00"`: "😀"} {
+		if got, ok := DecodeTeamNoticeState(json.RawMessage(raw)); !ok || got != want {
+			t.Fatalf("valid state rejected: %s", raw)
+		}
+	}
+	eng.state.teamNoticeState = "example-private-state"
+	encoded, err := json.Marshal(eng.state)
+	if err != nil || strings.Contains(string(encoded), "example-private-state") {
+		t.Fatal("state exposed in generic JSON")
+	}
+}
+
 func TestTeamNotifyFirstThreadWins(t *testing.T) {
 	ctx := t.Context()
 	first := time.Now().UTC()
@@ -216,14 +308,14 @@ func TestTeamNotifyFirstThreadWins(t *testing.T) {
 	}
 	record := func(notices ...TeamStageNotice) []TeamStageNotice {
 		t.Helper()
-		result, err := eng.RecordStageNotices(ctx, "instance", notices)
+		result, err := eng.RecordStageNotices(ctx, "instance", notices, nil)
 		var event prStageNoticesRecorded
 		if err != nil || len(result.Events) != 1 || json.Unmarshal(result.Events[0].Data, &event) != nil {
 			t.Fatalf("bad stage record: %+v (%v)", result, err)
 		}
 		return event.Notices
 	}
-	if _, err := eng.RecordStageNotices(ctx, "instance", []TeamStageNotice{notice("example", "ready", "invalid\n")}); CodeOf(err) != CodeInvalid {
+	if _, err := eng.RecordStageNotices(ctx, "instance", []TeamStageNotice{notice("example", "ready", "invalid\n")}, nil); CodeOf(err) != CodeInvalid {
 		t.Fatalf("invalid thread returned %v", err)
 	}
 	if got := record(notice("example", "ready", "first")); got[0].Thread != "first" {
@@ -485,6 +577,131 @@ func TestTeamReposOrderAndCursor(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyCandidateOwnerProjection(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	engine, err := NewEngine(ctx, DefaultConfig(), &holdTestStore{}, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for number := 1; number <= 2; number++ {
+		key := prKey("acme/app", number)
+		ref := fmt.Sprintf("EX-%d", number)
+		if _, err := engine.SyncBacklog(ctx, "pat", "", "default", []BacklogItem{{Ref: ref, Title: "Example", Owner: "pat", OwnerDefaulted: number == 1, PRs: []string{key}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.AdoptPR(ctx, "instance", "", Adoption{ItemID: fmt.Sprintf("I%d", number), Repo: "acme/app", HeadRepo: "acme/app", Number: number, Branch: fmt.Sprintf("branch-%d", number), HeadSHA: strings.Repeat("a", 40), Author: "pat", Title: "Example"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := engine.SetOwner(ctx, "pat", "", "I2", "team"); err != nil {
+		t.Fatal(err)
+	}
+	engine.View(func(state *State) {
+		state.prRegistry["acme/app#3"] = RegisteredPR{Repo: "acme/app", Number: 3, FirstSeenAt: now, Workstream: "default"}
+	})
+	page, err := engine.TeamNotifyPathCandidates([]string{"acme/app"}, nil, now, nil, nil, nil, 10, TeamStagesPolicy{RoutePaths: true, Stages: []string{"ready"}})
+	if err != nil || len(page.Candidates) != 3 {
+		t.Fatalf("candidates: %+v (%v)", page, err)
+	}
+	for index, want := range [][3]string{{"EX-1", "pat", ""}, {"EX-2", "team", "pat"}, {"", "", ""}} {
+		got := page.Candidates[index]
+		if [3]string{got.Ref, got.ItemOwner, got.SourceOwner} != want {
+			t.Fatalf("metadata: %+v, want %v", got, want)
+		}
+	}
+}
+
+func TestTeamNotifyUnroutableMarkers(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	storage := &holdTestStore{}
+	engine, err := NewEngine(ctx, DefaultConfig(), storage, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo, key = "acme/app", "acme/app#1"
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	if _, err := engine.AdoptPR(ctx, "instance", "", Adoption{Repo: repo, HeadRepo: repo, Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	marker := PRRouted{PR: key, Head: head, Base: base, Teams: []string{}, Unroutable: &PRUnroutable{Reason: "No owner"}}
+	observe := func(marker PRRouted) (Result, error) {
+		return engine.ObservePRRoutes(ctx, "instance", []PRRouteObservation{{PR: key, Head: marker.Head, Base: marker.Base, State: "open", Routed: &marker}})
+	}
+	for _, invalid := range []PRRouted{{PR: key, Head: head, Base: base, Teams: []string{"team"}, Unroutable: marker.Unroutable}, {PR: key, Head: head, Base: base, Teams: []string{}, Unroutable: &PRUnroutable{Reason: " bad "}}} {
+		if _, err := observe(invalid); CodeOf(err) != CodeInvalid {
+			t.Fatalf("invalid marker: %v", err)
+		}
+	}
+	for index, next := range []PRRouted{marker, marker, {PR: key, Head: head, Base: base, Teams: []string{}, Unroutable: &PRUnroutable{Reason: "Different reason"}}, {PR: key, Head: strings.Repeat("c", 40), Base: base, Teams: []string{}, Unroutable: marker.Unroutable}, {PR: key, Head: head, Base: base, Teams: []string{"team"}}, marker} {
+		result, err := observe(next)
+		want := 1
+		if index == 1 {
+			want = 0
+		}
+		if err != nil || len(result.Events) != want {
+			t.Fatalf("transition %d: %+v (%v)", index, result, err)
+		}
+		if index == 4 && string(result.Events[0].Data) != fmt.Sprintf(`{"pr":%q,"head":%q,"base":%q,"teams":["team"]}`, key, head, base) {
+			t.Fatal("routable marker JSON changed")
+		}
+	}
+	replay, err := NewEngine(ctx, DefaultConfig(), storage, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := replay.TeamNotifyUnroutable(now, nil, nil, 20)
+	if err != nil || page.Count != 1 || page.PRs[0].Reason != "No owner" {
+		t.Fatalf("replay: %+v (%v)", page, err)
+	}
+	replay.View(func(state *State) {
+		if err := state.applyPRRouted(Event{Data: json.RawMessage(fmt.Sprintf(`{"pr":%q,"head":%q,"base":%q,"teams":[],"unroutable":{"reason":"No owner","extra":true}}`, key, head, base))}); err == nil {
+			t.Fatal("unknown replay field accepted")
+		}
+	})
+}
+
+func TestTeamNotifyUnroutablePagination(t *testing.T) {
+	state := NewState()
+	now := time.Now().UTC()
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for number := 1; number <= 25; number++ {
+		key := prKey("acme/app", number)
+		state.prRegistry[key] = RegisteredPR{Repo: "acme/app", Number: number, FirstSeenAt: now, Workstream: "default"}
+		applyNotifyEvent(t, state, EvPRRouted, now, PRRouted{PR: key, Head: head, Base: base, Teams: []string{}, Unroutable: &PRUnroutable{Reason: strings.Repeat("x", 256)}})
+	}
+	state.endRegisteredPR(prEnded{PR: "acme/app#1", State: "closed"}, now)
+	engine := &Engine{state: state}
+	preview, err := engine.TeamNotifyRepos(now, "", nil, []string{"default"}, 200, TeamStagesPolicy{RoutePaths: true, Stages: []string{"ready"}})
+	if err != nil || preview.Unroutable == nil || preview.Unroutable.Count != 24 || len(preview.Unroutable.PRs) != 20 || preview.Unroutable.Next.Number != 21 || preview.Unroutable.Exhausted {
+		t.Fatalf("preview: %+v (%v)", preview, err)
+	}
+	page, err := engine.TeamNotifyUnroutable(now, []string{"default"}, preview.Unroutable.Next, 100)
+	if err != nil || page.Count != 24 || len(page.PRs) != 4 || !page.Exhausted || page.PRs[0].PR != "acme/app#22" || page.Next != nil {
+		t.Fatalf("page: %+v (%v)", page, err)
+	}
+	page, err = engine.TeamNotifyUnroutable(now, []string{"other"}, nil, 100)
+	if err != nil || page.Count != 0 || !page.Exhausted {
+		t.Fatalf("scope: %+v (%v)", page, err)
+	}
+	page, err = engine.TeamNotifyUnroutable(now.Add(time.Nanosecond), nil, nil, 100)
+	if err != nil || page.Count != 0 || !page.Exhausted {
+		t.Fatalf("floor: %+v (%v)", page, err)
+	}
+	state.endRegisteredPR(prEnded{PR: "acme/app#2", State: "merged"}, now)
+	page, err = engine.TeamNotifyUnroutable(now, nil, nil, 100)
+	if err != nil || page.Count != 23 || page.PRs[0].PR != "acme/app#3" {
+		t.Fatalf("merged: %+v (%v)", page, err)
+	}
+	for _, value := range []any{page, preview} {
+		body, err := json.Marshal(value)
+		if err != nil || len(body) > NotifyRecordBudget {
+			t.Fatalf("budget: %d (%v)", len(body), err)
+		}
+	}
+}
+
 func TestTeamCandidatesOrderAndBudget(t *testing.T) {
 	state := NewState()
 	now := time.Now().UTC()
@@ -523,6 +740,33 @@ func TestTeamCandidatesOrderAndBudget(t *testing.T) {
 	assert(page, []string{carried, first}, 2, false)
 	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, nil, 10, TeamStagesPolicy{}), []string{carried, second}, 11, true)
 	assert(state.teamNotifyCandidates(routes, page.Next, []string{carried}, nil, 1, TeamStagesPolicy{}), []string{carried}, 0, false)
+}
+
+func TestTeamCandidateOwnersAndBudget(t *testing.T) {
+	state := NewState()
+	now := time.Now().UTC()
+	owners := strings.Repeat("<", NotifyRecordBudget/12-1000)
+	state.Items["I1"] = &Item{Owner: owners, SourceOwner: owners + "team"}
+	state.Items["I2"] = &Item{Owner: owners, SourceOwner: owners + strings.Repeat("<", 3000)}
+	state.Items["I3"] = &Item{Owner: "pat"}
+	for number := 1; number <= 4; number++ {
+		state.prRegistry[prKey("acme/app", number)] = RegisteredPR{Repo: "acme/app", Number: number, FirstSeenAt: now, ItemID: fmt.Sprintf("I%d", number)}
+	}
+	routes := map[string]TeamRoute{"acme/app": {Since: now}}
+	first := state.teamNotifyCandidates(routes, nil, nil, nil, 1, TeamStagesPolicy{})
+	if len(first.Candidates) != 1 || first.Candidates[0].ItemOwner != owners || first.Candidates[0].SourceOwner != owners+"team" || first.Next == nil || first.Next.Number != 2 {
+		t.Fatalf("unexpected first page: count=%d next=%+v", len(first.Candidates), first.Next)
+	}
+	second := state.teamNotifyCandidates(routes, first.Next, nil, nil, 10, TeamStagesPolicy{})
+	if len(second.Candidates) != 2 || second.Candidates[0].Number != 3 || second.Candidates[0].ItemOwner != "pat" || second.Candidates[0].SourceOwner != "" || second.Candidates[1].ItemOwner != "" || second.Candidates[1].SourceOwner != "" || !second.Exhausted {
+		t.Fatal("incorrect remaining candidates")
+	}
+	for _, page := range []TeamCandidates{first, second} {
+		body, err := json.Marshal(page)
+		if err != nil || len(body) > NotifyRecordBudget {
+			t.Fatalf("page size=%d err=%v", len(body), err)
+		}
+	}
 }
 
 func TestTeamNotifyWorkstreamScope(t *testing.T) {
@@ -615,5 +859,65 @@ func TestTeamNotifyWorkstreamScopeStaged(t *testing.T) {
 	page, err := engine.TeamNotifyCandidates(routes, &PRCursor{Repo: "acme/other", Number: 1}, carry, scope, 10, policy)
 	if err != nil || len(page.Candidates) != 1 || page.Candidates[0].PR != inside || page.Candidates[0].Ended == nil || page.Candidates[0].Ended.State != TeamStageClosed {
 		t.Fatalf("candidates: %+v (%v)", page, err)
+	}
+}
+
+func TestTeamNotifyUnroutableByteBudget(t *testing.T) {
+	state := NewState()
+	now := time.Now().UTC()
+	reason := strings.Repeat("<", 256) // JSON escaping must count toward the record budget.
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for number := 1; number <= 180; number++ {
+		repo := fmt.Sprintf("acme/r%s%03d", strings.Repeat("x", 4000), number)
+		key := prKey(repo, number)
+		state.prRegistry[key] = RegisteredPR{Repo: repo, Number: number, FirstSeenAt: now, Workstream: "default", routed: &PRRouted{PR: key, Head: head, Base: base, Teams: []string{}, Unroutable: &PRUnroutable{Reason: reason}}}
+	}
+	var carry []string
+	for _, pr := range state.prRegistry {
+		if len(carry) == 10 {
+			break
+		}
+		carry = append(carry, prKey(pr.Repo, pr.Number))
+	}
+	engine := &Engine{state: state}
+	repos, err := engine.TeamNotifyRepos(now, "", carry, nil, 200, TeamStagesPolicy{RoutePaths: true, Stages: []string{"ready"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(repos)
+	if len(data) > NotifyRecordBudget || repos.Unroutable == nil || repos.Unroutable.Count != 180 || len(repos.Unroutable.PRs) == 0 || len(repos.Unroutable.PRs) >= 20 || repos.Unroutable.Next == nil || repos.Unroutable.Exhausted {
+		t.Fatalf("bounded preview: bytes=%d preview=%+v", len(data), repos.Unroutable)
+	}
+	// The continuation exposes every row, independently of the preview's envelope budget.
+	total := len(repos.Unroutable.PRs)
+	after := repos.Unroutable.Next
+	for {
+		page, err := engine.TeamNotifyUnroutable(now, nil, after, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(page)
+		if len(data) > NotifyRecordBudget || page.Count != 180 || len(page.PRs) == 0 {
+			t.Fatalf("bounded page: bytes=%d count=%d rows=%d", len(data), page.Count, len(page.PRs))
+		}
+		for _, row := range page.PRs {
+			if row.Reason != reason || row.Head != head || row.Base != base {
+				t.Fatal("partial row")
+			}
+		}
+		total += len(page.PRs)
+		if page.Exhausted {
+			if page.Next != nil {
+				t.Fatal("exhausted cursor")
+			}
+			break
+		}
+		if page.Next == nil || comparePRCursor(*page.Next, *after) <= 0 {
+			t.Fatal("page did not advance")
+		}
+		after = page.Next
+	}
+	if total != 180 {
+		t.Fatalf("paged %d rows", total)
 	}
 }

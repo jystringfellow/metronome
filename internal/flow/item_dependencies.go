@@ -347,7 +347,7 @@ func validateItemGraph(graph map[string][]string) error {
 	return nil
 }
 
-func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem, update bool) ([]BacklogItem, error) {
+func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem, update bool, ignored map[string]bool) ([]BacklogItem, error) {
 	target := d.s.sourceTarget(ws, sourceName)
 	graph := d.s.itemGraph(ws)
 	source := map[string]bool{}
@@ -358,7 +358,7 @@ func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem
 	}
 	if update {
 		for _, it := range d.s.Items {
-			if it.Workstream == ws && it.Source == sourceName && it.SourceTarget == target && it.Status == ItemReady && (!source[it.Ref] || claimed[it.Ref]) {
+			if it.Workstream == ws && it.Source == sourceName && it.SourceTarget == target && it.Status == ItemReady && !ignored[it.Ref] && (!source[it.Ref] || claimed[it.Ref]) {
 				graph[it.Ref] = allItemRefs(BacklogItem{Slices: it.PlannedSlices})
 			}
 		}
@@ -544,6 +544,21 @@ func (d *decider) noteReleasedDependencies(ws string) error {
 				d.note("%s (%s) does not wait on %s: %s", it.Ref, it.ID, dep.Ref, dep.Reason)
 			}
 		}
+	}
+	return nil
+}
+
+// ValidateIgnoredRefs checks the request-scoped exclusions in a source snapshot.
+func ValidateIgnoredRefs(items []BacklogItem, refs []string) error {
+	seen := map[string]bool{}
+	for _, item := range items {
+		seen[strings.TrimSpace(item.Ref)] = true
+	}
+	for _, ref := range refs {
+		if !validAdoptionRef(ref) || seen[ref] {
+			return fail(CodeInvalid, "ignored refs must be valid, distinct and absent from items")
+		}
+		seen[ref] = true
 	}
 	return nil
 }

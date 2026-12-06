@@ -2,6 +2,7 @@ package flow
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -88,6 +89,7 @@ const (
 	EvPREnded                 = "pr_ended"
 	EvPRNoticesRecorded       = "pr_notices_recorded"
 	EvPRStageNoticesRecorded  = "pr_stage_notices_recorded"
+	EvTeamNoticeStateUpdated  = "team_notice_state_updated"
 	EvPRReopened              = "pr_reopened"
 	EvPRRouted                = "pr_routed"
 	EvItemAwaitsRelease       = "item_awaits_release"
@@ -249,19 +251,20 @@ type flagRef struct {
 }
 
 type sliceClaimed struct {
-	PushRepo     string         `json:"push_repo,omitempty"`
-	Dispatcher   *DispatcherRef `json:"dispatcher,omitempty"`
-	TokenHash    string         `json:"token_hash,omitempty"`
-	RunAs        string         `json:"run_as,omitempty"`
-	AssignedTo   string         `json:"assigned_to,omitempty"`
-	AssignedBy   string         `json:"assigned_by,omitempty"`
-	Workstream   string         `json:"workstream,omitempty"`
-	RunID        string         `json:"run_id"`
-	SliceID      string         `json:"slice_id"`
-	RunnerID     string         `json:"runner_id"`
-	LeaseUntil   time.Time      `json:"lease_until"`
-	TakesExecute bool           `json:"takes_execute"`
-	TakesReview  bool           `json:"takes_review"`
+	ReviewSettings *ReviewSettings `json:"review_settings,omitempty"`
+	PushRepo       string          `json:"push_repo,omitempty"`
+	Dispatcher     *DispatcherRef  `json:"dispatcher,omitempty"`
+	TokenHash      string          `json:"token_hash,omitempty"`
+	RunAs          string          `json:"run_as,omitempty"`
+	AssignedTo     string          `json:"assigned_to,omitempty"`
+	AssignedBy     string          `json:"assigned_by,omitempty"`
+	Workstream     string          `json:"workstream,omitempty"`
+	RunID          string          `json:"run_id"`
+	SliceID        string          `json:"slice_id"`
+	RunnerID       string          `json:"runner_id"`
+	LeaseUntil     time.Time       `json:"lease_until"`
+	TakesExecute   bool            `json:"takes_execute"`
+	TakesReview    bool            `json:"takes_review"`
 }
 
 type heartbeat struct {
@@ -354,6 +357,13 @@ func (s *State) Apply(e Event) error {
 	return nil
 }
 
+var errUnknownEventType = errors.New("unknown event type")
+
+// KnownEventType reports whether replay recognizes the type, independent of payload validity.
+func KnownEventType(eventType string) bool {
+	return !errors.Is(NewState().apply(Event{Type: eventType}), errUnknownEventType)
+}
+
 func (s *State) apply(e Event) error {
 	switch e.Type {
 	case EvCriteriaRevised, EvCriteriaPRSynced:
@@ -427,7 +437,9 @@ func (s *State) apply(e Event) error {
 		it.tierConfirmed = !it.TierDefaulted && !p.TierDefaulted
 		it.PlanConfirmedTier = false
 		it.PlanApprovedBy = ""
+		it.planGen++
 		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
+		s.Slices[p.SliceID].planGen, s.Slices[p.SliceID].createdSeq = it.planGen, e.Seq
 		it.Slices = append(it.Slices, p.SliceID)
 		s.Slices[p.SliceID].PushRepo = p.HeadRepo
 		if p.HeadRepo == "" {
@@ -787,6 +799,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("item", p.ItemID)
 		}
 		it.Status, it.HoldsPlan, it.PredictedTier = ItemExecuting, false, p.ConfirmedTier
+		it.planGen++
 		it.PlanApprovedBy = e.Actor
 		it.PlanConfirmedTier = true
 		it.ApprovedRevision = it.ProposalRevision
@@ -813,6 +826,7 @@ func (s *State) apply(e Event) error {
 				after = append(after, p.SliceIDs[position-1])
 			}
 			s.Slices[id] = &Slice{
+				planGen: it.planGen, createdSeq: e.Seq,
 				Notes:      spec.Notes,
 				Workstream: it.Workstream,
 				ID:         id, ItemID: it.ID, Seq: i + 1, Title: spec.Title, Repo: spec.Repo,
@@ -1084,7 +1098,7 @@ func (s *State) apply(e Event) error {
 		} else if sl.PushRepo == "" {
 			sl.PushRepo = sl.Repo
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl), CriteriaRevision: sl.CriteriaRevision, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
+		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl, p.ReviewSettings), CriteriaRevision: sl.CriteriaRevision, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
 		carried := map[string]bool{}
 		for _, cmd := range s.Runs[p.RunID].History.ReviewCommands {
 			carried[cmd.CommandID] = true
@@ -1658,12 +1672,14 @@ func (s *State) apply(e Event) error {
 		return s.applyPRNoticesRecorded(e)
 	case EvPRStageNoticesRecorded:
 		return s.applyPRStageNoticesRecorded(e)
+	case EvTeamNoticeStateUpdated:
+		return s.applyTeamNoticeStateUpdated(e)
 	case EvPRReopened:
 		return s.applyPRReopened(e)
 	case EvPRRouted:
 		return s.applyPRRouted(e)
 	default:
-		return fmt.Errorf("unknown event type %q", e.Type)
+		return fmt.Errorf("%w %q", errUnknownEventType, e.Type)
 	}
 	s.matchRules(e)
 	return nil

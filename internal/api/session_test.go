@@ -677,7 +677,7 @@ func TestBoardSessionRequestTable(t *testing.T) {
 			for _, path := range append(public, boardAssetPaths(t)...) {
 				run(row{name: "R5 HEAD " + path, request: update(read(path, stale), func(r *boardRequest) { r.method, r.marked = "HEAD", true }), status: 200})
 			}
-			allowed := map[string]bool{"POST /v1/criteria/revise": true, "GET /v1/whoami": true, "GET /v1/board": true, "GET /v1/events": true, "GET /v1/workstreams": true,
+			allowed := map[string]bool{"POST /v1/criteria/revise": true, "GET /v1/team-notify/unroutable": true, "GET /v1/whoami": true, "GET /v1/board": true, "GET /v1/events": true, "GET /v1/workstreams": true,
 				"GET /v1/proposals/{id}": true, "POST /v1/proposals/{id}/confirm": true, "POST /v1/proposals/{id}/decline": true,
 				"POST /v1/items/{id}/assign": true, "POST /v1/items/{id}/unassign": true, "POST /v1/items/{id}/plan/approve": true,
 				"POST /v1/items/{id}/plan/send-back": true, "POST /v1/flags/{id}/resolve": true}

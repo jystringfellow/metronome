@@ -10,7 +10,7 @@ import { WorkstreamHealth } from './Health';
 import { EventRow, ItemDialog } from './ItemDialog';
 import { BoardLink, EmptyFinder, hasIdentity, Navigation, Rail, Star, type Open, type StreamCount } from './Rail';
 import { boardURL, useRoute, type Selection } from './route';
-import { boardPost, requestID, responseMessage } from './session';
+import { boardPost, requestID, responseMessage, suppressAutoSignIn } from './session';
 import { SignIn } from './SignIn';
 import { ProposalPanel } from './ProposalPanel';
 import { usePreferences } from './storage';
@@ -152,6 +152,7 @@ export function App() {
     if (signOutRequest.current) return;
     const controller = new AbortController();
     signOutRequest.current = controller;
+    suppressAutoSignIn();
     setSigningOut(true);
     setSignOutError('');
     try {
@@ -362,7 +363,8 @@ export function App() {
             <Button onClick={signOut} disabled={signingOut}>Sign out</Button></>}
           {auth.state === 'anonymous' && <Chip size="small" data-auth="anonymous" label="Anonymous · read-only" />}
           {(auth.state === 'anonymous' || signedOut) && auth.browserSessions &&
-            <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut} />}
+            <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut}
+              mode={auth.boardSignIn} ensureConfig={() => controls.current?.ensureConfig() ?? Promise.resolve(undefined)} />}
           {route.proposal === undefined && !narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={!railHidden} onClick={() => setRailHidden(!railHidden)}>
             {railHidden ? 'Workstreams' : 'Hide rail'}
           </Button>}

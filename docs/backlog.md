@@ -11,6 +11,10 @@ an [intake command](intake.md).
 | `workstream` | string | No | `default` | Target workstream. Must agree with `--workstream` when both are supplied. |
 | `items` | array of items | No | empty | Ranked by position; the first item has rank 1. |
 
+Scheduled intake command output additionally accepts optional `ignored` refs; this is an intake-only
+field, not a `backlog sync` field. It preserves matching tracked exclusions without treating them as
+missing. See the [intake command contract](intake.md#command-contract) for validation and rolling upgrades.
+
 ## Item fields
 
 | Field | Type | Required | Default | Meaning |

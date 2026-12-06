@@ -36,7 +36,7 @@ func (p Poller) syncCriteria(ctx context.Context, sl flow.Slice, snap *Snapshot,
 		res.Notes = append(res.Notes, sl.ID+": incomplete GitHub activity; criteria sync deferred")
 		return sl
 	}
-	current, err := p.currentSlice(ctx, sl.ID)
+	current, _, err := p.freshSlice(ctx, res, sl.ID)
 	if err != nil {
 		deferError(err)
 		return sl
@@ -76,7 +76,7 @@ func (p Poller) syncCriteria(ctx context.Context, sl flow.Slice, snap *Snapshot,
 			}
 		}
 		if recognized {
-			fresh, err := p.currentSlice(ctx, sl.ID)
+			fresh, _, err := p.freshSlice(ctx, res, sl.ID)
 			if err != nil {
 				deferError(err)
 				return sl
@@ -106,7 +106,7 @@ func (p Poller) syncCriteria(ctx context.Context, sl flow.Slice, snap *Snapshot,
 			}
 		}
 		if commentID == "" {
-			fresh, err := p.currentSlice(ctx, sl.ID)
+			fresh, _, err := p.freshSlice(ctx, res, sl.ID)
 			if err != nil {
 				deferError(err)
 				return sl
@@ -127,12 +127,13 @@ func (p Poller) syncCriteria(ctx context.Context, sl flow.Slice, snap *Snapshot,
 		}
 		sl.CriteriaSyncComments = append(sl.CriteriaSyncComments, commentID)
 		req := flow.CriteriaPRSyncedRequest{SliceID: sl.ID, Repo: entry.Repo, Number: entry.Number, Revision: entry.Revision, CommentID: commentID, BodySynced: bodySynced && entry.Revision == latest.Revision}
-		if err := p.Client.Post(ctx, "/v1/github/criteria-synced", "", req, nil); err != nil {
+		var out flow.Result
+		if err := p.trackerPost(ctx, "/v1/github/criteria-synced", "", req, &out, res); err != nil {
 			deferError(err)
 			return sl
 		}
 	}
-	fresh, err := p.currentSlice(ctx, sl.ID)
+	fresh, _, err := p.freshSlice(ctx, res, sl.ID)
 	if err != nil {
 		deferError(err)
 		return sl

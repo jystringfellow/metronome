@@ -233,6 +233,8 @@ type TeamCandidate struct {
 	ItemID        string                    `json:"item_id"`
 	Ref           string                    `json:"ref"`
 	ItemTitle     string                    `json:"item_title"`
+	ItemOwner     string                    `json:"item_owner,omitempty"`
+	SourceOwner   string                    `json:"source_owner,omitempty"`
 	SliceID       string                    `json:"slice_id"`
 	SliceTitle    string                    `json:"slice_title"`
 	ApprovedSHA   string                    `json:"approved_sha,omitempty"`
@@ -439,10 +441,81 @@ func validTeamRepo(repo string) bool {
 }
 
 type TeamRepos struct {
-	Repos     []string `json:"repos"`
-	Next      *string  `json:"next,omitempty"`
-	Exhausted bool     `json:"exhausted"`
-	Carry     []string `json:"carry,omitempty"`
+	Repos      []string            `json:"repos"`
+	Next       *string             `json:"next,omitempty"`
+	Exhausted  bool                `json:"exhausted"`
+	Carry      []string            `json:"carry,omitempty"`
+	Unroutable *TeamUnroutablePage `json:"unroutable,omitempty"`
+}
+
+const TeamNotifyUnroutablePreviewLimit = 20
+
+type UnroutablePR struct {
+	PR     string `json:"pr"`
+	Head   string `json:"head"`
+	Base   string `json:"base"`
+	Reason string `json:"reason"`
+}
+
+type TeamUnroutablePage struct {
+	Count     int            `json:"count"`
+	PRs       []UnroutablePR `json:"prs"`
+	Next      *PRCursor      `json:"next,omitempty"`
+	Exhausted bool           `json:"exhausted"`
+}
+
+func (e *Engine) TeamNotifyUnroutable(since time.Time, workstreams []string, after *PRCursor, limit int) (TeamUnroutablePage, error) {
+	if limit < 1 || limit > 100 || after != nil && (!validTeamRepo(after.Repo) || after.Number < 1) {
+		return TeamUnroutablePage{}, fail(CodeInvalid, "invalid unroutable page query")
+	}
+	scope, err := teamScope(workstreams)
+	if err != nil {
+		return TeamUnroutablePage{}, err
+	}
+	var result TeamUnroutablePage
+	e.View(func(s *State) { result = s.teamNotifyUnroutable(since, scope, after, limit, NotifyRecordBudget) })
+	return result, nil
+}
+
+func (s *State) teamNotifyUnroutable(since time.Time, scope map[string]bool, after *PRCursor, limit, budget int) TeamUnroutablePage {
+	type entry struct {
+		cursor PRCursor
+		value  UnroutablePR
+	}
+	result := TeamUnroutablePage{PRs: []UnroutablePR{}, Exhausted: true}
+	var entries []entry
+	for key, pr := range s.prRegistry {
+		if pr.routed == nil || pr.routed.Unroutable == nil || pr.withStagedEnd().EndState != "" || pr.FirstSeenAt.Before(since) || !inTeamScope(pr, scope) {
+			continue
+		}
+		result.Count++
+		cursor := PRCursor{Repo: pr.Repo, Number: pr.Number}
+		if after != nil && comparePRCursor(cursor, *after) <= 0 {
+			continue
+		}
+		entries = append(entries, entry{cursor, UnroutablePR{PR: key, Head: pr.routed.Head, Base: pr.routed.Base, Reason: pr.routed.Unroutable.Reason}})
+	}
+	slices.SortFunc(entries, func(left, right entry) int { return comparePRCursor(left.cursor, right.cursor) })
+	for _, row := range entries {
+		if len(result.PRs) == limit {
+			result.Exhausted = false
+			break
+		}
+		trial := result
+		trial.PRs = append(trial.PRs, row.value)
+		trial.Next = &row.cursor
+		trial.Exhausted = false
+		encoded, _ := json.Marshal(trial)
+		if len(encoded) > budget {
+			result.Exhausted = false
+			break
+		}
+		result.PRs, result.Next = trial.PRs, trial.Next
+	}
+	if result.Exhausted {
+		result.Next = nil
+	}
+	return result
 }
 
 func teamScope(workstreams []string) (map[string]bool, error) {
@@ -502,6 +575,11 @@ func (s *State) teamNotifyRepos(since time.Time, after string, carry []string, s
 			seenCarry[key] = true
 			result.Carry = append(result.Carry, key)
 		}
+	}
+	if policy.RoutePaths {
+		encoded, _ := json.Marshal(result)
+		preview := s.teamNotifyUnroutable(since, scope, nil, TeamNotifyUnroutablePreviewLimit, NotifyRecordBudget-len(encoded)-len(`,"unroutable":`))
+		result.Unroutable = &preview
 	}
 	return result
 }
@@ -587,6 +665,9 @@ func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCurso
 				if pr.routed != nil {
 					marker := *pr.routed
 					marker.Teams = slices.Clone(marker.Teams)
+					if marker.Unroutable != nil {
+						marker.Unroutable = new(*marker.Unroutable)
+					}
 					candidate.Routed = &marker
 				}
 				candidate.LegacyTeam = pr.LegacyTeam
@@ -615,6 +696,7 @@ func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCurso
 		candidate.SliceID, candidate.SliceTitle = pr.SliceID, pr.SliceTitle
 		if item := s.Items[pr.ItemID]; item != nil {
 			candidate.Ref, candidate.ItemTitle = item.Ref, item.Title
+			candidate.ItemOwner, candidate.SourceOwner = item.Owner, item.SourceOwner
 		}
 		data, err := json.Marshal(candidate)
 		next := PRCursor{Repo: pr.Repo, Number: pr.Number}
@@ -739,8 +821,24 @@ func ValidTeamThread(thread string) bool {
 }
 
 func DecodeTeamThread(raw json.RawMessage) (string, bool) {
+	thread, ok := decodeTeamText(raw)
+	return thread, ok && ValidTeamThread(thread)
+}
+
+const MaxTeamNoticeState = MaxPublisherState
+
+func ValidTeamNoticeState(state string) bool {
+	return len(state) <= MaxTeamNoticeState && utf8.ValidString(state) && !strings.ContainsRune(state, 0)
+}
+
+func DecodeTeamNoticeState(raw json.RawMessage) (string, bool) {
+	state, ok := decodeTeamText(raw)
+	return state, ok && ValidTeamNoticeState(state)
+}
+
+func decodeTeamText(raw json.RawMessage) (string, bool) {
 	var thread string
-	if !utf8.Valid(raw) || json.Unmarshal(raw, &thread) != nil || !ValidTeamThread(thread) {
+	if !utf8.Valid(raw) || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &thread) != nil {
 		return "", false
 	}
 	if replacements := strings.Count(thread, "\uFFFD"); replacements > 0 {
@@ -796,8 +894,11 @@ func (e *Engine) RecordPREnded(ctx context.Context, actor, key, state string, st
 	})
 }
 
-func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []TeamNotice) (Result, error) {
+func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []TeamNotice, state *string) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		if state != nil && !ValidTeamNoticeState(*state) {
+			return fail(CodeInvalid, "invalid team notice state")
+		}
 		if len(notices) < 1 || len(notices) > 100 {
 			return fail(CodeInvalid, "record requires 1 to 100 PR notices")
 		}
@@ -816,6 +917,7 @@ func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []
 		if len(event.Notices) > 0 {
 			d.emit(EvPRNoticesRecorded, event)
 		}
+		d.updateTeamNoticeState(state)
 		return nil
 	})
 }
@@ -842,8 +944,11 @@ func (s *State) validStageNotice(notice TeamStageNotice) bool {
 
 func ValidTeamNoticeHead(head string) bool { return mergeCommitSHA.MatchString(head) }
 
-func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices []TeamStageNotice) (Result, error) {
+func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices []TeamStageNotice, state *string) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		if state != nil && !ValidTeamNoticeState(*state) {
+			return fail(CodeInvalid, "invalid team notice state")
+		}
 		if len(notices) < 1 || len(notices) > 100 {
 			return fail(CodeInvalid, "record requires 1 to 100 PR stage notices")
 		}
@@ -873,8 +978,40 @@ func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices [
 		if len(event.Notices) > 0 {
 			d.emit(EvPRStageNoticesRecorded, event)
 		}
+		d.updateTeamNoticeState(state)
 		return nil
 	})
+}
+
+type teamNoticeStateUpdated struct {
+	State string `json:"state"`
+}
+
+func (e *Engine) TeamNoticeState() string {
+	var state string
+	e.View(func(s *State) { state = s.teamNoticeState })
+	return state
+}
+
+func (d *decider) updateTeamNoticeState(state *string) {
+	if state != nil && *state != d.s.teamNoticeState {
+		d.emit(EvTeamNoticeStateUpdated, teamNoticeStateUpdated{State: *state})
+	}
+}
+
+func (s *State) applyTeamNoticeStateUpdated(event Event) error {
+	var payload struct {
+		State json.RawMessage `json:"state"`
+	}
+	if err := decodeTeamEvent(event.Data, &payload); err != nil {
+		return err
+	}
+	state, ok := DecodeTeamNoticeState(payload.State)
+	if !ok {
+		return fmt.Errorf("invalid team notice state")
+	}
+	s.teamNoticeState = state
+	return nil
 }
 
 func (e *Engine) RecordPRReopened(ctx context.Context, actor, key string) (Result, error) {

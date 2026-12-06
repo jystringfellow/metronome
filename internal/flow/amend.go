@@ -430,7 +430,7 @@ func (s *State) applyAmendPatch(it *Item, e Event) {
 		id := it.Slices[position-1]
 		slice := s.Slices[id]
 		if slice == nil {
-			slice = &Slice{ID: id, ItemID: it.ID, Workstream: it.Workstream, Seq: position, Status: SliceQueued, Criteria: slices.Clone(spec.Criteria)}
+			slice = &Slice{ID: id, ItemID: it.ID, Workstream: it.Workstream, Seq: position, Status: SliceQueued, Criteria: slices.Clone(spec.Criteria), planGen: it.planGen, createdSeq: e.Seq}
 			s.restoreCriteriaGeneration(it, slice, e)
 			s.Slices[id] = slice
 		}
