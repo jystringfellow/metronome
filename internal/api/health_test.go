@@ -9,14 +9,64 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/buildinfo"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestStandbyReadinessAndHold(t *testing.T) {
+	svc := api.NewService()
+	svc.StartStandby(time.Millisecond)
+	for _, state := range []struct {
+		name string
+		code int
+	}{{"starting", 503}, {"standby", 200}, {"taking_over", 200}} {
+		svc.SetStatus(state.name)
+		response := httptest.NewRecorder()
+		svc.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if response.Code != state.code || !strings.Contains(response.Body.String(), state.name) {
+			t.Fatalf("%s: %d %s", state.name, response.Code, response.Body.String())
+		}
+	}
+	response := httptest.NewRecorder()
+	svc.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/workstreams", nil))
+	if response.Code != 503 || response.Header().Get("Retry-After") != "1" {
+		t.Fatalf("hold timeout: %d %s", response.Code, response.Body.String())
+	}
+	db := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Bootstrap(eng, db)
+	svc.Ready(eng, db)
+	response = httptest.NewRecorder()
+	svc.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "ready") {
+		t.Fatalf("ready: %d %s", response.Code, response.Body.String())
+	}
+	svc.SetStatus("draining")
+	svc.Ready(eng, db)
+	response = httptest.NewRecorder()
+	svc.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != 503 || !strings.Contains(response.Body.String(), "draining") {
+		t.Fatalf("draining: %d %s", response.Code, response.Body.String())
+	}
+	svc.SetStatus("fenced")
+	response = httptest.NewRecorder()
+	svc.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/workstreams", nil))
+	if response.Code != 503 {
+		t.Fatalf("fenced: %d", response.Code)
+	}
+	svc.WaitHandlers()
+}
 
 type unexpectedSlackKeyAuth struct{ t *testing.T }
 
@@ -197,4 +247,129 @@ func TestProbesAfterReplay(t *testing.T) {
 		t.Fatalf("failure: %s %v", body, err)
 	}
 	checkProbe(t, server, "/healthz", 200, `"status":"ok"`)
+}
+
+func TestStandbyBootstrapAndTerminalAdmission(t *testing.T) {
+	for _, terminal := range []string{"stopped", "fenced"} {
+		t.Run(terminal, func(t *testing.T) {
+			svc := api.NewService()
+			svc.StartStandby(time.Second)
+			svc.SetStatus("taking_over")
+			db := store.NewMemory()
+			eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), db, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.Bootstrap(eng, db)
+			remote := &api.Client{BaseURL: "http://example.com", Actor: "owner", HTTP: api.LocalHTTP(svc)}
+			if err := remote.Post(t.Context(), "/v1/workstreams", "", api.WorkstreamCreateRequest{Name: "inside"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			probe := httptest.NewRecorder()
+			svc.ServeHTTP(probe, httptest.NewRequest("GET", "/readyz", nil))
+			if probe.Code != 200 || !strings.Contains(probe.Body.String(), "taking_over") {
+				t.Fatal("bootstrap changed readiness")
+			}
+			// All application routes, including pre-authentication routes, stay held.
+			done := make(chan int, 3)
+			for _, path := range []string{"/v1/workstreams", "/v1/auth/config", "/"} {
+				go func() {
+					r := httptest.NewRecorder()
+					svc.ServeHTTP(r, httptest.NewRequest("GET", path, nil))
+					done <- r.Code
+				}()
+			}
+			svc.SetStatus(terminal)
+			svc.Ready(eng, db)
+			for range 3 {
+				select {
+				case code := <-done:
+					if code != 503 {
+						t.Fatalf("terminal response: %d", code)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("terminal did not wake waiter")
+				}
+			}
+			svc.WaitHandlers()
+			probe = httptest.NewRecorder()
+			svc.ServeHTTP(probe, httptest.NewRequest("GET", "/readyz", nil))
+			if probe.Code != 503 || !strings.Contains(probe.Body.String(), terminal) {
+				t.Fatal("late Ready reopened admission")
+			}
+		})
+	}
+}
+
+func TestStandbyPublishesSourceReaderBeforeReady(t *testing.T) {
+	ctx := t.Context()
+	db := store.NewMemory()
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	policy, err := (instance.Config{Commands: []instance.RegisteredCommand{{Name: "feed", Kind: "intake", Command: []string{"true"}}}}).LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Loops = policy
+	eng, err := flow.NewEngine(ctx, cfg, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []flow.BacklogItem{{Ref: "example-1", Title: "Example", Owner: "operator"}}
+	if _, err := eng.IntakeBacklog(ctx, "operator", "", "default", items); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.AddSource(ctx, "operator", "", "default", flow.SourceSpec{Name: "incoming", Command: "feed"}); err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService()
+	svc.StartStandby(time.Second)
+	svc.SetStatus("taking_over")
+	svc.Bootstrap(eng, db)
+	var reads atomic.Int32
+	svc.Sources(func(context.Context, string, flow.StoredSource) ([]flow.BacklogItem, error) {
+		reads.Add(1)
+		return items, nil
+	})
+	request := func() *http.Request {
+		req := httptest.NewRequest("POST", "http://example.com/v1/workstreams/default/sources/incoming/adopt", strings.NewReader(`{"refs":["example-1"],"dry_run":true}`))
+		req.Header.Set(api.HeaderActor, "operator")
+		req.RequestURI = ""
+		return req
+	}
+	// Even trusted local Bootstrap requests cannot use the final source reader.
+	resp, err := api.LocalHTTP(svc).Do(request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 409 || reads.Load() != 0 {
+		t.Fatalf("bootstrap exposed source reader: status=%d reads=%d", resp.StatusCode, reads.Load())
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		response := httptest.NewRecorder()
+		svc.ServeHTTP(response, request())
+		done <- response
+	}()
+	defer func() { svc.SetStatus("stopped"); <-exited; svc.WaitHandlers() }()
+	select {
+	case response := <-done:
+		t.Fatalf("adoption escaped hold: %d %s", response.Code, response.Body)
+	case <-time.After(20 * time.Millisecond):
+	}
+	if reads.Load() != 0 {
+		t.Fatal("held request queried the source")
+	}
+	svc.Ready(eng, db)
+	select {
+	case response := <-done:
+		if response.Code != 200 || reads.Load() != 1 || !strings.Contains(response.Body.String(), `"dry_run":true`) {
+			t.Fatalf("ready handler lost source reader: %d %s reads=%d", response.Code, response.Body, reads.Load())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Ready did not wake held adoption")
+	}
 }

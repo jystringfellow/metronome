@@ -6,6 +6,22 @@ before a new one starts. PostgreSQL is the recommended hosted store and the char
 on a persistent volume is also supported. Neither the database server nor an identity provider is
 installed by the chart.
 
+The chart still uses Recreate in this slice. PostgreSQL supports opt-in standby handoff for a
+separately configured overlapping rollout: start the candidate with `--standby` behind a writer
+with positive `--drain-delay`. Route only after 200 readiness (`standby`, `taking_over` or `ready`),
+and remove a draining replica promptly. With probe measurement interval M, routing propagation P
+and overlap S, require `P <= M + S` and `S < drain` (default drain 3s). The default request hold is
+25s and the client latency budget is 27s. Allow termination grace greater than drain plus the 15s
+graceful shutdown budget. That budget closes queued-write admission; a previously admitted
+transaction may finish within its existing 30s bound, followed by bounded lock release/session
+close. Size termination grace for that exception too. The session must be preserved by the
+database connection path; transaction pooling cannot preserve the writer or marker locks.
+Use only compatible, handoff-capable binaries for overlap and rollback; otherwise use Recreate. Retain the previous
+image digest/config and follow the [version rollback procedure](operations.md#postgresql), including
+a persisted read/write check. Browser sessions and pending device flows do not move with the
+writer; overlap can require another board sign-in. Standby readiness permits bounded held requests
+through config/owner seeding; it does not imply a warm replayed engine or active loops.
+
 Use a published image version or digest. The examples use `1.4.2` as an illustrative version;
 replace it with a published version supporting the options you enable. By default the Service is private (ClusterIP), ingress is disabled,
 and no service account token is mounted. Enable [OIDC authentication](authentication.md) for a shared API.

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -40,6 +41,7 @@ const usage = `metronome: a flow record for AI delivery work
 Service:
   serve [--addr 127.0.0.1:7340] [--db metronome.db | --db-env NAME] [--tick 30s] [--config FILE]  board at /, probes at /healthz and /readyz
                          a postgres:// URL selects PostgreSQL
+        [--standby] [--standby-hold 25s] [--drain-delay 3s]
         [--secret-file NAME ...] [--secret-files-only]
         Read declared NAME values once at startup from paths in NAME_FILE (1 byte to 1 MiB); restart to rotate.
         --secret-files-only refuses nonempty direct env values by known or configured credential name or
@@ -473,7 +475,7 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 	case "version":
 		return a.version(ctx, args)
 	case "serve":
-		return a.serve(ctx)
+		return serveRun(a, ctx)
 	case "config":
 		return a.configCheck(args)
 	case "backup":
@@ -561,13 +563,21 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 var instanceApplied = func(engineStart, applied int64) {}
 
 var (
-	serveOpenStore     = openEventStore
-	serveInstanceLoops = (*app).instanceLoops
-	serveSuperviseNew  = supervise.New
-	serveSuperviseRun  = supervise.Run
+	serveRun                = (*app).serve
+	serveBeforeHTTPShutdown = func(*api.Service) {}
+	serveListen             = net.Listen
+	serveSeedOwners         = (*flow.Engine).SeedOwners
+	servePostgresWriter     = store.OpenPostgresWriter
+	serveOpenStandby        = store.OpenPostgresStandby
+	serveAdmissionClosed    = func() {}
+	serveOpenStore          = openEventStore
+	serveInstanceLoops      = (*app).instanceLoops
+	serveSuperviseNew       = supervise.New
+	serveSuperviseRun       = supervise.Run
+	serveShutdownBudget     = 15 * time.Second
 )
 
-func (a *app) serve(ctx context.Context) error {
+func (a *app) serve(parent context.Context) (result error) {
 	startup := a.startup
 	addr, tick, configPath := startup.addr, startup.tick, startup.configPath
 	prepared, err := a.validateBeforeDB(startup, nil)
@@ -575,6 +585,14 @@ func (a *app) serve(ctx context.Context) error {
 		return err
 	}
 	cfg, branding, registry, defaults, db := prepared.cfg, prepared.branding, prepared.registry, prepared.defaults, prepared.db
+	postgres := isPostgres(db)
+	standby := *startup.standby
+	if standby && !postgres {
+		return usagef("--standby requires PostgreSQL")
+	}
+	if *startup.standbyHold < 0 || *startup.drainDelay < 0 {
+		return usagef("standby hold and drain delay must be nonnegative")
+	}
 	slackToken, slackAppToken, connectorSecrets := prepared.slackToken, prepared.slackAppToken, prepared.connectorSecrets
 	health := supervise.NewHealth(a.now, a.redact)
 	notionTokens := prepared.notionTokens
@@ -582,18 +600,51 @@ func (a *app) serve(ctx context.Context) error {
 		a.intakeStderrSecrets = slices.Concat(a.environmentSecrets(), connectorSecrets)
 		sortSecrets(a.intakeStderrSecrets)
 	}
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	st, description, err := serveOpenStore(ctx, db)
-	if err != nil {
-		return err
+	runParent := parent
+	if !postgres {
+		runParent = sigCtx
 	}
-	defer st.Close()
-	ln, err := net.Listen("tcp", *addr)
+	ctx, cancelRun := context.WithCancel(runParent)
+	defer cancelRun()
+	var st eventStore
+	var description string
+	var writer *store.Postgres
+	var stopWatch func()
+	if !standby {
+		if postgres {
+			writer, err = servePostgresWriter(sigCtx, db, *startup.drainDelay > 0)
+			if err == nil {
+				st, description = writer, writer.Description()
+			}
+		} else {
+			st, description, err = serveOpenStore(sigCtx, db)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	defer func() {
+		if st != nil {
+			result = joinServeCleanup(result, st.Close())
+			if writer != nil && !errors.Is(result, store.ErrFenced) {
+				select {
+				case <-writer.Fenced():
+					result = errors.Join(result, store.ErrFenced)
+				default:
+				}
+			}
+		}
+	}()
+	ln, err := serveListen("tcp", *addr)
 	if err != nil {
 		return err
 	}
 	svc := api.NewService(a.serviceAuth(ctx, cfg.Auth))
+	if standby {
+		svc.StartStandby(*startup.standbyHold)
+	}
 	svc.Health(health)
 	svc.Brand(branding)
 	if a.reviews != nil {
@@ -602,20 +653,89 @@ func (a *app) serve(ctx context.Context) error {
 	srv := &http.Server{Handler: svc, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
-	shutdownDone := make(chan struct{})
-	go func() {
-		defer close(shutdownDone)
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+	shutdownHTTP := func(shutdown context.Context) {
+		serveBeforeHTTPShutdown(svc)
+		if postgres {
+			svc.SetStatus("stopped")
+		}
 		if err := srv.Shutdown(shutdown); err != nil {
 			_ = srv.Close()
 		}
-	}()
-	defer func() {
-		stop()
-		<-shutdownDone
-	}()
+	}
+	shutdown := func() {
+		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		shutdownHTTP(deadline)
+	}
+	defer shutdown()
+	if !postgres {
+		shutdownDone := make(chan struct{})
+		go func() {
+			defer close(shutdownDone)
+			<-ctx.Done()
+			shutdown()
+		}()
+		defer func() { cancelRun(); <-shutdownDone }()
+	}
+	if standby {
+		writer, err = serveOpenStandby(sigCtx, db, *startup.drainDelay > 0, func() { svc.SetStatus("standby") }, func() { svc.SetStatus("taking_over") })
+		if err != nil {
+			if sigCtx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		st, description = writer, writer.Description()
+	}
+	var fenced <-chan struct{}
+	if writer != nil {
+		fenced = writer.Fenced()
+		watchCtx, cancelWatch := context.WithCancel(ctx)
+		watchDone := make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-watchCtx.Done():
+					return
+				case <-fenced:
+					svc.SetStatus("fenced")
+					cancelRun()
+					return
+				case <-ticker.C:
+					probe, cancel := context.WithTimeout(watchCtx, 2*time.Second)
+					err := writer.Ping(probe)
+					cancel()
+					if errors.Is(err, store.ErrFenced) {
+						svc.SetStatus("fenced")
+						cancelRun()
+						return
+					}
+				}
+			}
+		}()
+		stopWatch = func() { cancelWatch(); <-watchDone }
+		defer stopWatch()
+	}
+	startupStopped := make(chan struct{})
+	stopStartup := context.AfterFunc(sigCtx, func() {
+		defer close(startupStopped)
+		cancelRun()
+		if postgres {
+			svc.SetStatus("stopped")
+		}
+	})
+	var finishStartupOnce sync.Once
+	finishStartup := func() {
+		finishStartupOnce.Do(func() {
+			if !stopStartup() {
+				<-startupStopped
+			}
+		})
+	}
+	defer finishStartup()
 	engineConfig := flow.DefaultConfig()
 	engineConfig.Forks = cfg.Forks
 	engineConfig.WorkstreamDefaults = defaults
@@ -666,8 +786,6 @@ func (a *app) serve(ctx context.Context) error {
 	}
 	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {
-		stop()
-		<-served
 		return err
 	}
 	if *configPath != "" {
@@ -684,8 +802,6 @@ func (a *app) serve(ctx context.Context) error {
 	svc.Bootstrap(eng, st)
 	if *configPath != "" {
 		if err := a.applyInstance(ctx, cfg); err != nil {
-			stop()
-			<-served
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
 		instanceApplied(engineStart, eng.LastSeq())
@@ -695,11 +811,13 @@ func (a *app) serve(ctx context.Context) error {
 				seeds[ws.Name] = ws.Owners
 			}
 		}
-		if _, err := eng.SeedOwners(ctx, cfg.Actor, seeds); err != nil {
-			stop()
-			<-served
+		if _, err := serveSeedOwners(eng, ctx, cfg.Actor, seeds); err != nil {
 			return fmt.Errorf("seed owners: %w", err)
 		}
+	}
+	finishStartup()
+	if sigCtx.Err() != nil {
+		return nil
 	}
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
 	loopCtx := withServiceLifetime(ctx)
@@ -733,15 +851,118 @@ func (a *app) serve(ctx context.Context) error {
 			}
 		}
 	}()
-	err = <-served
-	stop()
-	<-tickDone
-	<-loopsDone
-	<-storedDone
-	if !errors.Is(err, http.ErrServerClosed) {
+	select {
+	case err = <-served:
+	case <-fenced:
+		err = store.ErrFenced
+	case <-sigCtx.Done():
+		if writer != nil && parent.Err() == nil {
+			svc.SetStatus("draining")
+			timer := time.NewTimer(*startup.drainDelay)
+			select {
+			case <-timer.C:
+			case <-fenced:
+				err = store.ErrFenced
+			case <-parent.Done():
+			}
+			timer.Stop()
+		}
+	}
+	select {
+	case <-fenced:
+		err = store.ErrFenced
+		svc.SetStatus("fenced")
+	default:
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	if postgres {
+		deadline, cancel := context.WithTimeout(context.Background(), serveShutdownBudget)
+		defer cancel()
+		deadlineStopped := make(chan struct{})
+		stopDeadline := context.AfterFunc(deadline, func() {
+			defer close(deadlineStopped)
+			writer.StopAdmission()
+			serveAdmissionClosed()
+		})
+		defer func() {
+			if !stopDeadline() {
+				<-deadlineStopped
+			}
+		}()
+		httpDeadline, cancelHTTP := context.WithTimeout(deadline, 5*time.Second)
+		shutdownHTTP(httpDeadline)
+		cancelHTTP()
+		if deadline.Err() != nil {
+			writer.StopAdmission()
+		}
+		svc.WaitHandlers()
+		cancelRun()
+		err = errors.Join(err, joinServeLoops(deadline, writer.StopAdmission,
+			serveLoopExit{"tick", tickDone}, serveLoopExit{"configured loops", loopsDone}, serveLoopExit{"stored loops", storedDone}))
+		writer.StopAdmission()
+		stopWatch()
+		// Close reports the cached release error along with connection cleanup.
+		_ = writer.Release()
+	} else {
+		cancelRun()
+		<-tickDone
+		<-loopsDone
+		<-storedDone
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+// Release and Close may both observe fencing. Keep one sentinel while retaining
+// independent release and connection-close diagnostics in the joined error tree.
+func joinServeCleanup(result, cleanup error) error {
+	if errors.Is(result, store.ErrFenced) {
+		cleanup = withoutJoinedFence(cleanup)
+	}
+	return errors.Join(result, cleanup)
+}
+
+func withoutJoinedFence(err error) error {
+	if err == store.ErrFenced {
+		return nil
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var remaining []error
+		for _, cause := range joined.Unwrap() {
+			remaining = append(remaining, withoutJoinedFence(cause))
+		}
+		return errors.Join(remaining...)
+	}
+	return err
+}
+
+type serveLoopExit struct {
+	name string
+	done <-chan struct{}
+}
+
+// Loop joins share the graceful deadline. Release separately waits on the store
+// mutex for any admitted, bounded transaction; overdue loops cannot retain main.
+func joinServeLoops(ctx context.Context, stopAdmission func(), loops ...serveLoopExit) error {
+	var result error
+	for _, loop := range loops {
+		select {
+		case <-loop.done:
+			continue
+		default:
+		}
+		select {
+		case <-loop.done:
+		case <-ctx.Done():
+			stopAdmission()
+			result = errors.Join(result, fmt.Errorf("PostgreSQL shutdown %s: %w", loop.name, ctx.Err()))
+		}
+	}
+	return result
 }
 
 func (a *app) backup(ctx context.Context, args []string) error {

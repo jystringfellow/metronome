@@ -314,6 +314,29 @@ func TestPostgresCancelledAppend(t *testing.T) {
 	}
 }
 
+func TestPostgresAppendGate(t *testing.T) {
+	url := pgtest.URL(t)
+	s := testPostgres(t, url)
+	admin := adminConnection(t, url)
+	gate := postgresLockKey("metronome-gate-v1:", s.schema)
+	if _, err := admin.Exec(t.Context(), `SELECT pg_advisory_lock_shared($1)`, gate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.conn.Exec(t.Context(), `SET lock_timeout = '100ms'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(t.Context(), []flow.Event{sampleEvent("one")}); err == nil || !strings.Contains(err.Error(), "acquire append gate") {
+		t.Fatalf("append with shared gate held: %v", err)
+	}
+	if _, err := admin.Exec(t.Context(), `SELECT pg_advisory_unlock_shared($1)`, gate); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.Append(t.Context(), []flow.Event{sampleEvent("one")})
+	if err != nil || len(events) != 1 || events[0].Seq != 1 {
+		t.Fatalf("append after gate release: %v, %v", events, err)
+	}
+}
+
 func TestPostgresConnectionErrorsRedactURL(t *testing.T) {
 	for _, url := range []string{
 		"postgres://pat:s3cret-example@127.0.0.1:1/metronome?application_name=acme&connect_timeout=1",
