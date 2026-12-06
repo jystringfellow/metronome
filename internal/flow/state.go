@@ -66,6 +66,7 @@ type Assignment struct {
 }
 
 type Item struct {
+	PlanConfirmedTier   bool             `json:"plan_confirmed_tier"`
 	AutoApproval        *AutoApproval    `json:"auto_approval,omitempty"`
 	PlanApprovedBy      string           `json:"plan_approved_by,omitempty"`
 	PlanSentBack        bool             `json:"plan_sent_back,omitempty"`
@@ -181,17 +182,20 @@ type PR struct {
 	HeadSHA        string    `json:"head_sha"`
 	ApprovedSHA    string    `json:"approved_sha,omitempty"`
 	approvedAt     time.Time
+	ApprovedKind   string `json:"approved_kind,omitempty"`
 	ApprovedBy     string `json:"approved_by,omitempty"`
 	ChecksGreen    bool   `json:"checks_green"`
 	ChecksRecorded bool   `json:"checks_recorded"`
 }
 
 type keptApproval struct {
+	Kind string
 	Head string
 	By   string
 }
 
 type Slice struct {
+	PushRepo         string           `json:"push_repo,omitempty"`
 	ReviewHold       *ReviewHold      `json:"review_hold,omitempty"`
 	ReviewHoldGen    int              `json:"review_hold_gen,omitempty"`
 	AmendHold        bool             `json:"amend_hold,omitempty"`

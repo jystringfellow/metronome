@@ -28,7 +28,7 @@ returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, o
 - `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
   `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
-  `merge.land_older_first`, `merge.hold_timeout`
+  `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`
 - `release.claim_tiers` and `plan_gate.approval` (including the human approval tier)
 - `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
 
@@ -102,6 +102,7 @@ metronome next --runner laptop --json
   "slice": {
     "id": "I1.1",
     "repo": "acme/app",
+    "push_repo": "acme/app",
     "title": "Export records",
     "criteria": ["Records can be saved as a file"],
     "approvers": [],
@@ -149,6 +150,7 @@ metronome next --runner laptop --json
   assigned runner and assigner, and are empty for unassigned work. Changes do not affect an existing claim
   or a retry of that claim.
 - `slice`: the work to deliver, its repository, title, acceptance criteria and named approvers.
+  `push_repo` is the pinned branch destination; `repo` remains upstream.
   `adopted` is `null` for fresh work, or an object with `repo`, `number`, `branch` and `author` for an adopted PR.
   `item_dependencies` lists the item-level and slice-specific prerequisites with `ref`, `item_id`, `status`
   and optional `reason` when a prerequisite is no longer waited on. A successful claim has no waiting
@@ -351,11 +353,43 @@ another open ask.
 An open automatic-approval notice under **Asks** is shown without the withdrawal instruction when the
 plan can no longer be withdrawn. The stored notice is unchanged.
 
-Run tokens cannot set the gate or send plans back. This setting does not change merge, execution or release gates.
+Run tokens cannot set the gate or send plans back. Both automatic and human plan approval establish
+`Item.PlanConfirmedTier` for `merge.auto_tiers`; send-back clears it and adoption leaves it false.
+For example, `human_from_tier: 2` composes with `merge.auto_tiers: [0,1]`. Execution, review and release
+gates still apply; existing Slack eligibility for auto-approved and adopted items is unchanged.
 
 ## Merge readiness
 
-The poller continues checking approved PRs. Workstreams choose these policies with `workstream set`:
+The poller continues checking approved PRs. Current unset settings use manual `AskMerge` at every tier,
+including tier 0; SPEC §6 describes the tier-0 auto-merge design.
+
+Workstream owners and instance operators can configure `--auto-tiers 0,1`, `--merge-approvers LOGIN,...`
+and `--auto-merge-delay 10m` through `workstream set` or `POST /v1/workstreams/{name}/merge`
+(`auto_tiers`, `approvers`, `auto_merge_delay`). Run tokens are refused. Lists default to empty, each key
+inherits independently, and explicit empty lists pin empty rather than inherit. Tiers are sorted unique
+integers 0..3; logins are trimmed, lowercased, terminal `[bot]` removed, sorted and deduplicated, and
+validated locally: after bot-suffix removal, 1–39 characters consisting of ASCII letters, digits and single
+hyphens between alphanumeric groups. Leading, trailing and consecutive hyphens are refused, with no
+account-existence lookup. Delay is a whole-second Go duration from 1s through 168h, default 10m0s, separate
+from conflict hold_timeout (4h0m0s).
+
+Delegation is eligible only on a plan-confirmed tier listed in `auto_tiers`: human and plan-gate approval
+both count, send-back resets confirmation, and adopted items remain manual. A configured delegate can
+also be a trusted bot or required AI reviewer without weakening rework trust or required-review gating.
+All approvals must match slice named approvers when set. `PR.ApprovedKind` is `human` only for a GitHub
+User passing `CanApprove` with write, maintain or admin permission verified through `GH.CanWrite`;
+`delegate` requires the configured identity and eligible tier. Ordinary unverified approvals retain an
+empty kind for today's manual workflow. Listed identities on non-auto or unconfirmed tiers must qualify
+as verified humans; bots, read-only Users and permission failures cannot delegate there. With policy
+lists unset, there are zero extra permission calls and the existing manual behavior is preserved.
+
+`merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
+skips the merge click when automated execution is available. Interim: hold lifecycle and automated merge
+execution arrive in later slices; policy alone does not merge a PR. Green checks, settled complete review,
+no blocking findings and every PR of the item approved remain required. Runner credentials must not
+approve PRs; GitHub already prevents PR author self-approval.
+
+Workstreams choose these readiness policies with `workstream set`:
 
 - `--on-conflict rework|ignore` (default `rework`): queue work on conflicting PRs and withdraw approval.
 - `--on-behind update|rework|ignore` (default `update`): act only on GitHub's `BEHIND` status for mergeable PRs, not every branch behind its base.
@@ -497,7 +531,11 @@ reviewer is among the earliest commenters. Top-level comments and replies in thr
 The poller and the [`review_ready` team notice](team-notify.md#stages) share this readiness decision for the
 current `in_review` PR and head. Incomplete evidence cannot establish readiness; a visible unresolved
 required-reviewer thread on the same head still blocks it even if the read was truncated. An actionable
-request for changes, fix command, or approval takes precedence. The poller must successfully capture
+request for changes or fix command takes precedence, as does an ordinary manual approval.
+A delegate approval must first pass this readiness decision when required AI reviewers are configured:
+missing or stale required reviews, unresolved required-reviewer threads, or unread activity prevent
+recording delegate approval and raising its merge ask. This gate applies even when a different
+configured delegate has approved the head. The poller must successfully capture
 commands and have no already-open review ask before requesting a new one; these delivery requirements do
 not hold a team notice. An empty required-reviewer list disables both readiness signals.
 
@@ -606,7 +644,7 @@ fresh full read. After a PR merges or closes, the poller only reads activity whe
 post or threads to resolve. It does not complete the snapshot review list or record verdicts for those PRs.
 
 The first page counts against `github poll --review-page-budget N` (default 50, minimum 1). The same limit
-applies separately to a bounded snapshot review read when `gh pr list` returns at least 100 reviews and the
+applies separately to a bounded snapshot review read when `gh pr list` or `gh pr view` returns at least 100 reviews and the
 poll does not read activity to fill the list. The per-round required-check read does not count against
 this budget. A failed `gh pr view` can be retried without reviews to record lifecycle facts without treating
 the missing reviews as an empty list or bypassing the review-entry hold. Incomplete reads
@@ -789,7 +827,10 @@ holding its slots. Another claim can resume it. Do not keep working under the ol
 metronome submit R2 --branch metronome/I1.1
 ```
 
-Use the current run ID. `--branch` is required. The work must arrive on that branch in the slice's repository.
+Use the current run ID. `--branch` is required. The work must arrive on that branch in `slice.push_repo`.
+`slice.repo` remains the upstream repository; `slice.push_repo` is pinned on the first claim or adoption
+and stays the same for rework. An older brief without this field means `slice.repo`. Text briefs show
+`push to:` only when the repositories differ.
 `metronome/<slice id>` is a naming convention, not a requirement. Submit closes the run as submitted. It does
 not push the branch, open the PR, approve it or merge it.
 
@@ -807,10 +848,13 @@ The poller also adopts PRs named by Ready source items without this flag.
 
 Without `--every`, the poller runs once. It follows the PR on the submitted branch and records the PR opening,
 checks on its head, review and merge. If the run recorded no PR, for example because it submitted without
-`--open-pr` or a person opened the PR, each poll looks for an exact head-branch match in the slice's repository.
+`--open-pr` or a person opened the PR, each poll looks for an exact head-branch match in `slice.push_repo`
+(`slice.repo` for older briefs), with the PR targeting upstream. Configured forks are matched by full repository
+name, so another fork's PR on the same branch is ignored.
 It links an open PR or, if there is none, records the most recently merged one when it merged after the slice
-was submitted and GitHub names who merged it. The poller reports earlier merges and any PRs it finds on the
-branch only under a different repository name, such as after a rename or transfer, for a person to look at.
+was submitted and GitHub names who merged it. The poller reports earlier merges for a person to look at.
+For same-repository slices, it also reports PRs found on that branch only under a different repository name,
+such as after a rename or transfer.
 Otherwise, the slice stays in Review and the poller keeps looking. A change request that sends the slice back
 to Execute makes it available for another claim as rework. The new brief identifies who requested changes in
 `history.changes_requested_by`.
@@ -841,6 +885,10 @@ An active run closes as superseded; its later heartbeat or submit is refused.
 
 ## Adopted PRs
 
+The instance can adopt open PRs from upstream or its explicitly configured fork. The fork setting is not
+proof of push permission: runners must actually have permission to push to the recorded head repository.
+Adoption refuses missing or invalid head repository metadata. The adopted head is pinned in `slice.push_repo`
+and survives configuration changes; the slice stays bound to that PR and branch.
 An adopted slice follows a PR someone else opened, and others may keep pushing to its branch. On a rework
 claim, read `slice.adopted` and fetch the latest commits on its recorded branch before changing code.
 Bring your checkout up to date with those commits without losing anyone's work or force-pushing. If you
@@ -900,7 +948,8 @@ When the command exits, renewal stops before the wrapper closes the run:
 | Command exits 0 without a branch | Drops the run. | 0 |
 | Command exits non-zero | Drops the run, even if a branch was written. | Command's code |
 | Command is killed by a signal | Drops the run. | 128 + signal number |
-| Run already closed (for example, the agent asked) | Leaves the run alone and reports the conflict. | Command's code |
+| Run confirmed closed (for example, the agent asked) | Leaves the run alone and reports the conflict. | Command's code |
+| Submit refused while the run is open, or closure cannot be confirmed | Reports the refusal; no PR is opened. A confirmed open run remains claimed, with renewal stopped. | 1 if the command succeeded, otherwise the command's code |
 | Service unreachable until after the lease expired | Reports lease expiry and the branch to resubmit, if any. | 1 if the command succeeded, otherwise the command's code |
 | Submit refused because the lease expired | Reports lease expiry and the branch to resubmit. | 1 |
 | Drop refused because the lease expired | Reports lease expiry; the slice is already stalled or parked. | Command's code |
@@ -923,6 +972,13 @@ renewed lease deadline (allowing for clock skew), 30 minutes after the first att
 received while closing. A signal still buffered from the command's exit does not prevent closing the run.
 Caller cancellation does not stop closing. Each attempt uses the same per-run request ID, so a lost
 response to a successful close can be retried safely. Pre-start drops remain single attempts.
+
+A conflict alone does not prove closure: the wrapper reads the run before reporting it as already closed.
+If a submit is refused while the run remains open (for example, conflict rework reported a different branch),
+correct the request and submit under that same run before its reported lease deadline, or explicitly drop it
+with `metronome drop RUN_ID`. The refusal does not close or release the claim, and the exited wrapper no longer
+renews it. If the run-state read fails, the wrapper reports an unconfirmed outcome and exits nonzero; check
+the run before retrying.
 
 If the lease expired before the submit could be confirmed, `run` reports the expired lease, slice and branch
 on stderr. Claim the slice again and submit the branch under the new run, for example:
@@ -963,6 +1019,25 @@ credentials; it does not give the child an App token for PR creation. No PR is o
 expired lease, or planning run. A remote status command can write the same branch and summary files.
 
 An open PR for the branch is reused without edits, including if another opener wins the creation race.
+For a fork slice, push to `slice.push_repo`; the host opens the PR against `slice.repo` with an owner-qualified
+head and the full fork repository (`head_repo`, in `OWNER/NAME` format). Only PRs with the exact recorded head repository and branch are reused.
+The poller follows recorded fork PRs by number in upstream and verifies their head repository and branch.
+When GitHub returns a PR URL, its repository and PR number must also match the lookup. An inconsistent
+URL is a poll error: it cannot record a merge or establish that a merge-order blocker has closed.
+For non-adopted slices, a missing or closed recorded PR can be replaced by an open PR on the same fork branch.
+When merge ordering is enabled or a hold or hold recheck is active, replacement requires confirmed closure.
+A missing or still-open recorded PR keeps its identity and age, including after rework changes branch.
+Later polls follow the replacement number. Fork PRs obey the same merge-order holds: missing or invalid
+recorded blocker metadata cannot clear a hold, and replacement PRs must earn readiness on their own head.
+An older merge found during discovery is not the slice's merge;
+a merge of its recorded PR remains authoritative, including during queued, stalled or running rework
+and after submission on a new branch. That recorded number must still match upstream and the pinned fork,
+with complete head metadata, even when its original branch differs from the submitted branch.
+A rework submission on a different branch discovers the PR on that new branch in the pinned fork.
+Without upstream write access, automatic branch updates or check
+reruns may be refused and require rework or a person with permission. A thread-resolution refusal does not
+resolve the thread: the poller reports the error, leaves the posted reply and keeps acknowledgement pending.
+Retries reuse the reply marker without duplicates; an authorised person can resolve the thread upstream.
 If the branch has only closed or merged PRs, no new one is created. A new PR targets the repository's
 default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. Both
 flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
@@ -1114,6 +1189,11 @@ an accepted gap under the cached-login rule. Exported GitHub tokens and Metronom
 are not passed to `gh`. The tool requires the current merge ask and an approved slice with matching
 recorded head and approval SHAs. It rechecks the tracker target and reviewer policy after confirmation,
 then rechecks live readiness and the confirmed base and method before submitting the exact head to GitHub.
+Effective delegates are also pinned: removing a delegate from `merge.approvers`, removing the tier from
+`merge.auto_tiers`, or withdrawing tier confirmation returns conflict and requires fresh consent.
+With zero required GitHub human approvals, a configured delegate on a plan-confirmed auto tier may supply
+the approval, subject to the slice's named approvers. An unlisted bot cannot. Positive required human
+counts are checked against live people counts, independently of recorded `approved_kind`.
 Unlike the poller's readiness heuristics, manual confirmation requires `MERGEABLE` and `CLEAN`, complete
 head-bound checks and reviews, required current-head approvals, no changes requested or unresolved threads,
 and all configured required AI reviewers done on that head. At preview and again after confirmation,

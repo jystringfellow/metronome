@@ -75,6 +75,10 @@ func ParsePR(repo string, data []byte) (*PullRequest, error) {
 		return nil, err
 	}
 	pr := &PullRequest{Snapshot: *snapshotOf(repo, raw.ghPR), Title: raw.Title, Body: raw.Body, URL: raw.ghPR.URL, Author: raw.Author.Login, HeadRef: raw.HeadRefName, CrossRepository: raw.IsCrossRepository}
+	if len(pr.Reviews) >= 100 {
+		pr.ReviewsIncomplete = true
+		pr.ReviewsGap = Gap{"snapshot.reviews", len(pr.Reviews), -1, "gh pr view returns at most 100"}
+	}
 	if raw.HeadRepository.Name != "" && raw.HeadRepositoryOwner.Login != "" {
 		pr.HeadRepo = raw.HeadRepositoryOwner.Login + "/" + raw.HeadRepository.Name
 	}
@@ -106,7 +110,9 @@ func (g GH) PR(ctx context.Context, repo string, number int) (*PullRequest, erro
 	if pr.Number != number {
 		return nil, fmt.Errorf("PR %s returned number %d", FormatPRRef(repo, number), pr.Number)
 	}
-	pr.ReviewsIncomplete, pr.ReviewsGap = gap.Part != "", gap
+	if gap.Part != "" {
+		pr.ReviewsIncomplete, pr.ReviewsGap = true, gap
+	}
 	return pr, nil
 }
 
@@ -149,7 +155,10 @@ func AdoptionFor(pr *PullRequest) (api.AdoptRequest, error) {
 	if pr.State != PROpen {
 		return req, fmt.Errorf("%s is %s; only open PRs can be adopted", ref, strings.ToLower(string(pr.State)))
 	}
-	if pr.CrossRepository || !strings.EqualFold(pr.Repo, pr.HeadRepo) {
+	if !ValidRepo(pr.HeadRepo) {
+		return req, fmt.Errorf("%s has missing or invalid head repository for fork adoption", ref)
+	}
+	if pr.CrossRepository && strings.EqualFold(pr.Repo, pr.HeadRepo) {
 		return req, fmt.Errorf("%s comes from a fork (%s); runners cannot push to it, so Metronome does not adopt it", ref, pr.HeadRepo)
 	}
 	if pr.Author == "" {

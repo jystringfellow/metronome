@@ -266,7 +266,7 @@ func validFooter(footer string) bool {
 	return true
 }
 
-var loginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+var loginPattern = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
 
 func normalizeLogins(values []string, bots bool, issues *validation.Issues, indexed bool) []string {
 	result := []string{}
@@ -275,7 +275,7 @@ func normalizeLogins(values []string, bots bool, issues *validation.Issues, inde
 		if bots {
 			value = strings.TrimSuffix(value, "[bot]")
 		}
-		if !loginPattern.MatchString(value) {
+		if len(value) > 39 || !loginPattern.MatchString(value) {
 			field := ""
 			if indexed {
 				field = validation.Path("", index)

@@ -12,7 +12,83 @@ import (
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestConfiguredForkAdoptionBrief(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		cfg := operatedConfig()
+		cfg.Forks = map[string]string{"acme/app": "example/app"}
+		e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+		pr := adoptablePR()
+		pr.CrossRepository = true
+		pr.HeadRepo = "example/app"
+		pr.HeadChecks = github.ChecksFailure
+		if out, code := e.adoptionCommand(adoptionPRs{12: pr}, "adopt", "acme/app#12"); code != 0 {
+			t.Fatal(code, out)
+		}
+		args := []string{"next", "--runner", "example", "--slice", "I1.1"}
+		if format == "json" {
+			args = append(args, "--json")
+		}
+		out := e.ok("sam", args...)
+		if format == "json" {
+			if decodeBrief(t, out)["slice"]["push_repo"] != "example/app" {
+				t.Fatal(out)
+			}
+		} else if !strings.Contains(out, "push to:   example/app") {
+			t.Fatal(out)
+		}
+	}
+}
+
+func TestGitHubAdoptRefusesOtherFork(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		cfg := operatedConfig()
+		if configured {
+			cfg.Forks = map[string]string{"acme/app": "example/app"}
+		}
+		e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+		pr := adoptablePR()
+		pr.HeadRepo, pr.CrossRepository = "other/app", true
+		out, code := e.adoptionCommand(adoptionPRs{12: pr}, "adopt", "acme/app#12")
+		want := "acme/app#12 comes from a fork (other/app); runners cannot push to it, so Metronome does not adopt it"
+		if configured {
+			want = "acme/app#12 comes from other/app, not the configured fork example/app"
+		}
+		if code != 1 || !strings.Contains(out, want) || len(e.board().Slices) != 0 {
+			t.Fatal(code, out)
+		}
+	}
+}
+
+func TestGitHubPollAdoptsConfiguredForks(t *testing.T) {
+	cfg := operatedConfig()
+	cfg.Forks = map[string]string{"acme/app": "example/app"}
+	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+	e.ok("operator", "workstream", "set", "default", "--adopt-label", "metronome:adopt")
+	labelled, linked, wrong := adoptablePR(), adoptablePR(), adoptablePR()
+	for _, pr := range []*github.PullRequest{labelled, linked, wrong} {
+		pr.CrossRepository = true
+		pr.HeadRepo = "example/app"
+	}
+	linked.Number, linked.HeadRef, linked.Labels = 13, "linked", nil
+	wrong.Number, wrong.HeadRef, wrong.HeadRepo = 14, "wrong", "other/app"
+	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "sam", PRs: []string{"acme/app#13"}}}})
+	e.ok("sam", "backlog", "sync", backlog)
+	if out, code := e.adoptionCommand(adoptionPRs{12: labelled, 13: linked, 14: wrong}, "poll", "--adopt-repo", "acme/app"); code != 0 {
+		t.Fatal(code, out)
+	}
+	board := e.board()
+	if len(board.Slices) != 2 || board.Slices[0].PR.Number != 13 || board.Slices[1].PR.Number != 12 {
+		t.Fatal(board.Slices)
+	}
+	for _, sl := range board.Slices {
+		if sl.PushRepo != "example/app" || sl.Status != flow.SliceInReview {
+			t.Fatal(sl)
+		}
+	}
+}
 
 type adoptionPRs map[int]*github.PullRequest
 
@@ -223,5 +299,22 @@ func TestGitHubPollAdoptsLabelAndSource(t *testing.T) {
 	}
 	if board := e.board(); board.Items[1].Status != flow.ItemDone {
 		t.Fatal(board.Items)
+	}
+}
+
+func TestGitHubAdoptRefusesInvalidHeadMetadata(t *testing.T) {
+	for _, head := range []string{"", "example/", "/app", "example/..", "example/app/extra"} {
+		t.Run(head, func(t *testing.T) {
+			cfg := operatedConfig()
+			cfg.Forks = map[string]string{"acme/app": "example/app"}
+			e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+			pr := adoptablePR()
+			pr.HeadRepo, pr.CrossRepository = head, true
+			before := e.board()
+			out, code := e.adoptionCommand(adoptionPRs{12: pr}, "adopt", "acme/app#12")
+			if code != 1 || !strings.Contains(out, "missing or invalid head repository") || !reflect.DeepEqual(e.board(), before) {
+				t.Fatal(code, out, e.board())
+			}
+		})
 	}
 }

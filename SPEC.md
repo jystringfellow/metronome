@@ -36,7 +36,10 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /refine asks open questions and proposes a risk tier. /slice splits the item into one-session tasks. /spec writes acceptance criteria and a release hypothesis (what should change, measured how).
 - Context: intent.md, AGENTS.md and architecture notes, dependency map.
 - Exit gate: a human approves the plan and confirms the predicted tier, or the workstream's plan gate approves
-  a qualifying run-token proposal automatically. Slices are independent where possible.
+  a qualifying run-token proposal automatically. Both establish `Item.PlanConfirmedTier` for
+  `merge.auto_tiers`; automatic plan approval preserves confirmation while send-back clears it.
+  Adoption does not confirm a plan tier. For example, `plan_gate` with `human_from_tier: 2` composes
+  with `merge.auto_tiers: [0, 1]`. Execution and release gates still apply. Slices are independent where possible.
 - A proposal can carry up to 10 open decisions alongside its slices. Each has a question, an assumed answer,
   optional options (up to 10), and optional `affects` listing distinct 1-based positions of slices that depend
   on the answer. The question, assumption and option text each have a 2000-rune limit and cannot be blank.
@@ -44,6 +47,31 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 
 ### 2.3 Execute
 
+- An instance may configure up to 50 upstream-to-fork mappings in `forks`. Names are complete `OWNER/NAME`
+  pairs, normalized to lowercase; malformed, identical and duplicate upstream mappings are refused.
+  The optional map is exposed on `/v1/board` for both scheduled and standalone pollers and omitted when empty.
+  The first execute claim or adoption records the branch push repository in its event, including upstream
+  when no fork is configured; historical events without this field mean upstream.
+  Replay and rework preserve that identity independently of later configuration. Briefs expose it as
+  `slice.push_repo`. PR creation, follow, checks and review remain against upstream; fork PR lookup matches
+  the complete head repository and branch, and adoption accepts only upstream or the configured fork.
+  Creation includes both the owner-qualified head and full head repository, including for same-owner forks.
+  New adoptions with missing or invalid head metadata are refused; this does not change historical replay.
+  Recorded fork PRs are followed by number and verified against the pinned head. When a PR URL is
+  returned, its repository and PR number must agree with the lookup before any facts are recorded.
+  A missing or closed non-adopted PR may be replaced by an open PR on that same head repository and branch;
+  subsequent polls follow the replacement number. While merge-order evaluation is active (ordering enabled, a hold, or a
+  pending hold recheck), replacement requires confirmed closure: a missing or still-open recorded PR keeps
+  its identity and age, even after a rework submission changes branch. A recorded PR's merge remains
+  authoritative on its original branch; its number, upstream and pinned fork must still match and its
+  head branch metadata must be present. Discovery reconciles a merge only when it follows submission and names
+  the merger; an older merge on a reused branch is not the slice's merge. A merge of the recorded PR remains
+  authoritative during rework. Adopted slices remain bound to their recorded PR and branch.
+  Non-adopted rework submitted on a new branch discovers its PR in the pinned fork.
+  Fork observations use the same merge-order holds as upstream observations. Missing or invalid recorded
+  blocker metadata cannot establish closure or merge and cannot lift a hold; replacements reset PR-specific
+  readiness and must pass current-head checks, review and merge-order evaluation.
+  The fork setting grants no permission and does not change review trust or approval rules.
 - Purpose: runners, local or cloud, deliver each slice in isolation.
 - Skills: /build plans first, then implements. /isolate gives each slice its own workspace. /handoff writes progress notes.
 - Context: approved plan, AGENTS.md and repo skills, tool access and sandbox, work claimed through the claim protocol.
@@ -576,6 +604,7 @@ for replanning, not active answers on the board or in MCP; this history retires 
   conflict or behind rework do not wait for follow-up pages. Each activity read and each bounded snapshot
   review read allows 50 GraphQL calls by default,
   including the first page. A head mismatch or unfinished read is incomplete and reports coverage per slice.
+  Snapshot reads from `gh pr list` or `gh pr view` with at least 100 reviews are incomplete until verified.
   Incomplete data holds verdicts and same-head approval recovery, including command rework during recovery.
   Unknown readiness holds new review or merge asks without withdrawing existing asks; known blockers still
   withdraw them. A complete current-head activity read can establish a merge blocker (pending replies or an
@@ -815,6 +844,82 @@ Walk the ordered chain from right to left, skip trusted CIDRs and use the first 
 hop encountered during the walk or a chain with no untrusted IP falls back to the peer. Forwarded
 headers are untrusted everywhere else, including for identity, authorization and origin checks.
 Both settings are instance-file only; a supplied timeout or non-empty proxy list requires `board_origin`.
+
+Board redirect sign-in (backend only until the board UI uses it). Setting the instance-file-only
+`auth.board_client_id` alongside `board_origin` switches board sign-in from the device flow to an
+authorization code flow with PKCE (S256) for that public client. `board_client_id` requires `board_origin`
+and `openid` in the effective `scopes`, and must differ from `audience` and from a non-empty `client_id`;
+with it, `board_origin` no longer requires `client_id`. `auth.board_auto_sign_in` requires
+`board_client_id` and allows silent starts. `/v1/auth/config` reports `board_sign_in` as `device` or
+`redirect` whenever browser sessions are on, and `board_auto_sign_in: true` only in redirect mode with
+the setting on; the client ID itself is not exposed. Without `board_client_id` the device flow is
+unchanged, except that `/v1/session/callback` now returns `404` for every method.
+
+`POST /v1/session/start` keeps the device-mode Origin, marker and no-Authorization checks and strictly
+decodes an optional JSON body of at most 4 KiB with only `return_to` (a same-origin path of at most
+2 KiB, default `/`) and `silent` (default `false`); unknown fields, `null`, wrong types and trailing
+values are refused with `400`. A silent start without `board_auto_sign_in` is refused with `400` before
+any state changes. It returns `authorization_url` (`response_type=code`, `response_mode=query`, the
+`redirect_uri` `<board_origin>/v1/session/callback`, the configured scopes without `offline_access`,
+a 32-byte `state`, a `nonce`, the S256 `code_challenge` and, only for silent starts, `prompt=none`;
+other query parameters on the issuer's `authorization_endpoint` are kept, a preexisting `prompt` is
+dropped on interactive starts) and `expires_in`. Discovery reads `authorization_endpoint` tolerantly, so
+an absent or malformed value never affects CLI, device or JWKS callers; only a redirect start requires
+it to be a secure URL.
+
+Each start registers a pending flow with its own cookie, `[__Host-]metronome-redirect-<random suffix>`,
+holding a 256-bit secret stored only as a SHA-256 hash. The cookie is `HttpOnly`, `Path=/`,
+`SameSite=Lax` (so the issuer's top-level redirect carries it; session cookies stay `Strict`), `Secure`
+with the `__Host-` prefix on HTTPS, and lives exactly as long as the flow: `board_sign_in_timeout` for
+interactive flows and 60 seconds for silent ones, with no idle deadline. Separate cookies keep
+concurrent tabs from overwriting each other. Redirect flows share the device flow's caps of 4 per client
+and 64 per replica. An interactive start replaces the live interactive flows whose cookies it presents,
+freeing their slots and expiring each of their cookies; silent starts replace nothing. Abandoned flows
+hold their slot until their lifetime ends. The start snapshots the session cookies it carries, because
+the cross-site callback cannot carry `Strict` cookies; a successful callback replaces those sessions and
+any session cookies on the callback, before capacity eviction. In redirect mode `POST /v1/session/poll`
+returns `404`.
+
+Callback routing. For an external request in redirect mode whose path is exactly `/v1/session/callback`
+(no encoded path), the callback guards run before the run-token check, in this order: startup (both
+bootstrapping and not yet ready) returns `503` with `Retry-After: 1`; a method other than GET returns
+`405` with `Allow: GET`; any `Authorization` header, including a run token, returns `400`; and more than
+20 callbacks per client per minute return `429`. The callback limiter is a fixed one-minute window per
+client key (the sign-in client, so `trusted_proxies` applies), bounded to 4,096 keys, separate from the
+in-progress caps and not tied to the starting client. Clients behind one NAT or proxy share its budget,
+and a flood of callbacks from one key can delay that key's legitimate callbacks. These early refusals
+are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP, `no-store`,
+`no-referrer`) with an escaped link back to `/`. Trusted-local callbacks, callbacks outside redirect
+mode and every other route keep the JSON `503` while starting.
+
+Callback contract. Every response is `no-store` and `no-referrer`. The callback matches exactly one
+`state` and the flow's pending-cookie secret in constant time before it looks at `error` or `code`. An
+unmatched callback (missing, duplicated or unknown state, wrong or missing cookie, expired, replayed or
+already consumed flow) redirects `303` to `/` without issuer I/O and leaves any live flow and its cookie
+untouched; a rate-limited callback likewise consumes nothing. A match removes the flow atomically, so
+concurrent and replayed callbacks become unmatched, and every outcome from then on expires that flow's
+cookie. Duplicate `code` or `iss`, an `iss` other than the configured issuer (RFC 9207), any `error`
+(such as `login_required`) or a missing `code` is a refusal. The code is exchanged with
+`grant_type=authorization_code`, `code`, the exact `redirect_uri`, `client_id=<board_client_id>` and
+`code_verifier`, with no client secret, under a 10-second bound tied to the request and the server.
+A missing `id_token` is refused. The ID token is checked by a board-only verifier that never
+authenticates API requests: signature, `RS256`/`ES256` only, `iss`, `aud` containing the board client,
+`exp`/`nbf` with the usual 60-second skew, a non-empty matching `nonce`, a non-empty `sub`, and `at_hash`
+when present. Deviation from OpenID Connect Core: when `azp` is present it must be the board client ID
+as a string, even with a single audience, and it is required when `aud` has several values. With
+`cli_token: id_token` the identity comes from the ID token; with `access_token` it comes solely from
+the access token verified as an API bearer, which must have the same `iss` and non-empty `sub` as the ID
+token, and the session expires at the earlier of the two tokens. The API verifier refuses any token whose
+`aud` names `board_client_id` (`ExcludeAudience`), so board ID tokens are never accepted as bearers.
+Before eligibility, replacement, eviction or install, a session that has already expired (possible
+within the verifier's skew) is refused. Eligibility is the device flow's operator or current owner rule.
+Success sets the `Strict` session cookie and redirects `303` to the start's `return_to`, validated again.
+A refusal after a match never reveals the issuer's `error_description`, the code or any token: a silent
+flow redirects `303` quietly to its `return_to`, and an interactive flow gets the HTML page with an
+escaped link back to it. Refusals leave existing sessions intact.
+
+Redirect pending flows and sessions live in one replica's memory, so a multi-replica deployment needs
+one replica or sticky routing for both `/v1/session/start` and `/v1/session/callback`.
 The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
@@ -837,9 +942,58 @@ Touchpoints by stage, with what the agent does while waiting and what happens wi
 
 ## 6. Risk tiers and approvals
 
-Scrutiny follows risk. Four tiers.
+Scrutiny follows risk. Four tiers. The tier defaults below describe the design. Current unset merge
+settings retain manual `AskMerge` behavior at every tier, including tier 0.
 
-- Tier 0 Routine: docs, copy, dependency patches, flagged-off code. Evidence: green tests, no findings. Automated approval, then a short hold (length Open), then auto-merge where the policy allows, once every PR of the item is approved. The human is notified. A veto before merge revokes the approval. A veto after merge opens a revert item in the expedite lane, because an approval cannot be revoked once the change has merged.
+Per-workstream merge policy (also accepted under `workstream_defaults.merge`):
+
+- `auto_tiers`: sorted unique integers in 0..3, default `[]`. Every tier, including tier 3, requires
+  explicit opt-in. Delegation applies only when `Item.PlanConfirmedTier` is true. Human plan approval
+  and `plan_gate` automatic approval both confirm the tier; send-back clears confirmation and adoption
+  leaves it false. `human_from_tier: 2` can therefore compose with `auto_tiers: [0, 1]`.
+- `approvers`: default `[]`, GitHub logins trimmed, lowercased, terminal `[bot]` removed, sorted and
+  deduplicated. Startup, config check, defaults canonicalization and runtime updates validate login
+  syntax locally: after bot-suffix removal, 1–39 characters consisting of ASCII letters, digits and
+  single hyphens between alphanumeric groups. Leading, trailing and consecutive hyphens are refused.
+  There is no account-existence lookup. A valid misspelling never matches an approval.
+- `auto_merge_delay`: default `10m0s`, a positive whole-second Go duration from `1s` through `168h`,
+  stored canonically. This is separate from `merge.hold_timeout` (default `4h0m0s`), which bounds
+  land-older-first conflict holds.
+
+Each key inherits independently; an explicit empty list pins empty over inherited defaults. Workstream
+owners and instance operators can set these keys through `workstream set` or
+`POST /v1/workstreams/{name}/merge`; run tokens cannot. `--inherit merge.auto_tiers,merge.approvers`
+clears just those overrides.
+
+Approval evidence records `PR.ApprovedKind` and `ApprovedBy`. A `human` is a GitHub User passing
+`CanApprove`, with repository write, maintain or admin access verified by `GH.CanWrite`. A `delegate`
+is a configured `merge.approvers` identity on a plan-confirmed tier in `auto_tiers`; this exception
+can override `CanApprove` for approval eligibility, including identities also in `review.trusted_bots`
+or `review.required_ai_reviewers`. Their rework trust and required-review gates remain intact.
+Before recording a delegate approval or raising its merge ask, the poller requires complete current-head
+required AI reviews and no unresolved threads opened by those reviewers. Missing, stale or unread
+evidence cannot satisfy that gate. This additional delegate gate does not change legacy manual approvals.
+Both kinds must match the slice's named approvers when set. Non-delegate bots and Users without
+verified permission retain an empty, unverified kind for compatibility with the manual workflow.
+On non-auto or unconfirmed tiers a listed identity can approve only as a verified write-access User
+passing `CanApprove`. With both policy lists unset, polling makes no additional permission calls
+and preserves today's manual approval and merge asks. Old approval events replay as unverified.
+
+`merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
+skips the merge click once automated execution is available. All existing gates remain: green checks,
+complete settled reviews, no blocking findings, every PR of the item approved, and GitHub branch rules.
+One eligible approval suffices on an opted-in tier, including tier 3; repositories needing more enforce
+that count in GitHub rules. Interim implementation: policy and eligibility are available, but veto hold
+lifecycle and automated merge execution arrive in later slices; a person still merges every PR.
+Runner credentials must not approve PRs; GitHub also blocks PR author self-approval.
+
+The human-confirmed MCP `merge_pr` uses complete live review evidence rather than recorded approval kind.
+It accepts a configured eligible delegate when GitHub requires zero human approvals, respecting the
+slice's named approvers. Unlisted bots cannot supply this approval. Required human counts come from
+live people counts and cannot be replaced by delegates. Effective delegates are pinned in confirmation;
+removing a delegate or its auto tier requires fresh consent and prevents the merge write.
+
+- Tier 0 Routine: docs, copy, dependency patches, flagged-off code. Evidence: green tests, no findings. Automated approval, then a short hold (Default 10m), then auto-merge where the policy allows, once every PR of the item is approved. The human is notified. A veto before merge revokes the approval. A veto after merge opens a revert item in the expedite lane, because an approval cannot be revoked once the change has merged.
 - Tier 1 Standard: a contained feature or fix behind a flag. Evidence: green tests, confidence report, no blocking findings. Automated approval in active mode. Auto-merge is off at this tier. The human skims ranked findings and merges.
 - Tier 2 Sensitive: shared services, schema changes, user-facing behavior. Evidence: full evidence plus UAT. The reviewer runs in shadow mode. One named approver reads the diff and approves.
 - Tier 3 Critical: auth, payments, data migrations, public API. Evidence: full evidence, UAT, and a rollback rehearsal. Always-human guards. Two approvers, one a domain owner, with a staged rollout.
@@ -894,6 +1048,10 @@ Both models run at the same time through one claim protocol.
 - Events are idempotent. A PR with no item is adopted by attaching or creating an item, flagged as untracked, and never rejected.
 - Gates rely on verified evidence such as CI and the repo's reviewer, never on a runner saying tests passed.
 - Local and cloud runs count against the same Execute limit. Each person's local runners are also held to the local runner cap.
+- After a runner exits, `run` treats a submit conflict as a successful already-closed outcome only after
+  reading a closed run. An open run or an unavailable state read makes the wrapper fail and prevents PR
+  opening. A refused submit leaves the active claim open; renewal has stopped, so the caller must correct
+  the submission or explicitly drop it before the lease deadline, or let it expire.
 - Hosted remote Execute, Plan, and Release dispatchers can record a task and its private status command when
   submit opts in with the JSON boolean `"resumable":true`. On restart,
   a matching dispatcher of the same stage adopts open live leases before claiming, without resubmitting work or
@@ -1164,6 +1322,7 @@ Rules:
 
 Default (validate):
 
+- Tier 0 hold length before auto-merge: Default 10m (`merge.auto_merge_delay`).
 - WIP limits 10, 3, 5, 8, 2, per workstream, and 2 PRs in review per approver. Validate by watching idle time and queue age for a month.
 - Fixer pass cap of 3. Track how often a third pass succeeds.
 - Tier downgrade after 20 clean releases. Compare with rollback and escape rates.
@@ -1176,7 +1335,6 @@ Default (validate):
 
 Open (decide):
 
-- Tier 0 hold length before auto-merge.
 - Heartbeat and lease length, and the stall timeout.
 - Bundle size budget for layers other than review feedback.
 - Merge order across repos for items with several PRs.
@@ -1187,6 +1345,12 @@ Unverified (check):
 
 - Per-tool support for MCP, hooks, and background sessions in each tool above.
 - Whether any hosted policy-file approver can run advisory-only, report a tier, and fit data-retention constraints.
+- Board redirect sign-in against a live issuer: that `prompt=none` returns `login_required` or
+  `interaction_required` to the callback without showing any UI.
+- That the issuer accepts a public-client PKCE code exchange with no client secret and the exact `redirect_uri`.
+- The `aud` and `azp` shape of the issuer's ID tokens for the board client, and that its API access tokens
+  never name the board client in `aud`.
+- Whether the issuer sends the RFC 9207 `iss` response parameter and honours `response_mode=query`.
 
 ## 13. Build order and how to work
 

@@ -23,6 +23,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
@@ -306,6 +307,10 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 		}
 		var inherited []string
 		for field := range want.Sources {
+			if slices.Contains([]string{"merge.auto_tiers", "merge.approvers", "merge.auto_merge_delay"}, field) {
+				want.Sources[field] = flow.SettingSourceBuiltIn
+				continue
+			}
 			if want.Name == "team" && slices.Contains([]string{"review.changes_requested", "review.hold_ask_after", "merge.on_conflict", "merge.land_older_first", "merge.hold_timeout", "plan_gate.approval", "limits.execute"}, field) {
 				want.Sources[field] = flow.SettingSourceWorkstream
 			} else {
@@ -734,6 +739,59 @@ func testServeConfigPlanningDispatcher(t *testing.T, signIn bool) {
 	if approved != 1 {
 		t.Fatalf("got %d plan approval events, want 1", approved)
 	}
+}
+
+func TestServeGitHubPollAdoptsConfiguredForks(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "instance.json")
+	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"pat","forks":{"acme/app":"example/app"},"workstreams":[{"name":"default","adopt_label":"metronome:adopt"}],"github_poll":{"every":"10ms","adopt_repos":["acme/app"]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	labelled, linked := adoptablePR(), adoptablePR()
+	for _, pr := range []*github.PullRequest{labelled, linked} {
+		pr.CrossRepository = true
+		pr.HeadRepo = "example/app"
+	}
+	linked.Number, linked.HeadRef, linked.Labels = 13, "linked", nil
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	var log runOutputBuffer
+	started := make(chan string, 1)
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.RunWithDeps(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db"), "--config", config}, serveOutput{&log, started}, &log, cli.Deps{PullRequests: adoptionPRs{12: labelled, 13: linked}})
+	}()
+	defer func() {
+		cancel()
+		if code := <-done; code != 0 || t.Failed() {
+			t.Logf("serve exited %d: %s", code, log.String())
+			if code != 0 {
+				t.Fail()
+			}
+		}
+	}()
+	var address string
+	select {
+	case address = <-started:
+	case <-ctx.Done():
+		t.Fatal("serve did not start")
+	}
+	client := api.Client{BaseURL: address, Actor: "pat"}
+	waitFor(t, func() bool { return client.Get(ctx, "/v1/board", new(api.Board)) == nil })
+	e := &env{t: t, dir: dir, url: address}
+	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", PRs: []string{"acme/app#13"}}}})
+	e.ok("pat", "backlog", "sync", backlog)
+	waitFor(t, func() bool {
+		board := e.board()
+		if len(board.Slices) != 2 {
+			return false
+		}
+		for _, sl := range board.Slices {
+			if sl.PushRepo != "example/app" || sl.PR == nil || sl.Status != flow.SliceInReview {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func TestServeGitHubPollDiscoversUnlinkedBranchPR(t *testing.T) {
@@ -2267,7 +2325,7 @@ func TestServeMergeOrderingRequiresConfiguredOperator(t *testing.T) {
 		}
 		text := e.ok("operator", "board", "--json")
 		var cliBoard api.Board
-		if err := json.Unmarshal([]byte(text), &cliBoard); err != nil || len(cliBoard.Workstreams) != 1 || cliBoard.Workstreams[0].Merge != board.Workstreams[0].Merge {
+		if err := json.Unmarshal([]byte(text), &cliBoard); err != nil || len(cliBoard.Workstreams) != 1 || !reflect.DeepEqual(cliBoard.Workstreams[0].Merge, board.Workstreams[0].Merge) {
 			t.Fatalf("CLI board differs from API: %s, %v", text, err)
 		}
 	}

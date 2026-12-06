@@ -1182,8 +1182,16 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 			settings := d.s.liveReviewSettings(chosen)
 			reviewSettings = &settings
 		}
+		pushRepo := chosen.PushRepo
+		if pushRepo == "" {
+			pushRepo = d.cfg.Forks[strings.ToLower(chosen.Repo)]
+		}
+		if pushRepo == "" {
+			pushRepo = chosen.Repo
+		}
 		d.emit(EvSliceClaimed, sliceClaimed{
 			ReviewSettings: reviewSettings,
+			PushRepo:       pushRepo,
 			Dispatcher:     DispatcherFrom(ctx),
 			TokenHash:      d.issueRunToken(runID),
 			RunAs:          runAs,
@@ -1501,7 +1509,7 @@ func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string) er
 		d.emit(EvReviewReworkRequested, request)
 		return nil
 	}
-	d.approve(sl, headSHA, sl.keptApproval.By)
+	d.approve(sl, headSHA, sl.keptApproval.By, sl.keptApproval.Kind)
 	return nil
 }
 
@@ -1543,6 +1551,10 @@ func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sli
 }
 
 func (e *Engine) PRApproved(ctx context.Context, actor, requestID, sliceID, headSHA, by string) (Result, error) {
+	return e.PRApprovedWith(ctx, actor, requestID, sliceID, headSHA, by, "", false)
+}
+
+func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, headSHA, by, authorType string, canWrite bool) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1554,14 +1566,13 @@ func (e *Engine) PRApproved(ctx context.Context, actor, requestID, sliceID, head
 		if headSHA != sl.PR.HeadSHA {
 			return fail(CodeConflict, "approval is for %s but the PR head is %s", headSHA, sl.PR.HeadSHA)
 		}
-		settings := DefaultReviewSettings()
-		if ws := d.s.Workstreams[sl.Workstream]; ws != nil {
-			settings = ws.ReviewSettings()
+
+		ws := d.s.Workstreams[sl.Workstream]
+		kind, allowed := ws.MergeSettings().ApprovalKind(*d.s.Items[sl.ItemID], ws.ReviewSettings(), sl.Approvers, by, authorType, canWrite)
+		if !allowed {
+			return fail(CodeConflict, "%s is not eligible to approve slice %s", by, sl.ID)
 		}
-		if !settings.CanApprove(by) {
-			return fail(CodeConflict, "%s is a required AI reviewer or trusted bot; only a person's review approves slice %s", by, sl.ID)
-		}
-		d.approve(sl, headSHA, by)
+		d.approve(sl, headSHA, by, kind)
 		return nil
 	})
 }
@@ -1806,7 +1817,11 @@ func takeReleaseSlots(waiting []*Item, free int) []*Item {
 	return waiting[:min(free, len(waiting))]
 }
 
-func (d *decider) approve(sl *Slice, headSHA, by string) bool {
+func (d *decider) approve(sl *Slice, headSHA, by string, kinds ...string) bool {
+	kind := ""
+	if len(kinds) > 0 {
+		kind = kinds[0]
+	}
 	d.closeReviewAsks(sl.ID, "PR approved")
 	allApproved := true
 	for _, sib := range d.s.itemSlices(sl.ItemID) {
@@ -1816,15 +1831,15 @@ func (d *decider) approve(sl *Slice, headSHA, by string) bool {
 	}
 	switch {
 	case !allApproved:
-		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by})
+		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind})
 	case !d.releaseRequired(d.s.Items[sl.ItemID]):
-		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, KeepsReview: true})
+		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind, KeepsReview: true})
 	case d.s.StageUsage(sl.Workstream).Release < d.s.Workstreams[sl.Workstream].Limits().Release:
-		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, KeepsReview: true})
+		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind, KeepsReview: true})
 		d.emit(EvReleaseSlotTaken, itemRef{ItemID: sl.ItemID})
 		return true
 	default:
-		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, KeepsReview: true})
+		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind, KeepsReview: true})
 		d.emit(EvItemAwaitsRelease, itemRef{ItemID: sl.ItemID})
 		return true
 	}
