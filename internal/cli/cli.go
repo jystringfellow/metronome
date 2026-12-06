@@ -27,6 +27,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
@@ -600,7 +601,7 @@ func (a *app) serve(ctx context.Context) error {
 	svc.Health(health)
 	svc.Brand(branding)
 	if a.reviews != nil {
-		svc.Reviews(github.LiveReviews{Source: a.reviews})
+		svc.Reviews(a.liveReviews(cfg))
 	}
 	srv := &http.Server{Handler: svc, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
@@ -668,7 +669,7 @@ func (a *app) serve(ctx context.Context) error {
 		a = &local
 	}
 	if a.reviews != nil {
-		engineConfig.ApprovalVerifier = github.LiveReviews{Source: a.reviews}
+		engineConfig.ApprovalVerifier = a.liveReviews(cfg)
 	}
 	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {
@@ -1723,6 +1724,14 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 		case <-t.C:
 		}
 	}
+}
+
+func (a *app) liveReviews(cfg instance.Config) github.LiveReviews {
+	budget := github.DefaultReviewPageBudget
+	if cfg.GitHubPoll != nil {
+		budget = cfg.GitHubPoll.Budget()
+	}
+	return github.LiveReviews{Source: withReviewBudget(a.reviews, budget)}
 }
 
 func withReviewBudget[T any](source T, budget int) T {

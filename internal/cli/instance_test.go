@@ -266,3 +266,81 @@ func TestBuildLoopIgnoresDeferredFlushErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestInstanceLiveApprovalUsesReviewPageBudget(t *testing.T) {
+	for _, config := range []string{`{"version":1}`, `{"version":1,"github_poll":{"every":"1m"}}`, `{"version":1,"github_poll":{"every":"1m","review_page_budget":1}}`} {
+		t.Run(config, func(t *testing.T) {
+			cfg, err := instance.Parse(strings.NewReader(config))
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls, permissions := 0, 0
+			gh := github.GH{ReviewPageBudget: 7, Run: func(_ context.Context, args ...string) ([]byte, error) {
+				if len(args) >= 2 && args[0] == "api" && strings.HasSuffix(args[1], "/collaborators/rev/permission") {
+					permissions++
+					return []byte(`{"permission":"write"}`), nil
+				}
+				if len(args) < 2 || args[0] != "api" || args[1] != "graphql" {
+					t.Fatalf("unexpected GitHub operation: %v", args)
+				}
+				calls++
+				if calls == 1 {
+					return []byte(`{"data":{"viewer":{"login":"poller"},"repository":{"visibility":"PRIVATE","pullRequest":{"headRefOid":"head","author":{"login":"runner","__typename":"User"},"reviewThreads":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviews":{"totalCount":2,"pageInfo":{"hasPreviousPage":true,"startCursor":"cursor"},"nodes":[{"id":"R2","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-02T00:00:00Z","state":"APPROVED","commit":{"oid":"head"}}]}}}}}`), nil
+				}
+				if !slices.Contains(args, "withReviews=true") {
+					t.Fatal(args)
+				}
+				return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"head","reviewThreads":{"totalCount":0,"nodes":[],"pageInfo":{}},"comments":{"totalCount":0,"nodes":[],"pageInfo":{}},"reviews":{"totalCount":2,"pageInfo":{},"nodes":[{"id":"R2","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-02T00:00:00Z","state":"APPROVED","commit":{"oid":"head"}},{"id":"R1","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-01T00:00:00Z","state":"COMMENTED","commit":{"oid":"head"}}]}}}}}`), nil
+			}}
+			local := app{reviews: gh}
+			reader := local.liveReviews(cfg)
+			if gh.ReviewPageBudget != 7 || local.reviews.(github.GH).ReviewPageBudget != 7 {
+				t.Fatal("review budget mutated shared source")
+			}
+			flowConfig := flow.DefaultConfig()
+			flowConfig.ApprovalVerifier = reader
+			flowConfig.Operators = []string{"operator"}
+			eng, err := flow.NewEngine(t.Context(), flowConfig, store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok := func(_ flow.Result, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			ok(eng.SyncBacklog(t.Context(), "source", "", "", []flow.BacklogItem{{Ref: "example-1", Title: "Example", Owner: "pat"}}))
+			ok(eng.StartPlan(t.Context(), "planner", "", "", "I1"))
+			ok(eng.ProposePlan(t.Context(), "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
+			ok(eng.ApprovePlan(t.Context(), "pat", "", "I1", new(1)))
+			ok(eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})}))
+			result, err := eng.Claim(t.Context(), "runner", "", "runner", "", "")
+			ok(result, err)
+			claim, found := flow.ClaimFrom(result)
+			if !found {
+				t.Fatal(result)
+			}
+			ok(eng.Submit(t.Context(), "runner", "", claim.RunID, "metronome/I1.1"))
+			ok(eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "head"))
+			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "head", true))
+			ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
+			ok(eng.PRApprovedWith(t.Context(), "github", "", "I1.1", "head", "rev", "User", true))
+			ok(eng.MergeReadiness(t.Context(), "github", "", "I1.1", "acme/app", 7, "head", "", true, ""))
+			budget := github.DefaultReviewPageBudget
+			if cfg.GitHubPoll != nil {
+				budget = cfg.GitHubPoll.Budget()
+			}
+			eng.View(func(s *flow.State) {
+				sl := s.SliceView("I1.1")
+				if budget == 1 {
+					if calls != 1 || permissions != 0 || sl.AutoMergeHold != nil || sl.MergeAsk == nil {
+						t.Fatal(calls, permissions, sl)
+					}
+				} else if calls != 2 || permissions == 0 || sl.AutoMergeHold == nil || sl.MergeAsk != nil {
+					t.Fatal(calls, permissions, sl)
+				}
+			})
+		})
+	}
+}

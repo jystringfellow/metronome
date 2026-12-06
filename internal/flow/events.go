@@ -1209,6 +1209,7 @@ func (s *State) apply(e Event) error {
 			sl.Resume = ResumeAskTimedOut
 		}
 		sl.Status, sl.HoldsExecute, sl.HoldsReview, sl.Front, sl.StalledAt = SliceQueued, false, false, true, time.Time{}
+		sl.holdSavedReview = false
 		sl.MergeHold, sl.mergeHoldHandoff, sl.MergeHoldBypassHead = nil, nil, ""
 		sl.Version++
 	case EvMergeHoldSet:
@@ -1383,6 +1384,7 @@ func (s *State) apply(e Event) error {
 		sl.clearKeptApproval()
 		sl.Status, sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.HoldsReview = SliceApproved, p.HeadSHA, p.By, p.KeepsReview
 		sl.PR.ApprovedKind = p.Kind
+		sl.holdSavedReview = false
 		sl.PR.approvedAt = e.At
 		sl.endReworkCycle(false)
 		if sl.CommandTracking != nil {
@@ -1400,6 +1402,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice PR", p.SliceID)
 		}
 		sl.Status, sl.HoldsReview = SlicePROpen, true
+		sl.holdSavedReview = false
 		sl.Version++
 		it := s.Items[sl.ItemID]
 		if it.Status == ItemReleasing || it.Status == ItemAwaitingRelease {
@@ -1408,6 +1411,7 @@ func (s *State) apply(e Event) error {
 		for _, sib := range s.itemSlices(it.ID) {
 			if sib.Status == SliceApproved || sib.Status == SliceMerged {
 				sib.HoldsReview = false
+				sib.holdSavedReview = false
 			}
 		}
 	case EvBranchUpdateRequested, EvBranchUpdateRefused, EvChecksRerunRequested, EvPRReworkRequested:
@@ -1576,6 +1580,7 @@ func (s *State) apply(e Event) error {
 		it.Status, it.HoldsRelease = ItemReleasing, true
 		for _, sl := range s.itemSlices(it.ID) {
 			sl.HoldsReview = false
+			sl.holdSavedReview = false
 		}
 	case EvPRMerged:
 		var p prMerged
@@ -1587,6 +1592,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice", p.SliceID)
 		}
 		sl.Status = SliceMerged
+		sl.holdSavedReview = false
 		sl.endReworkCycle(false)
 		if sl.PR != nil {
 			pr := *sl.PR
@@ -1614,6 +1620,7 @@ func (s *State) apply(e Event) error {
 		it.Status, it.HoldsRelease = ItemDone, false
 		for _, sl := range s.itemSlices(it.ID) {
 			sl.HoldsReview, sl.HoldsExecute = false, false
+			sl.holdSavedReview = false
 		}
 	case EvReleaseReported:
 		return s.applyReleaseReported(e)

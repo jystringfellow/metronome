@@ -782,9 +782,6 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 		if !item.PlanConfirmedTier || !policy.AutoTierAllowed(item.ConfirmedTier) || sl.Adopted != nil || sl.AutoMergeVeto != nil || sl.AutoMergeManualHead == req.HeadSHA {
 			return
 		}
-		// Live sibling reviews or item scope can improve without changing this
-		// ask or head. A fresh observation lets the tracker verify eligibility
-		// again; replaying an earlier readiness result would keep it manual.
 		fact = fmt.Sprintf("merge-ready:%s:ask:%s:hold-gen:%d:poll:%s", req.HeadSHA, sl.MergeAsk.ID, sl.AutoMergeHoldGen, res.pollID)
 	case !req.Success && (sl.MergeAsk != nil || sl.AutoMergeHold != nil):
 		if sl.MergeAsk != nil {

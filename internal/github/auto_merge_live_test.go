@@ -424,3 +424,49 @@ func TestPollRedChecksCancelHoldBeforeRerun(t *testing.T) {
 		t.Fatal("same-head rerun did not restart hold", sl)
 	}
 }
+
+func TestPollRestoresHumanApprovalOnlyWithLivePermission(t *testing.T) {
+	for _, mode := range []string{"valid", "read only", "permission error", "missing review", "dismissed", "incomplete"} {
+		t.Run(mode, func(t *testing.T) {
+			at := time.Now().Add(-time.Minute)
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: []github.Review{{ID: "r1", Author: "pat", AuthorPerson: true, CommitSHA: "abc", State: github.ReviewApproved, SubmittedAt: at}}}
+			reviews := &approvalReviews{fakeReviews: settledReviews(snap), write: true}
+			reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "r1", Author: github.Author{Login: "pat", Person: true}, CreatedAt: at}, State: github.ReviewApproved, CommitSHA: "abc"}}
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+			eng := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			ok := func(r flow.Result, err error) { must(t, r, err) }
+			ok(eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc"))
+			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", true))
+			ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
+			ok(eng.PRApprovedWith(t.Context(), "github", "", "I1.1", "abc", "pat", "User", true))
+			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", false))
+			ok(eng.PRRework(t.Context(), "github", "", "I1.1", "abc", flow.ResumeChecksFailedAfterApproval, "red", flow.ReworkOutcome{}))
+			switch mode {
+			case "read only":
+				reviews.write = false
+			case "permission error":
+				reviews.err = errors.New("permission unavailable")
+			case "missing review":
+				reviews.activity.ReviewBodies = nil
+			case "dismissed":
+				reviews.activity.ReviewBodies[0].State = github.ReviewDismissed
+			case "incomplete":
+				reviews.activity.Truncated = true
+			}
+			poller := github.Poller{Client: mergePollClient(eng), Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+			result, err := poller.Once(t.Context())
+			if err != nil {
+				t.Fatal(result, err)
+			}
+			sl := slice(t, eng)
+			if mode == "valid" {
+				if sl.Status != flow.SliceApproved || sl.PR.ApprovedKind != "human" {
+					t.Fatal(sl, result)
+				}
+			} else if sl.Status == flow.SliceApproved || sl.PR.ApprovedKind == "human" || sl.AutoMergeHold != nil {
+				t.Fatal("restored unverified human", sl, result)
+			}
+		})
+	}
+}

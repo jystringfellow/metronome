@@ -18,8 +18,6 @@ const (
 	ResumeAutoMergeVeto      = "auto_merge_veto"
 )
 
-// ApprovalVerifier reads authoritative current-head review evidence. It must not
-// trust caller-supplied author or permission fields. It runs outside the writer lock.
 type ApprovalVerifier interface {
 	VerifyApproval(context.Context, ApprovalScope) (ApprovalEvidence, error)
 }
@@ -74,8 +72,6 @@ func vetoReason(sl *Slice) string {
 	return ""
 }
 
-// The snapshot fences all siblings and resolved policy, including veto and hold
-// generations. Replay uses the recorded evidence and performs no network reads.
 type approvalSnapshot struct {
 	Item   Item
 	Slices []Slice
@@ -99,7 +95,15 @@ func approvalSnapshotJSON(s *State, id string) []byte {
 }
 func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []ApprovalEvidence) {
 	var data []byte
-	e.View(func(s *State) { data = approvalSnapshotJSON(s, id) })
+	e.View(func(s *State) {
+		if by == "" {
+			sl := s.Slices[id]
+			if sl == nil || !(&decider{s: s}).autoMergeStructurallyEligible(sl, s.Items[sl.ItemID]) {
+				return
+			}
+		}
+		data = approvalSnapshotJSON(s, id)
+	})
 	if data == nil || e.cfg.ApprovalVerifier == nil {
 		return "", nil
 	}
@@ -139,33 +143,47 @@ func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []Ap
 	}
 	return fence, evidence
 }
-func (d *decider) autoMergeEligible(sl *Slice, it *Item, evidence []ApprovalEvidence) bool {
+func (d *decider) autoMergeStructurallyEligible(sl *Slice, it *Item) bool {
+	if sl.PR == nil || it.Status == ItemDropped || it.Status == ItemDone || d.mergeReadinessBlocker(sl, it, sl.PR.HeadSHA) != "" {
+		return false
+	}
 	settings := d.s.Workstreams[sl.Workstream].MergeSettings()
 	if !it.PlanConfirmedTier || !settings.AutoTierAllowed(it.ConfirmedTier) || sl.AutoMergeVeto != nil || sl.AutoMergeManualHead == sl.PR.HeadSHA {
 		return false
 	}
-	repo := sl.PR.Repo
 	count := 0
 	for _, id := range it.Slices {
 		sib := d.s.Slices[id]
 		if sib.Status == SliceMerged {
 			continue
 		}
-		if sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != repo || sib.AutoMergeVeto != nil || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
+		if sib.Status != SliceApproved || sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != sl.PR.Repo || sib.AutoMergeVeto != nil || sib.PR.HeadSHA == "" || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
 			return false
 		}
 		kind := sib.PR.ApprovedKind
 		if kind != "human" && (kind != "delegate" || !settings.ApproverMatches(sib.PR.ApprovedBy)) {
 			return false
 		}
-		if !slices.ContainsFunc(evidence, func(ev ApprovalEvidence) bool {
-			return ev.SliceID == id && ev.Kind == kind && ev.HeadSHA == sib.PR.HeadSHA && ev.By == sib.PR.ApprovedBy
-		}) {
-			return false
-		}
 		count++
 	}
 	return count > 0
+}
+func (d *decider) autoMergeEligible(sl *Slice, it *Item, evidence []ApprovalEvidence) bool {
+	if !d.autoMergeStructurallyEligible(sl, it) {
+		return false
+	}
+	for _, id := range it.Slices {
+		sib := d.s.Slices[id]
+		if sib.Status == SliceMerged {
+			continue
+		}
+		if !slices.ContainsFunc(evidence, func(ev ApprovalEvidence) bool {
+			return ev.SliceID == id && ev.Kind == sib.PR.ApprovedKind && ev.HeadSHA == sib.PR.HeadSHA && ev.By == sib.PR.ApprovedBy
+		}) {
+			return false
+		}
+	}
+	return true
 }
 func (d *decider) startAutoMergeHold(sl *Slice, evidence []ApprovalEvidence) {
 	if sl.AutoMergeHold != nil {
@@ -240,10 +258,15 @@ func (s *State) applyAutoMerge(e Event) error {
 	}
 	switch e.Type {
 	case EvAutoMergeHoldStarted:
+		sl.holdSavedReview = sl.HoldsReview
 		sl.AutoMergeHold = p.Hold
 		sl.AutoMergeHoldGen++
 		sl.HoldsExecute, sl.HoldsReview = false, false
 	case EvAutoMergeHoldCancelled, EvAutoMergeHoldExpired:
+		if sl.holdSavedReview {
+			sl.HoldsReview = true
+		}
+		sl.holdSavedReview = false
 		sl.AutoMergeHold = nil
 		sl.AutoMergeHoldGen++
 		if e.Type == EvAutoMergeHoldExpired {

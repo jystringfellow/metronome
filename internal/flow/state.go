@@ -273,7 +273,8 @@ type Slice struct {
 	ReviewOverflowOmitted int             `json:"-"`
 	ReviewOverflowPR      *HistoryPR      `json:"-"`
 
-	keptApproval keptApproval
+	holdSavedReview bool
+	keptApproval    keptApproval
 }
 
 func (sl *Slice) clearKeptApproval() {

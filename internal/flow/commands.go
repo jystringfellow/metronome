@@ -1431,10 +1431,26 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 }
 
 func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, by, reworkEvent string) (Result, error) {
+	var kept keptApproval
+	var fence string
+	var evidence []ApprovalEvidence
+	if !e.Seen(requestID) {
+		e.View(func(s *State) {
+			if sl := s.Slices[sliceID]; sl != nil && sl.PR != nil && sl.PR.Repo == repo && sl.PR.Number == number && sl.PR.HeadSHA == headSHA && sl.ReworkReason == ResumeChecksFailedAfterApproval && (sl.Status == SliceQueued || sl.Status == SliceStalled) {
+				kept = sl.keptApproval
+			}
+		})
+		if kept.Kind == "human" {
+			fence, evidence = e.liveApprovals(ctx, sliceID, kept.By)
+		}
+	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err
+		}
+		if kept.Kind == "human" && (sl.keptApproval != kept || (fence != "" && fence != string(approvalSnapshotJSON(d.s, sliceID)))) {
+			return fail(CodeConflict, "approval evidence changed during verification")
 		}
 		if repo == "" || number <= 0 || headSHA == "" {
 			return fail(CodeInvalid, "a PR needs a repo, a number and a head SHA")
@@ -1455,11 +1471,11 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 			if headSHA != sl.PR.HeadSHA {
 				return fail(CodeConflict, "cannot restore approval at %s; the recorded PR head is %s", headSHA, sl.PR.HeadSHA)
 			}
-			return d.restoreApproval(sl, headSHA, by, reworkEvent)
+			return d.restoreApproval(sl, headSHA, by, reworkEvent, kept, evidence)
 		}
 		if headSHA == sl.PR.HeadSHA {
 			if sl.ReworkReason == ResumeChecksFailedAfterApproval {
-				return d.restoreApproval(sl, headSHA, by, reworkEvent)
+				return d.restoreApproval(sl, headSHA, by, reworkEvent, kept, evidence)
 			}
 			if sl.ReworkReason != ResumeChecksFailed || sl.FailedHead != headSHA {
 				return fail(CodeConflict, "the head %s is the one sent back for rework", headSHA)
@@ -1478,7 +1494,10 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 	})
 }
 
-func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string) error {
+func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string, kept keptApproval, evidence []ApprovalEvidence) error {
+	if sl.keptApproval.Kind == "human" && sl.keptApproval != kept {
+		return fail(CodeConflict, "approval evidence changed during verification")
+	}
 	if sl.FailedHead != headSHA {
 		return fail(CodeConflict, "the head %s is not the one sent back for rework", headSHA)
 	}
@@ -1515,7 +1534,10 @@ func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string) er
 	ws := d.s.Workstreams[sl.Workstream]
 	authorType, canWrite := "", false
 	if sl.keptApproval.Kind == "human" {
-		authorType, canWrite = "User", true
+		if len(evidence) != 1 || evidence[0].Kind != "human" || evidence[0].By != sl.keptApproval.By || evidence[0].HeadSHA != headSHA || evidence[0].AuthorType != "User" || !evidence[0].CanWrite {
+			return nil
+		}
+		authorType, canWrite = evidence[0].AuthorType, evidence[0].CanWrite
 	}
 	kind, allowed := ws.MergeSettings().ApprovalKind(*d.s.Items[sl.ItemID], ws.ReviewSettings(), sl.Approvers, sl.keptApproval.By, authorType, canWrite)
 	if allowed && (sl.keptApproval.Kind != "delegate" || kind == "delegate") {

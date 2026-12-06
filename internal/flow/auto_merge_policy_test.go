@@ -181,7 +181,7 @@ func TestPlanGateConfirmsAutoMergeTierAndSendBackResets(t *testing.T) {
 }
 
 func TestHumanApprovalKindRestoredAfterChecksRecovery(t *testing.T) {
-	h := newHarness(t, nil)
+	h := newHarness(t, func(c *flow.Config) { c.ApprovalVerifier = approvalVerifierFunc(verifiedApproval) })
 	h.backlog(1)
 	h.approvedItemAt("I1", 1, 1)
 	if !h.item("I1").PlanConfirmedTier {

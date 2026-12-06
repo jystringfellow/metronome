@@ -364,10 +364,14 @@ On explicitly configured `merge.auto_tiers`, plan-confirmed single-repository it
 `auto_merge_hold` once every PR is approved, checks are green and review activity is settled. Human
 and plan-gate plan approvals both confirm the tier. The tracker verifies real current-head GitHub
 reviews for every unmerged sibling, including author account type, APPROVED state, head SHA and
-current repository permission; recorded approval fields alone are insufficient. Already merged PRs
-in another repository do not block a hold. Required AI reviews must be current even for a human-approved
-hold. Holds release Execute/Review slots and appear on the board
-with a countdown and approval provenance. They cannot be answered through `answer`, proposals or MCP;
+current repository permission; recorded approval fields alone are insufficient. Structural checks for
+the entire sibling set run before GitHub reads. Already merged PRs in another repository do not block
+a hold. Required AI reviews must be current even for a human-approved
+hold. Active holds release Execute/Review slots. Cancellation and expiry restore the slice's
+pre-hold Review reservation, never Execute. Releasing items and siblings without that reservation
+do not reclaim Review. Review usage may then exceed the limit if another claim
+used the freed capacity; existing holders remain and further claims wait for capacity. The board shows
+holds with a countdown and approval provenance. They cannot be answered through `answer`, proposals or MCP;
 Slack includes the veto command.
 
 An item owner, named item/slice approver, workstream owner or operator may use:
@@ -510,7 +514,10 @@ write from another unconfirmed outcome. A confirmed HTTP 422 still queues rework
 change a superseding attempt.
 
 A green rerun keeps approval or, if rework for failed checks after approval was queued, restores the recorded
-approval with the original approver while the slice is still waiting. If recorded commands for the current PR
+approval with the original approver while the slice is still waiting. A kept human approval needs a
+fresh current-head APPROVED GitHub review by a User who still has write access. Without complete,
+valid evidence, the green rerun returns the slice to review without restoring approval. Current merge
+and review policy also applies to kept delegates. If recorded commands for the current PR
 are waiting for a brief, the green rerun queues command rework instead and leaves approval withdrawn. Unknown mergeability, or a conflict or
 behind policy of `rework` that applies, defers restoration. An incomplete review list or incomplete activity
 on a command-tracked PR also holds same-head recovery. The merge ask returns only when the usual readiness
@@ -901,7 +908,8 @@ head commit's author as the pusher when available. A slice waiting for rework af
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.
 On that head, a manual `metronome github rework-fixed` records a person's assertion that checks are green,
 does not fetch checks, and refuses `--by`. For `checks_failed_after_approval`, the same command on the failed
-head instead restores the recorded approval without a pusher, or queues command rework if commands are waiting
+head instead rechecks the recorded approval against current policy and fresh human review/write-access
+evidence before restoring it without a pusher, or queues command rework if commands are waiting
 for a brief. `--rework-event ID` binds the request to that
 restore at the recorded head; it cannot be used to record a new head or return other rework to review.
 Omit it to target the current occurrence. Claimed rework still needs the runner to push and submit.

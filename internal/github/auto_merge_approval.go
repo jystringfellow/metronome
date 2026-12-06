@@ -7,8 +7,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-// VerifyApproval binds the saved classification to a real, latest GitHub review
-// and independently checks that review author's permission on the current head.
 func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
 	var none flow.ApprovalEvidence
 	if l.Source == nil || scope.Slice.PR == nil {
@@ -64,9 +62,6 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 				return none, fmt.Errorf("review activity not settled")
 			}
 		}
-		// Every automatic hold needs the required reviews, even when a human
-		// supplied its approval. A human veto override only clears the veto;
-		// ordinary readiness still gates the subsequent manual merge.
 		if (scope.RequireSettled || kind == "delegate") && len(scope.Review.RequiredAIReviewers) > 0 {
 			ready := HumanReviewReadiness(scope.Review, scope.Merge, snap, read)
 			if ready.Readiness != ReadinessReady {

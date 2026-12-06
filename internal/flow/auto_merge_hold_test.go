@@ -127,73 +127,122 @@ func TestAutoMergeVetoPreservesHoldSnapshot(t *testing.T) {
 	identicalReplay(h, id)
 }
 
+func approvedHoldSiblings(t *testing.T, mode string, verifier flow.ApprovalVerifier) (*harness, string) {
+	t.Helper()
+	h := newHarness(t, func(c *flow.Config) { c.ApprovalVerifier = verifier })
+	h.backlog(1)
+	h.ok(h.eng.StartPlan(ctx(), "planner", "", "", "I1"))
+	repo := "acme/app"
+	if mode == "multiple repos" || mode == "merged foreign sibling" {
+		repo = "acme/other"
+	}
+	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", []flow.SliceSpec{{Title: "First", Repo: "acme/app", Approvers: []string{"rev"}}, {Title: "Second", Repo: repo, Approvers: []string{"rev"}}}, ""))
+	tier := 1
+	if mode == "release" {
+		tier = 2
+	} else if mode == "release3" {
+		tier = 3
+	}
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", &tier))
+	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{tier})}))
+	for i, repo := range []string{"acme/app", repo} {
+		claim := h.claim("runner")
+		id, head := claim.SliceID, "head-"+claim.SliceID
+		h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "metronome/"+id))
+		h.ok(h.eng.PROpened(ctx(), "github", "", id, repo, 10+i, head))
+		h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, true))
+		h.ok(h.eng.ReadyForReview(ctx(), "github", "", id))
+		if mode == "sibling unverified" && i == 1 {
+			h.ok(h.eng.PRApproved(ctx(), "github", "", id, head, "rev"))
+		} else {
+			h.ok(h.eng.PRApprovedWith(ctx(), "github", "", id, head, "rev", "User", true))
+		}
+	}
+	if mode == "merged foreign sibling" {
+		h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.2", "pat"))
+	}
+	return h, "I1.1"
+}
+
 func TestAutoMergeHoldEligibility(t *testing.T) {
-	for _, test := range []string{"human", "no verifier", "unverified kind", "non auto tier", "unconfirmed", "adopted", "manual head", "veto", "sibling unverified", "multiple repos", "merged foreign sibling", "delegate removed"} {
+	for _, test := range []string{"human", "siblings", "no verifier", "unverified kind", "non auto tier", "adopted unconfirmed", "manual head", "veto", "sibling unverified", "multiple repos", "merged foreign sibling", "delegate removed", "checks blocked"} {
 		t.Run(test, func(t *testing.T) {
-			h, id := autoHoldHarness(t)
-			h.eng.View(func(s *flow.State) {
-				sl := s.Slices[id]
-				it := s.Items[sl.ItemID]
-				switch test {
-				case "unverified kind":
-					sl.PR.ApprovedKind = ""
-				case "unconfirmed":
-					it.PlanConfirmedTier = false
-				case "adopted":
-					sl.Adopted = &flow.AdoptedPR{}
-				case "manual head":
-					sl.AutoMergeManualHead = sl.PR.HeadSHA
-				case "veto":
-					sl.AutoMergeVeto = &flow.AutoMergeVeto{Reason: "stop"}
-				case "sibling unverified", "multiple repos", "merged foreign sibling":
-					sib := *sl
-					pr := *sl.PR
-					sib.PR = &pr
-					sib.ID = "I1.2"
-					sib.Seq = 2
-					if test == "sibling unverified" {
-						sib.PR.ApprovedKind = ""
-					} else {
-						sib.PR.Repo = "acme/other"
-					}
-					if test == "merged foreign sibling" {
-						sib.Status = flow.SliceMerged
-					}
-					s.Slices[sib.ID] = &sib
-					it.Slices = append(it.Slices, sib.ID)
-				case "delegate removed":
-					sl.PR.ApprovedKind = "delegate"
-					sl.PR.ApprovedBy = "team[bot]"
-				}
+			calls := 0
+			verifier := approvalVerifierFunc(func(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+				calls++
+				return verifiedApproval(ctx, scope)
 			})
-			if test == "non auto tier" {
-				tiers := []int{2}
-				h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: &tiers}))
+			h, id := autoHoldHarness(t)
+			switch test {
+			case "siblings", "sibling unverified", "multiple repos", "merged foreign sibling":
+				h, id = approvedHoldSiblings(t, test, verifier)
+			case "unverified kind":
+				pr := h.slice(id).PR
+				h.ok(h.eng.PROpened(ctx(), "github", "", id, pr.Repo, pr.Number, "next-head"))
+				h.reapprove(id, "next-head")
+			case "adopted unconfirmed":
+				h = newHarness(t, nil)
+				req := adoption()
+				h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+				id = "I1.1"
+				h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{0, 1, 2, 3})}))
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, req.HeadSHA, true))
+				h.ok(h.eng.ReadyForReview(ctx(), "github", "", id))
+				h.ok(h.eng.PRApprovedWith(ctx(), "github", "", id, req.HeadSHA, "rev", "User", true))
+			case "non auto tier":
+				h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{2})}))
+			case "manual head":
+				readyHold(h, id)
+				hold := h.slice(id).AutoMergeHold
+				h.clock.advance(10 * time.Minute)
+				h.ok(h.eng.ExpireAutoMergeHold(ctx(), "github", "", id, hold.Repo, hold.Number, hold.HeadSHA, hold.Generation))
+			case "veto":
+				h.ok(h.eng.VetoAutoMerge(ctx(), "pat", "", id, "wait"))
+			case "delegate removed":
+				h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{Approvers: new([]string{"rev"})}))
+				pr := h.slice(id).PR
+				h.ok(h.eng.PROpened(ctx(), "github", "", id, pr.Repo, pr.Number, "delegate-head"))
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "delegate-head", true))
+				h.ok(h.eng.ReadyForReview(ctx(), "github", "", id))
+				h.ok(h.eng.PRApprovedWith(ctx(), "github", "", id, "delegate-head", "rev", "Bot", false))
+				h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{Approvers: new([]string{})}))
+			case "checks blocked":
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, h.slice(id).PR.HeadSHA, false))
 			}
+			h.cfg.ApprovalVerifier = verifier
 			if test == "no verifier" {
 				h.cfg.ApprovalVerifier = nil
-				h.eng = h.reload()
 			}
+			h.eng = h.reload()
 			readyHold(h, id)
 			got := projected(h, id)
-			hold := test == "human" || test == "merged foreign sibling"
-			if (got.AutoMergeHold != nil) != hold || (got.MergeAsk == nil) != hold {
+			hold := test == "human" || test == "siblings" || test == "merged foreign sibling"
+			blocked := test == "checks blocked" || test == "veto"
+			if (got.AutoMergeHold != nil) != hold || (got.MergeAsk != nil) != (!hold && !blocked) {
 				t.Fatal(got)
 			}
+			wantCalls := 0
+			if hold {
+				wantCalls = 1
+			}
+			if test == "siblings" {
+				wantCalls = 2
+			}
+			if calls != wantCalls {
+				t.Fatalf("verifier calls = %d, want %d", calls, wantCalls)
+			}
+			identicalReplay(h, id)
 		})
 	}
 }
 func TestAutoMergeHoldCancellations(t *testing.T) {
-	for _, test := range []string{"unready", "dropped unready", "failed checks", "head", "rework", "review settings", "merge settings", "inherit settings", "merged", "sibling withdrawal", "drop plan", "parked", "append amend", "PR replaced"} {
+	for _, test := range []string{"unready", "failed checks", "head", "rework", "review settings", "merge settings", "inherit settings", "merged", "parked", "PR replaced"} {
 		t.Run(test, func(t *testing.T) {
 			h, id := autoHoldHarness(t)
 			readyHold(h, id)
 			sl := projected(h, id)
 			switch test {
-			case "unready", "dropped unready":
-				if test == "dropped unready" {
-					h.eng.View(func(s *flow.State) { s.Items["I1"].Status = flow.ItemDropped })
-				}
+			case "unready":
 				h.ok(h.eng.MergeReadiness(ctx(), "github", "", id, sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA, "", false, "lost readiness"))
 			case "failed checks":
 				h.ok(h.eng.ChecksCompletedWith(ctx(), "github", "", id, sl.PR.HeadSHA, false, false))
@@ -209,43 +258,24 @@ func TestAutoMergeHoldCancellations(t *testing.T) {
 				h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"merge.auto_tiers"}))
 			case "merged":
 				h.ok(h.eng.PRMerged(ctx(), "github", "", id, "pat"))
-			case "drop plan":
-				h.eng.View(func(s *flow.State) { s.Items["I1"].Status = flow.ItemPlanning })
-				h.ok(h.eng.DropPlan(ctx(), "pat", "", "I1"))
 			case "parked":
-				h.eng.View(func(s *flow.State) {
-					s.Slices[id].Status = flow.SliceStalled
-					s.Slices[id].StalledAt = h.clock.now.Add(-h.cfg.StallTimeout)
-				})
+				h.ok(h.eng.PRRework(ctx(), "github", "", id, sl.PR.HeadSHA, flow.ResumeConflictsWithBase, "conflict", flow.ReworkOutcome{}))
+				claim := h.claim("runner")
+				h.ok(h.eng.ReleaseRun(ctx(), "runner", "", claim.RunID))
+				h.clock.advance(h.cfg.StallTimeout)
 				h.ok(h.eng.Tick(ctx()))
-			case "append amend":
-				h.eng.View(func(s *flow.State) {
-					s.Items["I1"].Amend = &flow.PlanAmend{Revision: 123, Phase: "proposed", Source: "hand", Approver: "pat", ProposedBy: "planner", Patch: []flow.SliceSpec{{Title: "Additional slice", Repo: "acme/app"}}}
-				})
-				revision := int64(123)
-				h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, &revision))
+				if !h.slice(id).Front || h.slice(id).Status != flow.SliceQueued {
+					t.Fatal("slice was not parked", h.slice(id))
+				}
 			case "PR replaced":
 				h.ok(h.eng.PROpened(ctx(), "github", "", id, sl.PR.Repo, sl.PR.Number+1, sl.PR.HeadSHA))
 
-			case "sibling withdrawal":
-				h.eng.View(func(s *flow.State) {
-					sib := *s.Slices[id]
-					pr := *sib.PR
-					sib.ID = "I1.2"
-					sib.PR = &pr
-					sib.AutoMergeHold = nil
-					s.Slices[sib.ID] = &sib
-					s.Items["I1"].Slices = append(s.Items["I1"].Slices, sib.ID)
-				})
-				h.ok(h.eng.PROpened(ctx(), "github", "", "I1.2", sl.PR.Repo, sl.PR.Number, "new-head"))
 			}
 			got := projected(h, id)
 			if got.AutoMergeHold != nil || got.AutoMergeHoldAsk != nil || got.AutoMergeHoldGen != 2 {
 				t.Fatal(got)
 			}
-			if test != "dropped unready" && test != "sibling withdrawal" && test != "drop plan" && test != "parked" && test != "append amend" {
-				identicalReplay(h, id)
-			}
+			identicalReplay(h, id)
 		})
 	}
 }
@@ -508,8 +538,6 @@ func TestAutoMergeHoldSlackProjection(t *testing.T) {
 	}
 }
 
-// Both siblings are created, approved and withdrawn through commands so replay
-// also verifies the item-wide cancellation and release-capacity accounting.
 func TestAutoMergeSiblingWithdrawalCancelsAllHolds(t *testing.T) {
 	h := newHarness(t, func(c *flow.Config) { c.ApprovalVerifier = approvalVerifierFunc(verifiedApproval) })
 	h.backlog(1)
@@ -551,5 +579,331 @@ func TestAutoMergeSiblingWithdrawalCancelsAllHolds(t *testing.T) {
 	readyHold(h, "I1.1")
 	if sl := projected(h, "I1.1"); sl.AutoMergeHold != nil || sl.MergeAsk != nil {
 		t.Fatal("unapproved sibling allowed readiness", sl)
+	}
+}
+
+func TestAutoMergeHoldRestoresReviewCapacity(t *testing.T) {
+	for _, end := range []string{"expiry", "policy cancel", "checks cancel"} {
+		t.Run(end, func(t *testing.T) {
+			h, id := autoHoldHarness(t)
+			h.backlog(3)
+			h.approvedItemAt("I2", 1, 1)
+			h.approvedItemAt("I3", 1, 1)
+			h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Review: new(1)}))
+			if h.usage().Review != 1 {
+				t.Fatal(h.usage())
+			}
+			readyHold(h, id)
+			if h.usage().Review != 0 {
+				t.Fatal(h.usage())
+			}
+			if next := h.claim("runner"); next.SliceID != "I2.1" {
+				t.Fatal(next)
+			}
+			identicalReplay(h, id)
+			h.eng = h.reload()
+			hold := h.slice(id).AutoMergeHold
+			switch end {
+			case "expiry":
+				h.clock.advance(10 * time.Minute)
+				h.ok(h.eng.ExpireAutoMergeHold(ctx(), "github", "", id, hold.Repo, hold.Number, hold.HeadSHA, hold.Generation))
+			case "policy cancel":
+				h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})}))
+				readyHold(h, id)
+			case "checks cancel":
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, hold.HeadSHA, false))
+			}
+			if sl := projected(h, id); !sl.HoldsReview || sl.HoldsExecute || sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || h.usage().Review != 2 {
+				t.Fatal(sl, h.usage())
+			}
+			if end != "checks cancel" && projected(h, id).MergeAsk == nil {
+				t.Fatal("missing manual merge ask")
+			}
+			var usage flow.StageUsage
+			h.eng.View(func(s *flow.State) { usage = s.StageUsage("default") })
+			if usage.Review != 2 {
+				t.Fatal(usage)
+			}
+			_, err := h.eng.Claim(ctx(), "runner", "", "runner", "", "I3.1")
+			wantCode(t, err, flow.CodeNoCapacity)
+			identicalReplay(h, id)
+			h.ok(h.eng.ExpireAutoMergeHold(ctx(), "github", "", id, hold.Repo, hold.Number, hold.HeadSHA, hold.Generation))
+			h.ok(h.eng.MergeReadiness(ctx(), "github", "", id, hold.Repo, hold.Number, hold.HeadSHA, "", false, "unready"))
+			if h.usage().Review != 2 {
+				t.Fatal("repeated hold termination changed usage", h.usage())
+			}
+			if end == "checks cancel" {
+				h.ok(h.eng.PROpened(ctx(), "github", "", id, hold.Repo, hold.Number, "new-head"))
+				if h.usage().Review != 2 {
+					t.Fatal("withdrawal lost reservation", h.usage())
+				}
+			} else {
+				h.ok(h.eng.PRMerged(ctx(), "github", "", id, "pat"))
+				if h.usage().Review != 1 {
+					t.Fatal("merge leaked reservation", h.usage())
+				}
+			}
+			identicalReplay(h, id)
+		})
+	}
+}
+
+func TestAutoMergeHoldRestoresEachPreHoldReviewReservation(t *testing.T) {
+	for _, end := range []string{"expiry", "cancel"} {
+		t.Run(end, func(t *testing.T) {
+			h, first := approvedHoldSiblings(t, "human", approvalVerifierFunc(verifiedApproval))
+			for _, id := range []string{first, "I1.2"} {
+				readyHold(h, id)
+			}
+			identicalReplay(h, first)
+			h.eng = h.reload()
+			for _, id := range []string{first, "I1.2"} {
+				hold := h.slice(id).AutoMergeHold
+				if end == "expiry" {
+					h.clock.now = hold.ExpiresAt
+					h.ok(h.eng.ExpireAutoMergeHold(ctx(), "github", "", id, hold.Repo, hold.Number, hold.HeadSHA, hold.Generation))
+				} else {
+					h.ok(h.eng.MergeReadiness(ctx(), "github", "", id, hold.Repo, hold.Number, hold.HeadSHA, "", false, "unready"))
+				}
+				if got := h.slice(id).HoldsReview; got != (id == "I1.2") {
+					t.Fatal("did not restore pre-hold Review", id, got)
+				}
+			}
+			if h.usage().Review != 1 {
+				t.Fatal(h.usage())
+			}
+			identicalReplay(h, first)
+		})
+	}
+}
+
+func TestAutoMergeHoldRejectsDropPlan(t *testing.T) {
+	h, id := autoHoldHarness(t)
+	readyHold(h, id)
+	before := projected(h, id)
+	_, err := h.eng.DropPlan(ctx(), "pat", "", "I1")
+	wantCode(t, err, flow.CodeConflict)
+	if !reflect.DeepEqual(before, projected(h, id)) {
+		t.Fatal("rejected drop changed hold")
+	}
+	identicalReplay(h, id)
+}
+
+func TestRestoreHumanApprovalRequiresFreshEvidence(t *testing.T) {
+	for _, mode := range []string{"valid", "read only", "read only listed", "permission error", "missing review", "no verifier", "head race", "policy race", "rework race"} {
+		t.Run(mode, func(t *testing.T) {
+			h, id := autoHoldHarness(t)
+			head := h.slice(id).PR.HeadSHA
+			if mode == "read only listed" {
+				h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{Approvers: new([]string{"rev"})}))
+			}
+			h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
+			h.ok(h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeChecksFailedAfterApproval, "red", flow.ReworkOutcome{}))
+			calls := 0
+			h.cfg.ApprovalVerifier = approvalVerifierFunc(func(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+				calls++
+				switch mode {
+				case "permission error", "missing review":
+					return flow.ApprovalEvidence{}, errors.New(mode)
+				case "head race":
+					h.ok(h.eng.PROpened(ctx, "github", "", id, scope.Slice.PR.Repo, scope.Slice.PR.Number, "new-head"))
+				case "policy race":
+					h.ok(h.eng.SetMergeSettings(ctx, "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})}))
+				case "rework race":
+					claim := h.claim("runner")
+					h.ok(h.eng.ReleaseRun(ctx, "runner", "", claim.RunID))
+				}
+				got, err := verifiedApproval(ctx, scope)
+				if mode == "read only" || mode == "read only listed" {
+					got.CanWrite = false
+					got.Kind, _ = scope.Merge.ApprovalKind(scope.Item, scope.Review, scope.Slice.Approvers, scope.By, "User", false)
+				}
+				return got, err
+			})
+			if mode == "no verifier" {
+				h.cfg.ApprovalVerifier = nil
+			}
+			h.eng = h.reload()
+			pr := h.slice(id).PR
+			_, err := h.eng.ReworkFixed(ctx(), "github", "", id, pr.Repo, pr.Number, head, "")
+			if mode == "head race" || mode == "policy race" || mode == "rework race" {
+				wantCode(t, err, flow.CodeConflict)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			got := h.slice(id)
+			if mode == "valid" {
+				if got.Status != flow.SliceApproved || got.PR.ApprovedKind != "human" || calls != 1 {
+					t.Fatal(got, calls)
+				}
+			} else if got.Status == flow.SliceApproved || got.PR.ApprovedKind == "human" || got.AutoMergeHold != nil {
+				t.Fatal("stale human approval restored", got)
+			} else if mode == "read only" || mode == "read only listed" || mode == "permission error" || mode == "missing review" || mode == "no verifier" {
+				if got.Status != flow.SliceInReview || !got.PR.ChecksGreen {
+					t.Fatal("green rerun did not return to review", got)
+				}
+			}
+			identicalReplay(h, id)
+		})
+	}
+}
+
+func TestAutoMergeAmendAppendRequiresUnapprovedSibling(t *testing.T) {
+	h := amendHarness(t, false, false)
+	h.cfg.ApprovalVerifier = approvalVerifierFunc(verifiedApproval)
+	h.eng = h.reload()
+	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{2})}))
+	claim := h.claim("runner")
+	if claim.SliceID != "I1.1" {
+		t.Fatal(claim)
+	}
+	h.toReview(claim.SliceID)
+	h.ok(h.eng.PRApprovedWith(ctx(), "github", "", claim.SliceID, h.slice(claim.SliceID).PR.HeadSHA, "rev", "User", true))
+	decideAmend(h, "", 2, "JSON")
+	if h.item("I1").Amend != nil {
+		t.Fatal("claimed affected slice must not be amended")
+	}
+	readyHold(h, claim.SliceID)
+	if projected(h, claim.SliceID).AutoMergeHold != nil {
+		t.Fatal("unapproved sibling allowed hold")
+	}
+	identicalReplay(h, claim.SliceID)
+
+	h = amendHarness(t, false, false)
+	h.cfg.ApprovalVerifier = approvalVerifierFunc(verifiedApproval)
+	h.eng = h.reload()
+	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{2})}))
+	result := h.ok(h.eng.Claim(ctx(), "runner", "", "runner", "", "I1.2"))
+	claim, found := flow.ClaimFrom(result)
+	if !found {
+		t.Fatal(result)
+	}
+	h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "metronome/I1.2"))
+	h.ok(h.eng.PROpened(ctx(), "github", "", "I1.2", "acme/docs", 11, "guide-head"))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", "I1.2", "guide-head", true))
+	h.ok(h.eng.ReadyForReview(ctx(), "github", "", "I1.2"))
+	h.ok(h.eng.PRApprovedWith(ctx(), "github", "", "I1.2", "guide-head", "rev", "User", true))
+	decideAmend(h, "", 2, "JSON")
+	readyHold(h, "I1.2")
+	if projected(h, "I1.2").AutoMergeHold != nil || projected(h, "I1.2").MergeAsk != nil {
+		t.Fatal("pending amend allowed hold")
+	}
+	identicalReplay(h, "I1.2")
+	plan, result := claimAmend(h, "planner", "", "I1")
+	h.ok(h.eng.ProposePlanForRun(amendToken(h, result), "planner", "", plan.RunID, "I1", amendPatch()))
+	revision := h.item("I1").Amend.Revision
+	h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, &revision))
+	if len(h.item("I1").Slices) != 3 || h.slice("I1.3").Status != flow.SliceQueued {
+		t.Fatal("append did not create unapproved sibling", h.item("I1"))
+	}
+	for _, id := range h.item("I1").Slices {
+		if h.slice(id).AutoMergeHold != nil {
+			t.Fatal("hold started while siblings unapproved", id)
+		}
+	}
+	identicalReplay(h, "I1.1")
+}
+
+func TestAutoMergeHoldRestoresReservationWithReleaseSlot(t *testing.T) {
+	for _, tier := range []string{"release", "release3"} {
+		for _, end := range []string{"expiry", "cancel", "merge during hold"} {
+			t.Run(tier+"/"+end, func(t *testing.T) {
+				h, first := approvedHoldSiblings(t, tier, approvalVerifierFunc(verifiedApproval))
+				assertSlots := func(release int) {
+					t.Helper()
+					if h.usage().Review != 0 || h.usage().Release != release {
+						t.Fatal(h.usage())
+					}
+					for _, id := range []string{first, "I1.2"} {
+						if sl := h.slice(id); sl.HoldsReview || sl.HoldsExecute {
+							t.Fatal("releasing slice reclaimed capacity", sl)
+						}
+					}
+				}
+				assertSlots(1)
+				for _, id := range []string{first, "I1.2"} {
+					readyHold(h, id)
+				}
+				identicalReplay(h, first)
+				h.eng = h.reload()
+				switch end {
+				case "expiry":
+					for _, id := range []string{first, "I1.2"} {
+						hold := h.slice(id).AutoMergeHold
+						h.clock.now = hold.ExpiresAt
+						h.ok(h.eng.ExpireAutoMergeHold(ctx(), "github", "", id, hold.Repo, hold.Number, hold.HeadSHA, hold.Generation))
+					}
+				case "cancel":
+					h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})}))
+				}
+				assertSlots(1)
+				identicalReplay(h, first)
+				for _, id := range []string{first, "I1.2"} {
+					h.ok(h.eng.PRMerged(ctx(), "github", "", id, "pat"))
+					assertSlots(1)
+					identicalReplay(h, id)
+				}
+				h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+				assertSlots(0)
+				if h.item("I1").Status != flow.ItemDone {
+					t.Fatal(h.item("I1"))
+				}
+				identicalReplay(h, first)
+			})
+		}
+	}
+}
+
+func TestAutoMergeHoldRestoresOnlyCurrentReviewHolderAfterReapproval(t *testing.T) {
+	for _, end := range []string{"expiry", "cancel"} {
+		t.Run(end, func(t *testing.T) {
+			h, first := approvedHoldSiblings(t, "human", approvalVerifierFunc(verifiedApproval))
+			if h.slice(first).HoldsReview || !h.slice("I1.2").HoldsReview {
+				t.Fatal("unexpected initial Review holder")
+			}
+			for _, id := range []string{first, "I1.2"} {
+				readyHold(h, id)
+			}
+			pr := h.slice(first).PR
+			h.ok(h.eng.PROpened(ctx(), "github", "", first, pr.Repo, pr.Number, "reapproved-head"))
+			h.ok(h.eng.ChecksCompleted(ctx(), "github", "", first, "reapproved-head", true))
+			h.ok(h.eng.ReadyForReview(ctx(), "github", "", first))
+			h.ok(h.eng.PRApprovedWith(ctx(), "github", "", first, "reapproved-head", "rev", "User", true))
+			if !h.slice(first).HoldsReview || h.slice("I1.2").HoldsReview || h.usage().Review != 1 {
+				t.Fatal("reapproval did not transfer Review reservation", h.usage())
+			}
+			identicalReplay(h, first)
+			for _, id := range []string{first, "I1.2"} {
+				readyHold(h, id)
+			}
+			identicalReplay(h, first)
+			h.eng = h.reload()
+			if end == "expiry" {
+				for _, id := range []string{first, "I1.2"} {
+					hold := h.slice(id).AutoMergeHold
+					h.clock.now = hold.ExpiresAt
+					h.ok(h.eng.ExpireAutoMergeHold(ctx(), "github", "", id, hold.Repo, hold.Number, hold.HeadSHA, hold.Generation))
+				}
+			} else {
+				h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})}))
+			}
+			for _, id := range []string{first, "I1.2"} {
+				sl := projected(h, id)
+				if sl.HoldsReview != (id == first) || sl.HoldsExecute || sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil {
+					t.Fatal("restored stale Review reservation", sl)
+				}
+				identicalReplay(h, id)
+			}
+			if h.usage().Review != 1 {
+				t.Fatal(h.usage())
+			}
+			for _, id := range []string{first, "I1.2"} {
+				h.ok(h.eng.PRMerged(ctx(), "github", "", id, "pat"))
+			}
+			if h.usage().Review != 0 {
+				t.Fatal("merge leaked Review", h.usage())
+			}
+			identicalReplay(h, first)
+		})
 	}
 }
