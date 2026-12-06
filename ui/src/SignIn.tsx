@@ -1,5 +1,6 @@
 import { Button, Link, Stack, Typography } from '@mui/material';
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { Session } from './api';
 import { boardPost, delay, requestID, responseMessage, verificationLink } from './session';
 
@@ -89,7 +90,9 @@ export function SignIn({ complete, disabled, mode, ensureConfig }: {
         const target = verificationLink(fields.authorization_url);
         if (!target) throw new Error('Sign-in could not start.');
         navigating.current = true;
-        setRedirecting(true);
+        // Commit the busy button before navigating: this runs after an await, where React would otherwise
+        // render later, and the page can unload first.
+        flushSync(() => setRedirecting(true));
         window.location.assign(target);
         return;
       }

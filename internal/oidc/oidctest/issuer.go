@@ -79,7 +79,7 @@ func New(t testing.TB) *Issuer {
 					if i.AuthorizePage != nil && i.AuthorizePage(r.URL.Query()) {
 						w.Header().Set("Content-Type", "text/html; charset=utf-8")
 						w.Header().Set("Cache-Control", "no-store")
-						_, _ = io.WriteString(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Issuer sign-in</title>`+
+						_, _ = io.WriteString(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Issuer sign-in</title><link rel="icon" href="data:,">`+
 							`<meta http-equiv="refresh" content="0;url=`+html.EscapeString(location)+`"></head><body><p>Signing in.</p></body></html>`)
 						return
 					}

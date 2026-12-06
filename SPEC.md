@@ -882,8 +882,9 @@ bootstrapping and not yet ready) returns `503` with `Retry-After: 1`; a method o
 client key (the sign-in client, so `trusted_proxies` applies), bounded to 4,096 keys, separate from the
 in-progress caps and not tied to the starting client. Clients behind one NAT or proxy share its budget,
 and a flood of callbacks from one key can delay that key's legitimate callbacks. These early refusals
-are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP, `no-store`,
-`no-referrer`) with an escaped link back to `/`. Trusted-local callbacks, callbacks outside redirect
+are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP that allows only
+same-origin images, `no-store`, `no-referrer`) with an escaped link back to `/` and the board's `/favicon.svg` as
+its icon, so browsers make no default `/favicon.ico` request. Trusted-local callbacks, callbacks outside redirect
 mode and every other route keep the JSON `503` while starting.
 
 Callback contract. Every response is `no-store` and `no-referrer`. The callback matches exactly one
