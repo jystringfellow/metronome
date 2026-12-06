@@ -23,13 +23,13 @@ func TestADOPublisherTypeMaps(t *testing.T) {
 	var out, notes bytes.Buffer
 	stub := adoPublisherStub(func(options ado.PublishOptions, _ io.Reader) error {
 		if !reflect.DeepEqual(options.Mapping, map[string]string{"done": "Done"}) || !reflect.DeepEqual(options.TypeMapping, map[string]map[string]string{
-			"Feature": {"claimed": "In Progress", "done": ""}, "Task": {},
+			"Feature": {"claimed": "In Progress", "done": "", "merged": ""}, "Task": {},
 		}) {
 			t.Fatal(options)
 		}
 		return nil
 	})
-	args := append(base, "--no-default-map", "--map=done=Done", "--map=Feature:claimed=In Progress", "--map=feature:done=", "--map=Task:=")
+	args := append(base, "--no-default-map", "--map=done=Done", "--map=Feature:claimed=In Progress", "--map=feature:done=", "--map=Feature:merged=", "--map=Task:=")
 	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{ADOPublisher: stub}); code != 0 {
 		t.Fatal(code, notes.String())
 	}

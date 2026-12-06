@@ -96,6 +96,8 @@ func TestIntakeFailuresSyncNothing(t *testing.T) {
 		{"unknown field", "unknown field", []string{"echo", `{"items":[],"extra":true}`}},
 		{"multiple values", "exactly one JSON value", []string{"echo", `{"items":[]} {}`}},
 		{"wrong workstream", "disagree", []string{"echo", `{"workstream":"example","items":[]}`}},
+		{"invalid ignored", "ignored refs", []string{"echo", `{"items":[],"ignored":["ACME-1","ACME-1"]}`}},
+		{"invalid ignored UTF-8", "not UTF-8", []string{"sh", "-c", `printf '{"items":[],"ignored":["\377"]}'`}},
 		{"invalid item", "invalid", []string{"echo", `{"items":[{"ref":"ACME-2"}]}`}},
 		{"missing command", "command failed", []string{filepath.Join(e.dir, "missing-command")}},
 	} {
