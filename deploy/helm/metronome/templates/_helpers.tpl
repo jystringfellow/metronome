@@ -69,6 +69,25 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if not (has .Values.database.type (list "postgres" "sqlite")) -}}
 {{- fail "database.type must be postgres or sqlite" -}}
 {{- end -}}
+{{- if .Values.standby.enabled -}}
+{{- if ne .Values.database.type "postgres" -}}
+{{- fail "standby.enabled requires database.type=postgres" -}}
+{{- end -}}
+{{- if .Values.authProxy.enabled -}}
+{{- fail "standby.enabled does not support authProxy.enabled: proxy shutdown is not drained" -}}
+{{- end -}}
+{{- range $setting := list (dict "name" "terminationGracePeriodSeconds" "value" .Values.terminationGracePeriodSeconds "minimum" 20) (dict "name" "standby.minReadySeconds" "value" .Values.standby.minReadySeconds "minimum" 1) -}}
+{{- /* Values files and --set use different numeric kinds. Check before conversion. */ -}}
+{{- $numeric := has (kindOf $setting.value) (list "int" "int64" "float64") -}}
+{{- if not $numeric -}}
+{{- fail (printf "%s must be an integer at least %d when standby.enabled=true" $setting.name $setting.minimum) -}}
+{{- end -}}
+{{- $number := float64 $setting.value -}}
+{{- if or (ne $number (floor $number)) (lt $number (float64 $setting.minimum)) -}}
+{{- fail (printf "%s must be an integer at least %d when standby.enabled=true" $setting.name $setting.minimum) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if and (eq .Values.database.type "postgres") (not .Values.database.postgres.existingSecret) -}}
 {{- fail (printf "database.postgres.existingSecret is required when database.type is postgres: create a Secret holding the postgres:// URL under key %s, or set database.type=sqlite" .Values.database.postgres.key) -}}
 {{- end -}}

@@ -1493,6 +1493,21 @@ instance. A standby does not preload state or run loops: it waits for the main s
 then cold-replays the log, applies configuration and seeds owners before admitting external traffic.
 SQLite and ordinary PostgreSQL opens retain their existing single-writer startup rules.
 
+The Helm chart keeps Recreate and unchanged probes by default. Opt-in `standby.enabled` requires
+PostgreSQL without the auth-proxy sidecar (its Service target is not drained), an integer termination
+grace of at least 20s, and positive integer `standby.minReadySeconds` (default 5). It keeps one desired
+replica with RollingUpdate maxSurge 1/maxUnavailable 0 and passes `--standby --standby-hold` (25s).
+First upgrade to a compatible image with standby off (a Recreate interruption), then enable standby.
+Minimum readiness delays old-pod removal, not Service eligibility; continuity requires measured B
+routability before A's stale routes end, and removal before A's drain ends. Increase minimum readiness
+if addition propagation needs more overlap; it cannot fix excessive removal or replay latency.
+The 30s default grace is unchanged; SIGKILL at expiry releases the session but may lose in-flight
+responses. Increase grace for admitted-write bounds and cleanup. A standby-off chart rollback is a
+Recreate interruption; an image-only rollback to a binary rejecting standby flags stalls while the
+incumbent serves. Compatible historical rollback still needs stored-format and persisted-read/write
+evidence. Board sessions and pending device/redirect flows remain replica-local. The executable
+staging procedure and routing/latency limits are in [Kubernetes](docs/kubernetes.md#standby-rollouts-postgresql-only).
+
 Keys are FNV-1a hashes of `metronome:<schema>` (main), `metronome-handoff-v1:<schema>` (shared session
 marker), and `metronome-gate-v1:<schema>` (gate). A writer with positive drain takes the marker before
 main; append and schema setup take the exclusive transaction gate. A candidate takes the shared gate
@@ -1525,7 +1540,9 @@ stored source reader before publishing the complete handler in one Ready transit
 loops start after Ready. Bootstrap keeps the source reader unavailable to local management calls.
 External requests wait through standby and takeover for up to `--standby-hold` (25s), before
 authentication; timeout or failed startup returns 503 with `Retry-After: 1`. The rollout client latency
-budget is 27s. With readiness measurement interval M, routing propagation P and overlap S, the supported routing condition is `P <= M + S` and `S < drain`.
+budget is 27s. From observed candidate 200 readiness, measure M until incumbent SIGTERM and P until
+candidate routability; S is the post-signal stale-route overlap. The supported routing condition is
+`P <= M + S` and `S < drain`.
 The default `--drain-delay` is 3s; a signal marks readiness draining immediately but serves ordinary
 requests during that interval. Parent cancellation does not add a drain. The shutdown budget is 15s
 after drain: stop HTTP admission, shut down HTTP (up to 5s), finish admitted handlers, cancel and join

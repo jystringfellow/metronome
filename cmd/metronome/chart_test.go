@@ -17,9 +17,12 @@ import (
 )
 
 type chartContainer struct {
-	Name string
-	Args []string
-	Env  []struct {
+	StartupProbe   map[string]any `yaml:"startupProbe"`
+	LivenessProbe  map[string]any `yaml:"livenessProbe"`
+	ReadinessProbe map[string]any `yaml:"readinessProbe"`
+	Name           string
+	Args           []string
+	Env            []struct {
 		Name      string
 		Value     string
 		ValueFrom map[string]any `yaml:"valueFrom"`
@@ -297,6 +300,98 @@ envFromSecrets: [example-secrets]
 			t.Fatalf("expected template error containing %q, got %v:\n%s", expected, err, output)
 		}
 	}
+
+	// Baseline: main 04b201f32e6c81e7418040d6cab5ed714fdb5ffd, Helm v4.3.1.
+	// Extract that revision with git archive, then save stdout of `helm template
+	// test <extracted chart> -f <documented postgres/sqlite values>` verbatim.
+	// Helm was built from helm.sh/helm/v4/cmd/helm@v4.3.1.
+	t.Run("standby off golden", func(t *testing.T) {
+		for _, test := range []struct{ name, values string }{{"postgres", postgres}, {"sqlite", sqlite}} {
+			t.Run(test.name, func(t *testing.T) {
+				want, err := os.ReadFile("testdata/helm-" + test.name + ".golden.yaml")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, extra := range [][]string{nil, {"--set", "standby.enabled=false"}} {
+					output, err := render(append([]string{"-f", test.values}, extra...)...)
+					if err != nil || !bytes.Equal([]byte(output), want) {
+						t.Fatalf("disabled render differs from pre-change golden (error %v):\n%s", err, output)
+					}
+					deployment := chartDocuments(t, output)["Deployment"]
+					chartContains(t, deployment, "type: Recreate")
+					chartOmits(t, deployment, "minReadySeconds:", "--standby")
+				}
+			})
+		}
+	})
+	t.Run("standby", func(t *testing.T) {
+		for _, values := range []string{postgres, legacy} {
+			for _, override := range []bool{false, true} {
+				args := []string{"-f", values, "--set", "standby.enabled=true"}
+				hold, minimum := "25s", 5
+				if override {
+					args = append(args, "-f", chartValues(t, "standby: {hold: 40s, minReadySeconds: 12}\nterminationGracePeriodSeconds: 20\n"))
+					hold, minimum = "40s", 12
+				}
+				document := mustRender(t, args...)["Deployment"]
+				var deployment struct {
+					Spec struct {
+						Replicas        int
+						MinReadySeconds int `yaml:"minReadySeconds"`
+						Strategy        struct {
+							Type          string
+							RollingUpdate map[string]any `yaml:"rollingUpdate"`
+						}
+					}
+				}
+				if err := yaml.Unmarshal([]byte(document), &deployment); err != nil {
+					t.Fatal(err)
+				}
+				spec := deployment.Spec
+				if spec.Replicas != 1 || spec.MinReadySeconds != minimum || spec.Strategy.Type != "RollingUpdate" ||
+					!reflect.DeepEqual(spec.Strategy.RollingUpdate, map[string]any{"maxSurge": 1, "maxUnavailable": 0}) {
+					t.Fatalf("incorrect standby deployment: %+v", spec)
+				}
+				container, _ := chartMetronome(t, document)
+				base := mustRender(t, "-f", values)["Deployment"]
+				original, _ := chartMetronome(t, base)
+				if !reflect.DeepEqual(container.Args, append(append([]string{}, original.Args...), "--standby", "--standby-hold", hold)) {
+					t.Fatalf("incorrect standby args: %v", container.Args)
+				}
+				// Compare complete probe mappings, including timing, to the disabled deployment.
+				if !reflect.DeepEqual(container.StartupProbe, original.StartupProbe) ||
+					!reflect.DeepEqual(container.LivenessProbe, original.LivenessProbe) ||
+					!reflect.DeepEqual(container.ReadinessProbe, original.ReadinessProbe) {
+					t.Fatal("standby changed probes")
+				}
+			}
+		}
+		// Exercise numeric --set values as well as the values-file override above.
+		mustRender(t, "-f", postgres, "--set", "standby.enabled=true,standby.minReadySeconds=12,terminationGracePeriodSeconds=20")
+	})
+	t.Run("standby refusals", func(t *testing.T) {
+		refuse(t, "standby.enabled requires database.type=postgres", "-f", sqlite, "--set", "standby.enabled=true")
+		refuse(t, "standby.enabled does not support authProxy.enabled", "-f", postgres, "-f", proxy, "--set", "standby.enabled=true")
+		for _, setting := range []string{"terminationGracePeriodSeconds", "standby.minReadySeconds"} {
+			invalid := []string{"0", "-1", "1.5", "invalid", "true", "null", `"20"`}
+			if setting == "terminationGracePeriodSeconds" {
+				invalid = append(invalid, "19")
+			}
+			for _, value := range invalid {
+				t.Run(setting+"/"+value, func(t *testing.T) {
+					fileValue := setting + ": " + value
+					if setting == "standby.minReadySeconds" {
+						fileValue = "standby: {minReadySeconds: " + value + "}"
+					}
+					refuse(t, setting+" must be", "-f", postgres, "--set", "standby.enabled=true", "-f", chartValues(t, fileValue))
+					if value != `"20"` {
+						refuse(t, setting+" must be", "-f", postgres, "--set", "standby.enabled=true", "--set", setting+"="+value)
+					}
+				})
+			}
+		}
+		mustRender(t, "-f", postgres, "--set", "standby.enabled=false,standby.minReadySeconds=-1,terminationGracePeriodSeconds=19")
+	})
 
 	t.Run("lint", func(t *testing.T) {
 		for _, values := range []string{postgres, sqlite} {
