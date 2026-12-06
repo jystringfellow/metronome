@@ -22,9 +22,11 @@ type remoteTestWriter func([]byte) (int, error)
 func (write remoteTestWriter) Write(data []byte) (int, error) { return write(data) }
 
 func TestRemoteTerminalResultWinsServiceCancellationOnlyWhenRecorded(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"succeeded", "failed platform failure"} {
 		for _, recorded := range []bool{false, true} {
 			t.Run(state+map[bool]string{true: "/recorded", false: "/unrecorded"}[recorded], func(t *testing.T) {
+				t.Parallel()
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				local := app{group: true, wait: func(context.Context, time.Duration) error { return nil }, errOut: remoteTestWriter(func(data []byte) (int, error) {
@@ -44,8 +46,10 @@ func TestRemoteTerminalResultWinsServiceCancellationOnlyWhenRecorded(t *testing.
 }
 
 func TestRemoteTerminalResultAfterLeaseLossIsSuccessOnly(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"succeeded", "failed platform failure"} {
 		t.Run(state, func(t *testing.T) {
+			t.Parallel()
 			leaseDone := make(chan struct{})
 			var pollCtx context.Context
 			local := app{group: true, wait: func(ctx context.Context, _ time.Duration) error { pollCtx = ctx; return nil }, errOut: remoteTestWriter(func(data []byte) (int, error) {
@@ -65,8 +69,10 @@ func TestRemoteTerminalResultAfterLeaseLossIsSuccessOnly(t *testing.T) {
 }
 
 func TestRemoteTerminalResultClosesDuringServiceShutdown(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"succeeded", "failed platform failure"} {
 		t.Run(state, func(t *testing.T) {
+			t.Parallel()
 			engine := diagnosticEngine(t, time.Now, true)
 			lifetime, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -111,6 +117,7 @@ func TestRemoteTerminalResultClosesDuringServiceShutdown(t *testing.T) {
 }
 
 func TestResumeRemoteSynchronizesRenewalAndStatusOutput(t *testing.T) {
+	t.Parallel()
 	engine := diagnosticEngine(t, time.Now, true)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -181,6 +188,7 @@ func TestResumeRemoteSynchronizesRenewalAndStatusOutput(t *testing.T) {
 }
 
 func TestRemoteRecordRefusesCredentialsAndRunDirectory(t *testing.T) {
+	t.Parallel()
 	const tmp = "/tmp/metronome-run-example"
 	const held = "example-issued-token"
 	const secret = "example-redactor-secret"
@@ -212,6 +220,7 @@ func TestRemoteRecordRefusesCredentialsAndRunDirectory(t *testing.T) {
 }
 
 func TestRemoteRecordRequiresHostedDispatcher(t *testing.T) {
+	t.Parallel()
 	local := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{
 		Transport: closeSignalTransport(func(*http.Request) (*http.Response, error) {
 			t.Error("run outside hosted execution tried to record")

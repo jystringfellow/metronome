@@ -60,6 +60,7 @@ func prepareProfileRelease(e *env, itemID string) {
 }
 
 func TestDispatchProfileUsage(t *testing.T) {
+	t.Parallel()
 	e := newProfileEnv(t)
 	transport := e.http.Transport
 	e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -100,6 +101,7 @@ func TestDispatchProfileUsage(t *testing.T) {
 }
 
 func TestDispatchProfileRunsStages(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                   string
 		plan, execute, release bool
@@ -111,6 +113,7 @@ func TestDispatchProfileRunsStages(t *testing.T) {
 		{name: "plan, execute and release", plan: true, execute: true, release: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var extraItems []flow.BacklogItem
 			if tc.release {
 				extraItems = append(extraItems, flow.BacklogItem{
@@ -246,6 +249,7 @@ func assertProfileStage(t *testing.T, out, errOut, stage, subject, reason string
 }
 
 func TestDispatchRemoteStderrFraming(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	task := e.file("task.json", map[string]any{
 		"task": "T1",
@@ -395,6 +399,7 @@ func assertProfileRunning(t *testing.T, cmd *runningCommand) {
 }
 
 func TestDispatchProfileWorkstreamCheck(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, workstream, want string
 		failLookup             bool
@@ -407,6 +412,7 @@ func TestDispatchProfileWorkstreamCheck(t *testing.T) {
 		{name: "no workstreams", claims: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e := newEnv(t)
 			e.ok("pat", "workstream", "create", "example")
 			var lookups, claims atomic.Int32
@@ -499,6 +505,7 @@ func TestDispatchProfileAdmissionBoundary(t *testing.T) {
 }
 
 func TestDispatchProfileOverlappingStops(t *testing.T) {
+	t.Parallel()
 	e := newProfileEnv(t)
 	var arrived atomic.Int32
 	barrier := make(chan struct{})

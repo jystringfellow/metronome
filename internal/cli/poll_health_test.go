@@ -26,6 +26,7 @@ type holdHealthSource struct {
 }
 
 func TestPollHealthReportsMergeHoldCountAndClearsIt(t *testing.T) {
+	t.Parallel()
 	for _, failed := range []bool{false, true} {
 		board := api.Board{
 			Workstreams: []flow.WorkstreamView{{Name: "default", Merge: flow.MergeSettings{LandOlderFirst: true}}},
@@ -81,6 +82,7 @@ func (source *holdHealthSource) Activity(context.Context, string, int) (*github.
 }
 
 func TestPollHealthReportsReviewHold(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
@@ -159,6 +161,7 @@ func TestPollHealthReportsReviewHold(t *testing.T) {
 }
 
 func TestPollHealthReportsRequiredChecksUnavailable(t *testing.T) {
+	t.Parallel()
 	const notice = "required-check data unavailable for acme/app#7"
 	for _, test := range []struct {
 		name, summary  string

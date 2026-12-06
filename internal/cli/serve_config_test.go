@@ -86,6 +86,7 @@ func newReleaseServiceEnv(t *testing.T) *env {
 }
 
 func TestReleaseServiceEnvIsReady(t *testing.T) {
+	t.Parallel()
 	e := newReleaseServiceEnv(t)
 	client := api.Client{BaseURL: e.url}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -171,6 +172,7 @@ func createRuntimeWorkstream(t *testing.T, client api.Client) {
 }
 
 func TestServeInvalidWorkstreamDefaults(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ config, diagnostic string }{
 		{`"workstream_defaults":{"merge":{"on_conflict":"bad"}}`, "workstream_defaults:"},
 		{`"workstream_defaults":{"review":{"trust":[]}}`, "workstream_defaults:"},
@@ -192,6 +194,7 @@ func TestServeInvalidWorkstreamDefaults(t *testing.T) {
 }
 
 func TestServeWorkstreamDefaultsTrustedBots(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
 	writeServeConfig(t, config, `{"version":1,"actor":"owner","workstream_defaults":{"review":{"trusted_bots":["Example-Bot[bot]"]}},
@@ -329,6 +332,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 }
 
 func TestServeEmptyDefaultsMatchesNone(t *testing.T) {
+	t.Parallel()
 	start := func(defaults string) (string, []flow.WorkstreamView) {
 		dir := t.TempDir()
 		config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
@@ -346,6 +350,7 @@ func TestServeEmptyDefaultsMatchesNone(t *testing.T) {
 }
 
 func TestServeConfigPlanGate(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
 	writeServeConfig(t, config, `{"version":1,"actor":"owner","workstreams":[{"name":"team", "plan_gate":{"approval":"human_from_tier","human_from_tier":2}}]}`)
@@ -390,6 +395,7 @@ func TestServeConfigPlanGate(t *testing.T) {
 }
 
 func TestStartupReleasePolicyNoneIsIdempotent(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
 	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"example-bot","operators":["operator"],
@@ -420,6 +426,7 @@ func TestStartupReleasePolicyNoneIsIdempotent(t *testing.T) {
 }
 
 func TestServeHoldsQueuedReleaseUntilStartupCompletes(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		collision bool
@@ -428,6 +435,7 @@ func TestServeHoldsQueuedReleaseUntilStartupCompletes(t *testing.T) {
 		{name: "recovery after failed apply", collision: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
 			const instance = `"version":1,"actor":"operator","operators":["operator"]`
@@ -742,6 +750,7 @@ func testServeConfigPlanningDispatcher(t *testing.T, signIn bool) {
 }
 
 func TestServeGitHubPollAdoptsConfiguredForks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	config := filepath.Join(dir, "instance.json")
 	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"pat","forks":{"acme/app":"example/app"},"workstreams":[{"name":"default","adopt_label":"metronome:adopt"}],"github_poll":{"every":"10ms","adopt_repos":["acme/app"]}}`), 0600); err != nil {
@@ -796,6 +805,7 @@ func TestServeGitHubPollAdoptsConfiguredForks(t *testing.T) {
 }
 
 func TestServeGitHubPollDiscoversUnlinkedBranchPR(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	config := filepath.Join(dir, "instance.json")
 	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"pat","github_poll":{"every":"10ms"}}`), 0600); err != nil {
@@ -1020,6 +1030,7 @@ func TestServeConfig(t *testing.T) {
 }
 
 func TestServeConfigLoopHealth(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "metronome.db"), filepath.Join(dir, "instance.json")
 	token := "ghs_" + strings.Repeat("x", 24)
@@ -1693,6 +1704,7 @@ func TestServeStoredDispatcherOpensPR(t *testing.T) {
 }
 
 func TestServeStoredOwnersRestartAndClash(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
 	const paramValue, executable = "clashsecret", "printf"
@@ -1758,6 +1770,7 @@ func TestServeStoredOwnersRestartAndClash(t *testing.T) {
 }
 
 func TestServeStoredMembersRestartAndClash(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
 	ws := map[string]any{"name": "default", "owners": []string{"owner"}}
@@ -2000,6 +2013,7 @@ func waitManagerState(t *testing.T, client api.Client, ws, state string) api.Boa
 }
 
 func TestServeConfigManagers(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db := filepath.Join(dir, "tracker.db")
 	func() {
@@ -2098,6 +2112,7 @@ func TestServeConfigManagerOutput(t *testing.T) {
 }
 
 func TestServeConfigManagerSummaryDisplay(t *testing.T) {
+	t.Parallel()
 	token := "ghs_" + strings.Repeat("x", 24)
 	text := strings.Repeat("é", 320)
 	report, err := json.Marshal(map[string]any{
@@ -2122,6 +2137,7 @@ func TestServeConfigManagerSummaryDisplay(t *testing.T) {
 }
 
 func TestServeConfigManagerFailureCap(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	stoppedCount, resetCount := filepath.Join(dir, "stopped"), filepath.Join(dir, "reset")
 	client, _ := startManagerServe(t, ":memory:",
@@ -2152,6 +2168,7 @@ func TestServeConfigManagerFailureCap(t *testing.T) {
 }
 
 func TestServeConfigManagerRetriesOnSchedule(t *testing.T) {
+	t.Parallel()
 	countFile := filepath.Join(t.TempDir(), "runs")
 	var mu sync.Mutex
 	var delays []time.Duration
@@ -2187,6 +2204,7 @@ func TestServeConfigManagerRetriesOnSchedule(t *testing.T) {
 }
 
 func TestServeInvalidConfig(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")
 	if err := os.WriteFile(config, []byte(`{"version":2}`), 0600); err != nil {
@@ -2202,6 +2220,7 @@ func TestServeInvalidConfig(t *testing.T) {
 }
 
 func TestServeInvalidManagerField(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")
 	data := `{"version":1,"actor":"pat","workstreams":[{"name":"team"},{"manager":{"every":"1h","command":["true"],"extra":1},"name":"example"}]}`
@@ -2219,6 +2238,7 @@ func TestServeInvalidManagerField(t *testing.T) {
 }
 
 func TestServeInvalidBranding(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")
 	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"pat","branding":{"logo":"missing.svg"}}`), 0600); err != nil {
@@ -2235,6 +2255,7 @@ func TestServeInvalidBranding(t *testing.T) {
 }
 
 func TestServeInvalidUTF8ReplyFooter(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")
 	data := `{"version":1,"actor":"pat","workstreams":[{"name":"team"},{"name":"example","review":{"reply_footer":"invalid` + "\xff" + `"}}]}`
@@ -2251,6 +2272,7 @@ func TestServeInvalidUTF8ReplyFooter(t *testing.T) {
 }
 
 func TestServeConfigApplyFailure(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "metronome.db")
 	st, err := store.OpenSQLite(t.Context(), db)
@@ -2279,6 +2301,7 @@ func TestServeConfigApplyFailure(t *testing.T) {
 }
 
 func TestServeConfigSettingsDoNotGrantTheInstanceActor(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
 	ws := map[string]any{"name": "default", "run_as": "svc-example", "adopt_label": "adopt", "repos": []string{"acme/app"},
@@ -2306,6 +2329,7 @@ func TestServeConfigSettingsDoNotGrantTheInstanceActor(t *testing.T) {
 }
 
 func TestServeMergeOrderingRequiresConfiguredOperator(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
 	writeServeConfig(t, config, `{"version":1,"actor":"operator"}`)

@@ -231,6 +231,7 @@ func countKind(kinds []string, kind string) int {
 }
 
 func TestMCPUsageErrorsKeepStdoutEmpty(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	for _, args := range [][]string{
 		mcpArgs("agent", "extra"),
@@ -248,8 +249,10 @@ func TestMCPUsageErrorsKeepStdoutEmpty(t *testing.T) {
 }
 
 func TestMCPToolSurface(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"default", "runner"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			args := mcpArgs("agent")
 			if mode == "runner" {
 				args = append(args, "--runner", "example")
@@ -478,6 +481,7 @@ func jsonEqual(a, b any) bool {
 }
 
 func TestMCPAskAndDrop(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	p := startMCP(t, e.deps(), mcpArgs("agent", "--runner", "laptop")...)
 	p.ok("next_work", map[string]any{"slice": "I1.1"}, nil)
@@ -506,6 +510,7 @@ func TestMCPAskAndDrop(t *testing.T) {
 }
 
 func TestMCPPlanningProposal(t *testing.T) {
+	t.Parallel()
 	e := newServiceEnv(t, store.NewMemory())
 	seedPlanning(e)
 	p := startMCP(t, e.deps(), "--server", e.serverURL(), "--as", "planner", "mcp", "--runner", "laptop")
@@ -543,6 +548,7 @@ func TestMCPPlanningProposal(t *testing.T) {
 }
 
 func TestMCPPlanningProposalAutomaticallyApproved(t *testing.T) {
+	t.Parallel()
 	e := newServiceEnv(t, store.NewMemory())
 	e.ok("pat", "workstream", "create", "example")
 	e.ok("pat", "workstream", "set", "example", "--plan-approval", "never")
@@ -574,6 +580,7 @@ func (ft *briefFailureTransport) RoundTrip(r *http.Request) (*http.Response, err
 }
 
 func TestMCPBriefFailureKeepsClaim(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		stage, claimed string
 		setup          func(*testing.T) *env
@@ -583,6 +590,7 @@ func TestMCPBriefFailureKeepsClaim(t *testing.T) {
 		{"plan", flow.EvPlanClaimed, func(t *testing.T) *env { e := newEnv(t); seedPlanning(e); return e }, map[string]any{"stage": "plan", "item": "I1"}},
 	} {
 		t.Run(tc.stage, func(t *testing.T) {
+			t.Parallel()
 			e := tc.setup(t)
 			deps := e.deps()
 			deps.HTTP = &http.Client{Transport: &briefFailureTransport{next: e.http.Transport}}
@@ -655,6 +663,7 @@ func (hc *heartbeatCounter) assertNoMoreHeartbeats(t *testing.T, id string, slac
 }
 
 func TestMCPTerminalToolsStopRenewal(t *testing.T) {
+	t.Parallel()
 	planning := func(t *testing.T) *env { e := newEnv(t); seedPlanning(e); return e }
 	for _, tc := range []struct {
 		tool  string
@@ -690,6 +699,7 @@ func TestMCPTerminalToolsStopRenewal(t *testing.T) {
 }
 
 func TestMCPLeaseLifecycle(t *testing.T) {
+	t.Parallel()
 	clock := newRunClock()
 	e := newBriefEnvWithClock(t, clock)
 	deps := e.deps()

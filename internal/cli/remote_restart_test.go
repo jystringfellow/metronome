@@ -93,8 +93,10 @@ func remoteRestartRun(t *testing.T, client api.Client, id string) flow.Run {
 }
 
 func TestServeResumesRemoteRun(t *testing.T) {
+	t.Parallel()
 	for _, origin := range []string{"stored", "config"} {
 		t.Run(origin, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			data := remoteRestartConfig(dir, origin, "10ms", "true", 1, nil)
@@ -313,8 +315,10 @@ func remoteReleaseRestartConfig(dir, optIn string) map[string]any {
 }
 
 func TestServeRemoteReleaseRestart(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"reported", "owner-is-claimant", "superseded-before-report", "superseded-before-renewal", "superseded-offline"} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			data := remoteReleaseRestartConfig(dir, "true")
@@ -461,6 +465,7 @@ func assertRemoteReleaseEvents(t *testing.T, client api.Client, dir, claimant st
 }
 
 func TestServeRemoteReleaseUnrecordedDrops(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, optIn, diagnostic string
 		polls                   bool
@@ -471,6 +476,7 @@ func TestServeRemoteReleaseUnrecordedDrops(t *testing.T) {
 		{name: "refused persistence", optIn: "true", diagnostic: "remote task is not resumable", polls: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			data := remoteReleaseRestartConfig(dir, tc.optIn)
@@ -686,6 +692,7 @@ func TestServeRecoversRemoteRunAfterCrash(t *testing.T) {
 }
 
 func TestServeRemoteAdoptionRespectsLowerConcurrency(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 	client, _, stop := startStoredLoopService(t, db, config, remoteRestartConfig(dir, "config", "10ms", "true", 2, nil), cli.Deps{})
@@ -766,8 +773,10 @@ func TestServeRemoteStoredDefinitionChangeBeforeShutdown(t *testing.T) {
 }
 
 func TestServeRemoteDoesNotAdoptDifferentDispatcher(t *testing.T) {
+	t.Parallel()
 	for _, mismatch := range []string{"actor", "origin", "local", "plan"} {
 		t.Run(mismatch, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			origin := "config"
@@ -802,8 +811,10 @@ func TestServeRemoteDoesNotAdoptDifferentDispatcher(t *testing.T) {
 }
 
 func TestServeRemoteNonResumableDropsOnShutdown(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{"", "false", `"true"`, "1"} {
 		t.Run("value="+value, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			writeServeConfig(t, filepath.Join(dir, "block"), "")
@@ -825,8 +836,10 @@ func TestServeRemoteNonResumableDropsOnShutdown(t *testing.T) {
 }
 
 func TestServeRemotePlanNonResumableDropsOnShutdown(t *testing.T) {
+	t.Parallel()
 	for _, refusal := range []string{"opt-out", "credential-task", "credential-argv", "directory-task", "directory-argv"} {
 		t.Run(refusal, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			data := remotePlanRestartConfig(dir, "")
@@ -881,8 +894,10 @@ func TestServeRemotePlanNonResumableDropsOnShutdown(t *testing.T) {
 }
 
 func TestServeRemoteRefusedRunDirectoryStaysPrivate(t *testing.T) {
+	t.Parallel()
 	for _, location := range []string{"task", "argv"} {
 		t.Run(location, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			data := remoteRestartConfig(dir, "config", "10ms", "true", 1, nil)
@@ -936,6 +951,7 @@ func TestServeRemoteRefusedRunDirectoryStaysPrivate(t *testing.T) {
 }
 
 func TestServeRemoteMissingStatusCommandDoesNotExposeArgv(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 	const private = "private-status-executable"

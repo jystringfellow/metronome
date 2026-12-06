@@ -16,6 +16,7 @@ import (
 )
 
 func TestConfiguredForkAdoptionBrief(t *testing.T) {
+	t.Parallel()
 	for _, format := range []string{"text", "json"} {
 		cfg := operatedConfig()
 		cfg.Forks = map[string]string{"acme/app": "example/app"}
@@ -43,6 +44,7 @@ func TestConfiguredForkAdoptionBrief(t *testing.T) {
 }
 
 func TestGitHubAdoptRefusesOtherFork(t *testing.T) {
+	t.Parallel()
 	for _, configured := range []bool{false, true} {
 		cfg := operatedConfig()
 		if configured {
@@ -63,6 +65,7 @@ func TestGitHubAdoptRefusesOtherFork(t *testing.T) {
 }
 
 func TestGitHubPollAdoptsConfiguredForks(t *testing.T) {
+	t.Parallel()
 	cfg := operatedConfig()
 	cfg.Forks = map[string]string{"acme/app": "example/app"}
 	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
@@ -152,6 +155,7 @@ func (e *env) adoptionCommand(prs adoptionPRs, args ...string) (string, int) {
 }
 
 func TestGitHubAdoptCommand(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("pat", "workstream", "create", "example")
 	pr := adoptablePR()
@@ -185,6 +189,7 @@ func TestGitHubAdoptCommand(t *testing.T) {
 }
 
 func TestAdoptionCLIHelpAndWorkstreamFlags(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, want := range []string{"github adopt", "--adopt-repo", "--adopt-label"} {
 		if out := e.ok("pat", "help"); !strings.Contains(out, want) {
@@ -223,6 +228,7 @@ func TestAdoptionCLIBranchOnlySourceDoesNotUseGH(t *testing.T) {
 }
 
 func TestAdoptedTextBrief(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	pr := adoptablePR()
 	pr.HeadChecks = github.ChecksFailure
@@ -236,6 +242,7 @@ func TestAdoptedTextBrief(t *testing.T) {
 }
 
 func TestGitHubPollAdoptsPlanItemWithItemCriteria(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.intakeGitHubIssues(2, planIssueBody, linkedJSON, "--plan")
 	pr := adoptablePR()
@@ -255,6 +262,7 @@ func TestGitHubPollAdoptsPlanItemWithItemCriteria(t *testing.T) {
 }
 
 func TestGitHubPollAdoptsLabelAndSource(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("pat", "workstream", "create", "example")
 	e.ok("pat", "workstream", "set", "example", "--adopt-label", "metronome:adopt")
@@ -313,8 +321,10 @@ func TestGitHubPollAdoptsLabelAndSource(t *testing.T) {
 }
 
 func TestGitHubAdoptRefusesInvalidHeadMetadata(t *testing.T) {
+	t.Parallel()
 	for _, head := range []string{"", "example/", "/app", "example/..", "example/app/extra"} {
 		t.Run(head, func(t *testing.T) {
+			t.Parallel()
 			cfg := operatedConfig()
 			cfg.Forks = map[string]string{"acme/app": "example/app"}
 			e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)

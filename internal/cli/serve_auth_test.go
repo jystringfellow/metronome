@@ -25,6 +25,7 @@ import (
 )
 
 func TestServiceAuthRequiresVerifiedEmail(t *testing.T) {
+	t.Parallel()
 	issuer := oidctest.New(t)
 	app := &app{errOut: io.Discard}
 	config := &instance.Auth{Issuer: issuer.URL, Audience: "metronome", ActorClaim: "email", ActorDomain: "example.com", RequireEmailVerified: true}
@@ -48,6 +49,7 @@ func TestServiceAuthRequiresVerifiedEmail(t *testing.T) {
 }
 
 func TestServiceAuthBoardOrigin(t *testing.T) {
+	t.Parallel()
 	issuer := oidctest.New(t)
 	app := &app{errOut: io.Discard}
 	cfg, err := instance.Parse(strings.NewReader(fmt.Sprintf(`{"version":1,"auth":{"issuer":%q,"client_id":"board","audience":"metronome","actor_claim":"email","board_origin":"https://board.example.com","board_sign_in_timeout":"2m","trusted_proxies":["127.0.0.1/32","::1/128"]}}`, issuer.URL)))
@@ -81,6 +83,7 @@ func TestServiceAuthBoardOrigin(t *testing.T) {
 }
 
 func TestServeRejectsInvalidBoardOriginBeforeStartup(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "instance.json")
 	if err := os.WriteFile(path, []byte(`{"version":1,"auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email","client_id":"board","board_origin":"https://Board.example.com"}}`), 0600); err != nil {
@@ -98,6 +101,7 @@ func TestServeRejectsInvalidBoardOriginBeforeStartup(t *testing.T) {
 }
 
 func TestAuthFlagsMergeBeforeValidation(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "instance.json")
 	if err := os.WriteFile(path, []byte(`{"version":1,"auth":{"issuer":"https://issuer.example","actor_claim":"email","anonymous_reads":true}}`), 0600); err != nil {
 		t.Fatal(err)
@@ -130,6 +134,7 @@ func boardAuthConfig(t *testing.T, issuer string, fields string) *instance.Auth 
 }
 
 func TestServiceAuthBoardRedirect(t *testing.T) {
+	t.Parallel()
 	issuer := oidctest.New(t)
 	app := &app{errOut: io.Discard}
 	options := app.serviceAuth(t.Context(), boardAuthConfig(t, issuer.URL, `,"client_id":"cli","board_origin":"https://board.example.com","board_client_id":"board-web","board_auto_sign_in":true`))
@@ -152,6 +157,7 @@ func TestServiceAuthBoardRedirect(t *testing.T) {
 }
 
 func TestBoardRedirectRollback(t *testing.T) {
+	t.Parallel()
 	issuer := oidctest.New(t)
 	app := &app{errOut: io.Discard}
 	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), store.NewMemory(), nil)

@@ -22,12 +22,14 @@ func (transport forbiddenInboxTransport) RoundTrip(request *http.Request) (*http
 }
 
 func TestMCPRecordIDSegmentRejectsInvalidUTF8(t *testing.T) {
+	t.Parallel()
 	if segment, err := mcpRecordIDSegment("\xff", "proposal_id"); segment != "" || err == nil {
 		t.Fatalf("invalid UTF-8 returned segment %q, error %v", segment, err)
 	}
 }
 
 func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
+	t.Parallel()
 	session := &mcpSession{
 		app:   &app{client: &api.Client{HTTP: &http.Client{Transport: forbiddenInboxTransport{t}}}},
 		write: true, runs: map[string]*heldRun{"R1": {}}, mergeGitHub: github.GH{Run: func(context.Context, ...string) ([]byte, error) {
@@ -69,6 +71,7 @@ func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
 }
 
 func TestMCPCommitResult(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		status string
 		types  []string
@@ -111,6 +114,7 @@ func TestMCPCommitResult(t *testing.T) {
 }
 
 func TestMCPCommitRecordResults(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ event, data, idField, id, status string }{
 		{flow.EvActionProposed, `{"proposal_id":"P1"}`, "proposal_id", "P1", "proposed"},
 		{flow.EvActionConfirmed, `{"proposal_id":"P1"}`, "proposal_id", "P1", "confirmed"},
@@ -144,6 +148,7 @@ func TestMCPCommitRecordResults(t *testing.T) {
 }
 
 func TestMCPHandoffCommitStatus(t *testing.T) {
+	t.Parallel()
 	release := flow.Event{Type: flow.EvRunClosed, Data: json.RawMessage(`{"via":"handoff"}`)}
 	expiry := flow.Event{Type: flow.EvRunClosed, Data: json.RawMessage(`{"reason":"lease_expired"}`)}
 	move := flow.Event{Type: flow.EvItemHandedOff}

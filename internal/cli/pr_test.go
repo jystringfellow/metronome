@@ -27,9 +27,11 @@ type recordingPR struct {
 }
 
 func TestRunForkPR(t *testing.T) {
+	t.Parallel()
 	for _, fork := range []string{"acme/app-fork", "example/app"} {
 		for _, mode := range []string{"create", "open", "closed", "merged", "race", "failure", "lookup failure"} {
 			t.Run(fork+"/"+mode, func(t *testing.T) {
+				t.Parallel()
 				cfg := operatedConfig()
 				owner, name, _ := strings.Cut(fork, "/")
 				cfg.Forks = map[string]string{"acme/app": fork}
@@ -117,8 +119,10 @@ func (source *recordingPR) CreatePR(_ context.Context, repo string, pr github.Ne
 }
 
 func TestRunPR(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"create", "draft", "race", "already open", "closed", "merged", "create failure", "footer failure", "no branch", "command failure", "malformed replies"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			e := newBriefEnv(t)
 			footer := "Written by example.\nReviewed by pat."
 			e.ok("operator", "workstream", "set", "default", "--pr-footer", footer)
@@ -197,6 +201,7 @@ func TestRunPR(t *testing.T) {
 }
 
 func TestRunPRFlagsBeforeClaim(t *testing.T) {
+	t.Parallel()
 	for _, opts := range [][]string{{"--draft"}, {"--pr-base", "trunk"}, {"--stage", "plan", "--open-pr"}, {"--open-pr"}} {
 		e := newBriefEnv(t)
 		deps := e.deps()
@@ -249,6 +254,7 @@ func TestRunNoPRAfterAskOrExpiry(t *testing.T) {
 }
 
 func TestRemotePRUsesStatusSummary(t *testing.T) {
+	t.Parallel()
 	e := newBriefEnv(t)
 	deps := e.deps()
 	source := new(recordingPR)

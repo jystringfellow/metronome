@@ -13,6 +13,7 @@ import (
 )
 
 func TestNextPlanningBriefFromHTTPBacklog(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		fields string
@@ -21,6 +22,7 @@ func TestNextPlanningBriefFromHTTPBacklog(t *testing.T) {
 		{name: "unstarted"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			e := newEnv(t)
 			body := `{"workstream":"default","items":[{"ref":"ACME-1","title":"Export","owner":"pat"` + test.fields + `}]}`
 			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.serverURL()+"/v1/backlog/intake", strings.NewReader(body))

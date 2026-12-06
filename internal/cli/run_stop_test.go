@@ -21,6 +21,7 @@ import (
 )
 
 func TestHeartbeatCloseReason(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ message, want string }{
 		{"run R1 is closed (superseded)", flow.CloseSuperseded},
 		{"run R1 is closed (released)", flow.CloseReleased},
@@ -615,6 +616,7 @@ func TestCommandExitedWhileStopped(t *testing.T) {
 
 // Confirmed closure must not erase an independent error in runner output.
 func TestRejectedClosedSubmitPreservesReplyError(t *testing.T) {
+	t.Parallel()
 	replies := filepath.Join(t.TempDir(), "replies.json")
 	if err := os.WriteFile(replies, []byte("invalid"), 0600); err != nil {
 		t.Fatal(err)

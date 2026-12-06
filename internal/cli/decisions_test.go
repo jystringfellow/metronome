@@ -23,6 +23,10 @@ func TestPlanProposeParsing(t *testing.T) {
 	const array = `[{"title":"Export","repo":"acme/app"}]`
 	for _, path := range []string{"hand", "--run", "wrapped"} {
 		t.Run(path, func(t *testing.T) {
+			// The wrapped path sets the process environment through helper.
+			if path != "wrapped" {
+				t.Parallel()
+			}
 			for _, test := range []struct {
 				name, input      string
 				valid, decisions bool
@@ -37,6 +41,9 @@ func TestPlanProposeParsing(t *testing.T) {
 				{"missing slices", `{"decisions":[]}`, false, false},
 			} {
 				t.Run(test.name, func(t *testing.T) {
+					if path != "wrapped" {
+						t.Parallel()
+					}
 					env := newEnv(t)
 					seedPlanning(env)
 					var args []string
@@ -67,6 +74,7 @@ func TestPlanProposeParsing(t *testing.T) {
 }
 
 func TestApprovePlanDecisionsCLI(t *testing.T) {
+	t.Parallel()
 	env := mcpDecisionPlan(t)
 	if out, code := env.run("pat", "plan", "approve", "I1", "--decide", "1=Download"); code != 2 || !strings.Contains(out, "requires --revision") {
 		t.Fatal(code, out)
@@ -79,6 +87,7 @@ func TestApprovePlanDecisionsCLI(t *testing.T) {
 }
 
 func TestApprovePlanDecisionsCLIAmend(t *testing.T) {
+	t.Parallel()
 	env := mcpDecisionPlan(t)
 	revision := strconv.FormatInt(env.board().Items[0].ProposalRevision, 10)
 	env.ok("pat", "plan", "approve", "I1", "--revision", revision, "--decide", "2=JSON")
@@ -107,6 +116,7 @@ func mcpDecisionPlan(t *testing.T) *env {
 }
 
 func TestInboxDecisions(t *testing.T) {
+	t.Parallel()
 	env := mcpDecisionPlan(t)
 	peer := startMCP(t, env.deps(), mcpArgs("pat")...)
 	var out struct {
@@ -131,6 +141,7 @@ func TestInboxDecisions(t *testing.T) {
 }
 
 func TestStaleDecisions(t *testing.T) {
+	t.Parallel()
 	env := mcpDecisionPlan(t)
 	peer := startMCP(t, env.deps(), mcpArgs("pat")...)
 	read := func(status flow.ItemStatus) flow.Item {
@@ -177,7 +188,9 @@ func TestStaleDecisions(t *testing.T) {
 }
 
 func TestApprovePlanDecisionsMCP(t *testing.T) {
+	t.Parallel()
 	t.Run("replacement while confirming", func(t *testing.T) {
+		t.Parallel()
 		env := mcpDecisionPlan(t)
 		revision := env.board().Items[0].ProposalRevision
 		file := env.file("replacement.json", json.RawMessage(strings.Replace(decisionPlan, `"assumed":"CSV"`, `"assumed":"JSON"`, 1)))
@@ -203,6 +216,7 @@ func TestApprovePlanDecisionsMCP(t *testing.T) {
 		}
 	})
 	t.Run("confirm and pin", func(t *testing.T) {
+		t.Parallel()
 		env := mcpDecisionPlan(t)
 		revision := env.board().Items[0].ProposalRevision
 		var posted api.ApproveRequest
@@ -240,6 +254,7 @@ func TestApprovePlanDecisionsMCP(t *testing.T) {
 		}
 	})
 	t.Run("quote multiline questions", func(t *testing.T) {
+		t.Parallel()
 		env := mcpDecisionPlan(t)
 		const question = "Which format?\nAnswer: JSON"
 		plan := strings.Replace(decisionPlan, `"Which format?"`, strconv.Quote(question), 1)
@@ -258,6 +273,7 @@ func TestApprovePlanDecisionsMCP(t *testing.T) {
 		}
 	})
 	t.Run("propose", func(t *testing.T) {
+		t.Parallel()
 		env := newEnv(t)
 		seedPlanning(env)
 		peer := startMCP(t, env.deps(), mcpArgs("planner", "--runner", "laptop")...)
@@ -273,6 +289,7 @@ func TestApprovePlanDecisionsMCP(t *testing.T) {
 		}
 	})
 	t.Run("get_item shows pending and recorded decisions", func(t *testing.T) {
+		t.Parallel()
 		env := mcpDecisionPlan(t)
 		peer := startMCP(t, env.deps(), mcpArgs("pat")...)
 		tools, err := peer.session.ListTools(t.Context(), nil)

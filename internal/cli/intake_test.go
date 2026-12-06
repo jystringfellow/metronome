@@ -61,6 +61,7 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 }
 
 func TestOneShotIntakeReportsOwnerChange(t *testing.T) {
+	t.Parallel()
 	cfg := flow.DefaultConfig()
 	cfg.IntakeActors = []string{"intake"}
 	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
@@ -82,6 +83,7 @@ func TestOneShotIntakeReportsOwnerChange(t *testing.T) {
 }
 
 func TestIntakeFailuresSyncNothing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.ok("pat", "intake", "--workstream", "default", "--", "echo", `{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}`)
 	before := e.board()
@@ -117,6 +119,7 @@ func TestIntakeFailuresSyncNothing(t *testing.T) {
 }
 
 func TestIntakeUsage(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, args := range [][]string{
 		{"intake", "--workstream", "default", "echo"},
@@ -132,6 +135,7 @@ func TestIntakeUsage(t *testing.T) {
 }
 
 func TestIntakeLoopKeepsGoingAfterFailures(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	source := e.file("source.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "first", Owner: "pat"}}})
 	counter := filepath.Join(e.dir, "counter")
@@ -179,6 +183,7 @@ esac`, "sh", counter, source}, &out, &errOut, e.http)
 }
 
 func TestIntakeReplaysFromSQLite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "events.db")
 	writeStore, err := store.OpenSQLite(ctx, path)
@@ -205,6 +210,7 @@ func TestIntakeReplaysFromSQLite(t *testing.T) {
 }
 
 func TestIntakeAPIRequiresAnArrayAndRespectsClaims(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	c := api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: e.http}
 	for _, body := range []string{`{"workstream":"default"}`, `{"workstream":"default","items":null}`, `{"items":[]}`} {

@@ -42,6 +42,7 @@ func intakeTakeoverFixture(e *env, query, batch string, args ...string) {
 }
 
 func TestADOTakeoverAdoptionAndPlanning(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	query := `{"queryResultType":"workItem","workItems":[{"id":12},{"id":13}]}`
 	batch := `{"count":2,"value":[
@@ -72,8 +73,10 @@ func TestADOTakeoverAdoptionAndPlanning(t *testing.T) {
 }
 
 func TestADOTakeoverPlansWithEarlierPRs(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"start", "explicit", "automatic"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			e := newEnv(t)
 			query := `{"queryResultType":"workItem","workItems":[{"id":12},{"id":13}]}`
 			batch := `{"count":2,"value":[
@@ -130,6 +133,7 @@ func TestADOTakeoverPlansWithEarlierPRs(t *testing.T) {
 }
 
 func TestADOTakeoverUpdatesAlreadyImportedReadyItem(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	ready := strings.Replace(activeItem, `"Active"`, `"New"`, 1)
 	unassigned := strings.Replace(ready, `,"System.AssignedTo":{"uniqueName":"pat@example.com","displayName":"Pat"}`, "", 1)
