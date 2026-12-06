@@ -122,11 +122,15 @@ also refused: the Service targets the proxy container, whose shutdown this proto
 Enable in two steps. First pin a published handoff-capable image with standby still off, accepting
 one Recreate interruption. The illustrative `1.4.2` above does not establish standby support. Save
 the previous image digest and configuration for rollback. Clear a stale digest when switching tags
-(a digest takes precedence). With your chosen compatible tag in `STANDBY_VERSION`, run:
+(a digest takes precedence). Set `terminationGracePeriodSeconds` to at least 20 in this first step
+(30 below), even though standby is off. Kubernetes uses the terminating pod A's own grace period;
+setting the floor only on candidate B in step 2 does not protect the first handoff.
+With your chosen compatible tag in `STANDBY_VERSION`, run:
 
 ```sh
 helm upgrade metronome deploy/helm/metronome -f values.yaml \
-  --set-string image.tag="$STANDBY_VERSION" --set-string image.digest= --set standby.enabled=false
+  --set-string image.tag="$STANDBY_VERSION" --set-string image.digest= \
+  --set standby.enabled=false,terminationGracePeriodSeconds=30
 kubectl rollout status deployment/metronome
 kubectl exec deployment/metronome -c metronome -- metronome --server http://127.0.0.1:7340 version
 ```
@@ -135,9 +139,66 @@ Confirm `/readyz` reports `ready` and a safe application read works before the s
 
 ```sh
 helm upgrade metronome deploy/helm/metronome -f values.yaml \
-  --set-string image.tag="$STANDBY_VERSION" --set-string image.digest= --set standby.enabled=true
+  --set-string image.tag="$STANDBY_VERSION" --set-string image.digest= \
+  --set standby.enabled=true,terminationGracePeriodSeconds=30
 kubectl rollout status deployment/metronome
 ```
+
+Rollout success does not establish completed takeover: B may still report `standby` or
+`taking_over` when Kubernetes removes A. A failure during replay, configuration apply or owner
+seeding after A is removed is an outage, even after `kubectl rollout status` succeeds.
+`maxUnavailable: 0` protects against candidate failures before B reports Kubernetes Ready; it
+does not preserve A after B becomes available.
+
+After the second upgrade, identify B explicitly. Once rollout completes, require exactly one
+non-terminating pod owned by the Deployment's current ReplicaSet (adjust namespace/release names
+as needed):
+
+```sh
+set -eu
+REVISION=$(kubectl get deployment metronome -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
+RS=$(kubectl get replicasets -l app.kubernetes.io/instance=metronome -o json | \
+  jq -er --arg revision "$REVISION" '[.items[] | select(
+    any(.metadata.ownerReferences[]?; .kind == "Deployment" and .name == "metronome") and
+    .metadata.annotations["deployment.kubernetes.io/revision"] == $revision
+  )] | if length == 1 then .[0].metadata.name else error("expected current ReplicaSet") end')
+B=$(kubectl get pods -l app.kubernetes.io/instance=metronome -o json | \
+  jq -er --arg rs "$RS" '[.items[] | select(.metadata.deletionTimestamp == null and
+    any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .name == $rs)
+  )] | if length == 1 then .[0].metadata.name else error("expected one replacement pod") end')
+test -n "$B" && kubectl port-forward "pod/$B" 7340:7340
+```
+
+Keep that port-forward in the foreground. In another terminal, run this bounded check against B,
+requiring the JSON field `status` to equal `ready`, rather than only HTTP 200:
+
+```sh
+set -e
+python3 - <<'PYTHON'
+import json, time, urllib.error, urllib.request
+
+deadline = time.monotonic() + 120
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:7340/readyz', timeout=2) as response:
+            state = json.load(response)['status']
+        if state == 'ready':
+            print('Replacement takeover completed')
+            break
+        if state not in ('starting', 'standby', 'taking_over'):
+            raise SystemExit('Verification failed: unexpected readiness state ' + str(state))
+    except urllib.error.HTTPError as error:
+        raise SystemExit('Verification failed: readiness HTTP ' + str(error.code))
+    time.sleep(1)
+else:
+    raise SystemExit('Verification failed: replacement never reached ready')
+PYTHON
+metronome --server http://127.0.0.1:7340 board --json
+```
+
+Use your normal CLI sign-in for the safe application read and inspect its result. A timeout,
+unexpected state, failed read or startup failure means verification failed. Stop the port-forward
+when finished. Repeat this final ready-state and application check after a compatible rollback.
 
 This selects RollingUpdate with `maxSurge: 1`, `maxUnavailable: 0`, `minReadySeconds: 5`,
 `--standby` and `--standby-hold 25s`. The candidate cold-replays only after acquiring ownership;
@@ -153,7 +214,9 @@ stale routing must end before its default 3s drain ends. Measure from the observ
 readiness: M is the interval until A receives SIGTERM, P is the delay until B is actually routable,
 and S is the post-signal overlap until A's stale routes end. Require `P <= M + S` and `S < drain`.
 Measure both route addition and removal through your actual data plane. `minReadySeconds` delays Deployment availability and old-pod removal; it does not
-delay Service eligibility after readiness. Five seconds is not a universal routing guarantee.
+delay Service eligibility after readiness. B can receive requests immediately, so this availability
+delay counts against each request's arrival-based `standby.hold`. Five seconds is not a universal
+routing guarantee.
 
 ### Verify routing in staging
 
@@ -219,10 +282,14 @@ Also perform a controlled, uniquely identified staging write (for example, creat
 with the CLI), retain its acknowledged ID, and read it back after takeover and after rollback.
 Check application results as well as HTTP status. Record gaps, latency and which pod handled each
 request using ingress/access logs. Raise `standby.minReadySeconds` and repeat if B becomes routable
-too late, for example by adding `--set standby.minReadySeconds=12` to the upgrade. A longer
+too late, and raise `standby.hold` with it: for example, add
+`--set standby.minReadySeconds=12,standby.hold=40s` to the upgrade and raise client/ingress budgets
+to at least 42s (also raise the request loop's 30s timeout). The chart requires a Go duration string
+of at least 1s, and refuses unless the hold strictly exceeds `minReadySeconds + 18` seconds:
+3s drain plus the 15s release allowance. This is only a minimum configuration budget; allow extra
+headroom for measured replay/configuration/owner seeding, controller delays and admitted writes.
+The default 25s hold cannot cover a 12s availability delay plus that 18s allowance. A longer
 availability delay cannot fix stale routes lasting beyond A's drain or replay exceeding the hold.
-If tuning the hold (for example `--set standby.hold=40s`), raise client/ingress budgets too. The
-binary validates the hold duration at startup.
 
 ### Shutdown and rollback
 

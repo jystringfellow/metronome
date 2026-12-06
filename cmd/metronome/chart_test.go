@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/instance"
@@ -326,16 +327,25 @@ envFromSecrets: [example-secrets]
 	})
 	t.Run("standby", func(t *testing.T) {
 		for _, values := range []string{postgres, legacy} {
-			for _, override := range []bool{false, true} {
+			for _, override := range []string{"default", "file", "set"} {
 				args := []string{"-f", values, "--set", "standby.enabled=true"}
 				hold, minimum := "25s", 5
-				if override {
-					args = append(args, "-f", chartValues(t, "standby: {hold: 40s, minReadySeconds: 12}\nterminationGracePeriodSeconds: 20\n"))
+				if override != "default" {
+					if override == "file" {
+						args = append(args, "-f", chartValues(t, "standby: {hold: 40s, minReadySeconds: 12}\nterminationGracePeriodSeconds: 20\n"))
+					} else {
+						args = append(args, "--set", "standby.hold=40s,standby.minReadySeconds=12,terminationGracePeriodSeconds=20")
+					}
 					hold, minimum = "40s", 12
 				}
 				document := mustRender(t, args...)["Deployment"]
 				var deployment struct {
 					Spec struct {
+						Template struct {
+							Spec struct {
+								TerminationGracePeriodSeconds int `yaml:"terminationGracePeriodSeconds"`
+							}
+						}
 						Replicas        int
 						MinReadySeconds int `yaml:"minReadySeconds"`
 						Strategy        struct {
@@ -348,6 +358,13 @@ envFromSecrets: [example-secrets]
 					t.Fatal(err)
 				}
 				spec := deployment.Spec
+				grace := 30
+				if override != "default" {
+					grace = 20
+				}
+				if spec.Template.Spec.TerminationGracePeriodSeconds != grace {
+					t.Fatalf("incorrect termination grace: %+v", spec.Template.Spec)
+				}
 				if spec.Replicas != 1 || spec.MinReadySeconds != minimum || spec.Strategy.Type != "RollingUpdate" ||
 					!reflect.DeepEqual(spec.Strategy.RollingUpdate, map[string]any{"maxSurge": 1, "maxUnavailable": 0}) {
 					t.Fatalf("incorrect standby deployment: %+v", spec)
@@ -366,8 +383,6 @@ envFromSecrets: [example-secrets]
 				}
 			}
 		}
-		// Exercise numeric --set values as well as the values-file override above.
-		mustRender(t, "-f", postgres, "--set", "standby.enabled=true,standby.minReadySeconds=12,terminationGracePeriodSeconds=20")
 	})
 	t.Run("standby refusals", func(t *testing.T) {
 		refuse(t, "standby.enabled requires database.type=postgres", "-f", sqlite, "--set", "standby.enabled=true")
@@ -375,7 +390,7 @@ envFromSecrets: [example-secrets]
 		for _, setting := range []string{"terminationGracePeriodSeconds", "standby.minReadySeconds"} {
 			invalid := []string{"0", "-1", "1.5", "invalid", "true", "null", `"20"`}
 			if setting == "terminationGracePeriodSeconds" {
-				invalid = append(invalid, "19")
+				invalid = append(invalid, "19", "20.5")
 			}
 			for _, value := range invalid {
 				t.Run(setting+"/"+value, func(t *testing.T) {
@@ -390,7 +405,49 @@ envFromSecrets: [example-secrets]
 				})
 			}
 		}
-		mustRender(t, "-f", postgres, "--set", "standby.enabled=false,standby.minReadySeconds=-1,terminationGracePeriodSeconds=19")
+		mustRender(t, "-f", postgres, "--set", "standby.enabled=false,standby.hold=null,standby.minReadySeconds=-1,terminationGracePeriodSeconds=19")
+	})
+
+	t.Run("standby hold", func(t *testing.T) {
+		for _, value := range []string{"25", "0", "true", "null", `""`, `"25"`, `"bogus"`, `"1d"`, `"-25s"`, `"25s garbage"`, `"1e2s"`, `"999999999999999999999h"`, `"9223372036854775808ns"`, `"9223372036854775807ns1ns"`, `"0s"`, `".999999999s"`} {
+			t.Run("invalid/"+value, func(t *testing.T) {
+				refuse(t, "standby.hold must be a Go duration string of at least 1s", "-f", postgres, "--set", "standby.enabled=true", "-f", chartValues(t, "standby: {hold: "+value+"}"))
+				// CLI strings need --set-string to preserve their type (not YAML quotes).
+				flag, cliValue := "--set", value
+				if strings.HasPrefix(value, `"`) {
+					flag, cliValue = "--set-string", strings.Trim(value, `"`)
+				}
+				refuse(t, "standby.hold must be a Go duration string of at least 1s", "-f", postgres, "--set", "standby.enabled=true", flag, "standby.hold="+cliValue)
+			})
+		}
+		for _, value := range []string{"1s", "22.999999999s", "23s", "23.000000001s", "25.5s", "1m30s", "+1m", "25000ms", "25000000us", "25000000µs", "25000000μs", ".5m", "25.s", "0.01h", "9223372036854775807ns", "2562047h47m16.854775807s"} {
+			t.Run("duration/"+value, func(t *testing.T) {
+				duration, err := time.ParseDuration(value)
+				if err != nil || duration < time.Second {
+					t.Fatalf("invalid duration test case: %s: %v", value, err)
+				}
+				for _, extra := range [][]string{
+					{"-f", chartValues(t, "standby: {hold: "+value+"}")},
+					{"--set-string", "standby.hold=" + value},
+				} {
+					args := append([]string{"-f", postgres, "--set", "standby.enabled=true"}, extra...)
+					if duration <= 23*time.Second {
+						refuse(t, "standby.hold must exceed standby.minReadySeconds plus 18s", args...)
+					} else {
+						container, _ := chartMetronome(t, mustRender(t, args...)["Deployment"])
+						if !slices.Equal(container.Args[len(container.Args)-3:], []string{"--standby", "--standby-hold", value}) {
+							t.Fatalf("hold argument changed: %v", container.Args)
+						}
+					}
+				}
+			})
+		}
+		for _, minimum := range []string{"12", "25", "26", "9223372036854775807"} {
+			refuse(t, "standby.hold must exceed standby.minReadySeconds plus 18s", "-f", postgres, "--set", "standby.enabled=true,standby.minReadySeconds="+minimum)
+		}
+		// The first upgrade must also establish the incumbent's grace before enabling standby.
+		document := mustRender(t, "-f", postgres, "--set", "standby.enabled=false,terminationGracePeriodSeconds=30")["Deployment"]
+		chartContains(t, document, "type: Recreate", "terminationGracePeriodSeconds: 30")
 	})
 
 	t.Run("lint", func(t *testing.T) {

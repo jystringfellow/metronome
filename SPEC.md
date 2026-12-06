@@ -1497,10 +1497,20 @@ The Helm chart keeps Recreate and unchanged probes by default. Opt-in `standby.e
 PostgreSQL without the auth-proxy sidecar (its Service target is not drained), an integer termination
 grace of at least 20s, and positive integer `standby.minReadySeconds` (default 5). It keeps one desired
 replica with RollingUpdate maxSurge 1/maxUnavailable 0 and passes `--standby --standby-hold` (25s).
-First upgrade to a compatible image with standby off (a Recreate interruption), then enable standby.
-Minimum readiness delays old-pod removal, not Service eligibility; continuity requires measured B
-routability before A's stale routes end, and removal before A's drain ends. Increase minimum readiness
-if addition propagation needs more overlap; it cannot fix excessive removal or replay latency.
+The chart requires `standby.hold` to be a Go duration string of at least 1s within Go's duration
+range, strictly exceeding `standby.minReadySeconds + 18` seconds (3s drain + 15s release allowance).
+This minimum budget needs extra measured startup/replay, controller and admitted-write headroom.
+First upgrade to a compatible image with standby off (a Recreate interruption), setting termination
+grace to at least 20s on that first pod, then enable standby. The terminating pod uses its own grace.
+Deployment rollout completion can precede completed takeover: verify the replacement pod directly
+for `/readyz` JSON `status: ready` and a safe application read, including after compatible rollback.
+A replay/configuration/owner-seeding failure after the incumbent is removed is an outage;
+maxUnavailable 0 protects against candidate failures before Kubernetes Ready, not afterward.
+Minimum readiness delays old-pod removal, not Service eligibility, and consumes the request hold;
+raise hold with it (for example 12s readiness/40s hold with at least 42s client/ingress budgets).
+Continuity requires measured B routability before A's stale routes end, and removal before A's drain
+ends. Increase minimum readiness if addition propagation needs more overlap; it cannot fix excessive
+removal or replay latency.
 The 30s default grace is unchanged; SIGKILL at expiry releases the session but may lose in-flight
 responses. Increase grace for admitted-write bounds and cleanup. A standby-off chart rollback is a
 Recreate interruption; an image-only rollback to a binary rejecting standby flags stalls while the

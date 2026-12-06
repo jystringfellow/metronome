@@ -59,6 +59,49 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
+{{- /* Parse a positive Go duration into nanoseconds without overflowing int64.
+     Split integer/fractional parts so a fractional second is not lost beside a large integer. */ -}}
+{{- define "metronome.standbyHoldNanos" -}}
+{{- $error := "standby.hold must be a Go duration string of at least 1s within the duration range (for example 25s or 1m30s)" -}}
+{{- if not (kindIs "string" .) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $part := `([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)` -}}
+{{- if not (regexMatch (printf `^\+?(%s)+$` $part) .) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $units := dict "ns" 1 "us" 1000 "µs" 1000 "μs" 1000 "ms" 1000000 "s" 1000000000 "m" 60000000000 "h" 3600000000000 -}}
+{{- $limit := int64 "9223372036854775807" -}}
+{{- $total := int64 0 -}}
+{{- range regexFindAll $part . -1 -}}
+{{- $unit := int64 (get $units (regexFind `(ns|us|µs|μs|ms|s|m|h)$` .)) -}}
+{{- $number := regexFind `^[0-9.]+` . -}}
+{{- $pieces := splitList "." $number -}}
+{{- $whole := regexReplaceAll `^0+` (index $pieces 0) "" -}}
+{{- $maxWhole := printf "%d" (div $limit $unit) -}}
+{{- if or (gt (len $whole) (len $maxWhole)) (and (eq (len $whole) (len $maxWhole)) (gt $whole $maxWhole)) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $nanos := mul (int64 $whole) $unit -}}
+{{- if eq (len $pieces) 2 -}}
+{{- /* Like time.ParseDuration, truncate each fractional component to nanoseconds. */ -}}
+{{- $fraction := int64 (mulf (float64 (printf "0.%s" (index $pieces 1))) (float64 $unit) | floor) -}}
+{{- if gt $fraction (sub $limit $nanos) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $nanos = add $nanos $fraction -}}
+{{- end -}}
+{{- if gt $nanos (sub $limit $total) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $total = add $total $nanos -}}
+{{- end -}}
+{{- if lt $total 1000000000 -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $total -}}
+{{- end -}}
+
 {{- define "metronome.validate" -}}
 {{- if not (or .Values.image.tag .Values.image.digest) -}}
 {{- fail "set image.tag to a published Metronome version (or image.digest); the chart does not default to a rolling tag" -}}
@@ -86,6 +129,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if or (ne $number (floor $number)) (lt $number (float64 $setting.minimum)) -}}
 {{- fail (printf "%s must be an integer at least %d when standby.enabled=true" $setting.name $setting.minimum) -}}
 {{- end -}}
+{{- end -}}
+{{- $hold := include "metronome.standbyHoldNanos" .Values.standby.hold | int64 -}}
+{{- /* Compare seconds without multiplying arbitrary minReadySeconds into int64 overflow. */ -}}
+{{- $budget := addf (float64 .Values.standby.minReadySeconds) 18 -}}
+{{- $seconds := div $hold 1000000000 | float64 -}}
+{{- if or (gt $budget $seconds) (and (eq $budget $seconds) (eq (mod $hold 1000000000) 0)) -}}
+{{- fail "standby.hold must exceed standby.minReadySeconds plus 18s (3s drain + 15s release allowance); raise standby.hold with standby.minReadySeconds and allow extra startup time" -}}
 {{- end -}}
 {{- end -}}
 {{- if and (eq .Values.database.type "postgres") (not .Values.database.postgres.existingSecret) -}}

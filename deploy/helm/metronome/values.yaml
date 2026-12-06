@@ -24,7 +24,9 @@ database:
 standby:
   enabled: false
   hold: 25s
-  # Deployment availability delay; verify routing propagation in staging.
+  # Availability delay consumes the request hold. Raise hold with this setting:
+  # hold must exceed minReadySeconds + 18s, with extra room for measured startup.
+  # Verify routing propagation in staging.
   minReadySeconds: 5
 config:
   version: 1
