@@ -258,7 +258,7 @@ type teamRouteInput struct {
 	PRs   []teamRoutePR `json:"prs,omitempty"`
 }
 
-func runTeamRouteReport(ctx context.Context, base []string, notify *instance.TeamNotify, input teamRouteInput) ([]instance.RoutedTeam, map[string][]instance.RoutedTeam, error) {
+func runTeamRouteReport(ctx context.Context, base []string, notify *instance.TeamNotify, input teamRouteInput) ([]instance.RoutedTeam, map[string]instance.PRRoute, error) {
 	asked := make(map[string]bool, len(input.Repos))
 	for _, repo := range input.Repos {
 		asked[repo] = true
@@ -268,7 +268,7 @@ func runTeamRouteReport(ctx context.Context, base []string, notify *instance.Tea
 		prs[pr.PR] = true
 	}
 	var repoRoutes []instance.RoutedTeam
-	var prRoutes map[string][]instance.RoutedTeam
+	var prRoutes map[string]instance.PRRoute
 	err := runReportCommand(ctx, base, notify.RouteCommand, "METRONOME_REPOS", "repos.json", input, nil, teamRouteErrors, func(body []byte) bool {
 		if len(body) >= maxNotifyReport {
 			return false

@@ -1,6 +1,6 @@
 import { Box, Button, IconButton, Popover, Stack, Tooltip, Typography } from '@mui/material';
-import { useEffect, useId, useState } from 'react';
-import type { Board, Loop } from './api';
+import { useEffect, useId, useRef, useState } from 'react';
+import { readUnroutable, type Board, type Loop, type TeamNotifyUnroutable } from './api';
 import type { Stage } from './derive';
 import type { Tone } from './theme';
 
@@ -91,14 +91,50 @@ export function FinderHealth({ name, loops, id }: { name: string; loops: Loop[];
   return <Typography id={id ?? `finder-health-${name}`} variant="body2" color="text.secondary"><Dot tone={tone} />{text}</Typography>;
 }
 
+function UnroutableDetails({ preview }: { preview: TeamNotifyUnroutable }) {
+  const [page, setPage] = useState(preview);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const controllerRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    return () => { controller.abort(); controllerRef.current = null; };
+  }, []);
+  async function more() {
+    const controller = controllerRef.current;
+    if (!page.next || loading || !controller || controller.signal.aborted) return;
+    setLoading(true); setError(false);
+    try {
+      const result = await readUnroutable(page.next, controller.signal);
+      if (!controller.signal.aborted) setPage(prev => {
+        const seen = new Set(prev.prs.map(row => row.pr));
+        const added = result.prs.filter(row => {
+          if (seen.has(row.pr)) return false;
+          seen.add(row.pr);
+          return true;
+        });
+        return { ...result, prs: [...prev.prs, ...added] };
+      });
+    } catch { if (!controller.signal.aborted) setError(true); }
+    finally { if (!controller.signal.aborted) setLoading(false); }
+  }
+  return <Box sx={{ overflowWrap: 'anywhere' }}>
+    {page.prs.map(row => <Typography variant="body2" key={row.pr}>unroutable: {row.pr} ({row.head.slice(0, 7)}..{row.base.slice(0, 7)}): {row.reason}</Typography>)}
+    {!page.exhausted && <Button onClick={more} disabled={loading || !page.next}>{loading ? 'Loading…' : 'Show more'}</Button>}
+    {error && <Typography role="alert">Could not load unroutable PRs</Typography>}
+  </Box>;
+}
+
 export function WorkstreamHealth({ board, name }: { board: Board; name: string }) {
   const loops = workstreamLoops(board, name);
   const worst = worstLoop(loops);
   const unhealthy = worst?.state === 'failing' || worst?.state === 'stopped';
-  const [open, setOpen] = useState(unhealthy);
+  const unroutable = loops.some(loop => Boolean(loop.unroutable?.count));
+  const [open, setOpen] = useState(unhealthy || unroutable);
   useEffect(() => {
-    if (unhealthy) setOpen(true);
-  }, [unhealthy]);
+    if (unhealthy || unroutable) setOpen(true);
+  }, [unhealthy, unroutable]);
   if (!board.loops?.length) return null;
   if (!worst) return <Typography variant="body2" color="text.secondary">This service runs no loops for this workstream.</Typography>;
   const { tone, label } = loopHealth(worst);
@@ -121,7 +157,8 @@ export function WorkstreamHealth({ board, name }: { board: Board; name: string }
       <Stack component="ul" aria-label="Loop health" spacing={0.5} sx={{ listStyle: 'none', m: 0, p: 0 }}>
         {loops.map((loop, index) => {
           const entry = loopHealth(loop);
-          return <Typography component="li" variant="body2" key={index}><Dot tone={entry.tone} /><strong>{entry.label}</strong> · {entry.sentence}</Typography>;
+          return <Box component="li" key={index}><Typography variant="body2"><Dot tone={entry.tone} /><strong>{entry.label}</strong> · {entry.sentence}</Typography>
+            {loop.unroutable && Boolean(loop.unroutable.count) && <UnroutableDetails key={name + JSON.stringify(loop.unroutable)} preview={loop.unroutable} />}</Box>;
         })}
       </Stack>
       {since && <Typography variant="caption" color="text.secondary" display="block" mt={0.75}>

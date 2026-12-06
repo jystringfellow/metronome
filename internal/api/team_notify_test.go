@@ -15,7 +15,63 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
+
+func TestTeamNotifyUnroutableReplay(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, operatedConfig(), storage, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SetWorkstreamLimits(ctx, "operator", "", "default", flow.PartialLimits{Review: new(30)}); err != nil {
+		t.Fatal(err)
+	}
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	var observations []flow.PRRouteObservation
+	for number := 1; number <= 25; number++ {
+		key := fmt.Sprintf("acme/app#%d", number)
+		if _, err := eng.AdoptPR(ctx, "instance", "", flow.Adoption{Workstream: "default", Repo: "acme/app", HeadRepo: "acme/app", Number: number, Branch: fmt.Sprintf("example-%d", number), HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+			t.Fatal(err)
+		}
+		observations = append(observations, flow.PRRouteObservation{PR: key, Head: head, Base: base, State: "open", Routed: &flow.PRRouted{PR: key, Head: head, Base: base, Teams: []string{}, Unroutable: &flow.PRUnroutable{Reason: "private reason"}}})
+	}
+	if _, err := eng.ObservePRRoutes(ctx, "instance", observations); err != nil {
+		t.Fatal(err)
+	}
+	seq := eng.LastSeq()
+	if _, err := eng.ObservePRRoutes(ctx, "instance", observations); err != nil || eng.LastSeq() != seq {
+		t.Fatalf("duplicate markers: %v", err)
+	}
+	for _, restart := range []bool{false, true} {
+		if restart {
+			eng, err = flow.NewEngine(ctx, operatedConfig(), storage, func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		service := api.NewService()
+		service.TeamNotifyScope(now, []string{"default"})
+		service.Health(supervise.NewHealth(nil, func(text string) string { return strings.ReplaceAll(text, "private", "[redacted]") }))
+		service.Ready(eng, storage)
+		client := &api.Client{BaseURL: "http://127.0.0.1", HTTP: api.LocalHTTP(service), Actor: "instance"}
+		const path = "/v1/team-notify/unroutable"
+		var page flow.TeamUnroutablePage
+		if err := client.Get(ctx, path+"?limit=20", &page); err != nil || page.Count != 25 || len(page.PRs) != 20 || page.Exhausted || page.Next == nil || page.Next.Number != 20 || page.PRs[0].Reason != "[redacted] reason" {
+			t.Fatalf("preview: %+v (%v)", page, err)
+		}
+		if err := client.Get(ctx, path+"?after=acme%2Fapp%2320", &page); err != nil || len(page.PRs) != 5 || !page.Exhausted || page.PRs[0].PR != "acme/app#21" {
+			t.Fatalf("overflow: %+v (%v)", page, err)
+		}
+		for _, query := range []string{"limit=0", "limit=101", "limit=no", "after=invalid", "after=Acme%2Fapp%231", "after=acme%2Fapp%2301"} {
+			if err := client.Get(ctx, path+"?"+query, &page); flow.CodeOf(err) != flow.CodeInvalid {
+				t.Fatalf("accepted %s: %v", query, err)
+			}
+		}
+	}
+}
 
 func TestTeamNotifyRoutes(t *testing.T) {
 	ctx := t.Context()

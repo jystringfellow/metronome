@@ -665,16 +665,27 @@ Humans are a flag and an inbox, not a stage.
   not prove the stage was reached after the cutoff. The staged loop revisits PRs while a receipt
   can be owed and retries undurable receipts before issuing new ones.
   `route_paths: true` requires `route_command` and also opts into staged mode. The private router input
-  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON). A capped list is
+  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON),
+  accompanied by the base branch name, registered workstream, linked item ID, ref, effective owner
+  and source owner (empty when defaulted). Unlinked PRs have empty item and owner metadata. A missing
+  or changed base branch name on confirmation skips the PR; matching durable markers remain keyed
+  by the revision SHA pair, so retargeting to another branch at the same SHA may not trigger routing.
+  A capped list is
   marked truncated only when filenames remain. A short final page below `changedFiles` is incomplete
   even if it fits the byte cap exactly. An incomplete uncapped read, a failed or malformed
   page (including a duplicated filename), or a change to either head or base on the recheck skips
   the PR without carry.
   A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
-  with up to ten distinct teams, each with its own identity cutoff and configured stages. A report
+  with up to ten distinct teams, each with its own identity cutoff and configured stages, or an
+  explicit unroutable reason (1–256 UTF-8 bytes, with no surrounding whitespace, control characters,
+  Unicode line separators or run tokens). An explicit unroutable outcome records zero teams. A report
   that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
-  marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
-  team names; a matching marker without an owed reached stage avoids the files read and lookup.
+  marker or cursor state. The durable `pr_routed` fact stores the PR, revision pair and eligible
+  team names or an optional unroutable reason; a matching marker without an owed reached stage avoids the files read and lookup.
+  Loop health exposes up to 20 active unroutable PRs, with the last routed revision pair and reason.
+  A failed reroute retains the previous marker and shows its provenance while the loop is failing.
+  Observed close or merge removes the PR from the active preview. The board, CLI and
+  `GET /v1/team-notify/unroutable` page through overflow from durable state, within the discovery scope.
   Routing adds at most three file pages and one confirmation PR read per PR, with one shared router
   invocation per round that needs a lookup.
   Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly

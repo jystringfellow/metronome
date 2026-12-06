@@ -169,7 +169,8 @@ for chart checks and image upgrades.
   own optional `since`. Lookups page through up to 200 repos per round; failure stops the round
   without falling back to the file or moving the cursors. Optional `route_paths` (default false)
   requires `route_command` when true, permits multiple teams per PR based on changed paths, and
-  opts into staged mode. See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
+  opts into staged mode. Router input includes the base branch, workstream, item, ref and owner
+  metadata. See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
   is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`,
   `merge_ready`, then `merged` and/or `closed`. It defaults to `["ready"]`. `per_head` is a boolean
   (default false) for repeated `checks_green` and `review_ready` notices on new heads.
