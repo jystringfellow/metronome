@@ -330,8 +330,10 @@ pills and slices and asks as inset bordered list cards.
   intake abusively. Original authors unclaim, or maintainers remove offending held commands and re-intake.
 - `github publish --claim=comment` permits no project and writes only claim/unclaim and PR-link
   comments, never labels, assignments, Status or issue closure. Live comments govern repeat safety
-  across invocations, including resumed claims. Direct refs resolve in the configured repository;
-  paired sources also resolve unique legacy body refs across open and closed repository issues.
+  across invocations, including resumed claims. Failed reads or writes do not acknowledge the failed
+  transition; retries consult live history, including comments posted before a later failure.
+  Direct refs resolve in the configured repository; paired sources also resolve unique legacy body
+  refs across open and closed repository issues.
   Missing, ambiguous or cross-repository actionable refs fail the round. A supplied project is read-only
   ref context, without Status option validation. Standalone legacy refs need project or repository context.
   Directly adopted PR refs without a backing issue are skipped with a note and advance the cursor.

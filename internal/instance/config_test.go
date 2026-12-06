@@ -1798,7 +1798,7 @@ func TestGitHubCommentClaimConnector(t *testing.T) {
 						t.Fatal(resolved.StateMap)
 					}
 				}
-				if !slices.Equal(resolved.Intake.Command, intake) || !slices.Equal(resolved.Publish, publish) || resolved.Target != target || resolved.PublishTarget != publishTarget {
+				if !slices.Equal(resolved.Intake.Command, intake) || !slices.Equal(resolved.Publish, publish) || resolved.Target != target || resolved.PublishTarget != publishTarget || len(publish) > 0 && resolved.PublishRepo != "acme/app" || len(publish) == 0 && resolved.PublishRepo != "" {
 					t.Fatal(project, mode, resolved)
 				}
 				for key, value := range map[string]string{"repo": "other/app", "project": "other/3", "assignee": "other", "publish": "true"} {

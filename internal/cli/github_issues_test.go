@@ -436,6 +436,7 @@ func TestGitHubIssuesCommentIdentity(t *testing.T) {
 		{"foreign", []string{"--claim-comments", "--instance=b"}, "pat", "a", "a", 0, false},
 		{"assignee", []string{"--claim-comments", "--instance=a", "--assignee=PAT"}, "pat", "a", "", 0, false},
 		{"explicit login wins", []string{"--claim-comments", "--instance=a", "--assignee=other", "--claim-login=PAT"}, "pat", "a", "", 0, false},
+		{"explicit login only", []string{"--claim-comments", "--instance=a", "--claim-login=PAT"}, "pat", "a", "", 0, false},
 		{"different author", []string{"--claim-comments", "--instance=a", "--assignee=other"}, "pat", "a", "a@pat", 0, false},
 		{"automatic login", []string{"--claim-comments", "--instance=a"}, "PAT", "a", "", 1, false},
 		{"login failure", []string{"--claim-comments", "--instance=a"}, "PAT", "a", "", 1, true},
@@ -459,13 +460,20 @@ func TestGitHubIssuesCommentIdentity(t *testing.T) {
 					reads++
 					return []byte(fmt.Sprintf(`[{"body":"/metronome claim %s","user":{"login":%q}}]`, tc.instance, tc.author)), nil
 				default:
-					return []byte(`[{"number":1,"title":"Example","comments":1}]`), nil
+					return []byte(`[{"number":1,"title":"Example","comments":1},{"number":2,"title":"Another example","comments":1}]`), nil
 				}
 			}}
 			var out, notes bytes.Buffer
 			args := append([]string{"github", "issues", "--repo=acme/app", "--owner=pat"}, tc.flags...)
 			code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Issues: gh})
-			if users != tc.users || (reads != 0) != (len(tc.flags) > 0) {
+			wantReads := 0
+			if len(tc.flags) > 0 {
+				wantReads = 2
+				if tc.fail {
+					wantReads = 1
+				}
+			}
+			if users != tc.users || reads != wantReads {
 				t.Fatal(users, reads)
 			}
 			if tc.fail {
@@ -475,8 +483,13 @@ func TestGitHubIssuesCommentIdentity(t *testing.T) {
 				return
 			}
 			var req api.BacklogRequest
-			if err := json.Unmarshal(out.Bytes(), &req); code != 0 || err != nil || len(req.Items) != 1 || req.Items[0].ClaimedBy != tc.want {
+			if err := json.Unmarshal(out.Bytes(), &req); code != 0 || err != nil || len(req.Items) != 2 {
 				t.Fatal(code, out.String(), notes.String(), err)
+			}
+			for _, item := range req.Items {
+				if item.ClaimedBy != tc.want {
+					t.Fatal(item)
+				}
 			}
 		})
 	}
@@ -518,5 +531,27 @@ func TestGitHubCommentReadFailureAndCounts(t *testing.T) {
 				t.Fatal(code, reads, out.String(), notes.String())
 			}
 		})
+	}
+}
+
+func TestGitHubIssuesCombinesLabelAndCommentClaims(t *testing.T) {
+	gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		switch {
+		case args[1] == "graphql":
+			return []byte(noLinkedIssues), nil
+		case strings.Contains(args[len(args)-1], "/comments?"):
+			return []byte(`[{"body":"/metronome claim b","user":{"login":"other"}},{"body":"/metronome claim a","user":{"login":"PAT"}},{"body":"/metronome claim a","user":{"login":"Other"}}]`), nil
+		case args[1] == "--paginate":
+			return []byte(`[{"number":1,"title":"Example","comments":3,"labels":[{"name":"metronome:claimed:b"}],"assignees":[{"login":"human"}]}]`), nil
+		default:
+			t.Fatalf("unexpected gh request: %q", args)
+			return nil, nil
+		}
+	}}
+	var out, notes bytes.Buffer
+	code := cli.RunWithDeps(t.Context(), []string{"github", "issues", "--repo=acme/app", "--owner=pat", "--instance=a", "--assignee=pat", "--claim-comments"}, &out, &notes, cli.Deps{Issues: gh})
+	var req api.BacklogRequest
+	if err := json.Unmarshal(out.Bytes(), &req); code != 0 || err != nil || len(req.Items) != 1 || req.Items[0].ClaimedBy != "a@Other,b" || req.Items[0].Owner != "human" || req.Items[0].OwnerDefaulted {
+		t.Fatal(code, out.String(), notes.String(), err)
 	}
 }

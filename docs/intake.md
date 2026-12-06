@@ -239,9 +239,11 @@ claim login, or have a maintainer remove the held command.
 
 Comment publishing reads live comments on every invocation, posts no duplicate held claim, and
 releases only its own author's claim on `done`, `dropped` or paired `claim_released`. It makes no
-label, assignment, project Status or close calls, and preserves distinct PR-link comments. Direct
-`OWNER/NAME#N` refs work without a project. Stored pairs also resolve legacy `Metronome: REF`
-lines across all repository issues, including closed issues for release. Missing or ambiguous refs
+label, assignment, project Status or close calls, and preserves distinct PR-link comments. Failed
+reads or writes leave the transition pending. If a comment was posted before a later failure, the
+retry reads live history and does not post that held claim again. Direct `OWNER/NAME#N` refs work
+without a project. Stored pairs also resolve legacy `Metronome: REF` lines across all repository
+issues, including closed issues for release. Missing or ambiguous refs
 fail the round; standalone opaque refs require a project or a repository-scoped stored pair.
 Directly adopted PR refs without a backing issue are skipped with a note and do not block the cursor.
 

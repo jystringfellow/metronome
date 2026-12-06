@@ -1,8 +1,11 @@
 package github
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -69,5 +72,63 @@ func TestIssueCommentCount(t *testing.T) {
 	issues, err := ParseIssues([]byte(`[{"number":1,"comments":3},{"number":2,"comments":0},{"number":3}]`))
 	if err != nil || fmt.Sprint(issues[0].Comments, issues[1].Comments, issues[2].Comments) != "3 0 0" {
 		t.Fatal(issues, err)
+	}
+}
+
+func TestCommentClaimsIndependentHistories(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		want       []CommentClaim
+	}{
+		{"one author holds multiple instances", `[{"id":1,"body":"/metronome claim a","user":{"login":"pat"}},{"id":2,"body":"/metronome claim b","user":{"login":"pat"}},{"id":3,"body":"/metronome unclaim a","user":{"login":"other"}}]`, []CommentClaim{{"a", "pat"}, {"b", "pat"}}},
+		{"release only its instance", `[{"id":1,"body":"/metronome claim a","user":{"login":"pat"}},{"id":2,"body":"/metronome claim b","user":{"login":"pat"}},{"id":3,"body":"/metronome unclaim a","user":{"login":"PAT"}}]`, []CommentClaim{{"b", "pat"}}},
+		{"edits do not reorder commands", `[{"id":2,"body":"/metronome unclaim a","user":{"login":"pat"},"created_at":"2026-12-02T00:00:00Z"},{"id":1,"body":"/metronome claim a","user":{"login":"pat"},"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-03T00:00:00Z"}]`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseCommentClaims([]byte(tc.data))
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}
+
+func TestCommentClaimsPaginatedRequest(t *testing.T) {
+	comments := make([]map[string]any, 100)
+	for i := range comments {
+		comments[i] = map[string]any{"id": i + 1, "body": "prose"}
+	}
+	comments[0] = map[string]any{"id": 1, "body": "/metronome claim a", "user": map[string]string{"login": "pat"}}
+	first, err := json.Marshal(comments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	laterFailure := errors.New("second page unavailable")
+	for _, failure := range []bool{false, true} {
+		t.Run(fmt.Sprint("later failure=", failure), func(t *testing.T) {
+			calls := 0
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				calls++
+				if !slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/issues/7/comments?per_page=100"}) {
+					t.Fatal(args)
+				}
+				// gh owns pagination and can return partial stdout with a later-page error.
+				if failure {
+					return first, laterFailure
+				}
+				return append(slices.Clone(first), []byte(`[{"id":101,"body":"/metronome unclaim a","user":{"login":"pat"}},{"id":102,"body":"/metronome claim b","user":{"login":"other"}}]`)...), nil
+			}}
+			claims, err := gh.CommentClaims(t.Context(), "acme/app", 7)
+			if calls != 1 {
+				t.Fatal(calls)
+			}
+			if failure {
+				if err == nil || !strings.Contains(err.Error(), laterFailure.Error()) || len(claims) != 0 {
+					t.Fatal("partial snapshot accepted", claims, err)
+				}
+			} else if err != nil || !slices.Equal(claims, []CommentClaim{{"b", "other"}}) {
+				t.Fatal(claims, err)
+			}
+		})
 	}
 }
