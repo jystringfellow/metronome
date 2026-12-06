@@ -910,7 +910,9 @@ the publisher cancels every matching pending generation before any create. If su
 later page after a create was attempted, cancellation cannot undo that attempt: the child must be retired.
 Unbound superseded or pre-drain-canceled history has no child effects and does not report `child_missing`;
 parent ownership effects still apply. Execution records matching a retired marker are also no-ops for
-the child. Bound and ambiguous work drains normally before retirement runs in current-page record order.
+the child, and a visible retired marker clears stale lookup and missing-child issues while retaining
+rejected-State evidence from a tag-only retirement. Bound and ambiguous work drains normally before
+retirement runs in current-page record order.
 Retirement moves to mapped `dropped` State when mapped and swaps the active tag for
 `metronome:slice-retired:INSTANCE:SLICE_ID:gN`, preserving unrelated tags and never deleting a child.
 Failed retirement stays pending. An uncertain invisible create remains lookup-only retirement work with
@@ -927,13 +929,16 @@ that cleanup. Changing or removing `slice_type`/`--slice-type` leaves previously
 with active markers. `metronome_health.config` uses `METRONOME_PUBLISHER_CONFIG` when supplied (including
 explicit empty), otherwise the slice type; `tracked_refs`, local pruning and record filtering all use the
 same adoption sequence (zero for the original source), not the slice creation sequence. Equal or older
-departures leave retained work in place without repeatedly requesting idle housekeeping.
+departures leave retained work in place without repeatedly requesting idle housekeeping. Departed records
+are acknowledged without reading their ADO parents; deleted or inaccessible departed items cannot block
+live items. Deferred lookup retries preserve retirement `invalid_state` evidence when a retired marker appears.
 
 Pending and ambiguous operations plus retained issues share a 100-operation cap. At most 20 informational
 issues are stored; excess issues count in `issues_overflow`, and issues yield operation/byte space to durable
 work. Informational reports alone cannot cause `queue_full`. Every complete candidate state, including
-parent bookkeeping, completion keys and health, must fit 240 KiB before admitting external work. A durable
-pre-POST fence reserves either a binding or ambiguity outcome. The remaining 16 KiB under the 256 KiB
+parent bookkeeping, completion keys and health, must fit 240 KiB before admitting external work.
+String reservations compare their JSON-escaped byte lengths, including parent State and takeover baselines.
+A durable pre-POST fence reserves either a binding or ambiguity outcome. The remaining 16 KiB under the 256 KiB
 server limit is reserved for saturation diagnostics and completed progress. `queue_full` and `state_budget`
 are deliberate failure-isolation exceptions: the publisher saves completed progress, exits nonzero and
 holds the cursor, without dropping deferred creates or POSTing an overflowing create. A compact `failure`

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -27,6 +28,9 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 		return
 	}
 	az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if mode == "preflight" {
+			t.Fatal("preflight failure invoked az")
+		}
 		resource := args[slices.Index(args, "--resource")+1]
 		switch resource {
 		case "wiql":
@@ -54,6 +58,7 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 		options.TypeMapping = map[string]map[string]string{"Task": {"slice_created": "Invalid"}}
 	}
 	if err := az.Publish(t.Context(), options, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	os.Exit(0)
@@ -111,5 +116,32 @@ func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
 				t.Fatal("cursor", cursor)
 			}
 		})
+	}
+}
+
+func TestADOMirrorPreflightHoldsExternalCursor(t *testing.T) {
+	state := json.RawMessage(`{"items":{}}`)
+	batch := api.PublishBatch{Workstream: "default", Publisher: "ado", Cursor: 10, State: state,
+		Transitions: []flow.Transition{
+			{Seq: 11, ItemID: "I3", Ref: "AB#12", SliceID: "I3.1", PlanGen: 1, SliceCreatedSeq: 11, Transition: flow.TransitionSliceCreated},
+			{Seq: 12, ItemID: "I3", Ref: "AB#12", SliceID: "I3.2", SliceCreatedSeq: 12, Transition: flow.TransitionSliceCreated},
+		},
+	}
+	var out, notes bytes.Buffer
+	advances := 0
+	transport := publishHealthTransport(func(req *http.Request) (*http.Response, error) {
+		if !strings.HasSuffix(req.URL.Path, "/batch") {
+			advances++
+			t.Error("preflight failure attempted to advance publisher", req.URL.Path)
+		}
+		body, err := json.Marshal(batch)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, err
+	})
+	a := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: transport}}, out: &out, errOut: &notes}
+	err := a.publishRoute(t.Context(), "/publisher", "", "", 100,
+		[]string{os.Args[0], "-test.run=^TestADOMirrorHealthProcess$"},
+		publishOptions{sliceLifecycle: true, env: []string{"METRONOME_TEST_ADO_HEALTH=preflight"}})
+	if err == nil || !strings.Contains(err.Error(), "cursor stays at 10") || advances != 0 || !strings.Contains(notes.String(), "--slice-lifecycle") {
+		t.Fatal(err, advances, notes.String())
 	}
 }

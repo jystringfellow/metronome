@@ -151,7 +151,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	var ids []int
 	seen := map[int]bool{}
 	for _, r := range records {
-		if !p.state.completed(r) {
+		if !p.state.completed(r) && o.AdoptedAway[r.Ref] <= r.AdoptedSeq {
 			id := workItemID(r.Ref)
 			if id > 0 && !seen[id] {
 				ids = append(ids, id)
@@ -201,7 +201,10 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			}
 			takeover := !parentEntry.Taken && parentEntry.Assigned == "" && r.Takeover != nil && includesFold(o.TakeAssigned, r.Takeover.Assignee)
 			reserveString := func(old, next string) string {
-				if len(old) > len(next) {
+				// Admission uses serialized bytes, including JSON escapes.
+				oldJSON, _ := json.Marshal(old)
+				nextJSON, _ := json.Marshal(next)
+				if len(oldJSON) > len(nextJSON) {
 					return old
 				}
 				return next
@@ -309,7 +312,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 							return err
 						}
 					} else if retired {
-						// A retired marker is durable evidence that this generation is finished.
+						p.state.clearRetiredIssues(key)
 					} else if child.ID > 0 {
 						w.ID = child.ID
 						if err := p.update(w); err != nil {
@@ -433,7 +436,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 		delete(p.state.Pending, key)
 		delete(p.state.Ambiguous, key)
 		delete(p.state.Slices, key)
-		p.state.clearIssue(key, "")
+		p.state.clearRetiredIssues(key)
 		return nil
 	}
 	if child.ID > 0 {
@@ -693,7 +696,7 @@ func (p *slicePublisher) retire(w sliceWork, item WorkItem) error {
 	delete(p.state.Pending, w.key())
 	delete(p.state.Ambiguous, w.key())
 	if invalidRetirementState {
-		p.state.MetronomeHealth.Issues = slices.DeleteFunc(p.state.MetronomeHealth.Issues, func(i mirrorIssue) bool { return i.Key == w.key() && i.Code != "invalid_state" })
+		p.state.clearRetiredIssues(w.key())
 	} else {
 		p.state.clearIssue(w.key(), "")
 	}

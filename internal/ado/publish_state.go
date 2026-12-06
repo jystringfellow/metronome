@@ -170,6 +170,16 @@ func (s *publishState) clearIssue(key, code string) {
 	}
 	s.MetronomeHealth.Issues = slices.DeleteFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool { return (key == "" || i.Key == key) && (code == "" || i.Code == code) })
 }
+
+// Retired markers resolve retries but cannot erase a rejected retirement State.
+func (s *publishState) clearRetiredIssues(key string) {
+	if s.MetronomeHealth == nil {
+		return
+	}
+	s.MetronomeHealth.Issues = slices.DeleteFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool {
+		return i.Key == key && i.Code != "invalid_state"
+	})
+}
 func (s *publishState) issue(w sliceWork, code string, notes io.Writer) {
 	if notes != nil {
 		fmt.Fprintf(notes, "%s: slice %s: %s\n", w.Ref, w.SliceID, code)

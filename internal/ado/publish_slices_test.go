@@ -546,7 +546,7 @@ func TestMirrorHousekeepingAndIssueBound(t *testing.T) {
 	}
 }
 func TestMirrorMarkerConflictsAndActiveReplay(t *testing.T) {
-	for _, mode := range []string{"active", "duplicate", "wrong parent", "wrong type", "substring"} {
+	for _, mode := range []string{"active", "duplicate", "wrong parent", "wrong type", "wrong project", "substring"} {
 		t.Run(mode, func(t *testing.T) {
 			m := newMirrorServer(t)
 			o := mirrorOptions(t)
@@ -566,6 +566,8 @@ func TestMirrorMarkerConflictsAndActiveReplay(t *testing.T) {
 				m.items[101]["relations"] = []any{map[string]string{"rel": "System.LinkTypes.Hierarchy-Reverse", "url": "https://example.com/_apis/wit/workItems/13"}}
 			case "wrong type":
 				m.items[101]["fields"].(map[string]any)["System.WorkItemType"] = "Feature"
+			case "wrong project":
+				m.items[101]["fields"].(map[string]any)["System.TeamProject"] = "other"
 			case "substring":
 				m.items[101]["fields"].(map[string]any)["System.Tags"] = "metronome:slice:laptop-a:I3.1:g10"
 			}
@@ -580,7 +582,7 @@ func TestMirrorMarkerConflictsAndActiveReplay(t *testing.T) {
 			} else if m.posts != 1 {
 				t.Fatal(m.posts)
 			}
-			if mode == "wrong parent" || mode == "wrong type" || mode == "duplicate" {
+			if mode == "wrong parent" || mode == "wrong type" || mode == "wrong project" || mode == "duplicate" {
 				if len(s.MetronomeHealth.Issues) != 1 || len(s.Slices) != 0 || len(m.patches) != 0 {
 					t.Fatal(s, m.patches)
 				}

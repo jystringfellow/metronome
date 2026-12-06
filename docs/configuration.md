@@ -655,20 +655,25 @@ ADO. Changing or removing slice type or `METRONOME_PUBLISHER_CONFIG` clears loca
 previous children open with active markers. `METRONOME_PUBLISHER_ADOPTED_AWAY` names a JSON ref-to-sequence
 file for local departure pruning, including empty-input housekeeping. Tracked refs, pruning and record
 filtering share the adoption sequence watermark (zero for original-source work), preserving equality
-without requesting housekeeping forever. Health persists configuration,
+without requesting housekeeping forever. Departed records are acknowledged without fetching their ADO
+parents, so unavailable departed items do not block live items. Retired-marker lookups preserve rejected
+retirement-State evidence during deferred drains as well as direct lookups. Health persists configuration,
 tracked refs, pending work and fixed failures (`create_failed`, `create_ambiguous`, `create_forbidden`,
 `create_rate_limited`, `invalid_state`, `child_missing`, `ambiguous_marker`, `marker_elsewhere`,
 `lookup_failed`, `child_update_failed`, `retire_failed`) in loop summaries.
 
 Never-attempted creates superseded in the current page are canceled before draining; later-page
 supersession retires any attempted child. Unbound superseded or canceled history and retired-marker
-execution do not report `child_missing`; parent ownership effects still apply. Ambiguous creates remain
-lookup-only, including after send-back, and drain normally before current-page retirement runs in record order.
+execution do not report `child_missing`; a visible retired marker also clears stale lookup and missing-child
+issues while preserving rejected-State evidence from tag-only retirement. Parent ownership effects still
+apply. Ambiguous creates remain lookup-only, including after send-back, and drain normally before
+current-page retirement runs in record order.
 A 100-operation cap counts pending, ambiguous and retained issues, with at most 20 issues and overflow
 counted separately. Informational issues yield space rather than causing queue saturation. A 240 KiB
 active-plan/state ceiling reserves headroom below 256 KiB for `queue_full`/`state_budget` diagnostics and
 completed progress; saturation holds the cursor. Parent writes reserve both intermediate ownership
-checkpoints with prior completion keys and final completion state before PATCHing. Transient diagnostics are cleared before retrying a
+checkpoints with prior completion keys and final completion state before PATCHing, using JSON-escaped
+string sizes for the byte budget. Transient diagnostics are cleared before retrying a
 drain. Deferred work drains acknowledged updates before current-page records apply chronologically,
 and bound retries retain earlier PR links and titles alongside the latest State. A rejected dropped
 State can complete retirement through a tag-only PATCH while retaining its `invalid_state` health issue. Recover non-destructively by draining after a hold or

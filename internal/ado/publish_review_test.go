@@ -1,7 +1,9 @@
 package ado
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"slices"
@@ -512,5 +514,256 @@ func TestMirrorParentIntermediateCommitReservedBeforePatch(t *testing.T) {
 	}
 	if saved.Seq != s.Seq || !slices.Equal(saved.Completed, s.Completed) || saved.Items["AB#12"].Assigned != "" {
 		t.Fatal("previous durable progress changed", saved)
+	}
+}
+
+func TestMirrorParentReservationUsesSerializedStringSize(t *testing.T) {
+	m := newMirrorServer(t)
+	o := mirrorOptions(t)
+	r := mirrorRecord(1, 1, "slice_created")
+	s := runMirror(t, m, o, r)
+	oldState := strings.Repeat("x", 32)
+	o.Mapping["claimed"] = strings.Repeat("<", 8) // JSON escapes each rune as six bytes.
+	m.items[12]["fields"].(map[string]any)["System.State"] = oldState
+	s.Items["AB#12"] = publishedItem{State: oldState, Baseline: "metronome"}
+	s.Items["AB#13"] = publishedItem{Linked: []string{"padding"}}
+	event := flow.Transition{Seq: 2, ItemID: "I3", Ref: "AB#12", Transition: "claimed"}
+	// The old raw-length reservation fits, but the actual escaped State does not.
+	candidate := clonePublishState(s)
+	entry := candidate.Items["AB#12"]
+	entry.Assigned = o.Assignee
+	candidate.Items["AB#12"] = entry
+	candidate.complete(event)
+	candidate.health()
+	data, _ := json.Marshal(candidate)
+	padding := s.Items["AB#13"]
+	padding.Linked[0] = strings.Repeat("x", mirrorStateBudget-len(data)+len("padding")-2)
+	s.Items["AB#13"] = padding
+	storeMirrorState(t, o, s)
+	_, _, err := publishRound(t, m.az(), o, mirrorInput(event))
+	saved := mirrorState(t, o)
+	if err == nil || !strings.Contains(err.Error(), "state_budget") || len(m.patches[12]) != 0 {
+		t.Fatal("overflowing parent PATCH was not reserved", err, m.patches[12])
+	}
+	if saved.Seq != s.Seq || saved.Items["AB#12"].State != oldState || saved.Failure != "state_budget" {
+		t.Fatal("durable progress changed", saved)
+	}
+}
+
+func TestMirrorRetiredLookupClearsResolvedIssues(t *testing.T) {
+	m := newMirrorServer(t)
+	o := mirrorOptions(t)
+	r := mirrorRecord(1, 1, "slice_created")
+	runMirror(t, m, o, r)
+	runMirror(t, m, o, mirrorRecord(2, 1, "slice_superseded"))
+	m.hidden = true
+	s := runMirror(t, m, o, mirrorRecord(3, 1, "pr_open"))
+	if !hasMirrorIssue(s, workFor(r).key(), "child_missing") {
+		t.Fatal("expected missing-child observation during indexing lag", s)
+	}
+	s.issue(workFor(r), "invalid_state", nil)
+	storeMirrorState(t, o, s)
+	m.hidden = false
+	before := len(m.patches[101])
+	s = runMirror(t, m, o, mirrorRecord(4, 1, "pr_open"))
+	if hasMirrorIssue(s, workFor(r).key(), "child_missing") || !hasMirrorIssue(s, workFor(r).key(), "invalid_state") || m.posts != 1 || len(m.patches[101]) != before {
+		t.Fatal("retired marker did not resolve stale missing-child issue", s, m.posts)
+	}
+}
+
+func TestMirrorPreflightPreservesPendingAndCompletedProgress(t *testing.T) {
+	for _, completed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "late record before drain", true: "already completed record"}[completed], func(t *testing.T) {
+			m := newMirrorServer(t)
+			o := mirrorOptions(t)
+			s := mirrorState(t, o)
+			s.initMirror(o)
+			w := workFor(mirrorRecord(1, 1, "slice_created"))
+			w.Title = "Deferred child"
+			s.Pending[w.key()] = w
+			invalid := mirrorRecord(2, 2, "pr_open")
+			invalid.PlanGen = 0
+			if completed {
+				s.complete(invalid)
+			}
+			storeMirrorState(t, o, s)
+			before, _ := os.ReadFile(o.StateFile)
+			_, _, err := publishRound(t, m.az(), o, mirrorInput(mirrorRecord(1, 3, "slice_created"), invalid))
+			after, _ := os.ReadFile(o.StateFile)
+			if err == nil || !strings.Contains(err.Error(), "--slice-lifecycle") || m.calls != 0 || string(before) != string(after) {
+				t.Fatal("preflight changed progress or accessed ADO", err, m.calls, string(after))
+			}
+		})
+	}
+}
+
+func TestMirrorUnusableCreateResponseFencesRetries(t *testing.T) {
+	for _, response := range []string{"malformed JSON", "revision", "project", "type", "parent", "marker"} {
+		t.Run(response, func(t *testing.T) {
+			m := newMirrorServer(t)
+			o := mirrorOptions(t)
+			r := mirrorRecord(1, 1, "slice_created")
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				data, err := m.run(ctx, args...)
+				if err != nil || !slices.Contains(args, "workitems") || !slices.Contains(args, "POST") {
+					return data, err
+				}
+				if response == "malformed JSON" {
+					return []byte("{"), nil
+				}
+				var child map[string]any
+				if err := json.Unmarshal(data, &child); err != nil {
+					t.Fatal(err)
+				}
+				fields := child["fields"].(map[string]any)
+				switch response {
+				case "revision":
+					child["rev"] = 0
+				case "project":
+					fields["System.TeamProject"] = "other"
+				case "type":
+					fields["System.WorkItemType"] = "Feature"
+				case "parent":
+					child["relations"] = []any{}
+				case "marker":
+					fields["System.Tags"] = ""
+				}
+				return json.Marshal(child)
+			}}
+			if _, _, err := publishRound(t, az, o, mirrorInput(r)); err != nil {
+				t.Fatal(err)
+			}
+			s := mirrorState(t, o)
+			if len(s.Ambiguous) != 1 || len(s.Slices) != 0 || !hasMirrorIssue(s, workFor(r).key(), "create_ambiguous") {
+				t.Fatal("unusable response was not fenced", s)
+			}
+			m.hidden = true
+			s = runMirror(t, m, o, r)
+			if m.posts != 1 || len(s.Ambiguous) != 1 {
+				t.Fatal("absent marker authorized another POST", m.posts, s)
+			}
+			m.hidden = false
+			s = runMirror(t, m, o, r)
+			if m.posts != 1 || len(s.Ambiguous) != 0 || len(s.Slices) != 1 || hasMirrorIssue(s, workFor(r).key(), "create_ambiguous") {
+				t.Fatal("visible child did not reconcile", m.posts, s)
+			}
+		})
+	}
+}
+
+func TestMirrorMappedRunReleaseKeepsOwnershipOnParent(t *testing.T) {
+	m := newMirrorServer(t)
+	o := mirrorOptions(t)
+	o.TypeMapping["Task"][flow.TransitionClaimReleased] = "Done"
+	r := mirrorRecord(1, 1, "slice_created")
+	s := runMirror(t, m, o, r, mirrorRecord(2, 1, "claimed"))
+	id := s.Slices[workFor(r).key()].ID
+	runMirror(t, m, o, mirrorRecord(3, 1, flow.TransitionClaimReleased))
+	parent := m.items[12]["fields"].(map[string]any)
+	child := m.items[id]["fields"].(map[string]any)
+	if parent["System.Tags"] != "" || parent["System.AssignedTo"] != nil || child["System.State"] != "Done" {
+		t.Fatal(parent, child)
+	}
+	if child["System.AssignedTo"] != nil || !strings.Contains(child["System.Tags"].(string), "metronome:slice:") {
+		t.Fatal("child inherited parent ownership effects", child)
+	}
+}
+
+func TestMirrorRetiredDrainPreservesInvalidStateEvidence(t *testing.T) {
+	m := newMirrorServer(t)
+	o := mirrorOptions(t)
+	created := mirrorRecord(1, 1, "slice_created")
+	runMirror(t, m, o, created)
+	o.TypeMapping["Task"]["dropped"] = "Invalid"
+	m.invalid = true
+	s := runMirror(t, m, o, mirrorRecord(2, 1, "slice_superseded"))
+	key := workFor(created).key()
+	if len(s.Slices)+len(s.Pending) != 0 || !hasMirrorIssue(s, key, "invalid_state") {
+		t.Fatal("tag-only retirement did not preserve rejected State", s)
+	}
+	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "wiql") {
+			return nil, errors.New("lookup unavailable")
+		}
+		return m.run(ctx, args...)
+	}}
+	if _, _, err := publishRound(t, az, o, mirrorInput(mirrorRecord(3, 1, "pr_open"))); err != nil {
+		t.Fatal(err)
+	}
+	s = mirrorState(t, o)
+	if len(s.Pending) != 1 || !s.Pending[key].LookupOnly || !hasMirrorIssue(s, key, "lookup_failed") || !hasMirrorIssue(s, key, "invalid_state") {
+		t.Fatal("lookup failure did not retain retirement evidence and retry", s)
+	}
+	before := len(m.patches[101])
+	s = runMirror(t, m, o)
+	if len(s.Pending)+len(s.Ambiguous)+len(s.Slices) != 0 || !hasMirrorIssue(s, key, "invalid_state") || hasMirrorIssue(s, key, "lookup_failed") {
+		t.Fatal("retired-marker drain erased rejected State or retained resolved work", s)
+	}
+	if m.posts != 1 || len(m.patches[101]) != before {
+		t.Fatal("retired-marker drain wrote to ADO", m.posts, m.patches[101])
+	}
+}
+
+func TestMirrorDepartedRecordsAreNotFetched(t *testing.T) {
+	for _, withLive := range []bool{false, true} {
+		t.Run(map[bool]string{false: "departed only", true: "departed and live"}[withLive], func(t *testing.T) {
+			m := newMirrorServer(t)
+			o := mirrorOptions(t)
+			departed := mirrorRecord(11, 1, "slice_created")
+			departed.AdoptedSeq = 5
+			departed.SliceCreatedSeq = 11
+			s := mirrorState(t, o)
+			s.initMirror(o)
+			w := workFor(departed)
+			s.Pending[w.key()] = w
+			s.Items[departed.Ref] = publishedItem{AdoptedSeq: 5}
+			s.issue(w, "create_failed", nil)
+			storeMirrorState(t, o, s)
+			o.AdoptedAway = map[string]int64{departed.Ref: 10}
+			delete(m.items, 12) // A departed parent may no longer exist or be readable.
+			calls, departedReads := 0, 0
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				calls++
+				if slices.Contains(args, "workitemsbatch") {
+					file := args[slices.Index(args, "--in-file")+1]
+					data, err := os.ReadFile(file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var body struct{ IDs []int }
+					if err := json.Unmarshal(data, &body); err != nil {
+						t.Fatal(err)
+					}
+					if slices.Contains(body.IDs, 12) {
+						departedReads++
+						return nil, errors.New("departed parent is unavailable")
+					}
+				}
+				return m.run(ctx, args...)
+			}}
+			records := []flow.Transition{departed}
+			if withLive {
+				live := mirrorRecord(12, 1, "slice_created")
+				live.Ref, live.ItemID, live.SliceID = "AB#13", "I4", "I4.1"
+				records = append(records, live)
+			}
+			if _, _, err := publishRound(t, az, o, mirrorInput(records...)); err != nil {
+				t.Fatal("departed record blocked publishing", err)
+			}
+			s = mirrorState(t, o)
+			if departedReads != 0 || (!withLive && calls != 0) {
+				t.Fatal("departed parent was fetched", departedReads, calls)
+			}
+			if !s.completed(departed) || len(s.Pending)+len(s.Ambiguous) != 0 || len(s.Items) != 0 {
+				t.Fatal("departed work was not acknowledged and pruned", s)
+			}
+			if withLive {
+				if m.posts != 1 || len(s.Slices) != 1 || !s.completed(records[1]) || len(s.MetronomeHealth.TrackedRefs) != 1 {
+					t.Fatal("live work did not publish independently", s, m.posts)
+				}
+			} else if m.posts != 0 || len(s.Slices) != 0 || s.MetronomeHealth != nil {
+				t.Fatal("departed-only batch retained tracking or created a child", s, m.posts)
+			}
+		})
 	}
 }

@@ -291,6 +291,8 @@ pills and slices and asks as inset bordered list cards.
   ADO tags and children grow over time. Completed retirements, item done/drop and adopted-away departures
   prune local work; a newly rejected retirement State remains a health issue after tag-only retirement.
   Tracking, departure pruning and record filtering consistently use adoption sequence, not slice creation.
+  Departed records are acknowledged without fetching their parents, so unavailable departed items do not
+  block live work. Both direct and deferred retired-marker lookups preserve rejected-State evidence.
   Deferred work drains previously acknowledged updates before current-page records apply chronologically;
   bound retries retain all coalesced State/title/PR updates. Transient saturation diagnostics are removed
   before retrying a drain so diagnostic headroom cannot prevent space-freeing progress. Changing/removing slice type or configuration clears local mirroring, leaving previous
@@ -299,7 +301,9 @@ pills and slices and asks as inset bordered list cards.
   ambiguous and retained issues share a 100-operation cap; at most 20 issues are retained, with overflow
   counted and informational issues yielding space. Whole state, including Items/Completed/health and both
   possible create outcomes, is checked against 240 KiB before external work. Parent ownership reservations
-  cover both the intermediate checkpoint with old completion keys and the final completed record. Saturation saves completed
+  cover both the intermediate checkpoint with old completion keys and the final completed record,
+  comparing string sizes after JSON escaping. A retired-marker lookup clears stale lookup and missing-child
+  issues while preserving rejected-State evidence from a tag-only retirement. Saturation saves completed
   progress and queue_full/state_budget within the 256 KiB limit and exits nonzero with cursor held. Drain
   queues or prune multiple departed items before replay for non-destructive recovery; removing slice type
   destructively discards mirroring on the blocked page. The single-sequence/irreducible active-set ceiling
