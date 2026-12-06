@@ -25,6 +25,8 @@ func (l Limits) readyRefillBelow(readyLimit int) int {
 }
 
 type Config struct {
+	// CriteriaSyncActor is the resolved configured GitHub poller identity only.
+	CriteriaSyncActor  string              `json:"-"`
 	Forks              map[string]string   `json:"-"`
 	WorkstreamDefaults WorkstreamDefaults  `json:"-"`
 	Operators          []string            `json:"-"`

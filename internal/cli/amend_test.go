@@ -19,6 +19,7 @@ func ownerProposedAmend(t *testing.T) (*env, string, string) {
 	env := mcpDecisionPlan(t)
 	baseline := strconv.FormatInt(env.board().Items[0].ProposalRevision, 10)
 	env.ok("pat", "plan", "approve", "I1")
+	env.ok("pat", "criteria", "revise", "I1.1", "--revision", "0", "--reason", "clarified format", "--criterion", "owner criterion")
 	env.ok("pat", "plan", "decide", "I1", "--revision", baseline, "--decide", "2=JSON")
 	if got := env.board().Items[0]; got.Decisions[1].Answer != "JSON" || got.Amend == nil {
 		t.Fatal(got)
@@ -98,7 +99,12 @@ func TestAmendFencingMCP(t *testing.T) {
 		env.ok("pat", "plan", "propose", "I1", "--approver", "sam", "--slices", patch)
 		named := startMCPWith(t, env.deps(), mcpClientOptions{
 			caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}},
-			elicit: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			elicit: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				for _, text := range []string{"Warning:", "I1.1 criteria revision 1", "pat", "clarified format", "owner criterion", "Proposed criteria:"} {
+					if !strings.Contains(req.Params.Message, text) {
+						t.Errorf("confirmation missing %q: %s", text, req.Params.Message)
+					}
+				}
 				return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
 			},
 		}, mcpArgs("sam", "--write")...)

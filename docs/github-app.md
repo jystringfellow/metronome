@@ -163,12 +163,23 @@ Owner-only `criteria revise` records criteria and pending PR work in Metronome; 
 Configured-fork PRs must first match the recorded upstream repository, PR number and pinned fork head.
 It waits for complete activity and a known viewer before modifying anything. An intact Metronome-generated
 criteria block is rewritten; adopted PRs and hand-edited bodies remain untouched. Each revision receives
-one viewer-marker-idempotent comment with its criteria, actor and reason. Source marker text is escaped,
-and these comments are excluded from rework. Failed tracker acknowledgements reuse existing comments;
+one viewer-marker-idempotent comment with its criteria and fenced actor and reason. Rendered source text
+is bounded, including for historical oversized revisions, so it fits GitHub comments without sending
+mentions. Source marker text is escaped, and these comments are excluded from rework. Failed tracker acknowledgements reuse existing comments;
 newer revisions arriving during synchronization remain pending. Merge/drop clear pending work.
 
 PR body updates require Pull requests: write; revision comments use the same documented permissions as
 review conversation replies. Live installation permission behavior remains **Unverified**. Missing reads,
-capabilities or failed writes leave work pending and appear in poll diagnostics. A revision changes only
+capabilities or failed writes leave work pending and appear in poll diagnostics. Revision comments are
+still delivered when a body read/write fails or the editor is unavailable. After recovery the poller
+reuses the comment, retries body synchronization and acknowledges; it never records a failed body
+operation as synchronized. Adopted bodies and successfully read hand-edited bodies can complete with
+comments alone. Exact generated-section matching preserves bytes: GitHub web edits that introduce CRLF
+line endings can cause comment-only synchronization without editing the body.
+
+`POST /v1/github/criteria-synced` requires a configured instance operator or the resolved `github_poll`
+actor; other service actors, item/workstream owners without that role, and run tokens cannot acknowledge.
+A standalone poller must use an operator identity when no `github_poll` actor is configured. Existing
+signed-in actor-header checks still apply, including on retries. A revision changes only
 criteria, unlike a plan amend; it preserves slice status and approval. Merge asks show when their raised
 revision is out of date, and prepared MCP merge confirmations must be renewed after an edit.

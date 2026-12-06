@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -422,6 +423,7 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 	open := func() *flow.Engine {
 		cfg := flow.DefaultConfig()
 		cfg.Forks = map[string]string{"acme/app": "example/app"}
+		cfg.CriteriaSyncActor = "github"
 		e, err := flow.NewEngine(ctx, cfg, storage, func() time.Time { return now })
 		if err != nil {
 			t.Fatal(err)
@@ -535,6 +537,7 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 	c, _ := flow.PlanClaimFrom(claim)
 	patch := []flow.SliceSpec{{Replaces: 1, Title: "JSON", Repo: "acme/app", Criteria: []string{"amended"}}}
 	must(eng.ProposePlanForRun(ctx, "planner", "", c.RunID, "I1", patch))
+	checkpoint()
 	eng.View(func(s *flow.State) { revision = s.Items["I1"].Amend.Revision })
 	must(eng.ApprovePlanAtRevision(ctx, "pat", "", "I1", nil, &revision))
 	checkpoint()
@@ -599,6 +602,36 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 		flag := s.FlagView(s.Flags[it.ReleaseSignoff])
 		if it.CriteriaRevision != 1 || flag.CriteriaRevision != 1 {
 			t.Fatal(it, flag)
+		}
+	})
+
+	// Owner edits preceding an amend proposal must remain visible to its approver,
+	// including after reopening each backend.
+	must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "acme#2", Title: "Example amend", Owner: "pat", PredictedTier: &tier}}))
+	must(eng.StartPlan(ctx, "planner", "", "", "I2"))
+	must(eng.ProposePlanWithDecisions(ctx, "planner", "", "I2", specs, []flow.PlanDecision{{Question: "Format?", Assumed: "text", Affects: []int{1}}}, ""))
+	must(eng.ApprovePlan(ctx, "pat", "", "I2", nil))
+	revise("I2.1", 0, "owner criterion")
+	eng.View(func(s *flow.State) { revision = s.Items["I2"].DecisionRevision })
+	must(eng.DecidePlan(ctx, "pat", "", "I2", &revision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
+	amendClaim := must(eng.ClaimPlan(ctx, "planner", "", "planner", "", "I2"))
+	amendRun, _ := flow.PlanClaimFrom(amendClaim)
+	must(eng.ProposePlanForRun(ctx, "planner", "", amendRun.RunID, "I2", patch))
+	checkpoint()
+	eng.View(func(s *flow.State) {
+		found := false
+		for _, f := range s.Flags {
+			if !f.Closed && f.Subject.ID == "I2" && f.Ask == flow.AskApprove {
+				found = true
+				for _, text := range []string{"Warning:", "I2.1 criteria revision 1", "pat", "owner criterion", "amended"} {
+					if !strings.Contains(f.Question, text) {
+						t.Fatalf("replayed amend warning missing %q: %s", text, f.Question)
+					}
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing replayed amend approval ask")
 		}
 	})
 }

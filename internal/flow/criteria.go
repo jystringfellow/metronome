@@ -13,6 +13,10 @@ import (
 const (
 	EvCriteriaRevised  = "criteria_revised"
 	EvCriteriaPRSynced = "criteria_pr_synced"
+
+	// Revision input limits count Unicode code points, before GitHub escaping.
+	MaxCriteriaReasonRunes = 2000
+	MaxCriterionRunes      = 1000
 )
 
 // CriteriaMetadata describes the current criteria and their ordered change history.
@@ -92,9 +96,15 @@ func ValidateCriteriaRevision(req ReviseCriteriaRequest) error {
 		if strings.TrimSpace(text) == "" || !validCriteriaText(text) {
 			return fail(CodeInvalid, "criteria must be nonblank UTF-8 text without credentials or control characters")
 		}
+		if utf8.RuneCountInString(text) > MaxCriterionRunes {
+			return fail(CodeInvalid, "each criterion must be at most %d characters", MaxCriterionRunes)
+		}
 	}
 	if strings.TrimSpace(req.Reason) == "" || !validCriteriaText(req.Reason) {
 		return fail(CodeInvalid, "a nonblank UTF-8 reason without credentials or control characters is required")
+	}
+	if utf8.RuneCountInString(req.Reason) > MaxCriteriaReasonRunes {
+		return fail(CodeInvalid, "reason must be at most %d characters", MaxCriteriaReasonRunes)
 	}
 	return nil
 }
@@ -169,7 +179,21 @@ func (e *Engine) CriteriaPRSynced(ctx context.Context, actor, requestID string, 
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "run credentials cannot acknowledge criteria sync")
 	}
-	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	authorize := func(who string) error {
+		if who == "" || (!e.cfg.isOperator(who) && who != e.cfg.CriteriaSyncActor) {
+			return fail(CodeForbidden, "only an operator or the configured GitHub poller can acknowledge criteria sync")
+		}
+		return nil
+	}
+	if err := authorize(actor); err != nil {
+		return Result{}, err
+	}
+	res, err := e.executeLocked(ctx, actor, requestID, func(d *decider) error {
+		if err := authorize(d.actor); err != nil {
+			return err
+		}
 		sl := d.s.Slices[req.SliceID]
 		if sl == nil {
 			return errUnknown("slice", req.SliceID)

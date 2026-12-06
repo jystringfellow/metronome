@@ -21,6 +21,8 @@ import (
 func TestCriteriaCLI(t *testing.T) {
 	e := newBriefEnv(t)
 	for _, args := range [][]string{
+		{"criteria", "revise", "I1.1", "--revision", "0", "--reason", strings.Repeat("界", 2001), "--criterion", "new"},
+		{"criteria", "revise", "I1.1", "--revision", "0", "--reason", "correct", "--criterion", strings.Repeat("界", 1001)},
 		{"criteria", "revise", "I1.1", "--reason", "correct", "--criterion", "new"},
 		{"criteria", "revise", "I1.1", "--revision", "-1", "--reason", "correct", "--criterion", "new"},
 	} {
@@ -94,6 +96,8 @@ func TestCriteriaCLIRejectsInvalidFiles(t *testing.T) {
 
 func TestMCPCriteriaRevision(t *testing.T) {
 	for _, test := range []itemWriteTest{
+		{tool: "revise_criteria", args: map[string]any{"target": "I1.1", "revision": 0, "criteria": []string{"new"}, "reason": strings.Repeat("界", 2001)}, noForm: true},
+		{tool: "revise_criteria", args: map[string]any{"target": "I1.1", "revision": 0, "criteria": []string{strings.Repeat("界", 1001)}, "reason": "correct"}, noForm: true},
 		{tool: "revise_criteria", path: "/v1/criteria/revise", body: `{"target":{"kind":"slice","id":"I1.1"},"criteria":["new criterion"],"reason":"correction","revision":0}`, status: "criteria_revised", args: map[string]any{"target": "I1.1", "revision": 0, "criteria": []string{"new criterion"}, "reason": "correction"}, shown: []string{"new criterion", "correction", "revision 0"}},
 		{tool: "revise_criteria", actor: "operator", args: map[string]any{"target": "I1.1", "revision": 0, "criteria": []string{"new criterion"}, "reason": "correction"}, forbidden: true, noForm: true},
 	} {

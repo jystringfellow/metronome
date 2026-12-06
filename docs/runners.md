@@ -1935,7 +1935,8 @@ metronome criteria revise I1 --revision 0 --reason 'Clarify verification' --file
 Files accept a JSON string array when starting with `[`, otherwise nonempty lines with optional `- `
 bullet prefixes. Invalid JSON or malformed UTF-8 in either file format fails before sending the edit.
 Empty criteria lists are permitted. There are at most 50 nonblank criteria, with valid UTF-8, no controls except newline/tab, and no run credentials. Reasons are nonblank
-and valid UTF-8. Malformed UTF-8 in the HTTP request is rejected with 400 before decoding; it never
+and valid UTF-8. Each criterion is limited to 1,000 Unicode code points and the reason to 2,000.
+Malformed UTF-8 in the HTTP request is rejected with 400 before decoding; it never
 gets replaced with different text or recorded as a revision.
 Stale revisions return 409; non-owners return 403. Identical current criteria write nothing. Real edits
 write `criteria_revised`, increment the revision and retain prior criteria, actor, time and reason.
@@ -1953,7 +1954,8 @@ hold and revision before writing. Changed details require a new confirmation. Ru
 
 Issued `$METRONOME_BRIEF` files are never rewritten. Renewal/progress (`report`, runner renewal, MCP
 `renew`/`report`) and immediate submit or run ask return a drift notice and `criteria_revision` when newer
-criteria exist, even without an intervening heartbeat. Runner renewal prints each observed revision once.
+criteria exist, even without an intervening heartbeat. Every response retains this warning so another
+caller cannot consume it. Runner renewal prints each observed revision once.
 Read MCP `get_brief` or `GET /v1/runs/{id}/brief` for current criteria and attribution. New rework claims
 use that context. `run --open-pr` fetches the live brief through its parent credentials before creating
 the PR, so post-claim revisions appear in its body. For configured forks, the PR still targets upstream
@@ -1964,7 +1966,14 @@ Replacing the recorded PR resets sync state and queues the active generation's o
 Only intact generated criteria sections are rewritten. Adopted or hand-edited bodies stay untouched;
 revision comments include criteria, actor and reason. Complete activity reads and viewer-authored markers
 make retries idempotent, including after a failed tracker acknowledgement. These notices never start
-rework. `status`, board JSON, events, MCP `get_item` and `get_brief` show revision/history and pending sync.
+rework. Actor and reason are fenced and rendered notices are bounded, including for historical oversized
+revisions. Failed body reads/writes or a missing editor still permit comments; pending state and diagnostics
+remain until body synchronization succeeds. Recovery reuses existing comments. Adopted or successfully
+read hand-edited bodies can acknowledge comments alone. Matching preserves exact bytes; GitHub web edits
+introducing CRLF can leave the body untouched with comment-only synchronization.
+Acknowledgements require an operator or the configured `github_poll` actor. Standalone pollers without
+that configured actor must use an operator identity.
+`status`, board JSON, events, MCP `get_item` and `get_brief` show revision/history and pending sync.
 Merge asks show raised/current revisions and whether they are out of date. Human-confirmed MCP
 `merge_pr` is the manual merge path. A criteria edit invalidates its prepared confirmation; prepare
 again to review current criteria and obtain fresh confirmation. Owners request rework through the
@@ -1972,7 +1981,9 @@ normal review flow when needed.
 
 Revised item criteria carry into release briefs, verify asks and confirmed MCP `sign_off_release`.
 Source intake reports disagreement without overwriting owner revisions. Approved criteria-changing
-amends advance revisions and record amend history, clearing current owner-edit attribution. Send-back
+amends advance revisions and record amend history, clearing current owner-edit attribution. The approval
+ask and MCP amend confirmation warn when a replacement changes owner-revised criteria, displaying the
+current revision, owner/reason and proposed criteria. Send-back
 retains item and withdrawn slice history; reused slice IDs receive newer revisions on replacement approval.
 
 ## See also

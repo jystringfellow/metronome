@@ -282,6 +282,11 @@ func (d *decider) proposeAmend(it *Item, patch []SliceSpec, decisions []PlanDeci
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "superseded by an amend proposal")
 	d.emit(EvAmendProposed, planProposed{ItemID: it.ID, Slices: patch, Approver: approver, Source: source, RunID: runID})
 	question := fmt.Sprintf("Approve the amend for %s (affected positions %v)? Use the amend revision from the board or my_inbox to approve or decline.", it.Title, it.Amend.Affected)
+	for _, spec := range patch {
+		if spec.Replaces > 0 {
+			question += d.s.Slices[it.Slices[spec.Replaces-1]].CriteriaReplacementWarning(spec.Criteria)
+		}
+	}
 	if source == proposalClaimant && d.actor == it.Owner {
 		question += " The owner proposed without a run token and cannot approve or decline it. To name another approver, submit it with plan propose --approver."
 	}
@@ -448,4 +453,14 @@ func (s *State) applyAmendPatch(it *Item, e Event) {
 			}
 		}
 	}
+}
+
+// CriteriaReplacementWarning makes intentional replacement of owner edits visible
+// in both the persisted amend approval ask and interactive confirmations.
+func (sl *Slice) CriteriaReplacementWarning(criteria []string) string {
+	if sl.CriteriaRevisedBy == "" || slices.Equal(sl.Criteria, criteria) {
+		return ""
+	}
+	return fmt.Sprintf("\nWarning: amend replaces %s criteria revision %d, revised by %q (reason: %q). Current criteria: %q. Proposed criteria: %q.",
+		sl.ID, sl.CriteriaRevision, sl.CriteriaRevisedBy, sl.CriteriaRevisedReason, sl.Criteria, criteria)
 }

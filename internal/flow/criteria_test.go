@@ -203,6 +203,26 @@ func TestCriteriaAmendAndReplan(t *testing.T) {
 	patch := amendPatch()
 	patch[0].Criteria = []string{"amended criterion"}
 	h.ok(h.eng.ProposePlanForRun(ctx(), "planner", "", claim.RunID, "I1", patch))
+	checkWarning := func(eng *flow.Engine) {
+		eng.View(func(s *flow.State) {
+			found := false
+			for _, f := range s.Flags {
+				if !f.Closed && f.Ask == flow.AskApprove {
+					found = true
+					for _, text := range []string{"Warning:", "I1.1 criteria revision 1", "pat", "correct the requirement", "owner criterion", "amended criterion"} {
+						if !strings.Contains(f.Question, text) {
+							t.Fatalf("missing %q: %s", text, f.Question)
+						}
+					}
+				}
+			}
+			if !found {
+				t.Fatal("missing amend approval ask")
+			}
+		})
+	}
+	checkWarning(h.eng)
+	checkWarning(h.reload())
 	rev := h.item("I1").Amend.Revision
 	h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, &rev))
 	sl := h.slice("I1.1")
@@ -556,5 +576,99 @@ func TestCriteriaSliceViewOwnsPRAndSyncHistory(t *testing.T) {
 	})
 	if got := h.slice("I1.1"); !reflect.DeepEqual(got, before) {
 		t.Fatal("slice view aliases engine state", got, before)
+	}
+}
+
+func TestCriteriaRevisionTextBounds(t *testing.T) {
+	for _, target := range []string{"I1", "I1.1"} {
+		for _, char := range []string{"x", "界"} {
+			for _, field := range []string{"reason", "criterion"} {
+				t.Run(target+char+field, func(t *testing.T) {
+					h := newHarness(t, nil)
+					h.backlog(1)
+					h.approvedItem("I1", 1)
+					h.ok(h.eng.PROpened(ctx(), "github", "", "I1.1", "acme/app", 7, "abc"))
+					req := criteriaRequest(target, 0, "new")
+					limit := flow.MaxCriterionRunes
+					if field == "reason" {
+						limit = flow.MaxCriteriaReasonRunes
+						req.Reason = strings.Repeat(char, limit+1)
+					} else {
+						req.Criteria = []string{strings.Repeat(char, limit+1)}
+					}
+					before := h.eng.LastSeq()
+					oldSlice, oldItem := h.slice("I1.1"), h.item("I1")
+					_, err := h.eng.ReviseCriteria(ctx(), "pat", "bounded", req)
+					wantCode(t, err, flow.CodeInvalid)
+					if before != h.eng.LastSeq() || !reflect.DeepEqual(oldSlice, h.slice("I1.1")) || !reflect.DeepEqual(oldItem, h.item("I1")) {
+						t.Fatal("refused edit changed criteria state")
+					}
+					if field == "reason" {
+						req.Reason = strings.Repeat(char, limit)
+					} else {
+						req.Criteria = []string{strings.Repeat(char, limit)}
+					}
+					h.ok(h.eng.ReviseCriteria(ctx(), "pat", "bounded", req))
+				})
+			}
+		}
+	}
+}
+
+func TestCriteriaSyncAuthorization(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.CriteriaSyncActor = "poller"
+		cfg.ServiceActors = map[string]bool{"intake": true}
+	})
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.ok(h.eng.Claim(ctx(), "runner", "", "runner", "", "I1.1"))
+	grant, err := h.eng.RunGrant(claim.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ok(h.eng.PROpened(ctx(), "github", "", "I1.1", "acme/app", 7, "abc"))
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest("I1.1", 0, "new")))
+	req := flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 1, CommentID: "reviewer-comment"}
+	before := h.slice("I1.1")
+	for _, who := range []string{"pat", "outsider", "github", "intake", ""} {
+		_, err := h.eng.CriteriaPRSynced(ctx(), who, "ack", req)
+		wantCode(t, err, flow.CodeForbidden)
+		if !reflect.DeepEqual(before, h.slice("I1.1")) {
+			t.Fatal("unauthorized ack changed pending work")
+		}
+	}
+	_, err = h.eng.CriteriaPRSynced(flow.WithRunGrant(ctx(), grant), "operator", "ack", req)
+	wantCode(t, err, flow.CodeForbidden)
+	req.CommentID = "notice"
+	h.ok(h.eng.CriteriaPRSynced(ctx(), "poller", "ack", req))
+	if r := h.ok(h.eng.CriteriaPRSynced(ctx(), "poller", "ack", req)); !r.Duplicate {
+		t.Fatal(r)
+	}
+	changed := req
+	changed.CommentID = "different"
+	_, err = h.eng.CriteriaPRSynced(ctx(), "poller", "ack", changed)
+	wantCode(t, err, flow.CodeConflict)
+	_, err = h.eng.CriteriaPRSynced(ctx(), "pat", "ack", req)
+	wantCode(t, err, flow.CodeForbidden)
+	// Revocation applies even to an exact retry after replay.
+	h.cfg.CriteriaSyncActor = ""
+	h.eng = h.reload()
+	_, err = h.eng.CriteriaPRSynced(ctx(), "poller", "ack", req)
+	wantCode(t, err, flow.CodeForbidden)
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest("I1.1", 1, "newer")))
+	req.Revision = 2
+	h.ok(h.eng.CriteriaPRSynced(ctx(), "operator", "", req))
+}
+
+func TestCriteriaSyncRequiresExplicitConfiguration(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.CriteriaSyncActor = ""
+		cfg.Operators = nil
+		cfg.ServiceActors = map[string]bool{"github": true}
+	})
+	for _, who := range []string{"github", "operator", "pat", ""} {
+		_, err := h.eng.CriteriaPRSynced(ctx(), who, "", flow.CriteriaPRSyncedRequest{})
+		wantCode(t, err, flow.CodeForbidden)
 	}
 }

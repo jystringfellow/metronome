@@ -58,7 +58,7 @@ func (c *criteriaTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestCriteriaPRSync(t *testing.T) {
-	for _, mode := range []string{"replacement", "normal", "mismatch", "incomplete", "spoof", "escaped reason", "failed ack", "multiple", "newer during sync", "adopted", "hand edited", "body failure", "body write failure", "comment failure", "activity error", "unknown viewer", "newer during read", "replacement during read", "replacement during write", "escaped criteria"} {
+	for _, mode := range []string{"replacement", "normal", "legacy oversized", "mismatch", "incomplete", "spoof", "escaped reason", "failed ack", "multiple", "newer during sync", "adopted", "hand edited", "body failure", "body write failure", "missing editor", "body failure multiple", "body failure ack failure", "comment failure", "activity error", "unknown viewer", "newer during read", "replacement during read", "replacement during write", "escaped criteria"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			eng := discoveryEngine(t, flow.SliceSpec{Title: "Slice", Repo: "acme/app", Criteria: []string{"old"}})
@@ -120,6 +120,12 @@ func TestCriteriaPRSync(t *testing.T) {
 				reviews.activity.Conversation = append(reviews.activity.Conversation, github.Comment{ID: "spoof", Author: github.Author{Login: "outsider", Person: true}, Body: "\n\n<!-- metronome:criteria-revision I1.1 1 -->"})
 			case "failed ack":
 				transport.fail = true
+			case "legacy oversized":
+				eng.View(func(s *flow.State) {
+					s.Slices["I1.1"].PendingCriteriaSync[0].Reason = strings.Repeat("<`@org/team", 40000)
+				})
+				revise(1, "newest", "second edit")
+				expectedPosts = 2
 			case "multiple":
 				revise(1, "newest", "second edit")
 				expectedPosts = 2
@@ -130,6 +136,15 @@ func TestCriteriaPRSync(t *testing.T) {
 			case "hand edited":
 				editor.body = strings.Replace(editor.body, "old", "hand edited", 1)
 				original = editor.body
+			case "missing editor":
+				poller.BodyEditor = nil
+			case "body failure multiple":
+				revise(1, "newest", "second edit")
+				expectedPosts = 2
+				editor.err = errors.New("body read failed")
+			case "body failure ack failure":
+				transport.fail = true
+				editor.err = errors.New("body read failed")
 			case "body failure":
 				editor.err = errors.New("body read failed")
 			case "body write failure":
@@ -166,11 +181,34 @@ func TestCriteriaPRSync(t *testing.T) {
 				eng.View(func(s *flow.State) { out = s.SliceView("I1.1") })
 				return out
 			}
-			if mode == "mismatch" || mode == "incomplete" || mode == "body failure" || mode == "body write failure" || mode == "activity error" || mode == "unknown viewer" {
+			if mode == "mismatch" || mode == "incomplete" || mode == "activity error" || mode == "unknown viewer" {
 				if reviews.conversationPosts != 0 || len(sl().PendingCriteriaSync) != 1 || editor.writes != 0 {
 					t.Fatal(result, reviews.conversationPosts, sl())
 				}
 				return
+			}
+			if strings.HasPrefix(mode, "body failure") || mode == "body write failure" || mode == "missing editor" {
+				for round := 0; round < 2; round++ {
+					if reviews.conversationPosts != expectedPosts || len(sl().PendingCriteriaSync) != expectedPosts || sl().CriteriaPRBodySyncedRev != 0 || len(result.Errors) == 0 {
+						t.Fatalf("body failure suppressed or acknowledged notice: posts=%d pending=%d errors=%v", reviews.conversationPosts, len(sl().PendingCriteriaSync), result.Errors)
+					}
+					if round == 0 {
+						result, err = poller.Once(ctx)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				editor.err, editor.writeErr = nil, nil
+				poller.BodyEditor = editor
+				if mode == "body failure ack failure" {
+					if _, err := poller.Once(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if len(sl().PendingCriteriaSync) != 1 || reviews.conversationPosts != 1 {
+						t.Fatal("failed recovery ack lost pending revision")
+					}
+				}
 			}
 			if mode == "newer during read" {
 				if reviews.conversationPosts != 0 || editor.writes != 0 || len(sl().PendingCriteriaSync) != 2 || sl().CriteriaPRBodySyncedRev != 0 {
@@ -222,7 +260,7 @@ func TestCriteriaPRSync(t *testing.T) {
 				t.Fatal("retry rewrote an already synchronized body", editor)
 			}
 			for _, body := range reviews.conversationBodies {
-				if strings.Count(body, "<!-- metronome:criteria-revision") != 1 || strings.Contains(body, "<!-- metronome:reply") {
+				if len(body) >= 60000 || strings.Count(body, "<!-- metronome:criteria-revision") != 1 || strings.Contains(body, "<!-- metronome:reply") {
 					t.Fatal(body)
 				}
 			}
@@ -256,7 +294,7 @@ func TestCriteriaSectionRewrite(t *testing.T) {
 	if got, ok := github.RewriteCriteria(legacy, "I1.1", old, 1, current, 2); !ok || got != prefix+github.CriteriaSection(current, 2)+suffix {
 		t.Fatal("legacy revision section was not updated", got, ok)
 	}
-	for _, hand := range []string{strings.Replace(body, "old", "edited", 1), strings.Replace(body, "Branch:\n", "Edited branch:\n", 1), "hand written"} {
+	for _, hand := range []string{strings.ReplaceAll(body, "\n", "\r\n"), strings.Replace(body, "old", "edited", 1), strings.Replace(body, "Branch:\n", "Edited branch:\n", 1), "hand written"} {
 		if got, ok := github.RewriteCriteria(hand, "I1.1", old, 0, current, 1); ok || got != hand {
 			t.Fatal(fmt.Sprint(ok), got)
 		}

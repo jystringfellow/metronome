@@ -525,19 +525,23 @@ flagged, stalled, submitted, pr_open, in_review and approved, on nonterminal ite
 Merged slices and done/dropped items refuse. Notes, dependencies, approval and status do not change.
 
 Revision 0 is initial. Supply the exact current nonnegative revision and a nonblank reason. At most 50
-nonblank UTF-8 criteria are allowed, with newline/tab but no other controls or run credentials. Empty lists
+nonblank UTF-8 criteria of at most 1,000 Unicode code points each are allowed; reasons have at most
+2,000 Unicode code points. Text permits newline/tab but no other controls or run credentials. Empty lists
 are allowed. The HTTP endpoint and CLI criteria files reject malformed UTF-8 bytes before JSON decoding
 can replace them, without recording a revision. A stale revision conflicts even for identical text; identical current text writes no event.
 A real edit writes one `criteria_revised` with target, old/new text, actor, reason and incremented revision.
 Event-backed request-ID retries must match the original actor and arguments. A no-op binds no durable key.
 Current attribution and ordered history are replayed and visible in briefs, board JSON, status and events.
 A criteria-changing approved amend advances the same revision and records amend history, clearing current
-owner-edit attribution without a `criteria_revised` event. Baseline withdrawal retains retired slice history;
+owner-edit attribution without a `criteria_revised` event. The amend approval ask and MCP approval
+confirmation warn when a replacement changes owner-revised criteria, showing current revision, attribution
+and the proposed replacement. Baseline withdrawal retains retired slice history;
 a replacement plan reusing a slice ID starts above its retired revision, even with identical text. Item
 revision history survives send-back, replanning and source refresh.
 
 Issued brief files remain immutable. Claims snapshot their criteria revision; renewal, progress, submit and
-run asks report drift with the current revision. Live briefs and subsequent claims use current criteria.
+run asks report drift with the current revision on each response, so one caller cannot silence another.
+The runner renewal loop prints each observed revision once. Live briefs and subsequent claims use current criteria.
 New PR creation reads the live brief with the parent CLI credentials after submission, including for
 configured-fork execution: current criteria go to the upstream PR while the claimed push repository stays
 pinned. Existing PR sync is eventual: owner revisions queue immutable per-revision work pinned to the recorded repository/PR number.
@@ -548,7 +552,15 @@ activity reads and a known viewer. Recorded fork PRs must pass pinned upstream, 
 before criteria synchronization. It updates only an intact generated criteria block, preserving adopted and
 hand-edited bodies, and posts one viewer-marker-idempotent revision comment per revision. Notices escape user markers and never count as rework activity. The poller acknowledges
 only completed revisions with `POST /v1/github/criteria-synced`; a failed acknowledgement reuses the posted
-comment on retry. Newer revisions remain pending. Merge and item drop clear pending work.
+comment on retry. Acknowledgements require an instance operator or the resolved configured GitHub poller
+actor, checked before replay; unrelated service identities and run credentials are refused. Standalone
+pollers without a configured poller actor must use an operator identity. Revision notices quote actor
+and reason, escape markers and bound rendered source text below GitHub's comment limit, including legacy
+oversized events. Failed or unavailable PR body operations still deliver comments, but leave revisions
+pending with diagnostics until the body operation succeeds; retries reuse the comments. Deliberate skips
+for adopted or successfully read hand-edited bodies can acknowledge comment-only synchronization.
+Generated-section matching is byte-exact: CRLF introduced by GitHub web edits can leave a body untouched.
+Newer revisions remain pending. Merge and item drop clear pending work.
 
 Merge asks retain their raised revision and project the current revision and out-of-date state. Revising
 criteria does not withdraw approval or automatically demand rework. A prepared MCP merge confirmation

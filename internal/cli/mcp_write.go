@@ -218,7 +218,7 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 }
 
 func prepareApproval(ctx context.Context, client api.Client, actor string, input approvePlanInput) (confirmation[approvalPin], error) {
-	_, item, err := boardAndPlan(ctx, client, input.ItemID, input.Revision)
+	board, item, err := boardAndPlan(ctx, client, input.ItemID, input.Revision)
 	if err != nil {
 		return confirmation[approvalPin]{}, err
 	}
@@ -231,6 +231,15 @@ func prepareApproval(ctx context.Context, client api.Client, actor string, input
 		}
 		var message strings.Builder
 		writeAmend(&message, item, "Approve")
+		for _, spec := range item.Amend.Patch {
+			if spec.Replaces > 0 && spec.Replaces <= len(item.Slices) {
+				for _, sl := range board.Slices {
+					if sl.ID == item.Slices[spec.Replaces-1] {
+						message.WriteString(sl.CriteriaReplacementWarning(spec.Criteria))
+					}
+				}
+			}
+		}
 		return confirmation[approvalPin]{pin: approvalPin{ItemID: item.ID, Revision: item.Amend.Revision, Amend: true}, message: message.String()}, nil
 	}
 	if item.Status != flow.ItemPlanning || len(item.Proposal) == 0 || item.ProposalRevision <= 0 {

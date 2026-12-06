@@ -755,6 +755,9 @@ func (a *app) serve(parent context.Context) (result error) {
 	engineConfig.SafeIdentity = prepared.safeIdentity
 	engineConfig.Members = make(map[string][]string, len(cfg.Workstreams))
 	engineConfig.ServiceActors = map[string]bool{}
+	if cfg.GitHubPoll != nil {
+		engineConfig.CriteriaSyncActor = cfg.GitHubPoll.Actor
+	}
 	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
 		if actor != "" && !slices.Contains(engineConfig.IntakeActors, actor) {
 			engineConfig.IntakeActors = append(engineConfig.IntakeActors, actor)
