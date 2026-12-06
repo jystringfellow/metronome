@@ -253,6 +253,9 @@ type teamNotifyFixture struct {
 
 func newTeamNotifyFixture(t *testing.T, batch int) *teamNotifyFixture {
 	t.Helper()
+	// Delivery and routing helpers exit often; keep race detection without its
+	// default one-second exit delay on every subprocess.
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	fixture := &teamNotifyFixture{t: t, dir: t.TempDir(), now: time.Now().UTC(), flowConfig: flow.DefaultConfig()}
 	fixture.flowConfig.Operators = []string{"operator"}
 	fixture.source = &teamPRReads{prs: map[string]*github.PullRequest{}, fails: map[string]bool{}}

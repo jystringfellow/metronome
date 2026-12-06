@@ -22,6 +22,7 @@ func TestTeamNotifyInReviewReplayLifecycle(t *testing.T) {
 		{"merge rework", EvPRReworkRequested, mergeRequest{SliceID: id, HeadSHA: head, Reason: ResumeConflictsWithBase}, true},
 		{"red checks", EvChecksCompleted, checksCompleted{SliceID: id, HeadSHA: head}, true},
 		{"unfenced clears", EvPRReadyForReview, sliceRef{SliceID: id}, false},
+		{"replacement PR", EvPROpened, prOpened{SliceID: id, Repo: "acme/app", Number: 2, HeadSHA: head}, false},
 		{"replacement head", EvPROpened, prOpened{SliceID: id, Repo: "acme/app", Number: 1, HeadSHA: strings.Repeat("b", 40)}, false},
 		{"merged", EvPRMerged, prMerged{SliceID: id}, false},
 	} {
@@ -33,10 +34,16 @@ func TestTeamNotifyInReviewReplayLifecycle(t *testing.T) {
 				events = append(events, applyNotifyEvent(t, state, kind, first.Add(time.Duration(len(events))*time.Minute), p))
 			}
 			apply(EvPRAdopted, prAdopted{ItemID: "I1", Workstream: "default", SliceID: id, Repo: "acme/app", Number: 1, HeadSHA: head})
+			if got := state.teamStageEvidence(state.prRegistry[key]); got.InReviewSHA != "" || !got.InReviewAt.IsZero() {
+				t.Fatalf("fresh adoption inherited admission: %+v", got)
+			}
 			apply(EvPRReadyForReview, prReadyForReview{SliceID: id, AfterHold: true})
 			admission := events[1].At
 			apply(transition.kind, transition.payload)
 			if transition.kind == EvChecksCompleted {
+				if got := state.teamStageEvidence(state.prRegistry[key]); got.InReviewSHA != head || !got.InReviewAt.Equal(admission) {
+					t.Fatalf("red checks lost admission: %+v", got)
+				}
 				apply(EvReworkFixed, reworkFixed{SliceID: id, HeadSHA: head})
 			}
 			replay := NewState()
@@ -49,6 +56,9 @@ func TestTeamNotifyInReviewReplayLifecycle(t *testing.T) {
 				got := s.teamStageEvidence(s.prRegistry[key])
 				if (got.InReviewSHA == head) != transition.want || (transition.want && !got.InReviewAt.Equal(admission)) {
 					t.Fatalf("evidence=%+v", got)
+				}
+				if transition.kind == EvPROpened && (s.Slices[id].PR.inReviewSHA != "" || !s.Slices[id].PR.inReviewAt.IsZero()) {
+					t.Fatal("replacement retained private admission")
 				}
 				data, err := json.Marshal(s.Slices[id].PR)
 				if err != nil || strings.Contains(string(data), "in_review") {
@@ -63,11 +73,19 @@ func TestTeamNotifyInReviewReplayLifecycle(t *testing.T) {
 	for _, kind := range []string{EvReworkFixed, EvReworkMerged, EvPRReadyForReview} {
 		t.Run("unheld "+kind, func(t *testing.T) {
 			state := NewState()
-			applyNotifyEvent(t, state, EvPRAdopted, first, prAdopted{ItemID: "I1", Workstream: "default", SliceID: id, Repo: "acme/app", Number: 1, HeadSHA: head})
+			opened := applyNotifyEvent(t, state, EvPRAdopted, first, prAdopted{ItemID: "I1", Workstream: "default", SliceID: id, Repo: "acme/app", Number: 1, HeadSHA: head})
 			// This is the pre-upgrade payload too: absent after_hold is false.
-			applyNotifyEvent(t, state, kind, first.Add(time.Minute), reworkFixed{SliceID: id, HeadSHA: head})
-			if got := state.teamStageEvidence(state.prRegistry[key]); got.InReviewSHA != "" || !got.InReviewAt.IsZero() {
-				t.Fatal(got)
+			unheld := applyNotifyEvent(t, state, kind, first.Add(time.Minute), reworkFixed{SliceID: id, HeadSHA: head})
+			replay := NewState()
+			for _, e := range []Event{opened, unheld} {
+				if err := replay.Apply(e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, s := range []*State{state, replay} {
+				if got := s.teamStageEvidence(s.prRegistry[key]); got.InReviewSHA != "" || !got.InReviewAt.IsZero() {
+					t.Fatal(got)
+				}
 			}
 		})
 	}

@@ -49,6 +49,118 @@ func (f *teamNotifyFixture) admitInReview(pr *github.PullRequest) {
 	}
 }
 
+// Read the durable receipts as well as adapter output: retries and replay must
+// retain the original key even when per_head changes on restart.
+func (f *teamNotifyFixture) assertInReviewReceipts(want ...flow.TeamStageAck) {
+	f.t.Helper()
+	events, err := f.storage.Load(f.t.Context())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var got []flow.TeamStageAck
+	for _, event := range events {
+		if event.Type != flow.EvPRStageNoticesRecorded {
+			continue
+		}
+		var payload struct {
+			Notices []flow.TeamStageNotice `json:"notices"`
+		}
+		if err := json.Unmarshal(event.Data, &payload); err != nil {
+			f.t.Fatal(err)
+		}
+		for _, notice := range payload.Notices {
+			if notice.Stage == flow.TeamStageInReview {
+				if notice.PR != "acme/app#1" || notice.Team != "example" {
+					f.t.Fatalf("unexpected receipt destination: %+v", notice)
+				}
+				got = append(got, notice.TeamStageAck)
+			}
+		}
+	}
+	if !slices.Equal(got, want) {
+		f.t.Fatalf("durable in_review receipts=%+v, want %+v", got, want)
+	}
+}
+
+func TestTeamNotifyInReviewFirstAdmission(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed_before_hold=%v", failed), func(t *testing.T) {
+			f := newTeamNotifyFixture(t, 5)
+			f.cfg.TeamNotify.Stages = []string{"in_review"}
+			pr := f.add("acme/app", 1, false, github.ChecksPending)
+			poll, reviews := f.inReviewPoller(pr)
+			loop := f.loop()
+			id := f.registered("acme/app#1").SliceID
+			blocked := func(want flow.SliceStatus) {
+				t.Helper()
+				var sl flow.Slice
+				f.engine.View(func(s *flow.State) {
+					sl = s.SliceView(id)
+					settings := s.Workstreams["default"].ReviewSettings()
+					if len(settings.RequiredAIReviewers) != 0 || settings.ReadyRequires != flow.ReadyRequiresChecks {
+						t.Fatalf("unexpected review policy: %+v", settings)
+					}
+				})
+				if sl.Status != want {
+					t.Fatalf("slice status=%s, want %s", sl.Status, want)
+				}
+				beforeActivity, beforeBoard := reviews.reads, f.boardReads
+				f.round(loop, nil)
+				if reviews.reads != beforeActivity || f.boardReads != beforeBoard {
+					t.Fatal("blocked notifier read activity or board")
+				}
+				f.assertInReviewReceipts()
+			}
+			pollInReview(t, poll)
+			blocked(flow.SlicePROpen)
+			if failed {
+				pr.HeadChecks = github.ChecksFailure
+				pollInReview(t, poll)
+				blocked(flow.SliceStalled)
+				pr.HeadChecks = github.ChecksSuccess
+				pollInReview(t, poll)
+				blocked(flow.SliceInReview) // Unheld rerun recovery never creates admission.
+				return
+			}
+			reviews.activity.Threads = []github.Thread{{ID: "thread", Comments: []github.Comment{{ID: "feedback", Body: "Please add coverage", Author: github.Author{Login: "reviewer", Person: true}, CreatedAt: f.now}}}}
+			pr.HeadChecks = github.ChecksSuccess
+			pollInReview(t, poll)
+			blocked(flow.SlicePROpen)
+			reviews.activity.Threads[0].Resolved = true
+			result := pollInReview(t, poll)
+			if !slices.ContainsFunc(result.Recorded, func(a github.Action) bool { return a.Event == "ready-for-review" }) {
+				t.Fatalf("no recorded admission: %+v", result)
+			}
+			events, err := f.storage.Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			admissions := 0
+			for _, event := range events {
+				if event.Type == flow.EvPRReadyForReview {
+					var payload struct {
+						AfterHold bool `json:"after_hold"`
+					}
+					if err := json.Unmarshal(event.Data, &payload); err != nil || !payload.AfterHold {
+						t.Fatalf("unfenced admission: %s (%v)", event.Data, err)
+					}
+					admissions++
+				}
+			}
+			if admissions != 1 {
+				t.Fatalf("admissions=%d, want 1", admissions)
+			}
+			beforeActivity, beforeBoard := reviews.reads, f.boardReads
+			f.stage(loop, "acme/app#1", "in_review")
+			f.round(loop, nil)
+			if reviews.reads != beforeActivity || f.boardReads != beforeBoard {
+				t.Fatal("notifier read activity or board")
+			}
+			f.assertInReviewReceipts(flow.TeamStageAck{Stage: "in_review", Head: pr.HeadSHA})
+		})
+	}
+}
+
 func TestTeamNotifyInReviewHoldAndImmediateRework(t *testing.T) {
 	for _, next := range []string{"clear", "command", "command red", "command new head"} {
 		t.Run(next, func(t *testing.T) {
@@ -59,7 +171,11 @@ func TestTeamNotifyInReviewHoldAndImmediateRework(t *testing.T) {
 			reviews.activity.Threads = []github.Thread{{ID: "thread", Comments: []github.Comment{{ID: "feedback", Body: "Please add coverage", Author: github.Author{Login: "reviewer", Person: true}, CreatedAt: f.now}}}}
 			pollInReview(t, poll)
 			loop := f.loop()
+			blockedActivity, blockedBoard := reviews.reads, f.boardReads
 			f.round(loop, nil)
+			if reviews.reads != blockedActivity || f.boardReads != blockedBoard {
+				t.Fatal("blocked notifier read activity or board")
+			}
 			reviews.activity.Threads[0].Resolved = true
 			if next != "clear" {
 				reviews.activity.Conversation = []github.Comment{{ID: "fix", Body: "/metronome fix\nAdd coverage", Author: github.Author{Login: "reviewer", Person: true}, CreatedAt: f.now.Add(time.Second)}}
@@ -309,6 +425,12 @@ func TestTeamNotifyInReviewRestartReceipts(t *testing.T) {
 					}
 					f.restart()
 					f.round(f.loop(), nil)
+					keyHead := ""
+					if original {
+						keyHead = testTeamHead
+					}
+					wantReceipts := []flow.TeamStageAck{{Stage: "in_review", Head: testTeamHead, KeyHead: keyHead}}
+					f.assertInReviewReceipts(wantReceipts...)
 					wantDelivered := []string{first.ID}
 					if changed {
 						id := f.registered("acme/app#1").SliceID
@@ -341,6 +463,7 @@ func TestTeamNotifyInReviewRestartReceipts(t *testing.T) {
 								t.Fatalf("new head notice: %+v, want ID %s", next, wantID)
 							}
 							wantDelivered = append(wantDelivered, next.ID)
+							wantReceipts = append(wantReceipts, flow.TeamStageAck{Stage: "in_review", Head: testTeamNextHead, KeyHead: testTeamNextHead})
 						} else {
 							f.round(loop, nil)
 						}
@@ -348,6 +471,7 @@ func TestTeamNotifyInReviewRestartReceipts(t *testing.T) {
 						f.restart()
 						f.round(f.loop(), nil)
 					}
+					f.assertInReviewReceipts(wantReceipts...)
 					data, err := os.ReadFile(filepath.Join(f.dir, "delivered"))
 					if err != nil {
 						t.Fatal(err)
@@ -397,6 +521,7 @@ func TestTeamNotifyInReviewCutoffAndPrecedence(t *testing.T) {
 				if !f.registered("acme/app#1").NoticedAt.IsZero() {
 					t.Fatal("passed stage raised floor")
 				}
+				f.assertInReviewReceipts()
 				f.cfg.TeamNotify.StagesSince = f.now
 			}
 			want := "in_review"
@@ -507,15 +632,23 @@ func TestTeamNotifyInReviewPerHeadRenewedHold(t *testing.T) {
 					if sl.Status != flow.SlicePROpen {
 						t.Fatalf("new head did not return to pr_open: %+v", sl)
 					}
+					blockedActivity, blockedBoard := reviews.reads, f.boardReads
 					f.round(f.loop(), nil)
+					if reviews.reads != blockedActivity || f.boardReads != blockedBoard {
+						t.Fatal("incomplete-activity notifier read activity or board")
+					}
 					reviews.activity.Truncated = false
 					pollInReview(t, poll)
 					loop := f.loop()
 					if perHead && higher == "" {
 						second := f.stage(loop, "acme/app#1", "in_review")
-						if first.ID == second.ID {
-							t.Fatal("new head reused old notice ID")
+						if second.ID != flow.TeamNoticeID("acme/app#1|example|in_review|"+testTeamNextHead) || first.ID == second.ID {
+							t.Fatalf("new head notice ID=%s", second.ID)
 						}
+						f.assertInReviewReceipts(
+							flow.TeamStageAck{Stage: "in_review", Head: testTeamHead, KeyHead: testTeamHead},
+							flow.TeamStageAck{Stage: "in_review", Head: testTeamNextHead, KeyHead: testTeamNextHead},
+						)
 					} else {
 						f.round(loop, nil)
 					}
@@ -645,7 +778,11 @@ func TestTeamNotifyInReviewPendingReplies(t *testing.T) {
 	if sl.Status != flow.SlicePROpen || len(sl.PendingReplies) == 0 || reviews.posts == 0 {
 		t.Fatalf("reply hold: %+v posts=%d", sl, reviews.posts)
 	}
+	blockedActivity, blockedBoard := reviews.reads, f.boardReads
 	f.round(f.loop(), nil)
+	if reviews.reads != blockedActivity || f.boardReads != blockedBoard {
+		t.Fatal("pending-reply notifier read activity or board")
+	}
 	reviews.postErr = nil
 	pollInReview(t, poll)
 	f.engine.View(func(s *flow.State) { sl = s.SliceView(id) })
