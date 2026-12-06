@@ -15,7 +15,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
-	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 type teamRoutePR struct {
@@ -44,13 +43,17 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 	var cursor *flow.PRCursor
 	var pending []flow.TeamStageNotice
 	carry := map[string]teamPathCarry{}
+	outcomes := newTeamOutcomes()
 	notify := cfg.TeamNotify
 	floor, scope := cfg.TeamRouteFloor(), notify.Workstreams
 	return func(ctx context.Context, local *app) error {
+		outcomes.begin(local.now().UTC())
+		defer func() { outcomes.finish(ctx, local.now().UTC()) }()
 		if len(pending) > 0 {
 			if err := recordPathReceipts(ctx, local, pending); err != nil {
 				return err
 			}
+			outcomes.summary = fmt.Sprintf("recorded %d pending team notice(s)", len(pending))
 			pending = nil
 			return nil
 		}
@@ -63,7 +66,8 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 		}
 		commandEnv := local.secretFileEnv(os.Environ())
 		var repos flow.TeamRepos
-		keys := slices.SortedFunc(maps.Keys(carry), compareTeamPRs)
+		keys := mergeTeamCarry(slices.SortedFunc(maps.Keys(carry), compareTeamPRs), outcomes.pathCarry())
+		keys = boundedTeamCarry(keys)
 		if err := local.client.Post(ctx, teamNotifyPath+"/repos", "", api.TeamNotifyReposRequest{
 			Since: floor, After: repoAfter, Carry: keys, Limit: 200, Workstreams: scope, TeamStagesPolicy: policy,
 		}, &repos); err != nil {
@@ -88,6 +92,11 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			return errTeamNotifyCandidates
 		}
 		nextCarry := map[string]teamPathCarry{}
+		for pr, entry := range carry {
+			if !slices.Contains(keys, pr) {
+				nextCarry[pr] = entry
+			}
+		}
 		if !page.Exhausted && page.Next == nil && len(page.Candidates) > 0 {
 			last := page.Candidates[len(page.Candidates)-1].PR
 			if index := slices.Index(repos.Carry, last); index >= 0 {
@@ -96,11 +105,12 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 				}
 			}
 		}
+		stagedOutcomes := outcomes.stage()
 		visits := make([]teamPathVisit, 0, len(page.Candidates))
 		input := teamRouteInput{}
 		reader := newTeamReviewReader(ctx, local)
 		for _, candidate := range page.Candidates {
-			visit, routing, ok := readTeamPathVisit(ctx, reader, files, cfg, candidate)
+			visit, routing, ok := readTeamPathVisit(ctx, reader, files, cfg, candidate, stagedOutcomes)
 			if !ok {
 				continue
 			}
@@ -118,9 +128,39 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			if err != nil {
 				return err
 			}
+			outcomes = stagedOutcomes
 			prRoutes = byPR
 			for _, route := range reported {
+				if route.Gap != "" {
+					outcomes.gap(local.now().UTC(), teamRepoGap, route.Repo, "", "", route.Gap)
+				}
+				if route.Retry != "" {
+					outcomes.retry(local.now().UTC(), teamRepoGap, route.Repo, "", "", route.Retry)
+				}
 				repoRoutes[route.Repo] = route
+			}
+			for _, repo := range input.Repos {
+				route := repoRoutes[repo]
+				if route.Gap == "" && route.Retry == "" {
+					delete(outcomes.retries, teamGapKey{teamRepoGap, repo})
+				}
+			}
+		}
+		outcomes = stagedOutcomes
+		for key, retry := range outcomes.retries {
+			if (key.kind == teamDeliveryGap || key.kind == teamPRGap) && slices.Contains(keys, retry.pr) && !slices.Contains(repos.Carry, retry.pr) {
+				delete(outcomes.retries, key)
+			}
+		}
+		for _, visit := range visits {
+			if entry, ok := prRoutes[visit.candidate.PR]; ok && len(entry) == 1 {
+				route := entry[0]
+				if route.Gap != "" {
+					outcomes.gap(local.now().UTC(), teamPRGap, visit.candidate.PR, visit.candidate.PR, visit.pr.HeadSHA, route.Gap)
+				}
+				if route.Retry != "" {
+					outcomes.retry(local.now().UTC(), teamPRGap, visit.candidate.PR, visit.candidate.PR, visit.pr.HeadSHA, route.Retry)
+				}
 			}
 		}
 		var observations []flow.PRRouteObservation
@@ -131,6 +171,23 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			obs := visit.observation()
 			prior := carry[obs.PR]
 			if visit.lookup {
+				entry, explicit := prRoutes[obs.PR]
+				blocked, retry := false, false
+				if explicit {
+					blocked = len(entry) == 1 && (entry[0].Gap != "" || entry[0].Retry != "")
+					retry = blocked && entry[0].Retry != "" && !outcomes.blocked(teamPRGap, obs.PR)
+				} else {
+					route := repoRoutes[visit.candidate.Repo]
+					blocked = route.Gap != "" || route.Retry != "" || (route.Team == "" && outcomes.blocked(teamRepoGap, visit.candidate.Repo))
+					retry = route.Retry != "" && !outcomes.blocked(teamRepoGap, visit.candidate.Repo)
+				}
+				if blocked {
+					if retry {
+						nextCarry[obs.PR] = prior
+					}
+					continue
+				}
+				delete(outcomes.retries, teamGapKey{teamPRGap, obs.PR})
 				destinations := pathDestinations(notify, visit.candidate, prRoutes, repoRoutes, fileTeams)
 				review := reader.forSnapshot()
 				marker := &flow.PRRouted{PR: obs.PR, Head: obs.Head, Base: obs.Base, Teams: make([]string, 0, len(destinations))}
@@ -143,7 +200,7 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 					}
 					notice, receipt := visit.notice(local, team, stage, notify.PerHead)
 					notice.Thread = visit.candidate.TeamThreads[team.Name]
-					if prior.failed[notice.ID] > maxTeamCarryRounds {
+					if outcomes.blocked(teamDeliveryGap, notice.ID) || prior.failed[notice.ID] > maxTeamCarryRounds {
 						continue
 					}
 					if len(receipts) == min(notify.BatchSize(), 100) {
@@ -176,10 +233,11 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			if len(visits) == 0 && len(page.Candidates) > 0 {
 				return errTeamNotifyReads
 			}
-			supervise.ReporterFrom(ctx).Summarize("no PRs to tell")
+			outcomes.summary = "no PRs to tell"
 			return nil
 		}
-		if err := deliverTeamNotices(ctx, commandEnv, notify, batch, issued, receipts); err != nil {
+		report, err := runTeamDelivery(ctx, commandEnv, notify, batch, issued)
+		if err != nil {
 			updated := map[string]bool{}
 			for _, notice := range batch.Notices {
 				retry := carry[notice.PR]
@@ -203,11 +261,27 @@ func teamPathNotifyRound(cfg instance.Config, fileTeams map[string]instance.Team
 			}
 			return err
 		}
+		// Explicit retries are retained by outcomes.pathCarry on the next round.
+		outcomes.delivery(report, batch, local.now().UTC())
+		var delivered []flow.TeamStageNotice
+		for index, notice := range batch.Notices {
+			if thread, ok := report.delivered[notice.ID]; ok {
+				receipt := receipts[index]
+				if notice.Thread == "" {
+					receipt.Thread = thread
+				}
+				delivered = append(delivered, receipt)
+			}
+		}
+		receipts = delivered
+		outcomes.summary = fmt.Sprintf("told %d team notice(s)", len(receipts))
+		if len(receipts) == 0 {
+			return nil
+		}
 		if err := recordPathReceipts(ctx, local, receipts); err != nil {
 			pending = receipts
 			return err
 		}
-		supervise.ReporterFrom(ctx).Summarize(fmt.Sprintf("told %d team notice(s)", len(receipts)))
 		return nil
 	}
 }
@@ -239,15 +313,28 @@ func validPathPR(candidate flow.TeamCandidate, pr *github.PullRequest) bool {
 		(candidate.Ended == nil || candidate.Ended.State != flow.TeamStageMerged || pr.State == github.PRMerged)
 }
 
-func readTeamPathVisit(ctx context.Context, reader teamReviewReader, files github.ChangedFilesSource, cfg instance.Config, candidate flow.TeamCandidate) (teamPathVisit, teamRoutePR, bool) {
+func readTeamPathVisit(ctx context.Context, reader teamReviewReader, files github.ChangedFilesSource, cfg instance.Config, candidate flow.TeamCandidate, outcomes *teamOutcomes) (teamPathVisit, teamRoutePR, bool) {
 	pr, err := reader.app.pullRequests.PR(ctx, candidate.Repo, candidate.Number)
 	if err != nil || !validPathPR(candidate, pr) {
 		return teamPathVisit{}, teamRoutePR{}, false
 	}
+	outcomes.live(candidate, pr)
 	visit := teamPathVisit{candidate: candidate, pr: pr}
+	if outcomes.blocked(teamPRGap, candidate.PR) {
+		return visit, teamRoutePR{}, true
+	}
 	review := reader.forSnapshot()
 	if candidate.Routed.Matches(pr.HeadSHA, pr.BaseSHA) && !slices.ContainsFunc(candidate.Routed.Teams, func(team string) bool {
-		return pathTeamStage(ctx, review, cfg, candidate, pr, team) != ""
+		stage := pathTeamStage(ctx, review, cfg, candidate, pr, team)
+		if stage == "" {
+			return false
+		}
+		var keyHead string
+		if cfg.TeamNotify.PerHead && flow.TeamStagePerHead(stage) {
+			keyHead = pr.HeadSHA
+		}
+		id := flow.TeamNoticeID(strings.Join([]string{candidate.PR, team, stage, keyHead}, "|"))
+		return !outcomes.blocked(teamDeliveryGap, id)
 	}) {
 		return visit, teamRoutePR{}, true
 	}
