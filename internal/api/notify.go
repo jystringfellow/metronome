@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -186,7 +187,43 @@ func localNotify[T any](defaults T, handle func(*http.Request, T) (any, error)) 
 	}
 }
 
-func registerNotify(mux *routeMux, eng *flow.Engine) {
+func registerNotify(mux *routeMux, eng *flow.Engine, service *Service) {
+	mux.HandleFunc("GET /v1/team-notify/unroutable", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		limit := 50
+		var err error
+		if query.Has("limit") {
+			limit, err = strconv.Atoi(query.Get("limit"))
+		}
+		var after *flow.PRCursor
+		if value := query.Get("after"); value != "" {
+			repo, number, ok := strings.Cut(value, "#")
+			parsed, parseErr := strconv.Atoi(number)
+			normalized, normalizeErr := flow.NormalisePRs([]string{value})
+			if !ok || parseErr != nil || parsed < 1 || strconv.Itoa(parsed) != number || normalizeErr != nil || len(normalized) != 1 || normalized[0] != value {
+				err = fmt.Errorf("invalid PR cursor")
+			}
+			after = &flow.PRCursor{Repo: repo, Number: parsed}
+		}
+		if err != nil || limit < 1 || limit > 100 {
+			writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "invalid unroutable page query"})
+			return
+		}
+		page := flow.TeamUnroutablePage{PRs: []flow.UnroutablePR{}, Exhausted: true}
+		if scope := service.teamNotifyScope.Load(); scope != nil {
+			page, err = eng.TeamNotifyUnroutable(scope.since, scope.workstreams, after, limit)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			health := service.health.Load()
+			for index := range page.PRs {
+				row := &page.PRs[index]
+				row.PR, row.Head, row.Base, row.Reason = health.Sanitize(row.PR), health.Sanitize(row.Head), health.Sanitize(row.Base), health.Sanitize(row.Reason)
+			}
+		}
+		writeJSON(w, http.StatusOK, page)
+	})
 	mux.HandleFunc("POST /v1/workstreams/{name}/notify/rules/batch", localNotify(RuleBatchRequest{Limit: 100}, func(r *http.Request, req RuleBatchRequest) (any, error) {
 		ws := r.PathValue("name")
 		matches, err := eng.RuleBatch(ws, req.Carry, req.Limit)
@@ -212,7 +249,11 @@ func registerNotify(mux *routeMux, eng *flow.Engine) {
 		return eng.RecordWaitsNotified(r.Context(), actor, r.PathValue("name"), req.Waits)
 	}))
 	mux.HandleFunc("POST /v1/team-notify/repos", localNotify(TeamNotifyReposRequest{Limit: 200}, func(_ *http.Request, req TeamNotifyReposRequest) (any, error) {
-		return eng.TeamNotifyRepos(req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
+		result, err := eng.TeamNotifyRepos(req.Since, req.After, req.Carry, req.Workstreams, req.Limit, req.TeamStagesPolicy)
+		if err == nil && req.RoutePaths {
+			service.TeamNotifyScope(req.Since, req.Workstreams)
+		}
+		return result, err
 	}))
 	mux.HandleFunc("POST /v1/team-notify/candidates", localNotify(TeamNotifyCandidatesRequest{Limit: 50}, func(_ *http.Request, req TeamNotifyCandidatesRequest) (any, error) {
 		if req.RoutePaths && req.Repos != nil && req.Routes == nil {

@@ -253,6 +253,9 @@ type teamNotifyFixture struct {
 
 func newTeamNotifyFixture(t *testing.T, batch int) *teamNotifyFixture {
 	t.Helper()
+	// Helpers finish synchronously; avoid the race runtime's one-second exit delay
+	// on every router and delivery invocation while retaining other race options.
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	fixture := &teamNotifyFixture{t: t, dir: t.TempDir(), now: time.Now().UTC(), flowConfig: flow.DefaultConfig()}
 	fixture.flowConfig.Operators = []string{"operator"}
 	fixture.source = &teamPRReads{prs: map[string]*github.PullRequest{}, fails: map[string]bool{}}
@@ -286,6 +289,9 @@ func (fixture *teamNotifyFixture) restart() {
 	}
 	fixture.engine = engine
 	service := api.NewService()
+	if fixture.cfg.TeamNotify != nil && fixture.cfg.TeamNotify.RoutePaths {
+		service.TeamNotifyScope(fixture.cfg.TeamRouteFloor(), fixture.cfg.TeamNotify.Workstreams)
+	}
 	service.Ready(engine, fixture.storage)
 	httpClient := api.LocalHTTP(service)
 	local := httpClient.Transport
@@ -296,7 +302,7 @@ func (fixture *teamNotifyFixture) restart() {
 		if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/v1/github/") {
 			fixture.githubPosts = append(fixture.githubPosts, req.URL.Path)
 		}
-		if strings.HasPrefix(req.URL.Path, teamNotifyPath+"/") {
+		if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, teamNotifyPath+"/") {
 			body, err := req.GetBody()
 			if err != nil {
 				fixture.t.Fatal(err)

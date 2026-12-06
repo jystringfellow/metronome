@@ -169,7 +169,17 @@ for chart checks and image upgrades.
   own optional `since`. Lookups page through up to 200 repos per round; failure stops the round
   without falling back to the file or moving the cursors. Optional `route_paths` (default false)
   requires `route_command` when true, permits multiple teams per PR based on changed paths, and
-  opts into staged mode. See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
+  opts into staged mode. Router input always includes `base_ref`, `workstream`, `item`, `ref`,
+  `owner`, and `source_owner`; defaulted owners have empty `source_owner`, and unlinked PRs have
+  empty `ref`, `owner`, and `source_owner`. An explicit `unroutable: {"reason":"No owning team"}`
+  PR entry suppresses repo and file fallback; omission preserves fallback. `routes` stays required,
+  even when empty. Reasons require 1–256 UTF-8 bytes without padding, controls, Unicode line
+  separators or run tokens. They are stored verbatim in `pr_routed` and `/v1/events`, and shown
+  on board/health surfaces including anonymous reads: never include secrets, paths or private
+  destinations. The 20-entry preview identifies the last successfully routed head/base pair;
+  failed reroutes retain it until a valid replacement or observed close/merge. Page overflow via
+  `metronome board --all-unroutable`, `GET /v1/team-notify/unroutable`, or web **Show more**.
+  See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
   is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`,
   `merge_ready`, then `merged` and/or `closed`. It defaults to `["ready"]`. `per_head` is a boolean
   (default false) for repeated `checks_green` and `review_ready` notices on new heads.

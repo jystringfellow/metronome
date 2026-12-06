@@ -76,6 +76,7 @@ Sign-in:
 Looking:
   version [--json]                show this CLI and the server's /healthz build without sending credentials
   board [--workstream NAME] [--group NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
+        [--all-unroutable]  list all active unroutable PRs
   inbox OWNER                     open asks for one person, oldest first
   events [--after SEQ]            the event log
 
@@ -646,6 +647,9 @@ func (a *app) serve(parent context.Context) (result error) {
 		svc.StartStandby(*startup.standbyHold)
 	}
 	svc.Health(health)
+	if cfg.TeamNotify != nil && cfg.TeamNotify.RoutePaths {
+		svc.TeamNotifyScope(cfg.TeamRouteFloor(), cfg.TeamNotify.Workstreams)
+	}
 	svc.Brand(branding)
 	if a.reviews != nil {
 		svc.Reviews(github.LiveReviews{Source: a.reviews})
@@ -1002,6 +1006,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 	group := fs.String("group", "", "")
 	label := fs.String("label", "", "")
 	asJSON := fs.Bool("json", false, "")
+	allUnroutable := fs.Bool("all-unroutable", false, "")
 	if err := parse(fs, args, 0); err != nil {
 		return err
 	}
@@ -1021,6 +1026,29 @@ func (a *app) board(ctx context.Context, args []string) error {
 	if *asJSON {
 		return writeJSON(a.out, b)
 	}
+	if *allUnroutable {
+		query := url.Values{"limit": {"100"}}
+		for {
+			var page flow.TeamUnroutablePage
+			if err := a.client.Get(ctx, "/v1/team-notify/unroutable?"+query.Encode(), &page); err != nil {
+				return err
+			}
+			for _, row := range page.PRs {
+				fmt.Fprintln(a.out, unroutableLine(row))
+			}
+			if page.Exhausted {
+				break
+			}
+			if page.Next == nil {
+				return fmt.Errorf("invalid unroutable page cursor")
+			}
+			next := fmt.Sprintf("%s#%d", page.Next.Repo, page.Next.Number)
+			if prev := query.Get("after"); prev != "" && compareTeamPRs(next, prev) <= 0 {
+				return fmt.Errorf("invalid unroutable page cursor")
+			}
+			query.Set("after", next)
+		}
+	}
 	now := a.now()
 	if len(b.Loops) > 0 && b.LoopsSince != nil {
 		fmt.Fprintf(a.out, "loop health since %s (service start; not kept across restarts)\n", b.LoopsSince.Local().Format("15:04:05"))
@@ -1028,6 +1056,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 	for _, loop := range b.Loops {
 		if loop.Workstream == "" {
 			fmt.Fprintln(a.out, loopHealthLine(loop, now))
+			if !*allUnroutable {
+				printUnroutable(a.out, loop.Unroutable)
+			}
 		}
 	}
 	l, u := b.Limits, b.Usage
@@ -1046,6 +1077,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 		for _, loop := range b.Loops {
 			if loop.Workstream == ws.Name {
 				fmt.Fprintln(a.out, "  "+loopHealthLine(loop, now))
+				if !*allUnroutable {
+					printUnroutable(a.out, loop.Unroutable)
+				}
 			}
 		}
 		tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
@@ -1104,6 +1138,22 @@ func (a *app) board(ctx context.Context, args []string) error {
 		}
 	}
 	return tw.Flush()
+}
+
+func unroutableLine(row flow.UnroutablePR) string {
+	return fmt.Sprintf("  unroutable: %s (%s..%s): %s", row.PR, row.Head[:min(7, len(row.Head))], row.Base[:min(7, len(row.Base))], row.Reason)
+}
+
+func printUnroutable(out io.Writer, page *flow.TeamUnroutablePage) {
+	if page == nil {
+		return
+	}
+	for _, row := range page.PRs {
+		fmt.Fprintln(out, unroutableLine(row))
+	}
+	if page.Count > len(page.PRs) {
+		fmt.Fprintf(out, "  %d more unroutable; use metronome board --all-unroutable\n", page.Count-len(page.PRs))
+	}
 }
 
 func loopHealthLine(loop supervise.LoopStatus, now time.Time) string {

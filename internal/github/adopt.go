@@ -46,6 +46,7 @@ func FormatPRRef(repo string, number int) string {
 type PullRequest struct {
 	Snapshot
 	Title, Body, Author, HeadRef, HeadRepo, URL string
+	BaseRef                                     string
 	AuthorIsBot                                 bool
 	CrossRepository                             bool
 	Labels                                      []string
@@ -65,8 +66,8 @@ type PRSource interface {
 func ParsePR(repo string, data []byte) (*PullRequest, error) {
 	var raw struct {
 		ghPR
-		Title, Body, HeadRefName string
-		Author                   struct {
+		Title, Body, HeadRefName, BaseRefName string
+		Author                                struct {
 			Login string `json:"login"`
 			IsBot bool   `json:"is_bot"`
 		}
@@ -80,6 +81,7 @@ func ParsePR(repo string, data []byte) (*PullRequest, error) {
 	}
 	pr := &PullRequest{Snapshot: *snapshotOf(repo, raw.ghPR), Title: raw.Title, Body: raw.Body, URL: raw.ghPR.URL, Author: raw.Author.Login, HeadRef: raw.HeadRefName, CrossRepository: raw.IsCrossRepository}
 	pr.AuthorIsBot = pr.Author != "" && !strings.EqualFold(pr.Author, "app/") && (raw.Author.IsBot || strings.HasSuffix(strings.ToLower(pr.Author), "[bot]"))
+	pr.BaseRef = raw.BaseRefName
 	if len(pr.Reviews) >= 100 {
 		pr.ReviewsIncomplete = true
 		pr.ReviewsGap = Gap{"snapshot.reviews", len(pr.Reviews), -1, "gh pr view returns at most 100"}
@@ -94,7 +96,7 @@ func ParsePR(repo string, data []byte) (*PullRequest, error) {
 }
 
 func (g GH) PR(ctx context.Context, repo string, number int) (*PullRequest, error) {
-	const fields = prFields + ",baseRefOid,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
+	const fields = prFields + ",baseRefOid,baseRefName,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
 	data, err := g.call(ctx, repo, "pr", "view", strconv.Itoa(number), "--repo", repo, "--json", fields)
 	var gap Gap
 	if err != nil {
