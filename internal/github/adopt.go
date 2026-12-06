@@ -46,6 +46,7 @@ func FormatPRRef(repo string, number int) string {
 type PullRequest struct {
 	Snapshot
 	Title, Body, Author, HeadRef, HeadRepo, URL string
+	AuthorIsBot                                 bool
 	CrossRepository                             bool
 	Labels                                      []string
 }
@@ -65,16 +66,20 @@ func ParsePR(repo string, data []byte) (*PullRequest, error) {
 	var raw struct {
 		ghPR
 		Title, Body, HeadRefName string
-		Author                   struct{ Login string }
-		HeadRepository           struct{ Name string }
-		HeadRepositoryOwner      struct{ Login string }
-		IsCrossRepository        bool
-		Labels                   []struct{ Name string }
+		Author                   struct {
+			Login string `json:"login"`
+			IsBot bool   `json:"is_bot"`
+		}
+		HeadRepository      struct{ Name string }
+		HeadRepositoryOwner struct{ Login string }
+		IsCrossRepository   bool
+		Labels              []struct{ Name string }
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
 	pr := &PullRequest{Snapshot: *snapshotOf(repo, raw.ghPR), Title: raw.Title, Body: raw.Body, URL: raw.ghPR.URL, Author: raw.Author.Login, HeadRef: raw.HeadRefName, CrossRepository: raw.IsCrossRepository}
+	pr.AuthorIsBot = pr.Author != "" && !strings.EqualFold(pr.Author, "app/") && (raw.Author.IsBot || strings.HasSuffix(strings.ToLower(pr.Author), "[bot]"))
 	if len(pr.Reviews) >= 100 {
 		pr.ReviewsIncomplete = true
 		pr.ReviewsGap = Gap{"snapshot.reviews", len(pr.Reviews), -1, "gh pr view returns at most 100"}

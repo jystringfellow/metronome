@@ -44,6 +44,54 @@ func newPathFixture(t *testing.T, batch int) *pathFixture {
 	return fixture
 }
 
+func TestTeamNotifyPathsMetadata(t *testing.T) {
+	for _, test := range []struct {
+		field, author string
+		bot           bool
+	}{
+		{`,"author":{"login":"pat","is_bot":false}`, "pat", false},
+		{`,"author":{"login":"app/example-bot","is_bot":true}`, "app/example-bot", true},
+		{`,"author":{"login":"example-bot[bot]"}`, "example-bot[bot]", true},
+		{`,"author":{"login":"app/","is_bot":true}`, "", false},
+		{`,"author":null`, "", false},
+		{"", "", false},
+	} {
+		fixture := newPathFixture(t, 5)
+		const key = "acme/app#1"
+		pr := fixture.add("acme/app", 1, github.ChecksSuccess)
+		pr.Title, pr.Author = "Initial", "initial"
+		if _, err := fixture.engine.SetOwner(t.Context(), "pat", "", fixture.registered(key).ItemID, "team"); err != nil {
+			t.Fatal(err)
+		}
+		fixture.report("", pathEntry(key, pathTeam("first"), pathTeam("second")))
+		fixture.onRead = func(string) error {
+			parsed, err := github.ParsePR("acme/app", []byte(`{"title":"Confirmed"`+test.field+`}`))
+			if err != nil {
+				return err
+			}
+			confirmed := *pr
+			confirmed.Title, confirmed.Author, confirmed.AuthorIsBot = parsed.Title, parsed.Author, parsed.AuthorIsBot
+			fixture.source.prs[key] = &confirmed
+			return nil
+		}
+		fixture.round(fixture.loop(), nil, key+"|first|ready", key+"|second|ready")
+		assertTeamMetadataKeys(t, fixture.dir)
+		data, err := os.ReadFile(filepath.Join(fixture.dir, "attempt"))
+		var attempt teamNotifyAttempt
+		if err != nil || json.Unmarshal(data, &attempt) != nil {
+			t.Fatalf("attempt: %v", err)
+		}
+		for _, notice := range attempt.Notices {
+			if notice.Title != "Confirmed" || notice.Author != test.author || notice.AuthorIsBot != test.bot || notice.ItemOwner != "team" || notice.SourceOwner != "pat" || notice.HeadSHA != testTeamHead {
+				t.Fatalf("unexpected metadata: %+v", notice)
+			}
+		}
+		if len(attempt.Notices) != 2 || len(fixture.source.reads) != 2 || fixture.boardReads != 0 {
+			t.Fatalf("notices=%d reads=%v board=%d", len(attempt.Notices), fixture.source.reads, fixture.boardReads)
+		}
+	}
+}
+
 func TestTeamNotifyPathsCommandEnv(t *testing.T) {
 	for _, mode := range []string{"ok", "v2"} {
 		t.Run(mode, func(t *testing.T) {

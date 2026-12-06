@@ -233,6 +233,8 @@ type TeamCandidate struct {
 	ItemID        string                    `json:"item_id"`
 	Ref           string                    `json:"ref"`
 	ItemTitle     string                    `json:"item_title"`
+	ItemOwner     string                    `json:"item_owner,omitempty"`
+	SourceOwner   string                    `json:"source_owner,omitempty"`
 	SliceID       string                    `json:"slice_id"`
 	SliceTitle    string                    `json:"slice_title"`
 	ApprovedSHA   string                    `json:"approved_sha,omitempty"`
@@ -615,6 +617,7 @@ func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCurso
 		candidate.SliceID, candidate.SliceTitle = pr.SliceID, pr.SliceTitle
 		if item := s.Items[pr.ItemID]; item != nil {
 			candidate.Ref, candidate.ItemTitle = item.Ref, item.Title
+			candidate.ItemOwner, candidate.SourceOwner = item.Owner, item.SourceOwner
 		}
 		data, err := json.Marshal(candidate)
 		next := PRCursor{Repo: pr.Repo, Number: pr.Number}

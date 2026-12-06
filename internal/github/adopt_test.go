@@ -93,6 +93,29 @@ func TestParseAdoptablePR(t *testing.T) {
 	}
 }
 
+func TestParseAdoptablePRAuthor(t *testing.T) {
+	for _, test := range []struct {
+		field, author string
+		bot           bool
+	}{
+		{`,"author":{"login":"pat","is_bot":false}`, "pat", false},
+		{`,"author":{"login":"app/example-bot","is_bot":true}`, "app/example-bot", true},
+		{`,"author":{"login":"example-bot[bot]"}`, "example-bot[bot]", true},
+		{`,"author":{"login":"app/","is_bot":true}`, "app/", false},
+		{`,"author":null`, "", false},
+		{"", "", false},
+	} {
+		pr, err := ParsePR("acme/app", []byte(`{"number":12,"state":"OPEN","title":"Example","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"}`+test.field+`}`))
+		if err != nil || pr.Title != "Example" || pr.Author != test.author || pr.AuthorIsBot != test.bot {
+			t.Fatalf("%s: PR=%+v err=%v", test.field, pr, err)
+		}
+		req, err := AdoptionFor(pr)
+		if (err != nil) != (test.author == "") || req.Author != test.author {
+			t.Fatalf("adoption changed: %+v %v", req, err)
+		}
+	}
+}
+
 func TestIssueBacklogPRReferences(t *testing.T) {
 	issues := []Issue{{Number: 1, Title: "Export", Body: "PR: https://github.com/ACME/app/pull/12\nExport records.\n## Acceptance criteria\n- CSV\nPR: acme/app#13"}}
 	items, err := IssueBacklog("acme/app", "pat", issues, nil, "", map[int][]string{1: {"acme/app#12", "acme/app#14"}})
