@@ -626,14 +626,14 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	defer func() {
 		if st != nil {
-			if writer != nil {
+			result = joinServeCleanup(result, st.Close())
+			if writer != nil && !errors.Is(result, store.ErrFenced) {
 				select {
 				case <-writer.Fenced():
 					result = errors.Join(result, store.ErrFenced)
 				default:
 				}
 			}
-			result = errors.Join(result, st.Close())
 		}
 	}()
 	ln, err := serveListen("tcp", *addr)
@@ -901,7 +901,8 @@ func (a *app) serve(parent context.Context) (result error) {
 			serveLoopExit{"tick", tickDone}, serveLoopExit{"configured loops", loopsDone}, serveLoopExit{"stored loops", storedDone}))
 		writer.StopAdmission()
 		stopWatch()
-		err = errors.Join(err, writer.Release())
+		// Close reports the cached release error along with connection cleanup.
+		_ = writer.Release()
 	} else {
 		cancelRun()
 		<-tickDone
@@ -912,6 +913,29 @@ func (a *app) serve(parent context.Context) (result error) {
 		return err
 	}
 	return nil
+}
+
+// Release and Close may both observe fencing. Keep one sentinel while retaining
+// independent release and connection-close diagnostics in the joined error tree.
+func joinServeCleanup(result, cleanup error) error {
+	if errors.Is(result, store.ErrFenced) {
+		cleanup = withoutJoinedFence(cleanup)
+	}
+	return errors.Join(result, cleanup)
+}
+
+func withoutJoinedFence(err error) error {
+	if err == store.ErrFenced {
+		return nil
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var remaining []error
+		for _, cause := range joined.Unwrap() {
+			remaining = append(remaining, withoutJoinedFence(cause))
+		}
+		return errors.Join(remaining...)
+	}
+	return err
 }
 
 type serveLoopExit struct {

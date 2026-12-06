@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func TestServeLoopJoinDeadline(t *testing.T) {
@@ -59,6 +61,38 @@ func TestServeReadinessStates(t *testing.T) {
 			}))
 			defer server.Close()
 			cliPostgresState(t, server.URL, tc.state)
+		})
+	}
+}
+
+func TestServeCleanupErrors(t *testing.T) {
+	startup := errors.New("example startup failure")
+	release := errors.New("example release failure")
+	closeErr := errors.New("example connection close failure")
+	for _, tc := range []struct {
+		name            string
+		result, cleanup error
+		want            []error
+	}{
+		{"success", nil, nil, nil},
+		{"release", nil, errors.Join(store.ErrFenced, release), []error{store.ErrFenced, release}},
+		{"fenced", store.ErrFenced, errors.Join(store.ErrFenced, nil), []error{store.ErrFenced}},
+		{"independent causes", errors.Join(startup, fmt.Errorf("watchdog: %w", store.ErrFenced)), errors.Join(errors.Join(store.ErrFenced, release), closeErr), []error{startup, store.ErrFenced, release, closeErr}},
+		{"startup", startup, errors.Join(store.ErrFenced, release), []error{startup, store.ErrFenced, release}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := joinServeCleanup(tc.result, tc.cleanup)
+			if len(tc.want) == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			for _, cause := range tc.want {
+				if !errors.Is(err, cause) || strings.Count(err.Error(), cause.Error()) != 1 {
+					t.Fatalf("cleanup error %v must contain %v exactly once", err, cause)
+				}
+			}
 		})
 	}
 }

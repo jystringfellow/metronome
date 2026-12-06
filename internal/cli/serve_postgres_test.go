@@ -90,8 +90,27 @@ func cliPostgresState(t *testing.T, base, state string) {
 
 func TestServePostgresStandbyConfigStartup(t *testing.T) {
 	_ = pgtest.URL(t)
-	for _, fail := range []bool{false, true} {
-		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+	for _, mode := range []string{"success", "startup failure", "startup and release failure"} {
+		t.Run(mode, func(t *testing.T) {
+			fail := mode != "success"
+			startupErr := errors.New("example startup failure")
+			var cleanupErr error
+			oldRun, oldOpen := serveRun, serveOpenStandby
+			returned := make(chan error, 1)
+			opened := make(chan *store.Postgres, 1)
+			serveRun = func(a *app, ctx context.Context) error {
+				err := oldRun(a, ctx)
+				returned <- err
+				return err
+			}
+			serveOpenStandby = func(ctx context.Context, dsn string, marker bool, waiting, acquired func()) (*store.Postgres, error) {
+				writer, err := oldOpen(ctx, dsn, marker, waiting, acquired)
+				if err == nil {
+					opened <- writer
+				}
+				return writer, err
+			}
+			t.Cleanup(func() { serveRun, serveOpenStandby = oldRun, oldOpen })
 			dsn := pgtest.URL(t)
 			incumbent, err := store.OpenPostgresWriter(t.Context(), dsn, true)
 			if err != nil {
@@ -119,7 +138,7 @@ func TestServePostgresStandbyConfigStartup(t *testing.T) {
 				close(entered)
 				<-resume
 				if fail {
-					return flow.Result{}, errors.New("example startup failure")
+					return flow.Result{}, startupErr
 				}
 				return result, err
 			}
@@ -167,6 +186,17 @@ func TestServePostgresStandbyConfigStartup(t *testing.T) {
 			case <-time.After(100 * time.Millisecond):
 			}
 			// The seed barrier proves real local startup calls completed before admission.
+			var killedPID int32
+			var replacement *pgx.Conn
+			if mode == "startup and release failure" {
+				writer := awaitCLIValue(t, opened)
+				admin := cliPostgresAdmin(t, dsn)
+				killedPID, replacement = replaceCLIWriter(t, dsn, admin)
+				cleanupErr = writer.Release()
+				if !errors.Is(cleanupErr, store.ErrFenced) {
+					t.Fatalf("release after session termination: %v", cleanupErr)
+				}
+			}
 			unblock()
 			code := awaitCLIValue(t, request)
 			if fail {
@@ -183,6 +213,19 @@ func TestServePostgresStandbyConfigStartup(t *testing.T) {
 			exit := awaitCLIValue(t, done)
 			if (exit != 0) != fail {
 				t.Fatalf("startup exit %d, fail=%v", exit, fail)
+			}
+			serveErr := awaitCLIValue(t, returned)
+			if fail && !errors.Is(serveErr, startupErr) {
+				t.Fatalf("startup cause lost: %v", serveErr)
+			}
+			if cleanupErr != nil {
+				if !errors.Is(serveErr, store.ErrFenced) || strings.Count(serveErr.Error(), cleanupErr.Error()) != 1 || strings.Count(serveErr.Error(), store.ErrFenced.Error()) != 1 {
+					t.Fatalf("cleanup cause must appear once: %v", serveErr)
+				}
+				assertCLIWriterGone(t, cliPostgresAdmin(t, dsn), killedPID)
+				if err := replacement.Close(t.Context()); err != nil {
+					t.Fatal(err)
+				}
 			}
 			successor, err := store.OpenPostgres(t.Context(), dsn)
 			if err != nil {
@@ -529,8 +572,8 @@ func TestServePostgresFenceExit(t *testing.T) {
 			unblock()
 			select {
 			case err := <-returned:
-				if !errors.Is(err, store.ErrFenced) {
-					t.Fatalf("serve returned %v, want wrapped ErrFenced", err)
+				if !errors.Is(err, store.ErrFenced) || strings.Count(err.Error(), store.ErrFenced.Error()) != 1 {
+					t.Fatalf("serve returned %v, want one wrapped ErrFenced", err)
 				}
 			case <-fenceDeadline.Done():
 				t.Fatal("serve did not exit within 7s")
@@ -605,4 +648,88 @@ func TestServePostgresOverdueLoopReleases(t *testing.T) {
 		t.Fatalf("overdue loop wrote after release: %v", err)
 	}
 	awaitCLIValue(t, loopExited)
+}
+
+// Replace only this schema's writer, preventing a watchdog reconnect from reacquiring main.
+func replaceCLIWriter(t *testing.T, dsn string, admin *pgx.Conn) (int32, *pgx.Conn) {
+	t.Helper()
+	var schema string
+	if err := admin.QueryRow(t.Context(), `SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	main := cliPostgresKey("metronome:", schema)
+	var pid int32
+	if err := admin.QueryRow(t.Context(), `SELECT pid FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND granted AND mode='ExclusiveLock' AND objsubid=1 AND classid::bigint=$1 AND objid::bigint=$2`, int64(uint32(uint64(main)>>32)), int64(uint32(uint64(main)))).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return pid, pgtest.TakeoverWriter(t, dsn, main, pid)
+}
+
+func assertCLIWriterGone(t *testing.T, admin *pgx.Conn, pid int32) {
+	t.Helper()
+	var remains bool
+	if err := admin.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1) OR EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1)`, pid).Scan(&remains); err != nil || remains {
+		t.Fatalf("writer session or locks remain: %v (remains=%v)", err, remains)
+	}
+}
+
+func TestServePostgresReleaseErrorOnce(t *testing.T) {
+	dsn := pgtest.URL(t)
+	cleanStartupEnv(t)
+	t.Setenv("METRONOME_TEST_DB", dsn)
+	address := cliPostgresListener(t)
+	oldOpen, oldRun, oldShutdown := servePostgresWriter, serveRun, serveBeforeHTTPShutdown
+	opened := make(chan *store.Postgres, 1)
+	returned := make(chan error, 1)
+	paused, resume := make(chan struct{}), make(chan struct{})
+	var pauseOnce, resumeOnce sync.Once
+	unblock := func() { resumeOnce.Do(func() { close(resume) }) }
+	servePostgresWriter = func(ctx context.Context, dsn string, marker bool) (*store.Postgres, error) {
+		writer, err := oldOpen(ctx, dsn, marker)
+		if err == nil {
+			opened <- writer
+		}
+		return writer, err
+	}
+	serveRun = func(a *app, ctx context.Context) error { err := oldRun(a, ctx); returned <- err; return err }
+	serveBeforeHTTPShutdown = func(*api.Service) { pauseOnce.Do(func() { close(paused); <-resume }) }
+	t.Cleanup(func() { servePostgresWriter, serveRun, serveBeforeHTTPShutdown = oldOpen, oldRun, oldShutdown })
+	ctx, cancel := context.WithCancel(t.Context())
+	done, exited := make(chan int, 1), make(chan struct{})
+	go func() {
+		defer close(exited)
+		done <- RunWithDeps(ctx, []string{"serve", "--db-env", "METRONOME_TEST_DB", "--addr", "127.0.0.1:0", "--tick", "1h"}, io.Discard, io.Discard, Deps{})
+	}()
+	t.Cleanup(func() { cancel(); unblock(); awaitCLIValue(t, exited) })
+	base := awaitCLIValue(t, address)
+	cliPostgresState(t, base, "ready")
+	writer := awaitCLIValue(t, opened)
+	cancel()
+	awaitCLIValue(t, paused)
+	admin := cliPostgresAdmin(t, dsn)
+	pid, replacement := replaceCLIWriter(t, dsn, admin)
+	// Cache a failed release before serve's sequenced Release and deferred Close.
+	releaseErr := writer.Release()
+	if !errors.Is(releaseErr, store.ErrFenced) {
+		t.Fatalf("release error: %v", releaseErr)
+	}
+	unblock()
+	err := awaitCLIValue(t, returned)
+	if !errors.Is(err, store.ErrFenced) || strings.Count(err.Error(), releaseErr.Error()) != 1 || strings.Count(err.Error(), store.ErrFenced.Error()) != 1 {
+		t.Fatalf("release failure must be reported once: %v", err)
+	}
+	if code := awaitCLIValue(t, done); code != 1 {
+		t.Fatalf("release failure exit=%d", code)
+	}
+	assertCLIWriterGone(t, admin, pid)
+	if err := replacement.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	successor, err := store.OpenPostgresWriter(t.Context(), dsn, true)
+	if err != nil {
+		t.Fatal("release retained main:", err)
+	}
+	if err := successor.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
