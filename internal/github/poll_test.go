@@ -95,6 +95,7 @@ func discoveryEngineWithConfig(t *testing.T, cfg flow.Config, now func() time.Ti
 func discoveryEngineWithStore(t *testing.T, cfg flow.Config, storage *store.Memory, now func() time.Time, specs ...flow.SliceSpec) *flow.Engine {
 	t.Helper()
 	ctx := t.Context()
+	cfg.CriteriaSyncActor = "github"
 	eng, err := flow.NewEngine(ctx, cfg, storage, now)
 	if err != nil {
 		t.Fatal(err)

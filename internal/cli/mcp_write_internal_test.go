@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -61,6 +62,7 @@ func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
 	for _, op := range []string{"remove", "share", "unshare", "copy"} {
 		check(verifiedConfirmedTool(session, op+"_rule", prepareRuleAction(op), commitRuleAction(op))(ctx, request, ruleIDInput{}))
 	}
+	check(confirmedTool(session, "revise_criteria", prepareReviseCriteria, commitReviseCriteria)(ctx, request, reviseCriteriaInput{}))
 	check(confirmedTool(session, "change_owner", prepareChangeOwner, commitChangeOwner)(ctx, request, changeOwnerInput{}))
 	check(confirmedTool(session, "finish_release", prepareFinishRelease, commitFinishRelease)(ctx, request, itemInput{}))
 	check(confirmedTool(session, "assign_runner", prepareAssignRunner, commitAssignment)(ctx, request, assignRunnerInput{}))
@@ -164,6 +166,57 @@ func TestMCPHandoffCommitStatus(t *testing.T) {
 			status, _ := got["status"].(string)
 			if status != test.status || got["changed"] != (len(test.events) > 0) {
 				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestSignoffPinsCriteriaAndFlag(t *testing.T) {
+	for _, change := range []string{"outdated", "revision mismatch", "revision during commit", "flag during commit"} {
+		t.Run(change, func(t *testing.T) {
+			item := flow.Item{ID: "I1", Owner: "pat", Status: flow.ItemReleasing, ReleaseSignoff: "F1", LastRelease: &flow.ReleaseOutcome{ReleaseReport: flow.ReleaseReport{Outcome: "released", Summary: "Verified", Evidence: "https://example.com/release"}}, CriteriaMetadata: flow.CriteriaMetadata{CriteriaRevision: 1}}
+			flag := flow.Flag{ID: "F1", Ask: flow.AskVerify, Owner: "pat", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, CriteriaRevision: 1, CurrentCriteriaRevision: 1}
+			posts := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posts++
+					json.NewEncoder(w).Encode(flow.Result{})
+					return
+				}
+				json.NewEncoder(w).Encode(api.Board{Items: []flow.Item{item}, Flags: []flow.Flag{flag}})
+			}))
+			defer server.Close()
+			client := api.Client{BaseURL: server.URL, Actor: "pat", HTTP: server.Client()}
+			if change == "outdated" {
+				flag.CriteriaOutOfDate = true
+			}
+			if change == "revision mismatch" {
+				flag.CriteriaRevision = 0
+			}
+			prepared, err := prepareSignoff(t.Context(), client, "pat", inboxAskInput{AskID: "F1"})
+			if change == "outdated" || change == "revision mismatch" {
+				if flow.CodeOf(err) != flow.CodeConflict {
+					t.Fatal(err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if change == "revision during commit" {
+					item.CriteriaRevision++
+					flag.CriteriaRevision++
+					flag.CurrentCriteriaRevision++
+				}
+				if change == "flag during commit" {
+					flag.Question = "replacement evidence"
+				}
+				_, err = commitSignoff(t.Context(), client, "pat", prepared.pin, "", "nonce")
+				if flow.CodeOf(err) != flow.CodeConflict {
+					t.Fatal(err)
+				}
+			}
+			if posts != 0 {
+				t.Fatal("stale sign-off reached resolve")
 			}
 		})
 	}

@@ -3,7 +3,9 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
+	"time"
 )
 
 func TestSliceLifecycleCutoverAndSuperseded(t *testing.T) {
@@ -122,32 +124,53 @@ func TestLegacyLifecyclePagination(t *testing.T) {
 }
 
 func TestSliceLifecycleAmendMetadata(t *testing.T) {
-	for _, change := range []string{"title", "dependency", "notes"} {
+	for _, change := range []string{"title", "dependency", "notes", "criteria"} {
 		t.Run(change, func(t *testing.T) {
 			state := NewState()
 			it := &Item{ID: "I1", Workstream: "default", Status: ItemExecuting, planGen: 2, Slices: []string{"I1.1"}}
+			it.RetiredCriteria = map[string]RetiredCriteria{"I1.2": {Criteria: []string{"retired"}, CriteriaMetadata: CriteriaMetadata{CriteriaRevision: 3}}}
 			state.Items[it.ID] = it
-			state.Slices["I1.1"] = &Slice{ID: "I1.1", ItemID: it.ID, Title: "Original", Status: SliceQueued, planGen: 2, createdSeq: 7}
-			replacement := SliceSpec{Replaces: 1, Title: "Original", Notes: "new notes"}
+			state.Slices["I1.1"] = &Slice{ID: "I1.1", ItemID: it.ID, Title: "Original", Status: SliceQueued, planGen: 2, createdSeq: 7, Criteria: []string{"original"}, CriteriaMetadata: CriteriaMetadata{CriteriaRevision: 1, CriteriaRevisedBy: "owner", CriteriaRevisedReason: "clarified"}}
+			replacement := SliceSpec{Replaces: 1, Title: "Original", Notes: "new notes", Criteria: []string{"original"}}
+			before := state.Slices["I1.1"].CriteriaMetadata.Clone()
+			if change == "criteria" {
+				replacement.Criteria = []string{"amended"}
+			}
 			if change == "title" {
 				replacement.Title = "Revised"
 			}
 			if change == "dependency" {
 				replacement.After = []int{2}
 			}
-			it.Amend = &PlanAmend{Patch: []SliceSpec{replacement, {Title: "Appended"}, {Title: "Dependent", After: []int{2}}}}
-			records, err := state.ApplyTransitions(Event{Seq: 10, Type: EvAmendApproved, Data: json.RawMessage(`{"item_id":"I1"}`)})
+			it.Amend = &PlanAmend{Patch: []SliceSpec{replacement, {Title: "Appended", Criteria: []string{"restored"}}, {Title: "Dependent", After: []int{2}}}}
+			records, err := state.ApplyTransitions(Event{ID: "amend/0", Seq: 10, Type: EvAmendApproved, Actor: "owner", At: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Data: json.RawMessage(`{"item_id":"I1"}`)})
 			want := 3
-			if change == "notes" {
+			if change == "notes" || change == "criteria" {
 				want = 2
 			}
 			if err != nil || len(records) != want {
 				t.Fatal(records, err)
 			}
+			revised := state.Slices["I1.1"]
+			if change == "criteria" {
+				if revised.CriteriaRevision != 2 || revised.CriteriaRevisedBy != "" || revised.CriteriaRevisedReason != "" || len(revised.CriteriaHistory) != 1 {
+					t.Fatal(revised)
+				}
+				entry := revised.CriteriaHistory[0]
+				if entry.EventID != "amend/0" || entry.Actor != "owner" || entry.At.IsZero() || entry.Origin != EvAmendApproved || entry.PreviousRevision != 1 {
+					t.Fatal(entry)
+				}
+			} else if !reflect.DeepEqual(revised.CriteriaMetadata, before) {
+				t.Fatal("metadata-only amend changed criteria attribution", revised)
+			}
 			for i, record := range records[:2] {
 				if record.Transition != TransitionSliceCreated || record.PlanGen != 2 || record.SliceCreatedSeq != 10 || record.SliceTitle == "" {
 					t.Fatal(i, record)
 				}
+			}
+			restored := state.Slices["I1.2"]
+			if restored.CriteriaRevision != 4 || len(restored.CriteriaHistory) != 1 || restored.CriteriaHistory[0].PreviousRevision != 3 || restored.CriteriaHistory[0].Origin != EvAmendApproved {
+				t.Fatal("amend lost retired criteria generation", restored)
 			}
 			if records[1].SliceAfterSeq["I1.2"] != 10 {
 				t.Fatal(records[1])

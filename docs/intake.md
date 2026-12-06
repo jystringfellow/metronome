@@ -222,9 +222,16 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Done or dropped | Ignore. |
 | In another workstream | Report and skip. |
 
-Refreshing intent or criteria on a Ready, restored or idle Planning item marks any existing send-back
+An owner revision takes precedence over source criteria. `metronome criteria revise ITEM --revision N
+--reason TEXT --criterion TEXT` revises an Executing item's criteria. Later intake reports a criteria
+divergence and keeps that revision, including after send-back into Ready, planning and restore. Other
+permitted source updates still apply. The divergence notice is returned on each disagreeing intake round;
+it writes no event and does not suppress notices for later callers. A slice revision changes only its
+criteria; an amend changes the slice plan, including notes and dependencies. See [criteria revisions](runners.md#criteria-revisions).
+
+Refreshing intent or unprotected criteria on a Ready, restored or idle Planning item marks any existing send-back
 reason stale (`send_back_reason_stale`). Other text changes do not. The reason stays recorded, and the
-marker stays set until a new send-back.
+marker stays set until a new send-back. A rejected source criteria difference does not mark the reason stale.
 
 Intake captures `takeover` on add or on the first Ready update that supplies it. Once captured, the assignee
 and state stay frozen until a restore, which replaces the snapshot or clears it if the source omits it.

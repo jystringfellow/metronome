@@ -98,6 +98,9 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Purpose: UAT and go-to-market.
 - Skills: /uat drafts scripts and collects sign-off. /gtm drafts notes, docs, and enablement. /rollout manages flags and stages. /cleanup removes flags and rollout scaffolding once the release is stable.
 - Context: acceptance criteria, audience and launch calendar, flag configuration.
+  Owner revisions made while Executing carry into the release brief and verify ask with their revision,
+  actor and reason. MCP sign-off displays and pins this criteria context; source intake cannot overwrite it.
+  Items already awaiting release or releasing cannot receive an item criteria revision.
 - Exit gate: UAT signed off at tiers 2 and 3, the rollout approved per tier (a human for tiers 2 and 3, notify and veto for tiers 0 and 1), and cleanup scheduled.
 - Current implementation: final PR approval decides the release path. The default `2_and_3` policy
   reserves Release capacity for tiers 2 and 3, `all` covers all tiers, and `none` skips Release so every
@@ -514,6 +517,61 @@ the answer without amending those slices. Replacement requires a queued slice th
 execution claims see the new answer; issued briefs are immutable. Another affecting edit while an amend
 exists conflicts atomically. Exact request-ID retries use the original item, actor, revision and answers.
 
+Criteria revision (Decided). The current item owner can change acceptance criteria independently of the
+plan with `criteria revise ITEM|SLICE --revision N --reason TEXT`, `POST /v1/criteria/revise`, or confirmed
+person-only MCP `revise_criteria`. Operators acting under their own identity and run tokens cannot revise;
+existing verified act-as rules still apply. Owner board sessions may use the HTTP revision route with
+the configured Origin and board marker and a matching actor header when supplied. Item edits require Executing. Slice edits allow queued, running,
+flagged, stalled, submitted, pr_open, in_review and approved, on nonterminal items, without an amend hold.
+Merged slices and done/dropped items refuse. Notes, dependencies, approval and status do not change.
+
+Revision 0 is initial. Supply the exact current nonnegative revision and a nonblank reason. At most 50
+nonblank UTF-8 criteria of at most 1,000 Unicode code points each are allowed; reasons have at most
+2,000 Unicode code points. Text permits newline/tab but no other controls or run credentials. Empty lists
+are allowed. The HTTP endpoint and CLI criteria files reject malformed UTF-8 bytes before JSON decoding
+can replace them, without recording a revision. A stale revision conflicts even for identical text; identical current text writes no event.
+A real edit writes one `criteria_revised` with target, old/new text, actor, reason and incremented revision.
+Event-backed request-ID retries must match the original actor and arguments. A no-op binds no durable key.
+Current attribution and ordered history are replayed and visible in briefs, board JSON, status and events.
+A criteria-changing approved amend advances the same revision and records amend history, clearing current
+owner-edit attribution without a `criteria_revised` event. The amend approval ask and MCP approval
+confirmation warn when a replacement changes owner-revised criteria, showing current revision, attribution
+and the proposed replacement. Baseline withdrawal retains retired slice history;
+a replacement plan reusing a slice ID starts above its retired revision, even with identical text. Item
+revision history survives send-back, replanning and source refresh.
+
+Issued brief files remain immutable. Claims snapshot their criteria revision; renewal, progress, submit and
+run asks report drift with the current revision on each response, so one caller cannot silence another.
+The runner renewal loop prints each observed revision once. Live briefs and subsequent claims use current criteria.
+New PR creation reads the live brief with the parent CLI credentials after submission, including for
+configured-fork execution: current criteria go to the upstream PR while the claimed push repository stays
+pinned. Existing PR sync is eventual: owner revisions queue immutable per-revision work pinned to the recorded repository/PR number.
+First PR observation, or replacement with a different PR identity, queues owner edits in the active plan generation.
+Replacement clears pending acknowledgements, synced-body revision and comment IDs from the previous PR.
+Observing a PR does not prove which criteria revision its creator used. `github poll` requires complete
+activity reads and a known viewer. Recorded fork PRs must pass pinned upstream, number and head validation
+before criteria synchronization. It updates only an intact generated criteria block, preserving adopted and
+hand-edited bodies, and posts one viewer-marker-idempotent revision comment per revision. Notices escape user markers and never count as rework activity. The poller acknowledges
+only completed revisions with `POST /v1/github/criteria-synced`; a failed acknowledgement reuses the posted
+comment on retry. Acknowledgements require an instance operator or the resolved configured GitHub poller
+actor, checked before replay; unrelated service identities and run credentials are refused. Standalone
+pollers without a configured poller actor must use an operator identity. Revision notices quote actor
+and reason, escape markers and bound rendered source text below GitHub's comment limit, including legacy
+oversized events. Failed or unavailable PR body operations still deliver comments, but leave revisions
+pending with diagnostics until the body operation succeeds; retries reuse the comments. Deliberate skips
+for adopted or successfully read hand-edited bodies can acknowledge comment-only synchronization.
+Generated-section matching is byte-exact: CRLF introduced by GitHub web edits can leave a body untouched.
+Newer revisions remain pending. Merge and item drop clear pending work.
+
+Merge asks retain their raised revision and project the current revision and out-of-date state. Revising
+criteria does not withdraw approval or automatically demand rework. A prepared MCP merge confirmation
+becomes stale when criteria change. Human-confirmed MCP `merge_pr` is the manual merge path; prepare
+again to review current criteria and obtain fresh confirmation. Revised item criteria flow into release
+briefs and the verify ask; MCP sign-off displays and pins the current criteria and revision. Intake
+reports source divergence and preserves owner revisions, including after send-back into Ready or idle
+Planning and after restoration. Permitted source updates
+continue to apply without changing revision attribution or history.
+
 An amend keeps the item Executing. `next --stage plan` prefers eligible work already holding Plan slots, then
 queued amends before Ready items; a slotless amend needs capacity. Held slices cannot be claimed explicitly
 or automatically. An amend claim has an ordinary planning lease and a frozen `history` with `reason: amend`,
@@ -558,7 +616,8 @@ for replanning, not active answers on the board or in MCP; this history retires 
   For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
   cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
   block send-back on started items. The next planner receives the reason, with `send_back_reason_stale`
-  when intake has changed intent or criteria on a Ready, restored or idle Planning item since send-back.
+  when intake has changed intent or unprotected criteria on a Ready, restored or idle Planning item since send-back.
+  A source criteria difference rejected in favor of an owner revision does not mark the reason stale.
   The marker persists until a new send-back; other text changes do not set it. Later run proposals require
   human approval. Dropping the plan frees its slot and clears pending proposal decisions.
   The board's item dialog lists the decline or withdrawal command for eligible plans without replacing
@@ -942,8 +1001,8 @@ configured Origin and the board marker, never forwarded identity, and reject mix
 credentials. Unmarked bearers keep their usual behavior; a cookie without a bearer is checked on
 protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
 Operators and current workstream owners can use sessions to read whoami, board, events and workstreams,
-and to approve or send back plans, assign or unassign items, and answer flags across workstreams under
-the existing command rules. Sessions can also read individual proposals subject to proposal visibility;
+and to approve or send back plans, assign or unassign items, answer flags, and revise criteria as the item
+owner across workstreams under the existing command rules. Sessions can also read individual proposals subject to proposal visibility;
 only the addressee can confirm or decline a pending proposal from the board. Plan approval requires the
 displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;

@@ -63,6 +63,11 @@ func TestAuthRouteTable(t *testing.T) {
 		}
 		routes = append(routes, route{method, target})
 	}
+	for _, pattern := range []string{"POST /v1/criteria/revise", "POST /v1/github/criteria-synced"} {
+		if !seen[pattern] {
+			t.Errorf("missing criteria route %s", pattern)
+		}
+	}
 	management := []string{"GET /owners", "POST /owners/add", "POST /owners/remove", "GET /members", "POST /members/add", "POST /members/remove"}
 	for _, kind := range []string{"/sources", "/dispatchers"} {
 		management = append(management, "GET "+kind, "POST "+kind, "POST "+kind+"/{loop}", "POST "+kind+"/{loop}/remove")

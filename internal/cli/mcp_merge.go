@@ -30,20 +30,25 @@ type mergePin struct {
 }
 
 func (s *mcpSession) configureMerge() {
-	s.mergeHost = s.app.credentials.getenv("GH_HOST")
-	if s.mergeHost == "" {
-		s.mergeHost = "github.com"
+	s.mergeHost, s.mergeGitHub = s.app.personalMergeGitHub()
+}
+
+// Manual merges use the person's cached gh login, never integration credentials.
+func (a *app) personalMergeGitHub() (string, github.GH) {
+	host := a.credentials.getenv("GH_HOST")
+	if host == "" {
+		host = "github.com"
 	}
-	s.mergeGitHub = github.GH{Environ: func(_ context.Context, _ string, base []string) ([]string, error) {
+	return host, github.GH{Environ: func(_ context.Context, _ string, base []string) ([]string, error) {
 		env := githubapp.WithoutCredentials(withoutMetronomeCredentials(slices.Clone(base)))
 		env = slices.DeleteFunc(env, func(entry string) bool {
 			return strings.HasPrefix(entry, "METRONOME_") || strings.HasPrefix(entry, "GH_HOST=")
 		})
-		return append(env, "GH_HOST="+s.mergeHost), nil
+		return append(env, "GH_HOST="+host), nil
 	}}
 }
 
-func (s *mcpSession) mergeTarget(ctx context.Context, client api.Client, actor string, input mergeInput) (flow.Flag, github.MergeTarget, error) {
+func mergeTarget(ctx context.Context, client api.Client, actor string, input mergeInput, host string) (flow.Flag, github.MergeTarget, error) {
 	board, flag, err := boardAndFlag(ctx, client, actor, input.AskID)
 	if err != nil {
 		return flag, github.MergeTarget{}, err
@@ -74,14 +79,14 @@ func (s *mcpSession) mergeTarget(ctx context.Context, client api.Client, actor s
 					slices.Sort(delegates)
 				}
 			}
-			return flag, github.MergeTarget{Delegates: delegates, Host: s.mergeHost, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, Approvers: slice.Approvers, RequiredAI: ws.Review.RequiredAIReviewers}, nil
+			return flag, github.MergeTarget{Delegates: delegates, Host: host, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, Approvers: slice.Approvers, RequiredAI: ws.Review.RequiredAIReviewers}, nil
 		}
 	}
 	return flag, github.MergeTarget{}, &flow.Error{Code: flow.CodeConflict, Message: "workstream review policy is unavailable"}
 }
 
 func (s *mcpSession) prepareMerge(ctx context.Context, client api.Client, actor string, input mergeInput) (confirmation[mergePin], error) {
-	flag, target, err := s.mergeTarget(ctx, client, actor, input)
+	flag, target, err := mergeTarget(ctx, client, actor, input, s.mergeHost)
 	if err != nil {
 		return confirmation[mergePin]{}, err
 	}
@@ -91,27 +96,50 @@ func (s *mcpSession) prepareMerge(ctx context.Context, client api.Client, actor 
 	}
 	message := fmt.Sprintf("Merge %s#%d (ask %s)?\nTitle: %q\nBase: %q\nHead: %s\nMethod: %s",
 		preview.Repo, preview.Number, flag.ID, preview.Title, preview.Base, preview.Head, preview.Method)
+	var board api.Board
+	if err := client.Get(ctx, "/v1/board", &board); err != nil {
+		return confirmation[mergePin]{}, err
+	}
+	if sl := inboxSlice(board, flag.Subject.ID); sl != nil {
+		if sl.CriteriaRevision != flag.CurrentCriteriaRevision {
+			return confirmation[mergePin]{}, &flow.Error{Code: flow.CodeConflict, Message: "criteria changed during merge preparation"}
+		}
+		message += fmt.Sprintf("\nCurrent criteria: %q", sl.Criteria)
+	}
+	message += fmt.Sprintf("\nCriteria revision: raised %d, current %d; out of date: %t", flag.CriteriaRevision, flag.CurrentCriteriaRevision, flag.CriteriaOutOfDate)
 	return confirmation[mergePin]{pin: mergePin{Flag: flag, Target: target, Preview: preview}, message: message}, nil
 }
 
 func (s *mcpSession) commitMerge(ctx context.Context, client api.Client, actor string, pin mergePin, _, _ string) (any, error) {
-	flag, target, err := s.mergeTarget(ctx, client, actor, mergeInput{AskID: pin.Flag.ID, HeadSHA: pin.Target.Head})
+	flag, target, err := mergeTarget(ctx, client, actor, mergeInput{AskID: pin.Flag.ID, HeadSHA: pin.Target.Head}, s.mergeHost)
 	if err != nil {
 		return nil, &flow.Error{Code: flow.CodeConflict, Message: err.Error()}
 	}
-	if flag != pin.Flag || target.Host != pin.Target.Host || target.Repo != pin.Target.Repo || target.Number != pin.Target.Number ||
-		!slices.Equal(target.Delegates, pin.Target.Delegates) || !slices.Equal(target.Approvers, pin.Target.Approvers) || !slices.Equal(target.RequiredAI, pin.Target.RequiredAI) {
+	if flag != pin.Flag || !sameMergeTarget(target, pin.Target) {
 		return nil, &flow.Error{Code: flow.CodeConflict, Message: "the confirmed merge ask or PR changed"}
 	}
-	result, err := s.mergeGitHub.MergePR(ctx, pin.Target, pin.Preview)
+	result, err := mergePR(ctx, s.mergeGitHub, pin.Target, pin.Preview)
 	if err != nil {
 		return nil, err
 	}
+	return map[string]any{"changed": true, "status": "merged", "sha": result.SHA, "events": []mcpEvent{}}, nil
+}
+
+func sameMergeTarget(a, b github.MergeTarget) bool {
+	return a.Host == b.Host && a.Repo == b.Repo && a.Number == b.Number && a.Head == b.Head &&
+		slices.Equal(a.Delegates, b.Delegates) && slices.Equal(a.Approvers, b.Approvers) && slices.Equal(a.RequiredAI, b.RequiredAI)
+}
+
+func mergePR(ctx context.Context, runner mergeRunner, target github.MergeTarget, preview github.MergePreview) (github.MergeOutcome, error) {
+	result, err := runner.MergePR(ctx, target, preview)
+	if err != nil {
+		return result, err
+	}
 	if result.Unknown {
-		return nil, errors.New("merge outcome unknown; check the PR before trying again")
+		return result, errors.New("merge outcome unknown; check the PR before trying again")
 	}
 	if !result.Merged {
-		return nil, fmt.Errorf("GitHub did not merge the PR: %s", result.Message)
+		return result, fmt.Errorf("GitHub did not merge the PR: %s", result.Message)
 	}
-	return map[string]any{"changed": true, "status": "merged", "sha": result.SHA, "events": []mcpEvent{}}, nil
+	return result, nil
 }
