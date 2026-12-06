@@ -323,8 +323,8 @@ func TestDispatchServerStopFailureAccounting(t *testing.T) {
 				return original.RoundTrip(req)
 			})
 			script := `if [ "$METRONOME_RUN_ID" = R2 ]; then exec "$1" server-stop-helper trap "$2"; fi; exit 3`
-			helper(t) // Give the shell's Go helper the helper environment.
-			out, code := e.run("pat", "dispatch", "--runner", "example", "--max-failures", "2", "--idle", "1ms", "--every", "5ms", "--", "sh", "-c", script, "runner", os.Args[0], dir)
+			command := helper(t)
+			out, code := e.run("pat", "dispatch", "--runner", "example", "--max-failures", "2", "--idle", "1ms", "--every", "5ms", "--", "sh", "-c", script, "runner", command[0], dir)
 			wantLast := "R2"
 			if reason == flow.CloseSuperseded {
 				wantLast = "R3"

@@ -259,8 +259,10 @@ func TestDispatchTransientClaimRetriesSameRequestID(t *testing.T) {
 }
 
 func TestDispatchConcurrencyAndWIP(t *testing.T) {
+	t.Parallel()
 	for _, limit := range []int{1, 3} {
 		t.Run(strconv.Itoa(limit), func(t *testing.T) {
+			t.Parallel()
 			e := newEnv(t)
 			e.approvedItem(flow.BacklogItem{Title: "Example", Ref: "ACME-1", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "first", Repo: "acme/app"}, {Title: "second", Repo: "acme/app"}, {Title: "third", Repo: "acme/app"}})
 			e.ok("operator", "workstream", "set", "default", "--execute", strconv.Itoa(limit))

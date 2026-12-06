@@ -86,7 +86,14 @@ func TestBrowserOpenerDoesNotWait(t *testing.T) {
 	dir := t.TempDir()
 	result := filepath.Join(dir, "result")
 	t.Setenv("PATH", dir)
-	writeBrowserLauncher(t, filepath.Join(dir, "xdg-open"), "while [ ! -f \"$SOURCE\" ]; do /bin/sleep 0.01; done\n/bin/mv \"$SOURCE\" \"$RESULT\"\n")
+	writeBrowserLauncher(t, filepath.Join(dir, "xdg-open"), `attempt=0
+while [ ! -f "$SOURCE" ]; do
+  [ "$attempt" -lt 500 ] || exit 4
+  attempt=$((attempt + 1))
+  /bin/sleep 0.01
+done
+/bin/mv "$SOURCE" "$RESULT"
+`)
 	source := filepath.Join(dir, "done")
 	opener := browserOpener("linux", func() []string { return []string{"DISPLAY=:0", "SOURCE=" + source, "RESULT=" + result} })
 	done := make(chan error, 1)

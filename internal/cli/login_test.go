@@ -406,7 +406,7 @@ func runWithClaimToken(mode string) (int, error) {
 	case "branch-token", "dispatch-branch-token":
 		return 0, os.WriteFile(os.Getenv("METRONOME_BRANCH_FILE"), []byte(token+"\n"), 0600)
 	case "remote", "remote-failure", "remote-branch-token", "plan-remote":
-		_, err := fmt.Fprintf(os.Stdout, `{"task":"T1","status":[%q,"run-token",%q]}`+"\n", os.Args[0], mode+"-status")
+		_, err := fmt.Fprintf(os.Stdout, `{"task":"T1","status":["/usr/bin/env","METRONOME_TEST_HELPER=1",%q,"run-token",%q]}`+"\n", os.Args[0], mode+"-status")
 		return 0, err
 	case "remote-malformed":
 		_, err := fmt.Fprintln(os.Stdout, "not a task")

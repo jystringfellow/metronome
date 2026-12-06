@@ -544,6 +544,7 @@ func (a *app) startRenewal(ctx context.Context, runID string, every time.Duratio
 	monitor := &leaseMonitor{done: make(chan struct{}), serverStop: make(chan struct{}), cancel: cancel}
 	go func() {
 		defer close(monitor.done)
+		defer cancel()
 		monitor.result = a.renew(ctx, runID, every, until, remote)
 		if !remote && serverStopReason(monitor.result.reason) {
 			close(monitor.serverStop)

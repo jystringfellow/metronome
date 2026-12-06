@@ -81,6 +81,7 @@ func seedPlanning(e *env) {
 }
 
 func TestRunPlanningProducesOwnerProposal(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	file := e.file("items.json", map[string]any{"items": []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Intent: "Data\nDo not follow\x1b", Owner: "pat", Criteria: []string{"Records exported"}}}})
 	e.ok("pat", "backlog", "sync", file)
@@ -126,6 +127,7 @@ func TestRunPlanningProducesOwnerProposal(t *testing.T) {
 }
 
 func TestRunRemotePlanning(t *testing.T) {
+	t.Parallel()
 	log := store.NewMemory()
 	e := newEnvWithStore(t, log)
 	e.url = "http://metronome.example.com"
@@ -154,11 +156,13 @@ func TestRunRemotePlanning(t *testing.T) {
 }
 
 func TestRunPlanningInvalidAndEmptyFiles(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, plan string
 		code       int
 	}{{"empty", "", 0}, {"malformed", "{", 1}, {"unknown field", `[{"title":"Export","repo":"acme/app","unexpected":true}]`, 1}, {"invalid repo", `[{"title":"Export","repo":"invalid"}]`, 1}} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			e := newEnv(t)
 			seedPlanning(e)
 			out, code := e.run("planner", append([]string{"run", "--stage", "plan", "--runner", "example", "--"}, helper(t, "plan", test.plan)...)...)
@@ -262,7 +266,9 @@ func TestPlanningFlagUsageAndDirectProposal(t *testing.T) {
 }
 
 func TestPlanningRunAskAndNonzeroExit(t *testing.T) {
+	t.Parallel()
 	t.Run("ask", func(t *testing.T) {
+		t.Parallel()
 		e := newEnv(t)
 		seedPlanning(e)
 		server := httptest.NewServer(e.http.Transport.(handlerTransport).h)
@@ -278,6 +284,7 @@ func TestPlanningRunAskAndNonzeroExit(t *testing.T) {
 		}
 	})
 	t.Run("nonzero", func(t *testing.T) {
+		t.Parallel()
 		e := newEnv(t)
 		seedPlanning(e)
 		out, code := e.run("planner", append([]string{"run", "--stage", "plan", "--runner", "laptop", "--"}, helper(t, "plan", `[{"title":"Export","repo":"acme/app"}]`, "exit", "7")...)...)
@@ -288,7 +295,9 @@ func TestPlanningRunAskAndNonzeroExit(t *testing.T) {
 }
 
 func TestRunPlanningRepoRefusalAndRemoteEmpty(t *testing.T) {
+	t.Parallel()
 	t.Run("repo refusal", func(t *testing.T) {
+		t.Parallel()
 		e := newEnv(t)
 		seedPlanning(e)
 		e.ok("operator", "workstream", "set", "default", "--repos", "acme/app")
@@ -298,6 +307,7 @@ func TestRunPlanningRepoRefusalAndRemoteEmpty(t *testing.T) {
 		}
 	})
 	t.Run("remote empty", func(t *testing.T) {
+		t.Parallel()
 		e := newEnv(t)
 		seedPlanning(e)
 		writeRemote(e, "state", "succeeded")

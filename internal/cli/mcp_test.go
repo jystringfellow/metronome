@@ -624,14 +624,15 @@ func TestMCPBriefFailureKeepsClaim(t *testing.T) {
 
 // heartbeatCounter counts the heartbeat requests sent for each run. While a test holds gate, heartbeats wait.
 type heartbeatCounter struct {
-	next   http.RoundTripper
-	gate   sync.Mutex
-	mu     sync.Mutex
-	counts map[string]int
+	next     http.RoundTripper
+	gate     sync.Mutex
+	mu       sync.Mutex
+	counts   map[string]int
+	contexts map[string]context.Context
 }
 
 func countHeartbeats(next http.RoundTripper) *heartbeatCounter {
-	return &heartbeatCounter{next: next, counts: map[string]int{}}
+	return &heartbeatCounter{next: next, counts: map[string]int{}, contexts: map[string]context.Context{}}
 }
 
 func (hc *heartbeatCounter) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -641,6 +642,7 @@ func (hc *heartbeatCounter) RoundTrip(r *http.Request) (*http.Response, error) {
 		defer hc.gate.Unlock()
 		hc.mu.Lock()
 		hc.counts[id]++
+		hc.contexts[id] = r.Context()
 		hc.mu.Unlock()
 	}
 	return hc.next.RoundTrip(r)
@@ -656,7 +658,19 @@ func (hc *heartbeatCounter) count(id string) int {
 func (hc *heartbeatCounter) assertNoMoreHeartbeats(t *testing.T, id string, slack int, after string) {
 	t.Helper()
 	n := hc.count(id)
-	time.Sleep(150 * time.Millisecond)
+	hc.mu.Lock()
+	ctx := hc.contexts[id]
+	hc.mu.Unlock()
+	if ctx == nil {
+		t.Fatalf("no renewal request observed for %s", id)
+	}
+	// Terminal tools and disconnect wait for monitor.stop; on a tracker conflict,
+	// startRenewal cancels this context only after renew has returned.
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatalf("renewal for %s did not stop after %s", id, after)
+	}
 	if got := hc.count(id); got > n+slack {
 		t.Fatalf("%d heartbeats for %s after %s, want at most %d", got-n, id, after, slack)
 	}
@@ -974,10 +988,11 @@ func TestMCPConcurrentDuplicateClaimsKeepNewestToken(t *testing.T) {
 			claimed := make(chan struct{})
 			contended := make(chan struct{})
 			gate := make(chan struct{})
+			notifyContention := sync.OnceFunc(func() { close(contended) })
 			release := sync.OnceFunc(func() { close(gate) })
 			t.Cleanup(cli.SetClaimContendedHook(func(id string) {
 				if id == "claim-1" {
-					close(contended)
+					notifyContention()
 				}
 			}))
 			var slowed atomic.Bool
@@ -1026,7 +1041,12 @@ func TestMCPConcurrentDuplicateClaimsKeepNewestToken(t *testing.T) {
 				t.Fatal("second claim did not contend for the lock")
 			}
 			for range 2 {
-				o := <-results
+				var o outcome
+				select {
+				case o = <-results:
+				case <-ctx.Done():
+					t.Fatal("duplicate claim did not complete")
+				}
 				if o.err != nil {
 					t.Fatalf("next_work: %v", o.err)
 				}

@@ -275,9 +275,11 @@ echo succeeded`},
 }
 
 func TestDispatchProfileStageStops(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"omitted", "continue", "exit"} {
 		for _, cause := range []string{"failure limit", "fatal claim"} {
 			t.Run(mode+"/"+cause, func(t *testing.T) {
+				t.Parallel()
 				e := newProfileEnv(t)
 				ready, proceed := filepath.Join(e.dir, "plan-ready"), filepath.Join(e.dir, "go")
 				execute := map[string]any{"command": helper(t, "wait", filepath.Join(e.dir, "execute-ready"), ready, "exit", "1"), "max_failures": 1}
@@ -456,6 +458,7 @@ func TestDispatchProfileWorkstreamCheck(t *testing.T) {
 }
 
 func TestDispatchProfileAdmissionBoundary(t *testing.T) {
+	t.Parallel()
 	e := newProfileEnv(t)
 	planAdmitted, releasePlan, idleRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblockPlan := sync.OnceFunc(func() { close(releasePlan) })
@@ -533,6 +536,7 @@ func TestDispatchProfileOverlappingStops(t *testing.T) {
 }
 
 func TestDispatchProfileFailureLimitNamesThresholdRun(t *testing.T) {
+	t.Parallel()
 	e := newProfileEnv(t)
 	command := []string{"sh", "-ec", `dir=$1; shift; exec "$@" wait "$dir/$METRONOME_RUN_ID-ready" "$dir/$METRONOME_RUN_ID-go" exit 1`, "sh", e.dir}
 	command = append(command, helper(t)...)

@@ -90,24 +90,22 @@ func (transport ruleNotifyTransport) RoundTrip(req *http.Request) (*http.Respons
 	return transport(req)
 }
 
-func startRuleNotify(t *testing.T, h *notifyHarness, every string, timeout time.Duration, mode string, transport func(http.RoundTripper) http.RoundTripper, waits ...func(context.Context, time.Duration) error) (context.Context, func()) {
+func startRuleNotify(t *testing.T, h *notifyHarness, every string, timeout time.Duration, mode string, transport func(http.RoundTripper) http.RoundTripper, scheduling ...supervise.Options) (context.Context, func()) {
 	t.Helper()
 	t.Setenv("METRONOME_NOTIFY_PHASE", "")
 	h.mode(mode)
 	if transport != nil {
 		h.client.HTTP.Transport = transport(h.client.HTTP.Transport)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	local := app{client: h.client, out: &h.out, errOut: &h.errOut, notifyRulesTimeout: timeout}
 	config := instance.Config{Workstreams: []instance.Workstream{{Name: "default", Notify: &instance.Notify{
 		Schedule: instance.Schedule{Every: every, Actor: "instance"}, Command: []string{os.Args[0], "-test.run=^TestNotifyRulesHelperProcess$"}, Rules: true,
 	}}}}
 	done := make(chan struct{})
 	options := supervise.Options{Health: h.health, Out: &h.out, Err: &h.errOut}
-	if len(waits) != 0 {
-		options.Wait = waits[0]
-		now := time.Now()
-		options.Now = func() time.Time { return now }
+	if len(scheduling) != 0 {
+		options.Wait, options.Now = scheduling[0].Wait, scheduling[0].Now
 	}
 	go func() {
 		defer close(done)
@@ -159,7 +157,7 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 	}{
 		{"slow batch", "ok", "/notify/rules/batch", errRuleMatches},
 		{"slow record", "ok", "/notify/rules/record", errRuleRecord},
-		{"hanging child", "hang", "", errRuleDeadline},
+		{"hanging child", "hang", "", nil},
 		{"failed child", "fail", "", errRuleCommand},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -167,6 +165,14 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 			h.seedItems("pat", "pat")
 			addFlagRule(h)
 			h.ask("I1", "pat")
+			var clockMu sync.Mutex
+			now := time.Now()
+			clock := func() time.Time {
+				clockMu.Lock()
+				defer clockMu.Unlock()
+				return now
+			}
+			var advance sync.Once
 			started := make(chan struct{}, 16)
 			scheduled := make(chan time.Duration, 1)
 			nextRound := make(chan struct{})
@@ -189,7 +195,7 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 			slowStarted := make(chan struct{})
 			unblock := make(chan struct{})
 			var signal sync.Once
-			ctx, stop := startRuleNotify(t, h, "1s", 1500*time.Millisecond, test.mode, func(base http.RoundTripper) http.RoundTripper {
+			ctx, stop := startRuleNotify(t, h, "1s", time.Minute, test.mode, func(base http.RoundTripper) http.RoundTripper {
 				return ruleNotifyTransport(func(req *http.Request) (*http.Response, error) {
 					if strings.HasSuffix(req.URL.Path, "/notify/batch") {
 						select {
@@ -199,16 +205,26 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 					}
 					if test.slowPath != "" && strings.HasSuffix(req.URL.Path, test.slowPath) {
 						signal.Do(func() { close(slowStarted) })
-						select {
-						case <-unblock:
-						case <-req.Context().Done():
-						}
+						// Only the test releases this request; even commitCtx's
+						// deadline cannot end the rule before both wait records.
+						<-unblock
 						return nil, errors.New("example transport failure")
 					}
-					return base.RoundTrip(req)
+					response, err := base.RoundTrip(req)
+					if strings.HasSuffix(req.URL.Path, "/notify/record") {
+						advance.Do(func() {
+							clockMu.Lock()
+							now = now.Add(250 * time.Millisecond)
+							clockMu.Unlock()
+						})
+					}
+					return response, err
 				})
-			}, wait)
+			}, supervise.Options{Wait: wait, Now: clock})
 			t.Cleanup(func() {
+				if test.mode == "fail" {
+					_ = os.WriteFile(filepath.Join(h.dir, "release-rule"), nil, 0600)
+				}
 				select {
 				case <-unblock:
 				default:
@@ -244,20 +260,21 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 			h.ask("I2", "pat")
 			select {
 			case delay := <-scheduled:
-				if delay != time.Second {
-					t.Fatalf("wait schedule = %s, want 1s", delay)
+				if delay != 750*time.Millisecond {
+					t.Fatalf("wait schedule = %s, want 750ms after 250ms of work", delay)
 				}
 			case <-ctx.Done():
 				t.Fatal("wait round did not schedule")
 			}
 			if !ruleHealth(h).Running {
-				t.Fatal("rule round completed before the second wait round")
+				t.Fatal("rule round returned while its gate was held")
 			}
 			close(nextRound)
 			nextStart()
 			waitForRuleNotify(t, ctx, "new wait record", func() bool { return waitsRecorded(h, "F2", seq) })
+			// Both wait records precede releasing the rule's request/child gate.
 			if !ruleHealth(h).Running {
-				t.Fatal("rule round completed before the second wait record")
+				t.Fatal("rule round returned before the second wait record")
 			}
 			close(unblock)
 			if test.mode == "fail" {
@@ -265,7 +282,11 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			waitForRuleNotify(t, ctx, "rule-specific failure", func() bool { return ruleHealth(h).LastError == test.want.Error() })
+			if test.want != nil {
+				waitForRuleNotify(t, ctx, "rule-specific failure", func() bool { return ruleHealth(h).LastError == test.want.Error() })
+			}
+			// The hanging child is cancelled after isolation is established. Its
+			// deadline outcome is exercised separately below with a real timeout.
 			stop()
 			for _, sentinel := range notifySentinels {
 				if strings.Contains(h.out.String()+h.errOut.String()+ruleHealth(h).LastError, sentinel) {
@@ -274,6 +295,25 @@ func TestNotifyRulesFailuresDoNotDelayWaits(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The real deadline is checked independently of wait ordering: a busy runner
+// cannot make the isolation assertions race against this deliberately short budget.
+func TestNotifyRulesHangingChildDeadline(t *testing.T) {
+	h := newNotifyHarness(t)
+	h.seedItems("pat")
+	addFlagRule(h)
+	h.ask("I1", "pat")
+	started := time.Now()
+	ctx, stop := startRuleNotify(t, h, "1s", 1500*time.Millisecond, "hang", nil)
+	waitForRuleNotify(t, ctx, "rule deadline", func() bool { return ruleHealth(h).LastError == errRuleDeadline.Error() })
+	if time.Since(started) < 1500*time.Millisecond {
+		t.Fatal("rule deadline fired early")
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "rule-attempt")); err != nil {
+		t.Fatalf("hanging child never started: %v", err)
+	}
+	stop()
 }
 
 func TestNotifyRulesWithoutWaitsAndEmptyBatch(t *testing.T) {

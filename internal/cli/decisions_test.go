@@ -20,13 +20,11 @@ import (
 const decisionPlan = `{"slices":[{"title":"Export","repo":"acme/app"}],"decisions":[{"question":"Which label?","assumed":"Export"},{"question":"Which format?","options":["CSV","JSON"],"assumed":"CSV","affects":[1]}]}`
 
 func TestPlanProposeParsing(t *testing.T) {
+	t.Parallel()
 	const array = `[{"title":"Export","repo":"acme/app"}]`
 	for _, path := range []string{"hand", "--run", "wrapped"} {
 		t.Run(path, func(t *testing.T) {
-			// The wrapped path sets the process environment through helper.
-			if path != "wrapped" {
-				t.Parallel()
-			}
+			t.Parallel()
 			for _, test := range []struct {
 				name, input      string
 				valid, decisions bool
@@ -41,9 +39,7 @@ func TestPlanProposeParsing(t *testing.T) {
 				{"missing slices", `{"decisions":[]}`, false, false},
 			} {
 				t.Run(test.name, func(t *testing.T) {
-					if path != "wrapped" {
-						t.Parallel()
-					}
+					t.Parallel()
 					env := newEnv(t)
 					seedPlanning(env)
 					var args []string

@@ -81,7 +81,7 @@ func runHelper(args []string) (int, error) {
 			if _, err := runHelper([]string{"env", filepath.Join(args[1], "env.json")}); err != nil {
 				return 0, err
 			}
-			return 0, json.NewEncoder(os.Stdout).Encode(map[string]any{"task": "T1", "status": []string{os.Args[0], "remote-status", args[1]}, "extra": 1})
+			return 0, json.NewEncoder(os.Stdout).Encode(map[string]any{"task": "T1", "status": []string{"/usr/bin/env", "METRONOME_TEST_HELPER=1", os.Args[0], "remote-status", args[1]}, "extra": 1})
 		case "remote-status":
 			return fakeRemoteStatus(args[1])
 		case "env":
@@ -353,8 +353,9 @@ func TestReleaseWrappersRefuseOpenPR(t *testing.T) {
 
 func helper(t *testing.T, args ...string) []string {
 	t.Helper()
-	t.Setenv("METRONOME_TEST_HELPER", "1")
-	return append([]string{os.Args[0]}, args...)
+	// Keep the marker in the child: callers can run concurrently without changing
+	// the environment read by other CLI sessions. exec preserves signals and status.
+	return childLauncher(t, []string{"METRONOME_TEST_HELPER=1"}, append([]string{os.Args[0]}, args...)...)
 }
 
 func fileExists(path string) bool {
