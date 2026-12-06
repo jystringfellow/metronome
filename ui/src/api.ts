@@ -150,7 +150,9 @@ export function useBoard() {
       paused = true;
       session = undefined;
       window.clearTimeout(expiry);
-      suppressAutoSignIn();
+      // Only the end of a session suppresses silent sign-in for the tab. A plain signed-out landing that reaches
+      // the sign-in-required view (reason undefined) leaves the flag alone, so a later load can still try.
+      if (reason) suppressAutoSignIn();
       setAuth({ state: 'sign-in-required', ...mode(), reason });
       void readConfig();
     }

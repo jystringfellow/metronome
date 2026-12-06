@@ -699,6 +699,50 @@ func TestBoardPageAutoSignInFallback(t *testing.T) {
 	}
 }
 
+// TestBoardPageAutoSignInAfterConfigFailure lands signed out with anonymous reads off while /v1/auth/config
+// fails, so the silent attempt is skipped and the page ends at the sign-in-required view. That landing had no
+// session to lose, so it must not suppress silent sign-in for the tab: a reload with config healthy signs in.
+func TestBoardPageAutoSignInAfterConfigFailure(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{anonymous: false, auto: true})
+	fixture.signedInAtIssuer("pat")
+	page := fixture.page
+	fixture.configFail.Store(true)
+	page.allowOptionalErrors(browserErrorEntry{"/v1/auth/config", 503})
+	page.navigate("/")
+	// With config unknown the page cannot tell that browser sessions exist, so it shows the sign-in-required
+	// banner without a Sign in button.
+	page.waitFor(requiredUI + ` && !` + signInButton + ` && !document.querySelector('[data-device-code]')`)
+	// requireSignIn starts a second config read. Let it fail at the service before the reload, so it cannot
+	// race the healthy config the reload reads.
+	deadline := time.Now().Add(10 * time.Second)
+	for fixture.configFails.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if fails := fixture.configFails.Load(); fails < 2 {
+		t.Fatalf("landing failed %d auth/config reads, want the landing read and the sign-in-required retry", fails)
+	}
+	if starts := fixture.starts(); len(starts) != 0 {
+		t.Fatalf("landing with unknown config started sign-in: %+v", starts)
+	}
+	if flag := page.sessionStorage(autoSignInKey); flag != nil {
+		t.Fatalf("signed-out landing wrote the auto sign-in flag %q", *flag)
+	}
+	fixture.configFail.Store(false)
+	page.reload()
+	page.waitAcross(`location.pathname === '/' && ` + liveSession)
+	starts := fixture.starts()
+	if len(starts) != 1 || !strings.Contains(starts[0].Body, `"silent":true`) || starts[0].Status != 200 {
+		t.Fatalf("start requests %+v, want one silent start after the reload", starts)
+	}
+	if fixture.silentPrompts.Load() != 1 {
+		t.Fatalf("silent prompts %d, want 1", fixture.silentPrompts.Load())
+	}
+	if flag := page.sessionStorage(autoSignInKey); flag == nil || *flag != "1" {
+		t.Fatalf("auto sign-in flag = %v, want 1", flag)
+	}
+}
+
 // whoamiSession reports whether the browser's last whoami found a board session.
 func (fixture *boardRedirectBrowser) whoamiSession() bool {
 	fixture.requests.mu.Lock()
