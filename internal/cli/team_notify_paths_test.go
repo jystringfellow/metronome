@@ -44,6 +44,31 @@ func newPathFixture(t *testing.T, batch int) *pathFixture {
 	return fixture
 }
 
+func TestTeamNoticeStatePathObserveFailure(t *testing.T) {
+	fixture := newPathFixture(t, 5)
+	fixture.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`)
+	const previous = "previous-state"
+	if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(previous), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.add("acme/app", 1, github.ChecksNone)
+	fixture.round(fixture.loop(), nil, "acme/app#1|example|ready")
+	fixture.add("acme/app", 2, github.ChecksNone)
+	if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte("uncommitted-state"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.failEndPath = teamNotifyPath + "/observe"
+	before := fixture.recordCalls
+	fixture.round(fixture.loop(), errTeamNotifyEnded)
+	if fixture.recordCalls != before || fixture.engine.TeamNoticeState() != previous || !fixture.registered("acme/app#2").NoticedAt.IsZero() {
+		t.Fatal("failed observation committed state or receipt")
+	}
+	fixture.restart()
+	if fixture.engine.TeamNoticeState() != previous || !fixture.registered("acme/app#2").NoticedAt.IsZero() {
+		t.Fatal("failed observation changed replayed state or receipt")
+	}
+}
+
 func TestTeamNotifyPathsMetadata(t *testing.T) {
 	for _, test := range []struct {
 		field, author string

@@ -346,7 +346,9 @@ committed state update, shared across all team notice modes. State may contain t
 but not NUL bytes, and is capped at 256 KiB. Replace the file atomically with a regular file in
 the same directory, or truncate it to clear the durable state. Missing files, symlinks, non-regular
 files and invalid or oversized text are refused. The runner reads the original directory even if
-its pathname has been replaced.
+its pathname has been replaced. A pathname swap alone is not a refusal: valid unchanged state in
+that original directory is accepted without a state update. Missing or invalid state there is refused,
+even if the replacement directory contains valid state; replacement-directory contents are never read.
 
 State commits alongside receipts only after a successful command and valid report, with no known
 round or record failure. Unchanged state produces no state event. Refused state preserves the previous

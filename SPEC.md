@@ -708,8 +708,10 @@ Humans are a flag and an inbox, not a stage.
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
   The notice command alone receives `METRONOME_NOTICE_STATE`, a private file containing instance-local
   durable text (initially empty). Valid UTF-8 without NUL, at most 256 KiB, is preserved byte for byte;
-  atomic regular-file replacement is supported, and truncation clears state. Changed state commits with
-  receipts only after a successful round. Refusal preserves old state and valid receipts, reports failing
+  atomic regular-file replacement is supported, and truncation clears state. Reads stay bound to the
+  original input directory if its pathname is replaced: valid unchanged original state succeeds, and
+  missing or invalid original state is refused regardless of replacement-directory contents. Changed state
+  commits with receipts only after a successful round. Refusal preserves old state and valid receipts, reports failing
   health without contents, and does not charge delivery retries. Known pre-commit failures discard new
   state; pending staged receipts retry without state and are not durable until committed. Lost commit
   acknowledgments may replay both receipts and state. Adapters must deduplicate by ID despite stale state.
