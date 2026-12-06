@@ -322,6 +322,8 @@ func (e *Engine) transitionsAfter(workstream string, after int64, limit int, fil
 				continue
 			}
 			t.PlanGen, t.SliceCreatedSeq = 0, 0
+			t.SliceTitle, t.SliceAfter, t.SliceAfterSeq = "", nil, nil
+			t.SliceCutover, t.Superseded = 0, false
 		} else {
 			t.SliceAfter = slices.Clone(t.SliceAfter)
 			t.SliceAfterSeq = maps.Clone(t.SliceAfterSeq)

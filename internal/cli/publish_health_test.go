@@ -58,7 +58,7 @@ func TestPublisherIdleHousekeeping(t *testing.T) {
 				var value any = struct{}{}
 				if strings.HasSuffix(req.URL.Path, "/batch") {
 					fetches++
-					value = api.PublishBatch{Workstream: "default", Publisher: "example", Cursor: 10, State: state, AdoptedAway: test.departed}
+					value = api.PublishBatch{Workstream: "default", Publisher: "example", Cursor: 10, State: state, AdoptedAway: test.departed, More: true}
 				} else {
 					var advance api.PublisherAdvanceRequest
 					if err := json.NewDecoder(req.Body).Decode(&advance); err != nil {
@@ -280,5 +280,154 @@ func TestRedactingOutputNotifiesCompleteRedactedLines(t *testing.T) {
 	if err := writer.flush(); err != nil || len(lines) != 2 || strings.Join(lines, "") != out.String() ||
 		lines[0] != "AB#12: invalid State [redacted]\n" || lines[1] != "AB#13: invalid State [redacted]" {
 		t.Fatal(lines, out.String(), err)
+	}
+}
+
+func TestPublisherIdleDoesNotInvokeWithoutWork(t *testing.T) {
+	for _, test := range []struct {
+		name, state string
+		options     publishOptions
+		departed    map[string]int64
+	}{
+		{"ordinary", `{}`, publishOptions{}, nil},
+		{"absent", `null`, publishOptions{}, nil},
+		{"malformed health", `{"metronome_health":{"has_pending":"yes"}}`, publishOptions{}, nil},
+		{"unchecked config", `{"metronome_health":{"config":"old"}}`, publishOptions{healthConfig: "new"}, nil},
+		{"empty config", `{"metronome_health":{"config":""}}`, publishOptions{checkHealthConfig: true, healthConfig: "new"}, nil},
+		{"same config", `{"metronome_health":{"config":"same"}}`, publishOptions{checkHealthConfig: true, healthConfig: "same"}, nil},
+		{"equal departure", `{"metronome_health":{"tracked_refs":{"example":4}}}`, publishOptions{}, map[string]int64{"example": 4}},
+		{"older departure", `{"metronome_health":{"tracked_refs":{"example":4}}}`, publishOptions{}, map[string]int64{"example": 3}},
+		{"untracked departure", `{"metronome_health":{"tracked_refs":{"example":4}}}`, publishOptions{}, map[string]int64{"other": 5}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fetches := 0
+			transport := publishHealthTransport(func(req *http.Request) (*http.Response, error) {
+				if !strings.HasSuffix(req.URL.Path, "/batch") {
+					t.Fatalf("unexpected advance: %s", req.URL)
+				}
+				fetches++
+				body, err := json.Marshal(api.PublishBatch{Cursor: 10, State: json.RawMessage(test.state), AdoptedAway: test.departed, More: true})
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, err
+			})
+			var out bytes.Buffer
+			a := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: transport}}, out: &out, errOut: &out}
+			// A deliberately missing command makes any invocation observable as an error.
+			if err := a.publishRoute(t.Context(), "/publisher", "", "", 1, []string{"/no-such-publisher"}, test.options); err != nil || fetches != 1 {
+				t.Fatal(err, fetches)
+			}
+		})
+	}
+}
+
+func TestPublisherRoundEnvironmentAndDurableIssues(t *testing.T) {
+	for _, config := range []string{"desired", ""} {
+		t.Run("config="+config, func(t *testing.T) {
+			t.Setenv("METRONOME_PUBLISH_ROUND", "inherited")
+			t.Setenv("METRONOME_PUBLISHER_CONFIG", "inherited")
+			var out, notes bytes.Buffer
+			var state json.RawMessage
+			var cursor int64
+			round, page, calls := 0, 0, 0
+			transport := publishHealthTransport(func(req *http.Request) (*http.Response, error) {
+				var value any = struct{}{}
+				if strings.HasSuffix(req.URL.Path, "/batch") {
+					if req.URL.Query().Get("slice_lifecycle") != "1" {
+						t.Fatal(req.URL)
+					}
+					batch := api.PublishBatch{Cursor: cursor, State: state}
+					if round != 2 {
+						page++
+						batch.Transitions = []flow.Transition{{Seq: cursor + 1}}
+						batch.More = round == 0 && page == 1
+					}
+					value = batch
+				} else {
+					var advance api.PublisherAdvanceRequest
+					if err := json.NewDecoder(req.Body).Decode(&advance); err != nil {
+						return nil, err
+					}
+					if advance.After != cursor || advance.Seq != cursor+1 {
+						t.Fatal(advance)
+					}
+					cursor = advance.Seq
+					if advance.State != nil {
+						state = bytes.Clone(advance.State)
+					}
+					calls++
+				}
+				body, err := json.Marshal(value)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, err
+			})
+			a := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: transport}}, out: &out, errOut: &notes}
+			// Only the first page creates health. Later pages and rounds leave it alone.
+			script := `cat >/dev/null
+printf '%s:%s\n' "$METRONOME_PUBLISH_ROUND" "${METRONOME_PUBLISHER_CONFIG-unset}"
+if test "$(cat "$METRONOME_PUBLISHER_STATE")" = null; then
+printf '{"metronome_health":{"issues_overflow":2}}' > "$METRONOME_PUBLISHER_STATE"
+fi`
+			health := supervise.NewHealth(nil, nil)
+			var summaries []string
+			supervise.Run(t.Context(), []supervise.Loop{{Name: "publish", Every: time.Hour, Round: func(ctx context.Context) error {
+				return a.publishRoute(ctx, "/publisher", "", "", 1, []string{"sh", "-c", script}, publishOptions{sliceLifecycle: true, checkHealthConfig: true, healthConfig: config, env: []string{"METRONOME_PUBLISH_ROUND=override", "METRONOME_PUBLISHER_CONFIG=override"}})
+			}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
+				status := health.Snapshot().Loops[0]
+				if status.State != "healthy" {
+					t.Fatal(status)
+				}
+				summaries = append(summaries, status.Summary)
+				round++
+				page = 0
+				if round == 3 {
+					state = json.RawMessage(`{}`)
+				}
+				if round == 4 {
+					return errors.New("done")
+				}
+				return nil
+			}})
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			var rounds []string
+			for _, line := range lines {
+				if strings.HasPrefix(line, "published ") {
+					continue
+				}
+				id, value, ok := strings.Cut(line, ":")
+				if !ok || id == "" || id == "inherited" || id == "override" || value != config {
+					t.Fatal(line)
+				}
+				rounds = append(rounds, id)
+			}
+			if calls != 4 || len(rounds) != 4 || rounds[0] != rounds[1] || rounds[1] == rounds[2] || rounds[2] == rounds[3] {
+				t.Fatal(calls, rounds)
+			}
+			for _, summary := range summaries[:3] {
+				if !strings.HasPrefix(summary, "publisher issues (+2 more);") {
+					t.Fatal(summaries)
+				}
+			}
+			if summaries[3] != "published 1 transition" {
+				t.Fatal(summaries)
+			}
+		})
+	}
+}
+
+func TestPublisherSliceWarningsRedactConfiguredBearer(t *testing.T) {
+	var out, notes bytes.Buffer
+	transport := publishHealthTransport(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+	a := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: transport}}, out: &out, errOut: &notes}
+	script := `cat >/dev/null
+printf 'slice I1.1: bearer-' >&2
+printf 'sentinel\nAB#12: slice I1.2: bearer-sentinel\nAB#12: invalid State bearer-sentinel' >&2`
+	lines, committed, err := a.publishBatch(t.Context(), "/publisher", api.PublishBatch{Transitions: []flow.Transition{{Seq: 1}}}, "", "", []string{"sh", "-c", script}, publishOptions{bearer: "bearer-sentinel"})
+	if err != nil || !committed || len(lines) != 3 || strings.Contains(notes.String(), "bearer-sentinel") {
+		t.Fatal(lines, committed, err, notes.String())
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, "[redacted]") {
+			t.Fatal(line)
+		}
 	}
 }

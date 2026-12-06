@@ -19,8 +19,14 @@ func TestSliceMirrorSinceReplay(t *testing.T) {
 		{"Bug", "other", "other", 6},
 		{"", "other", "other", 0},
 		{"Task", "other", "other", 8},
+		{"<removed>", "other", "other", 0},
+		{"Task", "other", "other", 10},
 	} {
-		data, err := json.Marshal(sourceSet{Workstream: "team", SourceSpec: SourceSpec{Name: "example", Params: map[string]string{"slice_type": test.sliceType, "area": strconv.Itoa(index)}}, Target: test.target, PublishTarget: test.publishTarget, Paired: true})
+		params := map[string]string{"slice_type": test.sliceType, "area": strconv.Itoa(index)}
+		if test.sliceType == "<removed>" {
+			delete(params, "slice_type")
+		}
+		data, err := json.Marshal(sourceSet{Workstream: "team", SourceSpec: SourceSpec{Name: "example", Params: params}, Target: test.target, PublishTarget: test.publishTarget, Paired: true})
 		if err != nil {
 			t.Fatal(err)
 		}

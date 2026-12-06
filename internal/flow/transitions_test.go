@@ -332,6 +332,23 @@ func TestTransitionLifecycleAndReplay(t *testing.T) {
 	if !reflect.DeepEqual(transitions, replayed) {
 		t.Fatal(replayed)
 	}
+	opted, err := h.eng.PublisherBatchWithOptions("default", "identity", 100, flow.BatchOptions{SliceLifecycle: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var creation int64
+	for _, record := range opted.Transitions {
+		if record.Transition == flow.TransitionSliceCreated {
+			creation = record.Seq
+		}
+		if record.SliceID != "" {
+			if creation == 0 || record.PlanGen != 1 || record.SliceCreatedSeq != creation {
+				t.Fatal(record)
+			}
+		} else if record.PlanGen != 0 || record.SliceCreatedSeq != 0 {
+			t.Fatal(record)
+		}
+	}
 	plain, derived := flow.NewState(), flow.NewState()
 	for _, event := range h.eng.EventsAfter(0, 0) {
 		if err := plain.Apply(event); err != nil {

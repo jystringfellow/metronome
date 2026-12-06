@@ -70,6 +70,21 @@ func TestPublisherSliceLifecycleQuery(t *testing.T) {
 			if res.StatusCode != 200 || json.Unmarshal(body, &batch) != nil {
 				t.Fatalf("%s%s: %d %s", path, query, res.StatusCode, body)
 			}
+			if query != "?slice_lifecycle=1" {
+				var wire struct {
+					Transitions []map[string]json.RawMessage `json:"transitions"`
+				}
+				if err := json.Unmarshal(body, &wire); err != nil {
+					t.Fatal(err)
+				}
+				for _, record := range wire.Transitions {
+					for _, field := range []string{"plan_gen", "slice_created_seq", "slice_title", "slice_after", "slice_after_seq", "slice_cutover", "superseded"} {
+						if _, exists := record[field]; exists {
+							t.Fatalf("legacy field %s in %s", field, body)
+						}
+					}
+				}
+			}
 			created := false
 			for _, record := range batch.Transitions {
 				if record.Transition == flow.TransitionSliceCreated {

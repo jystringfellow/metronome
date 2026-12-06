@@ -298,8 +298,14 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 		}
 	}
 	cmd := loopCommand(ctx, args, options.provider)
-	stdout := &redactingOutput{writer: a.out, redact: a.redact}
-	stderr := &redactingOutput{writer: a.errOut, redact: a.redact}
+	redact := func(value string) string {
+		if options.bearer != "" {
+			value = strings.ReplaceAll(value, options.bearer, "[redacted]")
+		}
+		return a.redact(value)
+	}
+	stdout := &redactingOutput{writer: a.out, redact: redact}
+	stderr := &redactingOutput{writer: a.errOut, redact: redact}
 	var notices []string
 	stderr.onLine = func(line string) {
 		if invalidStateNotice.MatchString(line) || sliceNotice.MatchString(line) {
