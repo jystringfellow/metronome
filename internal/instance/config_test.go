@@ -380,6 +380,12 @@ func TestTeamNotifyStageConfig(t *testing.T) {
 		{"checks_failed", repo, `,"stages":["checks_failed"]`, "team_notify: stages"},
 		{"review_ready order", strings.ReplaceAll(repo, `"approved"`, `"review_ready","checks_green"`), "", "teams: stages"},
 		{"review_ready duplicate", repo, `,"stages":["review_ready","review_ready"]`, "team_notify: stages"},
+		{"in_review before checks", repo, `,"stages":["in_review","checks_green"]`, "team_notify: stages"},
+		{"in_review after review", repo, `,"stages":["review_ready","in_review"]`, "team_notify: stages"},
+		{"team in_review duplicate", strings.ReplaceAll(repo, `"approved"`, `"in_review","in_review"`), "", "teams: stages"},
+		{"team in_review before checks", strings.ReplaceAll(repo, `"approved"`, `"in_review","checks_green"`), "", "teams: stages"},
+		{"in_review duplicate", repo, `,"stages":["in_review","in_review"]`, "team_notify: stages"},
+		{"in_review order", strings.ReplaceAll(repo, `"approved"`, `"review_ready","in_review"`), "", "teams: stages"},
 		{"not bool", repo, `,"per_head":"true"`, "per_head"},
 		{"null bool", repo, `,"per_head":null`, "per_head"},
 		{"zero cutoff", repo, `,"stages_since":"0001-01-01T00:00:00Z"`, "stages_since"},
@@ -396,7 +402,7 @@ func TestTeamNotifyStageConfig(t *testing.T) {
 			}
 		})
 	}
-	if _, err := parse(strings.ReplaceAll(repo, `"approved"`, `"review_ready"`), `,"stages":["checks_green","review_ready","approved"],"per_head":true`); err != nil {
+	if _, err := parse(strings.ReplaceAll(repo, `"approved"`, `"checks_green","in_review","review_ready"`), `,"stages":["checks_green","in_review","review_ready","approved"],"per_head":true`); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct{ suffix, fallback string }{

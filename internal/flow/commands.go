@@ -1560,7 +1560,7 @@ func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sli
 			reason = noUnansweredReviewThread
 		}
 		d.closeReplyAsks(sl.ID, reason)
-		d.emit(EvPRReadyForReview, sliceRef{SliceID: sl.ID})
+		d.emit(EvPRReadyForReview, prReadyForReview{SliceID: sl.ID, AfterHold: gen != nil})
 		return nil
 	})
 }
@@ -1679,7 +1679,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 				return fail(CodeInvalid, "slice %s merged before approval; the merge needs the user who merged, who approves it", sl.ID)
 			}
 			if sl.Status == SlicePROpen {
-				d.emit(EvPRReadyForReview, sliceRef{SliceID: sl.ID})
+				d.emit(EvPRReadyForReview, prReadyForReview{SliceID: sl.ID})
 			}
 			entersRelease = d.approve(sl, sl.PR.HeadSHA, by)
 		case SliceQueued, SliceStalled, SliceRunning:

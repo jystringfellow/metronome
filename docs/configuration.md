@@ -183,9 +183,26 @@ for chart checks and image upgrades.
   failed reroutes retain it until a valid replacement or observed close/merge. Page overflow via
   `metronome board --all-unroutable`, `GET /v1/team-notify/unroutable`, or web **Show more**.
   See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
-  is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`,
+  is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `in_review`, `review_ready`, `approved`,
   `merge_ready`, then `merged` and/or `closed`. It defaults to `["ready"]`. `per_head` is a boolean
-  (default false) for repeated `checks_green` and `review_ready` notices on new heads.
+  (default false) for repeated `checks_green`, `in_review` and `review_ready` notices on new heads.
+  `in_review` requires recorded poller admission after the ready-for-review hold and live green required
+  checks, not required AI reviewers. Unlike `ready`, it waits for that admission; unlike `review_ready`,
+  it does not require AI review readiness. The built-in poller supplies `review_hold_gen` after settled
+  activity; the API forwards this caller-supplied generation fence rather than independently checking
+  hold completion. A fenced `pr_ready_for_review` records optional `after_hold: true`; its event time
+  (`InReviewAt`) is the stage's reach time. Unfenced operator `ready-for-review`, synthetic merge catch-up,
+  unheld `rework-fixed`, direct pushes already in review and pre-upgrade events without the marker do not
+  qualify. Same-head approval, rework (even immediately after admission in the same poll) and red-then-green
+  reruns preserve admission, subject to live open, non-draft, matching-head checks. A cached `RequiredChecks`
+  read per snapshot, refreshed on confirmation and shared across path-routed teams, permits optional failures
+  when required checks pass; failed or unavailable reads fall back to the full rollup. `review_ready` keeps
+  its requirement for a green full rollup, and `review.ready_requires` is unchanged. New heads repeat only after
+  passing the hold again, through runner rework submission or approval withdrawal; higher-stage receipts
+  still block lower stages across heads. Closed current PRs remain watched for eligible reopen/per-head
+  notices. `pr_stage_notices_recorded` receipts for this stage are forward-only for older binaries;
+  replay of unmarked historical admission events does not trigger retrospective notices.
+  See [team notice stages](team-notify.md) for delivery, thread and replay rules.
   Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
   to first recording if the reach time is unknown (always the case for `ready`). Any stage setting
   opts into staged mode. Optional integer `report_version` is `1` (default, array of ID strings) or

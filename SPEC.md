@@ -707,10 +707,22 @@ Humans are a flag and an inbox, not a stage.
   Omitted repos fall back to the file; a failed lookup stops the round without fallback or cursor progress.
   The registry follows PR identities, so replaced-but-open PRs still qualify. Legacy mode tells an open
   non-draft PR once and ends are final. Configuring `stages`, `per_head`, `stages_since`, or per-team stages
-  opts into staged notices: `ready < checks_green < review_ready < approved < merge_ready`, plus the independent terminal
+  opts into staged notices: `ready < checks_green < in_review < review_ready < approved < merge_ready`, plus the independent terminal
   stages `merged` and `closed`. Teams can override stages by name, including stage-only entries for command
   routes. Only the highest configured non-terminal stage reached is considered. `per_head` permits
-  repeating `checks_green` and `review_ready` on a new head without lowering the team's told floor across heads.
+  repeating `checks_green`, `in_review` and `review_ready` on a new head without lowering the team's told floor across heads.
+  `in_review` requires current-head admission after the ready-for-review hold. The built-in poller supplies
+  the `review_hold_gen` fence after settled activity; this is a caller contract, not authentication.
+  Fenced `pr_ready_for_review` records `after_hold: true`, whose event time is `InReviewAt` for the inclusive
+  cutoff. Missing markers on replay, unfenced operator entry, synthetic merge catch-up, unheld `rework-fixed`
+  and direct pushes already in review do not qualify. Same-head approval, rework and red-then-green reruns
+  preserve admission, including admission immediately followed by review rework in the same poll;
+  notices still require live open non-draft and matching green head evidence.
+  Live `RequiredChecks` reads are cached per snapshot and shared across path-routed teams, renewed on
+  confirmation and fall back to the full rollup on failure or unavailability. New heads repeat only after passing the hold (runner rework or
+  approval withdrawal). Closed current PRs remain watched for eligible reopen notices. No AI reviewers
+  are required for `in_review`; the default activity policy adds no notifier board or activity reads.
+  Receipts for the new stage are forward-only in `pr_stage_notices_recorded`.
   `review_ready` requires a green live rollup and shares the poller's current-head human-review readiness
   decision, not its ask delivery conditions. An empty required AI reviewer list or unknown evidence never
   reaches it. Its cutoff evidence is the latest check completion, qualifying current-head required review,
@@ -762,7 +774,7 @@ Humans are a flag and an inbox, not a stage.
   need a live observation of their routed revision plus a told,
   passed or unconfigured matching terminal stage for every marked team; the cutoff uses live reach
   time or first registration, not observation time. A current closed PR is watched when a marked
-  team can still resume a stage above its told floor, repeat `checks_green` or `review_ready` under `per_head`, or
+  team can still resume a stage above its told floor, repeat `checks_green`, `in_review` or `review_ready` under `per_head`, or
   receive `merged`. Unrelated teams don't keep it in the scan. A settled merge is not revisited.
   Deliveries are bounded by `(PR, team, stage)` tuples; fan-out spill is carried first without
   counting as a failure retry. Candidate paging retains unvisited carry but drops skipped entries

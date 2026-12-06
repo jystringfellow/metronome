@@ -37,6 +37,7 @@ optional `merged` and `closed` after them (in either order):
 | --- | --- | --- |
 | `ready` | The live PR is open and not a draft | Unknown |
 | `checks_green` | Ready and the live head's check rollup succeeds | Latest completion among the latest rollup runs; unknown if any time is missing |
+| `in_review` | Current open non-draft PR and head admitted by the poller's ready-for-review hold, with live required checks green | Qualifying `pr_ready_for_review` event (`InReviewAt`) |
 | `review_ready` | Green live rollup and the [human-review readiness gate](runners.md#human-review-readiness) is Ready for the current tracked PR and head | Latest of checks green, qualifying required-review submissions on the head, and all review thread comments, including replies and resolved threads |
 | `approved` | Ready and Metronome's current slice PR is approved on the live head | The `pr_approved` event for that approval |
 | `merge_ready` | Approved, with an open merge ask, green live checks, not conflicting, and neither dirty nor behind | When the merge ask was raised |
@@ -53,6 +54,20 @@ recording poll commands, replies, or asks. When `checks_green` and `review_ready
 only `review_ready` is told if both are configured. If `review_ready` is unknown, a configured lower
 stage can still be told unless the workstream's activity policy holds it.
 
+Use `in_review` to tell the team when the slice actually enters review, even with no required AI reviewers.
+Unlike `ready`, it waits for green checks and the hold: complete activity, no unanswered trusted thread
+and posted pending replies. The built-in poller submits `review_hold_gen` after the hold clears; the
+generation fence is a caller contract, not authentication or an independent activity check. A fenced
+`pr_ready_for_review` records optional `after_hold: true`. Unfenced operator `ready-for-review`, synthetic
+merge catch-up, unheld `rework-fixed` and direct pushes already in review do not qualify.
+Admission persists through same-head approval, review rework and red-then-green reruns. This includes
+admission followed immediately by review rework in the same poll, before the notifier runs. The notifier
+still requires an open non-draft PR, matching head and live green checks, using a cached `RequiredChecks`
+read per snapshot (shared across path-routed teams and fresh on confirmation), falling back to the full
+rollup on unavailable or failed reads. Passing required checks permit optional failures.
+`review_ready` still requires a green full rollup. With default `review.ready_requires: checks`, admission
+does not require notifier activity or board reads.
+
 The registered workstream's `review.ready_requires` applies to all non-terminal notices in both modes.
 The default `checks` adds no activity requirement and does not make `ready` wait for green checks.
 `complete_activity` holds until GitHub returns complete review activity on the live head with a known
@@ -62,9 +77,12 @@ do not hold a notice. Neither option enables staged mode or delays `merged` and 
 
 The loop considers only the highest configured non-terminal stage that has been reached. It must
 not be passed, and the loop never fills in stages below the highest stage already told to that team.
-With `per_head`, the loop can repeat `checks_green` and `review_ready` on a new head, but a receipt
+With `per_head`, the loop can repeat `checks_green`, `in_review` and `review_ready` on a new head, but a receipt
 still blocks all lower stages on every head. Each terminal stage can be told once per PR and team, independently
 of the non-terminal floor. A terminal live read never yields a non-terminal notice.
+For `in_review`, a new head must pass the hold again, such as after runner rework submission or approval
+withdrawal on a new head. Closed current PRs remain watched for eligible reopen notices and per-head repeats.
+The same head is not told twice; a higher-stage receipt blocks later `in_review` notices across heads.
 
 Use the nonzero RFC 3339 `stages_since` cutoff to skip stages reached before it. When the reach
 time is unknown, the fallback is the PR's first recording time. `review_ready` time is a lower bound,
@@ -72,6 +90,7 @@ not the time it became ready: a thread resolution or a base change can make the 
 required timestamp is missing, use the first-recording fallback; having no threads is not missing a
 timestamp. A pre-cutoff PR's `ready` stage is treated as passed even if it leaves draft after the cutoff. Passed stages do not
 raise the floor. This is separate from the route's `since` cutoff, which still filters identities.
+For `in_review`, the qualifying admission event time (`InReviewAt`) is inclusive at the cutoff.
 
 The loop reads each candidate once per visit. It revisits open PRs while a configured receipt may
 still be owed (including for terminal stages or per-head notices). A closed PR stays in rotation while
@@ -274,7 +293,7 @@ An ended PR needs a live read until its end revision has been routed and each ma
 matching terminal stage is told, passed or not configured. The cutoff uses the live end timestamp,
 falling back to first registration, never the time Metronome observed the end. A `closed` notice does not
 satisfy `merged`. After `closed` is settled, the loop watches a current PR only if a team in the
-marker can still receive a later stage on reopen, repeat `checks_green` or `review_ready` on a new head with
+marker can still receive a later stage on reopen, repeat `checks_green`, `in_review` or `review_ready` on a new head with
 `per_head`, or receive `merged`. An unrelated team's configuration does not keep the PR in the
 scan. A same-revision reopen with no stage owed needs only the normal PR read. A final settled
 merge leaves the scan, including after restart.
@@ -325,7 +344,7 @@ after the command exits. It contains a `notices` array, with one entry per issue
 
 `pr` is `owner/name#number` with a lowercase repo; the legacy `id` is `t-` plus the SHA-256 hex of `pr`.
 Stage notices add `stage` and optionally `thread`. Their `id` hashes `pr|team|stage|key_head` with the same
-prefix; `key_head` is the live head for per-head `checks_green` and `review_ready` and empty otherwise.
+prefix; `key_head` is the live head for per-head `checks_green`, `in_review` and `review_ready` and empty otherwise.
 `url` is from GitHub and `observed_at` is when Metronome read that PR. The workstream, item and
 slice fields identify the work associated with the PR. Channel and mention stay local to the
 trusted command and never go into API requests, events, health or logs. Metronome strips inherited
@@ -519,3 +538,7 @@ receipt; turning it on counts an old empty-key receipt only for its recorded hea
 staged fields on `pr_ended` and `thread` on `pr_stage_notices_recorded`. Older binaries that
 predate v2 reports reject receipts containing `thread` on replay. For rollback,
 [restore a pre-upgrade backup](operations.md).
+Older `pr_ready_for_review` events without `after_hold` replay without qualifying admission evidence;
+they do not trigger retrospective notices. `pr_stage_notices_recorded` receipts for `in_review` are
+forward-only for binaries that do not recognize the stage. Existing v2 thread and per-head receipt
+toggle rules apply to `in_review` as to the other per-head stages.

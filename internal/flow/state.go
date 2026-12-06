@@ -183,6 +183,8 @@ type PR struct {
 	HeadSHA        string    `json:"head_sha"`
 	ApprovedSHA    string    `json:"approved_sha,omitempty"`
 	approvedAt     time.Time
+	inReviewSHA    string
+	inReviewAt     time.Time
 	ApprovedKind   string `json:"approved_kind,omitempty"`
 	ApprovedBy     string `json:"approved_by,omitempty"`
 	ChecksGreen    bool   `json:"checks_green"`
