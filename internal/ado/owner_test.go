@@ -10,7 +10,7 @@ import (
 )
 
 func TestEmailOwnerSourceUpdate(t *testing.T) {
-	for _, mode := range []string{"ready", "planning", "claimed", "unauthorized", "defaulted", "unlisted"} {
+	for _, mode := range []string{"ready", "planning", "executing", "claimed", "unauthorized", "defaulted", "unlisted"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			cfg := flow.DefaultConfig()
@@ -34,7 +34,7 @@ func TestEmailOwnerSourceUpdate(t *testing.T) {
 					t.Fatalf("seed: %+v", it)
 				}
 			})
-			if mode == "planning" || mode == "claimed" {
+			if mode == "planning" || mode == "executing" || mode == "claimed" {
 				result, err := eng.ClaimPlan(ctx, "planner", "", "laptop", "", "I1")
 				if err != nil {
 					t.Fatal(err)
@@ -43,9 +43,12 @@ func TestEmailOwnerSourceUpdate(t *testing.T) {
 				if !ok {
 					t.Fatal("missing planning claim")
 				}
-				if mode == "planning" {
+				if mode == "planning" || mode == "executing" {
 					must(eng.ProposePlanForRun(ctx, "planner", "", claim.RunID, "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}))
 				}
+			}
+			if mode == "executing" {
+				must(eng.ApprovePlan(ctx, seed.Owner, "", "I1", nil))
 			}
 			if mode != "claimed" {
 				must(eng.RaiseFlag(ctx, "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", ""))
@@ -90,8 +93,11 @@ func TestEmailOwnerSourceUpdate(t *testing.T) {
 				engine.View(func(s *flow.State) {
 					it := s.ItemView("I1")
 					status := flow.ItemReady
-					if mode == "planning" || mode == "claimed" {
+					if mode == "planning" || mode == "executing" || mode == "claimed" {
 						status = flow.ItemPlanning
+					}
+					if mode == "executing" {
+						status = flow.ItemExecuting
 					}
 					if mode == "unlisted" {
 						status = flow.ItemShelved

@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// NormaliseEmailOwner lowercases ASCII letters in bare email owners derived by intake adapters.
-// Other identities pass through unchanged; actor storage and comparisons remain exact.
 func NormaliseEmailOwner(owner string) string {
 	if strings.Count(owner, "@") != 1 || strings.ContainsAny(owner, "\"\\") {
 		return owner

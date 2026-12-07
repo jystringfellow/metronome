@@ -118,7 +118,8 @@ destination. Adoption is all-or-nothing. Dry-run shows the moves without writing
 advancing cursors. An unchanged repeat still checks the live query but writes nothing. Workstream ownership
 alone and run tokens do not authorize adoption; `--request-id` and `Idempotency-Key` are not accepted.
 Use `--json` for the ordered moves, the preview indicator, and any committed event receipts (target IDs
-are shown instead of connector configuration). The API is `POST /v1/workstreams/{name}/sources/{loop}/adopt`
+are shown instead of connector configuration). The API is
+`POST /v1/workstreams/{name}/sources/{loop}/adopt`
 with `{"refs":["acme/app#7"],"dry_run":true}`; omit `dry_run` to apply the moves.
 
 The item keeps its identity, history, dependencies and held work. The destination's next sync uses the
@@ -341,14 +342,18 @@ to the old owner without resetting ask timeouts or interrupting claims.
 Azure Boards and Notion normalize only provider-derived owners. A bare email-shaped value has exactly
 one `@`, no double quote or backslash, and parses with `mail.ParseAddress` without a display name or
 any change to the address. Only ASCII `A`–`Z` become `a`–`z`; non-ASCII characters such as `K` (U+212A)
-are preserved. Explicit `--owner` values and non-email identities remain unchanged. OIDC actor case
-mapping and exact tracker comparisons are unchanged; domains are never stripped by intake.
+are preserved. Explicit `--owner` values and non-email identities remain unchanged. OIDC applies the
+same normalization to email-shaped actor claims before optional domain stripping; tracker comparisons
+remain exact. Domains are never stripped by intake.
 
 There is no blanket migration of existing mixed-case owners, including for Notion. Authorized intake
 updates a changed explicit source owner on any listed open item: Ready, Shelved, Planning, Executing,
 AwaitingRelease or Releasing. It moves the approver and eligible open asks addressed to the old owner
-under the existing owner-change rules. Incoming still-defaulted reports and unlisted items do not
-migrate ownership; unauthorized intake keeps the existing owner. A previously defaulted item can
+under the existing owner-change rules while ownership still comes from the source. After a manual or
+driver transfer, a report equal to the normalized last source owner updates only `SourceOwner`,
+preserving the owner, approver, asks and active work. A genuinely different source owner still wins.
+Incoming still-defaulted reports and unlisted items do not migrate ownership; unauthorized intake
+keeps the existing owner. A previously defaulted item can
 still acquire a later explicit source owner. Historical logs replay unchanged. A lowercase signed-in
 caller who does not exactly match a stored mixed-case owner cannot self-transfer by case similarity;
 an instance operator must run `metronome owner ITEM WHO`, or authorized intake must report the changed

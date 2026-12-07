@@ -122,3 +122,15 @@ func (s *State) applyOwnerChange(p itemOwnerChanged, seq int64) error {
 	}
 	return nil
 }
+
+func (s *State) applySourceOwnerNormalisation(p itemSourceOwnerNormalised) error {
+	it := s.Items[p.ItemID]
+	if it == nil {
+		return errUnknown("item", p.ItemID)
+	}
+	if it.SourceOwner != p.Previous || p.Owner == p.Previous || p.Owner != NormaliseEmailOwner(p.Previous) {
+		return fail(CodeConflict, "item %s source owner normalization does not match %s", it.ID, it.SourceOwner)
+	}
+	it.SourceOwner = p.Owner
+	return nil
+}

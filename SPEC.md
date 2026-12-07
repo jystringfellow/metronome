@@ -337,19 +337,27 @@ a dropped prerequisite is preserved; it cannot be claimed until a person decides
   double quote or backslash, and `mail.ParseAddress` succeeds with empty Name and Address equal to the
   input. Non-ASCII characters (including U+212A), non-email identities and explicit `--owner` fallbacks
   pass through unchanged. Claim and takeover metadata retain their original identity. No intake domain
-  stripping, global actor normalization or OIDC claim case mapping change occurs; authorization and
-  actor matching remain exact. A lowercase verified full-email claim matches the normalized owner
+  stripping or global stored-actor normalization occurs. OIDC mapping applies the same bare-email
+  ASCII normalization to the selected claim before optional domain stripping; non-email usernames
+  keep their case. Authorization and actor matching remain exact. A verified full-email claim,
+  including one originally in mixed case, matches the normalized owner
   when `actor_domain` is empty. A configured actor domain strips the OIDC suffix while intake retains
   it, so instances must arrange matching formats. Raw mixed-case actors remain invalid for Slack.
 - Existing mixed-case owners, including Notion owners, have no blanket migration. Authorized intake
   updates a changed explicit source owner on any listed open item: Ready, Shelved, Planning, Executing,
   AwaitingRelease or Releasing. The existing owner-change rules move its approver and eligible open
-  asks addressed to the old owner without interrupting claims. Incoming still-defaulted reports and
+  asks addressed to the old owner without interrupting claims when ownership still comes from the
+  source. After a manual or driver transfer, a report equal to the normalized last source owner
+  updates only SourceOwner through `item_source_owner_normalised`, preserving ownership flags,
+  approvers, asks and active work. Replay checks the previous source value and changes only that
+  field. A genuinely different source owner still wins. Incoming still-defaulted reports and
   unlisted items do not migrate ownership; unauthorized intake keeps the existing owner. A previously
   defaulted item may acquire a later explicit source owner. Historical logs replay unchanged. A lowercase
   caller who does not exactly match a stored mixed-case owner needs an instance operator running
   `metronome owner ITEM WHO`, or authorized intake reporting a changed explicit source owner; case
-  similarity gives no self-transfer permission.
+  similarity gives no self-transfer permission. OIDC normalization can break exact matches to mixed-case
+  configured owners, operators, members, collaborators, approvers and run identities; operators must
+  align those values with the mapped actor. Auth-off actors and explicit `--as` remain exact.
 - An instance operator can adopt listed open refs into a named stored source. Ordinary intake never takes
   over another source's refs. Adoption checks all refs locally, reads the live source once and validates the
   full query response, then rechecks the source revision and ref eligibility. The whole request fails if a

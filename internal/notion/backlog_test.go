@@ -778,7 +778,6 @@ func TestItemsEmailOwners(t *testing.T) {
 			if tc.name != "full" {
 				return
 			}
-			// Seed the historical spelling directly so the adapter cannot hide a failed migration.
 			cfg := flow.DefaultConfig()
 			cfg.IntakeActors = []string{"intake"}
 			eng, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), nil)

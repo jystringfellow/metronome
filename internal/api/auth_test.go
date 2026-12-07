@@ -1095,72 +1095,77 @@ func TestAnonymousBoardAndLocalCalls(t *testing.T) {
 }
 
 func TestADOEmailOwnerOIDCPlanApproval(t *testing.T) {
-	ctx := t.Context()
-	st := store.NewMemory()
-	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	issuer := oidctest.New(t)
-	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
-		Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome",
-		Mapping: oidc.Mapping{Claim: "email", RequireEmailVerified: true},
-	}}})
-	svc.Ready(eng, st)
-	server := httptest.NewServer(svc)
-	defer server.Close()
-	token := func(email string) string {
-		return oidctest.Sign(t, "RS256", "first", map[string]any{
-			"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(),
-			"sub": email + "-id", "email": email, "email_verified": true,
+	for _, ownerClaim := range []string{"pat.lee@example.com", "Pat.Lee@EXAMPLE.COM"} {
+		t.Run(ownerClaim, func(t *testing.T) {
+			ctx := t.Context()
+			st := store.NewMemory()
+			eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			issuer := oidctest.New(t)
+			svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
+				Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome",
+				Mapping: oidc.Mapping{Claim: "email", RequireEmailVerified: true},
+			}}})
+			svc.Ready(eng, st)
+			server := httptest.NewServer(svc)
+			defer server.Close()
+			token := func(email string) string {
+				return oidctest.Sign(t, "RS256", "first", map[string]any{
+					"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(),
+					"sub": email + "-id", "email": email, "email_verified": true,
+				})
+			}
+			bearer := token(ownerClaim)
+			client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Token: func(context.Context) (string, error) { return bearer, nil }}
+			post := func(path string, body, result any) {
+				t.Helper()
+				if err := client.Post(ctx, path, "", body, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			work, err := ado.ParseWorkItems([]byte(`{"count":1,"value":[{"id":12,"fields":{"System.Title":"Export","System.State":"New","System.AssignedTo":{"uniqueName":"Pat.Lee@example.com"}}}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			backlog, err := ado.Backlog(work, "", []string{"New"}, "", "", "pat.lee@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			post("/v1/backlog/sync", api.BacklogRequest{Items: backlog.Items}, nil)
+			eng.View(func(s *flow.State) {
+				if it := s.ItemView("I1"); it.Owner != "pat.lee@example.com" {
+					t.Fatal(it)
+				}
+			})
+			var claim flow.Result
+			post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, &claim)
+			if claim.RunToken == "" {
+				t.Fatal("missing run token")
+			}
+			bearer = claim.RunToken
+			post("/v1/runs/R1/propose", api.RunProposeRequest{ItemID: "I1", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
+			eng.View(func(s *flow.State) {
+				if it := s.ItemView("I1"); it.Status != flow.ItemPlanning || it.ProposalRun != "R1" || it.ProposalFlag == "" || it.PlanApprovedBy != "" {
+					t.Fatal(it)
+				}
+			})
+			bearer = token("other@example.com")
+			before := eng.LastSeq()
+			var status *api.StatusError
+			err = client.Post(ctx, "/v1/items/I1/plan/approve", "", api.ApproveRequest{}, nil)
+			if !errors.As(err, &status) || status.Code != http.StatusConflict || eng.LastSeq() != before {
+				t.Fatal("non-owner approval", err)
+			}
+			bearer = token(ownerClaim)
+			post("/v1/items/I1/plan/approve", api.ApproveRequest{}, nil)
+			eng.View(func(s *flow.State) {
+				if it := s.ItemView("I1"); it.PlanApprovedBy != "pat.lee@example.com" || it.Status != flow.ItemExecuting {
+					t.Fatal(it)
+				}
+			})
+
 		})
 	}
-	bearer := token("pat.lee@example.com")
-	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Token: func(context.Context) (string, error) { return bearer, nil }}
-	post := func(path string, body, result any) {
-		t.Helper()
-		if err := client.Post(ctx, path, "", body, result); err != nil {
-			t.Fatal(err)
-		}
-	}
-	work, err := ado.ParseWorkItems([]byte(`{"count":1,"value":[{"id":12,"fields":{"System.Title":"Export","System.State":"New","System.AssignedTo":{"uniqueName":"Pat.Lee@example.com"}}}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	backlog, err := ado.Backlog(work, "", []string{"New"}, "", "", "pat.lee@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	post("/v1/backlog/sync", api.BacklogRequest{Items: backlog.Items}, nil)
-	eng.View(func(s *flow.State) {
-		if it := s.ItemView("I1"); it.Owner != "pat.lee@example.com" {
-			t.Fatal(it)
-		}
-	})
-	var claim flow.Result
-	post("/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, &claim)
-	if claim.RunToken == "" {
-		t.Fatal("missing run token")
-	}
-	bearer = claim.RunToken
-	post("/v1/runs/R1/propose", api.RunProposeRequest{ItemID: "I1", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, nil)
-	eng.View(func(s *flow.State) {
-		if it := s.ItemView("I1"); it.Status != flow.ItemPlanning || it.ProposalRun != "R1" || it.ProposalFlag == "" || it.PlanApprovedBy != "" {
-			t.Fatal(it)
-		}
-	})
-	bearer = token("other@example.com")
-	before := eng.LastSeq()
-	var status *api.StatusError
-	err = client.Post(ctx, "/v1/items/I1/plan/approve", "", api.ApproveRequest{}, nil)
-	if !errors.As(err, &status) || status.Code != http.StatusConflict || eng.LastSeq() != before {
-		t.Fatal("non-owner approval", err)
-	}
-	bearer = token("pat.lee@example.com")
-	post("/v1/items/I1/plan/approve", api.ApproveRequest{}, nil)
-	eng.View(func(s *flow.State) {
-		if it := s.ItemView("I1"); it.PlanApprovedBy != "pat.lee@example.com" || it.Status != flow.ItemExecuting {
-			t.Fatal(it)
-		}
-	})
 }

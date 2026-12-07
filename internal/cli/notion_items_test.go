@@ -144,7 +144,6 @@ func TestNotionIntakeCommandOwnerAndEmptyMirror(t *testing.T) {
 	if len(items) != 1 || items[0].Ref != "notion:"+notionPage || items[0].Title != "Assigned page" || items[0].Owner != "owner@example.com" || items[0].Status != flow.ItemReady {
 		t.Fatal(items)
 	}
-	// An explicit --owner remains unchanged when no people property is requested.
 	var fallbackOut, fallbackNotes bytes.Buffer
 	fallbackArgs := []string{"notion", "items", "--database", notionSource, "--ready-statuses", "Ready", "--owner", "Pat.Lee@example.com", "--token-env", "NOTION_TOKEN"}
 	fallbackCode := cli.RunWithDeps(t.Context(), fallbackArgs, &fallbackOut, &fallbackNotes, cli.Deps{NotionBaseURL: url})
