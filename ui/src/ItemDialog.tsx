@@ -1,9 +1,10 @@
 import { Box, Button, Dialog, DialogContent, DialogTitle, Link, Stack, Typography } from '@mui/material';
 import { useRef, useState, type ReactNode } from 'react';
+import { criteriaAskText, criteriaBodyRevision, criteriaSyncPending } from './criteria';
 import type { CriteriaMetadata, Item } from './api';
 import { ActionForm, ActionScope, type BoardActions } from './BoardActions';
 import { useNow } from './clock';
-import { criteriaAskText, PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText, threadLocation } from './Columns';
+import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText, threadLocation } from './Columns';
 import { active, canAnswerAsk, planGateText, type Lookup } from './derive';
 import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
 import { amendActions, mergeHoldText, nextStep, proposalText, shellArg } from './nextStep';
@@ -231,9 +232,8 @@ function Details({ item, lookup, events, selection, actions }: {
           slice.pr.checks_green ? 'Checks passed' : 'Checks failed' : 'Checks not recorded'}
           {slice.merge_hold ? ` · ${mergeHoldText(slice.merge_hold)}` : slice.merge_ask && ` · ${slice.merge_ask.criteria_out_of_date ? 'Merge ask' : 'Ready to merge'} · for @${slice.merge_ask.owner}`}</Typography>}
         {slice.merge_ask?.criteria_out_of_date && <Typography data-criteria-ask sx={{ color: 'var(--warn)' }}>{criteriaAskText(slice.merge_ask)}</Typography>}
-        {slice.pr && slice.status !== 'merged' && active(item) &&
-          (!!slice.pending_criteria_sync?.length || (slice.criteria_pr_body_synced_rev ?? 0) < (slice.criteria_revision ?? 0)) &&
-          <Typography data-criteria-sync sx={{ color: 'var(--warn)' }}>PR criteria sync pending · body revision {slice.criteria_pr_body_synced_rev ?? 0} · current revision {slice.criteria_revision ?? 0}</Typography>}
+        {criteriaSyncPending(item, slice) &&
+          <Typography data-criteria-sync sx={{ color: 'var(--warn)' }}>PR criteria sync pending · body revision {slice.criteria_pr_body_synced_rev ?? 0} · required owner revision {criteriaBodyRevision(slice)} · current revision {slice.criteria_revision ?? 0}</Typography>}
         {run ? <RunView run={run} state={statusText(slice.status)} now={now} leaseSeconds={lookup.leaseSeconds} full /> : slice.last_run_id && <Typography variant="body2" color="text.secondary">Last run: {slice.last_run_id}</Typography>}
       </Box>;
     })}</Box> : <Typography color="text.secondary">No slices yet.</Typography>}</Section>

@@ -629,9 +629,11 @@ Newer revisions remain pending. Merge and item drop clear pending work.
 
 The React board displays item and slice criteria with revision, owner-edit actor/reason or plan approval/amend
 origin, and expandable earlier criteria history independent of the recent event window. Criteria editing
-remains in the CLI, API and MCP. For a tracked PR on a nonterminal item and unmerged slice, the dialog shows
-pending criteria sync when either queued revisions exist or the recorded body revision trails the current
-revision, including comment-only synchronization and read-only pollers. Green checks do not clear this warning.
+remains in the CLI, API and MCP. For a tracked PR on a nonterminal item, the dialog shows pending criteria
+sync when queued revisions exist or the recorded body revision trails the newest owner revision after the last plan-origin history entry.
+Plan-only revisions do not require synchronization. Comment-only synchronization and read-only pollers
+can leave owner edits unsynced; green checks do not clear this warning. Merged and dropped slices suppress it.
+Cards, dialogs, attention and next steps show out-of-date merge asks with raised/current revisions instead of readiness.
 
 Merge asks retain their raised revision and project the current revision and out-of-date state. Revising
 criteria does not withdraw approval or automatically demand rework. A prepared MCP merge confirmation

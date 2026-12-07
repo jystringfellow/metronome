@@ -1980,9 +1980,11 @@ that configured actor must use an operator identity.
 The React board shows current item and slice criteria, revision and owner-edit attribution or plan approval/amend
 origin, with expandable criteria revision history. It provides read-only criteria visibility; use the CLI,
 API or MCP to edit. A slice's PR shows pending criteria sync while revisions are queued or its recorded
-body revision trails current criteria, even with green checks or comment-only acknowledgement. The warning
-clears once both conditions clear, and is suppressed for merged slices and terminal items.
-Merge asks on cards and in dialogs show raised/current revisions and whether they are out of date. Human-confirmed MCP
+body revision trails the newest owner revision after the last plan-origin history entry, even with green
+checks or comment-only acknowledgement. Plan-only revisions do not require synchronization. The warning
+clears once both conditions clear, and is suppressed for merged/dropped slices and terminal items.
+Merge asks on cards, in dialogs, attention and next steps show raised/current revisions and whether they
+are out of date; stale asks are not presented as ready. Human-confirmed MCP
 `merge_pr` is the manual merge path. A criteria edit invalidates its prepared confirmation; prepare
 again to review current criteria and obtain fresh confirmation. Owners request rework through the
 normal review flow when needed.

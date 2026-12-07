@@ -1677,7 +1677,7 @@ func TestBoardPageCriteriaRevisions(t *testing.T) {
 	page.check(`(() => {
 		const stale = document.querySelector('[data-id="I1.1"]').closest('article');
 		const fresh = document.querySelector('[data-id="I1.2"]').closest('article');
-		return stale.textContent.includes('Merge ask out of date') && stale.textContent.includes('raised revision 0 · current revision 1') &&
+		return stale.textContent.split('Merge ask out of date').length === 2 && stale.textContent.includes('raised revision 0 · current revision 1') &&
 			stale.textContent.includes('Checks passed') && stale.textContent.includes('for @pat') &&
 			!fresh.textContent.includes('out of date') && fresh.textContent.includes('Ready to merge');
 	})()`)
@@ -1747,6 +1747,7 @@ func TestBoardPageCriteriaSyncStates(t *testing.T) {
 		{name: "merged", revision: 1, pending: true, sliceStatus: flow.SliceMerged},
 		{name: "done", revision: 1, pending: true, itemStatus: flow.ItemDone},
 		{name: "dropped", revision: 1, pending: true, itemStatus: flow.ItemDropped},
+		{name: "dropped slice", revision: 1, sliceStatus: flow.SliceStatus("dropped")},
 		{name: "rework PR", revision: 1, sliceStatus: flow.SliceStalled, want: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1759,6 +1760,9 @@ func TestBoardPageCriteriaSyncStates(t *testing.T) {
 			}
 			slice := flow.Slice{ID: "I1.1", ItemID: "I1", Title: "Example slice", Status: sliceStatus,
 				CriteriaMetadata: flow.CriteriaMetadata{CriteriaRevision: test.revision}, CriteriaPRBodySyncedRev: test.bodyRevision}
+			if test.revision > 0 {
+				slice.CriteriaHistory = []flow.CriteriaChange{{Revision: test.revision, Origin: flow.EvCriteriaRevised, Actor: "pat", Reason: "Clarify output"}}
+			}
 			if !test.noPR {
 				slice.PR = &flow.PR{Repo: "acme/app", Number: 12, ChecksRecorded: true, ChecksGreen: true}
 			}
@@ -1768,7 +1772,7 @@ func TestBoardPageCriteriaSyncStates(t *testing.T) {
 			snapshot := api.Board{
 				Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
 				Items:       []flow.Item{{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example work", Status: itemStatus}},
-				Slices:      []flow.Slice{slice},
+				Slices:      []flow.Slice{slice, {ID: "I1.2", ItemID: "I1", Title: "Active sibling", Status: flow.SliceRunning}},
 			}
 			page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
 			page.open("/items/I1?workstream=example")
@@ -1830,6 +1834,69 @@ func TestBoardPageCriteriaEventPendingPlacement(t *testing.T) {
 		!document.querySelector('#events-list').textContent.includes('could not be placed')`)
 	boardSetView(page, "/items/I1?workstream=example")
 	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output')`)
+}
+
+// Unrelated targets must not evict criteria events waiting for their slice to appear.
+func TestBoardPageCriteriaPendingSurvivesUnrelatedTargets(t *testing.T) {
+	boardBrowserPath(t)
+	// Match events.ts's eventLimit so the criteria event leaves the recent window.
+	const unrelatedCount = 300
+	snapshot := api.Board{
+		Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+		Items:       []flow.Item{{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example work", Status: flow.ItemExecuting}},
+	}
+	base := boardSnapshotServer(t, nil, snapshot)
+	var lock sync.Mutex
+	available := false
+	now := time.Now().UTC()
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/board":
+			lock.Lock()
+			ready := available
+			lock.Unlock()
+			current := snapshot
+			if ready {
+				current.Slices = []flow.Slice{{ID: "I1.1", ItemID: "I1", Status: flow.SliceQueued, Title: "Newly visible slice"}}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(current); err != nil {
+				t.Error(err)
+			}
+		case "/v1/events":
+			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			events := []map[string]any{}
+			// Respect limit even for the one-event anchor read on refresh.
+			for seq := max(after+1, 1); seq <= unrelatedCount+1 && len(events) < limit; seq++ {
+				event := map[string]any{"id": fmt.Sprintf("unrelated-target-%d", seq), "seq": seq, "at": now, "type": "unrelated",
+					"data": map[string]any{"target": flow.Subject{Kind: flow.SubjectSlice, ID: "I9.1"}}}
+				if seq == 1 {
+					event["id"], event["type"] = "criteria-late", flow.EvCriteriaRevised
+					event["data"] = flow.CriteriaChange{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"},
+						Actor: "pat", Revision: 1, Reason: "Clarify output"}
+				}
+				events = append(events, event)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(events); err != nil {
+				t.Error(err)
+			}
+		default:
+			base.ServeHTTP(w, r)
+		}
+	}))
+	page.open("/?workstream=example")
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelector('#events-list')?.textContent.includes('300 recent events could not be placed')`)
+	page.check(`![...document.querySelectorAll('.last-activity')].some(node => node.textContent.includes('pat revised criteria'))`)
+	lock.Lock()
+	available = true
+	lock.Unlock()
+	boardRefresh(page)
+	// Only the pending queue still holds seq 1; all recent events are unrelated.
+	page.waitFor(`document.querySelector('.last-activity')?.textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output')`)
+	page.check(`document.querySelector('#events-list').textContent.includes('300 recent events could not be placed')`)
 }
 
 func TestBoardPageCriteriaOriginAttribution(t *testing.T) {
@@ -1901,4 +1968,196 @@ func TestBoardPageCriteriaEventActorFallback(t *testing.T) {
 	page.waitFor(`document.querySelector('#events-list')?.textContent.includes('Metronome recorded workstream member removed')`)
 	page.check(`document.querySelector('#events-list').textContent.includes('Metronome recorded workstream member added') &&
 		!document.querySelector('#events-list').textContent.includes('target-member recorded')`)
+}
+
+// Build criteria generations through commands so browser fixtures use the same
+// history boundaries and freshness projections as a running service.
+func boardCriteriaEngine(t *testing.T, generation string, priorOwnerEdit bool) *flow.Engine {
+	t.Helper()
+	eng, _ := boardEngine(t)
+	ok, ctx := boardRequireResult(t), t.Context()
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Criteria generations", Owner: "pat"}}))
+	ok(eng.StartPlan(ctx, "planner", "", "default", "I1"))
+	specs := []flow.SliceSpec{
+		{Title: "Export", Repo: "acme/app", Criteria: []string{"Baseline export"}, Approvers: []string{"sam"}},
+		{Title: "Guide", Repo: "acme/app", Criteria: []string{"Baseline guide"}},
+	}
+	ok(eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", specs,
+		[]flow.PlanDecision{{Question: "Which format?", Assumed: "CSV", Affects: []int{1}}}, ""))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	if priorOwnerEdit {
+		revision := int64(0)
+		ok(eng.ReviseCriteria(ctx, "pat", "", flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"},
+			Revision: &revision, Criteria: []string{"Earlier owner criterion"}, Reason: "Earlier correction"}))
+	}
+	specs[0].Criteria = []string{"Replacement export"}
+	switch generation {
+	case "amend":
+		var revision int64
+		eng.View(func(s *flow.State) { revision = s.Items["I1"].DecisionRevision })
+		ok(eng.DecidePlan(ctx, "pat", "", "I1", &revision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
+		result, err := eng.ClaimPlan(ctx, "planner", "", "planner", "default", "I1")
+		ok(result, err)
+		claim, found := flow.PlanClaimFrom(result)
+		if !found {
+			t.Fatal("missing amend claim")
+		}
+		patch := specs[0]
+		patch.Replaces = 1
+		ok(eng.ProposePlanForRun(ctx, "planner", "", claim.RunID, "I1", []flow.SliceSpec{patch}))
+		eng.View(func(s *flow.State) { revision = s.Items["I1"].Amend.Revision })
+		ok(eng.ApprovePlanAtRevision(ctx, "pat", "", "I1", nil, &revision))
+	case "restored":
+		ok(eng.SendBackPlan(ctx, "pat", "", "I1", "Replace the plan"))
+		ok(eng.ProposePlan(ctx, "planner", "", "I1", specs, ""))
+		ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	default:
+		t.Fatalf("unknown generation %q", generation)
+	}
+	result, err := eng.Claim(ctx, "runner", "", "runner", "default", "I1.1")
+	ok(result, err)
+	claim, found := flow.ClaimFrom(result)
+	if !found {
+		t.Fatal("missing execution claim")
+	}
+	ok(eng.Submit(ctx, "runner", "", claim.RunID, "export"))
+	ok(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 12, "head"))
+	return eng
+}
+
+func boardCriteriaSnapshot(t *testing.T, eng *flow.Engine) api.Board {
+	t.Helper()
+	response := httptest.NewRecorder()
+	api.Handler(eng).ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/board", nil))
+	var board api.Board
+	if err := json.Unmarshal(response.Body.Bytes(), &board); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("board: %d %s: %v", response.Code, response.Body.String(), err)
+	}
+	return board
+}
+
+func boardCriteriaMergeAsk(t *testing.T, eng *flow.Engine) {
+	t.Helper()
+	ok, ctx := boardRequireResult(t), t.Context()
+	result, err := eng.Claim(ctx, "runner", "", "runner", "default", "I1.2")
+	ok(result, err)
+	claim, found := flow.ClaimFrom(result)
+	if !found {
+		t.Fatal("missing sibling claim")
+	}
+	ok(eng.Submit(ctx, "runner", "", claim.RunID, "guide"))
+	ok(eng.PROpened(ctx, "github", "", "I1.2", "acme/app", 13, "guide-head"))
+	ok(eng.ChecksCompleted(ctx, "github", "", "I1.2", "guide-head", true))
+	ok(eng.ReadyForReview(ctx, "github", "", "I1.2"))
+	ok(eng.PRApproved(ctx, "github", "", "I1.2", "guide-head", "sam"))
+	ok(eng.ChecksCompleted(ctx, "github", "", "I1.1", "head", true))
+	ok(eng.ReadyForReview(ctx, "github", "", "I1.1"))
+	ok(eng.PRApproved(ctx, "github", "", "I1.1", "head", "sam"))
+	ok(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 12, "head", "", true, ""))
+}
+
+func boardCriteriaOwnerEdit(t *testing.T, eng *flow.Engine, reason string) int64 {
+	t.Helper()
+	var revision int64
+	eng.View(func(s *flow.State) { revision = s.SliceView("I1.1").CriteriaRevision })
+	boardRequireResult(t)(eng.ReviseCriteria(t.Context(), "pat", "", flow.ReviseCriteriaRequest{
+		Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Revision: &revision, Criteria: []string{reason}, Reason: reason}))
+	return revision + 1
+}
+
+// This projection regression also runs on hosts without Chromium.
+func TestBoardCriteriaGenerationProjection(t *testing.T) {
+	for _, test := range []struct {
+		generation string
+		prior      bool
+	}{{"amend", false}, {"amend", true}, {"restored", true}} {
+		t.Run(fmt.Sprintf("%s/prior=%t", test.generation, test.prior), func(t *testing.T) {
+			eng := boardCriteriaEngine(t, test.generation, test.prior)
+			snapshot := boardCriteriaSnapshot(t, eng)
+			slice := snapshot.Slices[0]
+			want := int64(1)
+			if test.prior {
+				want++
+			}
+			if slice.CriteriaRevision != want || slice.CriteriaPRBodySyncedRev != 0 || len(slice.PendingCriteriaSync) != 0 ||
+				slice.CriteriaHistory[len(slice.CriteriaHistory)-1].Origin == flow.EvCriteriaRevised {
+				t.Fatalf("plan generation: %+v", slice)
+			}
+			boardCriteriaMergeAsk(t, eng)
+			current := boardCriteriaOwnerEdit(t, eng, "Review the new format")
+			snapshot = boardCriteriaSnapshot(t, eng)
+			slice = snapshot.Slices[0]
+			if slice.MergeAsk == nil || !slice.MergeAsk.CriteriaOutOfDate || slice.MergeAsk.CriteriaRevision != want ||
+				slice.MergeAsk.CurrentCriteriaRevision != current || len(slice.PendingCriteriaSync) != 1 {
+				t.Fatalf("stale slice projection: %+v", slice)
+			}
+			found := false
+			for _, flag := range snapshot.Flags {
+				if flag.ID == slice.MergeAsk.ID {
+					found = true
+					if !flag.CriteriaOutOfDate || flag.CriteriaRevision != want || flag.CurrentCriteriaRevision != current {
+						t.Fatalf("stale flag projection: %+v", flag)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("merge ask missing from board flags")
+			}
+		})
+	}
+}
+
+func TestBoardPageCriteriaEngineGenerations(t *testing.T) {
+	boardBrowserPath(t)
+	for _, test := range []struct {
+		generation string
+		prior      bool
+	}{{"amend", false}, {"amend", true}, {"restored", true}} {
+		t.Run(fmt.Sprintf("%s/prior=%t", test.generation, test.prior), func(t *testing.T) {
+			eng := boardCriteriaEngine(t, test.generation, test.prior)
+			page := openBoardBrowser(t, api.Handler(eng))
+			page.open("/items/I1?workstream=default")
+			page.waitFor(`document.querySelector('[aria-label="I1.1 acceptance criteria"]')`)
+			page.check(`!document.querySelector('[data-criteria-sync]') && document.querySelector('[aria-label="I1.1 acceptance criteria"]').textContent.includes('Replacement export')`)
+			if test.generation == "amend" {
+				page.check(`document.querySelector('[aria-label="I1.1 acceptance criteria"]').textContent.includes('Plan amend by pat')`)
+			}
+			if test.prior {
+				page.click(`[aria-label="I1.1 acceptance criteria"] summary`)
+				page.check(`document.querySelector('[aria-label="I1.1 acceptance criteria"]').innerText.includes('Earlier owner criterion')`)
+			}
+			boardCriteriaMergeAsk(t, eng)
+			boardRefresh(page)
+			page.waitFor(`document.querySelector('[role="dialog"]').textContent.includes('ready since')`)
+			revision := boardCriteriaOwnerEdit(t, eng, "Review the new format")
+			boardRefresh(page)
+			page.waitFor(`document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+			page.check(`(() => {
+                const dialog = document.querySelector('[role="dialog"]');
+                return dialog.textContent.includes('Merge ask out of date') && dialog.textContent.includes('Review current criteria for acme/app#12; pat is responsible.') &&
+                    !dialog.textContent.includes('ready since') && !dialog.textContent.includes('Ready to merge') &&
+                    dialog.querySelector('[data-history]').textContent.includes('pat revised criteria for I1.1 to revision') &&
+                    document.querySelector('#attention').textContent.includes('Merge ask out of date') && !document.querySelector('#attention').textContent.includes('ready to merge');
+            })()`)
+			page.click(`[data-key="detail:close"]`)
+			page.check(`(() => {
+                const card = document.querySelector('[data-id="I1.1"]').closest('article');
+                return card.textContent.split('Merge ask out of date').length === 2 && card.textContent.includes('current revision ` + strconv.FormatInt(revision, 10) + `');
+            })()`)
+			boardSetView(page, "/items/I1?workstream=default")
+			page.waitFor(`document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+			ok := boardRequireResult(t)
+			ok(eng.CriteriaPRSynced(t.Context(), "operator", "", flow.CriteriaPRSyncedRequest{
+				SliceID: "I1.1", Repo: "acme/app", Number: 12, Revision: revision, CommentID: "comment-only"}))
+			// Reload after the acknowledgement so this assertion observes the drained queue.
+			page.open("/items/I1?workstream=default")
+			page.waitFor(`document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+			page.check(`document.querySelector('[role="dialog"] [data-criteria-sync]').textContent.includes('body revision 0')`)
+			revision = boardCriteriaOwnerEdit(t, eng, "Final output requirement")
+			ok(eng.CriteriaPRSynced(t.Context(), "operator", "", flow.CriteriaPRSyncedRequest{
+				SliceID: "I1.1", Repo: "acme/app", Number: 12, Revision: revision, CommentID: "body-current", BodySynced: true}))
+			boardRefresh(page)
+			page.waitFor(`!document.querySelector('[role="dialog"] [data-criteria-sync]') && document.querySelector('[aria-label="I1.1 acceptance criteria"]').textContent.includes('Final output requirement')`)
+		})
+	}
 }

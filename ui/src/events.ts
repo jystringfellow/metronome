@@ -167,7 +167,7 @@ export async function readEvents(board: Board, previous: EventState, eventPage: 
       const {workstream} = eventPlacement(event, lookup);
       if (workstream) {
         if (!activity.has(workstream) || event.seq > (activity.get(workstream)?.seq ?? 0)) activity.set(workstream, event);
-      } else if (data.item_id || data.slice_id || data.run_id || data.subject || data.target || data.flag_id) pending.push(event);
+      } else if (data.item_id || data.slice_id || data.run_id || data.subject || (event.type === 'criteria_revised' && data.target) || data.flag_id) pending.push(event);
     }
     pending = pending.slice(-eventLimit);
   }
