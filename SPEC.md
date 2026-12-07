@@ -1230,6 +1230,51 @@ This is the F129(7) exception for the personal native Slack ask preference
 only: operators still configure the instance and control the notify command, and the setting affects
 neither proposal DMs nor the notify-command protocol.
 
+CLI browser sign-in (I167.1): instance-file-only `auth.cli_sign_in` accepts `device` or `code`.
+`auth.cli_code_client_id` selects a separate public code client and implies code when the flow is
+omitted. Explicit code without a separate client reuses `client_id`; client-ID-only configurations
+remain device. Either new CLI setting requires `client_id` so device fallback always remains
+available; explicit device with a code client is invalid. Effective code scopes require `openid`.
+Code client IDs cannot contain spaces or controls and must differ from `board_client_id`, but may
+equal `client_id` or `audience`. Board redirect-only configurations remain valid without `client_id`.
+`/v1/auth/config` advertises the normalized CLI flow and effective code client with optional fields;
+older servers can omit them. It never exposes `board_client_id`.
+
+Fresh CLI code sign-in binds `127.0.0.1` on an ephemeral port and requests authorization code + PKCE
+S256 with independent state and nonce and `http://127.0.0.1:<port>/callback`. Only exact GET callbacks
+can claim the flow; invalid/missing state leaves it pending. A unique code and optional matching
+RFC 9207 issuer are required. The first valid-state callback gets static HTML with no tokens or codes,
+no-store, no-referrer, nosniff and restrictive CSP; the listener closes before exchange. ID tokens
+are required and nonce-verified even when the API bearer is an access token. Tokens use the existing
+0600 cache and refresh silently with the cached client ID while it still matches either configured
+CLI client, regardless of the selected fresh-login flow; whoami confirmation precedes saving.
+Configured `offline_access` is preserved on CLI code requests, while board redirects omit it.
+The issuer's public code client needs standard flow, mandatory PKCE S256 and loopback redirect URIs
+on any port. `auth.client_id` must enable the device authorization grant for fallback and manual use.
+
+`--no-browser` selects device directly with no fallback notice. Otherwise, fresh sign-in prints one
+safe reason and falls back for older/device servers, missing usable code client/authorization endpoint,
+listener bind failure, unsafe URL, unsupported OS, headless Linux, missing launcher/start failure or
+synchronous opener failure. A failed launcher is not invoked again on fallback. macOS open and Linux
+xdg-open retain fire-and-forget launch: once started, later nonzero exit cannot trigger fallback.
+The CLI prints a waiting hint with Ctrl-C and --no-browser and withholds the authorization URL.
+Callback denial, verification failure, parent cancellation, Ctrl-C or the default five-minute timeout
+end sign-in and close the listener. Codes, verifier, state, tokens and launcher diagnostics never
+appear in output, errors or browser HTML. Cached refresh is silent and launches nothing.
+
+Invalid server-advertised hint settings also trigger device fallback with a validation reason.
+The device page can still open because no authorization launch was attempted; unsafe authorization
+URLs suppress browser launch. A sign-in deadline reports that sign-in timed out.
+
+Optional instance-file-only `auth.idp_hint` is forwarded by CLI code and board redirect sign-in,
+including silent redirects. Keycloak issuer paths ending `/realms/<realm>` default to `kc_idp_hint`;
+other issuers require `auth.idp_hint_param` (for example `domain_hint`). Hints cannot be blank or
+contain controls; parameter names must be valid query names, require a hint and cannot be OAuth-owned
+(`response_type`, `response_mode`, `client_id`, `redirect_uri`, `scope`, `state`, `nonce`,
+`code_challenge`, `code_challenge_method`, `prompt`, `code_verifier`, `client_secret`,
+`request`, `request_uri`, `id_token_hint`, `login_hint`, `claims`). No hint is sent
+when unset; configured hints and resolved names are advertised publicly in `/v1/auth/config`.
+
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
 (no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no
 path, query, fragment or user info. Omit default ports; other ports must be decimal from 1 to 65535
