@@ -43,7 +43,7 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 			overrides[key] = strings.TrimSpace(target)
 			return nil
 		}
-		if !ado.ValidStateMapType(itemType) || (name == "" && target != "") || (name != "" && !github.KnownTransition(name)) {
+		if !ado.ValidStateMapType(itemType) || (name == "" && target != "") || (name != "" && !github.KnownTransition(name) && name != "slice_dropped") {
 			return usagef("--map needs TYPE:TRANSITION=STATE or TYPE:= with a valid type and known transition")
 		}
 		for previous := range byType {

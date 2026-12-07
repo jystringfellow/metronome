@@ -12,7 +12,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-func TestMirrorUncertainGenerationSurvivesLongReconciliation(t *testing.T) {
+func TestMirrorUncertainRetirementSurvivesLongReconciliation(t *testing.T) {
 	for _, mode := range []string{"invisible", "lookup failure", "marker conflict"} {
 		t.Run(mode, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
@@ -50,9 +50,9 @@ func TestMirrorUncertainGenerationSurvivesLongReconciliation(t *testing.T) {
 				m.hidden = false
 				m.items[101]["fields"].(map[string]any)["System.WorkItemType"] = "Other"
 			}
-			// Reload from disk beyond both retry limits; even an explicit create
-			// transition must not turn an uncertain outcome into another POST.
-			for i := 0; i < 8; i++ {
+			// Age the active fence for days, but supersede before its fifth failed lookup.
+			// Long-lived retirement below must remain independent of the active retry limit.
+			for i := 0; i < 2; i++ {
 				s = publish()
 				w := s.Ambiguous[workFor(r).key()]
 				if !w.Attempted || !w.LookupOnly || !s.MetronomeHealth.HasPending || m.posts != 1 {
@@ -130,7 +130,7 @@ func TestMirrorUncertainFencesSaturateWithoutLosingCreates(t *testing.T) {
 		t.Fatal(m.posts, len(s.Ambiguous))
 	}
 	for i := 0; i < 8; i++ {
-		clock = clock.Add(24 * time.Hour)
+		clock = clock.Add(time.Minute) // Count alone must not exhaust uncertain fences.
 		if _, _, err := publishRound(t, az, o, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -246,20 +246,20 @@ func TestMirrorReconciledRetirementStartsFreshRetryWindow(t *testing.T) {
 			r := mirrorRecord(1, 1, "slice_created")
 			publish(r)
 			m.uncertain = false
-			ageLookup := func() publishState {
+			ageLookup := func(rounds int) publishState {
 				t.Helper()
 				var s publishState
-				for i := 0; i < 8; i++ {
+				for i := 0; i < rounds; i++ {
 					clock = clock.Add(24 * time.Hour)
 					s = publish()
 				}
 				return s
 			}
 			if !supersedeFirst {
-				ageLookup()
+				ageLookup(3)
 			}
 			publish(mirrorRecord(2, 1, "slice_superseded"))
-			s := ageLookup()
+			s := ageLookup(8)
 			oldKey := workFor(r).key()
 			w := s.Pending[oldKey]
 			if !w.Retire || !w.LookupOnly || !w.Attempted || w.ID != 0 || w.Failures < mirrorRetryLimit || clock.Sub(time.Unix(w.FirstFailed, 0)) < mirrorRetryMinAge {

@@ -163,3 +163,19 @@ func TestADOMirrorDepartureInputsAndBoardOverride(t *testing.T) {
 		})
 	}
 }
+
+func TestADOChildSliceDropMap(t *testing.T) {
+	var out, notes bytes.Buffer
+	called := false
+	stub := adoPublisherStub(func(options ado.PublishOptions, reader io.Reader) error {
+		called = true
+		if value, present := options.TypeMapping["Task"]["slice_dropped"]; !present || value != "" {
+			t.Fatal(options)
+		}
+		return nil
+	})
+	args := []string{"ado", "publish", "--org", "https://dev.azure.com/example", "--project", "acme", "--instance", "laptop-a", "--assignee", "pat@example.com", "--map=Task:slice_dropped="}
+	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{ADOPublisher: stub}); code != 0 || !called {
+		t.Fatal(code, notes.String())
+	}
+}

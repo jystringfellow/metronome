@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ func TestAZHoldClassificationEveryResource(t *testing.T) {
 	for _, resource := range []string{"wiql", "workitemsbatch", "workitems", "workitemtypes", "workitemtypefields"} {
 		for _, method := range []string{"GET", "POST", "PATCH"} {
 			for phrase, status := range map[string]int{"Unauthorized": 401, "Proxy Authentication Required": 407, "Forbidden": 403, "TooManyRequests": 429} {
-				for _, diagnostic := range []string{"status code '" + phrase + "'", fmt.Sprintf("HTTP %d", status)} {
+				for _, diagnostic := range []string{"status code '" + phrase + "'", fmt.Sprintf("HTTP %d", status), fmt.Sprintf("Operation returned a %d status code.", status)} {
 					args := []string{"--resource", resource, "--http-method", method}
 					if got := classifyAZInvocationStatus([]byte(diagnostic+" secret-sentinel"), args); got != status {
 						t.Fatal(resource, method, diagnostic, got)
@@ -44,7 +45,7 @@ func retryPublisher(t *testing.T, az AZ, o PublishOptions, s publishState) *slic
 }
 
 func TestMirrorHoldsEveryChildCall(t *testing.T) {
-	for _, phrase := range []string{"Unauthorized", "Proxy Authentication Required", "Forbidden", "TooManyRequests"} {
+	for _, phrase := range []string{"Unauthorized", "Proxy Authentication Required", "Forbidden", "TooManyRequests", "The requested resource requires user authentication: https://example.com/", "Operation returned a 403 status code."} {
 		for _, mode := range []string{"wiql", "marker batch", "GET", "PATCH", "type", "fields", "invalid metadata", "revision", "fallback", "retire PATCH"} {
 			t.Run(phrase+"/"+mode, func(t *testing.T) {
 				m, o := newMirrorServer(t), mirrorOptions(t)
@@ -87,6 +88,9 @@ func TestMirrorHoldsEveryChildCall(t *testing.T) {
 						(mode == "fallback" && patches == 2)
 					if fail {
 						held = true
+						if strings.HasPrefix(phrase, "The requested") || strings.HasPrefix(phrase, "Operation returned a ") {
+							return nil, &exec.ExitError{Stderr: []byte(phrase + " secret-sentinel")}
+						}
 						return nil, azReason(phrase)
 					}
 					if (mode == "invalid metadata" || mode == "revision" || mode == "fallback") && slices.Contains(args, "PATCH") {
@@ -150,6 +154,7 @@ func TestMirrorAllCallsUnauthorizedOutageRecoversLosslessly(t *testing.T) {
 		case 4:
 			w.ID = 0
 			w.LookupOnly = true
+			w.LookupTracking = true
 			w.Attempted = true
 			w.Failures = 1
 			w.FirstFailed = 1700000000
@@ -348,7 +353,7 @@ func TestMirrorUncertainPOSTStartsFreshLookupAllowance(t *testing.T) {
 	}
 	s := mirrorState(t, o)
 	w := s.Ambiguous[workFor(r).key()]
-	if w.Failures != 1 || w.FirstFailed != clock.Unix() || !w.LookupOnly || m.posts != 1 {
+	if w.Failures != 0 || w.FirstFailed != 0 || !w.LookupTracking || !w.LookupOnly || m.posts != 1 {
 		t.Fatal(w, m.posts)
 	}
 	before := lookups

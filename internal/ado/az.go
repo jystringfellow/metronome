@@ -82,7 +82,7 @@ func (b *azStderr) Write(p []byte) (int, error) {
 }
 
 // Match HTTP diagnostics, never arbitrary exit codes or unrelated digit strings.
-var azCreateHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+([45][0-9]{2}|bad request|unauthorized|not found|conflict|precondition failed|proxy authentication required|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
+var azCreateHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+([45][0-9]{2}|bad request|unauthorized|not found|conflict|precondition failed|proxy authentication required|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)|\boperation returned a ([45][0-9]{2}) status code\.|\b(the requested resource requires user authentication):`)
 
 func classifyAZStatus(data []byte) int {
 	status := classifyHTTPStatus(data, azCreateHTTPStatus)
@@ -130,7 +130,7 @@ func classifyHTTPStatus(data []byte, pattern *regexp.Regexp) int {
 			switch strings.ToLower(string(group)) {
 			case "bad request":
 				code = 400
-			case "unauthorized":
+			case "unauthorized", "the requested resource requires user authentication":
 				code = 401
 			case "not found":
 				code = 404

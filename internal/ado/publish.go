@@ -44,7 +44,7 @@ func ValidStateMapType(name string) bool {
 		}
 		return unicode.ToLower(lowest)
 	}, name)
-	return !github.KnownTransition(folded)
+	return !github.KnownTransition(folded) && folded != "slice_dropped"
 }
 
 func (options PublishOptions) targetState(itemType, transition string) string {
@@ -68,6 +68,9 @@ func (options PublishOptions) childTargetState(childType, transition string) str
 		}
 	}
 	state, present := mapping[transition]
+	if transition == "slice_dropped" && !present {
+		return mapping["dropped"]
+	}
 	if transition == "merged" && !present {
 		return mapping["done"]
 	}
@@ -80,11 +83,15 @@ func validSliceID(id string) bool { return sliceIDPattern.MatchString(id) }
 
 func childTitle(title string) string {
 	count := 0
-	for i := range title {
-		if count == 255 {
+	for i, r := range title {
+		units := 1
+		if r > 0xffff {
+			units = 2
+		}
+		if count+units > 255 {
 			return title[:i]
 		}
-		count++
+		count += units
 	}
 	return title
 }
@@ -277,7 +284,7 @@ func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reade
 		if record.Seq <= 0 || record.ItemID == "" || record.Ref == "" || record.Transition == "" {
 			return fmt.Errorf("transition needs seq, item_id, ref and transition")
 		}
-		if !github.KnownTransition(record.Transition) || state.completed(record) {
+		if sliceDropTransition(record) || !github.KnownTransition(record.Transition) || state.completed(record) {
 			continue
 		}
 		records = append(records, record)

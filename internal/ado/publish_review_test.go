@@ -469,7 +469,8 @@ func TestMirrorAmbiguousSupersedeDrainsNearByteBudget(t *testing.T) {
 	s.health()
 	data, _ := json.Marshal(s)
 	entry := s.Items["AB#13"]
-	entry.Linked[0] = strings.Repeat("x", mirrorStateBudget-len(data)+len("padding")-2)
+	// Leave room for the first lookup/PATCH failure metadata: the POST reservation no longer counts.
+	entry.Linked[0] = strings.Repeat("x", mirrorStateBudget-len(data)+len("padding")-128)
 	s.Items["AB#13"] = entry
 	storeMirrorState(t, o, s)
 	s = runMirror(t, m, o, mirrorRecord(2, 1, "claimed"), mirrorRecord(3, 1, "slice_superseded"))

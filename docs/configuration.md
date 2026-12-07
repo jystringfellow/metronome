@@ -687,7 +687,8 @@ before an eligible POST. Missing types and discoverable required caller fields w
 `create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. All `System.*`
 fields are exempt from caller-required preflight checks; the server supplies them. Metadata cannot
 prove all process rules; live POST, WIQL and metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
-Titles are truncated to 255 Unicode runes without splitting a rune, including supplementary-plane characters.
+Titles are conservatively truncated to 255 UTF-16 code units without splitting a Unicode character;
+supplementary-plane characters use two units. The live ADO limit remains Unverified.
 
 Definite create HTTP 4xx other than 401/403/407/408/429, marker conflicts (`marker_elsewhere`,
 `ambiguous_marker`), and confirmed deleted children (`child_missing`) are terminal per-slice issues.
@@ -696,36 +697,48 @@ An active item's uncertain POST with a marker conflict retains its lookup-only f
 requests reconciliation.
 After item `done`/`dropped`, a marker conflict ends lookup-only finalization with its diagnostic.
 A later explicit transition can safely look up a repaired marker. Incomplete reads remain retryable;
-invisible uncertain POSTs remain lookup-only and never authorize another POST.
+queued uncertain POSTs remain lookup-only and never authorize another POST.
 Children require a matching per-type State map; without one only titles and links are updated.
+Slice drops (`slice_dropped`, or historical `dropped` with a SliceID) never change parent State,
+claim, assignment, takeover or publisher baseline, and never attach PR links. Pre-cutover drops
+make no ADO calls when no other work is due. Post-cutover drops update only the child or pending
+create: explicit per-type `slice_dropped` wins, otherwise `dropped` applies; explicit empty disables
+the write. A drop retains the active marker and binding; item-level completion remains separate.
 
 Unresolved work persists a failed-round count and UTC first-failure timestamp. It leaves
 Pending/Ambiguous with a terminal `retry_exhausted` issue only after both five failed rounds and
 at least 24 hours since the first counted failure, including the last fixed failure code in health
 and stderr. Legacy entries without a timestamp start that clock on their next counted failure;
 a backward clock cannot exhaust work early. This covers malformed metadata and persistent read/PATCH rejections,
-including retirement and finalization. On active items, uncertain POSTs (including opaque TF/VS
-create errors) retain lookup-only work regardless of retry count or age, including after
-supersession; marker conflicts also preserve this active-item fence. After item `done`/`dropped`,
-unresolved lookup-only finalization uses the normal five-failed-round and 24-hour retry window,
-then leaves Pending/Ambiguous with `retry_exhausted`. A child still invisible at exhaustion may
-remain open remotely and needs operator attention.
+including retirement and finalization. Active uncertain POSTs (including opaque TF/VS rule errors)
+and marker conflicts use a fresh lookup-only allowance: the POST reservation counts no failure;
+only subsequent unsuccessful marker-lookup rounds count. After five failed lookup rounds and
+24 hours from the first, the fence leaves the queue with `retry_exhausted` evidence. Legacy fences
+start a conservative fresh lookup allowance. An invisible superseded child retains its retirement
+obligation regardless of count or age until visible, item completion, or departure/config cleanup.
+Item done/dropped gives lookup-only finalization the normal bounded allowance. A child still
+invisible at exhaustion may remain open remotely and needs operator attention; completed replay
+does not POST again.
 Pages charge at most once per publish round (per invocation without a round ID).
 Successful reconciliation, a changed effective title/State/PR payload, or new retirement/finalization
 intent resets the allowance; identical content does not. Binding a child by marker lookup starts
 a fresh PATCH retry window, including retirement; prior lookup failures cannot exhaust it.
 Reserving an uncertain POST starts fresh lookup-only tracking independent of earlier preflight failures.
-Empty-input rounds continue marker lookup for active items until reconciliation, item completion or
-explicit departure/config cleanup; an invisible uncertain child never authorizes another POST.
-These durable fences count toward operation and byte caps; completed items release that capacity
-after bounded finalization.
+Empty-input rounds continue marker lookup until reconciliation or exhaustion; an absent marker
+never authorizes another POST. Retained invisible retirement obligations still count toward operation
+and byte caps and may require departure/config cleanup to release capacity.
 Exhausted known children retain their IDs in Slices so later item done/dropped can finalize them.
 Ordinary exhausted updates retain only the binding, discarding stale State and retry history so
 unmapped transitions and completion cannot replay the failed State.
 An exhausted known-child finalization retains its binding and intent; repeating the same completion
-does not grant another allowance. Departure/config cleanup can still prune retained bindings.
+does not grant another allowance. A later active child update clears obsolete finalization intent and
+stale payload, retaining the binding for subsequent completion. Retirement intent remains intact.
+Departure/config cleanup can still prune retained bindings.
 
-Caps and held work do not increment failures or start the first-failure clock. HTTP 401/407
+The 24-hour interval uses wall-clock age, including holds after the first failure. One failure, a long
+hold, then four quick failed rounds can therefore exhaust work soon after the hold ends. Counting
+only time spent failing is deferred. Caps and held work do not increment failures or start the clock.
+HTTP 401/407
 (`create_auth_required`), 403 (`create_forbidden`) and 429 (`create_rate_limited`) from any child
 call hold the round losslessly: WIQL, marker batch reads, GET, PATCH, create POST, metadata, and
 subsidiary State-validation reads. No fallback PATCH follows a credential hold. Holds persist through
@@ -733,7 +746,10 @@ named-round pages (one invocation without a round ID). Parent read/PATCH failure
 records unacknowledged while preserving checkpointed child progress.
 Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
 Persistent holds can reach `queue_full`; drain after fixing the hold. Recognized contextual numeric
-statuses and az reason phrases are classified without exposing raw diagnostics.
+statuses, az reason phrases, numeric `Operation returned a 403 status code.` and the complete
+`The requested resource requires user authentication:` diagnostic are classified without exposing
+raw diagnostics. Bare TF/VS bodies remain uncertain; their digits do not establish HTTP status.
+These alternative diagnostic fixtures come from review; live 401/403/rule-error capture remains Unverified.
 
 Item completion retains uncertain creates as lookup-only finalization (or retirement if superseded),
 without POSTing. Once visible, they receive the mapped terminal State or retired marker. Their retry

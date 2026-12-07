@@ -52,7 +52,10 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 				return nil, &exec.ExitError{Stderr: []byte("HTTP 400")}
 			}
 			if mode == "create_auth_required" {
-				return nil, &exec.ExitError{Stderr: []byte("Operation returned an invalid status code 'Unauthorized'")}
+				return nil, &exec.ExitError{Stderr: []byte("The requested resource requires user authentication: https://example.com/")}
+			}
+			if mode == "opaque_create" {
+				return nil, &exec.ExitError{Stderr: []byte("TF401320: Rule Error")}
 			}
 			if mode == "create_failed" {
 				return nil, &exec.ExitError{Stderr: []byte("HTTP 400")}
@@ -61,7 +64,7 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 				return nil, &exec.ExitError{Stderr: []byte("HTTP 429")}
 			}
 			if mode == "create_forbidden" {
-				return nil, &exec.ExitError{Stderr: []byte("HTTP 403")}
+				return nil, &exec.ExitError{Stderr: []byte("Operation returned a 403 status code.")}
 			}
 			return []byte(`{"id":101,"rev":1,"fields":{"System.TeamProject":"acme","System.WorkItemType":"Task","System.State":"New","System.Title":"Child","System.Tags":"metronome:slice:laptop-a:I3.1:g1"},"relations":[{"rel":"System.LinkTypes.Hierarchy-Reverse","url":"https://example.com/_apis/wit/workItems/12"}]}`), nil
 		}
@@ -78,7 +81,7 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 	os.Exit(0)
 }
 func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
-	for _, code := range []string{"create_failed", "create_forbidden", "create_rate_limited", "invalid_state", "create_config", "preflight_failed", "retry_exhausted", "create_auth_required"} {
+	for _, code := range []string{"create_failed", "create_forbidden", "create_rate_limited", "invalid_state", "create_config", "preflight_failed", "retry_exhausted", "create_auth_required", "opaque_create"} {
 		t.Run(code, func(t *testing.T) {
 			var state json.RawMessage
 			var cursor int64
@@ -106,13 +109,17 @@ func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
 					cursor = advance.Seq
 					if advance.State != nil {
 						state = bytes.Clone(advance.State)
-						if code == "retry_exhausted" && round == 0 {
+						if (code == "retry_exhausted" && round == 0) || (code == "opaque_create" && round == 1) {
 							// Model a failure older than the minimum age without sleeping.
 							var saved map[string]any
 							if err := json.Unmarshal(state, &saved); err != nil {
 								t.Fatal(err)
 							}
-							if pending, ok := saved["pending"].(map[string]any); ok {
+							queue := "pending"
+							if code == "opaque_create" {
+								queue = "ambiguous"
+							}
+							if pending, ok := saved[queue].(map[string]any); ok {
 								for _, entry := range pending {
 									entry.(map[string]any)["first_failed"] = time.Now().Add(-25 * time.Hour).Unix()
 								}
@@ -131,6 +138,12 @@ func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
 			}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
 				status := health.Snapshot().Loops[0]
 				expected := code
+				if code == "opaque_create" {
+					expected = "retry_exhausted"
+					if round < 5 {
+						expected = "create_ambiguous"
+					}
+				}
 				if code == "retry_exhausted" && round < 4 {
 					expected = "preflight_failed"
 				}
@@ -139,8 +152,8 @@ func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
 				}
 				round++
 				limit := 3
-				if code == "retry_exhausted" {
-					limit = 7
+				if code == "retry_exhausted" || code == "opaque_create" {
+					limit = 8
 				}
 				if round == limit {
 					return errors.New("done")

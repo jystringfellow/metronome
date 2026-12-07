@@ -328,3 +328,17 @@ loops after verifying the restore.
 
 For a configuration-managed instance, verify the restore without `--config` first, then stop and restart
 with `--config` to resume the loops.
+
+### ADO child publisher permission holds
+
+A 403 on one child's area path holds all child operations for that publish round, including later
+pages. It can repeat every round and fill the durable queue (`queue_full`), holding the cursor and
+parent publishing on the blocked page. Correct the access or area-path rule, then let pending work
+drain and replay the page. Holds consume no failed rounds. Uncertain active creates use bounded
+marker-only reconciliation; invisible superseded-child retirement obligations remain queued until
+visibility, item completion, or departure/config cleanup.
+
+For non-destructive recovery, drain `queue_full` after fixing access; for `state_budget`, prune multiple
+items through AdoptedAway housekeeping before replay. The irreducible active-state ceiling is 240 KiB.
+Removing slice type is a destructive escape hatch: it discards local mirroring work on the blocked
+page and leaves existing remote children open with active markers. Inspect those children separately.

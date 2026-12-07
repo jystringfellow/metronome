@@ -165,17 +165,21 @@ func TestMirrorUnresolvedFailuresExhaust(t *testing.T) {
 					t.Fatal(round, s)
 				}
 				uncertain := mode == "opaque create" || mode == "absent marker"
-				if uncertain {
+				if uncertain && round < mirrorRetryLimit+1 {
 					w := s.Ambiguous[workFor(r).key()]
 					if !w.LookupOnly || !w.Attempted || !s.MetronomeHealth.HasPending || !hasMirrorIssue(s, w.key(), "create_ambiguous") {
 						t.Fatal(round, s)
 					}
 				}
-				if !uncertain && round >= mirrorRetryLimit && (len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") || s.MetronomeHealth.HasPending) {
+				limit := mirrorRetryLimit
+				if uncertain {
+					limit++
+				}
+				if round >= limit && (len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") || s.MetronomeHealth.HasPending) {
 					t.Fatal(round, s)
 				}
 			}
-			if m.posts > 1 || (mode != "opaque create" && mode != "absent marker" && !strings.Contains(allNotes, "retry_exhausted")) || strings.Contains(allNotes, "queue_full") {
+			if m.posts > 1 || !strings.Contains(allNotes, "retry_exhausted") || strings.Contains(allNotes, "queue_full") {
 				t.Fatal(m.posts, allNotes)
 			}
 		})
@@ -351,37 +355,48 @@ func TestMirrorFinalizeHonorsRateLimitAcrossPages(t *testing.T) {
 }
 
 func TestMirrorExhaustedIssuesCannotFillQueue(t *testing.T) {
-	m, o := newMirrorServer(t), mirrorOptions(t)
-	o.MaxChildrenPerItem = 1000
-	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
-		// Preflight failures can exhaust; uncertain POSTs must keep their fences.
-		if slices.Contains(args, "workitemtypes") {
-			return []byte(`{`), nil
-		}
-		return m.run(ctx, args...)
-	}}
-	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	o.now = func() time.Time { return clock }
-	for batch := 0; batch < 6; batch++ {
-		var records []flow.Transition
-		for i := 1; i <= 20; i++ {
-			n := batch*20 + i
-			records = append(records, mirrorRecord(int64(n), n, "slice_created"))
-		}
-		for round := 0; round < 7; round++ {
-			clock = clock.Add(6 * time.Hour)
-			input := ""
-			if round == 0 {
-				input = mirrorInput(records...)
+	for _, opaque := range []bool{false, true} {
+		t.Run(fmt.Sprint(opaque), func(t *testing.T) {
+			m, o := newMirrorServer(t), mirrorOptions(t)
+			o.MaxChildrenPerItem = 1000
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				if opaque && slices.Contains(args, "workitems") && slices.Contains(args, "POST") {
+					m.posts++
+					return nil, &exec.ExitError{Stderr: []byte("TF401320: Rule Error. secret-sentinel")}
+				}
+				if !opaque && slices.Contains(args, "workitemtypes") {
+					return []byte(`{`), nil
+				}
+				return m.run(ctx, args...)
+			}}
+			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			o.now = func() time.Time { return clock }
+			for batch := 0; batch < 6; batch++ {
+				var records []flow.Transition
+				for i := 1; i <= 20; i++ {
+					n := batch*20 + i
+					records = append(records, mirrorRecord(int64(n), n, "slice_created"))
+				}
+				for round := 0; round < 7; round++ {
+					clock = clock.Add(6 * time.Hour)
+					input := ""
+					if round == 0 {
+						input = mirrorInput(records...)
+					}
+					if _, _, err := publishRound(t, az, o, input); err != nil {
+						t.Fatal(batch, round, err)
+					}
+				}
 			}
-			if _, _, err := publishRound(t, az, o, input); err != nil {
-				t.Fatal(batch, round, err)
+			s := mirrorState(t, o)
+			wantPosts := 0
+			if opaque {
+				wantPosts = 120
 			}
-		}
-	}
-	s := mirrorState(t, o)
-	if m.posts != 0 || len(s.Pending)+len(s.Ambiguous) != 0 || len(s.MetronomeHealth.Issues) > mirrorIssueCap || s.MetronomeHealth.IssuesOverflow < 100 || s.Failure != "" {
-		t.Fatal(m.posts, s)
+			if m.posts != wantPosts || len(s.Pending)+len(s.Ambiguous) != 0 || len(s.MetronomeHealth.Issues) > mirrorIssueCap || s.MetronomeHealth.IssuesOverflow < 100 || s.Failure != "" {
+				t.Fatal(m.posts, s)
+			}
+		})
 	}
 }
 

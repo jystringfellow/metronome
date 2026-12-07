@@ -20,23 +20,24 @@ const mirrorRetryLimit = 5
 const mirrorRetryMinAge = 24 * time.Hour
 
 type sliceWork struct {
-	FirstFailed int64    `json:"first_failed,omitempty"`
-	Failures    int      `json:"failures,omitempty"`
-	FailedRound string   `json:"failed_round,omitempty"`
-	Ref         string   `json:"ref"`
-	ItemID      string   `json:"item"`
-	SliceID     string   `json:"slice"`
-	Gen         int      `json:"gen"`
-	Created     int64    `json:"created"`
-	Adopted     int64    `json:"adopted,omitempty"`
-	ID          int      `json:"id,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	State       string   `json:"state,omitempty"`
-	Links       []string `json:"links,omitempty"`
-	Retire      bool     `json:"retire,omitempty"`
-	Attempted   bool     `json:"attempted,omitempty"`
-	Finalize    bool     `json:"finalize,omitempty"`
-	LookupOnly  bool     `json:"lookup_only,omitempty"`
+	LookupTracking bool     `json:"lookup_tracking,omitempty"` // Distinguishes reconciliation rounds from legacy POST reservations.
+	FirstFailed    int64    `json:"first_failed,omitempty"`
+	Failures       int      `json:"failures,omitempty"`
+	FailedRound    string   `json:"failed_round,omitempty"`
+	Ref            string   `json:"ref"`
+	ItemID         string   `json:"item"`
+	SliceID        string   `json:"slice"`
+	Gen            int      `json:"gen"`
+	Created        int64    `json:"created"`
+	Adopted        int64    `json:"adopted,omitempty"`
+	ID             int      `json:"id,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	State          string   `json:"state,omitempty"`
+	Links          []string `json:"links,omitempty"`
+	Retire         bool     `json:"retire,omitempty"`
+	Attempted      bool     `json:"attempted,omitempty"`
+	Finalize       bool     `json:"finalize,omitempty"`
+	LookupOnly     bool     `json:"lookup_only,omitempty"`
 }
 
 func (w sliceWork) key() string { return w.Ref + "/" + w.SliceID + "/g" + strconv.Itoa(w.Gen) }
