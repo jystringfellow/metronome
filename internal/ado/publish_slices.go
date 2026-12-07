@@ -271,8 +271,8 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 		candidate := clonePublishState(p.state)
 		post := o.mirrored(r)
 		parentEffect := !github.SliceDropTransition(r) && (!post || r.SliceID == "" || r.Transition == "claimed" || r.Transition == "adopted" || r.Transition == flow.TransitionClaimReleased)
-		if releasing(r.Transition) && r.SliceID == "" {
-			delete(candidate.Items, r.Ref)
+		if itemCompletion {
+			candidate.prune(r.Ref, 0)
 		} else if !lifecycle(r.Transition) && parentEffect && !releasing(r.Transition) {
 			parentEntry := candidate.Items[r.Ref]
 			if r.AdoptedSeq > 0 && r.AdoptedSeq != parentEntry.AdoptedSeq {
@@ -344,7 +344,9 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			}
 		}
 		if itemCompletion {
-			// Child progress and bounded retries were checkpointed before parent release.
+			// A terminal item has no further mirror work. This also removes unseen
+			// POST fences and failed final updates rather than polling them on idle rounds.
+			p.state.prune(r.Ref, 0)
 		} else if post {
 			key := w.key()
 			_, pending := p.state.Pending[key]
@@ -562,9 +564,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 		return nil
 	}
 
-	p.state.clearIssue(key, "create_auth_required")
-	p.state.clearIssue(key, "create_forbidden")
-	p.state.clearIssue(key, "create_rate_limited")
+	p.state.clearCallHolds(key)
 	p.state.clearIssue(key, "lookup_failed")
 	p.state.clearIssue(key, "ambiguous_marker")
 	p.state.clearIssue(key, "marker_elsewhere")
@@ -654,7 +654,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	heldWork.Attempted = true
 	held.Pending[key] = heldWork
 	held.Round.Hold, held.Round.RateLimited = true, true
-	held.issue(w, "create_rate_limited", nil)
+	held.createHoldIssue(w, "create_rate_limited", nil)
 	if code := held.check(); code != "" {
 		return p.saturated(code)
 	}
@@ -698,7 +698,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 				p.terminal(w, code)
 				return nil
 			}
-			p.state.issue(w, code, p.notes)
+			p.state.createHoldIssue(w, code, p.notes)
 			return p.deferWork(w)
 		}
 		p.state.issue(reserved, "create_ambiguous", p.notes)
@@ -824,9 +824,7 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 	p.state.clearIssue(w.key(), "child_missing")
 	p.state.clearIssue(w.key(), "create_ambiguous")
 	p.state.clearIssue(w.key(), "retry_exhausted")
-	p.state.clearIssue(w.key(), "create_auth_required")
-	p.state.clearIssue(w.key(), "create_forbidden")
-	p.state.clearIssue(w.key(), "create_rate_limited")
+	p.state.clearCallHolds(w.key())
 	if w.Finalize {
 		delete(p.state.Slices, w.key())
 		p.state.clearIssue(w.key(), "")
@@ -967,9 +965,10 @@ func (p *slicePublisher) terminal(w sliceWork, code string) {
 	} else {
 		delete(p.state.Slices, w.key())
 	}
-	for _, retryCode := range []string{"lookup_failed", "child_update_failed", "retire_failed", "create_ambiguous", "preflight_failed", "create_auth_required", "create_forbidden", "create_rate_limited"} {
+	for _, retryCode := range []string{"lookup_failed", "child_update_failed", "retire_failed", "create_ambiguous", "preflight_failed"} {
 		p.state.clearIssue(w.key(), retryCode)
 	}
+	p.state.clearCallHolds(w.key())
 	if w.ID == 0 && w.LookupOnly && w.Attempted && !w.Finalize && code != "retry_exhausted" {
 		if w.Retire {
 			p.state.Pending[w.key()] = w
@@ -982,11 +981,13 @@ func (p *slicePublisher) terminal(w sliceWork, code string) {
 }
 
 func (p *slicePublisher) finishItem(r flow.Transition) error {
-	for key, w := range p.state.Pending {
-		if w.Ref == r.Ref && w.ID == 0 {
-			if !w.LookupOnly && !w.Retire {
+	// Unknown children have no terminal PATCH target. Discard their local work,
+	// including uncertain retirement fences; completion never retries a create.
+	for _, entries := range []map[string]sliceWork{p.state.Pending, p.state.Ambiguous} {
+		for key, w := range entries {
+			if w.Ref == r.Ref && w.ID == 0 {
 				p.state.clearIssue(key, "")
-				delete(p.state.Pending, key)
+				delete(entries, key)
 			}
 		}
 	}
@@ -1016,12 +1017,6 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 	parentEntry.Linked = nil
 	if parentTracked {
 		p.state.Items[r.Ref] = parentEntry
-	}
-	for key, w := range p.state.Ambiguous {
-		if w.Ref == r.Ref {
-			w.LookupOnly = true
-			work[key] = w
-		}
 	}
 	keys := make([]string, 0, len(work))
 	for key, w := range work {
@@ -1069,10 +1064,15 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 		if err := p.commit(); err != nil {
 			return err
 		}
+		if _, pending := p.state.Pending[key]; pending && p.state.Round.RateLimited {
+			// A known child's terminal effects must survive a round hold. Keep the
+			// item unacknowledged and its parent owned until a later round retries.
+			return fmt.Errorf("child completion held: publisher progress saved; cursor must stay unchanged")
+		}
 	}
 	p.state.clearFinishedScopes()
-	// Successful finalization removes its own tracking. Preserve unresolved lookup-only
-	// work and terminal diagnostics; departure/config housekeeping can still prune them.
+	// Preserve ownership baselines until the parent release succeeds. The terminal
+	// record then prunes remaining retry work and diagnostics in the same checkpoint.
 	delete(p.state.Items, r.Ref)
 	if parentTracked {
 		p.state.Items[r.Ref] = parentEntry

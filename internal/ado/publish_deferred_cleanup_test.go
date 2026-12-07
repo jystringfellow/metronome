@@ -9,7 +9,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-func TestMirrorDeferredFinalizationPrunesAggregateDiagnostics(t *testing.T) {
+func TestMirrorTerminalCleanupPrunesHeldAggregateDiagnostics(t *testing.T) {
 	for _, mode := range []string{"ambiguous", "bound", "retirement"} {
 		t.Run(mode, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
@@ -43,18 +43,29 @@ func TestMirrorDeferredFinalizationPrunesAggregateDiagnostics(t *testing.T) {
 				return m.run(ctx, args...)
 			}}
 			done := flow.Transition{Seq: 3, ItemID: r.ItemID, Ref: r.Ref, Transition: "done"}
-			if _, _, err := publishRound(t, az, o, mirrorInput(done)); err != nil {
-				t.Fatal(err)
+			_, _, err := publishRound(t, az, o, mirrorInput(done))
+			if mode == "bound" {
+				if err == nil {
+					t.Fatal("held known child completion acknowledged")
+				}
+				s = mirrorState(t, o)
+				if s.completed(done) || len(s.Pending) != 1 || !s.MetronomeHealth.HasPending {
+					t.Fatal("held completion lost", s)
+				}
+				// A repeated hold cannot acknowledge completion or lose its work.
+				if _, _, err := publishRound(t, az, o, mirrorInput(done)); err == nil {
+					t.Fatal("repeated hold acknowledged")
+				}
+				s = runMirror(t, m, o, done)
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				s = mirrorState(t, o)
 			}
-			s = mirrorState(t, o)
-			queued := s.Pending[workFor(r).key()]
-			if queued.SliceID == "" {
-				queued = s.Ambiguous[workFor(r).key()]
-			}
-			if len(s.Pending)+len(s.Ambiguous) != 1 || !queued.Finalize || !s.MetronomeHealth.HasPending {
-				t.Fatal(s)
-			}
-			// Repeated held invocations reload serialized cleanup metadata too.
+			assertMirrorItemPruned(t, s, r.Ref)
+			calls := m.calls
+			// Neither repeated holds nor later marker visibility revive terminal work.
 			for i := 0; i < 2; i++ {
 				if _, _, err := publishRound(t, az, o, ""); err != nil {
 					t.Fatal(err)
@@ -62,8 +73,8 @@ func TestMirrorDeferredFinalizationPrunesAggregateDiagnostics(t *testing.T) {
 			}
 			m.hidden, m.uncertain = false, false
 			s = runMirror(t, m, o)
-			if len(s.Slices)+len(s.Pending)+len(s.Ambiguous) != 0 || m.posts != 1 {
-				t.Fatal(s, m.posts)
+			if m.calls != calls || len(s.Slices)+len(s.Pending)+len(s.Ambiguous) != 0 || m.posts != 1 {
+				t.Fatal(s, m.posts, calls, m.calls)
 			}
 			h := s.MetronomeHealth
 			if h == nil || h.IssuesOverflow != 8 || len(h.TrackedRefs) != 1 {
@@ -82,20 +93,24 @@ func TestMirrorDeferredFinalizationPrunesAggregateDiagnostics(t *testing.T) {
 					t.Fatal(issue)
 				}
 			}
-			calls := m.calls
+			calls = m.calls
 			s = runMirror(t, m, o)
 			if m.calls != calls || s.MetronomeHealth.IssuesOverflow != 8 {
 				t.Fatal("idle cleanup is not stable", s, m.calls, calls)
 			}
 			fields := m.items[101]["fields"].(map[string]any)
-			if fields["System.State"] != "Done" {
+			wantState := "New"
+			if mode == "bound" {
+				wantState = "Done"
+			}
+			if fields["System.State"] != wantState {
 				t.Fatal(fields)
 			}
 		})
 	}
 }
 
-func TestMirrorDeferredRetirementPreservesNewAggregateIssues(t *testing.T) {
+func TestMirrorTerminalCleanupPrunesDeferredRetirementScopes(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
 	o.RoundID = "completion"
 	r := mirrorRecord(1, 1, "slice_created")
@@ -125,49 +140,24 @@ func TestMirrorDeferredRetirementPreservesNewAggregateIssues(t *testing.T) {
 		return m.run(ctx, args...)
 	}}
 	done := flow.Transition{Seq: 2, ItemID: r.ItemID, Ref: r.Ref, Transition: "done"}
-	if _, _, err := publishRound(t, az, o, mirrorInput(done)); err != nil {
-		t.Fatal(err)
-	}
-	// Reject the tag-only fallback on the next round, after invalid State was noted.
-	patches := 0
-	az.Run = func(ctx context.Context, args ...string) ([]byte, error) {
-		if slices.Contains(args, "workitems") && slices.Contains(args, "PATCH") {
-			patches++
-			if patches == 2 {
-				return nil, azReason("Forbidden")
-			}
-		}
-		return m.run(ctx, args...)
-	}
-	o.RoundID = "fallback held"
-	if _, _, err := publishRound(t, az, o, ""); err != nil {
-		t.Fatal(err)
+	if _, _, err := publishRound(t, az, o, mirrorInput(done)); err == nil {
+		t.Fatal("held retirement completion acknowledged")
 	}
 	s = mirrorState(t, o)
-	if patches != 2 || len(s.Pending) != 1 {
-		t.Fatal(patches, s)
+	if s.completed(done) || len(s.Pending) != 1 || !s.MetronomeHealth.HasPending {
+		t.Fatal("held retirement lost", s)
 	}
 	o.RoundID = "recovered"
-	s = runMirror(t, m, o)
-	if len(s.Slices)+len(s.Pending)+len(s.Ambiguous) != 0 {
-		t.Fatal(s)
-	}
-	rejected := 0
-	for _, issue := range s.MetronomeHealth.Omitted {
-		if issue.Ref == r.Ref {
-			if issue.Code != "invalid_state" {
-				t.Fatal("resolved hold remains", issue)
-			}
-			rejected += issue.Count
-		}
-	}
-	// Both new State rejections survive; the 300 pre-completion reports are gone.
-	if rejected != 2 || s.MetronomeHealth.IssuesOverflow != 300-mirrorIssueCap+2 {
-		t.Fatal(rejected, s.MetronomeHealth)
+	s = runMirror(t, m, o, done)
+	assertMirrorItemPruned(t, s, r.Ref)
+	if s.MetronomeHealth == nil || s.MetronomeHealth.IssuesOverflow != 300-mirrorIssueCap {
+		t.Fatal("unrelated item's diagnostics changed", s.MetronomeHealth)
 	}
 	calls := m.calls
+	o.RoundID = "recovered"
 	s = runMirror(t, m, o)
-	if m.calls != calls || s.MetronomeHealth.IssuesOverflow != 300-mirrorIssueCap+2 {
-		t.Fatal(s)
+	assertMirrorItemPruned(t, s, r.Ref)
+	if m.calls != calls {
+		t.Fatal("terminal retirement retried", calls, m.calls)
 	}
 }

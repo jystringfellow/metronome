@@ -411,7 +411,7 @@ func TestMirrorParentPATCHHoldDoesNotAcknowledgeInput(t *testing.T) {
 	}
 }
 
-func TestMirrorExhaustedTerminalIntentRetainsBinding(t *testing.T) {
+func TestMirrorRetirementExhaustionAndItemCompletionCleanup(t *testing.T) {
 	for _, intent := range []string{"retire", "finalize"} {
 		t.Run(intent, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
@@ -423,6 +423,15 @@ func TestMirrorExhaustedTerminalIntentRetainsBinding(t *testing.T) {
 			event := mirrorRecord(2, 1, "slice_superseded")
 			if intent == "finalize" {
 				event = flow.Transition{Seq: 2, ItemID: r.ItemID, Ref: r.Ref, Transition: "done"}
+				s := runMirror(t, m, o, event)
+				assertMirrorItemPruned(t, s, r.Ref)
+				calls := m.calls
+				m.failChildPatch = false
+				runMirror(t, m, o)
+				if m.calls != calls || m.posts != 1 {
+					t.Fatal("terminal child update retried", calls, m.calls, m.posts)
+				}
+				return
 			}
 			for i := 0; i < 5; i++ {
 				input := ""
@@ -439,31 +448,10 @@ func TestMirrorExhaustedTerminalIntentRetainsBinding(t *testing.T) {
 				t.Fatal(s)
 			}
 			m.failChildPatch = false
-			if intent == "retire" {
-				s = runMirror(t, m, o, flow.Transition{Seq: 3, ItemID: r.ItemID, Ref: r.Ref, Transition: "done"})
-				tags := m.items[101]["fields"].(map[string]any)["System.Tags"].(string)
-				if !strings.Contains(tags, "slice-retired:") || len(s.Slices) != 0 {
-					t.Fatal(s, tags)
-				}
-			} else {
-				// Identical completion must preserve the exhausted allowance and diagnostic.
-				event.Seq = 3
-				patches := len(m.patches[101])
-				if _, _, err := publishRound(t, az, o, mirrorInput(event)); err != nil {
-					t.Fatal(err)
-				}
-				s = mirrorState(t, o)
-				if len(m.patches[101]) != patches || !hasMirrorIssue(s, bound.key(), "retry_exhausted") {
-					t.Fatal(s)
-				}
-				// A different terminal target is new intent and may reconcile the known child.
-				o.TypeMapping["Task"]["dropped"] = "Doing"
-				event.Seq = 4
-				event.Transition = "dropped"
-				s = runMirror(t, m, o, event)
-				if len(s.Slices) != 0 || m.items[101]["fields"].(map[string]any)["System.State"] != "Doing" {
-					t.Fatal(s)
-				}
+			s = runMirror(t, m, o, flow.Transition{Seq: 3, ItemID: r.ItemID, Ref: r.Ref, Transition: "done"})
+			tags := m.items[101]["fields"].(map[string]any)["System.Tags"].(string)
+			if !strings.Contains(tags, "slice-retired:") || len(s.Slices) != 0 {
+				t.Fatal(s, tags)
 			}
 			if m.posts != 1 {
 				t.Fatal(m.posts)

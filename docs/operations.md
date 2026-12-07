@@ -410,9 +410,14 @@ pages. It can repeat every round and fill the durable queue (`queue_full`), hold
 parent publishing on the blocked page. Correct the access or area-path rule, then let pending work
 drain and replay the page. Holds consume no failed rounds. Uncertain active creates use bounded
 marker-only reconciliation, including invisible superseded-child retirement. Five unsuccessful
-lookup rounds release capacity with `retry_exhausted`; there is no minimum age. Supersession and
-finalization preserve the remaining lookup allowance. An exhausted invisible child may remain open
-remotely with its active marker and needs operator inspection. No lookup miss authorizes another POST.
+lookup rounds release capacity with `retry_exhausted`; there is no minimum age. Supersession preserves
+the remaining lookup allowance while the item is active. Item-level `done`/`dropped` discards unbound
+uncertain POSTs, including lookup-only retirements, and prunes the item's local mirroring state when
+completion is acknowledged. A hold on a known child's terminal update leaves completion unacknowledged,
+with progress checkpointed and parent ownership retained for retry in a later round. Definite non-hold
+update failures can be isolated and pruned. An unidentified or exhausted invisible child may remain open
+remotely with its active marker and needs operator inspection; acknowledged completion performs no later
+lookups for it. No lookup miss authorizes another POST.
 
 Persistent opaque errors (for example a bare TF rule error without an HTTP status) producing more
 than 100 unresolved fences can saturate the queue and stall the cursor and parent publishing until

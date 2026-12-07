@@ -230,7 +230,7 @@ func TestMirrorNeverAttemptedLookupRetirementFinishesWhenAbsent(t *testing.T) {
 	}
 }
 
-func TestMirrorCompletionPrunesKnownTrackingAndRetainsUncertain(t *testing.T) {
+func TestMirrorCompletionPrunesKnownAndUncertainTracking(t *testing.T) {
 	for _, transition := range []string{"done", "dropped"} {
 		t.Run(transition, func(t *testing.T) {
 			m := newMirrorServer(t)
@@ -250,7 +250,8 @@ func TestMirrorCompletionPrunesKnownTrackingAndRetainsUncertain(t *testing.T) {
 			s.issue(w, "create_ambiguous", nil)
 			storeMirrorState(t, o, s)
 			s = runMirror(t, m, o, flow.Transition{Seq: 2, ItemID: "I3", Ref: r.Ref, Transition: transition})
-			if len(s.Items)+len(s.Slices)+len(s.Pending) != 0 || len(s.Ambiguous) != 1 || !s.Ambiguous[w.key()].Finalize || !s.MetronomeHealth.HasPending {
+			assertMirrorItemPruned(t, s, r.Ref)
+			if s.MetronomeHealth != nil {
 				t.Fatal(s)
 			}
 		})

@@ -109,65 +109,35 @@ func TestMirrorUncertainFencesSaturateWithoutLosingCreates(t *testing.T) {
 	}
 }
 
-func TestMirrorUncertainFinalizationIsBounded(t *testing.T) {
+func TestMirrorTerminalCleanupStopsUncertainReconciliation(t *testing.T) {
 	for _, transition := range []string{"done", "dropped"} {
 		for _, mode := range []string{"invisible", "superseded", "marker conflict", "superseded marker conflict"} {
 			t.Run(transition+"/"+mode, func(t *testing.T) {
 				m, o := newMirrorServer(t), mirrorOptions(t)
-				az := m.az()
-				publish := func(records ...flow.Transition) publishState {
-					t.Helper()
-					if _, notes, err := publishRound(t, az, o, mirrorInput(records...)); err != nil {
-						t.Fatal(err, notes)
-					}
-					return mirrorState(t, o)
-				}
 				m.uncertain, m.hidden = true, true
 				r := mirrorRecord(1, 1, "slice_created")
-				publish(r)
+				runMirror(t, m, o, r)
 				m.uncertain = false
 				if strings.HasPrefix(mode, "superseded") {
-					publish(mirrorRecord(2, 1, "slice_superseded"))
+					runMirror(t, m, o, mirrorRecord(2, 1, "slice_superseded"))
 				}
-				s := publish(flow.Transition{Seq: 3, ItemID: r.ItemID, Ref: r.Ref, Transition: transition})
-				w := s.Ambiguous[workFor(r).key()]
-				if w.SliceID == "" {
-					w = s.Pending[workFor(r).key()]
-				}
-				if !w.Finalize || !w.LookupOnly || !w.Attempted || !s.MetronomeHealth.HasPending {
-					t.Fatal("completion did not retain bounded finalization", s)
-				}
-				conflict := strings.Contains(mode, "marker conflict")
-				if conflict {
+				if strings.Contains(mode, "marker conflict") {
 					m.hidden = false
 					m.items[101]["fields"].(map[string]any)["System.WorkItemType"] = "Other"
 				}
-				// Each invocation reloads saved state. Finalization preserves lookup history.
-				for i := 1; i <= 8; i++ {
-					s = publish()
-					queued := len(s.Pending) + len(s.Ambiguous)
-					remaining := 4
-					if strings.HasPrefix(mode, "superseded") {
-						remaining = 3
-					}
-					if !conflict && i < remaining {
-						if queued != 1 || !s.MetronomeHealth.HasPending {
-							t.Fatal("finalization exhausted before the lookup limit", i, s)
-						}
-						continue
-					}
-					code := "retry_exhausted"
-					if conflict {
-						code = "marker_elsewhere"
-					}
-					if queued != 0 || len(s.Slices) != 0 || s.MetronomeHealth == nil || s.MetronomeHealth.HasPending || !hasMirrorIssue(s, workFor(r).key(), code) || hasMirrorIssue(s, workFor(r).key(), "create_ambiguous") || m.posts != 1 {
-						t.Fatal(i, s, m.posts)
-					}
-					calls := m.calls
-					s = publish()
-					if m.calls != calls {
-						t.Fatal("terminal finalization kept polling", calls, m.calls)
-					}
+				done := flow.Transition{Seq: 3, ItemID: r.ItemID, Ref: r.Ref, Transition: transition}
+				s := runMirror(t, m, o, done)
+				assertMirrorItemPruned(t, s, r.Ref)
+				if s.MetronomeHealth != nil || !s.completed(done) {
+					t.Fatal(s)
+				}
+				calls := m.calls
+				for i := 0; i <= mirrorRetryLimit; i++ {
+					runMirror(t, m, o)
+				}
+				runMirror(t, m, o, r, done)
+				if m.calls != calls || m.posts != 1 {
+					t.Fatal("terminal item kept reconciling", calls, m.calls, m.posts)
 				}
 			})
 		}

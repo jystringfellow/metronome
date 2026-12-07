@@ -117,13 +117,7 @@ func TestMirrorCompletionPrunesScopesAfterWorkFinishes(t *testing.T) {
 			if _, ok := h.TrackedRefs[other.Ref]; !ok {
 				t.Fatal(h)
 			}
-			if mode == "invalid retirement" {
-				if !hasMirrorIssue(s, w.key(), "invalid_state") {
-					t.Fatal("new retirement diagnostic erased", h)
-				}
-			} else if _, ok := h.TrackedRefs[r.Ref]; ok {
-				t.Fatal("completed ref leaked", h)
-			}
+			assertMirrorItemPruned(t, s, r.Ref)
 			if mode == "discard create" && m.posts != 0 {
 				t.Fatal("discarded create was posted", m.posts)
 			}
@@ -226,7 +220,7 @@ func TestMirrorTerminalOutcomesClearOnlyTheirHolds(t *testing.T) {
 	}
 }
 
-func TestMirrorCompletionRetainsNewOmittedRetirementIssue(t *testing.T) {
+func TestMirrorCompletionPrunesNewOmittedRetirementIssue(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
 	o.RoundID = "completion"
 	r := mirrorRecord(1, 1, "slice_created")
@@ -238,7 +232,7 @@ func TestMirrorCompletionRetainsNewOmittedRetirementIssue(t *testing.T) {
 	o.TypeMapping["Task"]["dropped"] = "Invalid"
 	m.invalid = true
 	// Other items occupy the displayed and individual omission slots. Both the old
-	// and newly rejected retirement States must share the completed item's scope.
+	// and newly rejected retirement States share the completed item's scope, which is pruned.
 	for _, ref := range []string{"AB#13", r.Ref} {
 		for i := 1; i <= 300; i++ {
 			issue := workFor(r)
@@ -262,7 +256,8 @@ func TestMirrorCompletionRetainsNewOmittedRetirementIssue(t *testing.T) {
 			remaining += issue.Count
 		}
 	}
-	if remaining != 1 || s.MetronomeHealth.IssuesOverflow != 281 {
-		t.Fatal("old omitted diagnostics must clear while the new rejection survives", remaining, s.MetronomeHealth)
+	if remaining != 0 || s.MetronomeHealth.IssuesOverflow != 280 {
+		t.Fatal("terminal diagnostics must clear while unrelated issues survive", remaining, s.MetronomeHealth)
 	}
+	assertMirrorItemPruned(t, s, r.Ref)
 }

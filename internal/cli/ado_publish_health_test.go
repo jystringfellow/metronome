@@ -40,8 +40,24 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 		resource := args[slices.Index(args, "--resource")+1]
 		switch resource {
 		case "wiql":
+			if mode == "marker_recovery" {
+				return []byte(`{"queryResultType":"workItem","workItems":[{"id":101}]}`), nil
+			}
 			return []byte(`{"queryResultType":"workItem","workItems":[]}`), nil
 		case "workitemsbatch":
+			if mode == "marker_recovery" {
+				data, err := os.ReadFile(args[slices.Index(args, "--in-file")+1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				var request struct{ IDs []int }
+				if err := json.Unmarshal(data, &request); err != nil {
+					t.Fatal(err)
+				}
+				if slices.Contains(request.IDs, 101) {
+					return []byte(`{"count":1,"value":[{"id":101,"rev":1,"fields":{"System.TeamProject":"acme","System.WorkItemType":"Task","System.State":"New","System.Title":"Child","System.Tags":"metronome:slice:laptop-a:I3.1:g1"},"relations":[{"rel":"System.LinkTypes.Hierarchy-Reverse","url":"https://example.com/_apis/wit/workItems/12"}]}]}`), nil
+				}
+			}
 			return []byte(`{"count":1,"value":[{"id":12,"rev":1,"fields":{"System.TeamProject":"acme","System.WorkItemType":"Feature","System.State":"New"}}]}`), nil
 		case "workitemtypefields":
 			if mode == "create_config" {
@@ -87,7 +103,7 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 	os.Exit(0)
 }
 func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
-	for _, code := range []string{"create_failed", "create_forbidden", "create_rate_limited", "invalid_state", "create_config", "preflight_failed", "retry_exhausted", "create_auth_required", "opaque_create"} {
+	for _, code := range []string{"create_failed", "create_forbidden", "create_rate_limited", "invalid_state", "create_config", "preflight_failed", "retry_exhausted", "create_auth_required", "opaque_create", "create_forbidden_marker_recovery", "create_rate_limited_marker_recovery"} {
 		t.Run(code, func(t *testing.T) {
 			var state json.RawMessage
 			var cursor int64
@@ -123,10 +139,14 @@ func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
 			a := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: transport}}, out: &out, errOut: &notes}
 			health := supervise.NewHealth(nil, nil)
 			supervise.Run(t.Context(), []supervise.Loop{{Name: "publish", Every: time.Hour, Round: func(ctx context.Context) error {
-				return a.publishRoute(ctx, "/publisher", "", "", 1, []string{os.Args[0], "-test.run=^TestADOMirrorHealthProcess$"}, publishOptions{sliceLifecycle: true, env: []string{"METRONOME_TEST_ADO_HEALTH=" + code}})
+				mode := strings.TrimSuffix(code, "_marker_recovery")
+				if round > 0 && strings.HasSuffix(code, "_marker_recovery") {
+					mode = "marker_recovery"
+				}
+				return a.publishRoute(ctx, "/publisher", "", "", 1, []string{os.Args[0], "-test.run=^TestADOMirrorHealthProcess$"}, publishOptions{sliceLifecycle: true, env: []string{"METRONOME_TEST_ADO_HEALTH=" + mode}})
 			}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
 				status := health.Snapshot().Loops[0]
-				expected := code
+				expected := strings.TrimSuffix(code, "_marker_recovery")
 				if code == "opaque_create" {
 					expected = "retry_exhausted"
 					if round < 5 {

@@ -217,12 +217,16 @@ func TestMirrorCompletionFinishesCoalescedChildEffects(t *testing.T) {
 					t.Fatal(err)
 				}
 				s = mirrorState(t, o)
+				assertMirrorItemPruned(t, s, a.Ref)
 				if failFinal {
-					if len(s.Pending) != 1 || !s.Pending[workFor(a).key()].Finalize {
-						t.Fatal(s)
-					}
+					calls := m.calls
 					m.failChildPatch = false
-					s = runMirror(t, m, o)
+					runMirror(t, m, o)
+					fields := m.items[id]["fields"].(map[string]any)
+					if m.calls != calls || fields["System.State"] != "New" || fields["System.Title"] != a.SliceTitle || len(m.items[id]["relations"].([]any)) != 1 {
+						t.Fatal("failed final effects retried after terminal cleanup", s, m.items[id])
+					}
+					return
 				}
 				fields := m.items[id]["fields"].(map[string]any)
 				if fields["System.State"] != "Done" || fields["System.Title"] != "Final title" || len(m.items[id]["relations"].([]any)) != 2 || len(s.Slices)+len(s.Pending) != 0 {
@@ -420,7 +424,7 @@ func TestMirrorRepairedDuplicateBindsOnExplicitTransition(t *testing.T) {
 		t.Fatal(s, m.posts)
 	}
 }
-func TestMirrorResolvedHoldClearsOnTerminalCreateRejection(t *testing.T) {
+func TestMirrorCreateHoldPersistsOnTerminalCreateRejection(t *testing.T) {
 	m := newMirrorServer(t)
 	o := mirrorOptions(t)
 	a := mirrorRecord(1, 1, "slice_created")
@@ -431,7 +435,7 @@ func TestMirrorResolvedHoldClearsOnTerminalCreateRejection(t *testing.T) {
 	}
 	m.hold = 400
 	s := runMirror(t, m, o)
-	if len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(a).key(), "create_failed") || hasMirrorIssue(s, workFor(a).key(), "create_forbidden") {
+	if len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(a).key(), "create_failed") || !hasMirrorIssue(s, workFor(a).key(), "create_forbidden") {
 		t.Fatal(s)
 	}
 	before := m.calls

@@ -463,13 +463,25 @@ func TestMirrorQueueSaturationDrainsWithoutLostCreates(t *testing.T) {
 	if s.Failure != "queue_full" || len(s.Pending)+len(s.Ambiguous)+len(s.MetronomeHealth.Issues) > mirrorOperationCap {
 		t.Fatal(s.Failure, s.MetronomeHealth)
 	}
+	// Replaying while the hold persists must retain every queued identity and
+	// leave the records beyond the cap unacknowledged for the next replay.
+	_, _, err = publishRound(t, m.az(), o, mirrorInput(records...))
+	s = mirrorState(t, o)
+	if err == nil || !strings.Contains(err.Error(), "queue_full") || len(s.Pending) != 100 || s.Seq != 100 || m.posts != 2 {
+		t.Fatal(err, len(s.Pending), s.Seq, m.posts)
+	}
+	for _, r := range records[:100] {
+		if _, ok := s.Pending[workFor(r).key()]; !ok {
+			t.Fatal("lost held create", r.SliceID)
+		}
+	}
 	m.hold = 0
 	s = runMirror(t, m, o, records...)
-	if len(s.Pending) != 0 || len(s.Slices) != len(records) || m.posts != len(records)+1 || s.Seq != 112 {
+	if len(s.Pending) != 0 || len(s.Slices) != len(records) || m.posts != len(records)+2 || s.Seq != 112 {
 		t.Fatal(len(s.Pending), len(s.Slices), m.posts, s.Seq)
 	}
 	runMirror(t, m, o, records...)
-	if m.posts != len(records)+1 {
+	if m.posts != len(records)+2 {
 		t.Fatal("duplicate POST", m.posts)
 	}
 }
@@ -497,6 +509,11 @@ func TestMirrorWholeStateSaturationAndDepartureRecovery(t *testing.T) {
 		t.Fatal(s.MetronomeHealth)
 	}
 	posted := m.posts
+	_, _, err = publishRound(t, m.az(), o, mirrorInput(records...))
+	replayed := mirrorState(t, o)
+	if err == nil || !strings.Contains(err.Error(), "state_budget") || m.posts != posted || replayed.Seq != s.Seq || len(replayed.Slices) != len(s.Slices) {
+		t.Fatal("saturated replay lost progress or POSTed", err, m.posts, replayed.Seq, len(replayed.Slices))
+	}
 	// Local departure pruning frees space without touching the remote children.
 	o.AdoptedAway = map[string]int64{"AB#12": 1000}
 	before := m.calls
@@ -517,6 +534,15 @@ func TestMirrorWholeStateSaturationAndDepartureRecovery(t *testing.T) {
 	}
 	if m.posts != expected {
 		t.Fatal("lost or duplicate POST", m.posts, expected)
+	}
+	for _, r := range records {
+		if r.Ref == "AB#13" && s.Slices[workFor(r).key()].ID == 0 {
+			t.Fatal("lost surviving binding", r.SliceID)
+		}
+	}
+	runMirror(t, m, o, records...)
+	if m.posts != expected {
+		t.Fatal("duplicate POST after recovery", m.posts, expected)
 	}
 }
 func TestMirrorHousekeepingAndIssueBound(t *testing.T) {

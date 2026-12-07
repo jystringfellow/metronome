@@ -44,13 +44,15 @@ func (w sliceWork) markers(instance string) (string, string) {
 }
 
 type mirrorIssue struct {
-	Key     string `json:"key"`
-	Code    string `json:"code"`
-	Summary string `json:"summary"`
-	Ref     string `json:"ref,omitempty"`
-	Adopted int64  `json:"adopted,omitempty"`
+	CreateHold bool   `json:"create_hold,omitempty"`
+	Key        string `json:"key"`
+	Code       string `json:"code"`
+	Summary    string `json:"summary"`
+	Ref        string `json:"ref,omitempty"`
+	Adopted    int64  `json:"adopted,omitempty"`
 }
 type omittedIssue struct {
+	CreateHold bool   `json:"create_hold,omitempty"`
 	Completing int    `json:"completing,omitempty"`
 	Count      int    `json:"count,omitempty"`
 	Ref        string `json:"ref"`
@@ -222,23 +224,59 @@ func (s *publishState) clearRetiredIssues(key string) {
 		s.clearIssue(key, code)
 	}
 }
+
+// clearCallHolds resolves read/PATCH holds. A rejected create remains visible
+// until a later POST succeeds or lifecycle housekeeping removes its generation.
+func (s *publishState) clearCallHolds(key string) {
+	if s.MetronomeHealth == nil {
+		return
+	}
+	h := s.MetronomeHealth
+	h.Issues = slices.DeleteFunc(h.Issues, func(i mirrorIssue) bool {
+		return i.Key == key && !i.CreateHold && holdCode(i.Code)
+	})
+	for digest, i := range h.Omitted {
+		if strings.HasPrefix(digest, issueDigest(key)+"/") && !i.CreateHold && holdCode(i.Code) {
+			delete(h.Omitted, digest)
+			h.IssuesOverflow = max(0, h.IssuesOverflow-max(i.Count, 1))
+		}
+	}
+}
+
+func holdCode(code string) bool {
+	return code == "create_auth_required" || code == "create_forbidden" || code == "create_rate_limited"
+}
+
 func (s *publishState) issue(w sliceWork, code string, notes io.Writer) {
+	s.reportIssue(w, code, notes, false)
+}
+
+func (s *publishState) createHoldIssue(w sliceWork, code string, notes io.Writer) {
+	s.reportIssue(w, code, notes, true)
+}
+
+func (s *publishState) reportIssue(w sliceWork, code string, notes io.Writer, createHold bool) {
 	if notes != nil {
 		fmt.Fprintf(notes, "%s: slice %s: %s\n", w.Ref, w.SliceID, code)
 	}
 	if s.MetronomeHealth == nil {
 		s.MetronomeHealth = &mirrorHealth{}
 	}
-	for _, issue := range s.MetronomeHealth.Issues {
+	for index := range s.MetronomeHealth.Issues {
+		issue := &s.MetronomeHealth.Issues[index]
 		if issue.Key == w.key() && issue.Code == code {
+			issue.CreateHold = issue.CreateHold || createHold
 			return
 		}
 	}
 	h := s.MetronomeHealth
-	if _, ok := h.Omitted[issueDigest(w.key())+"/"+code]; ok {
+	if digest := issueDigest(w.key()) + "/" + code; h.Omitted[digest].Code != "" {
+		issue := h.Omitted[digest]
+		issue.CreateHold = issue.CreateHold || createHold
+		h.Omitted[digest] = issue
 		return
 	}
-	i := mirrorIssue{Key: w.key(), Code: code, Summary: "slice " + w.SliceID + ": " + code, Ref: w.Ref, Adopted: w.Adopted}
+	i := mirrorIssue{CreateHold: createHold, Key: w.key(), Code: code, Summary: "slice " + w.SliceID + ": " + code, Ref: w.Ref, Adopted: w.Adopted}
 	if len(h.Issues) >= mirrorIssueCap || len(s.Pending)+len(s.Ambiguous)+len(h.Issues) >= mirrorOperationCap {
 		s.omit(i)
 		return
@@ -308,7 +346,7 @@ func (s *publishState) omit(i mirrorIssue) {
 	if h.Omitted == nil {
 		h.Omitted = map[string]omittedIssue{}
 	}
-	entry := omittedIssue{Ref: i.Ref, Adopted: i.Adopted, Code: i.Code}
+	entry := omittedIssue{CreateHold: i.CreateHold, Ref: i.Ref, Adopted: i.Adopted, Code: i.Code}
 	identities, scopes := 0, 0
 	for key := range h.Omitted {
 		if strings.HasPrefix(key, "scope:") {
@@ -326,6 +364,7 @@ func (s *publishState) omit(i mirrorIssue) {
 		if !exists && scopes >= 20 {
 			return
 		}
+		entry.CreateHold = entry.CreateHold || prior.CreateHold
 		entry.Count = prior.Count + 1
 		entry.Completing = prior.Completing
 	}
@@ -411,7 +450,7 @@ func (s *publishState) clearFinishedScopes() {
 			continue
 		}
 		hold := current.Code == "create_auth_required" || current.Code == "create_forbidden" || current.Code == "create_rate_limited"
-		if current.Completing == 0 && !hold {
+		if current.Completing == 0 && (!hold || current.CreateHold) {
 			continue
 		}
 		active := false
