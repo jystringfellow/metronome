@@ -178,25 +178,36 @@ Other refused clicks get a generic best-effort reply. Health reports `busy` and 
 
 An eligible item-level plan or amend approval DM posted after Socket Mode `hello` has one **Approve**
 button. The DM discloses its pinned plan or amend revision, live tier, slice count (patch count for
-an amend), affected amend positions and every assumed decision. If the complete escaped decisions
+an amend), affected amend positions and, for plans only, every assumed decision. Amend approvals
+do not accept new assumptions and omit the baseline answered decisions, which may change independently
+of the amend revision. If the complete escaped plan decisions
 would exceed the message limit, it says `Approving accepts N assumed decisions — review on the board`.
 The approval section stays below 2,800 characters. These disclosures send plan assumptions to Slack;
-keep secrets out of plans and decisions as well as questions.
+run-token and GitHub credential patterns are redacted before normalization, truncation and Slack
+escaping, including in decisions already in history. Keep secrets out of plans and decisions as well
+as questions; pattern redaction cannot recognize every secret.
 
 Approval requires a known tier below 3: **tier-3 plans cannot be approved from Slack**. Unknown,
 out-of-range and defaulted unconfirmed tiers have no approval button. A recorded confirmation of
-zero counts. The maximum predicted and confirmed tier is checked again at the click.
+zero counts. The maximum predicted and confirmed tier is stored as the displayed tier and checked
+again at the click. Any difference, even between two eligible tiers, refuses with no events.
 The recipient must be a board actor and the ask's current owner. Existing board plan and amend
 rules still apply, including the separate approver for a hand or tokenless claimant proposal.
 Slack cannot approve a self-proposed hand or claimant plan or amend. This action accepts existing
 assumptions; it provides no tier or decision overrides.
 
-The stored post receipt pins the owner span, Slack recipient and exactly one plan or amend revision.
+The stored post receipt pins the owner span, Slack recipient, displayed tier and exactly one plan or
+amend revision. Older actionable receipts lacking a displayed tier remain replayable but cannot
+authorize a fresh approval; use the board. An exact verified replay of an approval already committed
+with such a receipt can still report its recorded result.
 A fresh `auth.test` and `users.info` must verify the clicker against that owner before every attempt,
 including a redelivery. A moved, closed, replaced or tick-invalidated ask cannot authorize a fresh
 approval. Moving away and back does not revive an old button. Approval uses the same command events
 and authorization as the board, adds `via: slack` and Slack identity audit to the direct approval event,
-and triggers an edit removing the buttons. Receipt coordinates remain redacted from event readers;
+and triggers an edit removing the buttons. If an open ask loses eligibility or its revision or tier
+changes, the sender permanently disables that message’s buttons and records a separate `disable`
+receipt. It neither reposts the DM nor re-enables buttons if eligibility returns; later move and close
+edits still update that message. Receipt coordinates remain redacted from event readers;
 unverified event readers also lose the Slack team and user IDs, while retaining actor, item and `via`.
 
 A ten-second worker deadline covers admission, identity calls and waiting for the engine lock. Once
@@ -204,6 +215,13 @@ admitted to commit, the append runs without that cancellation. A commit error ca
 write, so the reply is neutral and asks the person to check the board. The deterministic ownership-span
 request ID prevents a second approval batch. An exact, freshly verified redelivery returns
 `Metronome already recorded this decision.` with no new events; mismatched replays are refused.
+While an approval is uncertain, all event appends pause, including board approvals, tick writes and
+delivery receipts. The next write automatically reconciles the deterministic batch from stored
+history: a committed batch is projected without another append; a proven absent batch clears the
+fence so the pending command can proceed under its usual authorization. Failed recovery reads or
+unexpected history leave the fence in place. No Slack re-click or restart is needed for recovery.
+A later verified Slack retry returns the recorded result if Slack committed, or is refused without
+writing if the board approved instead.
 
 Plain decide, answer and verify asks, and slice-level approve asks, remain board/CLI-only pending
 Slice 2. Release sign-off needs deployment evidence and remains board/CLI-only. Merge asks stay on

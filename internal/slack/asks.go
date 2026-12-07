@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/instance"
 )
 
@@ -55,6 +56,7 @@ func (counts AskCounts) String() string {
 var askEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "`", "｀", "*", "＊", "_", "＿", "~", "～")
 
 func askText(text string, limit int) string {
+	text = flow.RedactRunTokens(githubapp.Redact(text))
 	text = strings.Join(strings.Fields(strings.Map(func(char rune) rune {
 		if unicode.IsControl(char) || unicode.Is(unicode.Cf, char) {
 			return ' '
@@ -175,6 +177,8 @@ func (sender *AskSender) write(ctx, phaseCtx context.Context, eng *flow.Engine, 
 	message := flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: ask.Op, SlackAskCoordinates: coords}
 	if ask.Op == flow.SlackAskPost && ask.Action == "approve" && sender.client.buttons.Load() {
 		buttons = dmButtons{value: fmt.Sprintf("%s:%d", ask.FlagID, ask.OwnedSeq), askApproval: true}
+		tier := ask.Tier
+		message.Tier = &tier
 		message.Recipient, message.Action, message.PlanRevision, message.AmendRevision = recipient, ask.Action, ask.PlanRevision, ask.AmendRevision
 	}
 	ts, err := sender.client.writeDM(ctx, coords.Channel, coords.TS, askMessage(board, ask), buttons)
@@ -369,11 +373,13 @@ func approvalMessage(board *url.URL, ask flow.SlackAsk) string {
 		suffix = "\n<" + escapedLink + "|Open on the board>"
 	}
 	decisions := ""
-	for _, decision := range ask.Decisions {
-		decisions += "\n" + askText(decision.Question, 10000) + ": " + askText(decision.Assumed, 10000)
-	}
-	if len(ask.Decisions) > 0 && len(text)+len(decisions)+len(suffix) > 2799 {
-		decisions = fmt.Sprintf("\nApproving accepts %d assumed decisions — review on the board", len(ask.Decisions))
+	if ask.AmendRevision == 0 {
+		for _, decision := range ask.Decisions {
+			decisions += "\n" + askText(decision.Question, 10000) + ": " + askText(decision.Assumed, 10000)
+		}
+		if len(ask.Decisions) > 0 && len(text)+len(decisions)+len(suffix) > 2799 {
+			decisions = fmt.Sprintf("\nApproving accepts %d assumed decisions — review on the board", len(ask.Decisions))
+		}
 	}
 	// Affected positions are bounded by plan validation, but historical data may be larger.
 	if len(text)+len(decisions)+len(suffix) > 2799 {

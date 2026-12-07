@@ -1026,13 +1026,19 @@ former owner. The sender records receipts separately from proposal delivery and 
 open asks by reason, excluding digest-mode owners and spans with posted messages or pending post receipts.
 Eligible item-level plan and amend approval asks posted after Socket Mode `hello` offer an Approve
 button. The DM discloses its pinned plan or amend revision, tier, slice/patch count, affected amend
-positions and all assumed decisions, or `Approving accepts N assumed decisions — review on the board`
-when the complete escaped decisions do not fit. The approval section stays below 2,800 characters.
+positions and, for plans only, all assumed decisions, or `Approving accepts N assumed decisions — review on the board`
+when the complete escaped decisions do not fit. Amend approvals omit baseline answered decisions,
+which can change independently of the amend revision. Run-token and GitHub credential patterns are
+redacted before normalization, truncation and Slack escaping, including for historical decision text.
+The approval section stays below 2,800 characters.
 Only known tiers below 3 qualify: tier-3 plans cannot be approved from Slack. Defaulted unconfirmed,
 unknown and out-of-range tiers, non-board actors and self-proposed hand/claimant plans or amends do
 not qualify. Manual approval asks and auto-approval notices offer no direct approval action.
 
-A durable ask post receipt pins its ownership span, recipient and exactly one revision. Fresh
+A durable ask post receipt pins its ownership span, recipient, displayed tier (including explicit
+zero) and exactly one revision. The displayed maximum predicted/confirmed tier must still match at
+the click, even when both tiers are below 3. Older receipts lacking a tier can replay an existing
+verified result but cannot authorize a fresh approval; use the board. Fresh
 `auth.test` and `users.info` verify the owner on every click, including replays. Under the engine lock,
 approval rechecks board actor membership, current ownership, proposal association, revision, live tier,
 board refusal rules and read-only tick invalidations. It refuses stale, closed, moved or superseded
@@ -1045,7 +1051,13 @@ The ask worker's ten-second deadline covers admission, identity calls and lock w
 `context.WithoutCancel`; an append error gets neutral ambiguous-result text, since the write may have
 committed. The deterministic `slack-ask:approve:<flagID>:<ownedSeq>` key prevents a second batch.
 Exact freshly verified redelivery returns the existing replay reply with zero new events, including
-after restart; mismatched replay is refused. Close/move edits remove buttons. Pre-hello and bot-only
+after restart; mismatched replay is refused. All event appends pause while an approval is uncertain,
+including board, tick and receipt writes. The next write automatically reconciles stored history
+before proceeding: it projects a committed batch or clears uncertainty for a proven absent batch,
+then lifts the fence. Failed recovery reads or unexpected history keep writes fenced. Recovery
+requires no Slack interaction; new actions still require their usual authorization. Close/move
+edits remove buttons. Open asks whose eligibility, tier or revision changes get a durable `disable` edit removing buttons permanently, without reposting or suppressing later
+move/close edits. Pre-hello and bot-only
 messages remain buttonless and never acquire buttons later.
 
 Plain decide/answer/verify asks and slice-level approve asks remain board/CLI-only pending Slice 2.

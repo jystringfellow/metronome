@@ -54,7 +54,7 @@ func TestDirectSlackApprovalEventVisibility(t *testing.T) {
 			if ask.FlagID == "" {
 				t.Fatal("no approval action")
 			}
-			receipt := flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "TSECRET", Channel: "DSECRET", TS: "123.000987"}, Recipient: "USECRET", Action: "approve", PlanRevision: ask.PlanRevision, AmendRevision: ask.AmendRevision}
+			receipt := flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "TSECRET", Channel: "DSECRET", TS: "123.000987"}, Recipient: "USECRET", Action: "approve", PlanRevision: ask.PlanRevision, AmendRevision: ask.AmendRevision, Tier: &ask.Tier}
 			receiptResult := ok(f.eng.RecordSlackAskMessage(ctx, receipt))
 			approved := ok(f.eng.ApproveSlackPlan(ctx, "pat", ask.FlagID, ask.OwnedSeq, flow.SlackDecision{Team: receipt.Team, User: receipt.Recipient, Channel: receipt.Channel, TS: receipt.TS}))
 			approval := approved.Events[len(approved.Events)-1]

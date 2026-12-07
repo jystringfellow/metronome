@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	SlackAskPost  = "post"
-	SlackAskMove  = "move"
-	SlackAskClose = "close"
+	SlackAskPost    = "post"
+	SlackAskMove    = "move"
+	SlackAskClose   = "close"
+	SlackAskDisable = "disable"
 )
 
 type SlackAskSpan struct {
@@ -41,6 +42,7 @@ type SlackAskMessage struct {
 	Action        string `json:"action,omitempty"`
 	PlanRevision  int64  `json:"plan_revision,omitempty"`
 	AmendRevision int64  `json:"amend_revision,omitempty"`
+	Tier          *int   `json:"tier,omitempty"`
 	SlackAskCoordinates
 }
 
@@ -64,6 +66,8 @@ type slackAskOwner struct {
 	post                        SlackAskCoordinates
 	recipient, action           string
 	planRevision, amendRevision int64
+	tier                        *int
+	disabled                    bool
 	edited                      bool
 }
 
@@ -156,6 +160,7 @@ func (e *Engine) SlackAsks() []SlackAsk {
 			for index := range s.slackAskOwners[flag.ID] {
 				if view, ok := s.slackAsk(flag, index, now); ok && !view.Digest {
 					e.slackAskAction(&view, flag, now)
+					e.slackAskDisable(&view, &s.slackAskOwners[flag.ID][index])
 					asks = append(asks, view)
 				}
 			}
@@ -178,6 +183,7 @@ func (e *Engine) SlackAsk(span SlackAskSpan) (SlackAsk, bool) {
 				ok = ok && !view.Digest
 				if ok {
 					e.slackAskAction(&view, flag, now)
+					e.slackAskDisable(&view, &s.slackAskOwners[flag.ID][index])
 				}
 			}
 		}
@@ -187,7 +193,10 @@ func (e *Engine) SlackAsk(span SlackAskSpan) (SlackAsk, bool) {
 
 func (s *State) validateSlackAskMessage(m SlackAskMessage) (*slackAskOwner, error) {
 	flag := s.Flags[m.FlagID]
-	metadata := m.Recipient != "" || m.Action != "" || m.PlanRevision != 0 || m.AmendRevision != 0
+	metadata := m.Recipient != "" || m.Action != "" || m.PlanRevision != 0 || m.AmendRevision != 0 || m.Tier != nil
+	if m.Tier != nil && (*m.Tier < 0 || *m.Tier >= 3) {
+		return nil, fail(CodeConflict, "invalid Slack ask tier receipt")
+	}
 	if metadata && (m.Op != SlackAskPost || !slackAskSlackID.MatchString(m.Recipient) || m.Action != "approve" ||
 		!((m.PlanRevision > 0 && m.AmendRevision == 0) || (m.AmendRevision > 0 && m.PlanRevision == 0))) {
 		return nil, fail(CodeConflict, "invalid Slack ask action receipt")
@@ -197,6 +206,7 @@ func (s *State) validateSlackAskMessage(m SlackAskMessage) (*slackAskOwner, erro
 		if index, ok := s.slackAskOwner(m.SlackAskSpan); ok {
 			owner := &s.slackAskOwners[m.FlagID][index]
 			if m.Op == SlackAskPost && owner.post == (SlackAskCoordinates{}) ||
+				m.Op == SlackAskDisable && owner.action == "approve" && !owner.disabled && owner.post == m.SlackAskCoordinates ||
 				(m.Op == SlackAskMove || m.Op == SlackAskClose) && !owner.edited &&
 					owner.post == m.SlackAskCoordinates && m.Op == s.slackAskTerminal(flag, index) {
 				return owner, nil
@@ -221,7 +231,10 @@ func (s *State) applySlackAskMessage(event Event) error {
 	}
 	if m.Op == SlackAskPost {
 		owner.post = m.SlackAskCoordinates
+		owner.tier = cloneSlackTier(m.Tier)
 		owner.recipient, owner.action, owner.planRevision, owner.amendRevision = m.Recipient, m.Action, m.PlanRevision, m.AmendRevision
+	} else if m.Op == SlackAskDisable {
+		owner.disabled = true
 	} else {
 		owner.edited = true
 	}
@@ -344,9 +357,6 @@ func (e *Engine) slackAskAction(view *SlackAsk, f *Flag, now time.Time) {
 		}
 		view.AmendRevision, view.SliceCount = it.Amend.Revision, len(it.Amend.Patch)
 		view.Affected = slices.Clone(it.Amend.Affected)
-		for _, decision := range it.Decisions {
-			view.Decisions = append(view.Decisions, PlanDecision{Question: decision.Question, Assumed: decision.Answer, Affects: slices.Clone(decision.Affects)})
-		}
 	} else {
 		if it.Status != ItemPlanning || len(it.Proposal) == 0 || it.ProposalFlag != f.ID || e.state.planApprovalRefusal(it, view.Person) != nil || e.state.tickWouldParkItem(it, now, e.cfg) {
 			return
@@ -370,7 +380,7 @@ func (e *Engine) SlackAskReceipt(flagID string, ownedSeq int64) (SlackAskMessage
 func (e *Engine) slackAskReceiptLocked(flagID string, ownedSeq int64) (SlackAskMessage, bool) {
 	for _, owner := range e.state.slackAskOwners[flagID] {
 		if owner.seq == ownedSeq && owner.post != (SlackAskCoordinates{}) {
-			return SlackAskMessage{SlackAskSpan: SlackAskSpan{FlagID: flagID, Person: owner.person, OwnedSeq: ownedSeq}, Op: SlackAskPost, SlackAskCoordinates: owner.post, Recipient: owner.recipient, Action: owner.action, PlanRevision: owner.planRevision, AmendRevision: owner.amendRevision}, true
+			return SlackAskMessage{SlackAskSpan: SlackAskSpan{FlagID: flagID, Person: owner.person, OwnedSeq: ownedSeq}, Op: SlackAskPost, SlackAskCoordinates: owner.post, Recipient: owner.recipient, Action: owner.action, PlanRevision: owner.planRevision, AmendRevision: owner.amendRevision, Tier: cloneSlackTier(owner.tier)}, true
 		}
 	}
 	return SlackAskMessage{}, false
@@ -390,6 +400,7 @@ func (e *Engine) ApproveSlackPlan(ctx context.Context, actor, flagID string, own
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "run tokens cannot approve")
 	}
+	requestID := fmt.Sprintf("slack-ask:approve:%s:%d", flagID, ownedSeq)
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}
@@ -397,34 +408,7 @@ func (e *Engine) ApproveSlackPlan(ctx context.Context, actor, flagID string, own
 	if !ok || receipt.Person != actor || receipt.Action != "approve" || receipt.Recipient != principal.User || receipt.Team != principal.Team || receipt.Channel != principal.Channel || receipt.TS != principal.TS {
 		return Result{}, fail(CodeForbidden, "invalid Slack approval receipt")
 	}
-	requestID := fmt.Sprintf("slack-ask:approve:%s:%d", flagID, ownedSeq)
-	// Recover a durable batch whose append acknowledgement was lost. The store's
-	// deterministic IDs remain the final duplicate fence, including after restart.
-	if e.uncertainSlackApprovals[requestID] {
-		stored, err := e.store.Load(ctx)
-		if err != nil {
-			return Result{}, fmt.Errorf("%w: %w", ErrSlackCommitUncertain, err)
-		}
-		known := len(e.events)
-		if len(stored) < known || !slices.EqualFunc(stored[:known], e.events, sameStoredEvent) {
-			return Result{}, fmt.Errorf("%w: event history changed", ErrSlackCommitUncertain)
-		}
-		if len(stored) > known {
-			offset := 0
-			if start, exists := e.requestStart(requestID); exists {
-				offset = known - start
-			}
-			for index, ev := range stored[known:] {
-				if ev.ID != eventID(requestID, offset+index) {
-					return Result{}, fmt.Errorf("%w: unexpected event tail", ErrSlackCommitUncertain)
-				}
-			}
-			if err := e.projectAppend(stored[known:]); err != nil {
-				return Result{}, fmt.Errorf("%w: %w", ErrSlackCommitUncertain, err)
-			}
-		}
-		delete(e.uncertainSlackApprovals, requestID)
-	}
+
 	audit := SlackDecisionAudit{Via: "slack", SlackTeam: principal.Team, SlackUser: principal.User}
 	f := e.state.Flags[flagID]
 	if f == nil {
@@ -452,7 +436,9 @@ func (e *Engine) ApproveSlackPlan(ctx context.Context, actor, flagID string, own
 		return Result{}, fail(CodeConflict, "stale Slack approval")
 	}
 	e.slackAskAction(&view, f, now)
-	if view.Action != "approve" || view.PlanRevision != receipt.PlanRevision || view.AmendRevision != receipt.AmendRevision {
+	owner := e.state.slackAskOwners[flagID][len(e.state.slackAskOwners[flagID])-1]
+	if view.Action != "approve" || view.PlanRevision != receipt.PlanRevision ||
+		view.AmendRevision != receipt.AmendRevision || receipt.Tier == nil || view.Tier != *receipt.Tier || owner.disabled {
 		return Result{}, fail(CodeConflict, "approval requires the board")
 	}
 	it := e.state.Items[f.Subject.ID]
@@ -504,7 +490,35 @@ func (e *Engine) ApproveSlackPlan(ctx context.Context, actor, flagID string, own
 			e.uncertainSlackApprovals = make(map[string]bool)
 		}
 		e.uncertainSlackApprovals[requestID] = true
+		if _, guarded := e.store.(*slackApprovalFence); !guarded {
+			e.store = &slackApprovalFence{Store: e.store}
+		}
 		return Result{}, fmt.Errorf("%w: %w", ErrSlackCommitUncertain, err)
 	}
 	return result, nil
+}
+
+// A receipt's tier is immutable evidence, never an alias of the caller's value.
+func cloneSlackTier(tier *int) *int {
+	if tier == nil {
+		return nil
+	}
+	value := *tier
+	return &value
+}
+
+// Disable an existing button permanently when its disclosed scope changes.
+// Terminal edits take precedence and retain their independent receipt.
+func (e *Engine) slackAskDisable(view *SlackAsk, owner *slackAskOwner) {
+	if view.Op != SlackAskPost {
+		return
+	}
+	if owner.disabled {
+		view.Action = ""
+		return
+	}
+	if owner.action == "approve" && (view.Action != "approve" || owner.tier == nil || view.Tier != *owner.tier || view.PlanRevision != owner.planRevision || view.AmendRevision != owner.amendRevision) {
+		view.Op, view.Action = SlackAskDisable, ""
+		view.PlanRevision, view.AmendRevision = 0, 0
+	}
 }

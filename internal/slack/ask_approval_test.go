@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func TestAskApprovalDisclosure(t *testing.T) {
@@ -40,7 +41,11 @@ func TestAskApprovalDisclosure(t *testing.T) {
 			if !amend && !strings.Contains(text, "plan revision 42") {
 				t.Fatal(text)
 			}
-			if long {
+			if amend {
+				if strings.Contains(text, "assumed decisions") || strings.Contains(text, "Use ＊CSV＊") {
+					t.Fatal(text)
+				}
+			} else if long {
 				if !strings.Contains(text, "Approving accepts 1 assumed decisions — review on the board") || strings.Contains(text, "Use ＊CSV＊") {
 					t.Fatal(text)
 				}
@@ -80,6 +85,7 @@ func recordApproval(f *deliveryFixture, ask flow.SlackAsk, buttons bool) {
 	f.t.Helper()
 	receipt := flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T123", Channel: "D123", TS: "123.0001"}}
 	if buttons {
+		receipt.Tier = &ask.Tier
 		receipt.Recipient, receipt.Action, receipt.PlanRevision, receipt.AmendRevision = "U123", "approve", ask.PlanRevision, ask.AmendRevision
 	}
 	f.ok(f.engine.RecordSlackAskMessage(f.t.Context(), receipt))
@@ -122,7 +128,7 @@ func TestAskApprovalPostHelloAndClose(t *testing.T) {
 				t.Fatal("receipt missing")
 			}
 			if hello {
-				if len(blocks) != 2 || len(blocks[1].Elements) != 1 || blocks[1].Elements[0].ID != askApproveButton || blocks[1].Elements[0].Value != fmt.Sprintf("%s:%d", ask.FlagID, ask.OwnedSeq) || receipt.Recipient != "U123" || receipt.PlanRevision != ask.PlanRevision || receipt.Action != "approve" {
+				if len(blocks) != 2 || len(blocks[1].Elements) != 1 || blocks[1].Elements[0].ID != askApproveButton || blocks[1].Elements[0].Value != fmt.Sprintf("%s:%d", ask.FlagID, ask.OwnedSeq) || receipt.Recipient != "U123" || receipt.PlanRevision != ask.PlanRevision || receipt.Action != "approve" || receipt.Tier == nil || *receipt.Tier != ask.Tier {
 					t.Fatalf("blocks=%+v receipt=%+v", blocks, receipt)
 				}
 				if got := wire.bot.decide(t.Context(), f.engine, f.config, approvalClick(t, ask)); got != "" {
@@ -139,7 +145,7 @@ func TestAskApprovalPostHelloAndClose(t *testing.T) {
 					}
 				}
 			} else {
-				if len(blocks) != 0 || receipt.Action != "" || receipt.Recipient != "" || receipt.PlanRevision != 0 {
+				if len(blocks) != 0 || receipt.Action != "" || receipt.Recipient != "" || receipt.PlanRevision != 0 || receipt.Tier != nil {
 					t.Fatal(receipt)
 				}
 				wire.bot.buttons.Store(true)
@@ -431,5 +437,143 @@ func TestAskApprovalDisclosureEscapedURLAndNoDecisions(t *testing.T) {
 	text := askMessage(board, ask)
 	if len(text) >= 2800 || strings.Contains(text, "Approving accepts") || !strings.Contains(text, ask.Decisions[0].Assumed) {
 		t.Fatal("URL expansion hid fitting decisions", text)
+	}
+}
+
+func reloadAskFixtureTier(f *deliveryFixture, tier int) {
+	f.t.Helper()
+	events, err := f.storage.Load(f.t.Context())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for i := range events {
+		if events[i].Type != flow.EvItemAdded {
+			continue
+		}
+		var data map[string]any
+		if err := json.Unmarshal(events[i].Data, &data); err != nil {
+			f.t.Fatal(err)
+		}
+		data["predicted_tier"] = tier
+		events[i].Data, err = json.Marshal(data)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	f.storage = store.NewMemory()
+	if _, err := f.storage.Append(f.t.Context(), events); err != nil {
+		f.t.Fatal(err)
+	}
+	f.restart()
+}
+
+func TestAskApprovalTierDriftAndButtonRemoval(t *testing.T) {
+	for _, tier := range []int{1, 3} {
+		t.Run(fmt.Sprint(tier), func(t *testing.T) {
+			f, ask := newAskApprovalFixture(t)
+			wire := newSocketWire(t, f)
+			wire.bot.buttons.Store(true)
+			sender := NewAskSender(wire.bot)
+			counts := sender.Deliver(t.Context(), f.engine, f.config)
+			if counts.Posted != 2 {
+				t.Fatal(counts)
+			}
+			for range counts.Posted {
+				receive(t, wire.ctx, wire.messages)
+			}
+			receipt, ok := f.engine.SlackAskReceipt(ask.FlagID, ask.OwnedSeq)
+			if !ok || receipt.Tier == nil || *receipt.Tier != 0 {
+				t.Fatal("tier zero missing from receipt", receipt)
+			}
+			// Intake does not currently edit existing tiers; replay the drift fixture.
+			reloadAskFixtureTier(f, tier)
+			checked := make(chan struct{}, 1)
+			wire.info = func(context.Context) { checked <- struct{}{} }
+			before := f.engine.LastSeq()
+			if got := wire.bot.decide(t.Context(), f.engine, f.config, approvalClick(t, ask)); got != refusedReply || f.engine.LastSeq() != before {
+				t.Fatal("tier drift accepted", got)
+			}
+			select {
+			case <-checked:
+			default:
+				t.Fatal("drift refusal skipped fresh identity")
+			}
+			wire.info = nil
+			counts = sender.Deliver(t.Context(), f.engine, f.config)
+			if counts.Updated != 1 || counts.Posted != 0 {
+				t.Fatal("stale button not edited", counts)
+			}
+			msg := receive(t, wire.ctx, wire.messages)
+			if string(msg["blocks"]) != "[]" {
+				t.Fatal("stale actions retained", msg)
+			}
+			f.restart()
+			counts = sender.Deliver(t.Context(), f.engine, f.config)
+			if counts.Updated != 0 || counts.Posted != 0 {
+				t.Fatal("disable repeated after restart", counts)
+			}
+			reloadAskFixtureTier(f, 0)
+			counts = sender.Deliver(t.Context(), f.engine, f.config)
+			if counts.Updated != 0 || counts.Posted != 0 {
+				t.Fatal("button reenabled", counts)
+			}
+			before = f.engine.LastSeq()
+			if got := wire.bot.decide(t.Context(), f.engine, f.config, approvalClick(t, ask)); got != refusedReply || f.engine.LastSeq() != before {
+				t.Fatal("disabled button accepted", got)
+			}
+			f.ok(f.engine.ApprovePlanAtRevision(t.Context(), "pat", "board", "I1", nil, &ask.PlanRevision))
+			counts = sender.Deliver(t.Context(), f.engine, f.config)
+			if counts.Updated != 2 {
+				t.Fatal("disable swallowed close edit", counts)
+			}
+			for range counts.Updated {
+				msg := receive(t, wire.ctx, wire.messages)
+				if string(msg["blocks"]) != "[]" {
+					t.Fatal(msg)
+				}
+			}
+		})
+	}
+}
+
+func TestAskApprovalRedactsPersistedDecisionCredentials(t *testing.T) {
+	runToken := "mrt_R123_" + strings.Repeat("a", 43)
+	githubToken := "ghs_" + strings.Repeat("b", 36)
+	f, _ := newAskApprovalFixture(t)
+	f.ok(f.engine.ProposePlanWithDecisions(t.Context(), "planner", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, []flow.PlanDecision{{Question: "Use " + runToken + " or " + githubToken + " <!channel>?", Assumed: "Keep " + githubToken + " and " + runToken, Affects: []int{1}}}, "pat"))
+	// Output redaction protects decisions already stored by older runners.
+	f.restart()
+	wire := newSocketWire(t, f)
+	wire.bot.buttons.Store(true)
+	counts := NewAskSender(wire.bot).Deliver(t.Context(), f.engine, f.config)
+	if counts.Posted != 2 {
+		t.Fatal(counts)
+	}
+	found := false
+	for range counts.Posted {
+		msg := receive(t, wire.ctx, wire.messages)
+		for _, field := range []string{"text", "blocks"} {
+			raw := string(msg[field])
+			if strings.Contains(raw, runToken) || strings.Contains(raw, githubToken) || strings.Contains(raw, "<!channel>") {
+				t.Fatal("credential or mention reached Slack")
+			}
+		}
+		if strings.Contains(string(msg["text"]), "plan revision") {
+			found = true
+			if !strings.Contains(string(msg["text"]), "[redacted]") {
+				t.Fatal("decision redaction missing")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no decision disclosure")
+	}
+	for _, token := range []string{runToken, githubToken} {
+		for _, padding := range []int{0, 225, 239} {
+			text := askText(strings.Repeat("x", padding)+token+" <!channel>", 240)
+			if strings.Contains(text, token) || strings.Contains(text, token[:8]) || strings.Contains(text, "<!channel>") {
+				t.Fatal("redaction happened after truncation")
+			}
+		}
 	}
 }

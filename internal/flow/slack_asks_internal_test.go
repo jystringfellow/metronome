@@ -207,3 +207,30 @@ func TestSlackApprovalCanceledWhileWaitingForEngine(t *testing.T) {
 		t.Fatal("expired lock waiter wrote events", err)
 	}
 }
+
+func TestSlackAskReceiptTierDecoding(t *testing.T) {
+	base := `{"flag_id":"F1","person":"pat","owned_seq":1,"op":"post","recipient_id":"U1","action":"approve","plan_revision":2,"team_id":"T1","channel":"D1","ts":"1.1"`
+	for _, test := range []struct {
+		name, fields string
+		valid        bool
+		tier         *int
+	}{
+		{name: "legacy absent", fields: `}`, valid: true},
+		{name: "explicit zero", fields: `,"tier":0}`, valid: true, tier: new(int)},
+		{name: "null", fields: `,"tier":null}`},
+		{name: "duplicate", fields: `,"tier":1,"tier":0}`},
+		{name: "unknown", fields: `,"shown_tier":0}`},
+		{name: "fraction", fields: `,"tier":0.5}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			raw := json.RawMessage(base + test.fields)
+			receipt, err := decodeSlackReceipt[SlackAskMessage](raw)
+			if (err == nil) != test.valid {
+				t.Fatal(receipt, err)
+			}
+			if test.valid && (!reflect.DeepEqual(receipt.Tier, test.tier) || !slackPayloadMatches[SlackAskMessage](raw, raw)) {
+				t.Fatal("tier presence or value lost")
+			}
+		})
+	}
+}
