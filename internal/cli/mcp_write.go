@@ -84,6 +84,8 @@ type approvalPin struct {
 }
 
 func (s *mcpSession) registerInboxWrites(server *mcp.Server) {
+	mcp.AddTool(server, confirmedWriteTool("drop_slice", "Drop a slice and close its active run after the person confirms."),
+		confirmedTool(s, "drop_slice", prepareDropSlice, commitDropSlice))
 	destructive := true
 	annotations := &mcp.ToolAnnotations{DestructiveHint: &destructive}
 	mcp.AddTool(server, &mcp.Tool{Name: "answer_ask", Description: "Answer an open ask in my_inbox after the person confirms.", Annotations: annotations},
@@ -471,6 +473,7 @@ func postMCPRecord(ctx context.Context, client api.Client, path, nonce string, p
 func mcpCommitResult(result flow.Result) map[string]any {
 	primary := map[string]string{
 		flow.EvCriteriaRevised: "criteria_revised",
+		flow.EvSliceDropped:    "dropped",
 		flow.EvPlanDeclined:    "plan_declined", flow.EvPlanSentBack: "sent_back", flow.EvAmendDeclined: "amend_declined",
 		flow.EvPlanStarted: "planning_started", flow.EvPlanDropped: "dropped",
 		flow.EvItemHandedOff: "handed_off", flow.EvItemHandoffTakenBack: "taken_back",

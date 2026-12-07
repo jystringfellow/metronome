@@ -495,7 +495,8 @@ type itemInput struct {
 }
 
 type itemDetail struct {
-	Criteria []string `json:"criteria"`
+	DroppedSlices []string `json:"dropped_slices,omitempty"`
+	Criteria      []string `json:"criteria"`
 	flow.CriteriaMetadata
 	RetiredCriteria   map[string]flow.RetiredCriteria `json:"retired_criteria,omitempty"`
 	ID                string                          `json:"id"`
@@ -531,7 +532,8 @@ func (s *mcpSession) getItem(ctx context.Context, _ *mcp.CallToolRequest, in ite
 	}
 	view := itemView{Notice: api.ItemNotice, Slices: []flow.Slice{}, Asks: []askWork{}, Item: itemDetail{
 		ID: item.ID, Ref: item.Ref, Title: item.Title, Status: item.Status, Owner: item.Owner, Workstream: item.Workstream,
-		Criteria: slices.Clone(item.Criteria), CriteriaMetadata: item.CriteriaMetadata.Clone(),
+		DroppedSlices: slices.Clone(item.DroppedSlices),
+		Criteria:      slices.Clone(item.Criteria), CriteriaMetadata: item.CriteriaMetadata.Clone(),
 		Labels: append([]string{}, item.Labels...), PredictedTier: item.PredictedTier, ConfirmedTier: item.ConfirmedTier,
 		Assignment: item.Assignment, HandoffID: item.HandoffID, ProposalRevision: item.ProposalRevision, ReleaseWait: item.ReleaseWait,
 		ProposalDecisions: item.ProposalDecisions, Decisions: item.Decisions, DecisionRevision: item.DecisionRevision, Amend: item.Amend,
@@ -588,7 +590,7 @@ func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in li
 		view.Items = append(view.Items, work)
 	}
 	for _, sl := range board.Slices {
-		if sl.Status == flow.SliceMerged {
+		if sl.Status == flow.SliceMerged || sl.Status == flow.SliceDropped {
 			continue
 		}
 		work := sliceWork{ID: sl.ID, ItemID: sl.ItemID, Title: sl.Title, Repo: sl.Repo, Status: sl.Status,

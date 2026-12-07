@@ -1446,8 +1446,8 @@ Local vs cloud:
 - Liveness: the platform tracks cloud jobs. Local relies on heartbeats and is lost when the laptop sleeps.
 - Evidence trust: cloud runs in a controlled environment. Local evidence is a claim until CI confirms it.
 
-Local runner closure (2026-12-05): a heartbeat conflict identifying the held run as `superseded`, `released`
-or `lease_expired` stops its command once: SIGTERM followed by SIGKILL after 30 seconds if needed, with
+Local runner closure (2026-12-05): a heartbeat conflict identifying the held run as `superseded`, `slice_dropped`,
+`released` or `lease_expired` stops its command once: SIGTERM followed by SIGKILL after 30 seconds if needed, with
 no new CLI flag. Standalone `run` keeps the shared terminal process group and signals only the child PID;
 orphaned descendants can survive. `dispatch` owns a separate group and escalates against surviving group
 members even after leader exit. Local inherited-output draining is bounded to five seconds after teardown,
@@ -1461,9 +1461,10 @@ without stopping the child. Other heartbeat errors retain retries. Remote submit
 failure accounting are unchanged.
 
 Dispatch reuses a server-stopped local slot after bounded teardown without a post-exit run GET. A local
-superseded stop logs `run RN closed by the server (superseded); stopped its command` and is neutral:
+`superseded` or `slice_dropped` stop logs `run RN closed by the server (REASON); stopped its command`
+(with the actual reason) and is neutral:
 it neither increments nor resets consecutive failures, adds no failure backoff and introduces no drain
-failure. An unstopped zero child exit with an independently confirmed rejected superseded close is also
+failure. An unstopped zero child exit with an independently confirmed rejected `superseded` or `slice_dropped` close is also
 neutral, including execute conflict and planning/release run-token 401; its log omits the stopped suffix.
 This excludes dispatch cancellation and ordinary wrapper-credential refusals and requires no unrelated
 artifact, output, flush, wrapper or run-read error. Nonzero exits before stop delivery remain failures;
@@ -1471,6 +1472,11 @@ a nonzero cleanup exit after delivery does not defeat neutrality. Released and l
 failures. Service shutdown, caller cancellation, dispatch drain and stored
 dispatcher changes alone retain SIGTERM-only behavior, without force-killing. An independently observed
 qualifying server closure still starts the server-stop deadline. See docs/runners.md for the full contract.
+
+Older runners that do not recognize `slice_dropped` may continue the local command and count the closure
+as failure. The tracker still closes the run and refuses late mutations. Upgrade runners before enabling
+the drop route; production `serve` leaves it disabled pending the audit UI. Remote `slice_dropped` runs
+report the uncollected task and fail dispatch; stopping polling does not cancel the platform task.
 
 ## 9. Context bundle and resolution
 
@@ -1577,7 +1583,7 @@ Behavior:
 `get_item` reads one item by ID with its slices, their open asks, and any pending or recorded decisions.
 It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review and reply asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
-expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release`,
+expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `drop_slice`, `sign_off_release`,
 `merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner`, `ask_question`,
 `hand_off` and `take_back_handoff`.
 A session with a runner, a run token, or a held run cannot use these writes. The MCP client
@@ -1593,6 +1599,15 @@ The tool does not withdraw human-approved plans. Direct `approve_plan` shows ass
 requested overrides at the pinned revision. The tracker's optional baseline send-back revision applies to declines,
 withdrawals and automatic-approval send-backs alike. Amend approval and decline always require the exact amend
 revision, as described in §4.
+
+`metronome slice drop SLICE_ID [--reason TEXT]` posts to `/v1/slices/{id}/drop`; it differs from
+`drop RUN`, which abandons only the run. Person-only confirmed MCP `drop_slice` takes `slice_id` and an
+optional editable `reason`. Its form shows the slice ID/title, parent item, status, open execution run
+(or none), and open slice asks that will close. It re-reads the board before posting `expected_status`
+and `expected_run` (including an explicit empty run). Merged, dropped, amend-held and stale slices are
+refused. Permission remains the tracker's decision. Dropping does not close an external PR.
+The CLI board's active table and MCP `list_work` omit dropped slices; `get_item` retains slice history,
+including `dropped_by`, `dropped_at`, `dropped_reason` and item `dropped_slices`.
 
 `start_plan` names a ready item explicitly and never claims a run;
 omitted, empty and whitespace-only IDs are refused, not treated as the next ready item. It refuses before

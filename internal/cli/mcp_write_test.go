@@ -29,7 +29,7 @@ func TestMCPWriteToolSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	confirmed := []string{"add_rule", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner",
-		"confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "finish_release", "hand_off", "merge_pr",
+		"confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "drop_slice", "finish_release", "hand_off", "merge_pr",
 		"propose_action", "remove_rule", "revise_criteria", "send_back_plan", "share_rule", "sign_off_release", "start_plan",
 		"take_back_handoff", "unassign_runner", "unshare_rule", "withdraw_proposal"}
 	readOnly := []string{"list_proposals", "get_proposal", "list_rules"}
@@ -396,6 +396,10 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 	ctx := t.Context()
 	check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
 	scenario := writeScenario{env: e, engine: eng}
+	if tool == "drop_slice" {
+		e, eng := sliceDropEnv(t, true)
+		return writeScenario{env: e, engine: eng, args: map[string]any{"slice_id": "I1.1"}}
+	}
 	if tool == "review" || tool == "reply" {
 		e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},
 			[]flow.SliceSpec{{Title: "Export", Repo: "acme/app", Approvers: []string{"rev"}}})
@@ -552,7 +556,7 @@ func assertToolError(t *testing.T, result *mcp.CallToolResult, err error, code s
 func assertNoWrite(t *testing.T, scenario writeScenario, after int64) {
 	t.Helper()
 	for _, event := range scenario.engine.EventsAfter(after, 0) {
-		if event.Type == flow.EvPlanApproved || event.Type == flow.EvPlanSentBack || event.Type == flow.EvPlanDeclined || event.Type == flow.EvFlagResolved {
+		if event.Type == flow.EvSliceDropped || event.Type == flow.EvPlanApproved || event.Type == flow.EvPlanSentBack || event.Type == flow.EvPlanDeclined || event.Type == flow.EvFlagResolved {
 			t.Fatalf("unexpected event %s: %s", event.Type, event.Data)
 		}
 	}
@@ -1467,7 +1471,7 @@ func assertConfirmedWrite(t *testing.T, scenario writeScenario, kind string, aft
 }
 
 func TestMCPInvalidConfirmation(t *testing.T) {
-	for _, tool := range []string{"answer_ask", "merge_pr"} {
+	for _, tool := range []string{"answer_ask", "merge_pr", "drop_slice"} {
 		for _, test := range []string{"missing", "false", "string", "unknown", "no state", "reused", "changed args"} {
 			t.Run(tool+"/"+test, func(t *testing.T) {
 				scenario := writeFixture(t, tool)
@@ -1503,6 +1507,10 @@ func TestMCPInvalidConfirmation(t *testing.T) {
 				case "changed args":
 					changed := maps.Clone(scenario.args)
 					changed["ask_id"] = "different"
+					if tool == "drop_slice" {
+						delete(changed, "ask_id")
+						changed["slice_id"] = "different"
+					}
 					params.Arguments = changed
 				}
 				result, err := peer.session.CallTool(t.Context(), params)

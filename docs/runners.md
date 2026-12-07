@@ -836,6 +836,21 @@ metronome drop R1
 Drop a run you cannot finish and do not need to ask about. It closes the run and leaves the slice stalled,
 holding its slots. Another claim can resume it. Do not keep working under the old run ID.
 
+An item owner, workstream owner or operator can instead permanently drop a slice:
+
+```sh
+metronome slice drop I1.1 --reason "Refile with corrected criteria"
+```
+
+The reason is optional. This closes an active execution run as `slice_dropped` before dropping the slice
+in the same transaction, releases its slots and closes its asks. It leaves the external PR alone.
+Merged, already dropped and amend-held slices are refused; resolve the active amend first. The CLI board
+and MCP `list_work` omit dropped slices from active work. `get_item` keeps their status, `dropped_by`,
+`dropped_at`, `dropped_reason` and the item's terminal `dropped_slices` history.
+The route is currently disabled in production `serve` pending the audit UI. Upgrade older runners before
+enabling it: binaries without `slice_dropped` stop recognition may keep their command running and count
+the close as a failure, while the tracker still refuses every late mutation.
+
 ### Submit
 
 ```sh
@@ -949,7 +964,7 @@ The environment contract is additive only. Both files live in a private temporar
 actor against the same service.
 
 The wrapper renews every `--every` interval. A conflict stops renewal. For a local command, a conflict
-identifying this run as `superseded`, `released` or `lease_expired` also triggers a one-shot stop: SIGTERM,
+identifying this run as `superseded`, `slice_dropped`, `released` or `lease_expired` also triggers a one-shot stop: SIGTERM,
 then SIGKILL after a 30-second cleanup grace period if the target is still running. There is no grace-period
 flag. Command-initiated closures (`submitted`, `flagged`, `proposed`, `reported`) and unknown or malformed
 close reasons stop renewal without signalling the command. Other renewal errors are reported and retried.
@@ -1164,6 +1179,7 @@ specific item before managing its plan:
 | `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override baseline answers and are pinned with the revision after display. Changed answers that affect slices queue an amend and hold those slices. If a patch is pending, this tool instead approves the displayed patch at its exact amend revision and accepts no overrides. |
 | `send_back_plan` | The proposed or materialised slices, or the amend patch, at the shown revision, plus an editable reason. The owner or named approver can decline an eligible pending plan they did not propose, except a backlog-authored plan. Declining a patch requires its exact amend revision and requeues the amend. Baseline withdrawal is only for the owner of a non-backlog auto-approved plan before any slice is claimed or has a PR, and only while no patch is pending. The baseline verify notice is acknowledgement-only while a patch is pending; the amend approval ask is separate. |
 | `start_plan` | The explicitly specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Refuses before confirmation at Plan capacity (including 0/0) or for a PR-backed item without earlier work. Rechecks eligibility, PR references and backlog scope before writing. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
+| `drop_slice` | Slice ID/title, parent item, status, open execution run (or none), and open slice asks that will close, with an editable optional reason. Re-reads the board and posts `expected_status` and `expected_run` (explicitly empty if no run); merged, dropped, amend-held and stale targets are refused. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. Re-reads these before writing and sends the confirmed status, revision and run to the tracker. |
 | `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. The handoff sends no local signal; a later renewal observing released closure stops a local wrapper's command. A release-only result has no new handoff ID. |
 | `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
@@ -1299,16 +1315,18 @@ confirmed, its slot remains reserved until the tracker confirms closure. Only a 
 whose tracker run was submitted, proposed, flagged (asked), or closed with a valid release report resets the
 failure count. Both `released` and `failed` release reports count as success for dispatch. Drops, including
 exit zero without a branch for execute work or without a valid report for release work, count as failures.
-A local run stopped by a confirmed `superseded` heartbeat is neutral: dispatch logs
-`run RN closed by the server (superseded); stopped its command`, frees the slot after bounded teardown,
+A local run stopped by a confirmed `superseded` or `slice_dropped` heartbeat is neutral: dispatch logs
+`run RN closed by the server (REASON); stopped its command` with the actual reason, frees the slot after bounded teardown,
 and does not read the run record before reusing the slot. It neither increments nor resets consecutive
 failures, adds no failure backoff and does not turn a clean drain into a failure. A local command that exits
-zero before stop delivery can also be neutral when a rejected close is independently confirmed superseded
+zero before stop delivery can also be neutral when a rejected close is independently confirmed as `superseded` or `slice_dropped`
 (including a planning or release run-token 401). Its log omits `; stopped its command`. That exception requires
 a zero child exit without dispatch cancellation and no unrelated artifact, output, flush, wrapper or run-read
-error. An ordinary refusal of wrapper credentials remains a failure, even if a later read confirms superseded
+error. An ordinary refusal of wrapper credentials remains a failure, even if a later read confirms `superseded` or `slice_dropped`
 closure. A nonzero exit that precedes stop delivery remains a failure; a nonzero cleanup-trap exit after delivery remains neutral.
 Server-stopped `released` and `lease_expired` runs and all remote runs retain failure accounting.
+Remote `slice_dropped` runs name the uncollected task and fail without submitting or opening a PR;
+stopping polling does not cancel the platform task.
 After `--max-failures` consecutive failures (default 3), stop taking
 work, drain outstanding runs and exit 1. Fix the command before restarting. Under [serve](configuration.md),
 that dispatcher stays stopped until service restart; other loops continue.
@@ -1579,7 +1597,7 @@ For each status call, exit zero and write one line:
 | Submit exits nonzero or prints invalid output | Drop without polling. | Submit exit code, or 1 for invalid output, even if the run closed meanwhile |
 | Status exits nonzero, times out or prints invalid output | Retry after the next interval. After five consecutive errors, report and drop. A valid poll resets the count. | 1 on giving up |
 | Run closed elsewhere (e.g. an ask) | Stop polling; leave the closed run alone. | 0 |
-| Run superseded | Leave the run alone and name the uncollected remote task. Dispatch counts it as a failure. | 1 |
+| Run superseded or slice dropped | Leave the run alone and name the uncollected remote task. Dispatch counts it as a failure. | 1 |
 | Service expires the lease, or renewal cannot be confirmed by the last known deadline plus one minute | Stop polling and print the reference. The service stalls the slice on expiry. | 1 |
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
 | Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |

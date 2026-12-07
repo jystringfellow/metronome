@@ -463,8 +463,8 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		if !result.closed {
 			unconfirmed[result.id] = true
 		}
-		if !config.Remote && result.reason == flow.CloseSuperseded && (result.stoppedByServer || result.supersededCleanExit) {
-			message := fmt.Sprintf("run %s closed by the server (superseded)", result.id)
+		if !config.Remote && neutralServerCloseReason(result.reason) && (result.stoppedByServer || result.supersededCleanExit) {
+			message := fmt.Sprintf("run %s closed by the server (%s)", result.id, result.reason)
 			if result.stoppedByServer {
 				message += "; stopped its command"
 			}

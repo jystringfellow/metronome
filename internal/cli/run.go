@@ -419,7 +419,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	if result.childExitedZero {
 		result.wrapperErr = errors.Join(result.wrapperErr, validateRunArtifacts(b, branchPath, filepath.Join(files.dir, "replies.json"), a))
 	}
-	if lease.closed && lease.reason == flow.CloseSuperseded && result.wrapperErr == nil {
+	if lease.closed && neutralServerCloseReason(lease.reason) && result.wrapperErr == nil {
 		result.supersededClose = true
 	}
 	if !lease.closed {
@@ -878,7 +878,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 				var run flow.Run
 				readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run)
 				stopRead()
-				if readErr == nil && run.ID == b.Claim.RunID && run.Closed && run.ClosedReason == flow.CloseSuperseded && replyErr == nil {
+				if readErr == nil && run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) && replyErr == nil {
 					result.supersededClose = true
 					result.closedReason = run.ClosedReason
 				}
@@ -887,8 +887,8 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 				}
 				if readErr == nil && remoteRef != "" {
 					switch run.ClosedReason {
-					case flow.CloseSuperseded:
-						return a.remoteUncollected(remoteRef)
+					case flow.CloseSuperseded, flow.CloseSliceDropped:
+						return a.remoteUncollected(remoteRef, run.ClosedReason)
 					case flow.CloseFlagged:
 						return nil
 					}
@@ -955,7 +955,7 @@ func (a *app) reconcileProposal(ctx context.Context, b brief, runner, path strin
 	defer cancel()
 	var run flow.Run
 	if readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run); readErr == nil {
-		if usedRunToken && run.ID == b.Claim.RunID && run.Closed && run.ClosedReason == flow.CloseSuperseded {
+		if usedRunToken && run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) {
 			result.supersededClose = true
 			result.closedReason = run.ClosedReason
 		}
