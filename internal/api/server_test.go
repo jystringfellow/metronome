@@ -91,6 +91,189 @@ func TestUnknownRunHistory(t *testing.T) {
 	}
 }
 
+func TestSliceDropGate(t *testing.T) {
+	for _, mode := range []string{"handler", "default", "enabled"} {
+		t.Run(mode, func(t *testing.T) {
+			eng, _ := humanReviewFixture(t)
+			var handler http.Handler = api.Handler(eng)
+			if mode != "handler" {
+				service := api.NewService()
+				if mode == "enabled" {
+					service = api.NewService(api.AuthOptions{AllowSliceDrop: true})
+				}
+				service.Ready(eng, nil)
+				handler = service
+			}
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+			const path = "/v1/slices/I1.1/drop"
+			before := eng.LastSeq()
+			if mode != "enabled" {
+				err := client.Post(t.Context(), path, "drop", api.SliceDropRequest{}, nil)
+				var status *api.StatusError
+				if !errors.As(err, &status) || status.Code != 503 || flow.CodeOf(err) != "unavailable" || !strings.Contains(err.Error(), "slice drop is not enabled") || eng.LastSeq() != before {
+					t.Fatal(err, eng.LastSeq())
+				}
+				return
+			}
+			stale := flow.SliceQueued
+			for _, test := range []struct {
+				actor string
+				body  api.SliceDropRequest
+				code  flow.ErrorCode
+			}{
+				{"lee", api.SliceDropRequest{}, flow.CodeForbidden},
+				{"pat", api.SliceDropRequest{SliceDropPreconditions: flow.SliceDropPreconditions{ExpectedStatus: &stale}}, flow.CodeConflict},
+				{"pat", api.SliceDropRequest{Reason: "invalid\nreason"}, flow.CodeInvalid},
+				{"pat", api.SliceDropRequest{Reason: "ghp_" + strings.Repeat("a", 36)}, flow.CodeInvalid},
+				{"pat", api.SliceDropRequest{Reason: "mrt_R1_" + strings.Repeat("a", 43)}, flow.CodeInvalid},
+			} {
+				client.Actor = test.actor
+				err := client.Post(t.Context(), path, "drop", test.body, nil)
+				if flow.CodeOf(err) != test.code || eng.LastSeq() != before {
+					t.Fatal(err, eng.LastSeq())
+				}
+				if strings.HasPrefix(test.body.Reason, "ghp_") || strings.HasPrefix(test.body.Reason, "mrt_") {
+					if strings.Contains(err.Error(), test.body.Reason) {
+						t.Fatal("credential echoed in rejection")
+					}
+				}
+			}
+			client.Actor = "pat"
+			if err := client.Post(t.Context(), path, "drop", api.SliceDropRequest{Reason: "Refile work"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			eng.View(func(st *flow.State) {
+				if sl := st.Slices["I1.1"]; sl.Status != flow.SliceDropped || sl.PR == nil {
+					t.Fatal(sl)
+				}
+			})
+		})
+	}
+}
+
+func TestSliceDropLiveRunPreconditions(t *testing.T) {
+	for _, body := range []string{`{}`, `{"reason":"Refile work"}`, `{"expected_status":"running","expected_run":"R2"}`, `{"expected_status":"queued"}`, `{"expected_run":"R99"}`, `{"expected_run":""}`} {
+		t.Run(body, func(t *testing.T) {
+			eng, _ := humanReviewFixture(t)
+			ok := boardRequireResult(t)
+			ok(eng.PRRework(t.Context(), "github", "rework", "I1.1", "head-a", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
+			ok(eng.Claim(t.Context(), "runner", "reclaim", "runner", "", "I1.1"))
+			service := api.NewService(api.AuthOptions{AllowSliceDrop: true})
+			service.Ready(eng, nil)
+			server := httptest.NewServer(service)
+			defer server.Close()
+			before := eng.LastSeq()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/v1/slices/I1.1/drop", strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set(api.HeaderActor, "pat")
+			response, err := server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			data, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conflict := body == `{"expected_status":"queued"}` || body == `{"expected_run":"R99"}` || body == `{"expected_run":""}`
+			if conflict {
+				if response.StatusCode != http.StatusConflict || eng.LastSeq() != before {
+					t.Fatalf("%d: %s", response.StatusCode, data)
+				}
+				eng.View(func(st *flow.State) {
+					if st.Slices["I1.1"].Status != flow.SliceRunning || st.Runs["R2"].Closed {
+						t.Fatal("conflict changed live run")
+					}
+				})
+				return
+			}
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("%d: %s", response.StatusCode, data)
+			}
+			eng.View(func(st *flow.State) {
+				sl := st.Slices["I1.1"]
+				if sl.Status != flow.SliceDropped || sl.PR == nil || sl.PR.Number != 7 || !st.Runs["R2"].Closed {
+					t.Fatal("drop did not close run and retain PR", sl)
+				}
+			})
+			events := eng.EventsAfter(before, 100)
+			if len(events) < 2 || events[0].Type != "run_closed" || events[1].Type != "slice_dropped" {
+				t.Fatal(events)
+			}
+		})
+	}
+}
+
+func TestSliceDropHTTPContract(t *testing.T) {
+	for _, test := range []struct {
+		name, actor, body, id, terminal string
+		status                          int
+	}{
+		{name: "empty body", status: 200},
+		{name: "matching status", body: `{"expected_status":"in_review"}`, status: 200},
+		{name: "workstream owner", actor: "owner", body: `{}`, status: 200},
+		{name: "operator", actor: "operator", body: `{}`, status: 200},
+		{name: "malformed", body: `{`, status: 400},
+		{name: "unknown field", body: `{"unexpected":true}`, status: 400},
+		{name: "long reason", body: `{"reason":"` + strings.Repeat("a", 501) + `"}`, status: 400},
+		{name: "missing slice", body: `{}`, id: "I99.1", status: 404},
+		{name: "merged", body: `{}`, terminal: "merged", status: 409},
+		{name: "already dropped", body: `{}`, terminal: "dropped", status: 409},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			eng, _ := humanReviewFixture(t)
+			ok := boardRequireResult(t)
+			ok(eng.AddOwner(t.Context(), "operator", "", "default", "owner"))
+			switch test.terminal {
+			case "merged":
+				ok(eng.PRMerged(t.Context(), "github", "", "I1.1", "pat"))
+			case "dropped":
+				ok(eng.DropSlice(t.Context(), "pat", "", "I1.1", ""))
+			}
+			service := api.NewService(api.AuthOptions{AllowSliceDrop: true})
+			service.Ready(eng, nil)
+			server := httptest.NewServer(service)
+			defer server.Close()
+			id, actor := test.id, test.actor
+			if id == "" {
+				id = "I1.1"
+			}
+			if actor == "" {
+				actor = "pat"
+			}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/v1/slices/"+id+"/drop", strings.NewReader(test.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set(api.HeaderActor, actor)
+			before := eng.LastSeq()
+			response, err := server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			data, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != test.status || test.status != 200 && eng.LastSeq() != before {
+				t.Fatalf("%d: %s", response.StatusCode, data)
+			}
+			if test.status == 200 {
+				eng.View(func(st *flow.State) {
+					if sl := st.Slices[id]; sl.Status != flow.SliceDropped || sl.DroppedBy != actor {
+						t.Fatal(sl)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestReviewCommandRequiresPayload(t *testing.T) {
 	server := testServer(t, store.NewMemory())
 	client := api.Client{BaseURL: server.URL, Actor: "github", HTTP: server.Client()}

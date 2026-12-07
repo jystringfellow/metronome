@@ -40,6 +40,93 @@ func transition(seq int64, kind string) flow.Transition {
 	return flow.Transition{Seq: seq, Ref: "notion:" + testPage, Transition: kind}
 }
 
+func TestPublisherSliceDropPreservesPage(t *testing.T) {
+	options := publishOptions(t)
+	options.Links = "Links"
+	options.Mapping["dropped"] = "Done"
+	options.Mapping["slice_dropped"] = "Done"
+	state, err := loadState(options.StateFile, testSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Pages[compactID(testPage)] = entry{Seq: 1, Adopted: 1, Status: optionHash("ready"), Base: optionHash("ready"), Target: optionHash("progress")}
+	if err := state.save(options.StateFile); err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/data_sources/"+testSource {
+			fixture(t, w, "status-schema")
+			return
+		}
+		t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		w.WriteHeader(500)
+	})
+	first, second := transition(2, "dropped"), transition(2, "slice_dropped")
+	first.SliceID, second.SliceID = "I1.1", "I1.2"
+	first.PR, second.PR = &flow.TransitionPR{Repo: "acme/app", Number: 12}, &flow.TransitionPR{Repo: "acme/app", Number: 13}
+	first.AdoptedSeq, second.AdoptedSeq = 5, 5
+	for range 2 {
+		if err := client.Publish(t.Context(), options, transitions(t, first, second), io.Discard, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := loadState(options.StateFile, testSource)
+	if err != nil || got.Seq != 2 || got.Done != 2 || !reflect.DeepEqual(got.Pages, state.Pages) {
+		t.Fatal(got, err)
+	}
+}
+
+func TestPublisherItemCompletionAfterSliceDrop(t *testing.T) {
+	for _, kind := range []string{"dropped", "done"} {
+		t.Run(kind, func(t *testing.T) {
+			options := publishOptions(t)
+			options.Mapping["dropped"] = "Done"
+			state, err := loadState(options.StateFile, testSource)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Pages[compactID(testPage)] = entry{Seq: 1, Status: optionHash("progress")}
+			if err := state.save(options.StateFile); err != nil {
+				t.Fatal(err)
+			}
+			reads, patches := 0, 0
+			client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /data_sources/" + testSource:
+					fixture(t, w, "status-schema")
+				case "GET /pages/" + testPage:
+					reads++
+					testJSON(w, testRow(testPage, "status", testOption("progress", "In progress")))
+				case "PATCH /pages/" + testPage:
+					patches++
+					data, _ := io.ReadAll(r.Body)
+					if string(data) != `{"properties":{"status_id":{"status":{"id":"done"}}}}` {
+						t.Errorf("unexpected patch: %s", data)
+					}
+					fixture(t, w, "status-patch")
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+					w.WriteHeader(500)
+				}
+			})
+			slice, item := transition(2, "dropped"), transition(2, kind)
+			slice.SliceID = "I1.1"
+			if kind == "done" {
+				item.DroppedSlices = []string{"I1.1"}
+			}
+			for range 2 {
+				if err := client.Publish(t.Context(), options, transitions(t, slice, item), io.Discard, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := loadState(options.StateFile, testSource)
+			if err != nil || got.Seq != 2 || got.Done != 2 || len(got.Pages) != 0 || reads != 1 || patches != 1 {
+				t.Fatal(got, err, reads, patches)
+			}
+		})
+	}
+}
+
 func TestPublisherAdoptedAwayRetiresOnlyOlderPending(t *testing.T) {
 	const other = "00000000-0000-0000-0000-000000000009"
 	for _, test := range []struct {

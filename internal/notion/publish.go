@@ -155,6 +155,9 @@ func pageError(id string, err error) error {
 var prRepo = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
 
 func (p *publisher) publish(ctx context.Context, source, id string, record flow.Transition) error {
+	if record.Transition == flow.TransitionSliceDropped || record.Transition == "dropped" && record.SliceID != "" {
+		return nil
+	}
 	key := compactID(id)
 	target := p.targets[record.Transition]
 	link := p.links.ID != "" && record.PR != nil

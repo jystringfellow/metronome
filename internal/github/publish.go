@@ -38,10 +38,14 @@ func DefaultMapping() map[string]string {
 
 func KnownTransition(name string) bool {
 	switch name {
-	case "planning", "ready", "executing", "awaiting_release", "releasing", "done", "dropped", "claimed", "adopted", "submitted", "pr_open", "in_review", "approved", "merged", "rework", "stalled", "parked", "flagged", "asked", "answered", "ask_timed_out", flow.TransitionClaimReleased, flow.TransitionHumanReviewNeeded:
+	case "planning", "ready", "executing", "awaiting_release", "releasing", "done", "dropped", "claimed", "adopted", "submitted", "pr_open", "in_review", "approved", "merged", "rework", "stalled", "parked", "flagged", "asked", "answered", "ask_timed_out", flow.TransitionClaimReleased, flow.TransitionHumanReviewNeeded, flow.TransitionSliceDropped:
 		return true
 	}
 	return false
+}
+
+func SliceDropTransition(record flow.Transition) bool {
+	return record.Transition == flow.TransitionSliceDropped || record.Transition == "dropped" && record.SliceID != ""
 }
 
 type publishedIssue struct {
@@ -214,7 +218,9 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 		actionable := true
 		var issue *projectIssue
 		var err error
-		if options.Claim == "comment" {
+		if SliceDropTransition(record) {
+			actionable = false
+		} else if options.Claim == "comment" {
 			actionable = record.Transition == "claimed" || record.Transition == "adopted" || record.Transition == "done" || record.Transition == "dropped" || record.Transition == flow.TransitionClaimReleased || record.PR != nil && record.PR.Number > 0
 			if actionable {
 				issue, err = g.resolveCommentIssueCached(ctx, options, record.Ref, resolver)
@@ -225,7 +231,8 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 		if err != nil {
 			return err
 		}
-		if issue == nil {
+		if SliceDropTransition(record) {
+		} else if issue == nil {
 			if options.Claim != "comment" {
 				fmt.Fprintf(notes, "%s: no unique project issue; skipped\n", record.Ref)
 			} else if actionable {

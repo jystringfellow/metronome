@@ -92,6 +92,9 @@ func short(sha string) string {
 }
 
 func Tracked(sl flow.Slice) bool {
+	if sl.Status == flow.SliceDropped {
+		return false
+	}
 	if sl.PR != nil && (len(sl.PendingReplies) > 0 || len(sl.PendingCriteriaSync) > 0) {
 		return true
 	}
@@ -141,7 +144,7 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 }
 
 func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, review flow.ReviewSettings, discovered bool, phase reconcilePhase, policies ...approvalPolicy) (actions []Action, notes []string) {
-	if snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
+	if sl.Status == flow.SliceDropped || snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
 		return nil, nil
 	}
 	pr := snap.Repo + "#" + fmt.Sprint(snap.Number)

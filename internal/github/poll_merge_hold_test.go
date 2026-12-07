@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func newMergeHoldPollWithFork(t *testing.T, adopt, fork bool) *mergeHoldPollFixt
 	return newMergeHoldPollWithSibling(t, adopt, fork, false)
 }
 
-func newMergeHoldPollWithSibling(t *testing.T, adopt, fork, sibling bool) *mergeHoldPollFixture {
+func newMergeHoldPollWithSibling(t *testing.T, adopt, fork, sibling bool, siblingItems ...int) *mergeHoldPollFixture {
 	t.Helper()
 	ctx := t.Context()
 	fixture := &mergeHoldPollFixture{snaps: map[int]*github.Snapshot{}, branch: fakeGitHub{}, reads: map[int]int{}, reject: map[string]bool{}, now: time.Now(),
@@ -91,7 +92,7 @@ func newMergeHoldPollWithSibling(t *testing.T, adopt, fork, sibling bool) *merge
 			check(fixture.engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-" + item, Title: item, Owner: "pat",
 				PredictedTier: intp(1), Slices: []flow.SliceSpec{{Title: item, Repo: "acme/app", Approvers: []string{"rev"}}}}}))
 			check(fixture.engine.StartPlan(ctx, "pat", "", "", item))
-			if number == 1 && sibling {
+			if sibling && (number == 1 || slices.Contains(siblingItems, number)) {
 				check(fixture.engine.ProposePlan(ctx, "runner", "", item, []flow.SliceSpec{{Title: item, Repo: "acme/app", Approvers: []string{"rev"}}, {Title: "sibling", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
 			}
 			check(fixture.engine.ApprovePlan(ctx, "pat", "", item, nil))
@@ -251,6 +252,31 @@ func TestPollMergeHoldDroppedBlocker(t *testing.T) {
 				t.Fatalf("dropped PR blocked newer PR: %+v; errors=%v", sl, res.Errors)
 			}
 		})
+	}
+}
+
+func TestPollLeavesDroppedPRUntouched(t *testing.T) {
+	fixture := newMergeHoldPollWithSibling(t, false, false, true, 2)
+	fixture.snaps[1].MergeState = "DIRTY"
+	result, err := fixture.engine.DropSlice(t.Context(), "pat", "", "I2.1", "")
+	must(t, result, err)
+	before := fixture.view("I2.1")
+	fixture.engine.View(func(st *flow.State) {
+		if st.Items["I2"].Status != flow.ItemExecuting || st.Slices["I2.2"].Status != flow.SliceQueued {
+			t.Fatal("dropped PR needs a live sibling")
+		}
+	})
+	res := fixture.run(t, "")
+	if len(res.Errors) != 0 || fixture.reads[2] != 0 || fixture.view("I2.1").MergeHold != nil {
+		t.Fatal(res, fixture.reads)
+	}
+	for _, action := range fixture.writes {
+		if action.Request.SliceID == before.ID || action.Request.Number == before.PR.Number {
+			t.Fatal("wrote action for dropped PR", action)
+		}
+	}
+	if sl := fixture.view("I2.1"); sl.Status != flow.SliceDropped || sl.PR == nil || sl.PR.Number != before.PR.Number {
+		t.Fatal(sl)
 	}
 }
 

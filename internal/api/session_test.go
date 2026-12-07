@@ -533,6 +533,62 @@ func TestMergeHoldReleaseIsNotABoardAction(t *testing.T) {
 	fixture.request(request).check(t, http.StatusForbidden)
 }
 
+func TestSliceDropAuthRefusals(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		fixture := newBoardFixture(t, false)
+		options := fixture.options
+		options.AllowSliceDrop = enabled
+		fixture.use(options, false)
+		session := fixture.signIn("operator", "operator-sub", time.Hour)
+		ok := boardRequireResult(t)
+		ok(fixture.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "operator"}}))
+		result, err := fixture.eng.ClaimPlan(t.Context(), "operator", "claim", "runner", "", "I1")
+		if err != nil || result.RunToken == "" {
+			t.Fatal("could not mint run token", err)
+		}
+		before := fixture.eng.LastSeq()
+		const path = "/v1/slices/I1.1/drop"
+		request := fixture.marked(path, session)
+		request.body = `{}`
+		fixture.request(request).check(t, http.StatusForbidden)
+		fixture.request(boardRequest{method: http.MethodPost, path: path, body: `{}`, authorization: "Bearer " + result.RunToken}).check(t, http.StatusForbidden)
+		if fixture.eng.LastSeq() != before {
+			t.Fatal("refusal wrote events")
+		}
+	}
+}
+
+func TestSliceDropOIDC(t *testing.T) {
+	fixture := newBoardFixture(t, false)
+	fixture.eng, _ = humanReviewFixture(t)
+	options := fixture.options
+	options.AllowSliceDrop = true
+	fixture.use(options, false)
+	const path = "/v1/slices/I1.1/drop"
+	before := fixture.eng.LastSeq()
+	owner := "Bearer " + fixture.token("pat", "pat-sub", time.Hour)
+	other := "Bearer " + fixture.token("lee", "lee-sub", time.Hour)
+	for _, request := range []boardRequest{
+		{method: http.MethodPost, path: path, authorization: owner, actor: "lee", body: `{}`},
+		{method: http.MethodPost, path: path, authorization: other, body: `{}`},
+	} {
+		fixture.request(request).check(t, http.StatusForbidden)
+	}
+	fixture.request(boardRequest{method: http.MethodPost, path: path, authorization: owner, body: `{"expected_run":"R99"}`}).check(t, http.StatusConflict)
+	if fixture.eng.LastSeq() != before {
+		t.Fatal("refusal wrote events")
+	}
+	request := boardRequest{method: http.MethodPost, path: path, authorization: owner, body: `{"expected_run":""}`, key: "drop"}
+	fixture.request(request).check(t, http.StatusOK)
+	after := fixture.eng.LastSeq()
+	fixture.request(request).check(t, http.StatusOK)
+	request.body = `{"reason":"changed"}`
+	fixture.request(request).check(t, http.StatusConflict)
+	if fixture.eng.LastSeq() != after || after == before {
+		t.Fatal("unexpected retry events")
+	}
+}
+
 func TestBoardSessionRequestTable(t *testing.T) {
 	for _, front := range []string{"direct", "hosted"} {
 		t.Run(front, func(t *testing.T) {

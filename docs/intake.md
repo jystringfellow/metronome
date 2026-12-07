@@ -721,6 +721,19 @@ same event; ask changes follow them.
 {"seq":42,"at":"2026-11-27T10:00:00Z","workstream":"example","item_id":"I3","ref":"acme/app#7","slice_id":"I3.1","transition":"pr_open","from":"submitted","pr":{"repo":"acme/app","number":12,"head":"abc123"},"actor":"github"}
 ```
 
+For example, dropping one slice acknowledges that slice without releasing the parent claim. If the
+remaining work later finishes, a separate item-level `done` transition completes the item:
+
+```json
+{"seq":43,"item_id":"I3","ref":"acme/app#7","slice_id":"I3.1","transition":"slice_dropped"}
+{"seq":51,"item_id":"I3","ref":"acme/app#7","transition":"done","dropped_slices":["I3.1"]}
+```
+
+For compatibility, `"transition":"dropped"` with a nonempty `slice_id` is also a slice drop. An absent
+or empty `slice_id` makes `dropped` an item drop, which retains the publisher's normal status and claim
+release behaviour, even when it shares a sequence with a slice drop. `done.dropped_slices` records the
+explicitly abandoned work; it does not say that those slices merged.
+
 | Field | Meaning |
 | --- | --- |
 | `seq`, `at` | Log sequence and event time (RFC 3339). |
@@ -728,6 +741,7 @@ same event; ask changes follow them.
 | `transition`, `from` | Transition name; previous status (omitted for asks). |
 | `actor` | Who recorded the change. |
 | `slice_id` | Present for slices and asks about slices. |
+| `dropped_slices` | Optional on `done`: IDs of explicitly dropped work, not merged or completed slices. |
 | `pr` | When known for a slice: `repo`, `number`, `head`. |
 | `runner`, `branch` | Runner on claim; branch on submission. |
 | `ask` | On ask transitions: `id`, `type`, `question`, `owner`, and `answer` when answered. |
@@ -740,6 +754,7 @@ same event; ask changes follow them.
 | `executing` | Plan approved or release approval withdrawn. |
 | `awaiting_release`, `releasing` | Waiting for or holding a Release slot. |
 | `done`, `dropped` | Item finished or abandoned. |
+| `slice_dropped` | Slice abandoned; publishers acknowledge progress without changing parent status, claim, PR links or stored baseline. A `dropped` record with `slice_id` is treated the same way. Item-level `dropped` has no `slice_id` and retains normal claim release behaviour. |
 | `claimed`, `submitted` | Slice claimed or submitted. |
 | `plan_claimed`, `plan_proposed`, `plan_stalled`, `plan_superseded`, `plan_flagged` | Planning run activity at item level; ignored by the built-in publishers. |
 | `adopted` | An existing PR is adopted into a slice with its branch and head. |
@@ -876,7 +891,8 @@ on retries. `claimed` adds the instance label and assigns the issue to `--assign
 `adopted` adds the instance label without assigning the issue.
 Records referring directly to a PR rather than a source issue are skipped with a note, including subsequent
 transitions for that item.
-On `done` the issue is closed as completed; `done` and `dropped` clear this instance's claim. Completed
+On `done` the issue is closed as completed; item-level `done` and `dropped` clear this instance's claim.
+Slice drops leave the issue unchanged, including its claim and PR links. Completed
 transition keys are kept in publisher state to avoid replaying successful operations in a partially failed batch.
 Running `github publish` directly without the state file is supported but warns that last-written values will
 not persist; use `metronome publish` for normal operation.
@@ -913,9 +929,10 @@ the publisher leaves it alone.
 
 `claimed` adds `metronome:claimed:INSTANCE` to the semicolon-separated tags and assigns only an unassigned
 item whose assignment has not been changed since the publisher last set it. `adopted` tags without assigning.
-`done` and `dropped` remove only this instance's tag and clear only an assignee the publisher added and
+Item-level `done` and `dropped` remove only this instance's tag and clear only an assignee the publisher added and
 which remains unchanged. Each distinct PR is linked once using a Hyperlink to its GitHub URL; this is not
 an ArtifactLink and does not require a GitHub connection ID or count as an intake PR claim.
+Slice drops do not change the work item, its claim or its links.
 
 Give `ado publish` the same `--take-assigned` list as intake; `--instance` and `--assignee` are still required.
 If the transition's `takeover` names a listed person and the publisher does not already hold the assignment,
@@ -975,7 +992,8 @@ publisher smoke test, use a Notion integration without update capability and run
 transition input to validate the schema and mapping before scheduling any writes.
 
 The default mapping sets `In progress` for `claimed`, `adopted`, `submitted`, `pr_open`, `rework`,
-`in_review`, and `approved`, and `Done` for `done`. Repeat `--map TRANSITION=STATUS` to override;
+`in_review`, and `approved`, and `Done` for `done`. Slice drops never change page status, links or
+the publisher's stored page state. Repeat `--map TRANSITION=STATUS` to override;
 `--map TRANSITION=` disables a mapping. Use `--no-default-map` to start with an empty mapping,
 regardless of flag order; with no `--map` flags, only PR links can be written. Targets must already
 be options. Mapping `planning` also
