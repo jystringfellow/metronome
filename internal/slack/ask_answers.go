@@ -14,12 +14,13 @@ import (
 )
 
 const (
-	askAnswerButton = "metronome_ask_answer"
-	answerCallback  = "metronome_ask_answer_modal"
-	answerBlock     = "answer"
-	answerInput     = "text"
-	modalCapacity   = 128
-	modalLifetime   = 15 * time.Minute
+	askAnswerButton   = "metronome_ask_answer"
+	answerCallback    = "metronome_ask_answer_modal"
+	answerBlock       = "answer"
+	answerInput       = "text"
+	modalCapacity     = 128
+	modalUserCapacity = 4
+	modalLifetime     = 15 * time.Minute
 )
 
 type answerModal struct {
@@ -32,12 +33,15 @@ func (c *Client) allocateAnswerModal(modal answerModal) (string, bool) {
 	c.modalMu.Lock()
 	defer c.modalMu.Unlock()
 	now := c.now()
+	userHandles := 0
 	for key, entry := range c.modals {
 		if !now.Before(entry.ExpiresAt) {
 			delete(c.modals, key)
+		} else if entry.Team == modal.Team && entry.User == modal.User {
+			userHandles++
 		}
 	}
-	if len(c.modals) >= modalCapacity {
+	if len(c.modals) >= modalCapacity || userHandles >= modalUserCapacity {
 		return "", false
 	}
 	var random [32]byte

@@ -209,9 +209,9 @@ func TestAnswerModalBoundsExpiryAndOpenFailure(t *testing.T) {
 	now := time.Now()
 	client.now = func() time.Time { return now }
 	var wg sync.WaitGroup
-	for range modalCapacity {
+	for i := range modalCapacity {
 		wg.Go(func() {
-			if _, ok := client.allocateAnswerModal(answerModal{}); !ok {
+			if _, ok := client.allocateAnswerModal(answerModal{SlackDecision: flow.SlackDecision{Team: "T123", User: fmt.Sprintf("U%d", i)}}); !ok {
 				t.Error("capacity allocation failed")
 			}
 		})
@@ -240,11 +240,15 @@ func TestAnswerModalBoundsExpiryAndOpenFailure(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(text)), Header: make(http.Header)}, nil
 	}))
 	before := f.engine.LastSeq()
-	if got := client.decide(t.Context(), f.engine, f.config, answerClick(t, ask)); got != refusedReply || len(client.modals) != 0 || f.engine.LastSeq() != before {
-		t.Fatal("failed open retained handle", got)
+	for range modalUserCapacity + 1 {
+		if got := client.decide(t.Context(), f.engine, f.config, answerClick(t, ask)); got != refusedReply || len(client.modals) != 0 || f.engine.LastSeq() != before {
+			t.Fatal("failed open retained handle", got)
+		}
 	}
-	if calls["auth.test"] != 1 || calls["users.info"] != 1 || calls["views.open"] != 1 {
-		t.Fatal(calls)
+	for _, method := range []string{"auth.test", "users.info", "views.open"} {
+		if calls[method] != modalUserCapacity+1 {
+			t.Fatal("failed open did not release user slot", calls)
+		}
 	}
 }
 
@@ -563,5 +567,107 @@ func TestAnswerEphemeralUserTeamBinding(t *testing.T) {
 				t.Fatal("matching user team reply failed")
 			}
 		})
+	}
+}
+
+func TestAnswerModalUserCapacity(t *testing.T) {
+	client := New("test")
+	now := time.Now()
+	client.now = func() time.Time { return now }
+	modal := answerModal{SlackDecision: flow.SlackDecision{Team: "T123", User: "U123"}}
+	var handles []string
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for range modalCapacity {
+		wg.Go(func() {
+			if handle, ok := client.allocateAnswerModal(modal); ok {
+				mu.Lock()
+				handles = append(handles, handle)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if len(handles) != modalUserCapacity {
+		t.Fatalf("admitted %d concurrent user handles, want %d", len(handles), modalUserCapacity)
+	}
+	for _, principal := range []flow.SlackDecision{
+		{Team: "T123", User: "U456"},
+		{Team: "T456", User: "U123"},
+	} {
+		if _, ok := client.allocateAnswerModal(answerModal{SlackDecision: principal}); !ok {
+			t.Fatal("user cap affected another team/user pair")
+		}
+	}
+	now = now.Add(modalLifetime - time.Nanosecond)
+	if _, ok := client.allocateAnswerModal(modal); ok {
+		t.Fatal("user slots expired early")
+	}
+	for _, handle := range handles {
+		if _, ok := client.lookupAnswerModal(handle); !ok {
+			t.Fatal("capacity refusal evicted existing handle")
+		}
+	}
+	now = now.Add(time.Nanosecond)
+	if _, ok := client.allocateAnswerModal(modal); !ok || len(client.modals) != 1 {
+		t.Fatal("expiry did not release both limits")
+	}
+	for _, handle := range handles {
+		if _, ok := client.lookupAnswerModal(handle); ok {
+			t.Fatal("expired handle retained")
+		}
+	}
+}
+
+func TestAskAnswerUserCapPreservesSubmissionAndReplay(t *testing.T) {
+	f, ask := answerFixture(t)
+	recordAnswer(f, ask)
+	wire := newSocketWire(t, f)
+	before, err := f.storage.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handle string
+	for range modalUserCapacity {
+		if got := wire.bot.decide(t.Context(), f.engine, f.config, answerClick(t, ask)); got != "" {
+			t.Fatal("eligible opening refused", got)
+		}
+		handle = openedHandle(t, receive(t, wire.ctx, wire.views))
+	}
+	if got := wire.bot.decide(t.Context(), f.engine, f.config, answerClick(t, ask)); got != refusedReply {
+		t.Fatal("fifth opening accepted", got)
+	}
+	select {
+	case <-wire.views:
+		t.Fatal("capped opening called views.open")
+	default:
+	}
+	after, err := f.storage.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("modal opening changed durable history")
+	}
+	submit := answerSubmission(t, handle, "literal <!channel>")
+	if got := wire.bot.decide(t.Context(), f.engine, f.config, submit); got != "" {
+		t.Fatal("cap revoked issued handle", got)
+	}
+	before, err = f.storage.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := wire.bot.decide(t.Context(), f.engine, f.config, submit); got != replayReply {
+		t.Fatal("cap revoked verified replay", got)
+	}
+	after, err = f.storage.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) || len(wire.bot.modals) != modalUserCapacity {
+		t.Fatal("replay appended or submission released retained slot")
+	}
+	if _, ok := wire.bot.allocateAnswerModal(answerModal{SlackDecision: flow.SlackDecision{Team: "T123", User: "U123"}}); ok {
+		t.Fatal("submitted handle stopped counting toward user cap")
 	}
 }

@@ -468,3 +468,127 @@ func TestSlackAnswerRejectsAuthBeforeRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestSlackAnswerFencesBoardAnswersUntilRecovery(t *testing.T) {
+	for _, absent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("absent=%t", absent), func(t *testing.T) {
+			h, m := slackAnswerHarness(t, flow.AskDecide, false)
+			raised := h.ok(h.eng.RaiseFlag(ctx(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskDecide, "Another question?", m.Person))
+			var other string
+			for _, ev := range raised.Events {
+				if ev.Type == flow.EvFlagRaised {
+					other, _ = proposalData(t, ev)["flag_id"].(string)
+				}
+			}
+			if other == "" || other == m.FlagID {
+				t.Fatal("missing independent ask")
+			}
+			wrapped := &lostAnswerStore{Store: h.store, absent: absent}
+			engine, err := flow.NewEngine(ctx(), h.cfg, wrapped, h.clock.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot := func() string {
+				var data []byte
+				engine.View(func(s *flow.State) { data, _ = json.Marshal(s) })
+				return string(data)
+			}
+			projection, seq := snapshot(), engine.LastSeq()
+			slackAnswer := " \tLiteral <!channel>\nanswer "
+			if _, err := engine.AnswerSlackAsk(ctx(), m.Person, m.FlagID, m.OwnedSeq, slackAnswer, askPrincipal); !errors.Is(err, flow.ErrSlackCommitUncertain) {
+				t.Fatal(err)
+			}
+			before, err := h.store.Load(ctx())
+			if err != nil {
+				t.Fatal(err)
+			}
+			wrapped.loadErr = errors.New("recovery read unavailable")
+			for _, flagID := range []string{m.FlagID, other} {
+				if _, err := engine.ResolveFlagAsOwner(ctx(), m.Person, "board-"+flagID, flagID, "Board answer", m.Person); !errors.Is(err, flow.ErrSlackCommitUncertain) {
+					t.Fatal("board bypassed answer fence", err)
+				}
+			}
+			after, err := h.store.Load(ctx())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(before, after) || engine.LastSeq() != seq || snapshot() != projection {
+				t.Fatal("fenced board attempts changed history or projection")
+			}
+
+			// A board retry reconciles without any Slack redelivery.
+			wrapped.loadErr = nil
+			result, err := engine.ResolveFlagAsOwner(ctx(), m.Person, "board-"+m.FlagID, m.FlagID, "Board answer", m.Person)
+			recovered, loadErr := h.store.Load(ctx())
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			if absent {
+				if err != nil || len(result.Events) != 1 || result.Events[0].Type != flow.EvFlagResolved {
+					t.Fatal("board did not resolve absent Slack batch", result, err)
+				}
+				data := proposalData(t, result.Events[0])
+				if data["answer"] != "Board answer" || data["owner"] != m.Person {
+					t.Fatal("incorrect board payload", data)
+				}
+				for _, field := range []string{"via", "slack_team_id", "slack_user_id"} {
+					if _, exists := data[field]; exists {
+						t.Fatal("board answer acquired Slack audit", field)
+					}
+				}
+				replay := h.ok(engine.ResolveFlagAsOwner(ctx(), m.Person, "board-"+m.FlagID, m.FlagID, "Board answer", m.Person))
+				if !replay.Duplicate {
+					t.Fatal("board retry was not replayed")
+				}
+			} else {
+				wantCode(t, err, flow.CodeConflict)
+				if !reflect.DeepEqual(before, recovered) || len(result.Events) != 0 {
+					t.Fatal("board wrote a second answer after Slack recovery")
+				}
+				var flag *flow.Flag
+				engine.View(func(s *flow.State) { flag = s.Flags[m.FlagID] })
+				if !flag.Closed || flag.Answer != slackAnswer {
+					t.Fatal("recovery changed literal Slack answer", flag)
+				}
+				event := recovered[len(recovered)-1]
+				data := proposalData(t, event)
+				if event.Actor != m.Person || data["flag_id"] != m.FlagID || data["via"] != "slack" || data["slack_team_id"] != askPrincipal.Team || data["slack_user_id"] != askPrincipal.User {
+					t.Fatal("recovery changed Slack audit", event)
+				}
+			}
+			if engine.LastSeq() != int64(len(recovered)) {
+				t.Fatal("recovery did not project durable history")
+			}
+			// An unrelated board resolution resumes normally after reconciliation.
+			h.ok(engine.ResolveFlagAsOwner(ctx(), m.Person, "board-"+other, other, "Other answer", m.Person))
+			beforeRetry, err := h.store.Load(ctx())
+			if err != nil {
+				t.Fatal(err)
+			}
+			replay, err := engine.AnswerSlackAsk(ctx(), m.Person, m.FlagID, m.OwnedSeq, slackAnswer, askPrincipal)
+			if absent {
+				wantCode(t, err, flow.CodeConflict)
+			} else if err != nil || !replay.Duplicate {
+				t.Fatal("verified Slack replay failed", replay, err)
+			}
+			h.ok(engine.ResolveFlagAsOwner(ctx(), m.Person, "board-"+other, other, "Other answer", m.Person))
+			afterRetry, err := h.store.Load(ctx())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(beforeRetry, afterRetry) {
+				t.Fatal("late retries wrote events")
+			}
+			counts := map[string]int{}
+			for _, ev := range afterRetry {
+				if ev.Type == flow.EvFlagResolved {
+					flagID, _ := proposalData(t, ev)["flag_id"].(string)
+					counts[flagID]++
+				}
+			}
+			if counts[m.FlagID] != 1 || counts[other] != 1 {
+				t.Fatal("expected exactly one resolution per target", counts)
+			}
+		})
+	}
+}

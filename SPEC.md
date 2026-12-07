@@ -1111,11 +1111,12 @@ verified answer/actor/audit redelivery with zero new events; mismatched replays 
 same worker deadline, uncancelled commit, neutral uncertain reply and reconciliation fence as approvals.
 
 Modal metadata is a cryptographically random handle bound to span, team, user and DM coordinates in a
-mutex-guarded in-memory table, limited to 128 entries and a 15-minute lifetime. Handles are never event
-store data. Expired, unknown and post-restart handles refuse with zero events; submitted handles remain
-until expiry to support verified redelivery. Failed modal opens release their handles. At capacity,
-opening refuses. Item-level approve asks cannot be answered as free text: eligible pinned plan/amend
-asks use Approve. Reply asks also remain outside this flow.
+mutex-guarded in-memory table, limited to 128 entries total and four per Slack team/user pair,
+with a 15-minute lifetime. Handles are never event store data. Expired, unknown and post-restart
+handles refuse with zero events; submitted handles remain until expiry to support verified redelivery
+and count toward both limits. Failed modal opens release their handles. At either limit, opening
+refuses without evicting existing handles. Item-level approve asks cannot be answered as free text:
+eligible pinned plan/amend asks use Approve. Reply asks also remain outside this flow.
 Release sign-off stays board/CLI-only; merge asks stay board/GitHub-only and review asks stay on GitHub.
 Plan/amend declines and tier/decision overrides require the board/CLI. A notifier sharing the Slack
 app may act only as a poster: Metronome owns interactivity and events on its Socket Mode receiver.

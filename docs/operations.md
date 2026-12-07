@@ -41,15 +41,24 @@ the loop from configuration does not remove events already written.
 (including explicit zero). Button removal from an open but ineligible ask records `op: disable`.
 Binaries that predate these fields or operations cannot replay the newer receipts; the previous
 strict field decoder fails startup with `invalid Slack receipt payload fields` after the first
-unsupported actionable post. Disabling Slack does not remove receipts already in the log.
+unsupported actionable post.
+
+Answer receipts extend this forward-only boundary: an actionable `slack_ask_message` post with
+`action: "answer"` and `recipient_id` has zero/omitted plan and amend revisions and no `tier` field.
+The I144.1 binary rejects this post during replay with `invalid Slack ask action receipt`.
+The boundary is crossed when the Answer button is posted, before anyone submits an answer.
+An `op: "disable"` receipt for an answer-owner span is also forward-only: I144.1 does not
+support disabling that span. Disable records carry no action metadata and follow ownership-span
+validation, rather than producing the action-validation error themselves.
+Disabling Slack, removing buttons or replacing the executable does not make an existing log compatible.
 
 Back up before upgrading and before the first actionable receipt. Rehearse the new receipt and
 rollback boundary on a disposable database copy using the actual older binary. To roll back,
-stop the upgraded service, restore a compatible backup from before the unsupported receipts,
-then start the older binary. This loses all writes after the backup. Verify readiness and board
+stop the upgraded service and all writers, restore a compatible backup from before the unsupported
+receipts, then start the older binary. This loses all writes after the backup. Verify readiness and board
 state before reopening traffic. Never rewrite receipt events or run both versions against the
-same live log. See [Slack approval recovery](slack.md#decisions-in-slack) for a temporary write
-pause following an uncertain approval. The next write automatically reconciles the stored batch
+same live log. See [Slack decision recovery](slack.md#decisions-in-slack) for a temporary write
+pause following an uncertain approval or answer. The next write automatically reconciles the stored batch
 and resumes once history can be read and validated; no Slack re-click or restart is required.
 Failed reads or unexpected history keep writes fenced.
 

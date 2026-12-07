@@ -250,11 +250,12 @@ syntax such as `<!channel>`. Submitted answers never appear in DM close edits, e
 logs. Closing edits remove buttons and show only status and attribution.
 
 The modal's `private_metadata` is an opaque random handle, bound to owner span, team, user and DM
-coordinates in memory. The mutex-guarded table holds at most 128 handles for 15 minutes each. Expired
-entries are reclaimed; a full table refuses new opens, and a failed `views.open` releases its handle.
+coordinates in memory. The mutex-guarded table holds at most 128 handles total and four per
+Slack team/user pair, for 15 minutes each. Expired entries are reclaimed; reaching either limit
+refuses new opens without evicting existing handles, and a failed `views.open` releases its handle.
 Handles are never persisted. Unknown, expired and post-restart submissions refuse with zero events;
 use the original eligible button to open a fresh modal. Submitted handles remain until expiry so
-redelivery can reach the engine's exact replay check.
+redelivery can reach the engine's exact replay check; they count toward both limits.
 
 Success records the board's `flag_resolved` command with owner and direct `via: slack`, `slack_team_id`
 and `slack_user_id` audit. Ordinary board/CLI answers and proposal-confirmation effects keep their
@@ -276,6 +277,10 @@ buttonless; existing DMs never gain buttons later.
 
 A custom notifier may share this Slack app only as a **poster**. Metronome owns interactivity and
 events through its Socket Mode receiver; do not install another interaction receiver for the shared app.
+
+Before enabling Answer buttons, take a compatible backup and review the
+[forward-only answer receipt and rollback boundary](operations.md#staging-and-rolling-back-runtime-loop-management).
+Posting the first actionable Answer DM crosses that boundary even without a submission.
 
 Before rollout, perform a manual real-workspace check: record sanitized `slack check` diagnostics,
 verify eligible plan and amend disclosures and buttons, approve each and confirm its durable result and
