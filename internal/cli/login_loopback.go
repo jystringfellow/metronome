@@ -10,7 +10,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
@@ -40,6 +43,10 @@ auth.idp_hint forwards kc_idp_hint for Keycloak /realms/<realm> issuers; other i
 require auth.idp_hint_param (for example domain_hint). No hint is sent when unset.
 Configured offline_access is preserved for CLI code flow, omitted for board requests.
 `
+
+func loginSignalContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+}
 
 // loopbackLogin returns a safe fallback reason only before browser launch succeeds.
 // Once launched, denial, cancellation and verification failures end this sign-in.

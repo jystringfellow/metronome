@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -253,7 +252,7 @@ func (c *credentials) token(ctx context.Context, server string) (string, error) 
 }
 
 func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	ctx, stop := loginSignalContext(ctx)
 	defer stop()
 	if !logout && (slices.Contains(args, "--help") || slices.Contains(args, "-h")) {
 		fmt.Fprint(a.out, loginHelp)
