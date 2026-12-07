@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,8 @@ func TestRenameRepoAuthorizationValidationAndReplay(t *testing.T) {
 	if h.eng.LastSeq() != 0 {
 		t.Fatal("refusal wrote events")
 	}
+	h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "", "default", []string{"old/app"}))
+	setupSeq := h.eng.LastSeq()
 	original := h.ok(h.eng.RenameRepo(ctx(), "operator", "rename", "old/app", "Acme/NewApp"))
 	if len(original.Events) != 1 || original.Events[0].Type != flow.EvRepoRenamed {
 		t.Fatal(original)
@@ -41,7 +44,7 @@ func TestRenameRepoAuthorizationValidationAndReplay(t *testing.T) {
 	if !flow.KnownEventType(flow.EvRepoRenamed) {
 		t.Fatal("event unknown")
 	}
-	if got, _ := h.eng.Transitions("default", 0, 100); len(got) != 0 {
+	if got, _ := h.eng.Transitions("default", setupSeq, 100); len(got) != 0 {
 		t.Fatal(got)
 	}
 	if !h.ok(h.eng.RenameRepo(ctx(), "operator", "rename", "old/app", "Acme/NewApp")).Duplicate {
@@ -60,7 +63,7 @@ func TestRenameRepoAuthorizationValidationAndReplay(t *testing.T) {
 	h.ok(h.eng.TickRequest(ctx(), "tick"))
 	_, err = h.eng.RenameRepo(ctx(), "operator", "tick", "other/app", "next/app")
 	wantCode(t, err, flow.CodeConflict)
-	h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "repos", "default", []string{"taken/app"}))
+	h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "repos", "default", []string{"taken/app", "other/app", "Acme/NewApp"}))
 	_, err = h.eng.RenameRepo(ctx(), "operator", "repos", "other/app", "next/app")
 	wantCode(t, err, flow.CodeConflict)
 	_, err = h.eng.RenameRepo(ctx(), "operator", "", "other/app", "TAKEN/APP")
@@ -144,6 +147,7 @@ func TestRenameCanonicalPlanningAndForkClaim(t *testing.T) {
 			h := newHarness(t, func(c *flow.Config) { c.Forks = map[string]string{"acme/newapp": "fork/app"} })
 			h.ok(h.eng.IntakeBacklog(ctx(), "pat", "", "default", []flow.BacklogItem{{Ref: "old/app#1", Title: "Export", Owner: "pat"}}))
 			h.ok(h.eng.RenameRepo(ctx(), "operator", "", "old/app", "Acme/NewApp"))
+			h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "", "default", []string{"fork/app"}))
 			h.ok(h.eng.RenameRepo(ctx(), "operator", "", "fork/app", "Fork/NewApp"))
 			repos := []string{"old/app", "ACME/NEWAPP"}
 			h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "", "default", repos))
@@ -184,8 +188,6 @@ func TestRenameCanonicalPollerPreservesApprovalAndMergeHold(t *testing.T) {
 	h.ok(h.eng.RenameRepo(ctx(), "operator", "", "acme/app", "Acme/NewApp"))
 	before := mergeHoldView(h)
 	for _, repo := range []string{"acme/app", "acme/newapp", "ACME/NEWAPP"} {
-		_, err := h.eng.PROpened(ctx(), "github", "", "I3.1", repo, 3, hold.HeadSHA)
-		wantCode(t, err, flow.CodeConflict)
 		h.ok(h.eng.MergeReadiness(ctx(), "github", "", "I3.1", repo, 3, hold.HeadSHA, "", true, ""))
 		next := hold
 		next.Repo = repo
@@ -259,7 +261,6 @@ func TestRenameCanonicalAmendProposals(t *testing.T) {
 				t.Fatal("mutated patch")
 			}
 			if !token {
-				// Owner-proposed amends can be replaced through the hand proposal path.
 				h.ok(h.eng.ProposePlan(ctx(), "pat", "", "I1", patch, "sam"))
 				if h.item("I1").Amend.Patch[0].Repo != "Acme/NewApp" {
 					t.Fatal("hand amend lost canonical repo")
@@ -351,7 +352,6 @@ func TestRenameCanonicalSourcesAndPublisher(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.ok(h.eng.RenameRepo(ctx(), "operator", "", "old/app", "Acme/NewApp"))
-	// The stored-source revision fences a worker holding the pre-rename definition.
 	_, err = h.eng.AdoptSourceItems(flow.WithLoopRevision(ctx(), "default", "beta", oldSource.Revision), "operator", "", "default", "beta", []string{"old/app#2"}, items, false)
 	wantCode(t, err, flow.CodeConflict)
 	source, err := h.eng.PrecheckSourceAdoption(ctx(), "operator", "", "default", "beta", []string{"ACME/NEWAPP#2"})
@@ -403,6 +403,7 @@ func TestRenameRequestReplayRunTokenLifetime(t *testing.T) {
 				t.Fatal(err)
 			}
 			scoped := flow.WithRunGrant(ctx(), grant)
+			h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "", "default", []string{"old/app"}))
 			h.ok(h.eng.RenameRepo(ctx(), "operator", "rename", "old/app", "Acme/NewApp"))
 			switch state {
 			case "expired":
@@ -433,6 +434,7 @@ func TestRenameDestinationIgnoresNonGitHubRefs(t *testing.T) {
 		t.Run(ref, func(t *testing.T) {
 			h := newHarness(t, nil)
 			h.ok(h.eng.IntakeBacklog(ctx(), "pat", "", "default", []flow.BacklogItem{{Ref: ref, Title: "Export", Owner: "pat"}}))
+			h.ok(h.eng.SetWorkstreamRepos(ctx(), "operator", "", "default", []string{"old/app"}))
 			_, err := h.eng.RenameRepo(ctx(), "operator", "", "old/app", "Acme/NewApp")
 			if ref == "ACME/NewApp#7" {
 				wantCode(t, err, flow.CodeConflict)
@@ -443,5 +445,160 @@ func TestRenameDestinationIgnoresNonGitHubRefs(t *testing.T) {
 				t.Fatal("unrelated reference changed")
 			}
 		})
+	}
+}
+
+func TestRenameCanonicalPROpenedPreservesEvidence(t *testing.T) {
+	h := newHarness(t, nil)
+	a := adoption()
+	a.Number = 1
+	h.ok(h.eng.AdoptPR(ctx(), "github", "", a))
+	h.clock.advance(time.Second)
+	a.Number, a.Branch = 2, "second"
+	h.ok(h.eng.AdoptPR(ctx(), "github", "", a))
+	on := true
+	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{LandOlderFirst: &on}))
+	h.ok(h.eng.SetMergeHold(ctx(), "github", "", "I2.1", flow.MergeHold{Repo: a.Repo, PRNumber: 2, HeadSHA: a.HeadSHA, WaitsOnPR: 1, WaitsOnSlice: "I1.1", Reason: "overlap"}))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", "I2.1", a.HeadSHA, true))
+	h.ok(h.eng.ReadyForReview(ctx(), "github", "", "I2.1"))
+	h.ok(h.eng.ReviewCommandsTracked(ctx(), "github", "", "I2.1", a.Repo, 2))
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest("I2.1", 0, "Exports records")))
+	h.ok(h.eng.RenameRepo(ctx(), "operator", "", a.Repo, "Acme/NewApp"))
+	before := h.slice("I2.1")
+	if before.MergeHold == nil || before.CommandTracking == nil || len(before.PendingCriteriaSync) == 0 {
+		t.Fatal("missing evidence in fixture")
+	}
+	for _, repo := range []string{"acme/app", "ACME/NEWAPP"} {
+		result := h.ok(h.eng.PROpened(ctx(), "github", "", "I2.1", repo, 2, a.HeadSHA))
+		after := h.slice("I2.1")
+		if len(result.Events) == 0 || after.PR.Repo != "Acme/NewApp" || !reflect.DeepEqual(after.MergeHold, before.MergeHold) || !reflect.DeepEqual(after.CommandTracking, before.CommandTracking) || !reflect.DeepEqual(after.PendingCriteriaSync, before.PendingCriteriaSync) {
+			t.Fatal("alias replaced PR evidence", after)
+		}
+	}
+}
+
+func TestRenameCanonicalSourceWrites(t *testing.T) {
+	policy, err := (instance.Config{Connectors: []instance.Connector{{Name: "issues", Kind: "github", Instance: "hosted", Repos: []string{"old/app", "Acme/NewApp"}, Projects: []string{"acme/3"}}}}).LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(c *flow.Config) { c.Loops = policy })
+	params := map[string]string{"repo": "old/app", "project": "acme/3"}
+	h.ok(h.eng.AddSource(ctx(), "operator", "", "default", flow.SourceSpec{Name: "initial", Command: "issues", Params: params}))
+	h.ok(h.eng.RenameRepo(ctx(), "operator", "", "old/app", "Acme/NewApp"))
+	for i, repo := range []string{"old/app", "ACME/NEWAPP"} {
+		input := map[string]string{"repo": repo, "project": "acme/3"}
+		name := fmt.Sprintf("source%d", i)
+		result := h.ok(h.eng.AddSource(ctx(), "operator", "", "default", flow.SourceSpec{Name: name, Command: "issues", Params: input}))
+		if len(result.Events) != 1 {
+			t.Fatal(result)
+		}
+		var payload struct {
+			Params        map[string]string
+			Target        string
+			PublishTarget string `json:"publish_target"`
+		}
+		if err := json.Unmarshal(result.Events[0].Data, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Params["repo"] != "Acme/NewApp" || payload.Params["project"] != "acme/3" || !strings.HasPrefix(payload.Target, "github acme/newapp ") {
+			t.Fatal(payload)
+		}
+		if input["repo"] != repo || params["repo"] != "old/app" {
+			t.Fatal("caller map mutated")
+		}
+		var old *flow.StoredSource
+		h.eng.View(func(s *flow.State) { old = s.Workstreams["default"].Sources[name] })
+		input["project"] = "acme/3"
+		result = h.ok(h.eng.SetSource(ctx(), "operator", "", "default", name, flow.SourcePatch{Params: &input}))
+		if len(result.Events) != 0 {
+			t.Fatal("equivalent alias wrote an event", result)
+		}
+		every := "2m"
+		result = h.ok(h.eng.SetSource(ctx(), "operator", "", "default", name, flow.SourcePatch{Params: &input, Every: &every}))
+		if len(result.Events) != 1 || old.Every != "5m" || old.Params["repo"] != "Acme/NewApp" || input["repo"] != repo {
+			t.Fatal("patch changed previous map", result, old)
+		}
+		h.eng.View(func(s *flow.State) {
+			src := s.Workstreams["default"].Sources[name]
+			if src.Params["repo"] != "Acme/NewApp" || src.Params["project"] != "acme/3" || src.Every != "2m" || !strings.HasPrefix(src.Target, "github acme/newapp ") {
+				t.Fatal(src)
+			}
+		})
+	}
+}
+
+func TestRenameSourceWritesRetainConnectorAuthorization(t *testing.T) {
+	policy, err := (instance.Config{Connectors: []instance.Connector{{Name: "issues", Kind: "github", Instance: "hosted", Repos: []string{"old/app"}}}}).LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(c *flow.Config) { c.Loops = policy })
+	spec := flow.SourceSpec{Name: "initial", Command: "issues", Params: map[string]string{"repo": "old/app"}}
+	h.ok(h.eng.AddSource(ctx(), "operator", "", "default", spec))
+	h.ok(h.eng.RenameRepo(ctx(), "operator", "", "old/app", "Acme/NewApp"))
+	before := h.eng.LastSeq()
+	spec.Name = "new"
+	_, err = h.eng.AddSource(ctx(), "operator", "", "default", spec)
+	wantCode(t, err, flow.CodeInvalid)
+	patch := map[string]string{"repo": "old/app"}
+	_, err = h.eng.SetSource(ctx(), "operator", "", "default", "initial", flow.SourcePatch{Params: &patch})
+	wantCode(t, err, flow.CodeInvalid)
+	if h.eng.LastSeq() != before || spec.Params["repo"] != "old/app" || patch["repo"] != "old/app" {
+		t.Fatal("refused source write changed state")
+	}
+}
+
+func TestRenameDroppedPRObservationAndRetry(t *testing.T) {
+	for _, observedBefore := range []bool{false, true} {
+		t.Run(fmt.Sprint(observedBefore), func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.ok(h.eng.AdoptPR(ctx(), "github", "", adoption()))
+			h.ok(h.eng.DropSlice(ctx(), "pat", "", "I1.1", "Refile"))
+			req := flow.DroppedPRObservation{SliceID: "I1.1", Repo: "acme/app", Number: 12}
+			var first flow.Result
+			if observedBefore {
+				first = h.ok(h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req))
+			}
+			h.ok(h.eng.RenameRepo(ctx(), "operator", "", "acme/app", "Acme/NewApp"))
+			if !observedBefore {
+				first = h.ok(h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req))
+			}
+			before := h.slice("I1.1")
+			if before.DroppedPRMerged == nil || before.DroppedPRMerged.Repo != "Acme/NewApp" || before.PR.Repo != "Acme/NewApp" {
+				t.Fatal(before)
+			}
+			if !observedBefore {
+				var payload struct {
+					DroppedPR *flow.DroppedPRObservation `json:"dropped_pr"`
+				}
+				if err := json.Unmarshal(first.Events[0].Data, &payload); err != nil || payload.DroppedPR == nil || payload.DroppedPR.Repo != "Acme/NewApp" {
+					t.Fatal(payload, err)
+				}
+			}
+			h.eng = h.reload()
+			seq := h.eng.LastSeq()
+			retry := h.ok(h.eng.DroppedPRMerged(ctx(), "operator", flow.DroppedPRMergedID(req), req))
+			if !retry.Duplicate || !reflect.DeepEqual(retry.Events, first.Events) || h.eng.LastSeq() != seq {
+				t.Fatal(retry)
+			}
+			wrong := req
+			wrong.Number++
+			_, err := h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), wrong)
+			wantCode(t, err, flow.CodeConflict)
+			mixed := req
+			mixed.Repo = "ACME/NEWAPP"
+			_, err = h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), mixed)
+			wantCode(t, err, flow.CodeConflict)
+		})
+	}
+	h := newHarness(t, nil)
+	h.ok(h.eng.AdoptPR(ctx(), "github", "", adoption()))
+	h.ok(h.eng.DropSlice(ctx(), "pat", "", "I1.1", "Refile"))
+	h.ok(h.eng.RenameRepo(ctx(), "operator", "", "acme/app", "Acme/NewApp"))
+	req := flow.DroppedPRObservation{SliceID: "I1.1", Repo: "ACME/NEWAPP", Number: 12}
+	h.ok(h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req))
+	if h.slice("I1.1").DroppedPRMerged.Repo != "Acme/NewApp" {
+		t.Fatal("mixed-case observation was not canonical")
 	}
 }

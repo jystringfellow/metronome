@@ -153,6 +153,10 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	if sl.DroppedPRMerged != nil {
+		observed := *sl.DroppedPRMerged
+		sl.DroppedPRMerged = &observed
+	}
 	sl.Criteria = slices.Clone(sl.Criteria)
 	sl.CriteriaMetadata = sl.CriteriaMetadata.Clone()
 	sl.PendingCriteriaSync = clonePendingCriteria(sl.PendingCriteriaSync)

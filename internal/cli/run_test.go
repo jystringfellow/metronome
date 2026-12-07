@@ -631,7 +631,12 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	if decodeBrief(t, seen.Brief)["claim"]["run_as"] != identity {
 		t.Fatal(seen.Brief)
 	}
-	if !reflect.DeepEqual(decodeBrief(t, seen.Brief), decodeBrief(t, want)) || seen.Brief != want {
+	issued, live := decodeBrief(t, seen.Brief), decodeBrief(t, want)
+	if issued["slice"]["status"] != "running" || live["slice"]["status"] != "submitted" {
+		t.Fatal(issued, live)
+	}
+	live["slice"]["status"] = issued["slice"]["status"]
+	if !reflect.DeepEqual(issued, live) {
 		t.Fatalf("brief = %s, want %s", seen.Brief, want)
 	}
 }

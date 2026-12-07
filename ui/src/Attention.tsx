@@ -16,7 +16,7 @@ export function attentionRows(board: Board, lookup: Lookup, now: number): Attent
   }
   for (const ask of board.flags) {
     const slice = lookup.slices.get(ask.subject.id);
-    if (ask.ask === 'merge' && slice?.merge_hold) continue;
+    if (slice?.status === 'dropped' || ask.ask === 'merge' && slice?.merge_hold) continue;
     const item = subjectItem(ask.subject, lookup);
     const pr = (ask.ask === 'merge' || ask.ask === 'review' || ask.ask === 'reply') && slice?.pr;
     const readiness = ask.ask === 'merge' ? (ask.criteria_out_of_date ? criteriaAskText(ask) : 'ready to merge') :
@@ -25,11 +25,12 @@ export function attentionRows(board: Board, lookup: Lookup, now: number): Attent
     add(item, `flag:${ask.id}`, 'ask', pr ? `${ask.owner} · ${ask.subject.id} ${readiness} ${pr.repo}#${pr.number}` : `${ask.owner} · ${ask.id} needs ${action}`);
   }
   for (const run of [...board.runs, ...(board.plan_runs ?? []), ...(board.release_runs ?? [])]) {
+    if (lookup.slices.get(run.slice_id)?.status === 'dropped') continue;
     const { state } = leaseState(run, now, board.lease_seconds);
     if (state) add(lookup.items.get(run.item_id || lookup.slices.get(run.slice_id)?.item_id), `lease:${run.id}`, 'lease',
       `${run.id} · ${state === 'lease-expired' ? 'stale lease' : 'lease expiring soon'}`);
   }
-  for (const slice of board.slices.filter(slice => slice.status !== 'merged')) {
+  for (const slice of board.slices.filter(slice => !['merged', 'dropped'].includes(slice.status))) {
     if (slice.status === 'stalled' || slice.rework || slice.pr?.checks_recorded && !slice.pr.checks_green) {
       add(lookup.items.get(slice.item_id), `slice:${slice.id}`, 'slice', `${slice.id} · ${slice.status === 'stalled' ? 'stalled' : slice.rework ? 'rework' : 'checks failed'}`);
     }

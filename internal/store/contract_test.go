@@ -732,6 +732,12 @@ func contractRepoRenameReplay(t *testing.T, factory storeFactory) {
 	var gen int
 	eng.View(func(s *flow.State) { gen = s.Slices["I3.1"].ReviewHoldGen })
 	must(eng.RecordReviewHold(ctx, "github", "", flow.RecordReviewHoldRequest{ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: "I3.1", Repo: "old/app", Number: 7, Head: "abc", Gen: gen}, Kind: flow.ReviewHoldUnknown, Reason: "review activity incomplete"}))
+	dropped := adoption
+	dropped.Number, dropped.Branch = 8, "dropped"
+	must(eng.AdoptPR(ctx, "github", "", dropped))
+	must(eng.DropSlice(ctx, "pat", "", "I4.1", "Refile"))
+	observation := flow.DroppedPRObservation{SliceID: "I4.1", Repo: "old/app", Number: 8}
+	originalObservation := must(eng.DroppedPRMerged(ctx, "operator", flow.DroppedPRMergedID(observation), observation))
 	must(eng.RenameRepo(ctx, "operator", "rename", "old/app", "Middle/App"))
 	must(eng.RenameRepo(ctx, "operator", "chain", "middle/app", "Acme/NewApp"))
 	checkpoint := func() {
@@ -753,6 +759,16 @@ func contractRepoRenameReplay(t *testing.T, factory storeFactory) {
 				}
 			}
 		})
+		retry := must(eng.DroppedPRMerged(ctx, "operator", flow.DroppedPRMergedID(observation), observation))
+		if !retry.Duplicate || !reflect.DeepEqual(retry.Events, originalObservation.Events) {
+			t.Fatal("dropped observation retry changed after restart", retry)
+		}
+		eng.View(func(s *flow.State) {
+			sl := s.Slices["I4.1"]
+			if sl.DroppedPRMerged == nil || sl.DroppedPRMerged.Repo != "Acme/NewApp" || sl.PR.Repo != "Acme/NewApp" {
+				t.Fatal("dropped PR identity changed across restart", sl)
+			}
+		})
 		if !reflect.DeepEqual(events, eng.EventsAfter(0, 10000)) {
 			t.Fatal("event history changed across replay")
 		}
@@ -761,7 +777,19 @@ func contractRepoRenameReplay(t *testing.T, factory storeFactory) {
 		}
 	}
 	checkpoint()
-	for _, repo := range []string{"old/app", "ACME/NEWAPP"} {
+	for i, repo := range []string{"old/app", "ACME/NEWAPP"} {
+		params := map[string]string{"repo": repo}
+		name := []string{"alias", "destination"}[i]
+		must(eng.AddSource(ctx, "operator", "", "default", flow.SourceSpec{Name: name, Command: "rename-pair", Params: params}))
+		must(eng.SetSource(ctx, "operator", "", "default", "issues", flow.SourcePatch{Params: &params}))
+		eng.View(func(s *flow.State) {
+			for _, source := range []string{name, "issues"} {
+				src := s.Workstreams["default"].Sources[source]
+				if src.Params["repo"] != "Acme/NewApp" || !strings.HasPrefix(src.Target, "github acme/newapp ") {
+					t.Fatal("post-restart source write lost canonical identity", src)
+				}
+			}
+		})
 		must(eng.IntakeSource(ctx, "pat", "", "default", "issues", []flow.BacklogItem{{Ref: repo + "#1", Title: "Export", Owner: "pat"}, {Ref: repo + "#2", Title: "Guide", Owner: "pat", After: []string{repo + "#1"}}}))
 		must(eng.PROpened(ctx, "github", "", "I3.1", repo, 7, "abc"))
 		must(eng.ChecksCompleted(ctx, "github", "", "I3.1", "abc", true))
@@ -770,7 +798,7 @@ func contractRepoRenameReplay(t *testing.T, factory storeFactory) {
 			t.Fatal("duplicate adoption wrote events")
 		}
 		eng.View(func(s *flow.State) {
-			if len(s.Items) != 3 || s.Items["I1"].Ref != "Acme/NewApp#1" {
+			if len(s.Items) != 4 || s.Items["I1"].Ref != "Acme/NewApp#1" {
 				t.Fatal("post-restart intake duplicated identity")
 			}
 			sl := s.Slices["I3.1"]

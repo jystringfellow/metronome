@@ -3,14 +3,14 @@ package flow
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// This walker is deliberately independent of the production inventory. Exemptions
-// name authored/opaque fields, never a whole item, source, slice or run subtree.
 func walkRenameStrings(v reflect.Value, path string, field func(string, string)) {
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Interface:
@@ -65,7 +65,7 @@ func TestRenameStructuredStateInventory(t *testing.T) {
 	deps := func() []ItemDependency { return []ItemDependency{{Ref: ref, ItemID: "I1", Workstream: "default"}} }
 	s.Items["I1"] = &Item{ID: "I1", Workstream: "default", Status: ItemExecuting, Ref: ref, Title: from, Intent: from, Details: from, Criteria: []string{from}, PRs: []string{ref}, PRObserved: []PRObservation{{Ref: ref, State: "OPEN"}}, After: []string{ref}, Dependencies: deps(), PlannedSlices: []SliceSpec{spec()}, Proposal: []SliceSpec{spec()}, Amend: &PlanAmend{Patch: []SliceSpec{spec()}}, SourceTarget: target, SourceTargetID: SourceTargetID(target), Slices: []string{"I1.1"}}
 	s.byRef[ref] = "I1"
-	s.Slices["I1.1"] = &Slice{ID: "I1.1", ItemID: "I1", Workstream: "default", Status: SlicePROpen, Repo: from, PushRepo: from, Notes: from, Criteria: []string{from}, PR: &PR{Repo: from, Number: 7, HeadSHA: "abc", ApprovedSHA: "abc", ApprovedBy: "rev"}, Adopted: &AdoptedPR{Repo: from, Number: 7}, AfterItems: []string{ref}, WaitsOnItems: []string{ref}, ItemDependencies: deps(), CommandTracking: &CommandTracking{Repo: from, Number: 7}, ReviewCommands: []RecordedCommand{{Repo: from, Number: 7, HistoryCommand: HistoryCommand{URL: "https://github.com/acme/app/pull/7", Text: from}}}, ReviewOverflowPR: &HistoryPR{Repo: from, Number: 7}, PendingReplies: []PendingReplies{{Repo: from, Number: 7}}, PendingCriteriaSync: []PendingCriteriaSync{{Repo: from, Number: 7}}, ReviewHold: &ReviewHold{Repo: from, Number: 7, Head: "abc", Kind: ReviewHoldThreads, Threads: []HeldThread{{ID: "thread", URL: "https://github.com/acme/app/pull/7"}}}, MergeHold: &MergeHold{Repo: from, PRNumber: 7, HeadSHA: "abc", HeldAt: now, ExpiresAt: now.Add(time.Hour)}, mergeHoldHandoff: &MergeHold{Repo: from}, ReviewComments: []ReviewComment{{URL: "https://github.com/acme/app/pull/7", Text: from}}}
+	s.Slices["I1.1"] = &Slice{ID: "I1.1", ItemID: "I1", Workstream: "default", Status: SlicePROpen, Repo: from, PushRepo: from, Notes: from, Criteria: []string{from}, DroppedPRMerged: &DroppedPRObservation{SliceID: "I1.1", Repo: from, Number: 7}, PR: &PR{Repo: from, Number: 7, HeadSHA: "abc", ApprovedSHA: "abc", ApprovedBy: "rev"}, Adopted: &AdoptedPR{Repo: from, Number: 7}, AfterItems: []string{ref}, WaitsOnItems: []string{ref}, ItemDependencies: deps(), CommandTracking: &CommandTracking{Repo: from, Number: 7}, ReviewCommands: []RecordedCommand{{Repo: from, Number: 7, HistoryCommand: HistoryCommand{URL: "https://github.com/acme/app/pull/7", Text: from}}}, ReviewOverflowPR: &HistoryPR{Repo: from, Number: 7}, PendingReplies: []PendingReplies{{Repo: from, Number: 7}}, PendingCriteriaSync: []PendingCriteriaSync{{Repo: from, Number: 7}}, ReviewHold: &ReviewHold{Repo: from, Number: 7, Head: "abc", Kind: ReviewHoldThreads, Threads: []HeldThread{{ID: "thread", URL: "https://github.com/acme/app/pull/7"}}}, MergeHold: &MergeHold{Repo: from, PRNumber: 7, HeadSHA: "abc", HeldAt: now, ExpiresAt: now.Add(time.Hour)}, mergeHoldHandoff: &MergeHold{Repo: from}, ReviewComments: []ReviewComment{{URL: "https://github.com/acme/app/pull/7", Text: from}}}
 	s.Runs["R1"] = &Run{ID: "R1", Closed: true, History: SliceHistory{PR: &HistoryPR{Repo: from}, reviewScope: &ReviewScope{Repo: from}, Asks: []HistoryAsk{{Question: from, Answer: from}}, ReviewCommands: []HistoryCommand{{URL: "https://github.com/acme/app/pull/7", Text: from}}, ReviewComments: []ReviewComment{{URL: "https://github.com/acme/app/pull/7", Text: from}}}, PlanHistory: PlanHistory{Baseline: []BaselineSlice{{SliceSpec: spec()}}, Asks: []HistoryAsk{{Question: from}}}}
 	s.Flags["F1"] = &Flag{ID: "F1", Closed: true, Question: from, Answer: from}
 	params := map[string]string{"repo": from, "project": "acme/3"}
@@ -96,8 +96,6 @@ func TestRenameStructuredStateInventory(t *testing.T) {
 				return true
 			}
 		}
-		// Explicit authored paths keep this independent audit from hiding new
-		// structured fields with an accidentally matching name.
 		for _, p := range []string{
 			"State.Items[I1].Title", "State.Items[I1].Intent", "State.Items[I1].Details", "State.Items[I1].Criteria[0]",
 			"State.Items[I1].PlannedSlices[0].Notes", "State.Items[I1].PlannedSlices[0].Criteria[0]",
@@ -167,7 +165,7 @@ func TestRenameStructuredStateInventory(t *testing.T) {
 	if cursor.Seq != 4 || string(cursor.State) != `{"ref":"acme/app#7"}` {
 		t.Fatal("cursor changed")
 	}
-	if _, ok := s.seen[oldEvent.ID]; !ok || !reflect.DeepEqual(oldEvent.Data, json.RawMessage(`{"repo":"acme/app"}`)) {
+	if _, ok := s.seen[oldEvent.ID]; !ok || !reflect.DeepEqual(s.lastEvent, res.Events[len(res.Events)-1]) {
 		t.Fatal("historical identity changed")
 	}
 	for _, r := range []string{ref, "ACME/NEWAPP#7"} {
@@ -217,6 +215,7 @@ func TestRenameDestinationOccupancy(t *testing.T) {
 				t.Fatal(err)
 			}
 			seed(eng.state)
+			eng.state.Workstreams["default"].Repos = []string{"old/app"}
 			_, err = eng.RenameRepo(t.Context(), "operator", "", "old/app", "TAKEN/APP")
 			if CodeOf(err) != CodeConflict {
 				t.Fatal(err)
@@ -251,5 +250,372 @@ func TestRenameRequestReplayGroup(t *testing.T) {
 	_, err = eng.TickRequest(t.Context(), "group")
 	if CodeOf(err) != CodeConflict {
 		t.Fatal(err)
+	}
+}
+
+func renameStringFields(root reflect.Type) []string {
+	var fields []string
+	active := map[reflect.Type]bool{}
+	var walk func(reflect.Type, string)
+	walk = func(typ reflect.Type, path string) {
+		if typ == reflect.TypeOf(time.Time{}) {
+			return
+		}
+		switch typ.Kind() {
+		case reflect.Pointer:
+			walk(typ.Elem(), path)
+		case reflect.Struct:
+			if path != "" {
+				fields = append(fields, path+"{struct}")
+			}
+			if active[typ] {
+				return
+			}
+			active[typ] = true
+			for i := 0; i < typ.NumField(); i++ {
+				f := typ.Field(i)
+				walk(f.Type, typ.Name()+"."+f.Name)
+			}
+			delete(active, typ)
+		case reflect.Map:
+			walk(typ.Key(), path+"{key}")
+			walk(typ.Elem(), path+"{value}")
+		case reflect.Slice, reflect.Array:
+			if typ.Elem().Kind() == reflect.Uint8 {
+				fields = append(fields, path+"{bytes}")
+			} else {
+				walk(typ.Elem(), path+"[]")
+			}
+		case reflect.String, reflect.Interface:
+			fields = append(fields, path)
+		}
+	}
+	walk(root, "")
+	slices.Sort(fields)
+	return slices.Compact(fields)
+}
+
+func renameFieldClassification() map[string]string {
+	classes := map[string]string{}
+	for class, fields := range map[string]string{
+		"traverse": `
+			AutoApproval.Gate{struct} BaselineSlice.SliceSpec{struct} CriteriaChange.Target{struct}
+			CriteriaMetadata.CriteriaHistory[]{struct} DispatcherSpec.DispatcherSettings{struct} DispatcherSpec.SourceSpec{struct}
+			Event.Auth{struct} Flag.Subject{struct} Handoff.Previous{value}{struct}
+			Item.Amend{struct} Item.ApprovalOverrides[]{struct} Item.Assignment{struct}
+			Item.AutoApproval{struct} Item.CriteriaMetadata{struct} Item.Decisions[]{struct}
+			Item.Dependencies[]{struct} Item.LastRelease{struct} Item.PRObserved[]{struct}
+			Item.PlannedSlices[]{struct} Item.ProposalDecisions[]{struct} Item.Proposal[]{struct}
+			Item.ReleaseWait{struct} Item.RetiredCriteria{value}{struct} Item.Takeover{struct}
+			Item.withdrawnDecisions[]{struct} PRRouted.Unroutable{struct} PendingCriteriaSync.CriteriaChange{struct}
+			PendingReplies.Comments[]{struct} PendingReplies.Replies[]{struct} PersonSettings.NotifySlack{struct}
+			PlanAmend.Changes[]{struct} PlanAmend.Patch[]{struct} PlanHistory.Asks[]{struct}
+			PlanHistory.Baseline[]{struct} PlanHistory.Changes[]{struct} PlanHistory.Decisions[]{struct}
+			PlanHistory.Handoff{struct} Proposal.Proposer{struct} Proposal.slack{struct}
+			RecordedCommand.HistoryCommand{struct} RegisteredPR.acks{value}{key}{struct} RegisteredPR.acks{value}{value}{struct}
+			RegisteredPR.routed{struct} ReleaseOutcome.ReleaseReport{struct} RetiredCriteria.CriteriaMetadata{struct}
+			ReviewHold.Threads[]{struct} ReviewScope.Settings{struct} Rule.CopiedFrom{struct}
+			RuleMatch.RulePair{struct} Run.ClaimAuth{struct} Run.Dispatcher{struct}
+			Run.History{struct} Run.PlanHistory{struct} Run.ReleaseOutcome{struct}
+			Slice.Adopted{struct} Slice.BranchUpdate{struct} Slice.ChecksRerun{struct}
+			Slice.CommandTracking{struct} Slice.CriteriaMetadata{struct} Slice.DroppedPRMerged{struct}
+			Slice.HoldAsks[]{struct} Slice.ItemDependencies[]{struct} Slice.MergeAsk{struct}
+			Slice.MergeHold{struct} Slice.PR{struct} Slice.PendingCriteriaSync[]{struct}
+			Slice.PendingReplies[]{struct} Slice.ReplyAsks[]{struct} Slice.ReviewAsks[]{struct}
+			Slice.ReviewCommands[]{struct} Slice.ReviewComments[]{struct} Slice.ReviewHold{struct}
+			Slice.ReviewOverflowPR{struct} Slice.ReviewOverflow[]{struct} Slice.keptApproval{struct}
+			Slice.mergeHoldHandoff{struct} SliceHistory.Asks[]{struct} SliceHistory.Decisions[]{struct}
+			SliceHistory.Handoff{struct} SliceHistory.Overflow[]{struct} SliceHistory.PR{struct}
+			SliceHistory.ReviewCommands[]{struct} SliceHistory.ReviewComments[]{struct} SliceHistory.reviewScope{struct}
+			State.Flags{value}{struct} State.Handoffs{value}{struct} State.Items{value}{struct}
+			State.Proposals{value}{struct} State.Publishers{value}{struct} State.Runs{value}{struct}
+			State.Slices{value}{struct} State.Workstreams{value}{struct} State.adoptedFrom{key}{struct}
+			State.defaults{struct} State.lastEvent{struct} State.liveRules{key}{struct}
+			State.personSettings{value}{struct} State.prRegistry{value}{struct} State.rulePending{value}{struct}
+			State.rules{value}{struct} State.seen{value}{struct} State.slackAskOwners{value}[]{struct}
+			State.slackDigests{value}{struct} StoredDispatcher.DispatcherSpec{struct} StoredSource.SourceSpec{struct}
+			Workstream.Dispatchers{value}{struct} Workstream.OwnLimits{struct} Workstream.OwnMerge{struct}
+			Workstream.OwnPlanGate{struct} Workstream.OwnRelease{struct} Workstream.OwnReview{struct}
+			Workstream.Sources{value}{struct} Workstream.defaults{struct} Workstream.stored{struct}
+			WorkstreamDefaults.Limits{struct} WorkstreamDefaults.Merge{struct} WorkstreamDefaults.PlanGate{struct}
+			WorkstreamDefaults.Release{struct} WorkstreamDefaults.Review{struct} settingDefaults.WorkstreamDefaults{struct}
+			settingDefaults.builtInLimits{struct} slackAskOwner.post{struct} storedSettings.limits{struct}
+			storedSettings.merge{struct} storedSettings.planGate{struct} storedSettings.release{struct}
+			storedSettings.review{struct}
+		`,
+
+		"identity": `
+			AdoptedPR.Repo CommandTracking.Repo DroppedPRObservation.Repo HistoryPR.Repo
+			MergeHold.Repo PR.Repo PendingCriteriaSync.Repo PendingReplies.Repo
+			RecordedCommand.Repo ReviewHold.Repo ReviewScope.Repo Slice.PushRepo
+			Slice.Repo SliceSpec.Repo State.repoRenames{value} State.repoTargets{value}
+		`,
+		"lowercase": `
+			RegisteredPR.Repo Workstream.Repos[] State.repoTargets{key}
+		`,
+		"ref": `
+			Item.After[] Item.Ref ItemDependency.Ref RulePair.Ref
+			Slice.AfterItems[] Slice.WaitsOnItems[] SliceSpec.AfterItems[] State.adoptedFrom{value}{key}
+			State.byRef{key}
+		`,
+		"lowercase-ref": `
+			Item.PRs[] PRObservation.Ref PRRouted.PR State.prRegistry{key}
+		`,
+		"target": `
+			Item.SourceTarget State.Publishers{key} StoredSource.PublishTarget StoredSource.Target
+			sourceProvenance.target
+		`,
+		"conditional-repo-parameter": `
+			SourceSpec.Params{value}
+		`,
+		"immutable-or-opaque": `
+			Event.Actor Event.Data{bytes} Event.ID Event.Type
+			EventAuth.Issuer EventAuth.Request EventAuth.RunToken EventAuth.Subject
+			PublisherCursor.State{bytes} State.repoRenames{key} State.seen{key} State.teamNoticeState
+			Proposal.Args{bytes}
+		`,
+		"authored": `
+			CriteriaChange.Criteria[] CriteriaChange.PreviousCriteria[] CriteriaChange.Reason CriteriaMetadata.CriteriaRevisedReason
+			DecisionAnswer.Answer DecisionAnswer.Assumed DecisionAnswer.Question DecisionChange.Answer
+			DecisionChange.Previous DecisionOverride.Answer Flag.Answer Flag.Question
+			Handoff.Note HeadAttempt.Detail HeldThread.URL HistoryAsk.Answer
+			HistoryAsk.Question HistoryCommand.Text HistoryCommand.URL HistoryHandoff.Note
+			Item.Criteria[] Item.Details Item.Intent Item.SendBackReason
+			Item.Title PendingReplies.Footer PlanAmend.Reason PlanDecision.Assumed
+			PlanDecision.Options[] PlanDecision.Question PlanHistory.AmendReason PlanHistory.SendBackReason
+			Proposal.Note Proposal.Reason RegisteredPR.SliceTitle ReleaseReport.Evidence
+			ReleaseReport.Reason ReleaseReport.Summary ReleaseWait.Text RetiredCriteria.Criteria[]
+			ReviewComment.Text ReviewComment.URL ReviewHold.Reason ReviewReply.Note
+			ReviewReply.Reason Slice.Criteria[] Slice.DroppedReason Slice.Notes
+			Slice.Title SliceSpec.Criteria[] SliceSpec.Notes SliceSpec.Title
+			PartialReviewSettings.Command PartialReviewSettings.PRFooter PartialReviewSettings.ReplyFooter ReviewSettings.Command
+			ReviewSettings.PRFooter ReviewSettings.ReplyFooter Run.LastNote
+		`,
+		"metadata": `
+			AdoptedPR.Author AdoptedPR.Branch Assignment.By Assignment.Issuer
+			Assignment.Runner Assignment.Subject AutoApproval.NoticeID AutoApproval.RunID
+			BaselineSlice.ID CommandTracking.Seen[] CriteriaChange.Actor CriteriaChange.EventID
+			CriteriaChange.Origin CriteriaMetadata.CriteriaRevisedBy DecisionAnswer.AnsweredBy DispatcherRef.Name
+			DispatcherRef.Origin DispatcherRef.Workstream DispatcherSettings.Idle DispatcherSettings.MaxIdle
+			DispatcherSettings.PRBase DispatcherSettings.Poll DispatcherSettings.Runner DispatcherSettings.Stage
+			DroppedPRObservation.SliceID Flag.AnsweredBy Flag.Ask Flag.ID
+			Flag.Outcome Flag.Owner Flag.resolution Handoff.By
+			Handoff.From Handoff.ID Handoff.Items[] Handoff.Previous{key}
+			Handoff.To Handoff.Workstream HeadAttempt.BaseSHA HeadAttempt.HeadSHA
+			HeldThread.ID HeldThread.Path HistoryAsk.AnsweredBy HistoryAsk.ID
+			HistoryAsk.Type HistoryCommand.Author HistoryCommand.CommandID HistoryCommand.EntryID
+			HistoryCommand.Kind HistoryHandoff.By HistoryHandoff.ID HistoryPR.HeadSHA
+			Item.Approver Item.ClaimedBy Item.DroppedSlices[] Item.HandProposer
+			Item.HandoffID Item.ID Item.Labels[] Item.LastPlanRunID
+			Item.LastReleaseRun Item.Owner Item.PlanApprovedBy Item.PlanResume
+			Item.PlanRunID Item.PreviousOwner Item.ProposalFlag Item.ProposalRun
+			Item.ProposalRunner Item.ProposalSource Item.ProposedBy Item.ReleaseFailure
+			Item.ReleaseReporter Item.ReleaseRunID Item.ReleaseSignoff Item.RetiredCriteria{key}
+			Item.ShelvedReason Item.Slices[] Item.Source Item.SourceOwner
+			Item.SourceTargetID Item.Started Item.Status Item.Workstream
+			ItemDependency.ItemID ItemDependency.Reason ItemDependency.Status ItemDependency.Workstream
+			MergeHold.HeadSHA MergeHold.Reason MergeHold.WaitsOnSlice MergeSettings.Approvers[]
+			MergeSettings.AutoMergeDelay MergeSettings.HoldTimeout MergeSettings.OnBehind MergeSettings.OnConflict
+			MergeSettings.OnRedAfterApproval MergeSettings.UpdateBehind PR.ApprovedBy PR.ApprovedKind
+			PR.ApprovedSHA PR.HeadSHA PR.MergeCommit PR.inReviewSHA
+			PRObservation.State PRRouted.Base PRRouted.Head PRRouted.Teams[]
+			PRUnroutable.Reason PartialMergeSettings.Approvers[] PartialMergeSettings.AutoMergeDelay PartialMergeSettings.HoldTimeout
+			PartialMergeSettings.OnBehind PartialMergeSettings.OnConflict PartialMergeSettings.OnRedAfterApproval PartialMergeSettings.UpdateBehind
+			PartialReviewSettings.FallbackApprovers[] PartialReviewSettings.Logins[] PartialReviewSettings.ReadyRequires PartialReviewSettings.RequiredAIReviewers[]
+			PartialReviewSettings.Trust PartialReviewSettings.TrustedBots[] PendingReplies.Head PendingReplies.RunID
+			PendingReplies.StartHead PlanAmend.Approver PlanAmend.Flag PlanAmend.Phase
+			PlanAmend.ProposedBy PlanAmend.RunID PlanAmend.Source PlanGate.Approval
+			PlanHistory.PreviousRun PlanHistory.Reason Proposal.Addressee Proposal.ClosedBy
+			Proposal.Events[] Proposal.FlagID Proposal.ID Proposal.ItemID
+			Proposal.Kind Proposal.StaleReason Proposal.Status ProposalActor.Actor
+			ProposalActor.Issuer ProposalActor.Subject RecordedCommand.CarriedBy RecordedCommand.Path
+			RegisteredPR.EndState RegisteredPR.ItemID RegisteredPR.LegacyTeam RegisteredPR.SliceID
+			RegisteredPR.Workstream RegisteredPR.acks{key} RegisteredPR.endBase RegisteredPR.endHead
+			RegisteredPR.threads{key} RegisteredPR.threads{value} ReleaseReport.Outcome ReleaseSettings.ClaimTiers
+			ReleaseWait.FlagID ReleaseWait.Kind ReleaseWait.Owner ReleaseWait.RunID
+			ReleaseWait.Runner ReviewComment.Author ReviewComment.ID ReviewComment.Kind
+			ReviewComment.Path ReviewHold.Head ReviewHold.Kind ReviewReply.Comment
+			ReviewScope.Approvers[] ReviewScope.Handled[] ReviewScope.HeadSHA ReviewScope.Owned[]
+			ReviewScope.Replies[] ReviewScope.SliceID ReviewScope.Stored[] ReviewSettings.FallbackApprovers[]
+			ReviewSettings.Logins[] ReviewSettings.ReadyRequires ReviewSettings.RequiredAIReviewers[] ReviewSettings.Trust
+			ReviewSettings.TrustedBots[] Rule.ID Rule.Owner Rule.Trigger
+			Rule.Workstream Rule.keys[] RuleMatch.Rule RuleMatch.Workstream
+			RulePair.Event RulePair.FlagID RulePair.ID RulePair.ItemID
+			RulePair.Kind RulePair.Match RulePair.Person RulePair.SliceID
+			RulePair.Trigger RuleProvenance.Owner RuleProvenance.RuleID Run.AssignedBy
+			Run.AssignedTo Run.Claimant Run.ClosedReason Run.ID
+			Run.ItemID Run.ReleaseFailure Run.RemoteStatus[] Run.RemoteTask
+			Run.RunAs Run.RunnerID Run.SliceID Run.Stage
+			Run.TokenHash SlackAskCoordinates.Channel SlackAskCoordinates.TS SlackAskCoordinates.Team
+			SlackPreference.Every SlackPreference.Mode SlackReceipt.Channel SlackReceipt.Recipient
+			SlackReceipt.TS SlackReceipt.Team Slice.After[] Slice.Approvers[]
+			Slice.Branch Slice.ChangesRequestedBy Slice.CriteriaSyncComments[] Slice.DroppedBy
+			Slice.FailedHead Slice.ID Slice.ItemID Slice.LastMergeAskID
+			Slice.LastReplyAskID Slice.LastReviewAskID Slice.LastRunID Slice.MergeHoldBypassHead
+			Slice.PermissionReworkBases[] Slice.Resume Slice.ReviewAskHead Slice.ReviewHandled[]
+			Slice.ReviewReplies[] Slice.ReviewRequestIDs[] Slice.ReviewTrigger Slice.ReworkBy
+			Slice.ReworkEvent Slice.ReworkReason Slice.RunID Slice.Status
+			Slice.WaitsOn[] Slice.Workstream SliceHistory.Branch SliceHistory.ChangesRequestedBy
+			SliceHistory.FailedHead SliceHistory.PreviousRun SliceHistory.Reason SliceHistory.ReviewTrigger
+			SliceHistory.ReworkBy SliceHistory.ReworkReason SliceSpec.Approvers[] SourceSpec.Command
+			SourceSpec.Every SourceSpec.Name SourceSpec.Params{key} State.Flags{key}
+			State.Handoffs{key} State.Items{key} State.Proposals{key} State.Runs{key}
+			State.Slices{key} State.Workstreams{key} State.byRef{value} State.inReviewAt{key}
+			State.inReviewSeq{key} State.liveRules{value}[] State.notified{key} State.personSettings{key}
+			State.proposalEvents{key} State.proposalEvents{value} State.rulePending{key} State.ruleReleased{key}
+			State.ruleReleased{value} State.rules{key} State.slackAskOwners{key} State.slackDigests{key}
+			State.waitWorkstream{key} State.waitWorkstream{value} Subject.ID Subject.Kind
+			Takeover.Assignee Takeover.State Workstream.AdoptLabel Workstream.Collaborators[]
+			Workstream.Dispatchers{key} Workstream.Groups[] Workstream.Name Workstream.OwnerOnClaim
+			Workstream.Owners[] Workstream.Paused{key} Workstream.RunAs Workstream.RuntimeMembers[]
+			Workstream.Sources{key} keptApproval.By keptApproval.Head keptApproval.Kind
+			ruleIndex.eventType ruleIndex.ws slackAskOwner.action slackAskOwner.person
+			slackAskOwner.recipient sourceProvenance.source sourceProvenance.workstream stageAck.Head
+			stageKey.Head stageKey.Stage
+		`,
+	} {
+		for _, field := range strings.Fields(fields) {
+			classes[field] = class
+		}
+	}
+	return classes
+}
+
+func unclassifiedRenameFields(root reflect.Type, classes map[string]string) []string {
+	var missing []string
+	for _, field := range renameStringFields(root) {
+		if classes[field] == "" {
+			missing = append(missing, field)
+		}
+	}
+	return missing
+}
+
+func TestRenameTypeInventory(t *testing.T) {
+	if missing := unclassifiedRenameFields(reflect.TypeOf(State{}), renameFieldClassification()); len(missing) != 0 {
+		t.Fatalf("unclassified string-bearing fields: %v", missing)
+	}
+}
+
+func TestRenameTypeInventoryDetectsUnpopulatedFields(t *testing.T) {
+	type futureObservation struct{ Repo string }
+	type futureState struct {
+		Observation  *futureObservation
+		Observations []futureObservation
+		Index        map[string]*futureObservation
+		Known        *HistoryPR
+	}
+	want := []string{"futureObservation.Repo", "futureState.Index{key}", "futureState.Index{value}{struct}", "futureState.Known{struct}", "futureState.Observation{struct}", "futureState.Observations[]{struct}"}
+	slices.Sort(want)
+	if missing := unclassifiedRenameFields(reflect.TypeOf(futureState{}), renameFieldClassification()); !reflect.DeepEqual(missing, want) {
+		t.Fatalf("unpopulated fields escaped audit: %v", missing)
+	}
+}
+
+func TestRenameSourceMustBeFollowed(t *testing.T) {
+	for name, seed := range map[string]func(*State){
+		"workstream": func(s *State) { s.Workstreams["default"].Repos = []string{"OLD/APP"} },
+		"source": func(s *State) {
+			s.Workstreams["default"].Sources = map[string]*StoredSource{"source": {Target: "github old/app"}}
+		},
+		"item":     func(s *State) { s.Items["I1"] = &Item{ID: "I1", Ref: "old/app#7", Status: ItemDone} },
+		"slice":    func(s *State) { s.Slices["I1.1"] = &Slice{Repo: "old/app"} },
+		"push":     func(s *State) { s.Slices["I1.1"] = &Slice{PushRepo: "old/app"} },
+		"retained": func(s *State) { s.Slices["I1.1"] = &Slice{Status: SliceDropped, PR: &PR{Repo: "old/app", Number: 7}} },
+		"registry": func(s *State) { s.prRegistry["old/app#7"] = RegisteredPR{Repo: "old/app", Number: 7} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Operators = []string{"operator"}
+			eng, err := NewEngine(t.Context(), cfg, &holdTestStore{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed(eng.state)
+			if _, err := eng.RenameRepo(t.Context(), "operator", "", "old/app", "Acme/NewApp"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for name, seed := range map[string]func(*State){
+		"empty":    func(*State) {},
+		"authored": func(s *State) { s.Items["I1"] = &Item{Title: "old/app", Details: "old/app#7"} },
+		"prefix":   func(s *State) { s.Workstreams["default"].Repos = []string{"old/app-extra"} },
+		"typo":     func(s *State) { s.Workstreams["default"].Repos = []string{"old/application"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Operators = []string{"operator"}
+			eng, err := NewEngine(t.Context(), cfg, &holdTestStore{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed(eng.state)
+			_, err = eng.RenameRepo(t.Context(), "operator", "rename", "old/app", "Acme/NewApp")
+			if CodeOf(err) != CodeConflict || eng.LastSeq() != 0 || len(eng.state.repoRenames) != 0 || len(eng.state.repoTargets) != 0 {
+				t.Fatal(err)
+			}
+			eng.state.Workstreams["default"].Repos = []string{"old/app"}
+			if _, err = eng.RenameRepo(t.Context(), "operator", "rename", "old/app", "Acme/NewApp"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRenameRefCollisions(t *testing.T) {
+	for _, indexOnly := range []bool{false, true} {
+		for _, collision := range []bool{false, true} {
+			t.Run(fmt.Sprintf("index=%t/collision=%t", indexOnly, collision), func(t *testing.T) {
+				cfg := DefaultConfig()
+				cfg.Operators = []string{"operator"}
+				eng, err := NewEngine(t.Context(), cfg, &holdTestStore{}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := eng.state
+				second := "OLD/APP#8"
+				if collision {
+					second = "OLD/APP#7"
+				}
+				status := ItemReady
+				if indexOnly {
+					status = ItemDone
+				}
+				s.Items["I1"] = &Item{ID: "I1", Ref: "old/app#7", Status: status}
+				s.byRef["old/app#7"] = "I1"
+				s.byRef[second] = "I2"
+				if !indexOnly {
+					s.Items["I2"] = &Item{ID: "I2", Ref: second, Status: ItemReady}
+				}
+				s.Items["I3"] = &Item{ID: "I3", Ref: "old/app-extra#7"}
+				s.byRef["old/app-extra#7"] = "I3"
+				before, _ := json.Marshal(s.Items)
+				index := maps.Clone(s.byRef)
+				_, err = eng.RenameRepo(t.Context(), "operator", "", "old/app", "Acme/NewApp")
+				if collision {
+					after, _ := json.Marshal(s.Items)
+					if CodeOf(err) != CodeConflict || string(before) != string(after) || !maps.Equal(index, s.byRef) || len(s.repoRenames) != 0 || len(s.repoTargets) != 0 || eng.LastSeq() != 0 {
+						t.Fatal("collision changed state", err)
+					}
+				} else if err != nil || s.byRef["Acme/NewApp#7"] != "I1" || s.byRef["Acme/NewApp#8"] != "I2" || s.byRef["old/app-extra#7"] != "I3" {
+					t.Fatal(s.byRef, err)
+				}
+			})
+		}
+	}
+}
+
+func TestRenameApplyPreservesHistory(t *testing.T) {
+	s := NewState()
+	old := Event{Seq: 1, ID: "old/app/event", Type: "example", Data: json.RawMessage(`{"repo":"old/app"}`)}
+	s.lastEvent = old
+	s.seen[old.ID] = struct{}{}
+	s.repoRenames["old/app-legacy"] = "old/app"
+	if err := s.applyRepoRenamed(Event{Seq: 2, Data: json.RawMessage(`{"from":"old/app","to":"Acme/NewApp"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s.lastEvent, old) || string(s.lastEvent.Data) != `{"repo":"old/app"}` || !reflect.DeepEqual(s.seen, map[string]struct{}{old.ID: {}}) || s.repoRenames["old/app-legacy"] != "Acme/NewApp" {
+		t.Fatal("historical metadata changed")
 	}
 }

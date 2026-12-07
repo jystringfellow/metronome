@@ -23,8 +23,6 @@ func validRenameRepo(repo string) bool {
 	return renameRepoPattern.MatchString(repo) && !strings.HasSuffix(repo, "/.") && !strings.HasSuffix(repo, "/..")
 }
 
-// RenameRepo records a forward-only change of repository identity. Configuration
-// and external connector authorization remain operator-owned.
 func (e *Engine) RenameRepo(ctx context.Context, actor, requestID, from, to string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -34,9 +32,6 @@ func (e *Engine) RenameRepo(ctx context.Context, actor, requestID, from, to stri
 	if !validRenameRepo(from) || !validRenameRepo(to) || strings.EqualFold(from, to) {
 		return Result{}, fail(CodeInvalid, "invalid repository rename")
 	}
-	if err := e.reconcileSlackReceipt(ctx); err != nil {
-		return Result{}, err
-	}
 	ctx = context.WithValue(ctx, repoRenameOpKey{}, true)
 	res, err := e.executeScoped(ctx, actor, requestID, "", false, proposalOp{}, nil, func(d *decider) error {
 		if _, ok := d.s.repoRenames[strings.ToLower(from)]; ok {
@@ -45,14 +40,18 @@ func (e *Engine) RenameRepo(ctx context.Context, actor, requestID, from, to stri
 		if d.s.repoFollowed(to) {
 			return fail(CodeConflict, "destination repository is already followed")
 		}
+		if !d.s.repoFollowed(from) {
+			return fail(CodeConflict, "source repository is not followed")
+		}
+		if d.s.repoRenameCollides(from, to) {
+			return fail(CodeConflict, "repository rename would collide item references")
+		}
 		d.emit(EvRepoRenamed, repoRenamed{from, to})
 		return nil
 	})
 	return checkConditionReplay(res, err, actor, requestID, []string{EvRepoRenamed}, func(p repoRenamed) bool { return p.From == from && p.To == to })
 }
 
-// CanonicalRepo resolves recorded aliases and destination case variants while
-// retaining the spelling of repositories that have never been renamed.
 func (s *State) CanonicalRepo(repo string) string {
 	key := strings.ToLower(repo)
 	if to, ok := s.repoRenames[key]; ok {
@@ -64,7 +63,6 @@ func (s *State) CanonicalRepo(repo string) string {
 	return repo
 }
 
-func (s *State) canonicalRenamedRepo(repo string) string { return s.CanonicalRepo(repo) }
 func (s *State) canonicalRef(ref string) string {
 	repo, number, ok := strings.Cut(ref, "#")
 	if !ok || !prPattern.MatchString(ref) {
@@ -99,7 +97,6 @@ func (s *State) canonicalBacklog(items []BacklogItem) []BacklogItem {
 	return out
 }
 
-// rewriteGitHubTarget changes only the repository token of a structured target.
 func rewriteGitHubTarget(target string, repo func(string) string) string {
 	if !strings.HasPrefix(target, "github ") {
 		return target
@@ -180,9 +177,6 @@ const (
 	repoTarget
 )
 
-// visitRepoFields inventories structured identities only. Authored text, URLs,
-// opaque publisher/notification state and immutable events are deliberately absent.
-// Map keys and shared source/route data are replaced only when a visitor changes them.
 func (s *State) visitRepoFields(visit func(*string, repoFieldKind), seq int64) {
 	refs := func(values []string, kind repoFieldKind) {
 		for i := range values {
@@ -232,6 +226,9 @@ func (s *State) visitRepoFields(visit func(*string, repoFieldKind), seq int64) {
 		visit(&sl.PushRepo, repoIdentity)
 		if sl.PR != nil {
 			visit(&sl.PR.Repo, repoIdentity)
+		}
+		if sl.DroppedPRMerged != nil {
+			visit(&sl.DroppedPRMerged.Repo, repoIdentity)
 		}
 		if sl.Adopted != nil {
 			visit(&sl.Adopted.Repo, repoIdentity)
@@ -283,7 +280,6 @@ func (s *State) visitRepoFields(visit func(*string, repoFieldKind), seq int64) {
 			target, publish, param := src.Target, src.PublishTarget, src.Params["repo"]
 			visit(&target, repoTarget)
 			visit(&publish, repoTarget)
-			// Only GitHub sources interpret the repo parameter as a GitHub identity.
 			if strings.HasPrefix(src.Target, "github ") {
 				visit(&param, repoIdentity)
 			}
@@ -385,4 +381,31 @@ func (s *State) repoFollowed(repo string) bool {
 		found = true
 	}
 	return found
+}
+
+func (s *State) repoRenameCollides(from, to string) bool {
+	refs := map[string]string{}
+	add := func(ref, id string) bool {
+		repo, number, ok := strings.Cut(ref, "#")
+		if !ok || !prPattern.MatchString(ref) || !strings.EqualFold(repo, from) {
+			return false
+		}
+		ref = to + "#" + number
+		if prior, exists := refs[ref]; exists && prior != id {
+			return true
+		}
+		refs[ref] = id
+		return false
+	}
+	for _, it := range s.Items {
+		if add(it.Ref, it.ID) {
+			return true
+		}
+	}
+	for ref, id := range s.byRef {
+		if add(ref, id) {
+			return true
+		}
+	}
+	return false
 }

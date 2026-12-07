@@ -16,10 +16,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func sliceDropEnv(t *testing.T, enabled bool) (*env, *flow.Engine) {
+func sliceDropEnv(t *testing.T) (*env, *flow.Engine) {
 	t.Helper()
 	e, engine := newWriteEnv(t)
-	service := api.NewService(api.AuthOptions{AllowSliceDrop: enabled})
+	service := api.NewService()
 	service.Ready(engine, nil)
 	e.http.Transport = handlerTransport{service}
 	e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"}, []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}, {Title: "Docs", Repo: "acme/docs"}})
@@ -29,7 +29,7 @@ func sliceDropEnv(t *testing.T, enabled bool) (*env, *flow.Engine) {
 func TestSliceDropCLI(t *testing.T) {
 	for _, reason := range []string{"", "Refile with new criteria"} {
 		t.Run(reason, func(t *testing.T) {
-			e, _ := sliceDropEnv(t, true)
+			e, _ := sliceDropEnv(t)
 			original := e.http.Transport
 			var posts int
 			e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -64,21 +64,19 @@ func TestSliceDropCLI(t *testing.T) {
 	}
 	for _, test := range []struct {
 		name, actor string
-		enabled     bool
 		args        []string
 		code        int
 		message     string
 	}{
-		{"missing subcommand", "pat", true, []string{"slice"}, 2, "slice drop"},
-		{"unknown subcommand", "pat", true, []string{"slice", "unknown"}, 2, "slice drop"},
-		{"missing ID", "pat", true, []string{"slice", "drop"}, 2, "argument"},
-		{"extra ID", "pat", true, []string{"slice", "drop", "I1.1", "I1.2"}, 2, "argument"},
-		{"forbidden", "other", true, []string{"slice", "drop", "I1.1"}, 1, "only an item owner"},
-		{"unavailable", "pat", false, []string{"slice", "drop", "I1.1"}, 1, "unavailable"},
-		{"conflict", "pat", true, []string{"slice", "drop", "I1.1"}, 1, "terminal"},
+		{"missing subcommand", "pat", []string{"slice"}, 2, "slice drop"},
+		{"unknown subcommand", "pat", []string{"slice", "unknown"}, 2, "slice drop"},
+		{"missing ID", "pat", []string{"slice", "drop"}, 2, "argument"},
+		{"extra ID", "pat", []string{"slice", "drop", "I1.1", "I1.2"}, 2, "argument"},
+		{"forbidden", "other", []string{"slice", "drop", "I1.1"}, 1, "only an item owner"},
+		{"conflict", "pat", []string{"slice", "drop", "I1.1"}, 1, "terminal"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			e, engine := sliceDropEnv(t, test.enabled)
+			e, engine := sliceDropEnv(t)
 			if test.name == "conflict" {
 				e.ok("pat", "slice", "drop", "I1.1")
 			}
@@ -96,10 +94,18 @@ func TestSliceDropCLI(t *testing.T) {
 
 func TestMCPDropSlice(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
-		for _, variant := range []string{"queued", "running", "optional reason", "decline", "cancel", "no form", "stale", "post race", "dropped"} {
+		for _, variant := range []string{"queued", "running", "optional reason", "decline", "cancel", "no form", "stale", "post race", "dropped", "retained PR", "PR changed"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
-				e, engine := sliceDropEnv(t, true)
+				e, engine := sliceDropEnv(t)
 				status, run := flow.SliceQueued, ""
+				if variant == "retained PR" || variant == "PR changed" {
+					e.ok("agent", "next", "--runner", "example", "--slice", "I1.1")
+					e.ok("agent", "submit", "R1", "--branch", "topic")
+					if _, err := engine.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 57, "abc"); err != nil {
+						t.Fatal(err)
+					}
+					status = flow.SlicePROpen
+				}
 				if variant == "running" {
 					e.ok("agent", "next", "--runner", "example", "--slice", "I1.1")
 					status, run = flow.SliceRunning, "R1"
@@ -139,6 +145,18 @@ func TestMCPDropSlice(t *testing.T) {
 				})
 				options := mcpClientOptions{version: version, elicit: func(_ context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 					forms.Add(1)
+					if variant == "retained PR" || variant == "PR changed" {
+						for _, text := range []string{"acme/app#57", "recorded as open", "can still be merged"} {
+							if !strings.Contains(request.Params.Message, text) {
+								t.Fatal(request.Params.Message)
+							}
+						}
+						if variant == "PR changed" {
+							if _, err := engine.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 58, "abc"); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
 					if variant != "running" && variant != "stale" && variant != "post race" && !strings.Contains(request.Params.Message, "Refile?") {
 						t.Error(request.Params.Message)
 					}
@@ -176,7 +194,7 @@ func TestMCPDropSlice(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				success := variant == "queued" || variant == "running" || variant == "optional reason"
+				success := variant == "queued" || variant == "running" || variant == "optional reason" || variant == "retained PR"
 				wantPosts := int32(0)
 				if success || variant == "post race" {
 					wantPosts = 1
@@ -191,6 +209,9 @@ func TestMCPDropSlice(t *testing.T) {
 					return
 				}
 				output, _ := result.StructuredContent.(map[string]any)
+				if variant == "retained PR" && !strings.Contains(fmt.Sprint(output["notes"]), "acme/app#57") {
+					t.Fatal(output)
+				}
 				if result.IsError || output["status"] != "dropped" || output["changed"] != true || forms.Load() != 1 {
 					t.Fatal(result)
 				}
@@ -235,7 +256,7 @@ func TestSliceDropEscapedID(t *testing.T) {
 }
 
 func TestRunRealSliceDrop(t *testing.T) {
-	e, engine := sliceDropEnv(t, true)
+	e, engine := sliceDropEnv(t)
 	dir := t.TempDir()
 	cleanupStopHelpers(t, dir)
 	original := e.http.Transport
@@ -269,7 +290,7 @@ func TestRunRealSliceDrop(t *testing.T) {
 }
 
 func TestMCPDropSliceItemHistory(t *testing.T) {
-	e, _ := sliceDropEnv(t, true)
+	e, _ := sliceDropEnv(t)
 	e.ok("pat", "slice", "drop", "I1.1", "--reason", "Refile")
 	e.ok("pat", "slice", "drop", "I1.2")
 	peer := startMCP(t, e.deps(), mcpArgs("pat")...)
@@ -287,5 +308,22 @@ func TestMCPDropSliceItemHistory(t *testing.T) {
 	peer.ok("list_work", nil, &work)
 	if len(work.Slices) != 0 {
 		t.Fatal(work)
+	}
+}
+
+func TestSliceDropCLIRetainedPRWarning(t *testing.T) {
+	e, engine := sliceDropEnv(t)
+	e.ok("agent", "next", "--runner", "example", "--slice", "I1.1")
+	e.ok("agent", "submit", "R1", "--branch", "topic")
+	if _, err := engine.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 57, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		out := e.ok("pat", "--request-id", "drop-pr", "slice", "drop", "I1.1")
+		for _, want := range []string{"I1.1", "acme/app#57", "recorded as open", "can still be merged", "Live GitHub state is not checked"} {
+			if !strings.Contains(out, want) {
+				t.Fatal(out)
+			}
+		}
 	}
 }

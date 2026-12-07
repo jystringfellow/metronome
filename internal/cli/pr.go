@@ -67,6 +67,9 @@ func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summa
 	if live.Claim.RunID != b.Claim.RunID || live.Slice.ID != b.Slice.ID || live.Slice.Repo != b.Slice.Repo || !strings.EqualFold(livePush, claimedPush) {
 		return fmt.Errorf("live brief identity changed")
 	}
+	if live.Slice.Status == flow.SliceDropped {
+		return fmt.Errorf("slice %s is dropped; refusing to open a PR", live.Slice.ID)
+	}
 	b = live
 	repo := b.Slice.Repo
 	if !github.ValidRepo(repo) {
