@@ -836,7 +836,7 @@ func DecodeTeamThread(raw json.RawMessage) (string, bool) {
 	return thread, ok && ValidTeamThread(thread)
 }
 
-const MaxTeamNoticeState = MaxPublisherState
+const MaxTeamNoticeState = 256 * 1024
 
 func ValidTeamNoticeState(state string) bool {
 	return len(state) <= MaxTeamNoticeState && utf8.ValidString(state) && !strings.ContainsRune(state, 0)
