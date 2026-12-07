@@ -59,8 +59,8 @@ type TransitionAsk struct {
 }
 
 func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
-	// Retirement changes visibility and ref ownership without publishing item drops.
-	if e.Type == EvWorkstreamArchived || e.Type == EvWorkstreamUnarchived {
+	// Repository renames and archival changes have no lifecycle transitions.
+	if e.Type == EvRepoRenamed || e.Type == EvWorkstreamArchived || e.Type == EvWorkstreamUnarchived {
 		return nil, s.Apply(e)
 	}
 	var p struct {
@@ -324,6 +324,12 @@ func (e *Engine) transitionsAfter(workstream string, after int64, limit int, fil
 	out := []Transition{}
 	start := sort.Search(len(e.transitions), func(index int) bool { return e.transitions[index].Seq > after })
 	for _, t := range e.transitions[start:] {
+		t.Ref = e.state.canonicalRef(t.Ref)
+		if t.PR != nil {
+			pr := *t.PR
+			pr.Repo = e.state.CanonicalRepo(pr.Repo)
+			t.PR = &pr
+		}
 		if t.Workstream != workstream || (filter != nil && !filter(t)) {
 			continue
 		}
