@@ -165,7 +165,8 @@ func TestMirrorAllCallsUnauthorizedOutageRecoversLosslessly(t *testing.T) {
 	before := clonePublishState(s)
 	calls := 0
 	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	az := AZ{now: func() time.Time { return clock }, Run: func(context.Context, ...string) ([]byte, error) { calls++; return nil, azReason("Unauthorized") }}
+	o.now = func() time.Time { return clock }
+	az := AZ{Run: func(context.Context, ...string) ([]byte, error) { calls++; return nil, azReason("Unauthorized") }}
 	for round := 1; round <= 8; round++ {
 		clock = clock.Add(24 * time.Hour)
 		o.RoundID = fmt.Sprint(round)
@@ -217,7 +218,8 @@ func TestMirrorRetryRequiresRoundsAndElapsedTime(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
 			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			az := AZ{now: func() time.Time { return clock }, Run: func(context.Context, ...string) ([]byte, error) { return nil, errors.New("outage") }}
+			o.now = func() time.Time { return clock }
+			az := AZ{Run: func(context.Context, ...string) ([]byte, error) { return nil, errors.New("outage") }}
 			p := retryPublisher(t, az, o, publishState{})
 			w := workFor(mirrorRecord(1, 1, "slice_created"))
 			w.Title = "Queued"
@@ -286,7 +288,7 @@ func TestMirrorExhaustedBindingStillFinalizes(t *testing.T) {
 			m.failChildPatch = true
 			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			az := m.az()
-			az.now = func() time.Time { return clock }
+			o.now = func() time.Time { return clock }
 			update := mirrorRecord(2, 1, "slice_updated")
 			update.SliceTitle = "Changed"
 			for i := 0; i < 5; i++ {
@@ -317,7 +319,8 @@ func TestMirrorUncertainPOSTStartsFreshLookupAllowance(t *testing.T) {
 	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	unavailable := true
 	lookups := 0
-	az := AZ{now: func() time.Time { return clock }, Run: func(ctx context.Context, args ...string) ([]byte, error) {
+	o.now = func() time.Time { return clock }
+	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 		if slices.Contains(args, "wiql") {
 			lookups++
 		}
@@ -479,7 +482,7 @@ func TestMirrorExhaustedTerminalIntentRetainsBinding(t *testing.T) {
 			m.failChildPatch = true
 			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			az := m.az()
-			az.now = func() time.Time { return clock }
+			o.now = func() time.Time { return clock }
 			event := mirrorRecord(2, 1, "slice_superseded")
 			if intent == "finalize" {
 				event = flow.Transition{Seq: 2, ItemID: r.ItemID, Ref: r.Ref, Transition: "done"}

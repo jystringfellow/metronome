@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -20,6 +21,7 @@ import (
 )
 
 type PublishOptions struct {
+	now                                         func() time.Time // Internal clock for deterministic retry tests.
 	Org, Project, Instance, Assignee, StateFile string
 	Mapping                                     map[string]string
 	TypeMapping                                 map[string]map[string]string
@@ -77,16 +79,12 @@ var sliceIDPattern = regexp.MustCompile(`^I[1-9][0-9]*\.[1-9][0-9]*$`)
 func validSliceID(id string) bool { return sliceIDPattern.MatchString(id) }
 
 func childTitle(title string) string {
-	units := 0
-	for i, r := range title {
-		n := 1
-		if r > 0xffff {
-			n = 2
-		}
-		if units+n > 255 {
+	count := 0
+	for i := range title {
+		if count == 255 {
 			return title[:i]
 		}
-		units += n
+		count++
 	}
 	return title
 }

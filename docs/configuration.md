@@ -687,7 +687,7 @@ before an eligible POST. Missing types and discoverable required caller fields w
 `create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. All `System.*`
 fields are exempt from caller-required preflight checks; the server supplies them. Metadata cannot
 prove all process rules; live POST, WIQL and metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
-Titles preserve whole Unicode runes and fit both 255 runes and a conservative 255 UTF-16 units.
+Titles are truncated to 255 Unicode runes without splitting a rune, including supplementary-plane characters.
 
 Definite create HTTP 4xx other than 401/403/407/408/429, marker conflicts (`marker_elsewhere`,
 `ambiguous_marker`), and confirmed deleted children (`child_missing`) are terminal per-slice issues.

@@ -13,13 +13,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type AZ struct {
-	now func() time.Time // Internal clock for deterministic retry tests.
 	Run func(ctx context.Context, args ...string) ([]byte, error)
 }
 

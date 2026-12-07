@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -241,11 +241,11 @@ func TestMirrorExactMarkersUnicodeBoardAndIntake(t *testing.T) {
 	o := mirrorOptions(t)
 	o.BoardURL = "https://example.com/board/"
 	a := mirrorRecord(1, 1, "slice_created")
-	a.SliceTitle = strings.Repeat("😀", 128)
+	a.SliceTitle = strings.Repeat("😀", 256)
 	s := runMirror(t, m, o, a)
 	id := s.Slices[workFor(a).key()].ID
 	fields := m.items[id]["fields"].(map[string]any)
-	if fields["System.Tags"] != "metronome:slice:laptop-a:I3.1:g1" || fields["System.Title"] != strings.Repeat("😀", 127) || len(utf16.Encode([]rune(fields["System.Title"].(string)))) > 255 {
+	if fields["System.Tags"] != "metronome:slice:laptop-a:I3.1:g1" || fields["System.Title"] != strings.Repeat("😀", 255) || !utf8.ValidString(fields["System.Title"].(string)) {
 		t.Fatal(fields)
 	}
 	data, _ := json.Marshal(m.items[id])
@@ -438,5 +438,60 @@ func TestMirrorResolvedHoldClearsOnTerminalCreateRejection(t *testing.T) {
 	runMirror(t, m, o)
 	if m.calls != before {
 		t.Fatal("terminal rejection retried")
+	}
+}
+
+func TestMirrorTitleRuneBoundaries(t *testing.T) {
+	for _, pattern := range []string{"a", "界", "😀", "a界😀"} {
+		for _, length := range []int{0, 127, 128, 254, 255, 256, 300} {
+			t.Run(fmt.Sprintf("%s/%d", pattern, length), func(t *testing.T) {
+				runes := []rune(strings.Repeat(pattern, 300))[:length]
+				title := string(runes)
+				want := string(runes[:min(length, 255)])
+				if got := childTitle(title); got != want || !utf8.ValidString(got) {
+					t.Fatalf("childTitle: got %q, want %q", got, want)
+				}
+				if length == 0 {
+					return // Blank titles are rejected separately by create preflight.
+				}
+				for _, deferred := range []bool{false, true} {
+					m := newMirrorServer(t)
+					o := mirrorOptions(t)
+					create := mirrorRecord(1, 1, "slice_created")
+					create.SliceTitle = title
+					if deferred {
+						m.hold = 429
+					}
+					s := runMirror(t, m, o, create)
+					if !deferred {
+						id := s.Slices[workFor(create).key()].ID
+						if got := m.items[id]["fields"].(map[string]any)["System.Title"]; got != want {
+							t.Fatalf("created title: got %q, want %q", got, want)
+						}
+					}
+					update := mirrorRecord(2, 1, "slice_updated")
+					update.SliceTitle = "😀" + title
+					updated := []rune(update.SliceTitle)
+					wantUpdate := string(updated[:min(len(updated), 255)])
+					s = runMirror(t, m, o, update)
+					if deferred {
+						if got := s.Pending[workFor(create).key()].Title; got != wantUpdate {
+							t.Fatalf("pending title: got %q, want %q", got, wantUpdate)
+						}
+						m.hold = 0
+						s = runMirror(t, m, o)
+					}
+					id := s.Slices[workFor(create).key()].ID
+					got := m.items[id]["fields"].(map[string]any)["System.Title"].(string)
+					wantPosts := 1
+					if deferred {
+						wantPosts = 3 // Two rejected attempts, then the successful create.
+					}
+					if got != wantUpdate || !utf8.ValidString(got) || m.posts != wantPosts {
+						t.Fatalf("updated title: got %q, want %q; posts=%d", got, wantUpdate, m.posts)
+					}
+				}
+			})
+		}
 	}
 }

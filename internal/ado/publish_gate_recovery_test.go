@@ -21,7 +21,7 @@ func TestMirrorExhaustedOrdinaryStateIsNotReplayed(t *testing.T) {
 			m.failChildPatch = true
 			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			az := m.az()
-			az.now = func() time.Time { return clock }
+			o.now = func() time.Time { return clock }
 			for round := 0; round < 5; round++ {
 				input := ""
 				if round == 0 {

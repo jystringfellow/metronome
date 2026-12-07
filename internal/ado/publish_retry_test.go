@@ -147,7 +147,7 @@ func TestMirrorUnresolvedFailuresExhaust(t *testing.T) {
 				event = flow.Transition{Seq: 2, ItemID: r.ItemID, Ref: r.Ref, Transition: mode}
 			}
 			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			az.now = func() time.Time { return clock }
+			o.now = func() time.Time { return clock }
 			var allNotes string
 			for round := 1; round <= 8; round++ {
 				input := ""
@@ -361,7 +361,7 @@ func TestMirrorExhaustedIssuesCannotFillQueue(t *testing.T) {
 		return m.run(ctx, args...)
 	}}
 	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	az.now = func() time.Time { return clock }
+	o.now = func() time.Time { return clock }
 	for batch := 0; batch < 6; batch++ {
 		var records []flow.Transition
 		for i := 1; i <= 20; i++ {

@@ -18,7 +18,8 @@ func TestMirrorUncertainGenerationSurvivesLongReconciliation(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
 			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			failLookup := false
-			az := AZ{now: func() time.Time { return clock }, Run: func(ctx context.Context, args ...string) ([]byte, error) {
+			o.now = func() time.Time { return clock }
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 				if failLookup && slices.Contains(args, "wiql") {
 					return nil, errors.New("lookup unavailable")
 				}
@@ -108,7 +109,8 @@ func TestMirrorUncertainFencesSaturateWithoutLosingCreates(t *testing.T) {
 	o.MaxChildrenPerItem = 200
 	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	hidden := true
-	az := AZ{now: func() time.Time { return clock }, Run: func(ctx context.Context, args ...string) ([]byte, error) {
+	o.now = func() time.Time { return clock }
+	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 		if hidden && slices.Contains(args, "wiql") {
 			return []byte(`{"queryResultType":"workItem","workItems":[]}`), nil
 		}
@@ -154,7 +156,7 @@ func TestMirrorUncertainFinalizationIsBounded(t *testing.T) {
 				m, o := newMirrorServer(t), mirrorOptions(t)
 				clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 				az := m.az()
-				az.now = func() time.Time { return clock }
+				o.now = func() time.Time { return clock }
 				publish := func(records ...flow.Transition) publishState {
 					t.Helper()
 					if _, notes, err := publishRound(t, az, o, mirrorInput(records...)); err != nil {
@@ -220,7 +222,8 @@ func TestMirrorReconciledRetirementStartsFreshRetryWindow(t *testing.T) {
 			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			rejectRetirement := false
 			retirementAttempts := 0
-			az := AZ{now: func() time.Time { return clock }, Run: func(ctx context.Context, args ...string) ([]byte, error) {
+			o.now = func() time.Time { return clock }
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 				if slices.Contains(args, "PATCH") && slices.Contains(args, "id=101") {
 					retirementAttempts++
 					if rejectRetirement {

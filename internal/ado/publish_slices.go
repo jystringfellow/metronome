@@ -1098,8 +1098,8 @@ func samePayload(a, b sliceWork) bool {
 	return a.Title == b.Title && a.State == b.State && slices.Equal(a.Links, b.Links) && a.Retire == b.Retire && a.Finalize == b.Finalize
 }
 func (p *slicePublisher) now() time.Time {
-	if p.az.now != nil {
-		return p.az.now()
+	if p.o.now != nil {
+		return p.o.now()
 	}
 	return time.Now()
 }
