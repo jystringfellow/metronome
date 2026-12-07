@@ -242,6 +242,8 @@ is closed with `slice_dropped` before the slice drop in the same transaction. Th
 actor, time and reason, frees execution and review reservations (including per-approver usage), closes
 its asks and lifts merge holds on it or waiting for it. Its PR identity remains recorded; the drop neither
 closes the external PR nor permits further slice PR mutations or re-adoption of that PR.
+The retained PR is terminal for older-first merge ordering. Slice drops publish `slice_dropped` transitions;
+`dropped` transitions are reserved for items, so a partial drop does not release the item claim.
 
 If every slice is dropped, the item becomes dropped: its open plan and release runs and asks close, its
 Plan and Release reservations are freed, and a waiting Release slot is filled only if one was freed.

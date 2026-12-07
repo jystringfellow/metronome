@@ -1,14 +1,5 @@
 # Running Metronome as a service
 
-## Slice drop history compatibility
-
-Dropping a slice records `slice_dropped` and, when no non-dropped slices remain, `item_dropped`.
-An active slice lease is closed first in the same transaction. These events are forward-only: an
-older standby reader that does not recognize either event cannot take over a log containing it.
-Rollback requires restoring a pre-upgrade backup as described below, not just starting an older binary.
-Dropped slices retain their PR identity and block dependent siblings until a person changes the plan;
-done item records include the dropped slice IDs rather than implying that their work merged.
-
 ## Upgrading to read-only child tokens
 
 With a GitHub App configured, intake, manager and custom publisher children now default to read-only
@@ -58,6 +49,16 @@ error once any workstream has groups set or cleared. To roll back across that ev
 upgraded service and restore a pre-upgrade backup before starting the older binary. Workstream groups are
 returned on `GET /v1/workstreams` and `GET /v1/board`, so when `anonymous_reads` is enabled, group names
 and memberships are visible to unauthenticated readers alongside workstream names.
+
+Dropping a slice records `slice_dropped` and, when no non-dropped slices remain, `item_dropped`.
+An active slice lease is closed first in the same transaction. These events are forward-only: an
+older standby reader that does not recognize either event cannot take over a log containing it.
+Rollback requires restoring a pre-upgrade backup, not just starting an older binary.
+Dropped slices retain their PR identity and block dependent siblings until a person changes the plan;
+done item records include the dropped slice IDs rather than implying that their work merged.
+The slice transition is `slice_dropped`; only an item drop publishes `dropped`.
+Retained dropped PRs do not participate in older-first merge holds. Before exposing slice drop,
+runner cancellation and the disposition of retained open PRs must be addressed.
 
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.

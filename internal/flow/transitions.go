@@ -14,6 +14,7 @@ const TransitionClaimReleased = "claim_released"
 const TransitionSliceCreated = "slice_created"
 const TransitionSliceUpdated = "slice_updated"
 const TransitionSliceSuperseded = "slice_superseded"
+const TransitionSliceDropped = "slice_dropped"
 
 type Transition struct {
 	DroppedSlices   []string         `json:"dropped_slices,omitempty"`
@@ -217,6 +218,8 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 			}
 		case SliceSubmitted:
 			t.Transition, t.Branch = "submitted", sl.Branch
+		case SliceDropped:
+			t.Transition = TransitionSliceDropped
 		case SliceQueued:
 			if sl.Rework && !prior.Rework {
 				t.Transition = "rework"

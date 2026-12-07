@@ -102,7 +102,7 @@ func (p Poller) evaluateMergeHolds(ctx context.Context, initial api.Board, res *
 		items[it.ID] = it.Status
 	}
 	terminal := func(sl flow.Slice) bool {
-		return sl.Status == flow.SliceMerged || items[sl.ItemID] == flow.ItemDone || items[sl.ItemID] == flow.ItemDropped
+		return sl.Status == flow.SliceMerged || sl.Status == flow.SliceDropped || items[sl.ItemID] == flow.ItemDone || items[sl.ItemID] == flow.ItemDropped
 	}
 	for _, sl := range board.Slices {
 		if sl.PR != nil && terminal(sl) && (sl.MergeHold != nil || sl.MergeHoldRecheck) {

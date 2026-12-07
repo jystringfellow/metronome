@@ -51,6 +51,10 @@ func newMergeHoldPollWithAdoption(t *testing.T, adopt bool) *mergeHoldPollFixtur
 }
 
 func newMergeHoldPollWithFork(t *testing.T, adopt, fork bool) *mergeHoldPollFixture {
+	return newMergeHoldPollWithSibling(t, adopt, fork, false)
+}
+
+func newMergeHoldPollWithSibling(t *testing.T, adopt, fork, sibling bool) *mergeHoldPollFixture {
 	t.Helper()
 	ctx := t.Context()
 	fixture := &mergeHoldPollFixture{snaps: map[int]*github.Snapshot{}, branch: fakeGitHub{}, reads: map[int]int{}, reject: map[string]bool{}, now: time.Now(),
@@ -87,6 +91,9 @@ func newMergeHoldPollWithFork(t *testing.T, adopt, fork bool) *mergeHoldPollFixt
 			check(fixture.engine.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-" + item, Title: item, Owner: "pat",
 				PredictedTier: intp(1), Slices: []flow.SliceSpec{{Title: item, Repo: "acme/app", Approvers: []string{"rev"}}}}}))
 			check(fixture.engine.StartPlan(ctx, "pat", "", "", item))
+			if number == 1 && sibling {
+				check(fixture.engine.ProposePlan(ctx, "runner", "", item, []flow.SliceSpec{{Title: item, Repo: "acme/app", Approvers: []string{"rev"}}, {Title: "sibling", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
+			}
 			check(fixture.engine.ApprovePlan(ctx, "pat", "", item, nil))
 			result, err := fixture.engine.Claim(ctx, "runner", "", "runner", "", id)
 			check(result, err)
@@ -224,6 +231,26 @@ func TestPollMergeHoldOverlapAndDisjoint(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPollMergeHoldDroppedBlocker(t *testing.T) {
+	for _, method := range []string{"once", "follow"} {
+		t.Run(method, func(t *testing.T) {
+			fixture := newMergeHoldPollWithSibling(t, method == "follow", false, true)
+			ask := fixture.openAsk(t)
+			fixture.snaps[1].MergeState = "DIRTY"
+			result, err := fixture.engine.DropSlice(t.Context(), "pat", "", "I1.1", "")
+			must(t, result, err)
+			target := ""
+			if method == "follow" {
+				target = "I2.1"
+			}
+			res := fixture.run(t, target)
+			if sl := fixture.view("I2.1"); len(res.Errors) != 0 || sl.MergeHold != nil || sl.MergeAsk == nil || sl.MergeAsk.ID != ask {
+				t.Fatalf("dropped PR blocked newer PR: %+v; errors=%v", sl, res.Errors)
+			}
+		})
 	}
 }
 

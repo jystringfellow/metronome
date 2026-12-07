@@ -12,26 +12,89 @@ import (
 )
 
 func TestDropSlicePermissions(t *testing.T) {
-	for _, actor := range []string{"pat", "owner", "operator", "member", "outsider"} {
-		t.Run(actor, func(t *testing.T) {
-			h := newHarness(t, nil)
-			h.backlog(1)
-			h.approvedItem("I1", 1)
-			h.ok(h.eng.AddOwner(ctx(), "operator", "", "default", "owner"))
-			h.ok(h.eng.AddMember(ctx(), "operator", "", "default", "member"))
-			h.claim("runner")
-			h.clock.advance(h.cfg.Lease + time.Second)
-			seq := h.eng.LastSeq()
-			_, err := h.eng.DropSlice(ctx(), actor, "drop", "I1.1", "")
-			if actor == "member" || actor == "outsider" {
-				wantCode(t, err, flow.CodeForbidden)
-				if h.eng.LastSeq() != seq {
-					t.Fatal("denial appended housekeeping")
-				}
-			} else if err != nil || h.slice("I1.1").Status != flow.SliceDropped {
-				t.Fatal(err, h.slice("I1.1"))
+	for _, conditional := range []bool{false, true} {
+		for _, actor := range []string{"pat", "owner", "operator", "member", "outsider"} {
+			name := actor
+			if conditional {
+				name += "/expected"
 			}
-		})
+			t.Run(name, func(t *testing.T) {
+				h := newHarness(t, nil)
+				h.backlog(1)
+				h.approvedItem("I1", 1)
+				h.ok(h.eng.AddOwner(ctx(), "operator", "", "default", "owner"))
+				h.ok(h.eng.AddMember(ctx(), "operator", "", "default", "member"))
+				claim := h.claim("runner")
+				if !conditional || actor == "member" || actor == "outsider" {
+					h.clock.advance(h.cfg.Lease + time.Second)
+				}
+				seq := h.eng.LastSeq()
+				var err error
+				if conditional {
+					status := flow.SliceRunning
+					_, err = h.eng.DropSliceExpected(ctx(), actor, "drop", "I1.1", "", flow.SliceDropPreconditions{ExpectedStatus: &status, ExpectedRun: &claim.RunID})
+				} else {
+					_, err = h.eng.DropSlice(ctx(), actor, "drop", "I1.1", "")
+				}
+				if actor == "member" || actor == "outsider" {
+					wantCode(t, err, flow.CodeForbidden)
+					if h.eng.LastSeq() != seq {
+						t.Fatal("denial appended housekeeping")
+					}
+				} else if err != nil || h.slice("I1.1").Status != flow.SliceDropped {
+					t.Fatal(err, h.slice("I1.1"))
+				}
+			})
+		}
+	}
+}
+
+func TestDropSlicePartialTransition(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 2)
+	claim := h.claim("runner")
+	seq := h.eng.LastSeq()
+	h.ok(h.eng.DropSlice(ctx(), "pat", "", "I1.2", ""))
+	transitions, _ := h.eng.Transitions("default", seq, 100)
+	if len(transitions) != 1 || transitions[0].Transition != flow.TransitionSliceDropped || transitions[0].SliceID != "I1.2" {
+		t.Fatalf("unexpected partial drop transitions: %+v", transitions)
+	}
+	if h.slice(claim.SliceID).Status != flow.SliceRunning || h.item("I1").Status != flow.ItemExecuting {
+		t.Fatal("partial drop ended executing work")
+	}
+	h.eng = h.reload()
+	replayed, _ := h.eng.Transitions("default", seq, 100)
+	if !reflect.DeepEqual(transitions, replayed) {
+		t.Fatalf("replayed transitions differ: %+v", replayed)
+	}
+}
+
+func TestDropSlicePendingReplies(t *testing.T) {
+	for _, drop := range []bool{false, true} {
+		h := newHarness(t, nil)
+		h.backlog(1)
+		h.approvedItem("I1", 2)
+		claim := h.claim("runner")
+		h.toReview(claim.SliceID)
+		sl := h.slice(claim.SliceID)
+		h.ok(h.eng.ReviewRework(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, "command", "pat", []flow.ReviewComment{{Kind: "thread", ID: "T1", Author: "pat", Text: "Please add tests"}}))
+		rework := h.claim("runner")
+		h.ok(h.eng.Submit(ctx(), "runner", "", rework.RunID, h.history(rework.RunID).Branch, []flow.ReviewReply{{Comment: "T1", Addressed: true, Note: "Added tests"}}))
+		h.ok(h.eng.PROpened(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number, "newhead"))
+		if drop {
+			h.ok(h.eng.DropSlice(ctx(), "pat", "", sl.ID, ""))
+		}
+		seq := h.eng.LastSeq()
+		result, err := h.eng.ReviewRepliesPosted(ctx(), "github", "", flow.ReviewRepliesRequest{SliceID: sl.ID, RunID: rework.RunID, Replied: []string{"T1"}, Posted: []string{"P1"}})
+		if drop {
+			wantCode(t, err, flow.CodeConflict)
+			if h.eng.LastSeq() != seq {
+				t.Fatal("refused reply appended events")
+			}
+		} else {
+			h.ok(result, err)
+		}
 	}
 }
 
@@ -50,7 +113,15 @@ func TestDropSliceRunAndReplay(t *testing.T) {
 	}
 	scoped := flow.WithRunGrant(ctx(), grant)
 	seq := h.eng.LastSeq()
+	status := flow.SliceRunning
+	pre := flow.SliceDropPreconditions{ExpectedStatus: &status, ExpectedRun: &claim.RunID}
 	_, err = h.eng.DropSlice(scoped, "pat", "forbidden", claim.SliceID, "")
+	wantCode(t, err, flow.CodeForbidden)
+	_, err = h.eng.DropSliceExpected(scoped, "pat", "forbidden", claim.SliceID, "", pre)
+	wantCode(t, err, flow.CodeForbidden)
+	_, err = h.eng.DropSlice(ctx(), claimed.RunToken, "forbidden", claim.SliceID, "")
+	wantCode(t, err, flow.CodeForbidden)
+	_, err = h.eng.DropSliceExpected(ctx(), claimed.RunToken, "forbidden", claim.SliceID, "", pre)
 	wantCode(t, err, flow.CodeForbidden)
 	for _, bad := range []string{"bad\nreason", "\xff", "bad\x00reason", strings.Repeat("é", 251), claimed.RunToken} {
 		_, err := h.eng.DropSlice(ctx(), "pat", "invalid", claim.SliceID, bad)
@@ -64,8 +135,6 @@ func TestDropSliceRunAndReplay(t *testing.T) {
 	if h.eng.LastSeq() != seq {
 		t.Fatal("refused commands appended events")
 	}
-	status := flow.SliceRunning
-	pre := flow.SliceDropPreconditions{ExpectedStatus: &status, ExpectedRun: &claim.RunID}
 	reason := strings.Repeat("é", 250)
 	result := h.ok(h.eng.DropSliceExpected(ctx(), "pat", "drop", claim.SliceID, reason, pre))
 	wantEventTypes(t, result, flow.EvRunClosed, flow.EvSliceDropped, flow.EvItemDropped)
@@ -213,6 +282,12 @@ func TestDropSlicePreservesDependencyAndLiftsHold(t *testing.T) {
 	if mergeHoldView(h).MergeHold != nil {
 		t.Fatal("own merge hold not lifted")
 	}
+	seq := h.eng.LastSeq()
+	_, err = h.eng.SetMergeHold(ctx(), "github", "", "I3.1", hold)
+	wantCode(t, err, flow.CodeConflict)
+	if h.eng.LastSeq() != seq {
+		t.Fatal("refused hold appended events")
+	}
 }
 
 func TestDropSliceReworkUncarriesCommands(t *testing.T) {
@@ -290,18 +365,33 @@ func TestDropSliceParentReleaseRefill(t *testing.T) {
 	transitions, _ := h.eng.Transitions("default", 0, 100)
 	var sliceDrop, itemDrop bool
 	for _, tr := range transitions {
-		if tr.ItemID != "I1" || tr.Transition != "dropped" {
+		if tr.ItemID != "I1" {
 			continue
 		}
-		if tr.SliceID == "I1.1" {
+		if tr.SliceID == "I1.1" && tr.Transition == flow.TransitionSliceDropped {
 			sliceDrop = true
 		}
-		if tr.SliceID == "" {
+		if tr.SliceID == "" && tr.Transition == "dropped" {
 			itemDrop = true
 		}
 	}
 	if !sliceDrop || !itemDrop {
 		t.Fatal("missing distinct drop transitions")
+	}
+}
+
+func TestDropSliceAwaitsReleaseWithoutReviewReservation(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Limits.Release = 1 })
+	h.backlog(2)
+	h.approvedItemAt("I1", 1, 2)
+	h.claimAndApprove()
+	h.approvedItemAt("I2", 2, 2)
+	approved := h.claimAndApprove()
+	remaining := h.claim("runner")
+	h.toReview(remaining.SliceID)
+	h.ok(h.eng.DropSlice(ctx(), "pat", "", remaining.SliceID, ""))
+	if h.item("I2").Status != flow.ItemAwaitingRelease || h.slice(approved).HoldsReview || h.slice(remaining.SliceID).HoldsReview || h.usage().Release != 1 {
+		t.Fatal("drop changed review reservations or release capacity")
 	}
 }
 
