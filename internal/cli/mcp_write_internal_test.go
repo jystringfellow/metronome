@@ -44,6 +44,9 @@ func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
 			t.Fatalf("got %+v, %v; want held-run refusal", result, err)
 		}
 	}
+	for _, action := range []string{"add", "remove"} {
+		check(confirmedTool(session, action+"_collaborator", prepareCollaborator(action), commitCollaborator)(ctx, request, collaboratorInput{}))
+	}
 	check(confirmedTool(session, "answer_ask", prepareAnswer, commitAnswer)(ctx, request, answerAskInput{}))
 	check(confirmedTool(session, "approve_plan", prepareApproval, commitApproval)(ctx, request, approvePlanInput{}))
 	check(confirmedTool(session, "send_back_plan", prepareSendBack, commitSendBack)(ctx, request, sendBackInput{ItemID: "I1"}))
@@ -76,6 +79,8 @@ func TestMCPCommitResult(t *testing.T) {
 		status string
 		types  []string
 	}{
+		{"collaborator_added", []string{flow.EvCollaboratorAdded}},
+		{"collaborator_removed", []string{flow.EvCollaboratorRemoved}},
 		{"plan_declined", []string{flow.EvRunClosed, flow.EvFlagResolved, flow.EvPlanDeclined}},
 		{"amend_declined", []string{flow.EvFlagResolved, flow.EvAmendDeclined}},
 		{"planning_started", []string{flow.EvPlanStarted, flow.EvPlanProposed, flow.EvFlagRaised}},

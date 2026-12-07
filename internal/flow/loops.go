@@ -226,7 +226,7 @@ func ruleCommandEvent(ev Event) bool {
 
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
-	case EvWorkstreamArchived, EvWorkstreamUnarchived, EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
+	case EvWorkstreamArchived, EvWorkstreamUnarchived, EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamPlanGateSet,
 		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamOwnerOnClaimSet, EvWorkstreamMergeSet, EvWorkstreamReposSet, EvWorkstreamGroupsSet,
 		EvWorkstreamReleaseSet, EvWorkstreamReviewSet, EvWorkstreamSettingsInherited, EvItemSourceAdopted:
@@ -249,6 +249,22 @@ func (s *State) applyManagement(ev Event) error {
 		return errUnknown("workstream", ref.Workstream)
 	}
 	switch ev.Type {
+	case EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded:
+		var change collaboratorChange
+		if err := json.Unmarshal(ev.Data, &change); err != nil {
+			return err
+		}
+		switch ev.Type {
+		case EvCollaboratorAdded:
+			ws.Collaborators = append(slices.Clone(ws.Collaborators), change.Actor)
+		case EvCollaboratorRemoved:
+			ws.Collaborators = without(ws.Collaborators, change.Actor)
+		case EvCollaboratorsSeeded:
+			ws.Collaborators = append(slices.Clone(ws.Collaborators), change.Collaborators...)
+			ws.CollaboratorsSeeded = true
+		}
+		slices.Sort(ws.Collaborators)
+		ws.Collaborators = slices.Compact(ws.Collaborators)
 	case EvMemberAdded, EvMemberRemoved:
 		var change memberChange
 		if err := json.Unmarshal(ev.Data, &change); err != nil {

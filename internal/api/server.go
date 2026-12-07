@@ -401,6 +401,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			views := slices.DeleteFunc(st.WorkstreamViews(), func(ws flow.WorkstreamView) bool { return ws.Archived && !archived })
 			for index := range views {
 				views[index].Members = st.WorkstreamMembers(eng.Config(), views[index].Name)
+				views[index].Collaborators = st.ActiveCollaborators(eng.Config(), views[index].Name)
 			}
 			if group == "" {
 				writeJSON(w, http.StatusOK, views)
@@ -880,6 +881,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		for _, view := range st.WorkstreamViews() {
 			if (!view.Archived || archived) && (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
 				view.Members = st.WorkstreamMembers(s.eng.Config(), view.Name)
+				view.Collaborators = st.ActiveCollaborators(s.eng.Config(), view.Name)
 				b.Workstreams = append(b.Workstreams, view)
 				keptWorkstreams[view.Name] = true
 			}

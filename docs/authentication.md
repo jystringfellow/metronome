@@ -218,7 +218,22 @@ as well and verify `/v1/session/*` returns `404`.
 
 ## Workstream management
 
-Only owners and configured operators can change owners, runtime members, stored intake sources or stored dispatchers.
+Only owners and configured operators can change owners, collaborators, runtime members, stored intake sources or stored dispatchers.
+Collaborator writes keep that role check with auth off. Collaborator write and driver powers are inactive
+until Slice 2; adding a collaborator grants no permissions in this slice. Existing members keep their driver
+behavior and no existing command's permissions change under the default configuration.
+`workstream_creation: anyone` is the default and preserves creation by any caller without a run token.
+Explicit `workstream_creation: operators` restricts creation to operators, with startup configuration
+exempt. It remains enforced with auth off, but is not a security control there because
+`X-Metronome-Actor` is self-asserted.
+
+`GET /v1/workstreams/{name}/collaborators` exposes active collaborators with owners' read visibility
+and no owner check. Board and workstream aggregate reads also include them, including anonymous reads
+when enabled. Dedicated GET requires sign-in in OIDC mode, as owners do. POST `/collaborators/add` and
+`/collaborators/remove` under that path accept `{"actor":"sam"}` and require an owner or operator.
+Add refuses service actors, any workstream's run_as and unsafe identities. Remove validates format and
+redaction safety but permits collided recorded identities. Active eligibility is recomputed against
+current config and run_as state; removal is durable even for a one-time file seed.
 Run tokens cannot manage them, even for an owning claimant. OIDC attributes writes to the verified actor
 and rejects a conflicting `X-Metronome-Actor` header. Listing managed definitions requires sign-in in OIDC
 mode, even with anonymous board reads enabled.

@@ -1129,6 +1129,7 @@ either, `next_work` explains how to set one. The flag wins over the environment.
 | --- | --- |
 | `list_work` | Workstreams with groups, limits and usage, open items and slices, and open asks (optionally filtered by `workstream`, `group`, or `label`). Read-only. |
 | `get_item` | One item by ID, including its slices, open asks, and any pending `proposal_decisions` or recorded `decisions`. Read-only. |
+| `list_collaborators` | Active collaborators in the explicit `workstream`, with owners' read visibility. No write or driver powers until Slice 2. |
 | `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
 | `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Plan approval asks show decisions and assumed answers and suggest send-back only when the actor can decline. Automatic plan verification notices show recorded answers. Human review and reply asks have no tool; take the requested action on GitHub. Read-only. |
 | `next_work` | Claims the next slice (`stage: execute`) or item to plan (`stage: plan`) and returns its brief. Takes the same filters as `next`. |
@@ -1154,6 +1155,18 @@ If a claim succeeds but its brief cannot be read, `next_work` fails with an erro
 The session still holds and renews that run, so call `get_brief` with that `run_id` to fetch the brief
 without taking another slot, or `drop_work` to give it back.
 
+Manage collaborator records from the CLI with `metronome workstream collaborators list|add|remove WS [ACTOR]`;
+`workstream show WS [--json]` includes active collaborators. HTTP GET
+`/v1/workstreams/{name}/collaborators` has no owner check; POST `/add` and `/remove` under that path
+accept `{"actor":"sam"}` and require an owner or operator, never a run token. Runtime collisions with
+service identities or any workstream's run_as dynamically exclude recorded collaborators, and clearing
+a collision restores eligibility. Owners/operators can remove collided records. File
+`workstreams[].collaborators` seeds once like owners and does not restore runtime removals on restart.
+Collaborator write and driver powers are inactive until Slice 2, and members keep their current driver
+behavior. No existing command's permissions change under the default configuration. Explicit instance
+`workstream_creation: operators` restricts runtime creation; the default `anyone` preserves it.
+The collaborator MCP tools pin active state and re-read before posting; the read and POST are not atomic.
+
 ### Clear your inbox over MCP
 
 For a separate local session as yourself, sign in to the tracker and enable `--write` in the MCP client:
@@ -1175,6 +1188,7 @@ specific item before managing its plan:
 
 | Tool | What you confirm |
 | --- | --- |
+| `add_collaborator`, `remove_collaborator` | Explicit `workstream` and `actor`, active collaborator list, owners and archive status. Requires an owner or operator; re-reads before posting and returns 409 on drift. Removal allows a recorded identity that has since collided. |
 | `answer_ask` | The open ask addressed to you, and the answer you can edit. Acknowledging an auto-approval notice does not affect whether you can send the plan back. |
 | `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override baseline answers and are pinned with the revision after display. Changed answers that affect slices queue an amend and hold those slices. If a patch is pending, this tool instead approves the displayed patch at its exact amend revision and accepts no overrides. |
 | `send_back_plan` | The proposed or materialised slices, or the amend patch, at the shown revision, plus an editable reason. The owner or named approver can decline an eligible pending plan they did not propose, except a backlog-authored plan. Declining a patch requires its exact amend revision and requeues the amend. Baseline withdrawal is only for the owner of a non-backlog auto-approved plan before any slice is claimed or has a PR, and only while no patch is pending. The baseline verify notice is acknowledgement-only while a patch is pending; the amend approval ask is separate. |

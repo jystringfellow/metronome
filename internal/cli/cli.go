@@ -56,7 +56,7 @@ Service:
         including referenced branding, WIQL, key and secret files. --db/--db-env conflict: 3 here, 2 in serve.
         Reports one decode error or all post-decode errors, by path. Missing/blank connector tokens
         (stricter than serve), the Slack bot token when configured, declared mounts and --db-env fail.
-        Checks file members, not clashes involving stored members or runtime state.
+        Checks file members and collaborators, including configured collaborator collisions; not stored/runtime clashes.
         Uses this machine's flags/env, not the pod's: --as, METRONOME_ACTOR, then $USER when actor is omitted;
         also METRONOME_GITHUB_APP_* (when activated), Slack and connector envs, and --secret-files-only.
         CI may have $USER where a container does not. Use pod flags/env/mounts, or --as and nonblank
@@ -111,8 +111,12 @@ Workstreams:
         Both events are forward-only: back up before upgrade. Drain/stop publishers before ref reuse.
         Old item IDs keep history (MCP get_item and read-only /items/ID); exact request-ID retries are duplicates.
   workstream list [--group NAME] [--archived] [--json]  limits and usage per workstream
-  workstream show NAME [--json]  details, owners and members
+  workstream show NAME [--json]  details, owners, members and collaborators
   workstream owners list|add|remove WORKSTREAM [ACTOR]
+  workstream collaborators list|add|remove WORKSTREAM [ACTOR]
+        Collaborator write and driver powers are inactive until Slice 2.
+        No existing command's permissions change under the default configuration;
+        explicit workstream_creation: operators restricts runtime workstream creation.
   workstream members list|add|remove WORKSTREAM [ACTOR]
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
   source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
@@ -759,30 +763,24 @@ func (a *app) serve(parent context.Context) (result error) {
 	engineConfig := flow.DefaultConfig()
 	engineConfig.Forks = cfg.Forks
 	engineConfig.WorkstreamDefaults = defaults
+	engineConfig.WorkstreamCreation = cfg.WorkstreamCreation
 	engineConfig.SignIn = cfg.Auth != nil
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
 	engineConfig.SafeIdentity = prepared.safeIdentity
 	engineConfig.DeclaredWorkstreams = map[string]bool{}
 	engineConfig.Members = make(map[string][]string, len(cfg.Workstreams))
-	engineConfig.ServiceActors = map[string]bool{}
+	engineConfig.ServiceActors = cfg.ServiceActors()
 	if cfg.GitHubPoll != nil {
 		engineConfig.CriteriaSyncActor = cfg.GitHubPoll.Actor
 	}
 	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
 		if actor != "" && !slices.Contains(engineConfig.IntakeActors, actor) {
 			engineConfig.IntakeActors = append(engineConfig.IntakeActors, actor)
-			engineConfig.ServiceActors[actor] = true
 		}
-	}
-	for _, command := range cfg.Commands {
-		engineConfig.ServiceActors[command.Actor] = true
 	}
 	for _, ws := range cfg.Workstreams {
 		engineConfig.DeclaredWorkstreams[ws.Name] = true
 		engineConfig.Members[ws.Name] = ws.Members
-		for _, dispatcher := range ws.Dispatch {
-			engineConfig.ServiceActors[dispatcher.Actor] = true
-		}
 	}
 	if a.auth != nil {
 		engineConfig.GitHubWebURL = a.auth.source.WebURL()
@@ -839,6 +837,16 @@ func (a *app) serve(parent context.Context) (result error) {
 		if _, err := serveSeedOwners(eng, ctx, cfg.Actor, seeds); err != nil {
 			return fmt.Errorf("seed owners: %w", err)
 		}
+		collaborators := map[string][]string{}
+		for _, ws := range cfg.Workstreams {
+			if ws.Collaborators != nil {
+				collaborators[ws.Name] = ws.Collaborators
+			}
+		}
+		if _, err := eng.SeedCollaborators(ctx, cfg.Actor, collaborators); err != nil {
+			return fmt.Errorf("seed collaborators: %w", err)
+		}
+
 	}
 	finishStartup()
 	if sigCtx.Err() != nil {
@@ -2158,11 +2166,14 @@ func mergeFilesSource(source github.Source, adopt github.PRSource) github.MergeC
 
 func (a *app) workstream(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members")
+		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators")
 	}
 	sub := args[0]
 	if sub == "owners" {
 		return a.workstreamOwners(ctx, args[1:])
+	}
+	if sub == "collaborators" {
+		return a.workstreamCollaborators(ctx, args[1:])
 	}
 	if sub == "members" {
 		return a.workstreamMembers(ctx, args[1:])
@@ -2261,7 +2272,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return nil
 	}
 	if sub != "create" && sub != "set" {
-		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members")
+		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators")
 	}
 	var p flow.PartialLimits
 	var adoptLabel, runAs, repos, groups, ownerOnClaim *string

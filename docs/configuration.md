@@ -212,6 +212,10 @@ for chart checks and image upgrades.
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies the file's workstream settings at startup. That does not make it
   an owner or operator for later changes.
+- `workstream_creation`: `anyone` (default) or `operators`; unknown values fail config check and serve.
+  `operators` explicitly restricts `POST /v1/workstreams` and CLI creation to instance operators, including
+  with auth off. Startup file declarations remain allowed. Auth-off actor headers are self-asserted, so
+  this policy is not a security control there. The default changes no existing command's permissions.
 - `operators`: optional list of distinct, nonempty, case-sensitive actor identities with no surrounding
   spaces. The file grants operator access, not the database. Operators can manage workstream owners,
   settings and stored loops in any workstream, including recovery when no owner remains, and change any
@@ -278,7 +282,7 @@ for chart checks and image upgrades.
   `METRONOME_SLACK_APP_TOKEN` enables Socket Mode and buttons on eligible new DMs after the first `hello`.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
-  `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `members`, `run_as`,
+  `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `members`, `collaborators`, `run_as`,
   `adopt_label`, `owner_on_claim`, `repos` and `groups` are not allowed. Each field resolves from the workstream's own
   value, then the instance default, then the built-in value. This applies to file-declared and runtime-created
   workstreams, including `default`. The service loads canonical values (for example, it lowercases,
@@ -290,6 +294,19 @@ for chart checks and image upgrades.
 
 - `workstreams`: defaults to an empty array. Each `name` is unique and follows the workstream naming rule
   (1–64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit).
+- `collaborators`: optional initial identities, applied once like owners. An explicit `[]` records the
+  empty seed; omitted or null leaves seeding available. Seeds merge with runtime records. Changing the
+  seed or restarting never restores removed entries or reapplies it. Invalid, duplicate, secret-bearing,
+  configured service-actor and any file `run_as` identities fail validation before the database opens.
+  Runtime adds also refuse current service-actor and any workstream `run_as` collisions. Active lists
+  dynamically filter recorded identities against current validation, redaction safety and collisions;
+  inactive records remain stored and become active again when a collision clears. Owners and operators
+  can remove a collided record. Use `metronome workstream collaborators list|add|remove NAME [ACTOR]`
+  or `workstream show NAME [--json]`. The API returns active collaborators on `/v1/workstreams`, `/v1/board`
+  and `GET /v1/workstreams/{name}/collaborators`, with owners' read visibility. POST `/collaborators/add`
+  and `/collaborators/remove` under that workstream path accept `{"actor":"sam"}`; only owners and
+  operators may write, never run tokens. Collaborator write and driver powers are inactive until Slice 2;
+  members retain their current driver behavior and the default changes no existing command's permissions.
 - `owners`: optional initial actors for a workstream, including `default`. Applied once, even if the
   list is empty; a later restart does not undo owner changes. A workstream creator becomes an owner.
 - `members`: optional per-workstream list of identities, for example `["pat@example.com"]`. Entries
