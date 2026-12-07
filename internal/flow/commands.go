@@ -988,6 +988,9 @@ func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject
 			if sl == nil {
 				return errUnknown("slice", subject.ID)
 			}
+			if sl.Status == SliceDropped {
+				return fail(CodeConflict, "slice %s was dropped", sl.ID)
+			}
 			if sl.Status == SliceRunning {
 				return fail(CodeConflict, "slice %s has a run; flag it through run %s", sl.ID, sl.RunID)
 			}
@@ -1400,6 +1403,9 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		if sl.Status == SliceMerged {
 			return fail(CodeConflict, "slice %s has already merged", sl.ID)
 		}
+		if sl.Status == SliceDropped {
+			return fail(CodeConflict, "slice %s was dropped", sl.ID)
+		}
 		if repo == "" || number <= 0 || headSHA == "" {
 			return fail(CodeInvalid, "a PR needs a repo, a number and a head SHA")
 		}
@@ -1731,11 +1737,11 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 		}
 		if finishesWithoutRelease {
 			for _, sib := range d.s.itemSlices(it.ID) {
-				if sib.ID != sl.ID && sib.Status != SliceMerged {
+				if sib.ID != sl.ID && sib.Status != SliceMerged && sib.Status != SliceDropped {
 					return nil
 				}
 			}
-			d.emit(EvItemDone, itemRef{ItemID: it.ID})
+			d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
 		}
 		return nil
 	})
@@ -1793,7 +1799,7 @@ func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID str
 			return fail(CodeConflict, "item %s is %s, not releasing", it.ID, it.Status)
 		}
 		for _, sl := range d.s.itemSlices(it.ID) {
-			if sl.Status != SliceMerged {
+			if sl.Status != SliceMerged && sl.Status != SliceDropped {
 				return fail(CodeConflict, "slice %s of item %s has not merged", sl.ID, it.ID)
 			}
 		}
@@ -1850,7 +1856,7 @@ func (d *decider) approve(sl *Slice, headSHA, by string, kinds ...string) bool {
 	d.closeReviewAsks(sl.ID, "PR approved")
 	allApproved := true
 	for _, sib := range d.s.itemSlices(sl.ItemID) {
-		if sib.ID != sl.ID && sib.Status != SliceApproved && sib.Status != SliceMerged {
+		if sib.ID != sl.ID && sib.Status != SliceApproved && sib.Status != SliceMerged && sib.Status != SliceDropped {
 			allApproved = false
 		}
 	}
@@ -1874,7 +1880,7 @@ func (d *decider) approve(sl *Slice, headSHA, by string, kinds ...string) bool {
 func (d *decider) tick() {
 	for _, sl := range sortedSlices(d.s) {
 		if sl.MergeHold != nil || sl.mergeHoldHandoff != nil {
-			if item := d.s.Items[sl.ItemID]; sl.Status == SliceMerged || item.Status == ItemDone || item.Status == ItemDropped {
+			if item := d.s.Items[sl.ItemID]; sl.Status == SliceMerged || sl.Status == SliceDropped || item.Status == ItemDone || item.Status == ItemDropped {
 				d.liftMergeHold(sl, false, "held PR is terminal")
 				continue
 			}
@@ -2077,6 +2083,9 @@ func (d *decider) sliceWithPR(sliceID string) (*Slice, error) {
 	sl := d.s.Slices[sliceID]
 	if sl == nil {
 		return nil, errUnknown("slice", sliceID)
+	}
+	if sl.Status == SliceDropped {
+		return nil, fail(CodeConflict, "slice %s was dropped", sl.ID)
 	}
 	if sl.PR == nil {
 		return nil, fail(CodeConflict, "slice %s has no PR", sl.ID)

@@ -35,6 +35,7 @@ const (
 	SliceInReview  SliceStatus = "in_review"
 	SliceApproved  SliceStatus = "approved"
 	SliceMerged    SliceStatus = "merged"
+	SliceDropped   SliceStatus = "dropped"
 )
 
 type AskType string
@@ -66,6 +67,7 @@ type Assignment struct {
 }
 
 type Item struct {
+	DroppedSlices []string `json:"dropped_slices,omitempty"`
 	CriteriaMetadata
 	RetiredCriteria     map[string]RetiredCriteria `json:"retired_criteria,omitempty"`
 	PlanConfirmedTier   bool                       `json:"plan_confirmed_tier"`
@@ -200,7 +202,10 @@ type keptApproval struct {
 }
 
 type Slice struct {
-	PushRepo string `json:"push_repo,omitempty"`
+	DroppedBy     string    `json:"dropped_by,omitempty"`
+	DroppedAt     time.Time `json:"dropped_at,omitzero"`
+	DroppedReason string    `json:"dropped_reason,omitempty"`
+	PushRepo      string    `json:"push_repo,omitempty"`
 	CriteriaMetadata
 	CriteriaPRBodySyncedRev int64                 `json:"criteria_pr_body_synced_rev"`
 	PendingCriteriaSync     []PendingCriteriaSync `json:"pending_criteria_sync,omitempty"`

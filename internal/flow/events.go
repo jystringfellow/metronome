@@ -96,6 +96,8 @@ const (
 	EvReleaseSlotTaken        = "release_slot_taken"
 	EvPRMerged                = "pr_merged"
 	EvItemDone                = "item_done"
+	EvSliceDropped            = "slice_dropped"
+	EvItemDropped             = "item_dropped"
 	EvReleaseDone             = "release_done"
 )
 
@@ -106,6 +108,7 @@ const (
 	CloseLeaseExpired = "lease_expired"
 	CloseProposed     = "proposed"
 	CloseSuperseded   = "superseded"
+	CloseSliceDropped = "slice_dropped"
 )
 
 type itemAdded struct {
@@ -1233,7 +1236,7 @@ func (s *State) apply(e Event) error {
 		case CloseLeaseExpired:
 			sl.Status, sl.StalledAt = SliceStalled, r.LeaseUntil
 			sl.Resume = ResumeLeaseExpired
-		case CloseSuperseded:
+		case CloseSuperseded, CloseSliceDropped:
 		default:
 			return fmt.Errorf("unknown close reason %q", p.Reason)
 		}
@@ -1659,6 +1662,36 @@ func (s *State) apply(e Event) error {
 			sl.HoldsReview = false
 		}
 		sl.Version++
+	case EvSliceDropped:
+		var p sliceDropped
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil {
+			return errUnknown("slice", p.SliceID)
+		}
+		sl.Status, sl.DroppedBy, sl.DroppedAt, sl.DroppedReason = SliceDropped, e.Actor, e.At, p.Reason
+		sl.HoldsExecute, sl.HoldsReview, sl.Front, sl.Rework = false, false, false, false
+		sl.StalledAt, sl.ReworkAt = time.Time{}, time.Time{}
+		sl.Resume, sl.ReworkReason, sl.ReworkEvent, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", "", ""
+		sl.ReviewTrigger, sl.ReworkBy, sl.ReviewComments = "", "", nil
+		sl.clearKeptApproval()
+		sl.clearReviewOverflow()
+		sl.resetReworkMarks()
+		sl.PendingReplies, sl.ReviewHold, sl.PendingCriteriaSync = nil, nil, nil
+		sl.MergeHold, sl.mergeHoldHandoff, sl.MergeHoldBypassHead, sl.MergeHoldRecheck = nil, nil, "", false
+		sl.Version++
+	case EvItemDropped:
+		it, err := s.itemFor(e.Data)
+		if err != nil {
+			return err
+		}
+		it.Status, it.HoldsPlan, it.HoldsRelease = ItemDropped, false, false
+		it.ReleaseSignoff, it.ReleaseFailure = "", ""
+		it.ReleaseVerified = false
+		it.PlanResume, it.PlanStalledAt = "", time.Time{}
+		it.Amend = nil
 	case EvItemDone:
 		it, err := s.itemFor(e.Data)
 		if err != nil {

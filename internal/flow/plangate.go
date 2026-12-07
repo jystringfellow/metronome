@@ -213,7 +213,7 @@ func (s *State) checkPlanSendBack(it *Item) error {
 	for _, id := range it.Slices {
 		slice := s.Slices[id]
 		if slice == nil || slice.Status != SliceQueued || slice.LastRunID != "" {
-			return fail(CodeConflict, "slice %s has been claimed; the plan can no longer be sent back", id)
+			return fail(CodeConflict, "slice %s has been claimed or dropped; the plan can no longer be sent back", id)
 		}
 	}
 	return nil

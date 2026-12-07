@@ -109,7 +109,7 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 			if pushRepo == "" {
 				pushRepo = sl.Repo
 			}
-			if sl.Status != SliceMerged && strings.EqualFold(sl.Repo, a.Repo) && strings.EqualFold(pushRepo, a.HeadRepo) && sl.Branch == a.Branch {
+			if sl.Status != SliceMerged && sl.Status != SliceDropped && strings.EqualFold(sl.Repo, a.Repo) && strings.EqualFold(pushRepo, a.HeadRepo) && sl.Branch == a.Branch {
 				return fail(CodeConflict, "branch %s of %s is already followed by slice %s", a.Branch, a.Repo, sl.ID)
 			}
 		}

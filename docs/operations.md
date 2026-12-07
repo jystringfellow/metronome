@@ -1,5 +1,14 @@
 # Running Metronome as a service
 
+## Slice drop history compatibility
+
+Dropping a slice records `slice_dropped` and, when no non-dropped slices remain, `item_dropped`.
+An active slice lease is closed first in the same transaction. These events are forward-only: an
+older standby reader that does not recognize either event cannot take over a log containing it.
+Rollback requires restoring a pre-upgrade backup as described below, not just starting an older binary.
+Dropped slices retain their PR identity and block dependent siblings until a person changes the plan;
+done item records include the dropped slice IDs rather than implying that their work merged.
+
 ## Upgrading to read-only child tokens
 
 With a GitHub App configured, intake, manager and custom publisher children now default to read-only

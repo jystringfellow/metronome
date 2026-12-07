@@ -234,6 +234,25 @@ pills and slices and asks as inset bordered list cards.
 
 ## 4. Work model and backward transitions
 
+An item owner, workstream owner or instance operator may drop a non-merged executing slice, with an
+optional single-line reason (at most 500 bytes). Run tokens cannot drop slices. A merged, already dropped
+or amend-held slice cannot be dropped; resolve the amendment first. Conditional drops check the expected
+slice status and run, and request IDs replay only the same actor and arguments. An open execution run
+is closed with `slice_dropped` before the slice drop in the same transaction. The dropped slice records
+actor, time and reason, frees execution and review reservations (including per-approver usage), closes
+its asks and lifts merge holds on it or waiting for it. Its PR identity remains recorded; the drop neither
+closes the external PR nor permits further slice PR mutations or re-adoption of that PR.
+
+If every slice is dropped, the item becomes dropped: its open plan and release runs and asks close, its
+Plan and Release reservations are freed, and a waiting Release slot is filled only if one was freed.
+Item-level `After:` dependencies no longer wait on it. Otherwise only the remaining slices count toward
+approval and merge completion: release-required items enter Release when all remaining slices are approved
+or merged, and finish only after all remaining slices merge and release is complete. Without Release, all
+remaining slices must merge before the item is done. This is an audited departure from §1's incomplete-is-never-clean
+principle: done can include explicitly dropped work, not implicitly merged or completed work. Completion
+events, the item view and the done transition list the dropped slice IDs. A sibling's `waits_on` entry for
+a dropped prerequisite is preserved; it cannot be claimed until a person decides how to change the plan.
+
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
   Optional authored details carry longer context (at most 4000 runes, with no control characters except newline
   and tab). Ready intake mirrors details like intent; idle Planning intake also refreshes title, intent,

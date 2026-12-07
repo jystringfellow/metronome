@@ -91,7 +91,7 @@ func (s *State) releaseWait(it *Item) *ReleaseWait {
 		return nil
 	}
 	for _, id := range it.Slices {
-		if s.Slices[id].Status != SliceMerged {
+		if s.Slices[id].Status != SliceMerged && s.Slices[id].Status != SliceDropped {
 			return nil
 		}
 	}
@@ -144,7 +144,7 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 				return fail(CodeConflict, "item %s is %s and does not hold a release slot", it.ID, it.Status)
 			}
 			for _, sl := range d.s.itemSlices(it.ID) {
-				if sl.Status != SliceMerged {
+				if sl.Status != SliceMerged && sl.Status != SliceDropped {
 					return fail(CodeConflict, "slice %s of item %s has not merged", sl.ID, it.ID)
 				}
 			}
@@ -248,11 +248,12 @@ type ReleaseOutcome struct {
 }
 
 type releaseDone struct {
-	ItemID       string          `json:"item_id"`
-	By           string          `json:"by"`
-	RunID        string          `json:"run_id,omitempty"`
-	Signoff      string          `json:"signoff,omitempty"`
-	ExpectedWait *ReleaseWaitRef `json:"expected_wait,omitempty"`
+	DroppedSlices []string        `json:"dropped_slices,omitempty"`
+	ItemID        string          `json:"item_id"`
+	By            string          `json:"by"`
+	RunID         string          `json:"run_id,omitempty"`
+	Signoff       string          `json:"signoff,omitempty"`
+	ExpectedWait  *ReleaseWaitRef `json:"expected_wait,omitempty"`
 }
 
 func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID string, report ReleaseReport) (Result, error) {
@@ -307,7 +308,7 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 }
 
 func (d *decider) finishRelease(it *Item, runID, signoff string, expected *ReleaseWaitRef) {
-	d.emit(EvReleaseDone, releaseDone{ItemID: it.ID, By: d.actor, RunID: runID, Signoff: signoff, ExpectedWait: expected})
+	d.emit(EvReleaseDone, releaseDone{ItemID: it.ID, By: d.actor, RunID: runID, Signoff: signoff, ExpectedWait: expected, DroppedSlices: d.s.droppedSlices(it, "")})
 	d.fillReleaseSlot(it.Workstream)
 }
 
