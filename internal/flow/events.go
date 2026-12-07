@@ -244,10 +244,11 @@ const (
 )
 
 type flagResolved struct {
-	Owner      string         `json:"owner,omitempty"`
-	FlagID     string         `json:"flag_id"`
-	Answer     string         `json:"answer"`
-	Resolution flagResolution `json:"resolution,omitempty"`
+	*SlackDecisionAudit `json:",omitempty"`
+	Owner               string         `json:"owner,omitempty"`
+	FlagID              string         `json:"flag_id"`
+	Answer              string         `json:"answer"`
+	Resolution          flagResolution `json:"resolution,omitempty"`
 }
 
 type flagRef struct {
@@ -525,6 +526,8 @@ func (s *State) apply(e Event) error {
 			p.Settings.TrustedBots = []string{}
 		}
 		return replaySettings(reviewFields, &ws.OwnReview, &ws.stored.review, DefaultReviewSettings(), p.Settings, p.Own)
+	case EvWorkstreamArchived, EvWorkstreamUnarchived:
+		return s.applyArchive(e)
 	case EvWorkstreamCreated, EvWorkstreamLimitsSet:
 		var p workstreamLimits
 		if err := json.Unmarshal(e.Data, &p); err != nil {

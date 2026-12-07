@@ -19,7 +19,7 @@ missing. See the [intake command contract](intake.md#command-contract) for valid
 
 | Field | Type | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
-| `ref` | string | Yes | — | Backlog reference, unique across workstreams. Known refs are skipped. |
+| `ref` | string | Yes | — | Backlog reference, unique among current ref owners across workstreams. Known refs are skipped; archive releases ownership. |
 | `title` | string | Yes | — | Item title. |
 | `intent` | string | No | `""` | Why the work is needed. |
 | `details` | string | No | `""` | Longer source description, at most 4000 runes. Intake rejects control characters other than newline and tab, and mirrors details on Ready items. |
@@ -193,3 +193,20 @@ For a planning run, only its token or its claimant can propose. See [planning wo
 
 Changes to this contract are additive only: fields may be added, and existing fields keep their meaning
 and defaults.
+
+## Released refs and historical item IDs
+
+A ref identifies its **current owner**, while an item ID identifies one immutable historical identity.
+Archiving a workstream permanently releases refs owned by all its items, including done and dropped
+items. Intake and backlog sync may then import those refs into another stream as new item IDs.
+Unarchive does not reclaim refs or restore dropped items; reimport into that same stream also creates
+new IDs. Repeated archive cycles cannot release refs now owned by another stream. A ref-only PR adoption
+can reuse a released ref, but a PR already followed by a historical slice remains followed and cannot
+be adopted as a second PR identity.
+
+Old stored item fields, events, slices, runs and release history remain attached to the old ID and do
+not receive incoming metadata after ref reuse. Dependencies are derived from current ref ownership,
+so their displayed resolution can change. Read old items through `GET /v1/board?archived=true`,
+`GET /v1/events`, existing run/release-history routes, MCP `get_item` or browser `/items/ID`. These
+retain the existing authorization policy; browser history is bounded to recent retained board events.
+Drain and stop the old publisher before reusing refs; see [operations](operations.md#retiring-a-workstream-and-rollback).

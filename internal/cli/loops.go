@@ -71,7 +71,7 @@ func (a *app) workstreamShow(ctx context.Context, args []string) error {
 		return err
 	}
 	var views []flow.WorkstreamView
-	if err := a.client.Get(ctx, "/v1/workstreams", &views); err != nil {
+	if err := a.client.Get(ctx, "/v1/workstreams?archived=true", &views); err != nil {
 		return err
 	}
 	for _, view := range views {
@@ -80,6 +80,9 @@ func (a *app) workstreamShow(ctx context.Context, args []string) error {
 		}
 		if *asJSON {
 			return writeJSON(a.out, view)
+		}
+		if view.Archived {
+			fmt.Fprintln(a.out, "Archived (read-only)")
 		}
 		fmt.Fprintf(a.out, "Workstream: %s\nOwners: %s\n", view.Name, dash(strings.Join(view.Owners, ", ")))
 		members := make([]string, 0, len(view.Members))

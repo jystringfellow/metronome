@@ -383,13 +383,18 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("GET /v1/runs/{id}/plan-history", s.planHistory)
 	mux.HandleFunc("GET /v1/workstreams", func(w http.ResponseWriter, r *http.Request) {
+		archived, err := parseArchivedQuery(r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 		group, err := parseGroupQuery(r)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 		eng.View(func(st *flow.State) {
-			views := st.WorkstreamViews()
+			views := slices.DeleteFunc(st.WorkstreamViews(), func(ws flow.WorkstreamView) bool { return ws.Archived && !archived })
 			for index := range views {
 				views[index].Members = st.WorkstreamMembers(eng.Config(), views[index].Name)
 			}
@@ -838,6 +843,11 @@ func parseGroupQuery(r *http.Request) (string, error) {
 }
 
 func (s *server) board(w http.ResponseWriter, r *http.Request) {
+	archived, err := parseArchivedQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	ws := r.URL.Query().Get("workstream")
 	group, err := parseGroupQuery(r)
 	if err != nil {
@@ -864,7 +874,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		}
 		found = true
 		for _, view := range st.WorkstreamViews() {
-			if (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
+			if (!view.Archived || archived) && (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
 				view.Members = st.WorkstreamMembers(s.eng.Config(), view.Name)
 				b.Workstreams = append(b.Workstreams, view)
 				keptWorkstreams[view.Name] = true
@@ -940,7 +950,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		report := s.health.Snapshot()
 		b.LoopsSince = &report.Since
 		for _, loop := range report.Loops {
-			if (ws == "" && group == "") || loop.Workstream == "" || keptWorkstreams[loop.Workstream] {
+			if loop.Workstream == "" || keptWorkstreams[loop.Workstream] {
 				b.Loops = append(b.Loops, loop)
 			}
 		}
@@ -1227,4 +1237,19 @@ func idLess(a, b string) bool {
 		return len(a) < len(b)
 	}
 	return a < b
+}
+
+func parseArchivedQuery(r *http.Request) (bool, error) {
+	values, ok := r.URL.Query()["archived"]
+	if !ok {
+		return false, nil
+	}
+	if len(values) != 1 {
+		return false, &flow.Error{Code: flow.CodeInvalid, Message: "archived may only be given once"}
+	}
+	value, err := strconv.ParseBool(values[0])
+	if err != nil {
+		return false, &flow.Error{Code: flow.CodeInvalid, Message: "archived must be a boolean"}
+	}
+	return value, nil
 }

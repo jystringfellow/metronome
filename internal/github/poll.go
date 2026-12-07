@@ -140,8 +140,10 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 	res.round = roundBoard{board: b}
 	waiters := map[string][]dependencyWaiter{}
 	byRef := map[string]flow.Item{}
+	byID := map[string]flow.Item{}
 	for _, it := range b.Items {
 		byRef[it.Ref] = it
+		byID[it.ID] = it
 	}
 	for _, sl := range b.Slices {
 		if sl.Status == flow.SliceDropped {
@@ -154,7 +156,14 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 			continue
 		}
 		for _, ref := range sl.WaitsOnItems {
-			for _, id := range byRef[ref].Slices {
+			target := byRef[ref]
+			for _, dep := range sl.ItemDependencies {
+				if dep.Ref == ref && dep.Waiting && dep.ItemID != "" {
+					target = byID[dep.ItemID]
+					break
+				}
+			}
+			for _, id := range target.Slices {
 				waiters[id] = append(waiters[id], dependencyWaiter{sliceID: sl.ID, itemRef: ref})
 			}
 		}

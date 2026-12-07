@@ -41,15 +41,24 @@ the loop from configuration does not remove events already written.
 (including explicit zero). Button removal from an open but ineligible ask records `op: disable`.
 Binaries that predate these fields or operations cannot replay the newer receipts; the previous
 strict field decoder fails startup with `invalid Slack receipt payload fields` after the first
-unsupported actionable post. Disabling Slack does not remove receipts already in the log.
+unsupported actionable post.
+
+Answer receipts extend this forward-only boundary: an actionable `slack_ask_message` post with
+`action: "answer"` and `recipient_id` has zero/omitted plan and amend revisions and no `tier` field.
+The I144.1 binary rejects this post during replay with `invalid Slack ask action receipt`.
+The boundary is crossed when the Answer button is posted, before anyone submits an answer.
+An `op: "disable"` receipt for an answer-owner span is also forward-only: I144.1 does not
+support disabling that span. Disable records carry no action metadata and follow ownership-span
+validation, rather than producing the action-validation error themselves.
+Disabling Slack, removing buttons or replacing the executable does not make an existing log compatible.
 
 Back up before upgrading and before the first actionable receipt. Rehearse the new receipt and
 rollback boundary on a disposable database copy using the actual older binary. To roll back,
-stop the upgraded service, restore a compatible backup from before the unsupported receipts,
-then start the older binary. This loses all writes after the backup. Verify readiness and board
+stop the upgraded service and all writers, restore a compatible backup from before the unsupported
+receipts, then start the older binary. This loses all writes after the backup. Verify readiness and board
 state before reopening traffic. Never rewrite receipt events or run both versions against the
-same live log. See [Slack approval recovery](slack.md#decisions-in-slack) for a temporary write
-pause following an uncertain approval. The next write automatically reconciles the stored batch
+same live log. See [Slack decision recovery](slack.md#decisions-in-slack) for a temporary write
+pause following an uncertain approval or answer. The next write automatically reconciles the stored batch
 and resumes once history can be read and validated; no Slack re-click or restart is required.
 Failed reads or unexpected history keep writes fenced.
 
@@ -381,3 +390,43 @@ loops after verifying the restore.
 
 For a configuration-managed instance, verify the restore without `--config` first, then stop and restart
 with `--config` to resume the loops.
+
+## Retiring a workstream and rollback
+
+Leave a workstream idle when you expect to resume its existing queue. Archive it when it is retired:
+`metronome workstream archive example --json` drops Ready/shelved work, releases its refs permanently,
+and hides it from default reads. Only an instance operator without a run token can archive/unarchive;
+board-session writes are forbidden. Open work (including Review and Release), asks, pending proposals,
+stored sources/dispatchers and instance declarations block archive. Remove the declaration and restart
+before archiving; remove stored loops too. The implicit `default` cannot be archived.
+
+Complete publisher handoff before another workstream imports the released refs. First finish open work
+and drain paired publication, including claim releases, while the stored source is still present. Remove
+the source/dispatcher and instance declaration, then archive. Use the old standalone publisher's
+batch/advance cursor to drain remaining terminal publication work, and stop the old publisher before
+reimporting. Standalone cursors are separate from paired source cursors; preserve their existing identities
+and tolerate replayed delivery using the publisher's normal deduplication. Archive itself emits no dropped-item transitions. Standalone publisher batch/advance
+remain available after archive. There is no external-write fence between two publishers sharing a ref;
+archive is not a substitute for draining and stopping the old publisher.
+
+Take and verify a **pre-upgrade backup** before deploying this version if rollback may be needed.
+`workstream_archived` and `workstream_unarchived` are forward-only events: a pre-change binary fails
+replay with `unknown event type "workstream_archived"` after an archive. Unarchive leaves the archive
+event in the log and does not restore compatibility. To roll back, stop the new service and restore a
+compatible pre-event backup with the previous binary and config, losing subsequent writes. Rehearse
+on disposable database copies; never open the same SQLite store with both binaries concurrently.
+
+`metronome workstream unarchive example` restores default visibility and writability, but neither
+revives dropped items nor reclaims released refs. If another active workstream took its adopt label,
+resolve that collision first. A fresh repeat archive/unarchive returns 409; an exact Idempotency-Key
+retry returns `duplicate=true` and the original `dropped_items`.
+
+Use `board --archived`, `workstream list --archived`, `GET /v1/board?archived=true` or
+`GET /v1/workstreams?archived=true` to include archived entries alongside active ones. MCP `list_work`
+accepts `archived: true`; `get_item` reads old IDs. `/items/ID` opens preserved details, slices and recent
+history read-only, while the overview and rail remain filtered. Full retained events and authorized
+run/release history remain on their existing API routes. When `anonymous_reads` is enabled, archive
+metadata and history are visible to unauthenticated readers too. With board sign-in, an actor whose
+only entitlement was ownership of the archived stream loses session eligibility; an operator or owner
+of another active stream remains eligible. Archiving grants no extra cookie permissions on run/release
+history routes and is not an access-control boundary.

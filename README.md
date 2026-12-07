@@ -464,3 +464,23 @@ This slice does not add a scheduled workflow or file issues automatically.
 ## License
 
 [Apache-2.0](LICENSE)
+
+## Retire a workstream
+
+Leave a stream idle to keep its queue and refs. An instance operator can retire one with
+`metronome workstream archive NAME --json`, which drops Ready/shelved items (returning `dropped_items`),
+releases refs permanently and hides it from default lists. Open work, asks/proposals, stored loops
+and instance-file declarations block archive; `default` is protected. Archived streams reject writes.
+`workstream unarchive NAME` restores visibility and writes, without reviving items or reclaiming refs.
+
+Use `board --archived`, `workstream list --archived`, API `?archived=true` on board/workstream reads,
+or MCP `list_work` with `archived: true` to include both archived and active streams. Archive/unarchive
+use operator-only empty-object POSTs to `/v1/workstreams/NAME/archive` and `/unarchive`; fresh repeats
+conflict and exact request-ID retries return the original result. Old item IDs remain readable through
+events, authorized run/release history, MCP `get_item` and read-only browser `/items/ID` links, subject
+to existing authentication and recent-history bounds. Board-session writes cannot archive streams.
+
+Take a pre-upgrade backup: both events are forward-only and unarchive cannot make an old binary replay
+them. Remove archived declarations before startup; serve names conflicts before configuration writes.
+Drain and stop the old publisher before reusing refs. See [operations](docs/operations.md#retiring-a-workstream-and-rollback)
+for rollback, publisher handoff and the `anonymous_reads` implications.

@@ -2286,3 +2286,39 @@ func TestBoardPageDroppedSlice(t *testing.T) {
 		page.check(`Array.from(document.querySelectorAll('#events-list li')).some(row => row.textContent.endsWith(` + strconv.Quote(audit.text) + `))`)
 	}
 }
+
+func TestBoardPageArchivedItem(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, false, true)
+	eng := fixture.eng
+	require := boardRequireResult(t)
+	ctx := t.Context()
+	require(eng.CreateWorkstream(ctx, "operator", "", "retired", flow.PartialLimits{}))
+	a := flow.Adoption{Workstream: "retired", Repo: "acme/app", HeadRepo: "acme/app", Number: 12, Branch: "historical", HeadSHA: "abc", Author: "pat", Title: "Archived example", Intent: "Preserved intent", Tier: new(0)}
+	require(eng.AdoptPR(ctx, "github", "", a))
+	require(eng.ChecksCompleted(ctx, "github", "", "I8.1", "abc", true))
+	require(eng.ReadyForReview(ctx, "github", "", "I8.1"))
+	require(eng.PRApproved(ctx, "github", "", "I8.1", "abc", "rev"))
+	require(eng.PRMerged(ctx, "github", "", "I8.1", "rev"))
+	require(eng.ArchiveWorkstream(ctx, "operator", "", "retired"))
+	require(eng.SetWorkstreamLimits(ctx, "operator", "", "default", flow.PartialLimits{Ready: new(20)}))
+	require(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "acme/app#12", Title: "New identity", Owner: "pat"}}))
+	page := fixture.page
+	page.navigate("/")
+	fixture.signIn()
+	page.check(`!document.querySelector('[data-workstream="retired"]') && !document.querySelector('[data-key="ws:retired"]')`)
+	page.open("/items/I8")
+	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Archived example')`)
+	page.check(`document.querySelector('[role="dialog"]').textContent.includes('Archived workstream · read-only')`)
+	page.check(`document.querySelector('[role="dialog"]').textContent.includes('Preserved intent') && document.querySelector('[role="dialog"]').textContent.includes('I8.1')`)
+	page.waitFor(`document.querySelector('[role="dialog"] [data-history]')?.textContent.includes('I8.1 was merged')`)
+	page.check(`!document.querySelector('[role="dialog"] [data-action]')`)
+	page.check(`!document.querySelector('[data-workstream="retired"]') && !document.querySelector('[data-key="ws:retired"]')`)
+	page.open("/items/I8")
+	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Archived example')`)
+	page.click(`[data-key="detail:close"]`)
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+	page.open("/items/missing")
+	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('No item missing')`)
+	page.check(`!document.querySelector('[role="dialog"]').textContent.includes('Archived example')`)
+}

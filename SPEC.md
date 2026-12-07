@@ -1104,13 +1104,41 @@ edits remove buttons. Open asks whose eligibility, tier or revision changes get 
 move/close edits. Pre-hello and bot-only
 messages remain buttonless and never acquire buttons later.
 
-Plain decide/answer/verify asks and slice-level approve asks remain board/CLI-only pending Slice 2.
+Eligible decide/answer/verify and slice-level approve DMs posted after Socket Mode `hello` offer an
+Answer button. `views.open` opens a modal with an escaped, bounded question preview and a multiline
+`plain_text_input` (1–3000 characters). Both opening and `view_submission` require fresh `auth.test`
+and `users.info`/`checkUser` verification against the receipt owner's email. Submission rechecks the
+current ownership span, board membership, known tier below 3 and read-only tick invalidations under
+the engine lock; it never ticks. Opening returns the question atomically with its eligibility check;
+switching to digest delivery does not revoke an already-delivered Answer button. Tier 3, unknown/out-of-range/defaulted-unconfirmed tiers and non-board
+actors get no Answer button, and forged interactions write nothing. An auto-approval verify notice or
+slice ask on a parked/about-to-park amend remains answerable when tick would not close it.
+
+Answers must be nonblank after trimming, valid UTF-8, at most 8192 bytes, and free of control characters
+except newline and tab. Accepted text is stored as entered, including whitespace and literal Slack
+mention/link syntax. Answers are never echoed in DM edits, ephemeral replies or logs. Success emits the
+ordinary `flag_resolved` event with owner and direct Slack audit (`via: slack`, `slack_team_id`,
+`slack_user_id`); proposal-confirmation effect payloads are unchanged. Verified history retains the audit;
+unverified readers retain actor, flag ID and `via` but lose Slack identity IDs. Delivery receipts stay
+fully redacted. The deterministic `slack-ask:answer:<flagID>:<ownedSeq>` key permits only exact freshly
+verified answer/actor/audit redelivery with zero new events; mismatched replays refuse. Answers use the
+same worker deadline, uncancelled commit, neutral uncertain reply and reconciliation fence as approvals.
+
+Modal metadata is a cryptographically random handle bound to span, team, user and DM coordinates in a
+mutex-guarded in-memory table, limited to 128 entries total and four per Slack team/user pair,
+with a 15-minute lifetime. Handles are never event store data. Expired, unknown and post-restart
+handles refuse with zero events; submitted handles remain until expiry to support verified redelivery
+and count toward both limits. Failed modal opens release their handles. At either limit, opening
+refuses without evicting existing handles. Item-level approve asks cannot be answered as free text:
+eligible pinned plan/amend asks use Approve. Reply asks also remain outside this flow.
 Release sign-off stays board/CLI-only; merge asks stay board/GitHub-only and review asks stay on GitHub.
 Plan/amend declines and tier/decision overrides require the board/CLI. A notifier sharing the Slack
 app may act only as a poster: Metronome owns interactivity and events on its Socket Mode receiver.
 Before rollout, manually verify sanitized `slack check` diagnostics, real-workspace plan and amend
 buttons/disclosures, successful approvals and button-removing edits, a stale/refused click, tier-3
-buttonless behavior and required identity fields. Review/release gates collect sanitized evidence;
+buttonless behavior and required identity fields. Also open a real answer modal, submit and verify its
+durable answer and button-removing close edit, and verify exact redelivery and stale/expired refusal.
+Review/release gates collect sanitized evidence;
 mocked tests are not proof of real-workspace identity field availability.
 
 Verified people can set their own native Slack ask preference to `off`, `each` (default), or `digest`
@@ -1868,3 +1896,41 @@ How to work:
 - Verify the unverified. Where you can check a claim on this machine, such as a tool's MCP or hook support, check it and record the result.
 - Keep the principles intact: agents propose and the tracker decides, rules decide approvals, authored beats generated, and incomplete is never clean.
 - Record decisions as you go: in this spec when they change behaviour, otherwise in the PR description. Ask the human when this spec does not answer something.
+
+## Workstream retirement (Decided, 2026-12-07)
+
+An instance operator may archive a named workstream with `POST /v1/workstreams/{name}/archive`
+and unarchive it with `POST /v1/workstreams/{name}/unarchive` (empty JSON objects). Owners alone,
+run tokens and board-session writes are refused with 403. The implicit `default` cannot be archived.
+Archive conflicts while there is open work (Plan, Execute including Review, awaiting or active Release),
+an open ask, a pending action proposal, any stored source or dispatcher (including paused ones), or an
+instance-file declaration. All blockers are reported together; refusal records nothing.
+
+One atomic `workstream_archived` event drops Ready and shelved items, returning sorted `dropped_items`,
+and releases the workstream's current ref ownership, including done and already-dropped items. It emits
+no item drop publication transitions. Item IDs, stored history, slices, runs and releases remain readable.
+Intake, backlog sync and ref-only adoption can import a released ref as a new ID; followed PR identity
+and branch checks still apply. Dependencies resolve against the current ref owner and are a live view.
+Unarchive records `workstream_unarchived`; it restores visibility and writes, never old items or refs.
+Re-archiving releases only refs still owned by that workstream. Active adopt labels remain unique;
+archived labels are available for reuse, and a collision blocks unarchive.
+
+Default board/workstream lists hide archived streams. `archived=true` includes both active and archived
+streams, intersecting other filters; selecting a known archived stream without it returns an empty 200.
+Archived JSON entries add `archived` and `archived_at`; active entries keep their existing shape.
+Fresh repeated archive/unarchive requests conflict; exact Idempotency-Key retries return the original
+result with `duplicate=true`, including dropped IDs, bound to actor, target and operation.
+Archived streams reject creation, intake, adoption, asks, assignments, owners, members, groups, settings
+and rule writes with 409. Standalone publisher batch/advance remain available to drain old transitions.
+Serve preflights every instance declaration against inclusive stored state before applying any writes;
+an archived declaration fails startup naming the workstream.
+
+CLI equivalents are `workstream archive NAME`, `workstream unarchive NAME`, `workstream list --archived`
+and `board --archived`. MCP `list_work` accepts `archived: true`; `get_item` and browser `/items/ID`
+fall back to an inclusive board only after a successful primary miss. The browser keeps the overview
+and rail filtered and renders historical details read-only. Existing authentication and recent-history
+bounds apply: archived ownership alone no longer grants BoardActor access; operators and owners of
+other active streams remain eligible. Anonymous reads expose archive metadata and history. Archiving
+is not a confidentiality boundary and adds no board-cookie access to run/release history endpoints.
+Both archive events are forward-only; unarchive cannot restore compatibility with older binaries.
+See operations for pre-upgrade backups, rollback and publisher handoff before ref reuse.

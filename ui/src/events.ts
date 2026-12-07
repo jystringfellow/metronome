@@ -2,7 +2,7 @@ import type { Board, CriteriaChange, Gate, Subject } from './api';
 import { lookupBoard, planGateText, stages, subjectItem, type Lookup } from './derive';
 
 type EventData = Partial<CriteriaChange> & {
-  handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
+  dropped_items?: string[]; handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
   restored?: { runner: string; by: string } | null;
   answer?: string; approver?: string; ask?: string; branch?: string; by?: string; claimed_by?: string;
   flag_id?: string; head_sha?: string; item_id?: string; note?: string; notice_id?: string; outcome?: string;
@@ -111,6 +111,8 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
   }
   switch (event.type) {
     case 'criteria_revised': if (data.target?.id && data.revision !== undefined) text = `${actor} revised criteria for ${data.target.id} to revision ${data.revision}${data.reason ? `: ${data.reason}` : ''}`; break;
+    case 'workstream_archived': text = `${actor} archived workstream ${data.workstream}; dropped items: ${data.dropped_items?.join(', ') || 'none'}`; break;
+    case 'workstream_unarchived': text = `${actor} unarchived workstream ${data.workstream}`; break;
     case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
     case 'workstream_groups_set': if (ws) text = data.groups?.length ? `${actor} set groups for ${ws}: ${data.groups.join(', ')}` : `${actor} cleared groups for ${ws}`; break;
     case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
