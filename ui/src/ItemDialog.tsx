@@ -1,4 +1,4 @@
-import { Box, Button, Dialog, DialogContent, DialogTitle, Link, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, Dialog, DialogContent, DialogTitle, Link, Stack, Typography } from '@mui/material';
 import { useRef, useState, type ReactNode } from 'react';
 import { criteriaAskText, criteriaBodyRevision, criteriaSyncPending } from './criteria';
 import type { CriteriaMetadata, Item } from './api';
@@ -95,7 +95,7 @@ function Details({ item, lookup, events, selection, actions }: {
   const now = useNow();
   const slices = lookup.itemSlices.get(item.id) ?? [];
   const asks = lookup.itemFlags.get(item.id) ?? [];
-  const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id).slice(0, 50);
+  const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id || event.data?.dropped_items?.includes(item.id)).slice(0, 50);
   const [command, explanation, alternative, pr, prAsk] = nextStep(item, slices, asks, lookup, now, actions?.actor);
   const planRun = lookup.openPlans.get(item.id);
   const releaseRun = lookup.openReleases.get(item.id);
@@ -126,6 +126,7 @@ function Details({ item, lookup, events, selection, actions }: {
     },
   }}>
     <ActionScope actions={actions}>
+    {lookup.workstreams.get(item.workstream)?.archived && <Alert severity="info">Archived workstream · read-only</Alert>}
     <Typography color="text.secondary" className="mono" sx={{ fontSize: '0.8125rem', mb: 0.5 }}>{item.ref} · {item.owner} · {statusText(item.status)} · <BoardLink
       data-key="detail:workstream" underline="hover" selection={{ ...selection, item: undefined, workstream: item.workstream }}>{item.workstream}</BoardLink></Typography>
     <Typography variant="body2">Owner: {item.owner}{item.previous_owner && item.previous_owner !== item.owner ? ` (was ${item.previous_owner})` : ''}</Typography>
@@ -266,9 +267,9 @@ function Details({ item, lookup, events, selection, actions }: {
   </DialogContent>;
 }
 
-export function ItemDialog({ selection, pending, item, lookup, events, close, restoreFocus, actions }: {
+export function ItemDialog({ selection, pending, item, lookup, events, close, restoreFocus, actions, readError }: {
   selection: Selection; pending: boolean; item?: Item; lookup?: Lookup; events: BoardEvent[];
-  close: () => void; restoreFocus: () => void; actions?: BoardActions;
+  close: () => void; restoreFocus: () => void; actions?: BoardActions; readError?: string;
 }) {
   return <Dialog open={!!selection.item} onClose={close} disableRestoreFocus aria-labelledby="detail-title"
     fullWidth maxWidth="md" slotProps={{ transition: { onExited: restoreFocus } }}>
@@ -278,6 +279,7 @@ export function ItemDialog({ selection, pending, item, lookup, events, close, re
       </DialogTitle>
       <Button onClick={close} data-key="detail:close" sx={{ whiteSpace: 'nowrap', flexShrink: 0 }} disableRipple autoFocus>Close</Button>
     </Stack>
+    {readError && <Alert severity="error">{readError}</Alert>}
     {item && lookup && <Details key={item.id} item={item} lookup={lookup} events={events} selection={selection} actions={actions} />}
   </Dialog>;
 }

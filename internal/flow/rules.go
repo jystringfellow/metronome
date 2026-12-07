@@ -338,6 +338,9 @@ func (e *Engine) ruleCommand(ctx context.Context, actor, requestID, ws, kind, ta
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}
+	if err := archivedConflict(e.state.Workstreams[ws]); err != nil {
+		return Result{}, err
+	}
 	if start, ok := e.requestStart(requestID); ok {
 		first := e.events[start]
 		if first.Type != kind || first.Actor != actor || !sameClaimIdentity(first.Auth, AuthFrom(ctx)) {

@@ -59,6 +59,10 @@ type TransitionAsk struct {
 }
 
 func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
+	// Retirement changes visibility and ref ownership without publishing item drops.
+	if e.Type == EvWorkstreamArchived || e.Type == EvWorkstreamUnarchived {
+		return nil, s.Apply(e)
+	}
 	var p struct {
 		ItemID  string  `json:"item_id"`
 		SliceID string  `json:"slice_id"`

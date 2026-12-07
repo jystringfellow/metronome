@@ -2003,3 +2003,28 @@ retains item and withdrawn slice history; reused slice IDs receive newer revisio
 - [README.md](../README.md) for building and starting the service.
 - [DECISIONS.md](../DECISIONS.md) for current choices and open questions.
 - [SPEC.md](../SPEC.md) for the design and principles.
+
+## Archived workstreams
+
+Use `metronome workstream archive NAME [--json]` to retire a stream, and
+`metronome workstream unarchive NAME [--json]` to resume writes. Both require an instance operator;
+workstream ownership, run tokens and board-session writes do not suffice (403). Archive conflicts on
+open Plan/Execute/Review/Release work, asks, pending proposals, stored sources/dispatchers or an instance
+file declaration; `default` cannot be archived. It drops Ready/shelved items and returns `dropped_items`.
+An idle stream keeps its queue and ref ownership; an archived stream releases refs and rejects writes
+with 409. Unarchive restores visibility and writes, never dropped items or old ref ownership. Fresh
+repeats conflict; retries with the same request ID return the original duplicate result.
+
+Use `board --archived` or `workstream list --archived` to include archived streams alongside active ones.
+API equivalents are `GET /v1/board?archived=true`, `GET /v1/workstreams?archived=true` and empty-object
+POSTs to `/v1/workstreams/NAME/archive` or `/unarchive`. MCP `list_work` accepts `archived: true`;
+`get_item` can read a historical ID. Browser `/items/ID` renders archived details, slices and recent
+history read-only, subject to current sign-in eligibility. Old events and authorized run/release
+history stay readable by ID, even after the ref is imported as a new item elsewhere. The overview
+and rail remain filtered. Archival does not extend board-cookie permissions or guarantee session
+eligibility for an owner whose only stream is archived.
+
+These events are forward-only: unarchive does not make an older binary safe. Before archiving, remove
+instance declarations and stored loops and finish work/asks. Drain and stop the old publisher before
+ref reuse. See [operations](operations.md#retiring-a-workstream-and-rollback) for backup, rollback and
+handoff requirements; declaring an archived stream makes serve fail startup before configuration writes.

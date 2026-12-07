@@ -330,6 +330,7 @@ func newChange(id string, res flow.Result) mcpChange {
 }
 
 type listWorkInput struct {
+	Archived   bool   `json:"archived,omitempty" jsonschema:"include archived workstreams alongside active workstreams"`
 	Workstream string `json:"workstream,omitempty" jsonschema:"only this workstream"`
 	Group      string `json:"group,omitempty" jsonschema:"only workstreams in this group"`
 	Label      string `json:"label,omitempty" jsonschema:"only items with this label"`
@@ -445,10 +446,12 @@ type workView struct {
 }
 
 type workstreamWork struct {
-	Name   string           `json:"name"`
-	Groups []string         `json:"groups,omitempty"`
-	Limits flow.StageLimits `json:"limits"`
-	Usage  flow.StageUsage  `json:"usage"`
+	Archived   bool             `json:"archived,omitempty"`
+	ArchivedAt time.Time        `json:"archived_at,omitzero"`
+	Name       string           `json:"name"`
+	Groups     []string         `json:"groups,omitempty"`
+	Limits     flow.StageLimits `json:"limits"`
+	Usage      flow.StageUsage  `json:"usage"`
 }
 
 type itemWork struct {
@@ -525,9 +528,19 @@ type itemView struct {
 }
 
 func (s *mcpSession) getItem(ctx context.Context, _ *mcp.CallToolRequest, in itemInput) (*mcp.CallToolResult, any, error) {
-	board, item, err := boardAndPlan(ctx, *s.app.client, in.ItemID, nil)
-	if err != nil {
+	var board api.Board
+	if err := s.app.client.Get(ctx, "/v1/board", &board); err != nil {
 		return s.fail(err)
+	}
+	item := boardItem(board, in.ItemID)
+	if item == nil {
+		if err := s.app.client.Get(ctx, "/v1/board?archived=true", &board); err != nil {
+			return s.fail(err)
+		}
+		item = boardItem(board, in.ItemID)
+	}
+	if item == nil {
+		return s.fail(fmt.Errorf("unknown item %s", in.ItemID))
 	}
 	view := itemView{Notice: api.ItemNotice, Slices: []flow.Slice{}, Asks: []askWork{}, Item: itemDetail{
 		ID: item.ID, Ref: item.Ref, Title: item.Title, Status: item.Status, Owner: item.Owner, Workstream: item.Workstream,
@@ -562,6 +575,9 @@ func (s *mcpSession) getItem(ctx context.Context, _ *mcp.CallToolRequest, in ite
 
 func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in listWorkInput) (*mcp.CallToolResult, any, error) {
 	query := url.Values{"workstream": {in.Workstream}}
+	if in.Archived {
+		query.Set("archived", "true")
+	}
 	if in.Group != "" {
 		query.Set("group", in.Group)
 	}
@@ -575,7 +591,7 @@ func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in li
 	view := workView{Notice: api.ItemNotice, Eligibility: "The tracker decides at claim time which work is eligible; next_work claims it.",
 		Workstreams: []workstreamWork{}, Items: []itemWork{}, Slices: []sliceWork{}, Asks: []askWork{}}
 	for _, ws := range board.Workstreams {
-		view.Workstreams = append(view.Workstreams, workstreamWork{Name: ws.Name, Groups: ws.Groups, Limits: ws.Limits, Usage: ws.Usage})
+		view.Workstreams = append(view.Workstreams, workstreamWork{Archived: ws.Archived, ArchivedAt: ws.ArchivedAt, Name: ws.Name, Groups: ws.Groups, Limits: ws.Limits, Usage: ws.Usage})
 	}
 	for _, it := range board.Items {
 		if it.Status == flow.ItemDone || it.Status == flow.ItemDropped || it.Status == flow.ItemShelved {

@@ -525,6 +525,8 @@ func (s *State) apply(e Event) error {
 			p.Settings.TrustedBots = []string{}
 		}
 		return replaySettings(reviewFields, &ws.OwnReview, &ws.stored.review, DefaultReviewSettings(), p.Settings, p.Own)
+	case EvWorkstreamArchived, EvWorkstreamUnarchived:
+		return s.applyArchive(e)
 	case EvWorkstreamCreated, EvWorkstreamLimitsSet:
 		var p workstreamLimits
 		if err := json.Unmarshal(e.Data, &p); err != nil {

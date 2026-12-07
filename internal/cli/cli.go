@@ -75,7 +75,7 @@ Sign-in:
 
 Looking:
   version [--json]                show this CLI and the server's /healthz build without sending credentials
-  board [--workstream NAME] [--group NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
+  board [--workstream NAME] [--group NAME] [--label L] [--archived] [--json]  limits, usage, items, slices, open runs, asks and loop health
         [--all-unroutable]  list all active unroutable PRs
   inbox OWNER                     open asks for one person, oldest first
   status ITEM|SLICE [--json]      current criteria, revision history and pending PR sync
@@ -104,7 +104,13 @@ Workstreams:
   workstream set NAME --auto-tiers 0,1 --merge-approvers LOGIN,... --auto-merge-delay DURATION
   workstream set NAME --land-older-first on|off --hold-timeout DURATION
   merge-hold release SLICE_ID  release the merge hold for the current PR head
-  workstream list [--group NAME] [--json]  limits and usage per workstream
+  workstream archive|unarchive NAME [--json]  operator-only; archive drops Ready/shelved items and releases refs
+        Idle keeps the queue. Archive retires it; --archived includes active and archived streams.
+        Open work/asks/proposals, stored loops, file declarations and default block archive.
+        Unarchive restores writes, never dropped items or refs; declaring an archived stream fails startup.
+        Both events are forward-only: back up before upgrade. Drain/stop publishers before ref reuse.
+        Old item IDs keep history (MCP get_item and read-only /items/ID); exact request-ID retries are duplicates.
+  workstream list [--group NAME] [--archived] [--json]  limits and usage per workstream
   workstream show NAME [--json]  details, owners and members
   workstream owners list|add|remove WORKSTREAM [ACTOR]
   workstream members list|add|remove WORKSTREAM [ACTOR]
@@ -753,6 +759,7 @@ func (a *app) serve(parent context.Context) (result error) {
 	engineConfig.SignIn = cfg.Auth != nil
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
 	engineConfig.SafeIdentity = prepared.safeIdentity
+	engineConfig.DeclaredWorkstreams = map[string]bool{}
 	engineConfig.Members = make(map[string][]string, len(cfg.Workstreams))
 	engineConfig.ServiceActors = map[string]bool{}
 	if cfg.GitHubPoll != nil {
@@ -768,6 +775,7 @@ func (a *app) serve(parent context.Context) (result error) {
 		engineConfig.ServiceActors[command.Actor] = true
 	}
 	for _, ws := range cfg.Workstreams {
+		engineConfig.DeclaredWorkstreams[ws.Name] = true
 		engineConfig.Members[ws.Name] = ws.Members
 		for _, dispatcher := range ws.Dispatch {
 			engineConfig.ServiceActors[dispatcher.Actor] = true
@@ -1012,6 +1020,7 @@ func (a *app) backup(ctx context.Context, args []string) error {
 
 func (a *app) board(ctx context.Context, args []string) error {
 	fs := newFlags("board")
+	archived := fs.Bool("archived", false, "include archived workstreams")
 	ws := fs.String("workstream", "", "")
 	group := fs.String("group", "", "")
 	label := fs.String("label", "", "")
@@ -1022,6 +1031,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 	}
 	var b api.Board
 	query := url.Values{"workstream": {*ws}}
+	if *archived {
+		query.Set("archived", "true")
+	}
 	fs.Visit(func(option *flag.Flag) {
 		if option.Name == "group" {
 			query.Set("group", *group)
@@ -1083,6 +1095,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 	}
 	for _, ws := range b.Workstreams {
 		l, u := ws.Limits, ws.Usage
+		if ws.Archived {
+			fmt.Fprintf(a.out, "archived %s\n", ws.Name)
+		}
 		fmt.Fprintf(a.out, "workstream %s  ready %d/%d  plan %d/%d  execute %d/%d  review %d/%d  release %d/%d  plan gate %s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, ws.PlanGate)
 		for _, loop := range b.Loops {
 			if loop.Workstream == ws.Name {
@@ -2140,7 +2155,7 @@ func mergeFilesSource(source github.Source, adopt github.PRSource) github.MergeC
 
 func (a *app) workstream(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: workstream create|set|list|show|owners|members")
+		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members")
 	}
 	sub := args[0]
 	if sub == "owners" {
@@ -2153,18 +2168,50 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return a.workstreamShow(ctx, args[1:])
 	}
 	fs := newFlags("workstream " + sub)
+	if sub == "archive" || sub == "unarchive" {
+		asJSON := fs.Bool("json", false, "")
+		if err := parse(fs, args[1:], 1); err != nil {
+			return err
+		}
+		var res flow.Result
+		err := a.client.Post(ctx, workstreamPath(fs.Arg(0))+"/"+sub, a.requestID, struct{}{}, &res)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(a.out, res)
+		}
+		if sub == "archive" {
+			dropped := "none"
+			if len(res.DroppedItems) > 0 {
+				dropped = strings.Join(res.DroppedItems, ", ")
+			}
+			fmt.Fprintf(a.out, "archive %s; dropped items: %s\n", fs.Arg(0), dropped)
+		} else {
+			fmt.Fprintf(a.out, "unarchive %s\n", fs.Arg(0))
+		}
+		return nil
+	}
 	if sub == "list" {
+		archived := fs.Bool("archived", false, "include archived workstreams")
 		group := fs.String("group", "", "")
 		asJSON := fs.Bool("json", false, "")
 		if err := parse(fs, args[1:], 0); err != nil {
 			return err
 		}
-		path := "/v1/workstreams"
+		query := url.Values{}
 		fs.Visit(func(option *flag.Flag) {
 			if option.Name == "group" {
-				path = "/v1/workstreams?group=" + url.QueryEscape(*group)
+				query.Set("group", *group)
 			}
 		})
+		if *archived {
+			query.Set("archived", "true")
+		}
+		path := "/v1/workstreams"
+		if len(query) > 0 {
+			path += "?" + query.Encode()
+		}
 		var views []flow.WorkstreamView
 		if err := a.client.Get(ctx, path, &views); err != nil {
 			return err
@@ -2176,6 +2223,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS\tMERGE\tPLAN GATE")
 		for _, ws := range views {
 			l, u := ws.Limits, ws.Usage
+			if ws.Archived {
+				ws.Name += " (archived)"
+			}
 			merge := ws.Merge
 			mergeText := strings.Join([]string{merge.OnConflict, merge.OnBehind, merge.OnRedAfterApproval, merge.UpdateBehind, fmt.Sprintf("land_older_first=%t", merge.LandOlderFirst), "hold_timeout=" + merge.HoldTimeout, fmt.Sprintf("auto_tiers=%v", merge.AutoTiers), "approvers=" + strings.Join(merge.Approvers, ";"), "auto_merge_delay=" + merge.AutoMergeDelay}, ",")
 			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), mergeText, ws.PlanGate)
@@ -2208,7 +2258,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return nil
 	}
 	if sub != "create" && sub != "set" {
-		return usagef("usage: workstream create|set|list|show|owners|members")
+		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members")
 	}
 	var p flow.PartialLimits
 	var adoptLabel, runAs, repos, groups, ownerOnClaim *string
