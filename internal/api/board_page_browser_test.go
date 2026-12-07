@@ -52,6 +52,53 @@ func boardRequireResult(t *testing.T) func(flow.Result, error) {
 	}
 }
 
+func TestBoardPageConditionalPoll(t *testing.T) {
+	boardBrowserPath(t)
+	eng, storage := boardEngine(t)
+	ok := boardRequireResult(t)
+	ok(eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example work", Owner: "pat"}}))
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	page := openBoardBrowser(t, svc)
+	page.navigate("/")
+	page.waitFor(`document.querySelector('[data-id="I1"]') && document.querySelector('#updated')?.textContent.includes('Last updated')`)
+	page.eval(`(() => {
+		window.pollReads = [];
+		const fetch = window.fetch;
+		window.fetch = async (url, options) => {
+			const response = await fetch(url, options);
+			if (String(url).startsWith('/v1/board') || String(url).startsWith('/v1/events')) {
+				window.pollReads.push({url: String(url), status: response.status, tag: new Headers(options?.headers).get('If-None-Match'), body: response.status === 304 ? await response.clone().text() : null});
+			}
+			return response;
+		};
+		let calls = 0;
+		Date.prototype.toLocaleTimeString = function() { return 'clock-' + (++calls); };
+		window.savedCard = document.querySelector('[data-id="I1"]').closest('article');
+		window.savedUpdated = document.querySelector('#updated').textContent;
+		return true;
+	})()`)
+	unchanged := func() {
+		page.eval(`window.pollReads = []; true`)
+		boardRefresh(page)
+		page.waitFor(`window.pollReads.some(r => r.url === '/v1/board' && r.status === 304 && r.tag && r.body === '')`)
+		page.check(`!window.pollReads.some(r => r.url.startsWith('/v1/events')) && document.querySelector('#updated').textContent === window.savedUpdated && document.querySelector('[data-id="I1"]').closest('article') === window.savedCard`)
+	}
+	unchanged()
+	ok(eng.SetOwner(t.Context(), "pat", "", "I1", "lee"))
+	page.eval(`window.pollReads = []; true`)
+	boardRefresh(page)
+	page.waitFor(`window.pollReads.some(r => r.url === '/v1/board' && r.status === 200) && document.querySelector('[data-id="I1"]').closest('article').classList.contains('changed') && [...document.querySelectorAll('[role="status"]')].some(n => n.textContent.includes('changes since'))`)
+	page.eval(`window.savedUpdated = document.querySelector('#updated').textContent; window.savedCard = document.querySelector('[data-id="I1"]').closest('article'); true`)
+	unchanged()
+	page.waitFor(`!document.querySelector('[data-id="I1"]').closest('article').classList.contains('changed') && ![...document.querySelectorAll('[role="status"]')].some(n => n.textContent.includes('changes since'))`)
+	unchanged()
+	svc.Ready(eng, storage)
+	page.eval(`window.pollReads = []; true`)
+	boardRefresh(page)
+	page.waitFor(`window.pollReads.some(r => r.url === '/v1/board' && r.status === 200) && window.pollReads.some(r => r.url.startsWith('/v1/events') && r.status === 200)`)
+}
+
 func boardClickAt(page *boardBrowser, x, y int) {
 	params := map[string]any{"x": x, "y": y, "button": "left", "clickCount": 1, "type": "mousePressed"}
 	page.call("Input.dispatchMouseEvent", params, true)

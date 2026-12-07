@@ -1,0 +1,69 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
+)
+
+func BenchmarkBoard(b *testing.B) {
+	cfg := flow.DefaultConfig()
+	cfg.Limits.Ready = 200
+	cfg.Limits.Plan = 200
+	cfg.Limits.Execute = 500
+	eng, err := flow.NewEngine(b.Context(), cfg, store.NewMemory(), nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	items := make([]flow.BacklogItem, 150)
+	for index := range items {
+		items[index] = flow.BacklogItem{Ref: fmt.Sprintf("ACME-%d", index+1), Title: "Export reports", Owner: "pat", PredictedTier: new(1), Slices: []flow.SliceSpec{
+			{Title: "API", Repo: "acme/app", Criteria: []string{"Export data"}},
+			{Title: "UI", Repo: "acme/app", Criteria: []string{"Display data"}},
+			{Title: "Docs", Repo: "acme/app", Criteria: []string{"Document usage"}},
+		}}
+	}
+	if _, err := eng.SyncBacklog(b.Context(), "pat", "", "", items); err != nil {
+		b.Fatal(err)
+	}
+	for index := range items {
+		id := fmt.Sprintf("I%d", index+1)
+		if _, err := eng.StartPlan(b.Context(), "pat", "", "", id); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := eng.ApprovePlan(b.Context(), "pat", "", id, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
+	eng.View(func(state *flow.State) {
+		if len(state.Items) < 150 || len(state.Slices) < 400 {
+			b.Fatalf("board has %d items and %d slices", len(state.Items), len(state.Slices))
+		}
+	})
+	for _, mode := range []string{"miss", "hit-identity", "hit-gzip", "304"} {
+		b.Run(mode, func(b *testing.B) {
+			server := &server{eng: eng, reviewReads: newReviewReadStore(), boardCache: newBoardCache()}
+			request := httptest.NewRequest(http.MethodGet, "/v1/board", nil)
+			if mode == "hit-gzip" {
+				request.Header.Set("Accept-Encoding", "gzip")
+			}
+			response := httptest.NewRecorder()
+			server.board(response, request)
+			if mode == "304" {
+				request.Header.Set("If-None-Match", response.Header().Get("ETag"))
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if mode == "miss" {
+					server.boardCache = newBoardCache()
+				}
+				server.board(httptest.NewRecorder(), request)
+			}
+		})
+	}
+}

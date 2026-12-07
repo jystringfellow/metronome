@@ -4,7 +4,8 @@ import "net/http"
 
 type routeMux struct {
 	*http.ServeMux
-	patterns []string
+	patterns   []string
+	boardCache *boardCache
 }
 
 func (mux *routeMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {

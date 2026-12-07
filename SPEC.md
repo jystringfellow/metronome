@@ -1385,6 +1385,16 @@ runner; bearer and anonymous modes keep the local Me filter and have no board wr
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
 and revocation pause polling until the person signs in again, without requiring a page reload.
 
+The board endpoint caches up to 64 normalized query variants per flow, loop-health and review-read
+generation, coalescing concurrent misses. Conditional GET and HEAD use strong ETags scoped to the
+service incarnation, reader, query and encoding; eligible readers share the same JSON. gzip is served
+when accepted. Matching `If-None-Match` yields an empty 304 after authentication and query validation.
+Responses vary by Accept-Encoding, Cookie when browser sessions are enabled, and Authorization when
+OIDC is enabled. Authenticated deployments retain no-store; otherwise the board uses no-cache.
+The visible browser board polls every five seconds with its last successfully reconciled ETag. A 304
+skips event reads and preserves the board and its update timestamp; the first unchanged poll clears
+any change highlights, and subsequent unchanged polls do not redraw the board.
+
 The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 
 Touchpoints by stage, with what the agent does while waiting and what happens with no answer:

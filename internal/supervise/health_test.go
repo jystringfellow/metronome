@@ -11,6 +11,38 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+func TestHealthVersion(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := NewHealth(func() time.Time { return now }, nil)
+	loop := Loop{Name: "poll"}
+	reporter := &Reporter{health: health, name: loop.Name, generation: health.register(loop)}
+	version := health.Version()
+	health.register(loop)
+	health.Unregister("unknown")
+	reporter.MergeHoldCount(0)
+	if health.Version() != version {
+		t.Fatal("no-op changed version")
+	}
+	reporter.MergeHoldCount(1)
+	if health.Version() != version+1 {
+		t.Fatal("effective update did not change version")
+	}
+	reporter.SetGaps([]LoopGap{{Target: "first", ExpiresAt: now.Add(time.Second)}, {Target: "second", ExpiresAt: now.Add(2 * time.Second)}})
+	version = health.Version()
+	for remaining := 1; remaining >= 0; remaining-- {
+		now = now.Add(time.Second)
+		version++
+		got, report := health.SnapshotWithVersion()
+		if got != version || len(report.Loops[0].Gaps) != remaining || health.Version() != version {
+			t.Fatalf("expiry: %d %+v", got, report)
+		}
+	}
+	health.Unregister(loop.Name)
+	if health.Version() != version+1 {
+		t.Fatal("unregister did not change version")
+	}
+}
+
 func TestLoopHealthUnroutable(t *testing.T) {
 	health := NewHealth(nil, func(text string) string { return strings.ReplaceAll(text, "private", "[redacted]") })
 	if got := health.Sanitize("private\u2028a\u2029b mrt_R1_" + strings.Repeat("a", 43)); got != "[redacted] a b [redacted]" {

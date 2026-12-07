@@ -1,5 +1,20 @@
 # Running Metronome as a service
 
+## Board polling and reverse proxies
+
+`GET /v1/board` and `HEAD /v1/board` share a bounded, in-memory cache of up to 64 query variants.
+Flow events, effective loop-health changes (including gap expiry), and effective review-read changes
+invalidate the generation. Concurrent misses for the same variant share a build. Clients may send
+`If-None-Match` with the last strong `ETag` to receive an empty `304` when unchanged. Responses support
+gzip when allowed by `Accept-Encoding`. Validators distinguish readers, compression encodings, query
+variants and service incarnations, even though equally entitled readers share the JSON representation.
+
+Forward `Accept-Encoding` and `If-None-Match` unchanged through a reverse proxy, and preserve `ETag`,
+`Vary`, `Cache-Control` and `304` responses. Disable proxy recompression and representation transforms
+for this endpoint. Do not share authenticated responses: OIDC uses `Cache-Control: no-store`, and
+without authentication the endpoint uses `no-cache`. `Vary` includes `Accept-Encoding`, plus `Cookie`
+with browser sessions and `Authorization` with OIDC. Authentication is checked before conditional reads.
+
 ## Upgrading to read-only child tokens
 
 With a GitHub App configured, intake, manager and custom publisher children now default to read-only

@@ -88,8 +88,25 @@ type reviewReadEntry struct {
 }
 
 type reviewReadStore struct {
-	mu      sync.Mutex
-	entries map[string]reviewReadEntry
+	mu       sync.Mutex
+	entries  map[string]reviewReadEntry
+	revision uint64
+}
+
+func (store *reviewReadStore) version() uint64 {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return store.revision
+}
+
+func incompleteParts(entry reviewReadEntry) []ReviewReadPart {
+	var parts []ReviewReadPart
+	for _, name := range reviewReadParts {
+		if part, ok := entry.parts[name]; ok && !part.Complete {
+			parts = append(parts, part)
+		}
+	}
+	return parts
 }
 
 func newReviewReadStore() *reviewReadStore {
@@ -100,6 +117,10 @@ func (store *reviewReadStore) apply(req ReviewReadRequest, gen reviewReadGen) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	entry := store.entries[req.SliceID]
+	var before []ReviewReadPart
+	if entry.gen.equal(gen) {
+		before = incompleteParts(entry)
+	}
 	if !entry.gen.equal(gen) {
 		entry = reviewReadEntry{gen: gen, parts: make(map[string]ReviewReadPart)}
 		store.entries[req.SliceID] = entry
@@ -108,6 +129,9 @@ func (store *reviewReadStore) apply(req ReviewReadRequest, gen reviewReadGen) {
 		if !entry.parts[part.Part].ObservedAt.After(part.ObservedAt) {
 			entry.parts[part.Part] = part
 		}
+	}
+	if !slices.Equal(before, incompleteParts(entry)) {
+		store.revision++
 	}
 }
 

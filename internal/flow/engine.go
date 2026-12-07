@@ -165,6 +165,17 @@ func (e *Engine) View(fn func(s *State)) {
 	fn(e.state)
 }
 
+func (e *Engine) ViewSeq(fn func(seq int64, lastEventID string, s *State)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.events) == 0 {
+		fn(0, "", e.state)
+		return
+	}
+	tip := e.events[len(e.events)-1]
+	fn(tip.Seq, tip.ID, e.state)
+}
+
 func (e *Engine) Changed() <-chan struct{} {
 	e.mu.Lock()
 	defer e.mu.Unlock()

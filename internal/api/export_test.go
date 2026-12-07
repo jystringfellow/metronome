@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"reflect"
 	"slices"
 	"time"
@@ -9,6 +10,19 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
 )
+
+func BoardCacheCounts(handler http.Handler) (uint64, uint64) {
+	cache := handler.(*routeMux).boardCache
+	return cache.builds.Load(), cache.serializations.Load()
+}
+
+func ResetBoardCache(handler http.Handler) {
+	cache := handler.(*routeMux).boardCache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	cache.entries = make(map[boardQueryKey]*boardFlight)
+	cache.completed = nil
+}
 
 func PendingBoardFlows(s *Service) []bool {
 	s.mu.Lock()

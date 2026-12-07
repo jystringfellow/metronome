@@ -1,5 +1,5 @@
 import { Alert, AppBar, Box, Button, Chip, CircularProgress, Paper, Stack, Toolbar, Typography, useMediaQuery } from '@mui/material';
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { stages, useBoard, type Board, type Item, type Workstream } from './api';
 import { Attention, attentionRows, attentionSummary } from './Attention';
 import { ClockContext } from './clock';
@@ -123,6 +123,7 @@ function visible(root: ParentNode, selector: string) {
 
 export function App() {
   const { snapshot, error, auth, connection, controls } = useBoard();
+  const updatedText = useMemo(() => snapshot?.updated.toLocaleTimeString(), [snapshot?.updated]);
   const { route, navigate } = useRoute();
   const preferences = usePreferences();
   const { railHidden, setRailHidden } = preferences;
@@ -529,7 +530,7 @@ export function App() {
           {changes.size} changes since {snapshot?.previous?.toLocaleTimeString()}
         </Typography>}
         <Typography id="updated" variant="caption" color="text.secondary" sx={{ pt: 1.5, borderTop: '1px solid var(--border)' }}>
-          {snapshot ? `Last updated ${snapshot.updated.toLocaleTimeString()}` : signedOut ? 'Not yet updated' : ''}
+          {snapshot ? `Last updated ${updatedText}` : signedOut ? 'Not yet updated' : ''}
         </Typography>
       </Stack>
     </Stack>
