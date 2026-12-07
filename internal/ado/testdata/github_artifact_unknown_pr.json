@@ -1,0 +1,21 @@
+{
+  "author": null,
+  "checkResults": null,
+  "closedAt": null,
+  "commitStatuses": null,
+  "connectionAuthenticationType": null,
+  "createdAt": null,
+  "errorMessage": null,
+  "isDraft": false,
+  "itemType": 1,
+  "mergedAt": null,
+  "numberOrSHA": "999999",
+  "providerKey": null,
+  "repoInternalId": "11111111-2222-4333-8444-555555555555",
+  "repoNameWithOwner": "example-org/example-service",
+  "reviewDecision": null,
+  "state": null,
+  "target": null,
+  "title": null,
+  "url": "https://github.com/example-org/example-service/pull/999999"
+}

@@ -1,0 +1,23 @@
+{
+  "contributionIds": [
+    "ms.vss-work-web.github-link-data-provider"
+  ],
+  "dataProviderContext": {
+    "properties": {
+      "identifiers": [
+        {
+          "itemType": 1,
+          "repoInternalId": "11111111-2222-4333-8444-555555555555",
+          "numberOrSHA": "42"
+        },
+        {
+          "itemType": 2,
+          "repoInternalId": "11111111-2222-4333-8444-555555555555",
+          "numberOrSHA": "0123456789abcdef0123456789abcdef01234567"
+        }
+      ],
+      "urls": [],
+      "workItemId": 101
+    }
+  }
+}

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net/url"
@@ -102,6 +103,23 @@ func (a *app) ado(ctx context.Context, args []string) error {
 			}
 		}
 	}
+	if path := os.Getenv("METRONOME_ITEMS"); path != "" {
+		var snapshot *struct {
+			Repos []string `json:"repos"`
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || json.Unmarshal(data, &snapshot) != nil || snapshot == nil {
+			target.ArtifactPolicyInvalid = true
+		} else {
+			target.ArtifactRepos = snapshot.Repos
+			for _, repo := range snapshot.Repos {
+				if !github.ValidRepo(repo) {
+					target.ArtifactPolicyInvalid = true
+				}
+			}
+		}
+	}
+	items = ado.EnrichArtifactPRs(ctx, a.boards, target, items, taken)
 	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance, strings.TrimSpace(*assignee), taken...)
 	if err != nil {
 		return err

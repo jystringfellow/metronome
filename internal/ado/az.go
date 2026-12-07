@@ -13,15 +13,19 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type AZ struct {
-	Run func(ctx context.Context, args ...string) ([]byte, error)
+	artifactTimeout time.Duration
+	Run             func(ctx context.Context, args ...string) ([]byte, error)
 }
 
 type Target struct {
+	ArtifactRepos               []string
+	ArtifactPolicyInvalid       bool
 	Org, Project, WIQL, QueryID string
 }
 
@@ -40,6 +44,7 @@ type Relation struct {
 }
 
 type WorkItem struct {
+	ArtifactPRs                                               *ArtifactResolution
 	Parent                                                    int
 	Children                                                  []int
 	Relations                                                 []Relation
