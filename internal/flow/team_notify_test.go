@@ -291,6 +291,90 @@ func TestTeamNoticeState(t *testing.T) {
 	}
 }
 
+func TestStateSizeLimits(t *testing.T) {
+	const limit = 256 * 1024
+	if MaxTeamNoticeState != limit {
+		t.Errorf("MaxTeamNoticeState = %d, want %d", MaxTeamNoticeState, limit)
+	}
+	if MaxPublisherState != limit {
+		t.Errorf("MaxPublisherState = %d, want %d", MaxPublisherState, limit)
+	}
+	accepted := strings.Repeat("a", limit)
+	rejected := accepted + "a"
+	if !ValidTeamNoticeState(accepted) || ValidTeamNoticeState(rejected) {
+		t.Fatal("team notice validator did not enforce the exact byte limit")
+	}
+	const repo, key, head = "acme/app", "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, stage := range []bool{false, true} {
+		name := "RecordTeamNotices"
+		if stage {
+			name = "RecordStageNotices"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			storage := &holdTestStore{}
+			eng, err := NewEngine(ctx, DefaultConfig(), storage, time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.AdoptPR(ctx, "instance", "", Adoption{Repo: repo, HeadRepo: repo, Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+				t.Fatal(err)
+			}
+			notice := TeamNotice{PR: key, Team: "example"}
+			record := func(state *string) (Result, error) {
+				if stage {
+					return eng.RecordStageNotices(ctx, "instance", []TeamStageNotice{{TeamNotice: notice, TeamStageAck: TeamStageAck{Stage: "ready", Head: head}}}, state)
+				}
+				return eng.RecordTeamNotices(ctx, "instance", []TeamNotice{notice}, state)
+			}
+			before, count := eng.LastSeq(), len(storage.events)
+			if _, err := record(&rejected); CodeOf(err) != CodeInvalid {
+				t.Fatalf("oversized state: code %v, want %v", CodeOf(err), CodeInvalid)
+			}
+			if eng.LastSeq() != before || len(storage.events) != count || eng.TeamNoticeState() != "" {
+				t.Fatal("oversized state changed stored data")
+			}
+			if _, err := record(&accepted); err != nil {
+				t.Fatalf("exact-cap state rejected: code %v", CodeOf(err))
+			}
+			if got := eng.TeamNoticeState(); got != accepted {
+				t.Fatalf("stored state mismatch: %d bytes", len(got))
+			}
+			if !slices.ContainsFunc(storage.events[count:], func(event Event) bool { return event.Type == EvTeamNoticeStateUpdated }) {
+				t.Fatal("missing team notice state event")
+			}
+		})
+	}
+	t.Run("AdvancePublisher", func(t *testing.T) {
+		ctx := t.Context()
+		storage := &holdTestStore{}
+		eng, err := NewEngine(ctx, DefaultConfig(), storage, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted := json.RawMessage(`"` + strings.Repeat("a", limit-2) + `"`)
+		rejected := json.RawMessage(`"` + strings.Repeat("a", limit-1) + `"`)
+		before, count := eng.LastSeq(), len(storage.events)
+		if _, err := eng.AdvancePublisher(ctx, "instance", DefaultWorkstream, "board", 0, 0, rejected); CodeOf(err) != CodeInvalid {
+			t.Fatalf("oversized publisher state: code %v, want %v", CodeOf(err), CodeInvalid)
+		}
+		cursor, state := eng.Publisher(DefaultWorkstream, "board")
+		if eng.LastSeq() != before || len(storage.events) != count || cursor != 0 || len(state) != 0 {
+			t.Fatal("oversized publisher state changed stored data")
+		}
+		if _, err := eng.AdvancePublisher(ctx, "instance", DefaultWorkstream, "board", 0, 0, accepted); err != nil {
+			t.Fatalf("exact-cap publisher state rejected: code %v", CodeOf(err))
+		}
+		cursor, state = eng.Publisher(DefaultWorkstream, "board")
+		if cursor != 0 || !slices.Equal(state, accepted) {
+			t.Fatalf("stored publisher state mismatch: cursor %d, %d bytes", cursor, len(state))
+		}
+		if !slices.ContainsFunc(storage.events[count:], func(event Event) bool { return event.Type == EvPublisherAdvanced }) {
+			t.Fatal("missing publisher state event")
+		}
+	})
+}
+
 func TestTeamNotifyFirstThreadWins(t *testing.T) {
 	ctx := t.Context()
 	first := time.Now().UTC()

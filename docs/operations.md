@@ -28,10 +28,12 @@ and confirming the old binary rejects a disposable copy of the newer log. Stop t
 restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.
 Verify readiness and board state before reopening traffic. Never point both versions at the same live log.
 
-The `waits_notified`, `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded` and `pr_reopened`
-events are also forward-only, including the staged fields on `pr_ended`. To roll back
-after a notify loop has recorded delivery or a team notice loop has ended a PR or recorded delivery,
-stop the upgraded service and restore a pre-upgrade backup before starting the older binary. Removing
+The `waits_notified`, `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened` and
+`team_notice_state_updated` events are also forward-only, including the staged fields on `pr_ended`.
+Older binaries cannot replay these events, including once changed team notice state has committed.
+To roll back after a notify loop has recorded delivery or a team notice loop has ended a PR, recorded
+delivery or committed changed state, stop the upgraded service and restore a pre-event backup (such as
+the pre-upgrade backup) before starting the older binary. Removing
 the loop from configuration does not remove events already written.
 
 An older binary that predates `remote_task_recorded` cannot replay that event, written by resumable
