@@ -335,8 +335,18 @@ A 403 on one child's area path holds all child operations for that publish round
 pages. It can repeat every round and fill the durable queue (`queue_full`), holding the cursor and
 parent publishing on the blocked page. Correct the access or area-path rule, then let pending work
 drain and replay the page. Holds consume no failed rounds. Uncertain active creates use bounded
-marker-only reconciliation; invisible superseded-child retirement obligations remain queued until
-visibility, item completion, or departure/config cleanup.
+marker-only reconciliation, including invisible superseded-child retirement: both five unsuccessful
+lookup rounds and 24 hours from the first counted failure must pass before `retry_exhausted` releases
+capacity. An exhausted invisible child may remain open remotely with its active marker and needs
+operator inspection. No lookup miss authorizes another POST.
+
+Persistent opaque errors (for example a bare TF rule error without an HTTP status) producing roughly
+more than 100 new fences within 24 hours can saturate the queue and stall the cursor and parent
+publishing for a day, or longer if five failed lookup rounds have not occurred. Replanning converts
+these to bounded retirement fences with a fresh allowance. Fixing the rule alone does not authorize
+uncertain reposts: marker reconciliation or retry expiry frees capacity. Azure CLI's contextual
+message requiring the login command instead holds the round losslessly without consuming retries;
+restore sign-in and let the next round drain.
 
 For non-destructive recovery, drain `queue_full` after fixing access; for `state_budget`, prune multiple
 items through AdoptedAway housekeeping before replay. The irreducible active-state ceiling is 240 KiB.

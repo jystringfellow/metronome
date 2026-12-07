@@ -14,6 +14,7 @@ const TransitionClaimReleased = "claim_released"
 const TransitionSliceCreated = "slice_created"
 const TransitionSliceUpdated = "slice_updated"
 const TransitionSliceSuperseded = "slice_superseded"
+const TransitionSliceDropped = "slice_dropped"
 
 type Transition struct {
 	Seq             int64            `json:"seq"`

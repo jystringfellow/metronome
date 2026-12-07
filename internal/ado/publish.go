@@ -44,7 +44,7 @@ func ValidStateMapType(name string) bool {
 		}
 		return unicode.ToLower(lowest)
 	}, name)
-	return !github.KnownTransition(folded) && folded != "slice_dropped"
+	return !github.KnownTransition(folded)
 }
 
 func (options PublishOptions) targetState(itemType, transition string) string {
@@ -284,10 +284,13 @@ func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reade
 		if record.Seq <= 0 || record.ItemID == "" || record.Ref == "" || record.Transition == "" {
 			return fmt.Errorf("transition needs seq, item_id, ref and transition")
 		}
-		if sliceDropTransition(record) || !github.KnownTransition(record.Transition) || state.completed(record) {
+		if !github.KnownTransition(record.Transition) || state.completed(record) {
 			continue
 		}
 		records = append(records, record)
+		if github.SliceDropTransition(record) {
+			continue
+		}
 		if id := workItemID(record.Ref); id > 0 && !seen[id] {
 			ids = append(ids, id)
 			seen[id] = true
@@ -312,6 +315,7 @@ func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reade
 		id := workItemID(record.Ref)
 		item := byID[id]
 		switch {
+		case github.SliceDropTransition(record):
 		case id == 0:
 			fmt.Fprintf(notes, "%s: not an Azure Boards work item from ado items; skipped\n", record.Ref)
 		case !strings.EqualFold(item.Project, options.Project) || item.Project == "":

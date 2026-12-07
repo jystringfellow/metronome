@@ -118,9 +118,15 @@ func classifyAZInvocationStatus(data []byte, args []string) int {
 	return classifyAZStatus(data)
 }
 
+// Azure CLI emits this contextual diagnostic before it can send an HTTP request.
+var azLoginRequired = regexp.MustCompile(`(?i)\b(?:please run|before you can run azure devops commands, you need to run) ['"\x60]?(?:az login|az devops login)['"\x60]? (?:to (?:setup account|set up account|log in|login)|command(?: first)?\b)|\bbefore you can run azure devops commands, you need to run the login command\s*\(az (?:devops )?login\b`)
+
 func classifyHTTPStatus(data []byte, pattern *regexp.Regexp) int {
 	matches := pattern.FindAllSubmatch(data, -1)
 	status := 0
+	if azLoginRequired.Match(data) {
+		status = 401
+	}
 	for _, match := range matches {
 		for _, group := range match[1:] {
 			if len(group) == 0 {

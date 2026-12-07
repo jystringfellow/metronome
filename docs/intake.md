@@ -917,7 +917,9 @@ retirement runs in current-page record order.
 Retirement moves to mapped `dropped` State when mapped and swaps the active tag for
 `metronome:slice-retired:INSTANCE:SLICE_ID:gN`, preserving unrelated tags and never deleting a child.
 Failed retirement stays pending. An uncertain invisible create remains lookup-only retirement work with
-`has_pending=true` until visible, even when the same slice ID is reapproved in generation N+1.
+`has_pending=true` until visibility or bounded retry exhaustion (five failed lookup rounds and 24 hours),
+even when the same slice ID is reapproved in generation N+1. Exhaustion leaves terminal evidence and
+may leave a late-visible child open remotely; inspect it separately.
 A rejected mapped retirement State is isolated with a tag-only PATCH; its `invalid_state` issue remains
 visible after retirement until item cleanup or a configuration reset. Lookup-only retirement with no
 attempted create finishes when a clean marker lookup finds nothing.
@@ -979,9 +981,14 @@ queued uncertain POSTs remain lookup-only and never authorize another POST.
 Children require a matching per-type State map; without one only titles and links are updated.
 Slice drops (`slice_dropped`, or historical `dropped` with a SliceID) never change parent State,
 claim, assignment, takeover or publisher baseline, and never attach PR links. Pre-cutover drops
-make no ADO calls when no other work is due. Post-cutover drops update only the child or pending
-create: explicit per-type `slice_dropped` wins, otherwise `dropped` applies; explicit empty disables
-the write. A drop retains the active marker and binding; item-level completion remains separate.
+make no ADO calls when no other work is due and are durably acknowledged. Before draining,
+current-page drops cancel queued uncreated children, including definitely-rejected 401/407/403/429
+holds, and suppress creation for that generation in the batch. Uncertain POST fences remain
+lookup-only. A later-page drop cannot undo an earlier successful POST. Bound or uncertain children still
+reconcile and receive only child State updates: explicit per-type `slice_dropped` wins, otherwise
+`dropped` applies; explicit empty disables the write. A drop retains the active marker and binding;
+item-level completion remains separate. Drops after rejected creation preserve the creation diagnostic
+without adding a misleading `child_missing`.
 
 Unresolved work persists a failed-round count and UTC first-failure timestamp. It leaves
 Pending/Ambiguous with a terminal `retry_exhausted` issue only after both five failed rounds and
@@ -992,8 +999,8 @@ including retirement and finalization. Active uncertain POSTs (including opaque 
 and marker conflicts use a fresh lookup-only allowance: the POST reservation counts no failure;
 only subsequent unsuccessful marker-lookup rounds count. After five failed lookup rounds and
 24 hours from the first, the fence leaves the queue with `retry_exhausted` evidence. Legacy fences
-start a conservative fresh lookup allowance. An invisible superseded child retains its retirement
-obligation regardless of count or age until visible, item completion, or departure/config cleanup.
+start a conservative fresh lookup allowance. Invisible superseded children use the same five-lookup
+and 24-hour limits, with a fresh allowance when retirement intent is first recorded.
 Item done/dropped gives lookup-only finalization the normal bounded allowance. A child still
 invisible at exhaustion may remain open remotely and needs operator attention; completed replay
 does not POST again.
@@ -1003,8 +1010,8 @@ intent resets the allowance; identical content does not. Binding a child by mark
 a fresh PATCH retry window, including retirement; prior lookup failures cannot exhaust it.
 Reserving an uncertain POST starts fresh lookup-only tracking independent of earlier preflight failures.
 Empty-input rounds continue marker lookup until reconciliation or exhaustion; an absent marker
-never authorizes another POST. Retained invisible retirement obligations still count toward operation
-and byte caps and may require departure/config cleanup to release capacity.
+never authorizes another POST. Invisible retirement work counts toward operation and byte caps
+until reconciliation, bounded exhaustion, or departure/config cleanup.
 Exhausted known children retain their IDs in Slices so later item done/dropped can finalize them.
 Ordinary exhausted updates retain only the binding, discarding stale State and retry history so
 unmapped transitions and completion cannot replay the failed State.
@@ -1014,8 +1021,8 @@ stale payload, retaining the binding for subsequent completion. Retirement inten
 Departure/config cleanup can still prune retained bindings.
 
 The 24-hour interval uses wall-clock age, including holds after the first failure. One failure, a long
-hold, then four quick failed rounds can therefore exhaust work soon after the hold ends. Counting
-only time spent failing is deferred. Caps and held work do not increment failures or start the clock.
+hold, then four quick failed rounds can therefore exhaust work soon after the hold ends.
+Caps and held work do not increment failures or start the clock.
 HTTP 401/407
 (`create_auth_required`), 403 (`create_forbidden`) and 429 (`create_rate_limited`) from any child
 call hold the round losslessly: WIQL, marker batch reads, GET, PATCH, create POST, metadata, and
@@ -1025,9 +1032,10 @@ records unacknowledged while preserving checkpointed child progress.
 Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
 Persistent holds can reach `queue_full`; drain after fixing the hold. Recognized contextual numeric
 statuses, az reason phrases, numeric `Operation returned a 403 status code.` and the complete
-`The requested resource requires user authentication:` diagnostic are classified without exposing
-raw diagnostics. Bare TF/VS bodies remain uncertain; their digits do not establish HTTP status.
-These alternative diagnostic fixtures come from review; live 401/403/rule-error capture remains Unverified.
+`The requested resource requires user authentication:` diagnostic and messages requiring the Azure CLI
+login command are classified without exposing raw diagnostics. Login messages produce
+`create_auth_required` holds. Bare TF/VS bodies remain uncertain; their digits do not establish HTTP status.
+Synthetic fixtures cover these diagnostic formats; live 401/403/rule-error capture remains Unverified.
 
 Item completion retains uncertain creates as lookup-only finalization (or retirement if superseded),
 without POSTing. Once visible, they receive the mapped terminal State or retired marker. Their retry

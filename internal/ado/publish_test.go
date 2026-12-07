@@ -456,13 +456,34 @@ func TestADOPublishDropped(t *testing.T) {
 		batch(fixtureItem(3, "acme", "Committed", "pat@example.com", "export; "+claimTag+"; metronome:claimed:laptop-b", "")),
 		azExchange{body: `[{"op":"test","path":"/rev","value":3},{"op":"add","path":"/fields/System.Tags","value":"export; metronome:claimed:laptop-b"},{"op":"add","path":"/fields/System.AssignedTo","value":""}]`, response: fixtureItem(4, "acme", "Committed", "", "export; metronome:claimed:laptop-b", "")},
 	)
-	out, notes, err := publishRound(t, az, options, input)
+	out, notes, err := publishRound(t, az, options, strings.Replace(input, `"item_id"`, `"slice_id":"I1.1","item_id"`, 1)+input)
 	if err != nil || notes != "" || out != "released AB#12\n" {
 		t.Fatal(out, notes, err)
 	}
 	state, err := loadPublishState(options.StateFile)
-	if err != nil || state.Seq != 3 || len(state.Items) != 0 {
+	if err != nil || state.Seq != 3 || len(state.Completed) != 2 || len(state.Items) != 0 {
 		t.Fatal(state, err)
+	}
+}
+
+func TestADOPublishSliceDrop(t *testing.T) {
+	options := publishOptions(t, `{"items":{"AB#12":{"state":"Committed","assigned":"pat@example.com","adopted_seq":1,"linked":["acme/app#7"]}}}`)
+	options.Mapping["dropped"] = "Removed"
+	options.Mapping["slice_dropped"] = "Removed"
+	before, err := loadPublishState(options.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"dropped", "slice_dropped"} {
+		input := fmt.Sprintf(`{"seq":3,"adopted_seq":5,"item_id":"I1","slice_id":"I1.1","ref":"AB#12","transition":%q,"pr":{"repo":"acme/app","number":7}}`, kind)
+		out, notes, err := publishRound(t, fakePublishAZ(t), options, input+"\n"+input)
+		if err != nil || out != "" || notes != "" {
+			t.Fatal(out, notes, err)
+		}
+	}
+	got, err := loadPublishState(options.StateFile)
+	if err != nil || got.Seq != 3 || len(got.Completed) != 2 || !reflect.DeepEqual(got.Items, before.Items) {
+		t.Fatal(got, err)
 	}
 }
 

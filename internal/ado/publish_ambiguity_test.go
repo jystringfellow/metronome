@@ -12,7 +12,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-func TestMirrorUncertainRetirementSurvivesLongReconciliation(t *testing.T) {
+func TestMirrorUncertainRetirementExhaustsReconciliation(t *testing.T) {
 	for _, mode := range []string{"invisible", "lookup failure", "marker conflict"} {
 		t.Run(mode, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
@@ -51,7 +51,7 @@ func TestMirrorUncertainRetirementSurvivesLongReconciliation(t *testing.T) {
 				m.items[101]["fields"].(map[string]any)["System.WorkItemType"] = "Other"
 			}
 			// Age the active fence for days, but supersede before its fifth failed lookup.
-			// Long-lived retirement below must remain independent of the active retry limit.
+			// Supersession grants a fresh bounded lookup allowance.
 			for i := 0; i < 2; i++ {
 				s = publish()
 				w := s.Ambiguous[workFor(r).key()]
@@ -82,23 +82,29 @@ func TestMirrorUncertainRetirementSurvivesLongReconciliation(t *testing.T) {
 				m.hidden = false
 				m.items[101]["fields"].(map[string]any)["System.WorkItemType"] = "Other"
 			}
-			for i := 0; i < 8; i++ {
+			if mode == "lookup failure" {
+				failLookup = true
+			}
+			// Supersede counted failure 1, gen-2's round counted failure 2.
+			for i := 0; i < 3; i++ {
 				s = publish()
-				w := s.Pending[workFor(r).key()]
-				if !w.Retire || !w.LookupOnly || !w.Attempted || !s.MetronomeHealth.HasPending || s.Slices[workFor(next).key()].ID != id || m.posts != 2 {
-					t.Fatal(i, s, m.posts)
+				w, queued := s.Pending[workFor(r).key()]
+				if i < 2 && (!queued || !w.Retire || !w.LookupOnly || !w.Attempted) {
+					t.Fatal("retirement exhausted early", i, s)
+				}
+				if s.Slices[workFor(next).key()].ID != id || m.posts != 2 {
+					t.Fatal("later generation disturbed", s, m.posts)
 				}
 			}
-			m.hidden = false
+			if len(s.Pending)+len(s.Ambiguous) != 0 || s.MetronomeHealth.HasPending || !hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") || hasMirrorIssue(s, workFor(r).key(), "create_ambiguous") {
+				t.Fatal("retirement did not exhaust", s)
+			}
+			calls := m.calls
+			failLookup, m.hidden = false, false
 			m.items[101]["fields"].(map[string]any)["System.WorkItemType"] = "Task"
 			s = publish()
-			if len(s.Pending)+len(s.Ambiguous) != 0 || len(s.Slices) != 1 || s.Slices[workFor(next).key()].ID != id || m.posts != 2 {
-				t.Fatal(s, m.posts)
-			}
-			oldTags := m.items[101]["fields"].(map[string]any)["System.Tags"].(string)
-			newTags := m.items[102]["fields"].(map[string]any)["System.Tags"].(string)
-			if !strings.Contains(oldTags, "slice-retired:laptop-a:I3.1:g1") || newTags != "metronome:slice:laptop-a:I3.1:g2" {
-				t.Fatal(oldTags, newTags)
+			if m.calls != calls || m.posts != 2 || !strings.Contains(m.items[101]["fields"].(map[string]any)["System.Tags"].(string), "metronome:slice:") {
+				t.Fatal("terminal work restarted", s, m.posts)
 			}
 		})
 	}
@@ -259,10 +265,10 @@ func TestMirrorReconciledRetirementStartsFreshRetryWindow(t *testing.T) {
 				ageLookup(3)
 			}
 			publish(mirrorRecord(2, 1, "slice_superseded"))
-			s := ageLookup(8)
+			s := ageLookup(2)
 			oldKey := workFor(r).key()
 			w := s.Pending[oldKey]
-			if !w.Retire || !w.LookupOnly || !w.Attempted || w.ID != 0 || w.Failures < mirrorRetryLimit || clock.Sub(time.Unix(w.FirstFailed, 0)) < mirrorRetryMinAge {
+			if !w.Retire || !w.LookupOnly || !w.Attempted || w.ID != 0 || w.Failures != 3 || clock.Sub(time.Unix(w.FirstFailed, 0)) < mirrorRetryMinAge {
 				t.Fatal("fixture did not age lookup-only retirement", w)
 			}
 			next := mirrorRecord(3, 1, "slice_created")
@@ -289,6 +295,61 @@ func TestMirrorReconciledRetirementStartsFreshRetryWindow(t *testing.T) {
 			fields := m.items[101]["fields"].(map[string]any)
 			if fields["System.State"] != "Done" || fields["System.Tags"] != "metronome:slice-retired:laptop-a:I3.1:g1" || m.items[102]["fields"].(map[string]any)["System.Tags"] != "metronome:slice:laptop-a:I3.1:g2" {
 				t.Fatal(fields, m.items[102])
+			}
+		})
+	}
+}
+
+func TestMirrorRetirementLookupNeedsAgeAndRounds(t *testing.T) {
+	for _, mode := range []string{"count only", "age only", "backward clock"} {
+		t.Run(mode, func(t *testing.T) {
+			m, o := newMirrorServer(t), mirrorOptions(t)
+			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			o.now = func() time.Time { return clock }
+			m.uncertain, m.hidden = true, true
+			r := mirrorRecord(1, 1, "slice_created")
+			runMirror(t, m, o, r)
+			m.uncertain = false
+			o.RoundID = "retire"
+			s := runMirror(t, m, o, mirrorRecord(2, 1, "slice_superseded"))
+			key := workFor(r).key()
+			first := s.Pending[key].FirstFailed
+			rounds := 5
+			if mode == "age only" {
+				rounds = 1
+				clock = clock.Add(48 * time.Hour)
+			} else if mode == "backward clock" {
+				clock = clock.Add(-48 * time.Hour)
+			}
+			for round := 1; round <= rounds; round++ {
+				o.RoundID = fmt.Sprint(round)
+				s = runMirror(t, m, o)
+				before := s.Pending[key]
+				// Completed replay and fresh supersession in the same round retain the allowance.
+				s = runMirror(t, m, o, mirrorRecord(2, 1, "slice_superseded"))
+				if s.Pending[key].Failures != before.Failures || s.Pending[key].FirstFailed != first {
+					t.Fatal(s, before)
+				}
+				fresh := mirrorRecord(int64(round+2), 1, "slice_superseded")
+				if s.completed(fresh) {
+					t.Fatal("fresh supersession already acknowledged", s)
+				}
+				calls := m.calls
+				s = runMirror(t, m, o, fresh)
+				if !s.completed(fresh) || m.calls <= calls || s.Pending[key].Failures != before.Failures || s.Pending[key].FirstFailed != first {
+					t.Fatal("fresh supersession reset the retirement allowance", s, before)
+				}
+			}
+			if len(s.Pending) != 1 || !s.MetronomeHealth.HasPending || hasMirrorIssue(s, key, "retry_exhausted") || m.posts != 1 {
+				t.Fatal("retirement exhausted without both thresholds", s, m.posts)
+			}
+			clock = time.Unix(first, 0).Add(24 * time.Hour)
+			for round := 1; round <= 5; round++ {
+				o.RoundID = fmt.Sprint("expire-", round)
+				s = runMirror(t, m, o)
+			}
+			if len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, key, "retry_exhausted") || m.posts != 1 {
+				t.Fatal(s, m.posts)
 			}
 		})
 	}

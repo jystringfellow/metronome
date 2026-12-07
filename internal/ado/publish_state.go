@@ -20,7 +20,7 @@ const mirrorRetryLimit = 5
 const mirrorRetryMinAge = 24 * time.Hour
 
 type sliceWork struct {
-	LookupTracking bool     `json:"lookup_tracking,omitempty"` // Distinguishes reconciliation rounds from legacy POST reservations.
+	LookupTracking bool     `json:"lookup_tracking,omitempty"` // Tracks marker-lookup failures independently of the create attempt.
 	FirstFailed    int64    `json:"first_failed,omitempty"`
 	Failures       int      `json:"failures,omitempty"`
 	FailedRound    string   `json:"failed_round,omitempty"`
@@ -442,4 +442,22 @@ func (s *publishState) clearFinishedScopes() {
 		}
 		h.IssuesOverflow = max(0, h.IssuesOverflow-removed)
 	}
+}
+
+// rejectedCreate recognizes bounded diagnostic attribution, including compact overflow scopes.
+func (s publishState) rejectedCreate(w sliceWork) bool {
+	if s.MetronomeHealth == nil {
+		return false
+	}
+	for _, code := range []string{"create_failed", "create_config", "retry_exhausted"} {
+		if hasMirrorIssue(s, w.key(), code) {
+			return true
+		}
+		for digest, issue := range s.MetronomeHealth.Omitted {
+			if issue.Code == code && (digest == issueDigest(w.key())+"/"+code || strings.HasPrefix(digest, "scope:") && issue.Ref == w.Ref && issue.Adopted == w.Adopted) {
+				return true
+			}
+		}
+	}
+	return false
 }

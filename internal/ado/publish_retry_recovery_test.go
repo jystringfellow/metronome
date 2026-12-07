@@ -45,7 +45,7 @@ func retryPublisher(t *testing.T, az AZ, o PublishOptions, s publishState) *slic
 }
 
 func TestMirrorHoldsEveryChildCall(t *testing.T) {
-	for _, phrase := range []string{"Unauthorized", "Proxy Authentication Required", "Forbidden", "TooManyRequests", "The requested resource requires user authentication: https://example.com/", "Operation returned a 403 status code."} {
+	for _, phrase := range []string{"Unauthorized", "Proxy Authentication Required", "Forbidden", "TooManyRequests", "The requested resource requires user authentication: https://example.com/", "Operation returned a 403 status code.", "Please run 'az login' to setup account.", "Before you can run Azure DevOps commands, you need to run the login command(az login if using AAD/MSA identity else az devops login if using PAT token) to setup account."} {
 		for _, mode := range []string{"wiql", "marker batch", "GET", "PATCH", "type", "fields", "invalid metadata", "revision", "fallback", "retire PATCH"} {
 			t.Run(phrase+"/"+mode, func(t *testing.T) {
 				m, o := newMirrorServer(t), mirrorOptions(t)
@@ -88,7 +88,7 @@ func TestMirrorHoldsEveryChildCall(t *testing.T) {
 						(mode == "fallback" && patches == 2)
 					if fail {
 						held = true
-						if strings.HasPrefix(phrase, "The requested") || strings.HasPrefix(phrase, "Operation returned a ") {
+						if strings.HasPrefix(phrase, "The requested") || strings.HasPrefix(phrase, "Operation returned a ") || strings.HasPrefix(phrase, "Please run") || strings.HasPrefix(phrase, "Before you can") {
 							return nil, &exec.ExitError{Stderr: []byte(phrase + " secret-sentinel")}
 						}
 						return nil, azReason(phrase)
@@ -536,6 +536,98 @@ func TestMirrorExhaustedTerminalIntentRetainsBinding(t *testing.T) {
 			}
 			if m.posts != 1 {
 				t.Fatal(m.posts)
+			}
+		})
+	}
+}
+
+func TestAZLoginRequiredClassificationEveryResource(t *testing.T) {
+	for _, diagnostic := range []string{
+		"Please run 'az login' to setup account.",
+		"Please run \"az devops login\" to setup account.",
+		"Please run `az login` to set up account.",
+		"Before you can run Azure DevOps commands, you need to run the login command(az login if using AAD/MSA identity else az devops login if using PAT token) to setup account.",
+	} {
+		for _, resource := range []string{"wiql", "workitemsbatch", "workitems", "workitemtypes", "workitemtypefields"} {
+			for _, method := range []string{"GET", "POST", "PATCH"} {
+				args := []string{"--resource", resource, "--http-method", method}
+				if got := classifyAZInvocationStatus([]byte(diagnostic), args); got != 401 {
+					t.Fatal(resource, method, diagnostic, got)
+				}
+				if got := classifyAZInvocationStatus([]byte(diagnostic+" HTTP 403"), args); got != 0 {
+					t.Fatal("contradictory diagnostic classified", resource, method, got)
+				}
+			}
+		}
+	}
+	for _, diagnostic := range []string{"login failed", "run the login command", "Please run migrations before az login", "Please run 'az login-helper' to setup account", "Before you can run commands, you need to run the login command(az login)", "TF401320: Rule Error"} {
+		if got := classifyAZStatus([]byte(diagnostic)); got != 0 {
+			t.Fatal(diagnostic, got)
+		}
+	}
+}
+
+func TestMirrorLoginHoldAcrossPagesAndRecovery(t *testing.T) {
+	for _, mode := range []string{"create", "PATCH"} {
+		t.Run(mode, func(t *testing.T) {
+			m, o := newMirrorServer(t), mirrorOptions(t)
+			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			o.now = func() time.Time { return clock }
+			r := mirrorRecord(1, 1, "slice_created")
+			var s publishState
+			if mode == "PATCH" {
+				s = runMirror(t, m, o, r)
+			} else {
+				s = mirrorState(t, o)
+			}
+			s.initMirror(o)
+			w := workFor(r)
+			if mode == "PATCH" {
+				w = s.Slices[w.key()]
+			}
+			w.Title, w.State = "Queued", "Doing"
+			w.Failures, w.FirstFailed = 2, clock.Add(-48*time.Hour).Unix()
+			s.Pending[w.key()] = w
+			storeMirrorState(t, o, s)
+			childCalls, held := 0, false
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				if slices.Contains(args, "workitemsbatch") {
+					return m.run(ctx, args...)
+				}
+				if held {
+					t.Fatal("child call after login hold", args)
+				}
+				childCalls++
+				if slices.Contains(args, "workitems") && slices.Contains(args, map[string]string{"create": "POST", "PATCH": "PATCH"}[mode]) {
+					held = true
+					return nil, &exec.ExitError{Stderr: []byte("Please run 'az login' to setup account. secret-sentinel")}
+				}
+				return m.run(ctx, args...)
+			}}
+			o.RoundID = "held"
+			if _, notes, err := publishRound(t, az, o, ""); err != nil || strings.Contains(notes, "secret-sentinel") {
+				t.Fatal(err, notes)
+			}
+			calls := childCalls
+			initial := mirrorState(t, o).Pending[w.key()]
+			if initial.Failures != w.Failures || initial.FirstFailed != w.FirstFailed {
+				t.Fatal("hold spent failure allowance", initial, w)
+			}
+			update := mirrorRecord(2, 1, "slice_updated")
+			update.SliceTitle = "Changed during hold"
+			if _, notes, err := publishRound(t, az, o, mirrorInput(update)); err != nil || strings.Contains(notes, "secret-sentinel") || childCalls != calls {
+				t.Fatal(err, notes, childCalls, calls)
+			}
+			s = mirrorState(t, o)
+			queued := s.Pending[w.key()]
+			// A changed payload resets the allowance; a held round never spends it.
+			if !held || len(s.Ambiguous) != 0 || queued.Failures != 0 || queued.FirstFailed != 0 || queued.Title != update.SliceTitle || !hasMirrorIssue(s, w.key(), "create_auth_required") {
+				t.Fatal(s)
+			}
+			o.RoundID = "recovered"
+			s = runMirror(t, m, o)
+			if len(s.Pending)+len(s.Ambiguous) != 0 || m.posts != 1 || hasMirrorIssue(s, w.key(), "create_auth_required") || m.items[101]["fields"].(map[string]any)["System.Title"] != update.SliceTitle {
+				t.Fatal(s, m.posts)
 			}
 		})
 	}

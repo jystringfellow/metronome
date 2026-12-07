@@ -31,11 +31,6 @@ type slicePublisher struct {
 	preflightCode string
 }
 
-// sliceDropTransition matches main's github.SliceDropTransition until main is integrated.
-func sliceDropTransition(r flow.Transition) bool {
-	return r.Transition == "slice_dropped" || (r.Transition == "dropped" && r.SliceID != "")
-}
-
 func lifecycle(t string) bool {
 	return t == flow.TransitionSliceCreated || t == flow.TransitionSliceUpdated || t == flow.TransitionSliceSuperseded
 }
@@ -85,7 +80,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 				return fmt.Errorf("--server-cutover requires positive slice cutover from --slice-lifecycle")
 			}
 		}
-		if github.KnownTransition(r.Transition) || lifecycle(r.Transition) || sliceDropTransition(r) {
+		if github.KnownTransition(r.Transition) || lifecycle(r.Transition) {
 			records = append(records, r)
 		}
 	}
@@ -120,8 +115,21 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	// Cancel before any drain, including work deferred on a previous page or round.
 	canceled := map[string]bool{}
 	for _, r := range records {
-		if r.Transition == flow.TransitionSliceSuperseded {
+		if r.Transition == flow.TransitionSliceSuperseded || github.SliceDropTransition(r) {
 			key := workFor(r).key()
+			if github.SliceDropTransition(r) {
+				_, bound := state.Slices[key]
+				_, ambiguous := state.Ambiguous[key]
+				pending := state.Pending[key]
+				if !bound && !ambiguous && pending.ID == 0 && !pending.LookupOnly && !pending.Retire {
+					for _, created := range records {
+						if created.Transition == flow.TransitionSliceCreated && workFor(created).key() == key {
+							canceled[key] = true
+							break
+						}
+					}
+				}
+			}
 			if w, ok := state.Pending[key]; ok {
 				if !w.Retire && !w.LookupOnly && w.ID == 0 {
 					delete(state.Pending, key)
@@ -203,7 +211,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	var ids []int
 	seen := map[int]bool{}
 	for _, r := range records {
-		if !p.state.completed(r) && o.AdoptedAway[r.Ref] <= r.AdoptedSeq && !(sliceDropTransition(r) && !o.mirrored(r)) {
+		if !p.state.completed(r) && o.AdoptedAway[r.Ref] <= r.AdoptedSeq && !(github.SliceDropTransition(r) && !o.mirrored(r)) {
 			id := workItemID(r.Ref)
 			if id > 0 && !seen[id] {
 				ids = append(ids, id)
@@ -232,7 +240,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			}
 			continue
 		}
-		if sliceDropTransition(r) && !o.mirrored(r) {
+		if github.SliceDropTransition(r) && !o.mirrored(r) {
 			p.state.complete(r)
 			if err := p.commit(); err != nil {
 				return err
@@ -263,7 +271,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 		// Reserve bookkeeping before a parent or child external write.
 		candidate := clonePublishState(p.state)
 		post := o.mirrored(r)
-		parentEffect := !sliceDropTransition(r) && (!post || r.SliceID == "" || r.Transition == "claimed" || r.Transition == "adopted" || r.Transition == flow.TransitionClaimReleased)
+		parentEffect := !github.SliceDropTransition(r) && (!post || r.SliceID == "" || r.Transition == "claimed" || r.Transition == "adopted" || r.Transition == flow.TransitionClaimReleased)
 		if releasing(r.Transition) && r.SliceID == "" {
 			delete(candidate.Items, r.Ref)
 		} else if !lifecycle(r.Transition) && parentEffect && !releasing(r.Transition) {
@@ -404,7 +412,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 						if err := p.update(w); err != nil {
 							return err
 						}
-					} else {
+					} else if !github.SliceDropTransition(r) || !p.state.rejectedCreate(w) {
 						p.state.issue(w, "child_missing", notes)
 					}
 				}
@@ -434,13 +442,13 @@ func (p *slicePublisher) coalesce(w sliceWork, r flow.Transition) sliceWork {
 		w.Title = childTitle(r.SliceTitle)
 	}
 	transition := r.Transition
-	if sliceDropTransition(r) {
+	if github.SliceDropTransition(r) {
 		transition = "slice_dropped"
 	}
 	if target := p.o.childTargetState(p.o.SliceType, transition); target != "" {
 		w.State = target
 	}
-	if !sliceDropTransition(r) && r.PR != nil && r.PR.Number > 0 {
+	if !github.SliceDropTransition(r) && r.PR != nil && r.PR.Number > 0 {
 		pr := github.FormatPRRef(r.PR.Repo, r.PR.Number)
 		if repo, num, err := github.ParsePRRef(pr); err == nil {
 			link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, num)
@@ -505,7 +513,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	p.state.initMirror(p.o)
 	key := w.key()
 	if w.ID == 0 && w.LookupOnly && w.Attempted && !w.LookupTracking {
-		// Old retry metadata included the POST itself. Start a conservative lookup allowance.
+		// Entries without lookup tracking start a conservative reconciliation allowance.
 		w = p.resetFailures(w)
 		w.LookupTracking = true
 	}
@@ -941,7 +949,7 @@ func hasMirrorIssue(s publishState, key, code string) bool {
 	return s.MetronomeHealth != nil && slices.ContainsFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool { return i.Key == key && i.Code == code })
 }
 
-// terminal acknowledges an isolated failure; invisible retirement obligations stay lookup-only.
+// terminal acknowledges an isolated failure and retains unresolved fences within their allowance.
 func (p *slicePublisher) terminal(w sliceWork, code string) {
 	delete(p.state.Pending, w.key())
 	delete(p.state.Ambiguous, w.key())
@@ -959,7 +967,7 @@ func (p *slicePublisher) terminal(w sliceWork, code string) {
 	for _, retryCode := range []string{"lookup_failed", "child_update_failed", "retire_failed", "create_ambiguous", "preflight_failed", "create_auth_required", "create_forbidden", "create_rate_limited"} {
 		p.state.clearIssue(w.key(), retryCode)
 	}
-	if w.ID == 0 && w.LookupOnly && w.Attempted && !w.Finalize && (w.Retire || code != "retry_exhausted") {
+	if w.ID == 0 && w.LookupOnly && w.Attempted && !w.Finalize && code != "retry_exhausted" {
 		if w.Retire {
 			p.state.Pending[w.key()] = w
 		} else {
@@ -1134,10 +1142,6 @@ func (p *slicePublisher) now() time.Time {
 	return time.Now()
 }
 func (p *slicePublisher) exhausted(w sliceWork) bool {
-	// Supersession must retain the obligation to retire an invisible child.
-	if w.ID == 0 && w.LookupOnly && w.Attempted && w.Retire && !w.Finalize {
-		return false
-	}
 	return w.Failures >= mirrorRetryLimit && w.FirstFailed != 0 && p.now().Sub(time.Unix(w.FirstFailed, 0)) >= mirrorRetryMinAge
 }
 func (p *slicePublisher) holdRound() {

@@ -147,8 +147,8 @@ func TestAZExitStatusRedaction(t *testing.T) {
 		diagnostic string
 		status     int
 	}{
-		// Alternative forms below were supplied in review, not captured from a live ADO target.
-		{"The requested resource requires user authentication: https://example.com/", 401}, {"Operation returned a 403 status code.", 403}, {"TF401320: Rule Error", 0}, {"The requested resource requires user authentication: https://example.com/ HTTP 403", 0},
+		// Synthetic diagnostics cover supported error formats; live capture remains Unverified.
+		{"Please run 'az login' to setup account.", 401}, {"Please run 'az login' to setup account. HTTP 403", 0}, {"Before you can run Azure DevOps commands, you need to run the login command(az login if using AAD/MSA identity else az devops login if using PAT token) to setup account.", 401}, {"The requested resource requires user authentication: https://example.com/", 401}, {"Operation returned a 403 status code.", 403}, {"TF401320: Rule Error", 0}, {"The requested resource requires user authentication: https://example.com/ HTTP 403", 0},
 		{"HTTP 403 Forbidden", 403}, {"HTTP/1.1 429 Too Many Requests", 429}, {"Status Code: 403", 403}, {"HTTP Error 403", 403}, {"Operation returned an invalid status code 'Forbidden'", 403}, {"Operation returned an invalid status code 'TooManyRequests'", 429}, {"(403) Forbidden", 0}, {"403 (Forbidden)", 403}, {"unrelated 429 records and 403 rows", 0}, {"HTTP 403 and HTTP 429", 0}, {"HTTP 4030", 0},
 	} {
 		t.Run(test.diagnostic, func(t *testing.T) {
