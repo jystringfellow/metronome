@@ -12,11 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 )
 
 const githubLinkProvider = "ms.vss-work-web.github-link-data-provider"
 const artifactTimeout = 10 * time.Second
+const artifactCallLimit = 10
+const artifactIdentifierLimit = 11
+
+var errArtifactTransport = errors.New("Development-panel lookup unavailable")
 
 var artifactGUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 var githubPRArtifact = regexp.MustCompile(`^vstfs:///GitHub/PullRequest/([0-9a-fA-F-]+)%2[fF]([1-9][0-9]*)$`)
@@ -27,15 +32,12 @@ type artifactIdentifier struct {
 	NumberOrSHA    string `json:"numberOrSHA"`
 }
 
-// ArtifactResolution is additive. Unresolved counts relations, including duplicates,
-// so a missing result cannot silently turn a partial list into a complete one.
 type ArtifactResolution struct {
 	Refs       []string
+	OpenRefs   []string
 	Unresolved int
 }
 
-// ArtifactResolver is optional: sources without it retain the linked-PR hold.
-// Implementations must return one coverage result per supplied work item.
 type ArtifactResolver interface {
 	ResolveArtifactPRs(context.Context, Target, []WorkItem) []ArtifactResolution
 }
@@ -65,8 +67,6 @@ func artifactCount(work WorkItem) int {
 	return max(count, work.LinkedPRs)
 }
 
-// EnrichArtifactPRs performs optional I/O outside Backlog, only on taken items.
-// Neither a failed resolver nor a source lacking one changes required-read behavior.
 func EnrichArtifactPRs(ctx context.Context, source Source, target Target, items []WorkItem, takeAssigned []string) []WorkItem {
 	items = slices.Clone(items)
 	var selected []WorkItem
@@ -87,13 +87,33 @@ func EnrichArtifactPRs(ctx context.Context, source Source, target Target, items 
 		return items
 	}
 	for index, result := range results {
+		if target.ArtifactPolicyInvalid {
+			result.Refs = nil
+			result.Unresolved = artifactCount(selected[index])
+		}
+		if len(target.ArtifactRepos) > 0 {
+			var admitted []string
+			for _, value := range result.Refs {
+				repo, _, err := github.ParsePRRef(value)
+				if err == nil && includesFold(target.ArtifactRepos, repo) {
+					admitted = append(admitted, value)
+				} else {
+					result.Unresolved++
+				}
+			}
+			result.Refs = admitted
+		}
 		items[indices[index]].ArtifactPRs = &result
 	}
 	return items
 }
 
 func (az AZ) artifactCall(ctx context.Context, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, artifactTimeout)
+	timeout := az.artifactTimeout
+	if timeout == 0 {
+		timeout = artifactTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	run := az.Run
 	if run == nil {
@@ -101,7 +121,7 @@ func (az AZ) artifactCall(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	data, err := run(ctx, args...)
 	if err != nil || ctx.Err() != nil {
-		return nil, errors.New("Development-panel lookup unavailable")
+		return nil, errArtifactTransport
 	}
 	return data, nil
 }
@@ -110,7 +130,7 @@ func (az AZ) artifactProject(ctx context.Context, target Target) (string, error)
 	if artifactGUID.MatchString(target.Project) {
 		return target.Project, nil
 	}
-	data, err := az.artifactCall(ctx, "devops", "project", "show", "--org", target.Org, "--project", target.Project, "--detect", "false", "--output", "json")
+	data, err := az.artifactCall(ctx, "devops", "project", "show", "--org", target.Org, "--project="+target.Project, "--detect", "false", "--output", "json")
 	if err != nil {
 		return "", err
 	}
@@ -123,7 +143,7 @@ func (az AZ) artifactProject(ctx context.Context, target Target) (string, error)
 	return project.ID, nil
 }
 
-func (az AZ) lookupArtifactPRs(ctx context.Context, target Target, project string, work WorkItem, ids []artifactIdentifier) (map[artifactIdentifier]string, error) {
+func (az AZ) lookupArtifactPRs(ctx context.Context, target Target, project string, work WorkItem, ids []artifactIdentifier) (map[artifactIdentifier]artifactRef, error) {
 	body := struct {
 		ContributionIDs     []string `json:"contributionIds"`
 		DataProviderContext struct {
@@ -159,7 +179,12 @@ func (az AZ) lookupArtifactPRs(ctx context.Context, target Target, project strin
 	return parseArtifactPRs(data, ids)
 }
 
-func parseArtifactPRs(data []byte, ids []artifactIdentifier) (map[artifactIdentifier]string, error) {
+type artifactRef struct {
+	Ref  string
+	Open bool
+}
+
+func parseArtifactPRs(data []byte, ids []artifactIdentifier) (map[artifactIdentifier]artifactRef, error) {
 	var envelope struct {
 		DataProviders map[string]json.RawMessage `json:"dataProviders"`
 		ErrorMessage  *string                    `json:"errorMessage"`
@@ -172,6 +197,8 @@ func parseArtifactPRs(data []byte, ids []artifactIdentifier) (map[artifactIdenti
 		Items        []*struct {
 			artifactIdentifier
 			Repo         string  `json:"repoNameWithOwner"`
+			Provider     string  `json:"providerKey"`
+			URL          string  `json:"url"`
 			State        *string `json:"state"`
 			ErrorMessage *string `json:"errorMessage"`
 		} `json:"resolvedLinkItems"`
@@ -183,7 +210,7 @@ func parseArtifactPRs(data []byte, ids []artifactIdentifier) (map[artifactIdenti
 	for _, id := range ids {
 		requested[id] = true
 	}
-	refs := map[artifactIdentifier]string{}
+	refs := map[artifactIdentifier]artifactRef{}
 	seen := map[artifactIdentifier]bool{}
 	invalid := map[artifactIdentifier]bool{}
 	for _, item := range provider.Items {
@@ -195,14 +222,14 @@ func parseArtifactPRs(data []byte, ids []artifactIdentifier) (map[artifactIdenti
 		if !requested[id] {
 			continue
 		}
-		value := ""
+		value := artifactRef{}
 		if item.State != nil && strings.TrimSpace(*item.State) != "" && (item.ErrorMessage == nil || *item.ErrorMessage == "") {
 			repo, number, err := github.ParsePRRef(item.Repo + "#" + id.NumberOrSHA)
-			if err == nil {
-				value = github.FormatPRRef(repo, number)
+			if urlRef, ok := github.PRURLRef(item.URL); err == nil && ok && item.Provider == "github.com" && urlRef == github.FormatPRRef(repo, number) {
+				value = artifactRef{urlRef, strings.EqualFold(*item.State, "Open")}
 			}
 		}
-		if value == "" || (seen[id] && refs[id] != value) {
+		if value.Ref == "" || (seen[id] && refs[id] != value) {
 			invalid[id] = true
 		}
 		seen[id], refs[id] = true, value
@@ -218,6 +245,7 @@ func (az AZ) ResolveArtifactPRs(ctx context.Context, target Target, items []Work
 	var project string
 	var projectErr error
 	projectRead := false
+	calls, stopped := 0, !artifactOrg(target.Org)
 	for index, work := range items {
 		result := &results[index]
 		result.Unresolved = artifactCount(work)
@@ -226,30 +254,76 @@ func (az AZ) ResolveArtifactPRs(ctx context.Context, target Target, items []Work
 			if !prArtifact(rel) {
 				continue
 			}
-			if id, ok := artifactID(rel); ok && !slices.Contains(ids, id) {
+			if id, ok := artifactID(rel); ok && len(ids) < artifactIdentifierLimit && !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
 		}
-		if len(ids) == 0 {
+		if len(ids) == 0 || stopped || calls >= artifactCallLimit {
 			continue
 		}
 		if !projectRead {
+			if !artifactGUID.MatchString(target.Project) {
+				calls++
+			}
 			project, projectErr = az.artifactProject(ctx, target)
 			projectRead = true
 		}
-		if projectErr != nil {
+		if projectErr != nil || calls >= artifactCallLimit {
 			continue
 		}
+		calls++
 		refs, err := az.lookupArtifactPRs(ctx, target, project, work, ids)
 		if err != nil {
+			stopped = errors.Is(err, errArtifactTransport)
 			continue
 		}
 		for _, rel := range work.Relations {
-			if id, ok := artifactID(rel); prArtifact(rel) && ok && refs[id] != "" {
-				result.Refs = append(result.Refs, refs[id])
+			if id, ok := artifactID(rel); prArtifact(rel) && ok && refs[id].Ref != "" {
+				result.Refs = append(result.Refs, refs[id].Ref)
+				if refs[id].Open {
+					result.OpenRefs = append(result.OpenRefs, refs[id].Ref)
+				}
 				result.Unresolved--
 			}
 		}
 	}
 	return results
+}
+
+func artifactOrg(value string) bool {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(value, "#") || u.RawPath != "" {
+		return false
+	}
+	host := strings.ToLower(u.Host)
+	path := strings.TrimSuffix(u.Path, "/")
+	validName := regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	if host == "dev.azure.com" {
+		return validName.MatchString(strings.TrimPrefix(path, "/")) && strings.HasPrefix(path, "/")
+	}
+	return strings.HasSuffix(host, ".visualstudio.com") && validName.MatchString(strings.TrimSuffix(host, ".visualstudio.com")) && (path == "" || path == "/DefaultCollection")
+}
+
+func admitArtifactPRs(baseline []string, result ArtifactResolution) ArtifactResolution {
+	var admitted []string
+	for _, value := range result.Refs {
+		if len(baseline) > 0 && !slices.Contains(baseline, value) {
+			result.Unresolved++
+			continue
+		}
+		admitted = append(admitted, value)
+	}
+	refs, err := flow.NormalisePRs(admitted)
+	open := map[string]bool{}
+	for _, value := range refs {
+		if slices.Contains(result.OpenRefs, value) {
+			open[value] = true
+		}
+	}
+	if err != nil || (len(baseline) == 0 && len(open) > 1) {
+		result.Unresolved += len(admitted)
+		admitted = nil
+	}
+	result.Refs = admitted
+	return result
 }

@@ -1481,7 +1481,7 @@ Agent decisions (2026-11-28):
 - Add an `adopted` publisher transition, mapped to In progress; set the claim marker without assigning the issue.
   Since adoption immediately tracks a PR, do not raise an extra untracked ask as described in SPEC section 8.
 - Azure DevOps GitHub ArtifactLink repository resolution: **Verified 2026-12-06** by the owner's
-  sanitized live recording in F210/event 16780 (not a live lookup by this implementation run).
+  sanitized live recording of the Development-panel request and response (not a live lookup by this run).
   The board UI POSTs `_apis/Contribution/HierarchyQuery/project/{projectId}?api-version=7.1-preview.1`
   with `ms.vss-work-web.github-link-data-provider`, identifiers and `workItemId`, reproduced through
   `az rest` with resource `499b84ac-1321-427f-aa17-267ca6975798`. The GUID is a repository internal ID;

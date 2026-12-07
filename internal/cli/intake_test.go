@@ -24,6 +24,7 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
 	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	e.ok("pat", "workstream", "create", "example")
+	e.ok("pat", "workstream", "set", "example", "--repos", "acme/app")
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "first", Owner: "pat"}, {Ref: "ACME-2", Title: "second", Owner: "pat"}, {Ref: "ACME-3", Title: "third", Owner: "pat"}}
 	items[0].Labels = []string{" Slow ", "business"}
 	source := e.file("source.json", api.BacklogRequest{Items: items})
@@ -36,7 +37,7 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 		t.Fatal(labels)
 	}
 	data, err := os.ReadFile(copyPath)
-	if err != nil || !strings.Contains(string(data), `"workstream":"example"`) {
+	if err != nil || (!strings.Contains(string(data), `"workstream":"example"`) || !strings.Contains(string(data), `"repos":["acme/app"]`)) {
 		t.Fatal(string(data), err)
 	}
 	if out := e.ok("pat", args...); !strings.Contains(out, "no change") {

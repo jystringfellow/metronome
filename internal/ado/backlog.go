@@ -258,11 +258,7 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 		} else if taken {
 			merged := slices.Clone(backlog.PRs)
 			unresolved := artifactCount(work)
-			if work.ArtifactPRs != nil {
-				merged = append(merged, work.ArtifactPRs.Refs...)
-				unresolved = work.ArtifactPRs.Unresolved
-			}
-			complete := unresolved == 0
+			complete := true
 			for _, link := range work.Hyperlinks {
 				if strings.HasPrefix(link.Comment, "Metronome slice ") {
 					continue
@@ -274,6 +270,14 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 					result.Notes = append(result.Notes, fmt.Sprintf("%s has a Hyperlink that looks like a pull request but Metronome cannot read it; add a PR: OWNER/NAME#N line or a canonical GitHub pull request URL", id))
 				}
 			}
+			baseline, baselineErr := flow.NormalisePRs(merged)
+			if baselineErr == nil && work.ArtifactPRs != nil {
+				resolution := admitArtifactPRs(baseline, *work.ArtifactPRs)
+				work.ArtifactPRs = &resolution
+				merged = append(baseline, resolution.Refs...)
+				unresolved = resolution.Unresolved
+			}
+			complete = complete && unresolved == 0
 			if refs, err := flow.NormalisePRs(merged); err == nil {
 				backlog.PRs = refs
 				backlog.PRsComplete = complete && len(refs) > 0
@@ -282,9 +286,6 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 					backlog.ClaimedBy = "too many linked pull requests"
 				}
 				note := fmt.Sprintf("%s has more than 10 linked pull requests; only PR: lines are kept and the item is held; remove PR: lines or pull request Hyperlinks until at most 10 remain", id)
-				if artifactCount(work) > 0 {
-					note += "; Development-panel PR links also count and can be removed"
-				}
 				result.Notes = append(result.Notes, note)
 			}
 		}
@@ -298,10 +299,14 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 				unresolved = work.ArtifactPRs.Unresolved
 			}
 		}
-		for count := 0; count < unresolved; count++ {
+		noteCount := unresolved
+		if taken {
+			noteCount = min(noteCount, 11)
+		}
+		for count := 0; count < noteCount; count++ {
 			note := fmt.Sprintf("%s has a linked pull request that Metronome cannot resolve to a repository; add a PR: OWNER/NAME#N line", id)
 			if taken {
-				note += " or a Hyperlink to the GitHub pull request URL"
+				note += " or a Hyperlink to the GitHub pull request URL; optional links may be unavailable, untrusted, over budget, or add ambiguity"
 			}
 			result.Notes = append(result.Notes, note)
 		}

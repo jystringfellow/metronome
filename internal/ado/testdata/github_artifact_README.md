@@ -1,6 +1,6 @@
 # GitHub Development-panel recording
 
-Source: owner answer F210, board event 16780, answered 2026-12-06. The owner captured
+Source: sanitized live recording supplied by the maintainer on 2026-12-06. The maintainer captured
 these shapes in a live Azure DevOps organisation and replaced every organisation,
 project, repository, ID, title, person and check name with the supplied placeholders.
 Only `checkResults` was trimmed (2 of 61); all other supplied response fields and null

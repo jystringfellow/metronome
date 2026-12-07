@@ -412,11 +412,16 @@ stderr reports `take_assigned matches no Assigned To in the query result`. Finis
 and do not count as matches.
 
 Only for taken items, GitHub pull request Hyperlinks (including `/files`, `/commits` and `/checks` URLs)
-join the `PR:` refs, along with resolved Development-panel GitHub PR ArtifactLinks. Links whose comment
-starts with `Metronome slice ` are ignored. The combined list is normalized and deduplicated across all
-three sources. If it exceeds 10 distinct PRs, the reader keeps only the `PR:` refs, notes the overflow,
-and holds the item without failing the round. Remove excess `PR:` lines, non-publisher PR Hyperlinks
-or Development-panel PR links until at most 10 distinct PRs remain.
+join the `PR:` refs. Links whose comment starts with `Metronome slice ` are ignored. This baseline is
+normalized and deduplicated. If it exceeds 10 distinct PRs, the reader keeps only the `PR:` refs, notes
+the overflow, and holds the item without failing the round.
+
+Development-panel links are optional additions. When a usable baseline exists, only duplicates of its
+refs are admitted: other artifact refs stay unresolved. This conservative precedence protects adoption
+of an authored PR from both overflow and new ambiguity, even when preview states appear harmless.
+Add a desired additional PR explicitly as a `PR:` line or canonical Hyperlink. With no baseline, an
+artifact set exceeding ten distinct refs or naming multiple preview-open PRs is discarded in full and
+stays unresolved. Preview state is only an admission hint; GitHub polling still decides adoption.
 
 For Development-panel links, intake uses the lookup recorded in the owner-supplied live evidence
 ([fixtures and method](../internal/ado/testdata/github_artifact_README.md)). After resolving the selected
@@ -433,17 +438,34 @@ resource: 499b84ac-1321-427f-aa17-267ca6975798
 
 The GUID in `vstfs:///GitHub/PullRequest/GUID%2f42` identifies a repository inside the GitHub connection.
 Results are matched by item type, repository ID and number, independently of response order. Only a
-matching result with a non-null, nonempty state and valid `repoNameWithOwner#numberOrSHA` supplies a ref.
+matching result with a non-null, nonempty state, `providerKey == "github.com"`, and valid
+`repoNameWithOwner#numberOrSHA` supplies a ref. Its canonical github.com PR URL must match that ref;
+enterprise hosts, missing providers and mismatched URLs stay unresolved.
 Commits, missing results, null-state constructed URLs and conflicting duplicate results supply none.
 GitHub polling still reads the PR itself and applies all normal adoption and review gates; the preview
 response's state and checks are not gate evidence.
 
 This internal web-UI contribution uses a preview API and can change. Optional project and contribution
-calls time out after 10 seconds each. Any lookup error, denied access, missing provider, malformed response
-or unresolved identifier retains unresolved coverage without failing the intake round. An artifact-only
+calls time out after 10 seconds each. There are at most ten optional az calls per round, including
+project resolution (skipped for project GUIDs), and eleven unique identifiers per item. After any az
+process error, including authentication, transport or timeout failures, no further optional calls run
+in that round. Invalid response shapes remain item-local; a failed project lookup is cached. Budgets
+and the failure circuit reset next round. Lookup destinations must use HTTPS on `dev.azure.com` with
+an organisation path or an organisation subdomain of `visualstudio.com` (optionally `/DefaultCollection`),
+without credentials, explicit ports, query, fragment or encoded path components. Any lookup error,
+denied access, missing provider, malformed response or unresolved identifier retains unresolved coverage
+without failing the intake round. An artifact-only
 item stays held as `linked pull request`, with guidance to add a `PR: OWNER/NAME#N` line or a canonical
 GitHub PR Hyperlink. Existing usable refs remain available for adoption of an open sibling. Untaken items,
 finished items, slice-marked items and items without PR ArtifactLinks make no optional lookup calls.
+
+When the workstream's `repos` is nonempty, only artifact refs in those repositories are admitted
+(case-insensitive exact matching); other refs remain unresolved with a note. The intake child receives
+this policy in its private workstream snapshot. A malformed supplied policy discards optional refs.
+Unset or empty `repos`, including standalone `ado items` without a snapshot, trusts any connected
+GitHub repository. Anyone able to create a PR mentioning the work item's `AB#N` in an admitted repository
+can create a Development-panel link. Restrict `repos` or author explicit PR refs to narrow that trust.
+The lookup cannot establish that the assignee authored or endorsed a linked PR.
 
 `az rest` requires Azure CLI sign-in for the Azure DevOps resource audience above; a PAT accepted by
 `az devops` alone does not guarantee this route works. The caller needs access to the selected project,

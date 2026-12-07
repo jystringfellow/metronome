@@ -394,14 +394,22 @@ pills and slices and asks as inset bordered list cards.
   Taken-only resolution uses the owner-recorded `ms.vss-work-web.github-link-data-provider` contribution,
   POST `_apis/Contribution/HierarchyQuery/project/{projectId}?api-version=7.1-preview.1`, through `az rest`
   with the Azure DevOps resource audience and work-item context. Identifiers match by type, internal
-  repository ID and PR number; only non-null-state results with valid repository/number refs are added.
+  repository ID and PR number; only non-null-state results with valid repository/number refs, provider
+  `github.com` and a matching canonical GitHub PR URL are added. Nonempty workstream `repos` restricts
+  artifact refs to those repositories; absent policy trusts connected repositories. Malformed supplied
+  policy discards optional additions. People able to link PRs in admitted repositories are trusted.
   Optional lookups are bounded and non-fatal: failures or unresolved identifiers retain coverage holds,
-  never remove an item or its authored refs. PR refs from all three sources share normalization and the
-  10-distinct-ref limit. Completeness requires every PR artifact resolved and no unreadable PR-shaped
-  Hyperlink or overflow. Preview data is not gate evidence; GitHub remains authoritative.
-  If intake marks the PR list complete, a Ready item is offered for planning once the poller records every PR as merged or closed. A linked PR that
-  GitHub cannot resolve blocks the offer and is named in a note, but does not prevent adoption of a
-  single open sibling under the usual rules. The brief includes
+  never remove an item or its authored refs. At most ten optional az calls run per round, including
+  project resolution, with ten-second deadlines and eleven unique identifiers per item. Any process
+  failure stops optional calls for that round. Destinations require validated Azure HTTPS organisation
+  URLs. Authored PRs and Hyperlinks take precedence: artifacts can only duplicate a usable baseline.
+  Without a baseline, artifact sets exceeding ten refs or naming multiple preview-open PRs are discarded
+  as unresolved. These rules prevent optional links from adding an adoption hold or ambiguity.
+  Completeness requires every PR artifact resolved and no unreadable PR-shaped Hyperlink or overflow.
+  Preview data is not gate evidence; GitHub remains authoritative.
+  If intake marks the PR list complete, a Ready item is offered for planning once the poller records
+  every PR as merged or closed. A linked PR that GitHub cannot resolve blocks the offer and is named in a
+  note, but does not prevent adoption of a single open sibling under the usual rules. The brief includes
   `earlier_prs` and any authored slices as quoted input, not an automatic proposal. A reopen observed while
   Ready blocks the offer; observations do not unwind a started plan. Approval follows the usual gate rules,
   and send-back stays refused when an item without `started` has authored slices. If nothing remains, the planner asks;

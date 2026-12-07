@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net/url"
@@ -99,6 +100,22 @@ func (a *app) ado(ctx context.Context, args []string) error {
 		for _, item := range items {
 			if !strings.EqualFold(target.Project, item.Project) {
 				return fmt.Errorf("Azure DevOps query returned work outside the selected project")
+			}
+		}
+	}
+	if path := os.Getenv("METRONOME_ITEMS"); path != "" {
+		var snapshot *struct {
+			Repos []string `json:"repos"`
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || json.Unmarshal(data, &snapshot) != nil || snapshot == nil {
+			target.ArtifactPolicyInvalid = true
+		} else {
+			target.ArtifactRepos = snapshot.Repos
+			for _, repo := range snapshot.Repos {
+				if !github.ValidRepo(repo) {
+					target.ArtifactPolicyInvalid = true
+				}
 			}
 		}
 	}
