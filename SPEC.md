@@ -243,6 +243,20 @@ is closed with `slice_dropped` before the slice drop in the same transaction. Th
 actor, time and reason, frees execution and review reservations (including per-approver usage), closes
 its asks and lifts merge holds on it or waiting for it. Its PR identity remains recorded; the drop neither
 closes the external PR nor permits further slice PR mutations or re-adoption of that PR.
+CLI/API drop results (including exact retries) and MCP confirmation name the retained PR as recorded open,
+warn that it can still be merged, and qualify that the operation does not check live GitHub state.
+The external PR, labels, approval and comments are untouched; a person must close it if it should not ship.
+The GitHub poller reads the exact retained repository/number, including for done or all-dropped items,
+without branch discovery, review, rework or check reconciliation. A confirmed merge raises one persistent
+item-scoped decide flag naming the item, slice and PR for its owner to reconcile shipped code and replacement
+work. Replay exposes the matching observation as `slice.dropped_pr_merged`; once recorded, polling
+stops reading that PR or posting merge observations, including after the flag is answered. Duplicate
+acknowledgements emit no poll note. Retries accept any currently authorized operator or configured poller,
+so changing the observer does not conflict. Repeated observations, restarts and retries do not recreate an answered flag. Missing/failed or
+mismatched reads and ownerless items produce diagnostics and retry later; open or closed-unmerged PRs
+produce no merge flag. The observation route requires an operator or configured GitHub poller and fences
+the current dropped slice and retained identity. The slice stays dropped; completion, dependencies and
+merge accounting are unchanged. Archived workstream write restrictions still apply.
 The retained PR is terminal for older-first merge ordering. Slice drops publish `slice_dropped` transitions;
 `dropped` transitions are reserved for items, so a partial drop does not release the item claim.
 The default HTTP service exposes `POST /v1/slices/{id}/drop` with the same person authorization.
@@ -1514,8 +1528,13 @@ qualifying server closure still starts the server-stop deadline. See docs/runner
 
 Older runners that do not recognize `slice_dropped` may continue the local command and count the closure
 as failure. The tracker still closes the run and refuses late mutations. Back up and upgrade replay-capable
-standby readers and runner/dispatcher binaries before using the upgraded active service's live drop route.
-Remote `slice_dropped` runs report the uncollected task and fail dispatch; stopping polling does not cancel the platform task.
+standby readers and runner/dispatcher binaries first, then upgrade the active service **last**. There is no
+switch: the default active service accepts authorized drops immediately on startup.
+Remote `slice_dropped` runs report the uncollected task and count toward dispatch `--max-failures`;
+stopping polling does not cancel the platform task.
+The live execution brief includes `slice.status`. Before opening a submitted PR, the wrapper refreshes
+that brief and refuses a dropped slice before GitHub lookup or creation. This covers drops between submit
+and the live read; remote PR creation cannot be atomic with a later tracker drop.
 
 ## 9. Context bundle and resolution
 
@@ -1642,8 +1661,9 @@ revision, as described in §4.
 `metronome slice drop SLICE_ID [--reason TEXT]` posts to `/v1/slices/{id}/drop`; it differs from
 `drop RUN`, which abandons only the run. Person-only confirmed MCP `drop_slice` takes `slice_id` and an
 optional editable `reason`. Its form shows the slice ID/title, parent item, status, open execution run
-(or none), and open slice asks that will close. It re-reads the board before posting `expected_status`
-and `expected_run` (including an explicit empty run). Merged, dropped, amend-held and stale slices are
+(or none), the retained PR warning, and open slice asks that will close. The confirmation re-read
+requires fresh confirmation if the retained PR identity changes or appears. It re-reads the board before
+posting `expected_status` and `expected_run` (including an explicit empty run). Merged, dropped, amend-held and stale slices are
 refused. Permission remains the tracker's decision. Dropping does not close an external PR.
 The CLI board's active table and MCP `list_work` omit dropped slices; `get_item` retains slice history,
 including `dropped_by`, `dropped_at`, `dropped_reason` and item `dropped_slices`.

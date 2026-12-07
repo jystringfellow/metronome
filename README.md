@@ -80,13 +80,18 @@ Merges use your cached `gh` login and refuse merge queues, classic branch protec
 An item owner, workstream owner or operator can permanently drop an unmerged executing slice with
 `metronome slice drop ID [--reason TEXT]`, or confirmed person-only MCP `drop_slice` through `mcp --write`.
 Unlike `metronome drop RUN`, which leaves a resumable stalled slice, this closes its active run first,
-frees its slots and closes its asks. The external PR stays untouched and needs a deliberate decision on GitHub.
+frees its slots and closes its asks. The external PR stays untouched. CLI/API results and MCP confirmation
+name the retained PR as recorded open
+(the operation does not check live GitHub state), warning that it can still be merged. Close it on GitHub
+if it should not ship. The poller watches that exact PR for merge and raises an item decide flag naming
+the slice and PR, without undoing the drop or changing completion accounting.
 The board's item dialog retains dropped status, actor, time and optional reason, plus dropped IDs on done items;
 history and activity show the audit events. Dropped slices leave active columns, slot holders and Needs attention.
 Dependent siblings still wait on dropped prerequisites and need a person to decide how to change the plan.
 Only surviving slices count toward merge and release completion. Back up and upgrade standby readers and
-runner/dispatcher binaries before using slice drop on an upgraded service; older runners may keep their
-commands running and count a failure even though late tracker mutations are refused. See
+runner/dispatcher binaries, then upgrade the active service **last**: there is no switch, and it accepts
+authorized drops as soon as it starts. Older runners may keep their commands running and count a failure even though late tracker mutations are refused. Remote drops
+count toward dispatcher `--max-failures` and do not cancel the platform task. See
 [upgrade guidance](docs/operations.md) and [runner stopping](docs/runners.md#wrap-an-agent-with-metronome-run).
 
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.

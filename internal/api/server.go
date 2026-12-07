@@ -697,6 +697,8 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			return eng.ClearConflictRework(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.ExpectedHeadSHA, req.HeadSHA, req.By)
 		case "rework-fixed":
 			return eng.ReworkFixedWith(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By, req.ReworkEvent)
+		case "dropped-pr-merged":
+			return eng.DroppedPRMerged(ctx, c.actor, c.requestID, flow.DroppedPRObservation{SliceID: req.SliceID, Repo: req.Repo, Number: req.Number})
 		case "merged":
 			return eng.PRMergedWith(ctx, c.actor, c.requestID, req.SliceID, req.By,
 				flow.MergedPR{Repo: req.Repo, Number: req.Number, HeadSHA: req.HeadSHA, PushedBy: req.PushedBy, ChecksGreen: req.ChecksGreen},

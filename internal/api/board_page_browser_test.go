@@ -2168,7 +2168,6 @@ func TestBoardPageDroppedSlice(t *testing.T) {
 	snapshot := boardReleaseWaitBoard()
 	snapshot.Workstreams[0].Usage.Execute = 1
 	snapshot.Workstreams[0].Usage.Review = 1
-	// Retained failed PR evidence and stale reservations must never become work.
 	for i := 1; i <= 8; i++ {
 		id := fmt.Sprintf("I%d", i)
 		reason := "Refile <scope> & criteria"
@@ -2182,7 +2181,6 @@ func TestBoardPageDroppedSlice(t *testing.T) {
 	}
 	snapshot.Slices = append(snapshot.Slices, flow.Slice{ID: "I6.3", ItemID: "I6", Workstream: "example",
 		Title: "Dependent sibling", Status: flow.SliceQueued, HoldsExecute: true, HoldsReview: true, WaitsOn: []string{"I6.2"}})
-	// Only the dependent sibling is available; it must not receive a claim command.
 	for i := range snapshot.Slices {
 		if snapshot.Slices[i].ID == "I6.1" {
 			snapshot.Slices[i].Status = flow.SliceMerged
@@ -2191,7 +2189,6 @@ func TestBoardPageDroppedSlice(t *testing.T) {
 	snapshot.Items = append(snapshot.Items,
 		flow.Item{ID: "I7", Workstream: "example", Ref: "EX-7", Title: "Done with omitted work", Status: flow.ItemDone, DroppedSlices: []string{"I7.2", "I7.9"}},
 		flow.Item{ID: "I8", Workstream: "example", Ref: "EX-8", Title: "All dropped", Status: flow.ItemDropped})
-	// Defensive handling of a stale ask and run must not resurrect dropped work.
 	snapshot.Flags = append(snapshot.Flags, flow.Flag{ID: "F99", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I6.2"}, Ask: flow.AskAnswer, Owner: "pat"})
 	snapshot.Runs = append(snapshot.Runs, flow.Run{ID: "R99", SliceID: "I6.2", RunnerID: "old-runner", LeaseUntil: now.Add(-time.Minute)})
 	base := boardSnapshotServer(t, nil, snapshot)
@@ -2321,4 +2318,38 @@ func TestBoardPageArchivedItem(t *testing.T) {
 	page.open("/items/missing")
 	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('No item missing')`)
 	page.check(`!document.querySelector('[role="dialog"]').textContent.includes('Archived example')`)
+}
+
+func TestBoardPageDroppedSliceEngine(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	ok, ctx := boardRequireResult(t), t.Context()
+	tier := 1
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Drop audit", Owner: "pat", PredictedTier: &tier}}))
+	ok(eng.StartPlan(ctx, "planner", "", "default", "I1"))
+	ok(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Discarded work", Repo: "acme/app"}, {Title: "Surviving work", Repo: "acme/app", Approvers: []string{"sam"}}}, ""))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	ok(eng.Claim(ctx, "runner", "", "runner", "default", "I1.1"))
+	ok(eng.DropSlice(ctx, "pat", "", "I1.1", "Refile <scope> & criteria"))
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/items/I1?workstream=default")
+	page.waitFor(`document.querySelector('[data-slice-dropped]')`)
+	page.check(`document.querySelector('[data-slice-dropped]').textContent.includes('dropped by pat') && document.querySelector('[data-slice-dropped]').textContent.includes('Refile <scope> & criteria') && !document.querySelector('[data-slice-dropped] scope')`)
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('pat dropped I1.1: Refile <scope> & criteria')`)
+	page.check(`document.querySelector('[data-history]')?.textContent.includes('R1 stopped because its slice was dropped') && !document.querySelector('#columns [data-id="I1.1"]') && !document.querySelector('#attention').textContent.includes('I1.1') && Array.from(document.querySelectorAll('[data-slot-holders]')).every(h => !h.textContent.includes('I1.1'))`)
+	result, err := eng.Claim(ctx, "runner", "", "runner", "default", "I1.2")
+	ok(result, err)
+	claim, found := flow.ClaimFrom(result)
+	if !found {
+		t.Fatal(result)
+	}
+	ok(eng.Submit(ctx, "runner", "", claim.RunID, "survivor"))
+	ok(eng.PROpened(ctx, "github", "", "I1.2", "acme/app", 58, "abc"))
+	ok(eng.ChecksCompleted(ctx, "github", "", "I1.2", "abc", true))
+	ok(eng.ReadyForReview(ctx, "github", "", "I1.2"))
+	ok(eng.PRApproved(ctx, "github", "", "I1.2", "abc", "sam"))
+	ok(eng.PRMerged(ctx, "github", "", "I1.2", "sam"))
+	page.open("/items/I1?workstream=default")
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('is done; dropped slices: I1.1')`)
+	page.check(`Array.from(document.querySelectorAll('[role="dialog"] section')).some(s => s.querySelector('h3')?.textContent === 'Dropped slices' && s.textContent.includes('I1.1'))`)
 }

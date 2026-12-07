@@ -226,13 +226,14 @@ type planApproved struct {
 }
 
 type flagRaised struct {
-	CriteriaRevision int64     `json:"criteria_revision,omitempty"`
-	FlagID           string    `json:"flag_id"`
-	Subject          Subject   `json:"subject"`
-	Ask              AskType   `json:"ask"`
-	Question         string    `json:"question"`
-	Owner            string    `json:"owner"`
-	TimeoutAt        time.Time `json:"timeout_at"`
+	DroppedPR        *DroppedPRObservation `json:"dropped_pr,omitempty"`
+	CriteriaRevision int64                 `json:"criteria_revision,omitempty"`
+	FlagID           string                `json:"flag_id"`
+	Subject          Subject               `json:"subject"`
+	Ask              AskType               `json:"ask"`
+	Question         string                `json:"question"`
+	Owner            string                `json:"owner"`
+	TimeoutAt        time.Time             `json:"timeout_at"`
 }
 
 type flagResolution string
@@ -986,6 +987,12 @@ func (s *State) apply(e Event) error {
 		var p flagRaised
 		if err := json.Unmarshal(e.Data, &p); err != nil {
 			return err
+		}
+		if p.DroppedPR != nil {
+			sl := s.Slices[p.DroppedPR.SliceID]
+			if sl != nil && sl.Status == SliceDropped && sl.PR != nil && sl.PR.Repo == p.DroppedPR.Repo && sl.PR.Number == p.DroppedPR.Number && p.Subject == (Subject{Kind: SubjectItem, ID: sl.ItemID}) {
+				sl.DroppedPRMerged = p.DroppedPR
+			}
 		}
 		s.Flags[p.FlagID] = &Flag{
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
