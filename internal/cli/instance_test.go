@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -334,5 +335,89 @@ func TestServeArchivedDeclaration(t *testing.T) {
 	after, err := db.Load(t.Context())
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("startup changed event log", err)
+	}
+}
+
+type closedRetainedPRSource struct {
+	github.PRSource
+	pr    github.PullRequest
+	reads int
+}
+
+func (source *closedRetainedPRSource) PR(context.Context, string, int) (*github.PullRequest, error) {
+	source.reads++
+	return &source.pr, nil
+}
+
+func TestInstanceGitHubPollRetainsDroppedPRTracker(t *testing.T) {
+	for _, field := range []string{"", `,"dropped_pr_closed_window":"1m"`} {
+		t.Run(field, func(t *testing.T) {
+			cfg, err := instance.Parse(strings.NewReader(`{"version":1,"actor":"github","github_poll":{"every":"1m"` + field + `}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			now := start
+			source := &closedRetainedPRSource{pr: github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, State: github.PRClosed, ClosedAt: start}}}
+			sl := flow.Slice{ID: "I1.1", ItemID: "I1", Status: flow.SliceDropped, PR: &flow.PR{Repo: "acme/app", Number: 7}}
+			var output bytes.Buffer
+			local := app{out: &output, errOut: &output, pullRequests: source, now: func() time.Time { return now },
+				client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: pollBoardTransport{t, api.Board{Slices: []flow.Slice{sl}}}}}}
+			loop := local.instanceLoops(cfg)[0]
+			round := func(want int) {
+				t.Helper()
+				if err := loop.Round(t.Context()); err != nil || source.reads != want {
+					t.Fatal(now, err, source.reads, output.String())
+				}
+			}
+			round(1)
+			now = start.Add(30 * time.Second)
+			round(1)
+			// The default must keep observing after a minute; the custom window retires.
+			now = start.Add(time.Minute)
+			if field != "" {
+				round(2)
+			} else {
+				round(1)
+			}
+			now = start.Add(5 * time.Minute)
+			round(2)
+			now = start.Add(168 * time.Hour)
+			if field == "" {
+				round(3)
+			} else {
+				round(2)
+			}
+			reads := source.reads
+			now = now.Add(24 * time.Hour)
+			round(reads)
+			loop = local.instanceLoops(cfg)[0]
+			round(reads + 1) // A new loop lifetime permits one fresh, already-stale read.
+			round(reads + 1)
+		})
+	}
+}
+
+func TestReviewPollerDroppedPRConfiguration(t *testing.T) {
+	local := app{}
+	tracker := &github.DroppedPRTracker{}
+	skipped := &github.SkippedCommands{}
+	poller := local.reviewPoller(nil, 3, skipped, time.Minute, tracker)
+	if poller.DroppedPRs != tracker || poller.DroppedPRClosedWindow != time.Minute || poller.Skipped != skipped {
+		t.Fatal(poller)
+	}
+}
+
+func TestGitHubPollOneShotHasFreshDroppedPRTracker(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	source := &closedRetainedPRSource{pr: github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, State: github.PRClosed, ClosedAt: now.Add(-time.Hour)}}}
+	sl := flow.Slice{ID: "I1.1", ItemID: "I1", Status: flow.SliceDropped, PR: &flow.PR{Repo: "acme/app", Number: 7}}
+	var output bytes.Buffer
+	local := app{out: &output, errOut: &output, pullRequests: source, now: func() time.Time { return now },
+		client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: pollBoardTransport{t, api.Board{Slices: []flow.Slice{sl}}}}}}
+	for i := 1; i <= 2; i++ {
+		if err := local.githubPoll(t.Context(), []string{"--dropped-pr-closed-window", "1m"}); err != nil || source.reads != i {
+			t.Fatal(err, source.reads)
+		}
 	}
 }

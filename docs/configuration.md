@@ -482,7 +482,18 @@ for chart checks and image upgrades.
   against this budget. PR opening, checks and conflict or behind rework do not wait for follow-up pages.
   On tracked PRs, first-page commands precede those events and later-page commands follow them. Review
   entry waits for complete, settled activity; incomplete review data holds review verdicts and is reported
-  as a poll error.
+  as a poll error. Optional `github_poll.dropped_pr_closed_window` is a per-instance positive
+  whole-second Go duration, default `168h` (7 days); standalone `metronome github poll` uses
+  `--dropped-pr-closed-window` with the same validation and default. Closed-unmerged retained PRs
+  back off from 5 minutes, doubling to at most 24 hours with each next read capped at the window end.
+  The inactivity window starts at the later of GitHub's closed and updated timestamps (future values
+  clamped to observation time), or the first closed observation when both are absent. A newer timestamp
+  restarts the window and back-off; a reopen observed before retirement resets tracking. Retirement
+  requires a successful still-closed read at or after the deadline; failed reads retry without retirement.
+  Tracking lasts within one poller process, not across separate one-shot `metronome github poll` runs.
+  A reopen and merge after retirement can be missed. Raise the window to delay retirement. Restarting
+  permits a fresh read, but an already-stale closed PR can retire immediately again; restart does not
+  guarantee continued observation after retirement.
 - `dispatch`: optional array scoped to this workstream. Each entry needs a unique `name`, `runner` and
   `command` argument array. `actor` inherits the instance actor. `stage` defaults to `execute` (or use `plan` or `release`);
   `"assigned": true` limits the dispatcher to items assigned to its exact runner name. Otherwise it can

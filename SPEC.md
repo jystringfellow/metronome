@@ -271,7 +271,19 @@ stops reading that PR or posting merge observations, including after the flag is
 acknowledgements emit no poll note. Retries accept any currently authorized operator or configured poller,
 so changing the observer does not conflict. Repeated observations, restarts and retries do not recreate an answered flag. Missing/failed or
 mismatched reads and ownerless items produce diagnostics and retry later; open or closed-unmerged PRs
-produce no merge flag. The observation route requires an operator or configured GitHub poller and fences
+produce no merge flag. Closed-unmerged retained PRs use exponential back-off from 5 minutes, doubling
+to at most 24 hours, with the next read capped at the inactivity window end. Per-instance
+`github_poll.dropped_pr_closed_window` defaults to `168h` (7 days); standalone `metronome github poll`
+accepts `--dropped-pr-closed-window`, also defaulting to `168h`. Both accept positive whole-second Go
+durations. The baseline is the later of GitHub's closed and updated timestamps, clamped to observation
+time if in the future, or the first closed observation when timestamps are absent. Advancing timestamps
+restart the window and back-off; a reopen observed before retirement resets tracking. Only a successful
+still-closed read at or after the deadline retires the PR; lookup errors never retire it. This bound is
+process-local, not preserved across separate one-shot `metronome github poll` runs. A reopen and merge
+after retirement can be missed. Operators can raise the window or restart the poller to permit a fresh
+read; an already-stale closed PR can retire immediately again, so restart does not guarantee continued
+observation after retirement.
+The observation route requires an operator or configured GitHub poller and fences
 the current dropped slice and retained identity. The slice stays dropped; completion, dependencies and
 merge accounting are unchanged. Archived workstream write restrictions still apply.
 The retained PR is terminal for older-first merge ordering. Slice drops publish `slice_dropped` transitions;

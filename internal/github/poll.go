@@ -19,17 +19,19 @@ import (
 )
 
 type Poller struct {
-	BodyEditor PRBodyEditor
-	MergeFiles MergeChangedFilesSource
-	Merges     MergeSource
-	Reviews    ReviewSource
-	Skipped    *SkippedCommands
-	Now        func() time.Time
-	PollID     func() string
-	Client     *api.Client
-	Source     Source
-	Adopt      PRSource
-	AdoptRepos []string
+	DroppedPRClosedWindow time.Duration
+	DroppedPRs            *DroppedPRTracker
+	BodyEditor            PRBodyEditor
+	MergeFiles            MergeChangedFilesSource
+	Merges                MergeSource
+	Reviews               ReviewSource
+	Skipped               *SkippedCommands
+	Now                   func() time.Time
+	PollID                func() string
+	Client                *api.Client
+	Source                Source
+	Adopt                 PRSource
+	AdoptRepos            []string
 }
 
 type SkippedCommands struct {

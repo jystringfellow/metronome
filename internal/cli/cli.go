@@ -206,7 +206,7 @@ GitHub:
                          file marked Open bullets as issues under a backlog manager; see docs/manager.md
   github flakes --repo OWNER/NAME --assignee LOGIN [--project OWNER/N] [--min-flips 2] [--days 7] [--exclude-workflow release]...
                          file suspected flaky Actions checks as issues under a backlog manager; see docs/manager.md
-  github poll [--every 1m] [--review-page-budget 50] [--adopt-repo OWNER/NAME]...  page PR activity and record review rework and replies
+  github poll [--every 1m] [--review-page-budget 50] [--dropped-pr-closed-window 168h] [--adopt-repo OWNER/NAME]...  page PR activity and record review rework and replies
       budget caps GraphQL calls per review read, including the first page; minimum 1
       on tracked PRs, capture first-page commands before PR opening, checks and conflict/behind rework; later-page commands follow them
       review entry waits for complete, settled activity; incomplete reads hold verdicts, same-head approval recovery and new asks
@@ -1990,6 +1990,7 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	fs := newFlags("github poll")
 	every := fs.Duration("every", 0, "")
 	budget := fs.Int("review-page-budget", github.DefaultReviewPageBudget, "")
+	closedWindow := fs.Duration("dropped-pr-closed-window", github.DefaultDroppedPRClosedWindow, "")
 	var repos []string
 	fs.Func("adopt-repo", "", func(value string) error {
 		if !github.ValidRepo(value) {
@@ -2007,7 +2008,10 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	if *budget < 1 {
 		return usagef("--review-page-budget must be at least 1")
 	}
-	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{})
+	if *closedWindow <= 0 || *closedWindow%time.Second != 0 {
+		return usagef("--dropped-pr-closed-window must be a positive whole-second Go duration")
+	}
+	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{}, *closedWindow, &github.DroppedPRTracker{})
 	if *every == 0 {
 		return a.pollOnce(ctx, p)
 	}
@@ -2035,9 +2039,9 @@ func withReviewBudget[T any](source T, budget int) T {
 	return source
 }
 
-func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands) github.Poller {
+func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, closedWindow time.Duration, droppedPRs *github.DroppedPRTracker) github.Poller {
 	source := withReviewBudget(a.prs, budget)
-	return github.Poller{BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
+	return github.Poller{DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
 		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped}
 }
 
