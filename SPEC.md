@@ -244,6 +244,9 @@ its asks and lifts merge holds on it or waiting for it. Its PR identity remains 
 closes the external PR nor permits further slice PR mutations or re-adoption of that PR.
 The retained PR is terminal for older-first merge ordering. Slice drops publish `slice_dropped` transitions;
 `dropped` transitions are reserved for items, so a partial drop does not release the item claim.
+The HTTP drop route is disabled by default until runner stopping and the audit UI are ready.
+Publishers acknowledge slice drops without changing external item status, claims, PR links or baseline;
+they also ignore slice-scoped `dropped` records in the same way.
 
 If every slice is dropped, the item becomes dropped: its open plan and release runs and asks close, its
 Plan and Release reservations are freed, and a waiting Release slot is filled only if one was freed.

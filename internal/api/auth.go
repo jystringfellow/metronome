@@ -27,6 +27,7 @@ type AuthConfig struct {
 }
 
 type AuthOptions struct {
+	AllowSliceDrop     bool
 	Authenticator      oidc.Authenticator
 	Config             AuthConfig
 	AnonymousReads     bool

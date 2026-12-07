@@ -16,6 +16,28 @@ import (
 
 const reviewReadPath = "/v1/github/review-read"
 
+func TestReviewReadDroppedSlice(t *testing.T) {
+	eng, _ := humanReviewFixture(t)
+	svc := api.NewService()
+	svc.Ready(eng, nil)
+	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(svc)}
+	req := reviewReadRequest(getReviewReadBoard(t, client).Slices[0])
+	req.Parts = []api.ReviewReadPart{{Part: "activity.comments", Read: 1, Total: 2, Reason: "not reached", ObservedAt: req.HeadSeenAt}}
+	if err := client.Post(t.Context(), reviewReadPath, "before", req, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(getReviewReadBoard(t, client).ReviewReads) != 1 {
+		t.Fatal("missing incomplete note")
+	}
+	boardRequireResult(t)(eng.DropSlice(t.Context(), "pat", "drop", req.SliceID, ""))
+	if len(getReviewReadBoard(t, client).ReviewReads) != 0 {
+		t.Fatal("dropped slice still has a review note")
+	}
+	if err := client.Post(t.Context(), reviewReadPath, "after", req, nil); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatal(err)
+	}
+}
+
 func getReviewReadBoard(t *testing.T, client *api.Client) api.Board {
 	t.Helper()
 	var board api.Board

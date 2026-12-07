@@ -91,6 +91,57 @@ func TestUnknownRunHistory(t *testing.T) {
 	}
 }
 
+func TestSliceDropGate(t *testing.T) {
+	for _, mode := range []string{"handler", "default", "enabled"} {
+		t.Run(mode, func(t *testing.T) {
+			eng, _ := humanReviewFixture(t)
+			var handler http.Handler = api.Handler(eng)
+			if mode != "handler" {
+				service := api.NewService(api.AuthOptions{AllowSliceDrop: mode == "enabled"})
+				service.Ready(eng, nil)
+				handler = service
+			}
+			client := api.Client{BaseURL: "http://example.com", HTTP: api.LocalHTTP(handler), Actor: "pat"}
+			const path = "/v1/slices/I1.1/drop"
+			before := eng.LastSeq()
+			if mode != "enabled" {
+				err := client.Post(t.Context(), path, "drop", api.SliceDropRequest{}, nil)
+				var status *api.StatusError
+				if !errors.As(err, &status) || status.Code != 503 || eng.LastSeq() != before {
+					t.Fatal(err, eng.LastSeq())
+				}
+				return
+			}
+			stale := flow.SliceQueued
+			for _, test := range []struct {
+				actor string
+				body  api.SliceDropRequest
+				code  flow.ErrorCode
+			}{
+				{"lee", api.SliceDropRequest{}, flow.CodeForbidden},
+				{"pat", api.SliceDropRequest{SliceDropPreconditions: flow.SliceDropPreconditions{ExpectedStatus: &stale}}, flow.CodeConflict},
+				{"pat", api.SliceDropRequest{Reason: "invalid\nreason"}, flow.CodeInvalid},
+				{"pat", api.SliceDropRequest{Reason: "ghp_" + strings.Repeat("a", 36)}, flow.CodeInvalid},
+				{"pat", api.SliceDropRequest{Reason: "mrt_R1_" + strings.Repeat("a", 43)}, flow.CodeInvalid},
+			} {
+				client.Actor = test.actor
+				if err := client.Post(t.Context(), path, "drop", test.body, nil); flow.CodeOf(err) != test.code || eng.LastSeq() != before {
+					t.Fatal(err, eng.LastSeq())
+				}
+			}
+			client.Actor = "pat"
+			if err := client.Post(t.Context(), path, "drop", api.SliceDropRequest{Reason: "Refile work"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			eng.View(func(st *flow.State) {
+				if sl := st.Slices["I1.1"]; sl.Status != flow.SliceDropped || sl.PR == nil {
+					t.Fatal(sl)
+				}
+			})
+		})
+	}
+}
+
 func TestReviewCommandRequiresPayload(t *testing.T) {
 	server := testServer(t, store.NewMemory())
 	client := api.Client{BaseURL: server.URL, Actor: "github", HTTP: server.Client()}

@@ -11,6 +11,24 @@ import (
 
 var t0 = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 
+func TestDroppedSliceIsNotTracked(t *testing.T) {
+	sl := inReview("abc")
+	sl.Status = flow.SliceDropped
+	sl.PendingReplies = []flow.PendingReplies{{RunID: "R1"}}
+	if Tracked(sl) {
+		t.Fatal("dropped slice is tracked")
+	}
+	for _, snapshot := range []*Snapshot{
+		{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: "abc", State: PROpen},
+		{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: "abc", State: PRMerged},
+		{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: "abc", State: PRClosed},
+	} {
+		if actions, notes := Reconcile(sl, snapshot); len(actions) != 0 || len(notes) != 0 {
+			t.Fatal(actions, notes)
+		}
+	}
+}
+
 func TestMergedSlicePendingRepliesHasNoWarning(t *testing.T) {
 	sl := inReview("abc")
 	sl.Status = flow.SliceMerged

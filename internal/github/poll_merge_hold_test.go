@@ -254,6 +254,26 @@ func TestPollMergeHoldDroppedBlocker(t *testing.T) {
 	}
 }
 
+func TestPollLeavesDroppedPRUntouched(t *testing.T) {
+	fixture := newMergeHoldPoll(t)
+	fixture.snaps[1].MergeState = "DIRTY"
+	result, err := fixture.engine.DropSlice(t.Context(), "pat", "", "I2.1", "")
+	must(t, result, err)
+	before := fixture.view("I2.1")
+	res := fixture.run(t, "")
+	if len(res.Errors) != 0 || fixture.reads[2] != 0 || fixture.view("I2.1").MergeHold != nil {
+		t.Fatal(res, fixture.reads)
+	}
+	for _, action := range fixture.writes {
+		if action.Request.SliceID == before.ID || action.Request.Number == before.PR.Number {
+			t.Fatal("wrote action for dropped PR", action)
+		}
+	}
+	if sl := fixture.view("I2.1"); sl.Status != flow.SliceDropped || sl.PR == nil || sl.PR.Number != before.PR.Number {
+		t.Fatal(sl)
+	}
+}
+
 func TestPollMergeHoldWithdrawsOpenAsk(t *testing.T) {
 	for _, reason := range []string{"missing source", "missing count", "truncated", "old head changed", "new head changed", "unknown", "missing merge state", "missing mergeability", "read failed", "wrong identity", "hold write failed", "both writes failed"} {
 		t.Run(reason, func(t *testing.T) {

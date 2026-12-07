@@ -144,6 +144,9 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 		byRef[it.Ref] = it
 	}
 	for _, sl := range b.Slices {
+		if sl.Status == flow.SliceDropped {
+			continue
+		}
 		for _, id := range sl.WaitsOn {
 			waiters[id] = append(waiters[id], dependencyWaiter{sliceID: sl.ID})
 		}

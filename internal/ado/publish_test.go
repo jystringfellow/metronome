@@ -466,6 +466,25 @@ func TestADOPublishDropped(t *testing.T) {
 	}
 }
 
+func TestADOPublishSliceDrop(t *testing.T) {
+	options := publishOptions(t, `{"items":{"AB#12":{"state":"Committed","assigned":"pat@example.com"}}}`)
+	before, err := loadPublishState(options.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"dropped", "slice_dropped"} {
+		input := fmt.Sprintf(`{"seq":3,"item_id":"I1","slice_id":"I1.1","ref":"AB#12","transition":%q,"pr":{"repo":"acme/app","number":7}}`, kind)
+		out, notes, err := publishRound(t, fakePublishAZ(t), options, input)
+		if err != nil || out != "" || notes != "" {
+			t.Fatal(out, notes, err)
+		}
+	}
+	got, err := loadPublishState(options.StateFile)
+	if err != nil || got.Seq != 3 || len(got.Completed) != 2 || !reflect.DeepEqual(got.Items, before.Items) {
+		t.Fatal(got, err)
+	}
+}
+
 func TestADOPublishInvalidPR(t *testing.T) {
 	options := publishOptions(t, "null")
 	input := strings.ReplaceAll(prRecord, `"pr_open"`, `"claimed"`)

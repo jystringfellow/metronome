@@ -163,12 +163,12 @@ func (p Poller) reportCoverage(ctx context.Context, observed flow.Slice, snap *S
 		res.Errors = append(res.Errors, fmt.Sprintf("%s: review-read: %s", sliceID, err))
 		return
 	}
-	if board.ReviewReads == nil || sl.Status == flow.SliceMerged || !matches(sl.PR) ||
+	if board.ReviewReads == nil || sl.Status == flow.SliceMerged || sl.Status == flow.SliceDropped || !matches(sl.PR) ||
 		(matches(observed.PR) && !observed.PR.HeadSeenAt.Equal(sl.PR.HeadSeenAt)) {
 		return
 	}
 	if slices.ContainsFunc(board.Items, func(item flow.Item) bool {
-		return item.ID == sl.ItemID && item.Status == flow.ItemDone
+		return item.ID == sl.ItemID && (item.Status == flow.ItemDone || item.Status == flow.ItemDropped)
 	}) {
 		return
 	}

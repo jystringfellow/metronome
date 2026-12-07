@@ -40,6 +40,35 @@ func transition(seq int64, kind string) flow.Transition {
 	return flow.Transition{Seq: seq, Ref: "notion:" + testPage, Transition: kind}
 }
 
+func TestPublisherSliceDropPreservesPage(t *testing.T) {
+	options := publishOptions(t)
+	state, err := loadState(options.StateFile, testSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Pages[compactID(testPage)] = entry{Seq: 1, Base: optionHash("ready"), Target: optionHash("progress")}
+	if err := state.save(options.StateFile); err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/data_sources/"+testSource {
+			fixture(t, w, "status-schema")
+			return
+		}
+		t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		w.WriteHeader(500)
+	})
+	first, second := transition(2, "dropped"), transition(2, "slice_dropped")
+	first.SliceID, second.SliceID = "I1.1", "I1.2"
+	if err := client.Publish(t.Context(), options, transitions(t, first, second), io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadState(options.StateFile, testSource)
+	if err != nil || got.Seq != 2 || got.Done != 2 || !reflect.DeepEqual(got.Pages, state.Pages) {
+		t.Fatal(got, err)
+	}
+}
+
 func TestPublisherAdoptedAwayRetiresOnlyOlderPending(t *testing.T) {
 	const other = "00000000-0000-0000-0000-000000000009"
 	for _, test := range []struct {
