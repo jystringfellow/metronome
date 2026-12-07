@@ -27,7 +27,16 @@ export type ReleaseWait = { kind: string; run_id?: string; runner?: string; flag
 type ProposedSlice = { title: string; repo?: string; notes?: string; criteria?: string[]; approvers?: string[]; after?: number[]; after_items?: string[]; replaces?: number };
 export type PlanDecision = { question: string; options?: string[]; assumed: string; affects?: number[] };
 export type DecisionAnswer = { question: string; assumed: string; answer: string; answered_by: string; answered_at: string; affects?: number[] };
-export type Item = {
+export type CriteriaChange = {
+  target: Subject; previous_criteria: string[] | null; criteria: string[] | null;
+  previous_revision: number; revision: number; actor: string; reason: string; origin: string;
+  event_id?: string; at: string;
+};
+export type CriteriaMetadata = {
+  criteria_revision?: number; criteria_revised_by?: string; criteria_revised_at?: string;
+  criteria_revised_reason?: string; criteria_history?: CriteriaChange[] | null;
+};
+export type Item = CriteriaMetadata & {
   id: string; workstream: string; ref: string; title: string; owner: string;
   status: string; intent?: string; details?: string; rank: number; front?: boolean; holds_release?: boolean;
   labels?: string[]; assignment?: { runner: string; by?: string; at?: string }; claimed_by?: string; approver?: string;
@@ -51,7 +60,9 @@ export type ReviewHold = {
   repo: string; number: number; head: string; kind: 'threads' | 'pending' | 'unknown'; reason: string;
   threads?: HeldThread[]; threads_current: boolean; since: string; threads_since?: string;
 };
-export type Slice = {
+export type Slice = CriteriaMetadata & {
+  criteria?: string[] | null; criteria_pr_body_synced_rev?: number;
+  pending_criteria_sync?: (CriteriaChange & { repo: string; number: number })[] | null;
   id: string; item_id: string; title: string; status: string; holds_execute?: boolean;
   rework?: boolean; rework_reason?: string; stalled_at?: string; merge_ask?: Ask; merge_hold?: MergeHold;
   last_review_ask_id?: string; review_asks?: Ask[]; review_ask_head?: string;
@@ -64,7 +75,7 @@ export type Slice = {
 export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;
   started_at?: string; last_note?: string };
 export type Subject = { kind: string; id: string };
-export type Ask = { id: string; owner: string; question: string; subject: Subject; ask?: string; raised_at?: string };
+export type Ask = { criteria_revision?: number; current_criteria_revision?: number; criteria_out_of_date?: boolean; id: string; owner: string; question: string; subject: Subject; ask?: string; raised_at?: string };
 export type Proposal = { source: string; hand_proposer?: string; revision: number };
 export type ReviewReadPart = {
   part: string; complete: boolean; read?: number; total?: number; threads?: number; reason?: string; observed_at: string;

@@ -193,7 +193,8 @@ locations and item links. Filters do not change reservation totals: a hidden car
 slot in their column, qualifying that count if some are filtered out. At zero usage this note is a plain line with
 no holders list.
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
-when a merge ask is open.
+when a fresh merge ask is open. Out-of-date merge asks show a warning with their raised and current
+criteria revisions on both slice and item cards, even when a merge-order hold is present.
 The web and CLI boards also show a recorded review-entry hold on a `pr_open` slice. It retains its
 Execute slot and does not put the slice in the Held lane or the `hold_asks` field. An eligible thread hold
 can raise a separate reply ask for the item owner.
@@ -646,6 +647,14 @@ pending with diagnostics until the body operation succeeds; retries reuse the co
 for adopted or successfully read hand-edited bodies can acknowledge comment-only synchronization.
 Generated-section matching is byte-exact: CRLF introduced by GitHub web edits can leave a body untouched.
 Newer revisions remain pending. Merge and item drop clear pending work.
+
+The React board displays item and slice criteria with revision, owner-edit actor/reason or plan approval/amend
+origin, and expandable earlier criteria history independent of the recent event window. Criteria editing
+remains in the CLI, API and MCP. For a tracked PR on a nonterminal item, the dialog shows pending criteria
+sync when queued revisions exist or the recorded body revision trails the newest owner revision after the last plan-origin history entry.
+Plan-only revisions do not require synchronization. Comment-only synchronization and read-only pollers
+can leave owner edits unsynced; green checks do not clear this warning. Merged and dropped slices suppress it.
+Cards, dialogs, attention and next steps show out-of-date merge asks with raised/current revisions instead of readiness.
 
 Merge asks retain their raised revision and project the current revision and out-of-date state. Revising
 criteria does not withdraw approval or automatically demand rework. A prepared MCP merge confirmation
