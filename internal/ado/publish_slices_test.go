@@ -114,7 +114,7 @@ func (m *mirrorServer) run(_ context.Context, args ...string) ([]byte, error) {
 		if m.rejectBackward {
 			return []byte(`{"states":[{"name":"New"},{"name":"Doing"},{"name":"Done"}],"transitions":{"Done":[{"to":"Done"}]}}`), nil
 		}
-		return []byte(`{"states":[{"name":"New"},{"name":"Doing"},{"name":"Done"}]}`), nil
+		return []byte(`{"states":[{"name":"New"},{"name":"Doing"},{"name":"Done"},{"name":"Closed"},{"name":"Removed"}]}`), nil
 	case "workitems":
 		if method == "GET" {
 			for _, a := range args {
@@ -153,7 +153,7 @@ func (m *mirrorServer) run(_ context.Context, args ...string) ([]byte, error) {
 		} else {
 			m.patches[id] = append(m.patches[id], ops)
 			if id >= 100 && m.failChildPatch {
-				return nil, newAZExit(1, 400)
+				return nil, errors.New("child patch unavailable")
 			}
 			if id >= 100 && m.rejectBackward && m.items[id]["fields"].(map[string]any)["System.State"] == "Done" {
 				for _, op := range ops {
@@ -279,7 +279,7 @@ func TestMirrorCreationRoutingAndRetirement(t *testing.T) {
 	r.SliceTitle = strings.Repeat("界", 260)
 	s := runMirror(t, m, o, r)
 	w := s.Slices[workFor(r).key()]
-	if m.posts != 1 || w.ID == 0 || len([]rune(m.items[w.ID]["fields"].(map[string]any)["System.Title"].(string))) != 255 {
+	if m.posts != 1 || w.ID == 0 || m.items[w.ID]["fields"].(map[string]any)["System.Title"] != childTitle(r.SliceTitle) {
 		t.Fatal(s, m.posts)
 	}
 	child := m.items[w.ID]

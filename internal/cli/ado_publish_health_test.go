@@ -153,11 +153,14 @@ func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
 						expected = "create_ambiguous"
 					}
 				}
-				if code == "retry_exhausted" && round < 4 {
+				if code == "retry_exhausted" {
 					expected = "preflight_failed"
 				}
 				if strings.Contains(notes.String(), "secret-sentinel") {
 					t.Fatal("raw transport error leaked", notes.String())
+				}
+				if strings.Contains(status.Summary, expected+": slice I3.1: "+expected) {
+					t.Fatal("duplicated issue code", status.Summary)
 				}
 				if status.State != "healthy" || !strings.Contains(status.Summary, expected) || !strings.Contains(status.Summary, "I3.1") {
 					t.Fatal(status, notes.String(), string(state))

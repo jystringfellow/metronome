@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -203,10 +204,13 @@ func TestMirrorCompletionFinishesCoalescedChildEffects(t *testing.T) {
 				pr.PR = &flow.TransitionPR{Repo: "acme/app", Number: 42}
 				real := m.az()
 				az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
-					if slices.Contains(args, "workitems") && slices.Contains(args, "PATCH") {
+					if slices.Contains(args, "workitems") && slices.Contains(args, "PATCH") && slices.Contains(args, "id=101") {
 						file := args[slices.Index(args, "--in-file")+1]
 						data, _ := os.ReadFile(file)
-						if strings.Contains(string(data), `"Done"`) && !failFinal {
+						if strings.Contains(string(data), `"Done"`) {
+							if failFinal {
+								return nil, newAZExit(1, 400)
+							}
 							m.failChildPatch = false
 						}
 					}
@@ -249,7 +253,7 @@ func TestMirrorExactMarkersUnicodeBoardAndIntake(t *testing.T) {
 	s := runMirror(t, m, o, a)
 	id := s.Slices[workFor(a).key()].ID
 	fields := m.items[id]["fields"].(map[string]any)
-	if fields["System.Tags"] != "metronome:slice:laptop-a:I3.1:g1" || fields["System.Title"] != strings.Repeat("😀", 255) || !utf8.ValidString(fields["System.Title"].(string)) {
+	if fields["System.Tags"] != "metronome:slice:laptop-a:I3.1:g1" || fields["System.Title"] != strings.Repeat("😀", 127) || !utf8.ValidString(fields["System.Title"].(string)) {
 		t.Fatal(fields)
 	}
 	data, _ := json.Marshal(m.items[id])
@@ -445,7 +449,7 @@ func TestMirrorCreateHoldPersistsOnTerminalCreateRejection(t *testing.T) {
 	}
 }
 
-func TestMirrorTitleRuneBoundaries(t *testing.T) {
+func TestMirrorTitleUTF16Boundaries(t *testing.T) {
 	for _, pattern := range []string{"a", "界", "😀", "a界😀"} {
 		for _, length := range []int{0, 127, 128, 254, 255, 256, 300} {
 			t.Run(fmt.Sprintf("%s/%d", pattern, length), func(t *testing.T) {
@@ -500,6 +504,12 @@ func TestMirrorTitleRuneBoundaries(t *testing.T) {
 }
 
 func runeTitleExpectation(title string) string {
-	runes := []rune(title)
-	return string(runes[:min(len(runes), 255)])
+	units := utf16.Encode([]rune(title))
+	if len(units) > 255 {
+		units = units[:255]
+		if units[len(units)-1] >= 0xd800 && units[len(units)-1] <= 0xdbff {
+			units = units[:254]
+		}
+	}
+	return string(utf16.Decode(units))
 }

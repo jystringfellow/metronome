@@ -24,20 +24,18 @@ func assertMirrorItemPruned(t *testing.T, s publishState, ref string) {
 			t.Fatal("terminal item retained tracked ref", ref)
 		}
 		for _, issue := range h.Issues {
-			if issue.Ref == ref {
+			if issue.Ref == ref && issue.Code != "completion_unresolved" {
 				t.Fatal("terminal item retained issue", issue)
 			}
 		}
 		for _, issue := range h.Omitted {
-			if issue.Ref == ref {
+			if issue.Ref == ref && issue.Code != "completion_unresolved" {
 				t.Fatal("terminal item retained omitted issue", issue)
 			}
 		}
 	}
 }
 
-// Reproduces tester finding B1 across persisted invocations, including an
-// invisible POST that supersession moved from Ambiguous to lookup-only Pending.
 func TestMirrorTerminalItemPrunesInvisibleCreate(t *testing.T) {
 	for _, transition := range []string{"done", "dropped"} {
 		for _, retire := range []bool{false, true} {
@@ -86,12 +84,12 @@ func TestMirrorTerminalItemPrunesInvisibleCreate(t *testing.T) {
 					t.Fatal("unrelated ref lost", h)
 				}
 				for _, issue := range h.Issues {
-					if issue.Ref != other.Ref {
+					if issue.Ref != other.Ref && issue.Code != "completion_unresolved" {
 						t.Fatal("terminal issue retained", issue)
 					}
 				}
 				for _, issue := range h.Omitted {
-					if issue.Ref != other.Ref {
+					if issue.Ref != other.Ref && issue.Code != "completion_unresolved" {
 						t.Fatal("terminal overflow retained", issue)
 					}
 				}

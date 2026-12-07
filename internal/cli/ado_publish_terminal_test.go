@@ -52,10 +52,13 @@ func TestADOMirrorTerminalCleanupAcrossProcesses(t *testing.T) {
 			}
 			done := flow.Transition{Seq: 102, ItemID: created.ItemID, Ref: created.Ref, Transition: transition}
 			state = publish("opaque_create", done)
-			for _, key := range []string{"slices", "pending", "ambiguous", "metronome_health"} {
+			for _, key := range []string{"slices", "pending", "ambiguous"} {
 				if _, ok := state[key]; ok {
 					t.Fatalf("terminal item retained %s: %s", key, state[key])
 				}
+			}
+			if !strings.Contains(string(state["metronome_health"]), "completion_unresolved") {
+				t.Fatal(state)
 			}
 			if string(state["seq"]) != "102" {
 				t.Fatal("completion progress lost", state)

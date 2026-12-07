@@ -204,17 +204,23 @@ func TestMirrorCompletionSaturationKeepsUncompletedProgress(t *testing.T) {
 	}
 	runMirror(t, m, o, records...)
 	runMirror(t, m, o, mirrorRecord(111, 1, "claimed"))
-	m.failChildPatch = true
+	unavailable := true
+	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+		if unavailable && slices.Contains(args, "PATCH") && !slices.Contains(args, "id=12") {
+			return nil, errors.New("transient")
+		}
+		return m.run(ctx, args...)
+	}}
 	done := flow.Transition{Seq: 112, ItemID: "I3", Ref: "AB#12", Transition: "done"}
-	_, _, err := publishRound(t, m.az(), o, mirrorInput(done))
+	_, _, err := publishRound(t, az, o, mirrorInput(done))
 	s := mirrorState(t, o)
-	if err == nil || !strings.Contains(err.Error(), "queue_full") || s.Seq != 111 || s.completed(done) || len(s.Pending) != 100 || len(s.Slices) != 10 {
+	if err == nil || !strings.Contains(err.Error(), "completion held") || s.Seq != 111 || s.completed(done) || len(s.Pending) != 1 || len(s.Slices) != 109 {
 		t.Fatal(err, s.Seq, len(s.Pending), len(s.Slices))
 	}
 	if m.items[12]["fields"].(map[string]any)["System.AssignedTo"] == nil {
 		t.Fatal("parent released before retry admission")
 	}
-	m.failChildPatch = false
+	unavailable = false
 	s = runMirror(t, m, o, done)
 	if s.Seq != 112 || len(s.Pending)+len(s.Slices) != 0 || m.posts != 110 || m.items[12]["fields"].(map[string]any)["System.AssignedTo"] != nil {
 		t.Fatal(s, m.posts)

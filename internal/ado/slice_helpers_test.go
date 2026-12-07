@@ -163,7 +163,7 @@ exit 7
 			data, err = runAZ(t.Context())
 		}
 		var exit *azExitError
-		if data != nil || !errors.As(err, &exit) || exit.StatusCode != 0 || exit.ExitCode != 7 {
+		if data != nil || !errors.As(err, &exit) || exit.StatusCode != 403 || exit.ExitCode != 7 {
 			t.Fatalf("%v %+v %v", invoke, exit, err)
 		}
 		for _, secret := range []string{"stdout-sentinel", "stderr-sentinel", "pat-sentinel"} {
@@ -179,7 +179,7 @@ exit 7
 	exit := &exec.ExitError{Stderr: []byte("HTTP 429 stderr-sentinel")}
 	_, err := (AZ{Run: func(context.Context, ...string) ([]byte, error) { return []byte("stdout-sentinel"), exit }}).invoke(t.Context(), "", "", "wiql", nil, nil, "GET", "", nil)
 	var classified *azExitError
-	if !errors.As(err, &classified) || classified.StatusCode != 0 || strings.Contains(err.Error(), "sentinel") {
+	if !errors.As(err, &classified) || classified.StatusCode != 429 || strings.Contains(err.Error(), "sentinel") {
 		t.Fatal(err)
 	}
 	canceled, cancel := context.WithCancel(t.Context())

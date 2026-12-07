@@ -36,7 +36,7 @@ func TestAZExplicitHTTPStatus(t *testing.T) {
 }
 
 func TestMirrorRawProcessCreateFailureKeepsLookupFence(t *testing.T) {
-	for _, diagnostic := range []string{"HTTP 403", "HTTP 429"} {
+	for _, diagnostic := range []string{"opaque failure", "exit status 1"} {
 		t.Run(diagnostic, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
 			m.hidden = true
@@ -128,7 +128,7 @@ func TestMirrorDefiniteRejectionsNeverQueue(t *testing.T) {
 	}
 }
 
-func TestMirrorUnresolvedFailuresExhaust(t *testing.T) {
+func TestMirrorOnlyUncertainFailuresExhaust(t *testing.T) {
 	for _, mode := range []string{"opaque create", "absent marker", "preflight", "lookup", "read", "update", "retire", "done", "dropped"} {
 		t.Run(mode, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
@@ -154,7 +154,10 @@ func TestMirrorUnresolvedFailuresExhaust(t *testing.T) {
 						return nil, errors.New("opaque read rejection")
 					}
 					if bound && mode != "read" && slices.Contains(args, "PATCH") && slices.Contains(args, "id=101") {
-						return nil, azReason("Bad Request")
+						if mode == "done" || mode == "dropped" {
+							return nil, azReason("Bad Request")
+						}
+						return nil, &exec.ExitError{}
 					}
 				}
 				return m.run(ctx, args...)
@@ -208,11 +211,16 @@ func TestMirrorUnresolvedFailuresExhaust(t *testing.T) {
 				if uncertain {
 					limit++
 				}
-				if round >= limit && (len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") || s.MetronomeHealth.HasPending) {
+				if uncertain && round >= limit && (len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") || s.MetronomeHealth.HasPending) {
 					t.Fatal(round, s)
 				}
 			}
-			code := "retry_exhausted"
+			code := map[string]string{"opaque create": "retry_exhausted", "absent marker": "retry_exhausted", "preflight": "preflight_failed", "lookup": "lookup_failed", "read": "child_update_failed", "update": "child_update_failed", "retire": "retire_failed"}[mode]
+			if mode != "opaque create" && mode != "absent marker" && mode != "done" && mode != "dropped" {
+				if len(mirrorState(t, o).Pending) != 1 {
+					t.Fatal("ordinary work lost")
+				}
+			}
 			if mode == "done" || mode == "dropped" {
 				code = "child_update_failed"
 			}
@@ -237,20 +245,20 @@ func TestMirrorFailureCountsOncePerRound(t *testing.T) {
 			a.SliceTitle = "A"
 			b.SliceTitle = "B"
 			s := runMirror(t, m, o, a, b)
-			if s.Pending[workFor(r).key()].Failures != 1 {
+			if s.Pending[workFor(r).key()].Failures != 0 {
 				t.Fatal(s.Pending)
 			}
 			if named {
 				for i := 0; i < 8; i++ {
 					s = runMirror(t, m, o)
 				}
-				if s.Pending[workFor(r).key()].Failures != 1 {
+				if s.Pending[workFor(r).key()].Failures != 0 {
 					t.Fatal(s.Pending)
 				}
 				o.RoundID = "two"
 			}
 			s = runMirror(t, m, o)
-			if s.Pending[workFor(r).key()].Failures != 2 {
+			if s.Pending[workFor(r).key()].Failures != 0 {
 				t.Fatal(s.Pending)
 			}
 			m.failChildPatch = false
@@ -318,7 +326,7 @@ func TestMirrorCredentialsHoldAndRecover(t *testing.T) {
 	}
 }
 
-func TestMirrorCompletionDiscardsInvisiblePOST(t *testing.T) {
+func TestMirrorCompletionRecordsInvisiblePOST(t *testing.T) {
 	for _, retire := range []bool{false, true} {
 		for _, completion := range []string{"done", "dropped"} {
 			t.Run(fmt.Sprintf("%s/retire=%v", completion, retire), func(t *testing.T) {
@@ -332,6 +340,9 @@ func TestMirrorCompletionDiscardsInvisiblePOST(t *testing.T) {
 				}
 				s := runMirror(t, m, o, flow.Transition{Seq: 3, ItemID: r.ItemID, Ref: r.Ref, Transition: completion})
 				assertMirrorItemPruned(t, s, r.Ref)
+				if !hasMirrorIssue(s, workFor(r).key(), "completion_unresolved") {
+					t.Fatal(s)
+				}
 				calls := m.calls
 				runMirror(t, m, o)
 				if m.calls != calls {
@@ -420,48 +431,39 @@ func TestMirrorTerminalCleanupHonorsRateLimitAcrossPages(t *testing.T) {
 }
 
 func TestMirrorExhaustedIssuesCannotFillQueue(t *testing.T) {
-	for _, opaque := range []bool{false, true} {
-		t.Run(fmt.Sprint(opaque), func(t *testing.T) {
-			m, o := newMirrorServer(t), mirrorOptions(t)
-			o.MaxChildrenPerItem = 1000
-			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
-				if opaque && slices.Contains(args, "workitems") && slices.Contains(args, "POST") {
-					m.posts++
-					return nil, &exec.ExitError{Stderr: []byte("TF401320: Rule Error. secret-sentinel")}
+	t.Run("uncertain POST", func(t *testing.T) {
+		m, o := newMirrorServer(t), mirrorOptions(t)
+		o.MaxChildrenPerItem = 1000
+		az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+			if slices.Contains(args, "workitems") && slices.Contains(args, "POST") {
+				m.posts++
+				return nil, &exec.ExitError{Stderr: []byte("TF401320: Rule Error. secret-sentinel")}
+			}
+			return m.run(ctx, args...)
+		}}
+		for batch := 0; batch < 6; batch++ {
+			var records []flow.Transition
+			for i := 1; i <= 20; i++ {
+				n := batch*20 + i
+				records = append(records, mirrorRecord(int64(n), n, "slice_created"))
+			}
+			for round := 0; round <= mirrorRetryLimit; round++ {
+				input := ""
+				if round == 0 {
+					input = mirrorInput(records...)
 				}
-				if !opaque && slices.Contains(args, "workitemtypes") {
-					return []byte(`{`), nil
-				}
-				return m.run(ctx, args...)
-			}}
-			for batch := 0; batch < 6; batch++ {
-				var records []flow.Transition
-				for i := 1; i <= 20; i++ {
-					n := batch*20 + i
-					records = append(records, mirrorRecord(int64(n), n, "slice_created"))
-				}
-				for round := 0; round <= mirrorRetryLimit; round++ {
-					input := ""
-					if round == 0 {
-						input = mirrorInput(records...)
-					}
-					if _, _, err := publishRound(t, az, o, input); err != nil {
-						t.Fatal(batch, round, err)
-					}
+				if _, _, err := publishRound(t, az, o, input); err != nil {
+					t.Fatal(batch, round, err)
 				}
 			}
-			s := mirrorState(t, o)
-			wantPosts := 0
-			if opaque {
-				wantPosts = 120
-			}
-			if m.posts != wantPosts || len(s.Pending)+len(s.Ambiguous) != 0 || len(s.MetronomeHealth.Issues) > mirrorIssueCap || s.MetronomeHealth.IssuesOverflow < 100 || s.Failure != "" {
-				t.Fatal(m.posts, s)
-			}
-		})
-	}
+		}
+		s := mirrorState(t, o)
+		wantPosts := 120
+		if m.posts != wantPosts || len(s.Pending)+len(s.Ambiguous) != 0 || len(s.MetronomeHealth.Issues) > mirrorIssueCap || s.MetronomeHealth.IssuesOverflow < 100 || s.Failure != "" {
+			t.Fatal(m.posts, s)
+		}
+	})
 }
-
 func TestMirrorCompletionSaturationRecoversWithoutLosingBindings(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
 	o.MaxChildrenPerItem = 200
@@ -471,19 +473,25 @@ func TestMirrorCompletionSaturationRecoversWithoutLosingBindings(t *testing.T) {
 		records = append(records, mirrorRecord(int64(i), i, "slice_created"))
 	}
 	runMirror(t, m, o, records...)
-	m.failChildPatch = true
+	unavailable := true
+	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+		if unavailable && slices.Contains(args, "PATCH") && !slices.Contains(args, "id=12") {
+			return nil, errors.New("transient")
+		}
+		return m.run(ctx, args...)
+	}}
 	done := flow.Transition{Seq: 111, ItemID: "I3", Ref: "AB#12", Transition: "done"}
 	for round := 0; round < 2; round++ {
-		_, _, err := publishRound(t, m.az(), o, mirrorInput(done))
-		if err == nil || !strings.Contains(err.Error(), "queue_full") {
+		_, _, err := publishRound(t, az, o, mirrorInput(done))
+		if err == nil || !strings.Contains(err.Error(), "completion held") {
 			t.Fatal(err)
 		}
 	}
 	s := mirrorState(t, o)
-	if len(s.Pending) != 100 || len(s.Slices) != 10 || s.completed(done) {
+	if len(s.Pending) != 1 || len(s.Slices) != 109 || s.completed(done) {
 		t.Fatal(s)
 	}
-	m.failChildPatch = false
+	unavailable = false
 	s = runMirror(t, m, o, done)
 	if len(s.Pending)+len(s.Ambiguous)+len(s.Slices) != 0 || s.Failure != "" || !s.completed(done) || m.posts != 110 {
 		t.Fatal(s, m.posts)
@@ -504,7 +512,7 @@ func TestMirrorRecoveryThenFailureInSameInvocation(t *testing.T) {
 		if slices.Contains(args, "workitems") && slices.Contains(args, "PATCH") && slices.Contains(args, "id=101") {
 			patches++
 			if patches != 2 {
-				return nil, azReason("Bad Request")
+				return nil, errors.New("temporary patch outage")
 			}
 		}
 		return m.run(ctx, args...)
@@ -520,7 +528,7 @@ func TestMirrorRecoveryThenFailureInSameInvocation(t *testing.T) {
 	}
 	s := mirrorState(t, o)
 	w := s.Pending[workFor(r).key()]
-	if patches != 3 || w.Failures != 1 || w.Title != "4" {
+	if patches != 3 || w.Failures != 0 || w.Title != "4" {
 		t.Fatal(patches, w)
 	}
 	s = runMirror(t, m, o)
@@ -529,7 +537,7 @@ func TestMirrorRecoveryThenFailureInSameInvocation(t *testing.T) {
 	}
 }
 
-func TestMirrorCompletionDiscardsLookupRetirementOnSaturation(t *testing.T) {
+func TestMirrorCompletionReconcilesLookupRetirementBeforeTransientHold(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
 	o.TypeMapping["Task"]["done"] = "Done"
 	s := runMirror(t, m, o, mirrorRecord(1, 1, "slice_created"), mirrorRecord(2, 2, "slice_created"), mirrorRecord(3, 3, "slice_created"))
@@ -544,16 +552,25 @@ func TestMirrorCompletionDiscardsLookupRetirementOnSaturation(t *testing.T) {
 	}
 	storeMirrorState(t, o, s)
 	m.failChildPatch = true
-	p := slicePublisher{az: m.az(), ctx: t.Context(), o: o, state: s, durable: clonePublishState(s), types: workItemTypes{}, notes: io.Discard, out: io.Discard}
+	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "PATCH") {
+			return nil, errors.New("transient")
+		}
+		return m.run(ctx, args...)
+	}}
+	p := slicePublisher{az: az, ctx: t.Context(), o: o, state: s, durable: clonePublishState(s), types: workItemTypes{}, notes: io.Discard, out: io.Discard}
 	err := p.finishItem(flow.Transition{Seq: 5, ItemID: "I3", Ref: "AB#12", Transition: "done"})
 	saved := mirrorState(t, o)
-	if err == nil || !strings.Contains(err.Error(), "queue_full") {
+	if err == nil || !strings.Contains(err.Error(), "completion held") {
 		t.Fatal(err)
+	}
+	if !hasMirrorIssue(saved, retirement.key(), "completion_unresolved") {
+		t.Fatal(saved)
 	}
 	if _, ok := saved.Pending[retirement.key()]; ok {
 		t.Fatal("terminal item's unbound retirement retained", retirement)
 	}
-	if len(saved.Pending) != 100 || len(saved.Slices) != 1 || saved.Seq != 3 {
+	if len(saved.Pending) != 99 || len(saved.Slices) != 2 || saved.Seq != 3 {
 		t.Fatal("expected durable child progress and unacknowledged completion", len(saved.Pending), len(saved.Slices), saved.Seq)
 	}
 }
@@ -579,7 +596,7 @@ func TestMirrorSuccessfulCreateResetsFailureAllowance(t *testing.T) {
 		}
 	}
 	s := mirrorState(t, o)
-	if s.Pending[workFor(r).key()].Failures != 4 {
+	if s.Pending[workFor(r).key()].Failures != 0 {
 		t.Fatal(s.Pending)
 	}
 	unavailable = false
@@ -590,7 +607,7 @@ func TestMirrorSuccessfulCreateResetsFailureAllowance(t *testing.T) {
 	}
 	s = mirrorState(t, o)
 	w := s.Pending[workFor(r).key()]
-	if len(s.Slices) != 1 || w.ID == 0 || w.Failures != 1 || w.Attempted || w.LookupOnly || hasMirrorIssue(s, w.key(), "retry_exhausted") {
+	if len(s.Slices) != 1 || w.ID == 0 || w.Failures != 0 || w.Attempted || w.LookupOnly || hasMirrorIssue(s, w.key(), "retry_exhausted") {
 		t.Fatal("new child inherited create-stage failures", s)
 	}
 	m.failChildPatch = false

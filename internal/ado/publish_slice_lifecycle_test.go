@@ -155,7 +155,7 @@ func TestMirrorOpaqueQueueSaturationDrainsWithoutDuplicatePOST(t *testing.T) {
 	}
 }
 
-func TestMirrorLookupAllowanceLegacyAndRoundBoundaries(t *testing.T) {
+func TestMirrorLookupAllowanceRoundBoundaries(t *testing.T) {
 	for _, named := range []bool{false, true} {
 		t.Run(fmt.Sprint(named), func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
@@ -166,12 +166,11 @@ func TestMirrorLookupAllowanceLegacyAndRoundBoundaries(t *testing.T) {
 			s.initMirror(o)
 			w := workFor(mirrorRecord(1, 1, "slice_created"))
 			w.LookupOnly, w.Attempted = true, true
-			w.Failures = 5
 			s.Ambiguous[w.key()] = w
 			storeMirrorState(t, o, s)
 			s = runMirror(t, m, o)
 			got := s.Ambiguous[w.key()]
-			if got.Failures != 1 || !got.LookupTracking {
+			if got.Failures != 1 {
 				t.Fatal(got)
 			}
 			s = runMirror(t, m, o)
@@ -467,7 +466,7 @@ func TestMirrorDropAfterRejectedCreatePreservesDiagnostic(t *testing.T) {
 				}
 				drop := mirrorRecord(2, 1, spelling)
 				s = runMirror(t, m, o, drop)
-				if hasMirrorIssue(s, workFor(r).key(), "child_missing") || !s.rejectedCreate(workFor(r)) || m.posts != 1 || len(m.patches[12]) != 0 {
+				if hasMirrorIssue(s, workFor(r).key(), "child_missing") != (evidence == "scope") || s.rejectedCreate(workFor(r)) != (evidence != "scope") || m.posts != 1 || len(m.patches[12]) != 0 {
 					t.Fatal(s, m.posts)
 				}
 				other := flow.Transition{Seq: 3, ItemID: "I4", Ref: "AB#13", Transition: "claimed"}

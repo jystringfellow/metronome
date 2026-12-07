@@ -754,8 +754,8 @@ before an eligible POST. Missing types and discoverable required caller fields w
 `create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. All `System.*`
 fields are exempt from caller-required preflight checks; the server supplies them. Metadata cannot
 prove all process rules; live POST, WIQL and metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
-Titles are truncated to 255 Unicode runes without splitting a Unicode character.
-Each Unicode code point counts once. The live ADO limit remains Unverified.
+Titles are truncated to 255 UTF-16 code units without splitting a Unicode character.
+Supplementary characters count as two units; truncation keeps whole Unicode characters. The live ADO limit remains Unverified.
 
 Definite create HTTP 4xx other than 401/403/407/408/429, marker conflicts (`marker_elsewhere`,
 `ambiguous_marker`), and confirmed deleted children (`child_missing`) are terminal per-slice issues.
@@ -764,7 +764,7 @@ An active item's uncertain POST with a marker conflict retains its lookup-only f
 requests reconciliation.
 While the item is active, a later explicit transition can look up a repaired marker. Incomplete
 reads remain retryable; queued uncertain POSTs remain lookup-only and never authorize another POST.
-Item-level `done`/`dropped` prunes these diagnostics and fences with the item's local tracking.
+Item-level `done`/`dropped` reconciles fences before pruning local tracking, retaining unresolved evidence.
 Children require a matching per-type State map; without one only titles and links are updated.
 Slice drops (`slice_dropped`, or historical `dropped` with a SliceID) never change parent State,
 claim, assignment, takeover or publisher baseline, and never attach PR links. Pre-cutover drops
@@ -774,33 +774,26 @@ holds, and suppress creation for that generation in the batch. Uncertain POST fe
 lookup-only. A later-page drop cannot undo an earlier successful POST. Bound or uncertain children still
 reconcile and receive only child State updates: explicit per-type `slice_dropped` wins, otherwise
 `dropped` applies; explicit empty disables the write. A drop retains the active marker and binding;
-item-level completion remains separate. Drops after rejected creation preserve the creation diagnostic
-without adding a misleading `child_missing`.
+item-level completion remains separate. Exact-generation rejection evidence suppresses `child_missing`;
+compacted ref-level scopes cannot prove rejection for another slice or generation.
 
-Unresolved work persists a failed-round count and leaves Pending/Ambiguous with a terminal
-`retry_exhausted` issue after five unsuccessful rounds, including the last fixed failure code in
-health and stderr. There is one fixed limit and no minimum age or per-type limit. This covers
-persistent metadata/read/PATCH failures while the item remains active, including retirement.
-Uncertain POSTs (including opaque TF/VS rule errors) use marker lookup only: the POST reservation
-counts no failure; subsequent unsuccessful lookup rounds count toward the same five-round limit.
-Legacy fences without independent lookup tracking start a bounded reconciliation allowance;
-obsolete persisted timestamps are ignored. Supersession and coalesced title/State/PR
-changes preserve an uncertain POST's remaining allowance. Invisible retirement fences have no
-exemption. A child visible on the final permitted lookup binds before exhaustion is considered.
-An invisible child at exhaustion may remain open remotely and needs operator attention;
-completed replay never POSTs again.
-Pages charge at most once per publish round (per invocation without a round ID).
-Successful reconciliation starts a fresh PATCH allowance. Changed effective payloads or new
-retirement intent can reset ordinary bound-child retries; identical content cannot.
-Empty-input rounds continue marker lookup until reconciliation or exhaustion; an absent marker
-never authorizes another POST. Invisible retirement work counts toward operation and byte caps
-until reconciliation, bounded exhaustion, item completion, or departure/config cleanup.
-Exhausted known children retain their IDs in Slices so later item done/dropped can finalize them.
-Ordinary exhausted updates retain only the binding, discarding stale State and retry history so
-unmapped transitions and completion cannot replay the failed State.
-Known-child completion checkpoints may retain bindings until the terminal record is acknowledged.
-Once acknowledged, item completion prunes all remaining bindings and retries, including exhausted
-retirements and failed final updates. Departure/config cleanup also prunes retained bindings.
+Only uncertain POST fences consume a fixed allowance of five unsuccessful marker lookups,
+with no minimum age or per-type limits. They remain lookup-only and never authorize another POST.
+The POST reservation counts no lookup failure. Pages charge at most once per named publish round
+(per invocation otherwise); supersession and payload changes preserve the remaining allowance.
+Retirement fences have no exemption. A marker found on the final lookup binds before exhaustion.
+Exhaustion leaves a durable `retry_exhausted` issue and may leave an invisible child open remotely.
+Definite non-hold 4xx rejections of child reads, updates or retirements are isolated as
+`child_update_failed` or `retire_failed` without further idle retries; confirmed 404 remains
+`child_missing`. An isolated non-final update retains the child ID for later retirement or item
+completion, while discarding the rejected title, State and PR payload without idle retries.
+Metadata may establish an invalid State after an unclassified az exit; remaining title, link or
+retirement-tag effects must still succeed. HTTP holds, 408 and 5xx failures stay queued.
+Transient and unclassified failures otherwise retain their queued work.
+Never-POSTed creates and pending PATCHes survive unclassified, transient, 5xx and incomplete-response
+failures without exhausting. Their coalesced title, State, PR links and retirement intent stay queued.
+A prolonged outage may cause `queue_full`, holding the cursor until recovery drains the queue.
+Backoff and final give-up policy are deferred to I162.
 
 Caps and held work do not increment failures.
 HTTP 401/407
@@ -811,24 +804,29 @@ named-round pages (one invocation without a round ID). Parent read/PATCH failure
 records unacknowledged while preserving checkpointed child progress.
 Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
 Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
-from the transport drive these codes. The az process discards stderr and returns sanitized
-process errors; it does not classify diagnostic text, startup errors or login failures.
+from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
+bounded 64 KiB stderr prefix and returns status only, never diagnostic text or failed stdout.
+Conflicting statuses, bare process errors, startup errors and arbitrary login text remain unclassified.
 An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
 Synthetic fixtures supply HTTP statuses; live az HTTP-status reporting, POST and WIQL behavior
 remain **Unverified**.
 
 Item-level `done`/`dropped` prunes the item's Slices, Pending, Ambiguous, issues, attributable overflow,
 parent bookkeeping and tracked ref when its terminal record is acknowledged, preserving other items.
-Unbound uncertain POSTs, including lookup-only retirements, are discarded during completion. A child
-whose POST was accepted may remain open remotely with an active marker; later idle rounds perform
-no more lookups or writes for the terminal item, and retained-state replay never POSTs again.
-Credential, permission and rate-limit holds prevent further child calls across the round's pages
-(one invocation without a round ID), without consuming failed rounds.
-A successful create starts a fresh failure allowance for follow-up child updates. Successful
-reconciliation clears resolved `retry_exhausted` and read/PATCH `create_auth_required` issues.
-Completion removes both old and newly reported diagnostics for the terminal item from health, including
-individual and aggregate overflow attribution; stderr still records failures from that invocation.
-Unrelated items' diagnostics and overflow remain intact.
+Completion performs a marker lookup for each uncertain POST or lookup-only retirement fence,
+even if the named-round drain was already marked complete. A found child receives final effects,
+or its dropped State and retired marker for retirement. An unseen or otherwise unresolved outcome
+leaves `completion_unresolved` evidence identifying its generation in health (or bounded issue overflow).
+This evidence survives terminal pruning and clean rounds without retaining the terminal item's active
+tracked ref. Automatic departure housekeeping therefore does not normally clear it; an operator
+can clear it by changing or removing slice_type/config, which also discards active mirroring state.
+A hold or transient lookup failure keeps completion pending until reconciliation succeeds.
+Acknowledged completion performs no more idle lookups and never retries a create.
+On item done, children named in DroppedSlices keep their dropped State rather than receiving done.
+Transient, 5xx and unclassified terminal read/PATCH failures keep completion unacknowledged and parent
+ownership retained. Only definite non-hold 4xx final-update rejections may be isolated and pruned.
+Ordinary terminal diagnostics are removed; unrelated items' diagnostics and overflow remain intact.
+
 A successful lookup or terminal outcome clears resolved read/PATCH holds. A rejected create's
 credential/permission/rate-limit diagnostic persists through marker binding, child updates and clean
 rounds until a later create succeeds, or retirement/completion/departure/config cleanup removes its generation.
@@ -838,17 +836,17 @@ Pending drains once per `METRONOME_PUBLISH_ROUND` (per invocation when unset), i
 then natural numeric slice order. A 401/403/407/429 hold lasts through the round's later pages; held ordinary
 creates defer before WIQL/batch reads. Supersession cancellation still runs on every page.
 Item done/dropped attempts known children's mapped terminal State and coalesced title/PR effects before
-pruning. It creates no new children and leaves active markers intact. Definite non-hold update failures
-are isolated and do not survive acknowledgment as retry work. Credential, permission and rate-limit holds leave
+pruning. It creates no new children and leaves active markers intact. Definite non-hold 4xx update rejections
+are isolated and do not survive acknowledgment as retry work. Transient failures and holds leave
 completion unacknowledged, preserving known-child updates and parent ownership for a later round.
 Completion checkpoints children in deterministic order one at a time before acknowledging the item
 or releasing its parent; saturation preserves unfinished bindings and leaves completion unacknowledged. Idle children with no mapped terminal State or staged
 effects need no reads. Known pending retirements retain their dropped-State and retired-marker behavior
-during this final attempt; unbound retirement fences are discarded.
+during this final attempt; unbound retirement fences receive marker reconciliation.
 Omitted health issues retain at most 256 compact generation identities, then at most 20 additional
 ref/adoption/code scopes. Individual resolution and retirement remove attributed identities; departure
 or whole-code resolution clears aggregate scopes while other items remain tracked. Attribution yields
-byte space to durable work. Unattributed counts (including legacy aggregate-only overflow) remain
+byte space to durable work. Unattributed counts remain
 conservative until their tracking envelope is cleaned up.
 
 ## Archived workstreams

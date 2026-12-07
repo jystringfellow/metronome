@@ -128,7 +128,7 @@ func TestMirrorTerminalCleanupStopsUncertainReconciliation(t *testing.T) {
 				done := flow.Transition{Seq: 3, ItemID: r.ItemID, Ref: r.Ref, Transition: transition}
 				s := runMirror(t, m, o, done)
 				assertMirrorItemPruned(t, s, r.Ref)
-				if s.MetronomeHealth != nil || !s.completed(done) {
+				if !hasMirrorIssue(s, workFor(r).key(), "completion_unresolved") || !s.completed(done) {
 					t.Fatal(s)
 				}
 				calls := m.calls
@@ -202,7 +202,7 @@ func TestMirrorReconciledRetirementStartsFreshRetryWindow(t *testing.T) {
 			m.hidden, rejectRetirement = false, true
 			s = publish()
 			w = s.Pending[oldKey]
-			if w.ID != 101 || !w.Retire || w.Failures != 1 || !s.MetronomeHealth.HasPending || !hasMirrorIssue(s, oldKey, "retire_failed") || hasMirrorIssue(s, oldKey, "retry_exhausted") || retirementAttempts != 1 {
+			if w.ID != 101 || !w.Retire || w.Failures != 0 || !s.MetronomeHealth.HasPending || !hasMirrorIssue(s, oldKey, "retire_failed") || hasMirrorIssue(s, oldKey, "retry_exhausted") || retirementAttempts != 1 {
 				t.Fatal("reconciled retirement inherited lookup failures", w, s, retirementAttempts)
 			}
 			// Reload the durable binding and retry without another creation or lookup history.

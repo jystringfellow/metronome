@@ -251,7 +251,7 @@ func TestMirrorCompletionPrunesKnownAndUncertainTracking(t *testing.T) {
 			storeMirrorState(t, o, s)
 			s = runMirror(t, m, o, flow.Transition{Seq: 2, ItemID: "I3", Ref: r.Ref, Transition: transition})
 			assertMirrorItemPruned(t, s, r.Ref)
-			if s.MetronomeHealth != nil {
+			if !hasMirrorIssue(s, w.key(), "completion_unresolved") {
 				t.Fatal(s)
 			}
 		})

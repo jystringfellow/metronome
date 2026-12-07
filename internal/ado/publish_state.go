@@ -18,23 +18,22 @@ const mirrorIssueCap = 20
 const mirrorRetryLimit = 5
 
 type sliceWork struct {
-	LookupTracking bool     `json:"lookup_tracking,omitempty"` // Tracks marker-lookup failures independently of the create attempt.
-	Failures       int      `json:"failures,omitempty"`
-	FailedRound    string   `json:"failed_round,omitempty"`
-	Ref            string   `json:"ref"`
-	ItemID         string   `json:"item"`
-	SliceID        string   `json:"slice"`
-	Gen            int      `json:"gen"`
-	Created        int64    `json:"created"`
-	Adopted        int64    `json:"adopted,omitempty"`
-	ID             int      `json:"id,omitempty"`
-	Title          string   `json:"title,omitempty"`
-	State          string   `json:"state,omitempty"`
-	Links          []string `json:"links,omitempty"`
-	Retire         bool     `json:"retire,omitempty"`
-	Attempted      bool     `json:"attempted,omitempty"`
-	Finalize       bool     `json:"finalize,omitempty"`
-	LookupOnly     bool     `json:"lookup_only,omitempty"`
+	Failures    int      `json:"failures,omitempty"`
+	FailedRound string   `json:"failed_round,omitempty"`
+	Ref         string   `json:"ref"`
+	ItemID      string   `json:"item"`
+	SliceID     string   `json:"slice"`
+	Gen         int      `json:"gen"`
+	Created     int64    `json:"created"`
+	Adopted     int64    `json:"adopted,omitempty"`
+	ID          int      `json:"id,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	State       string   `json:"state,omitempty"`
+	Links       []string `json:"links,omitempty"`
+	Retire      bool     `json:"retire,omitempty"`
+	Attempted   bool     `json:"attempted,omitempty"`
+	Finalize    bool     `json:"finalize,omitempty"`
+	LookupOnly  bool     `json:"lookup_only,omitempty"`
 }
 
 func (w sliceWork) key() string { return w.Ref + "/" + w.SliceID + "/g" + strconv.Itoa(w.Gen) }
@@ -147,19 +146,17 @@ func (s *publishState) health() {
 	}
 	for _, issue := range h.Omitted {
 		seq, exists := h.TrackedRefs[issue.Ref]
-		if issue.Ref != "" && (!exists || issue.Adopted < seq) {
+		if issue.Code != "completion_unresolved" && issue.Ref != "" && (!exists || issue.Adopted < seq) {
 			h.TrackedRefs[issue.Ref] = issue.Adopted
 		}
 	}
 	for _, issue := range h.Issues {
 		seq, exists := h.TrackedRefs[issue.Ref]
-		if issue.Ref != "" && (!exists || issue.Adopted < seq) {
+		if issue.Code != "completion_unresolved" && issue.Ref != "" && (!exists || issue.Adopted < seq) {
 			h.TrackedRefs[issue.Ref] = issue.Adopted
 		}
 	}
-	if len(h.TrackedRefs) == 0 && len(h.Issues) == 0 && s.Failure == "" {
-		// A retirement may empty tracking halfway through a multi-page round.
-		// Keep its counter without requesting another idle housekeeping invocation.
+	if len(h.TrackedRefs) == 0 && len(h.Issues) == 0 && h.IssuesOverflow == 0 && s.Failure == "" {
 		round := s.Round
 		s.resetMirror()
 		if round != nil && round.ID != "" && (len(round.Counts) > 0 || round.Drained || round.Hold) {
@@ -176,9 +173,11 @@ func (s *publishState) prune(ref string, departure int64) {
 		}
 	}
 	if s.MetronomeHealth != nil {
-		s.MetronomeHealth.Issues = slices.DeleteFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool { return i.Ref == ref && (departure == 0 || i.Adopted < departure) })
+		s.MetronomeHealth.Issues = slices.DeleteFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool {
+			return i.Ref == ref && ((departure == 0 && i.Code != "completion_unresolved") || departure > 0 && i.Adopted < departure)
+		})
 		for key, i := range s.MetronomeHealth.Omitted {
-			if i.Ref == ref && (departure == 0 || i.Adopted < departure) {
+			if i.Ref == ref && ((departure == 0 && i.Code != "completion_unresolved") || departure > 0 && i.Adopted < departure) {
 				delete(s.MetronomeHealth.Omitted, key)
 				s.MetronomeHealth.IssuesOverflow -= max(i.Count, 1)
 			}
@@ -215,7 +214,6 @@ func (s *publishState) clearIssue(key, code string) {
 	}
 }
 
-// Retired markers resolve retries but cannot erase a rejected retirement State.
 func (s *publishState) clearRetiredIssues(key string) {
 	if s.MetronomeHealth == nil {
 		return
@@ -225,8 +223,6 @@ func (s *publishState) clearRetiredIssues(key string) {
 	}
 }
 
-// clearCallHolds resolves read/PATCH holds. A rejected create remains visible
-// until a later POST succeeds or lifecycle housekeeping removes its generation.
 func (s *publishState) clearCallHolds(key string) {
 	if s.MetronomeHealth == nil {
 		return
@@ -295,7 +291,6 @@ func (s *publishState) complete(r flow.Transition) {
 	s.Completed = append(s.Completed, transitionKey(r))
 }
 
-// Informational reports yield space to durable work, never the reverse.
 func (s *publishState) check() string {
 	s.health()
 	if s.MetronomeHealth != nil {
@@ -310,8 +305,6 @@ func (s *publishState) check() string {
 			s.omit(i)
 		}
 	}
-	// Compact omitted identities are informational too; discard their attribution
-	// before allowing it to deny admission to durable work.
 	if s.MetronomeHealth != nil {
 		h := s.MetronomeHealth
 		for key := range h.Omitted {
@@ -334,8 +327,6 @@ func (s *publishState) check() string {
 	return ""
 }
 
-// Omitted identities are compact and bounded. Older aggregate-only overflow is
-// retained conservatively until the entire tracking envelope is cleaned up.
 func (s *publishState) omit(i mirrorIssue) {
 	h := s.MetronomeHealth
 	digest := issueDigest(i.Key) + "/" + i.Code
@@ -357,8 +348,6 @@ func (s *publishState) omit(i mirrorIssue) {
 	}
 	prior, exists := h.Omitted[digest]
 	if identities >= 256 {
-		// Beyond individual attribution, retain bounded ref/adoption/code scopes.
-		// These aggregates clear on departure or whole-code resolution.
 		digest = "scope:" + issueDigest(i.Ref+"/"+strconv.FormatInt(i.Adopted, 10)) + "/" + i.Code
 		prior, exists = h.Omitted[digest]
 		if !exists && scopes >= 20 {
@@ -379,8 +368,6 @@ func (s *publishState) omit(i mirrorIssue) {
 	}
 }
 
-// clearReservation also accounts for an issue whose compact attribution yielded
-// to the byte budget. It is used only for a reservation made in this invocation.
 func (s *publishState) clearReservation(w sliceWork) {
 	key := w.key()
 	h := s.MetronomeHealth
@@ -403,17 +390,16 @@ func (s *publishState) clearReservation(w sliceWork) {
 	s.clearIssue(key, "create_ambiguous")
 }
 
-// Completion removes old diagnostics only for generations without queued work.
 func (s *publishState) clearFinishedIssues(ref string, adopted int64) {
 	if s.MetronomeHealth == nil {
 		return
 	}
 	h := s.MetronomeHealth
 	h.Issues = slices.DeleteFunc(h.Issues, func(i mirrorIssue) bool {
-		return i.Ref == ref && i.Adopted <= adopted && !s.activeMirrorWork(i.Key)
+		return i.Code != "completion_unresolved" && i.Ref == ref && i.Adopted <= adopted && !s.activeMirrorWork(i.Key)
 	})
 	for digest, i := range h.Omitted {
-		if i.Ref != ref || i.Adopted > adopted {
+		if i.Code == "completion_unresolved" || i.Ref != ref || i.Adopted > adopted {
 			continue
 		}
 		retained := false
@@ -434,19 +420,16 @@ func (s *publishState) clearFinishedIssues(ref string, adopted int64) {
 func (s *publishState) activeMirrorWork(key string) bool {
 	_, pending := s.Pending[key]
 	_, ambiguous := s.Ambiguous[key]
-	bound := s.Slices[key]
-	return pending || ambiguous || (bound.ID > 0 && bound.Failures >= mirrorRetryLimit && (bound.Finalize || bound.Retire))
+	return pending || ambiguous
 }
 
-// Subtract the persisted pre-completion contribution after the last active work
-// leaves its scope. New retirement diagnostics remain independently visible.
 func (s *publishState) clearFinishedScopes() {
 	h := s.MetronomeHealth
 	if h == nil {
 		return
 	}
 	for digest, current := range h.Omitted {
-		if !strings.HasPrefix(digest, "scope:") {
+		if current.Code == "completion_unresolved" || !strings.HasPrefix(digest, "scope:") {
 			continue
 		}
 		hold := current.Code == "create_auth_required" || current.Code == "create_forbidden" || current.Code == "create_rate_limited"
@@ -465,8 +448,6 @@ func (s *publishState) clearFinishedScopes() {
 			continue
 		}
 		removed := min(current.Completing, max(current.Count, 1))
-		// Repeated holds can add aggregate reports after completion was requested.
-		// All are resolved once this scope has no active work left.
 		if hold {
 			removed = max(current.Count, 1)
 		}
@@ -481,7 +462,6 @@ func (s *publishState) clearFinishedScopes() {
 	}
 }
 
-// rejectedCreate recognizes bounded diagnostic attribution, including compact overflow scopes.
 func (s publishState) rejectedCreate(w sliceWork) bool {
 	if s.MetronomeHealth == nil {
 		return false
@@ -491,7 +471,7 @@ func (s publishState) rejectedCreate(w sliceWork) bool {
 			return true
 		}
 		for digest, issue := range s.MetronomeHealth.Omitted {
-			if issue.Code == code && (digest == issueDigest(w.key())+"/"+code || strings.HasPrefix(digest, "scope:") && issue.Ref == w.Ref && issue.Adopted == w.Adopted) {
+			if issue.Code == code && (digest == issueDigest(w.key())+"/"+code) {
 				return true
 			}
 		}

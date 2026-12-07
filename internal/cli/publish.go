@@ -225,7 +225,17 @@ func (a *app) publishRoute(ctx context.Context, path, owner, permissions string,
 		shown := min(len(health.Issues), 3)
 		previews := make([]string, 0, shown)
 		for _, issue := range health.Issues[:shown] {
-			parts := []string{strings.TrimSpace(issue.Code), strings.TrimSpace(issue.Summary)}
+			code, detail := strings.TrimSpace(issue.Code), strings.TrimSpace(issue.Summary)
+			parts := []string{detail}
+			found := false
+			for _, token := range strings.FieldsFunc(detail, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_') }) {
+				if token == code {
+					found = true
+				}
+			}
+			if code != "" && !found {
+				parts = append([]string{code}, parts...)
+			}
 			parts = slices.DeleteFunc(parts, func(part string) bool { return part == "" })
 			preview := "publisher issues"
 			if len(parts) != 0 {

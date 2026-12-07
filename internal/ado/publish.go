@@ -81,11 +81,15 @@ func validSliceID(id string) bool { return sliceIDPattern.MatchString(id) }
 
 func childTitle(title string) string {
 	count := 0
-	for i := range title {
-		if count == 255 {
+	for i, r := range title {
+		units := 1
+		if r > 0xffff {
+			units = 2
+		}
+		if count+units > 255 {
 			return title[:i]
 		}
-		count++
+		count += units
 	}
 	return title
 }
@@ -514,7 +518,7 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, types wo
 	if len(ops) != 0 {
 		updated, err := az.patch(ctx, options, item, ops, addedLink)
 		if err != nil {
-			if options.SliceType != "" && roundHoldCode(err) != "" {
+			if roundHoldCode(err) != "" {
 				return item, entry, err
 			}
 			var exit *azExitError

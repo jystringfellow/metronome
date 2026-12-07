@@ -1,13 +1,12 @@
 package ado
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -128,7 +127,6 @@ func TestMirrorAllCallsUnauthorizedOutageRecoversLosslessly(t *testing.T) {
 		case 4:
 			w.ID = 0
 			w.LookupOnly = true
-			w.LookupTracking = true
 			w.Attempted = true
 			w.Failures = 1
 			s.Ambiguous[w.key()] = w
@@ -188,39 +186,29 @@ func TestMirrorAllCallsUnauthorizedOutageRecoversLosslessly(t *testing.T) {
 	}
 }
 
-func TestMirrorRetriesExhaustWithoutElapsedTime(t *testing.T) {
-	for _, timestamp := range []int64{0, 1, 1 << 62} {
-		t.Run(fmt.Sprint(timestamp), func(t *testing.T) {
-			m, o := newMirrorServer(t), mirrorOptions(t)
-			az := AZ{Run: func(context.Context, ...string) ([]byte, error) { return nil, errors.New("outage") }}
-			w := workFor(mirrorRecord(1, 1, "slice_created"))
-			w.Title = "Queued"
-			s := mirrorState(t, o)
-			s.initMirror(o)
-			s.Pending[w.key()] = w
-			data, err := json.Marshal(s)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// Old timestamps, including future values, must not delay exhaustion.
-			data = bytes.Replace(data, []byte(`"title":"Queued"`), []byte(fmt.Sprintf(`"title":"Queued","first_failed":%d`, timestamp)), 1)
-			if err := os.WriteFile(o.StateFile, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-			for round := 1; round <= mirrorRetryLimit; round++ {
-				p := retryPublisher(t, az, o, mirrorState(t, o))
-				if err := p.apply(p.state.Pending[w.key()]); err != nil {
-					t.Fatal(err)
-				}
-				s = mirrorState(t, o)
-				if round < mirrorRetryLimit && s.Pending[w.key()].Failures != round {
-					t.Fatal(round, s)
-				}
-			}
-			if len(s.Pending) != 0 || !hasMirrorIssue(s, w.key(), "retry_exhausted") || m.posts != 0 {
-				t.Fatal(s, m.posts)
-			}
-		})
+func TestMirrorRawProcessOutageRetainsCreate(t *testing.T) {
+	m, o := newMirrorServer(t), mirrorOptions(t)
+	w := workFor(mirrorRecord(1, 1, "slice_created"))
+	w.Title = "Queued"
+	s := mirrorState(t, o)
+	s.initMirror(o)
+	s.Pending[w.key()] = w
+	storeMirrorState(t, o, s)
+	az := AZ{Run: func(context.Context, ...string) ([]byte, error) { return nil, &exec.ExitError{} }}
+	for round := 0; round < 7; round++ {
+		o.RoundID = fmt.Sprint(round)
+		if _, _, err := publishRound(t, az, o, ""); err != nil {
+			t.Fatal(err)
+		}
+		s = mirrorState(t, o)
+		if len(s.Pending) != 1 || s.Pending[w.key()].Failures != 0 || m.posts != 0 {
+			t.Fatal(s, m.posts)
+		}
+	}
+	o.RoundID = "recovered"
+	s = runMirror(t, m, o)
+	if len(s.Pending) != 0 || s.Slices[w.key()].ID != 101 || m.posts != 1 {
+		t.Fatal(s, m.posts)
 	}
 }
 
@@ -245,7 +233,7 @@ func TestMirrorExhaustedBindingStillFinalizes(t *testing.T) {
 				}
 			}
 			s := mirrorState(t, o)
-			if len(s.Pending) != 0 || s.Slices[workFor(r).key()].ID != 101 || !hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") {
+			if len(s.Pending) != 1 || s.Slices[workFor(r).key()].ID != 101 || hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") {
 				t.Fatal(s)
 			}
 			m.failChildPatch = false
@@ -288,7 +276,7 @@ func TestMirrorUncertainPOSTStartsFreshLookupAllowance(t *testing.T) {
 	}
 	s := mirrorState(t, o)
 	w := s.Ambiguous[workFor(r).key()]
-	if w.Failures != 0 || !w.LookupTracking || !w.LookupOnly || m.posts != 1 {
+	if w.Failures != 0 || !w.LookupOnly || m.posts != 1 {
 		t.Fatal(w, m.posts)
 	}
 	before := lookups
@@ -419,11 +407,19 @@ func TestMirrorRetirementExhaustionAndItemCompletionCleanup(t *testing.T) {
 			r := mirrorRecord(1, 1, "slice_created")
 			runMirror(t, m, o, r)
 			m.failChildPatch = true
-			az := m.az()
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				if intent == "finalize" && slices.Contains(args, "PATCH") && slices.Contains(args, "id=101") {
+					return nil, newAZExit(1, 400)
+				}
+				return m.run(ctx, args...)
+			}}
 			event := mirrorRecord(2, 1, "slice_superseded")
 			if intent == "finalize" {
 				event = flow.Transition{Seq: 2, ItemID: r.ItemID, Ref: r.Ref, Transition: "done"}
-				s := runMirror(t, m, o, event)
+				if _, _, err := publishRound(t, az, o, mirrorInput(event)); err != nil {
+					t.Fatal(err)
+				}
+				s := mirrorState(t, o)
 				assertMirrorItemPruned(t, s, r.Ref)
 				calls := m.calls
 				m.failChildPatch = false
@@ -444,7 +440,7 @@ func TestMirrorRetirementExhaustionAndItemCompletionCleanup(t *testing.T) {
 			}
 			s := mirrorState(t, o)
 			bound := s.Slices[workFor(r).key()]
-			if bound.ID != 101 || len(s.Pending) != 0 || !hasMirrorIssue(s, bound.key(), "retry_exhausted") {
+			if bound.ID != 101 || len(s.Pending) != 1 || hasMirrorIssue(s, bound.key(), "retry_exhausted") {
 				t.Fatal(s)
 			}
 			m.failChildPatch = false

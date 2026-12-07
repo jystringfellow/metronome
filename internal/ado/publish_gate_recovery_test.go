@@ -10,7 +10,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-func TestMirrorExhaustedOrdinaryStateIsNotReplayed(t *testing.T) {
+func TestMirrorOrdinaryStateSurvivesOutage(t *testing.T) {
 	for _, completion := range []string{"done", "dropped"} {
 		t.Run(completion, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
@@ -30,7 +30,7 @@ func TestMirrorExhaustedOrdinaryStateIsNotReplayed(t *testing.T) {
 			}
 			s := mirrorState(t, o)
 			bound := s.Slices[workFor(r).key()]
-			if bound.ID != 101 || bound.State != "" || bound.Failures != 0 || bound.FailedRound != "" || len(s.Pending) != 0 || !hasMirrorIssue(s, bound.key(), "retry_exhausted") {
+			if bound.ID != 101 || bound.State != "" || bound.Failures != 0 || bound.FailedRound != "" || len(s.Pending) != 1 || hasMirrorIssue(s, bound.key(), "retry_exhausted") {
 				t.Fatal(s)
 			}
 			patches := len(m.patches[101])
@@ -38,7 +38,7 @@ func TestMirrorExhaustedOrdinaryStateIsNotReplayed(t *testing.T) {
 			// Unmapped slice transitions must not revive the exhausted State either.
 			s = runMirror(t, m, o, mirrorRecord(3, 1, "merged"))
 			s = runMirror(t, m, o, flow.Transition{Seq: 4, ItemID: r.ItemID, Ref: r.Ref, Transition: completion})
-			if len(s.Slices)+len(s.Pending) != 0 || len(m.patches[101]) != patches || m.posts != 1 || m.items[101]["fields"].(map[string]any)["System.State"] != "New" {
+			if len(s.Slices)+len(s.Pending) != 0 || len(m.patches[101]) != patches+1 || m.posts != 1 || m.items[101]["fields"].(map[string]any)["System.State"] != "Doing" {
 				t.Fatal(s, m.patches[101])
 			}
 		})

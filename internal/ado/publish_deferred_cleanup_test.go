@@ -44,25 +44,18 @@ func TestMirrorTerminalCleanupPrunesHeldAggregateDiagnostics(t *testing.T) {
 			}}
 			done := flow.Transition{Seq: 3, ItemID: r.ItemID, Ref: r.Ref, Transition: "done"}
 			_, _, err := publishRound(t, az, o, mirrorInput(done))
-			if mode == "bound" {
-				if err == nil {
-					t.Fatal("held known child completion acknowledged")
-				}
-				s = mirrorState(t, o)
-				if s.completed(done) || len(s.Pending) != 1 || !s.MetronomeHealth.HasPending {
-					t.Fatal("held completion lost", s)
-				}
-				// A repeated hold cannot acknowledge completion or lose its work.
-				if _, _, err := publishRound(t, az, o, mirrorInput(done)); err == nil {
-					t.Fatal("repeated hold acknowledged")
-				}
-				s = runMirror(t, m, o, done)
-			} else {
-				if err != nil {
-					t.Fatal(err)
-				}
-				s = mirrorState(t, o)
+			if err == nil {
+				t.Fatal("held completion acknowledged")
 			}
+			s = mirrorState(t, o)
+			if s.completed(done) || len(s.Pending)+len(s.Ambiguous) != 1 || !s.MetronomeHealth.HasPending {
+				t.Fatal("held completion lost", s)
+			}
+			// A repeated hold cannot acknowledge completion or lose its work.
+			if _, _, err := publishRound(t, az, o, mirrorInput(done)); err == nil {
+				t.Fatal("repeated hold acknowledged")
+			}
+			s = runMirror(t, m, o, done)
 			assertMirrorItemPruned(t, s, r.Ref)
 			calls := m.calls
 			// Neither repeated holds nor later marker visibility revive terminal work.
@@ -84,12 +77,12 @@ func TestMirrorTerminalCleanupPrunesHeldAggregateDiagnostics(t *testing.T) {
 				t.Fatal(h)
 			}
 			for _, issue := range h.Omitted {
-				if issue.Ref != other.Ref {
+				if issue.Ref != other.Ref && issue.Code != "completion_unresolved" {
 					t.Fatal(issue)
 				}
 			}
 			for _, issue := range h.Issues {
-				if issue.Ref != other.Ref {
+				if issue.Ref != other.Ref && issue.Code != "completion_unresolved" {
 					t.Fatal(issue)
 				}
 			}
@@ -144,7 +137,7 @@ func TestMirrorTerminalCleanupPrunesDeferredRetirementScopes(t *testing.T) {
 		t.Fatal("held retirement completion acknowledged")
 	}
 	s = mirrorState(t, o)
-	if s.completed(done) || len(s.Pending) != 1 || !s.MetronomeHealth.HasPending {
+	if s.completed(done) || len(s.Pending)+len(s.Ambiguous) != 1 || !s.MetronomeHealth.HasPending {
 		t.Fatal("held retirement lost", s)
 	}
 	o.RoundID = "recovered"

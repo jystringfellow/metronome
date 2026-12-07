@@ -411,21 +411,24 @@ parent publishing on the blocked page. Correct the access or area-path rule, the
 drain and replay the page. Holds consume no failed rounds. Uncertain active creates use bounded
 marker-only reconciliation, including invisible superseded-child retirement. Five unsuccessful
 lookup rounds release capacity with `retry_exhausted`; there is no minimum age. Supersession preserves
-the remaining lookup allowance while the item is active. Item-level `done`/`dropped` discards unbound
-uncertain POSTs, including lookup-only retirements, and prunes the item's local mirroring state when
-completion is acknowledged. A hold on a known child's terminal update leaves completion unacknowledged,
-with progress checkpointed and parent ownership retained for retry in a later round. Definite non-hold
-update failures can be isolated and pruned. An unidentified or exhausted invisible child may remain open
-remotely with its active marker and needs operator inspection; acknowledged completion performs no later
-lookups for it. No lookup miss authorizes another POST.
+the remaining lookup allowance while the item is active. Item-level `done`/`dropped` performs marker
+reconciliation for uncertain POSTs and lookup-only retirements, finalizing or retiring visible children.
+A completed lookup with an unresolved outcome leaves persistent `completion_unresolved` health evidence
+after terminal pruning. This evidence does not retain an active tracked ref, so automatic departure
+housekeeping does not normally clear it. Changing or removing slice_type/config clears it and also
+discards active mirroring state.
+A transient, 5xx or unclassified completion lookup or terminal update failure holds completion and parent ownership for retry;
+only definite non-hold 4xx final-update rejections may be isolated. Children of DroppedSlices keep their
+dropped State on item done. Acknowledged completion performs no later lookups. No lookup miss allows POST.
 
-Persistent opaque errors (for example a bare TF rule error without an HTTP status) producing more
-than 100 unresolved fences can saturate the queue and stall the cursor and parent publishing until
-marker reconciliation or the fixed lookup allowance frees capacity. Fixing the rule alone does not
-authorize uncertain reposts. The `az` process discards stderr and returns sanitized process errors
-without classifying diagnostic text, startup errors or login failures. Any unknown error after a
-create attempt uses the same lookup-only fence. HTTP outcomes come only from explicit transport
-status errors; live `az` HTTP-status reporting remains **Unverified**.
+Definite non-hold 4xx child read/update/retirement rejections become isolated per-slice issues
+without further idle retries. Never-POSTed creates and pending PATCHes stay queued through ordinary
+outages without exhausting.
+Persistent opaque POST errors use the lookup-only fence; more than 100 unresolved operations can
+saturate the queue and hold the cursor. Fixing a rule alone does not authorize uncertain reposts.
+The `az` process classifies explicit HTTP status from a bounded 64 KiB stderr prefix, returning only
+sanitized status. Failed stdout and stderr text are never exposed. Startup failures, arbitrary login
+text and conflicting statuses remain unclassified. Live POST/WIQL behavior remains **Unverified**.
 
 For non-destructive recovery, drain `queue_full` after fixing access; for `state_budget`, prune multiple
 items through AdoptedAway housekeeping before replay. The irreducible active-state ceiling is 240 KiB.

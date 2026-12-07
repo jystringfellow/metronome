@@ -88,8 +88,6 @@ func parentURL(o PublishOptions, ref string) string {
 	return strings.TrimRight(o.Org, "/") + "/" + url.PathEscape(o.Project) + "/_apis/wit/workItems/" + strconv.Itoa(workItemID(ref))
 }
 
-// childItems uses an individual GET so a confirmed 404 is distinct from an
-// incomplete batch, which must remain retryable.
 func (az AZ) childItems(ctx context.Context, o PublishOptions, id int) ([]WorkItem, error) {
 	data, err := az.invoke(ctx, o.Org, o.Project, "workitems", []string{"id=" + strconv.Itoa(id)}, []string{"$expand=relations"}, "GET", "", nil)
 	if err != nil {
@@ -113,7 +111,6 @@ func missingChild(err error) bool {
 	return errors.As(err, &exit) && exit.StatusCode == 404
 }
 
-// Metadata is only a preflight: process rules can still reject a valid payload.
 func (p *slicePublisher) createPreflight() string {
 	if p.preflightDone {
 		return p.preflightCode
@@ -189,7 +186,6 @@ func preflightFailureCode(err error) string {
 	return "preflight_failed"
 }
 
-// Round holds apply to all provider resources, before State rejection isolation.
 func roundHoldCode(err error) string {
 	var exit *azExitError
 	if !errors.As(err, &exit) {

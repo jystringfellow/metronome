@@ -91,7 +91,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 		config = o.SliceType
 	}
 	if state.SliceType != o.SliceType || state.Config != config {
-		// An empty tracking envelope can still carry this round's completed creates.
 		var round *sliceRound
 		if state.SliceType == "" && state.Config == "" && state.MetronomeHealth == nil && len(state.Slices)+len(state.Pending)+len(state.Ambiguous) == 0 && state.Round != nil && state.Round.ID == o.RoundID {
 			round = state.Round
@@ -99,19 +98,16 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 		state.resetMirror()
 		state.Round = round
 	}
-	// An unnamed round lasts for this invocation, including internal checkpoints.
 	if o.RoundID == "" {
 		state.Round = nil
 	}
 	state.initMirror(o)
-	// Diagnostics may use the emergency headroom; remove them before admitting a drain.
 	state.Failure = ""
 	state.clearIssue("", "queue_full")
 	state.clearIssue("", "state_budget")
 	for ref, seq := range o.AdoptedAway {
 		state.prune(ref, seq)
 	}
-	// Cancel before any drain, including work deferred on a previous page or round.
 	canceled := map[string]bool{}
 	for _, r := range records {
 		if r.Transition == flow.TransitionSliceSuperseded || github.SliceDropTransition(r) {
@@ -139,7 +135,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 		}
 	}
 	p := &slicePublisher{az: az, ctx: ctx, o: o, state: state, durable: clonePublishState(state), types: workItemTypes{}, out: out, notes: notes, counts: map[string]int{}, failed: map[string]bool{}}
-	// Commit local cleanup before reads, then initialize the working envelope as needed.
 	if err := p.commit(); err != nil {
 		return err
 	}
@@ -185,11 +180,20 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	if o.RoundID != "" && p.state.Round.Drained {
 		keys = nil
 	}
+	completing := map[string]bool{}
+	for _, r := range records {
+		if releasing(r.Transition) && r.SliceID == "" && !p.state.completed(r) && o.AdoptedAway[r.Ref] <= r.AdoptedSeq && workItemID(r.Ref) > 0 {
+			completing[r.Ref] = true
+		}
+	}
 	for _, key := range keys {
 		w, ok := p.state.Pending[key]
 		if !ok {
 			w = p.state.Ambiguous[key]
 			w.LookupOnly = true
+		}
+		if completing[w.Ref] {
+			continue
 		}
 		if err := p.apply(w); err != nil {
 			return err
@@ -259,15 +263,12 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			}
 			continue
 		}
-		// Finalize children before acknowledging completion or releasing the parent.
-		// Each child checkpoints independently, so large items need no bulk queue.
 		itemCompletion := releasing(r.Transition) && r.SliceID == ""
 		if itemCompletion {
 			if err := p.finishItem(r); err != nil {
 				return err
 			}
 		}
-		// Reserve bookkeeping before a parent or child external write.
 		candidate := clonePublishState(p.state)
 		post := o.mirrored(r)
 		parentEffect := !github.SliceDropTransition(r) && (!post || r.SliceID == "" || r.Transition == "claimed" || r.Transition == "adopted" || r.Transition == flow.TransitionClaimReleased)
@@ -280,7 +281,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			}
 			takeover := !parentEntry.Taken && parentEntry.Assigned == "" && r.Takeover != nil && includesFold(o.TakeAssigned, r.Takeover.Assignee)
 			reserveString := func(old, next string) string {
-				// Admission uses serialized bytes, including JSON escapes.
 				oldJSON, _ := json.Marshal(old)
 				nextJSON, _ := json.Marshal(next)
 				if len(oldJSON) > len(nextJSON) {
@@ -303,7 +303,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			candidate.Items[r.Ref] = parentEntry
 		}
 		if post && parentEffect && !lifecycle(r.Transition) && !releasing(r.Transition) {
-			// Ownership is checkpointed with the previous sequence before child work.
 			if code := candidate.check(); code != "" {
 				return p.saturated(code)
 			}
@@ -318,7 +317,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			if post {
 				parentRecord.PR = nil
 			}
-			// An unknown child cannot cause a parent fallback write. Ownership events still belong to the parent.
 			if parentEffect {
 				updated, entry, err := az.publishRecord(ctx, o, p.types, item, p.state.Items[r.Ref], parentRecord, out, notes)
 				if err != nil {
@@ -332,7 +330,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 					p.state.Items[r.Ref] = entry
 				}
 				if post {
-					// Save ownership baselines without acknowledging unrepresented child work.
 					seq, completed := p.state.Seq, p.state.Completed
 					p.state.Seq, p.state.Completed = p.durable.Seq, slices.Clone(p.durable.Completed)
 					if err := p.commit(); err != nil {
@@ -344,21 +341,18 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			}
 		}
 		if itemCompletion {
-			// A terminal item has no further mirror work. This also removes unseen
-			// POST fences and failed final updates rather than polling them on idle rounds.
 			p.state.prune(r.Ref, 0)
 		} else if post {
 			key := w.key()
 			_, pending := p.state.Pending[key]
 			_, bound := p.state.Slices[key]
 			_, ambiguous := p.state.Ambiguous[key]
-			if r.Transition == flow.TransitionSliceCreated && r.Superseded { /* lifecycle history already retired */
+			if r.Transition == flow.TransitionSliceCreated && r.Superseded {
 			} else if r.Transition == flow.TransitionSliceSuperseded {
 				if err := p.supersede(w); err != nil {
 					return err
 				}
 			} else if (r.Superseded || canceled[key]) && !pending && !bound && !ambiguous {
-				// Historical execution records for an uncreated generation have no child effects.
 			} else {
 				if pending, ok := p.state.Pending[key]; ok {
 					w = pending
@@ -489,8 +483,6 @@ func (p *slicePublisher) saturated(code string) error {
 		}
 		h.Issues = append(h.Issues, mirrorIssue{Code: code, Summary: code})
 	}
-	// The failure field keeps the diagnostic durable even when all 100 slots hold work.
-	// Diagnostic headroom is deliberately outside the active 240 KiB budget.
 	s.health()
 	if err := savePublishState(p.o.StateFile, s); err != nil {
 		return err
@@ -513,12 +505,6 @@ func (p *slicePublisher) deferWork(w sliceWork) error {
 func (p *slicePublisher) apply(w sliceWork) error {
 	p.state.initMirror(p.o)
 	key := w.key()
-	if w.ID == 0 && w.LookupOnly && w.Attempted && !w.LookupTracking {
-		// Entries without lookup tracking start a conservative reconciliation allowance.
-		w = p.resetFailures(w)
-		w.LookupTracking = true
-	}
-	// A saturated page may drain again in the same round. Preserve its lookup allowance.
 	if uncertainCreate(w) && (p.failed[key] || p.o.RoundID != "" && w.FailedRound == issueDigest(p.o.RoundID)) {
 		return p.deferWork(w)
 	}
@@ -538,6 +524,10 @@ func (p *slicePublisher) apply(w sliceWork) error {
 			code := "child_update_failed"
 			if w.Retire {
 				code = "retire_failed"
+			}
+			if rejectedMetadata(err) {
+				p.terminal(w, code)
+				return nil
 			}
 			return p.failedWork(w, code)
 		}
@@ -618,11 +608,9 @@ func (p *slicePublisher) apply(w sliceWork) error {
 		p.terminal(w, code)
 		return nil
 	}
-	// Persist a lookup-only fence before POST. Both success and uncertainty must fit.
 	candidate := clonePublishState(p.state)
 	delete(candidate.Pending, key)
 	reserved := p.resetFailures(w)
-	reserved.LookupTracking = true
 	reserved.Attempted, reserved.LookupOnly = true, true
 	candidate.Ambiguous[key] = reserved
 	candidate.issue(w, "create_ambiguous", nil)
@@ -639,14 +627,12 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	bound := sliceBinding(w)
 	bound.ID = int(^uint(0) >> 1)
 	success.Slices[key] = bound
-	// A following child update must also fit as durable retry work.
 	retry := p.withFailure(resetRetry(w))
 	retry.ID = bound.ID
 	success.Pending[key] = retry
 	if code := success.check(); code != "" {
 		return p.saturated(code)
 	}
-	// A definite rejection must fit as eligible held work, including round flags.
 	held := clonePublishState(candidate)
 	delete(held.Ambiguous, key)
 	held.clearReservation(w)
@@ -715,7 +701,6 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	p.state.clearIssue("", "create_forbidden")
 	p.state.clearIssue("", "create_rate_limited")
 	p.state.clearIssue("", "create_auth_required")
-	// Retain the binding before a follow-up State/PR patch can fail.
 	p.state.Slices[key] = sliceBinding(w)
 	p.state.Pending[key] = w
 	if err := p.commit(); err != nil {
@@ -735,6 +720,10 @@ func (p *slicePublisher) update(w sliceWork) error {
 		}
 		if p.roundHold(w, err) {
 			return p.deferWork(w)
+		}
+		if rejectedMetadata(err) {
+			p.terminal(w, "child_update_failed")
+			return nil
 		}
 		return p.failedWork(w, "child_update_failed")
 	}
@@ -763,7 +752,6 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 		if p.state.Round.RateLimited {
 			return p.deferWork(w)
 		}
-		// Reserve the complete binding and retry payload before any PATCH.
 		candidate := clonePublishState(p.state)
 		candidate.initMirror(p.o)
 		delete(candidate.Ambiguous, w.key())
@@ -787,7 +775,7 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 			return p.deferWork(w)
 		}
 		var exit *azExitError
-		if err != nil && errors.As(err, &exit) && stateIndex >= 0 && p.invalidState(w, item, w.State, len(ops) == 1) {
+		if err != nil && errors.As(err, &exit) && exit.StatusCode < 500 && exit.StatusCode != 408 && stateIndex >= 0 && p.invalidState(w, item, w.State, len(ops) == 1) {
 			p.state.issue(w, "invalid_state", p.notes)
 			ops = slices.Delete(ops, stateIndex, stateIndex+1)
 			err = nil
@@ -808,6 +796,10 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 			}
 			if p.roundHold(w, err) {
 				return p.deferWork(w)
+			}
+			if rejectedMetadata(err) {
+				p.terminal(w, "child_update_failed")
+				return nil
 			}
 			return p.failedWork(w, "child_update_failed")
 		}
@@ -836,7 +828,7 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 func sliceBinding(w sliceWork) sliceWork {
 	w.Title, w.State = "", ""
 	w.Links = nil
-	w.Attempted, w.LookupOnly, w.LookupTracking = false, false, false
+	w.Attempted, w.LookupOnly = false, false
 	w = resetRetry(w)
 	return w
 }
@@ -875,6 +867,10 @@ func (p *slicePublisher) supersede(w sliceWork) error {
 			}
 			if p.roundHold(w, err) {
 				return p.deferWork(w)
+			}
+			if rejectedMetadata(err) {
+				p.terminal(w, "retire_failed")
+				return nil
 			}
 			return p.failedWork(w, "retire_failed")
 		}
@@ -917,7 +913,7 @@ func (p *slicePublisher) retire(w sliceWork, item WorkItem) error {
 	}
 	var exit *azExitError
 	invalidRetirementState := false
-	if err != nil && errors.As(err, &exit) && len(ops) > 1 && p.invalidState(w, item, target, false) {
+	if err != nil && errors.As(err, &exit) && exit.StatusCode < 500 && exit.StatusCode != 408 && len(ops) > 1 && p.invalidState(w, item, target, false) {
 		invalidRetirementState = true
 		p.state.issue(w, "invalid_state", p.notes)
 		_, err = p.az.patch(p.ctx, p.o, item, ops[:1], "")
@@ -932,6 +928,10 @@ func (p *slicePublisher) retire(w sliceWork, item WorkItem) error {
 		}
 		if p.roundHold(w, err) {
 			return p.deferWork(w)
+		}
+		if rejectedMetadata(err) {
+			p.terminal(w, "retire_failed")
+			return nil
 		}
 		return p.failedWork(w, "retire_failed")
 	}
@@ -950,18 +950,11 @@ func hasMirrorIssue(s publishState, key, code string) bool {
 	return s.MetronomeHealth != nil && slices.ContainsFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool { return i.Key == key && i.Code == code })
 }
 
-// terminal acknowledges an isolated failure and retains unresolved fences within their allowance.
 func (p *slicePublisher) terminal(w sliceWork, code string) {
 	delete(p.state.Pending, w.key())
 	delete(p.state.Ambiguous, w.key())
-	if code == "retry_exhausted" && w.ID > 0 {
-		bound := sliceBinding(w)
-		if w.Finalize || w.Retire {
-			// Keep terminal intent to avoid resetting identical finalization on replay.
-			bound.Failures, bound.FailedRound = w.Failures, w.FailedRound
-			bound.State = w.State
-		}
-		p.state.Slices[w.key()] = bound
+	if code == "child_update_failed" && w.ID > 0 && !w.Finalize && !w.Retire {
+		p.state.Slices[w.key()] = sliceBinding(w)
 	} else {
 		delete(p.state.Slices, w.key())
 	}
@@ -981,21 +974,62 @@ func (p *slicePublisher) terminal(w sliceWork, code string) {
 }
 
 func (p *slicePublisher) finishItem(r flow.Transition) error {
-	// Unknown children have no terminal PATCH target. Discard their local work,
-	// including uncertain retirement fences; completion never retries a create.
+	unknown := map[string]sliceWork{}
 	for _, entries := range []map[string]sliceWork{p.state.Pending, p.state.Ambiguous} {
 		for key, w := range entries {
 			if w.Ref == r.Ref && w.ID == 0 {
-				p.state.clearIssue(key, "")
-				delete(entries, key)
+				unknown[key] = w
 			}
 		}
 	}
+	unknownKeys := make([]string, 0, len(unknown))
+	for key := range unknown {
+		unknownKeys = append(unknownKeys, key)
+	}
+	slices.Sort(unknownKeys)
+	var unresolved []sliceWork
+	for _, key := range unknownKeys {
+		w := unknown[key]
+		if uncertainCreate(w) || w.LookupOnly && w.Retire {
+			if p.state.Round.RateLimited {
+				return fmt.Errorf("child completion held: cursor must stay unchanged")
+			}
+			child, retired, code, err := p.az.findSlice(p.ctx, p.o, w)
+			hold := p.roundHold(w, err)
+			if hold || err != nil && !rejectedMetadata(err) {
+				if !hold {
+					p.state.issue(w, "lookup_failed", p.notes)
+				}
+				if e := p.commit(); e != nil {
+					return e
+				}
+				return fmt.Errorf("child completion held: cursor must stay unchanged")
+			}
+			if err == nil && code == "" && child.ID > 0 && !retired {
+				w.ID = child.ID
+				w.LookupOnly, w.Attempted = false, false
+				w = p.resetFailures(w)
+				p.state.Slices[key] = w
+			} else if !retired || err != nil || code != "" {
+				unresolved = append(unresolved, w)
+				continue
+			}
+		}
+		delete(p.state.Pending, key)
+		delete(p.state.Ambiguous, key)
+	}
+	for _, w := range unresolved {
+		delete(p.state.Pending, w.key())
+		delete(p.state.Ambiguous, w.key())
+	}
 	p.state.clearFinishedIssues(r.Ref, r.AdoptedSeq)
-	// Persist the pre-completion contribution so deferred drains can prune it too.
+	for _, w := range unresolved {
+		p.state.clearIssue(w.key(), "")
+		p.state.issue(w, "completion_unresolved", p.notes)
+	}
 	if h := p.state.MetronomeHealth; h != nil {
 		for key, issue := range h.Omitted {
-			if strings.HasPrefix(key, "scope:") && issue.Ref == r.Ref && issue.Adopted <= r.AdoptedSeq && issue.Completing == 0 {
+			if strings.HasPrefix(key, "scope:") && issue.Ref == r.Ref && issue.Adopted <= r.AdoptedSeq && issue.Completing == 0 && issue.Code != "completion_unresolved" {
 				issue.Completing = max(issue.Count, 1)
 				h.Omitted[key] = issue
 			}
@@ -1013,7 +1047,6 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 		}
 	}
 	parentEntry, parentTracked := p.state.Items[r.Ref]
-	// PR bookkeeping can be discarded, but release still needs ownership baselines.
 	parentEntry.Linked = nil
 	if parentTracked {
 		p.state.Items[r.Ref] = parentEntry
@@ -1021,7 +1054,7 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 	keys := make([]string, 0, len(work))
 	for key, w := range work {
 		before := w
-		if !w.Retire {
+		if !w.Retire && !(r.Transition == "done" && slices.Contains(r.DroppedSlices, w.SliceID)) {
 			if target := p.o.childTargetState(p.o.SliceType, r.Transition); target != "" {
 				w.State = target
 			}
@@ -1045,7 +1078,6 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 	slices.Sort(keys)
 	for _, key := range keys {
 		w := work[key]
-		// Exchange a binding for one durable retry reservation, never a bulk burst.
 		candidate := clonePublishState(p.state)
 		candidate.initMirror(p.o)
 		delete(candidate.Slices, key)
@@ -1064,15 +1096,11 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 		if err := p.commit(); err != nil {
 			return err
 		}
-		if _, pending := p.state.Pending[key]; pending && p.state.Round.RateLimited {
-			// A known child's terminal effects must survive a round hold. Keep the
-			// item unacknowledged and its parent owned until a later round retries.
+		if _, pending := p.state.Pending[key]; pending {
 			return fmt.Errorf("child completion held: publisher progress saved; cursor must stay unchanged")
 		}
 	}
 	p.state.clearFinishedScopes()
-	// Preserve ownership baselines until the parent release succeeds. The terminal
-	// record then prunes remaining retry work and diagnostics in the same checkpoint.
 	delete(p.state.Items, r.Ref)
 	if parentTracked {
 		p.state.Items[r.Ref] = parentEntry
@@ -1080,8 +1108,10 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 	return p.commit()
 }
 
-// withFailure reserves the serialized retry metadata before external effects.
 func (p *slicePublisher) withFailure(w sliceWork) sliceWork {
+	if !uncertainCreate(w) {
+		return resetRetry(w)
+	}
 	round := ""
 	if p.o.RoundID != "" {
 		round = issueDigest(p.o.RoundID)
@@ -1094,14 +1124,9 @@ func (p *slicePublisher) withFailure(w sliceWork) sliceWork {
 }
 
 func (p *slicePublisher) failedWork(w sliceWork, code string) error {
-	// Coalesced records can carry a binding older than the queued failure.
-	// Reconciliation from ID 0 to a child ID starts a fresh PATCH retry window;
-	// do not restore the failures from its lookup-only work.
 	for _, entries := range []map[string]sliceWork{p.state.Pending, p.state.Ambiguous} {
 		if prior, ok := entries[w.key()]; ok && prior.ID == w.ID && samePayload(prior, w) && prior.Failures > w.Failures {
-			if !(w.LookupTracking && !prior.LookupTracking) {
-				w.Failures, w.FailedRound = prior.Failures, prior.FailedRound
-			}
+			w.Failures, w.FailedRound = prior.Failures, prior.FailedRound
 		}
 	}
 	w = p.withFailure(w)
@@ -1139,7 +1164,7 @@ func samePayload(a, b sliceWork) bool {
 	return a.Title == b.Title && a.State == b.State && slices.Equal(a.Links, b.Links) && a.Retire == b.Retire && a.Finalize == b.Finalize
 }
 func (p *slicePublisher) exhausted(w sliceWork) bool {
-	return w.Failures >= mirrorRetryLimit
+	return uncertainCreate(w) && w.Failures >= mirrorRetryLimit
 }
 func (p *slicePublisher) holdRound() {
 	p.hold = true
@@ -1154,7 +1179,6 @@ func (p *slicePublisher) roundHold(w sliceWork, err error) bool {
 	return false
 }
 
-// Observe subsidiary metadata/revision-read holds before any fallback PATCH.
 func (p *slicePublisher) invalidState(w sliceWork, item WorkItem, target string, stateOnly bool) bool {
 	invalid, err := p.az.checkInvalidState(p.ctx, p.o, p.types, item, target, stateOnly)
 	p.roundHold(w, err)
