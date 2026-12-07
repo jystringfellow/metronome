@@ -139,7 +139,7 @@ func processRunning(pid int) bool {
 
 func TestRunServerStopFencesArtifacts(t *testing.T) {
 	for _, stage := range []string{"execute", "plan", "release"} {
-		for _, reason := range []string{flow.CloseSuperseded, flow.CloseReleased, flow.CloseLeaseExpired} {
+		for _, reason := range []string{flow.CloseSuperseded, flow.CloseSliceDropped, flow.CloseReleased, flow.CloseLeaseExpired} {
 			t.Run(stage+"/"+reason, func(t *testing.T) {
 				t.Cleanup(cli.SetServerStopGrace(2 * time.Second))
 				var e *env
@@ -207,54 +207,67 @@ func TestRunServerStopFencesArtifacts(t *testing.T) {
 }
 
 func TestServerStopBoundedTeardown(t *testing.T) {
-	for _, mode := range []string{"ignore-tree", "early-tree", "redirected-tree", "escaped-tree", "pipe", "ignore-pipe"} {
-		t.Run(mode, func(t *testing.T) {
-			grace := 2 * time.Second
-			if mode == "ignore-tree" || mode == "ignore-pipe" {
-				grace = 150 * time.Millisecond
-			}
-			t.Cleanup(cli.SetServerStopGrace(grace))
-			e := newBriefEnv(t)
-			dir := t.TempDir()
-			cleanupStopHelpers(t, dir)
-			original := e.http.Transport
-			var reads atomic.Int32
-			e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				if strings.HasSuffix(req.URL.Path, "/heartbeat") && fileExists(filepath.Join(dir, "ready")) {
-					return stopResponse(flow.CloseSuperseded, "R1"), nil
+	for _, reason := range []string{flow.CloseSuperseded, flow.CloseSliceDropped} {
+		for _, mode := range []string{"ignore-tree", "early-tree", "redirected-tree", "escaped-tree", "pipe", "ignore-pipe"} {
+			t.Run(reason+"/"+mode, func(t *testing.T) {
+				grace := 2 * time.Second
+				if mode == "ignore-tree" || mode == "ignore-pipe" {
+					grace = 150 * time.Millisecond
 				}
-				if req.URL.Path == "/v1/runs/R1" {
-					reads.Add(1)
-					return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("forbidden"))}, nil
+				t.Cleanup(cli.SetServerStopGrace(grace))
+				e := newBriefEnv(t)
+				dir := t.TempDir()
+				cleanupStopHelpers(t, dir)
+				original := e.http.Transport
+				var reads atomic.Int32
+				e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(req.URL.Path, "/heartbeat") && fileExists(filepath.Join(dir, "ready")) {
+						return stopResponse(reason, "R1"), nil
+					}
+					if req.URL.Path == "/v1/runs/R1" {
+						reads.Add(1)
+						return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("forbidden"))}, nil
+					}
+					if req.URL.Path == "/v1/claims" && fileExists(filepath.Join(dir, "ready")) {
+						return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("finished"))}, nil
+					}
+					return original.RoundTrip(req)
+				})
+				command := "dispatch"
+				if mode == "pipe" || mode == "ignore-pipe" {
+					command = "run"
 				}
-				if req.URL.Path == "/v1/claims" && fileExists(filepath.Join(dir, "ready")) {
-					return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("finished"))}, nil
+				options := []string{command, "--runner", "example", "--every", "5ms", "--"}
+				options = append(options, helper(t, "server-stop-helper", mode, dir)...)
+				start := time.Now()
+				out, code := e.run("pat", options...)
+				elapsed := time.Since(start)
+				if elapsed > 2*grace+4*time.Second || reads.Load() != 0 {
+					t.Fatalf("elapsed=%s reads=%d code=%d: %s", elapsed, reads.Load(), code, out)
 				}
-				return original.RoundTrip(req)
-			})
-			command := "dispatch"
-			if mode == "pipe" || mode == "ignore-pipe" {
-				command = "run"
-			}
-			options := []string{command, "--runner", "example", "--every", "5ms", "--"}
-			options = append(options, helper(t, "server-stop-helper", mode, dir)...)
-			start := time.Now()
-			out, code := e.run("pat", options...)
-			elapsed := time.Since(start)
-			if elapsed > 2*grace+4*time.Second || reads.Load() != 0 {
-				t.Fatalf("elapsed=%s reads=%d code=%d: %s", elapsed, reads.Load(), code, out)
-			}
-			if command == "dispatch" && !strings.Contains(out, "closed by the server (superseded); stopped its command") {
-				t.Fatal(out)
-			}
-			if mode == "pipe" && code != 7 {
-				t.Fatal(code, out)
-			}
-			if mode == "ignore-pipe" {
-				if code != 128+int(syscall.SIGKILL) || elapsed < grace {
-					t.Fatalf("code=%d elapsed=%s: %s", code, elapsed, out)
+				if command == "dispatch" && !strings.Contains(out, "closed by the server ("+reason+"); stopped its command") {
+					t.Fatal(out)
 				}
-				data, err := os.ReadFile(filepath.Join(dir, "ready"))
+				if mode == "pipe" && code != 7 {
+					t.Fatal(code, out)
+				}
+				if mode == "ignore-pipe" {
+					if code != 128+int(syscall.SIGKILL) || elapsed < grace {
+						t.Fatalf("code=%d elapsed=%s: %s", code, elapsed, out)
+					}
+					data, err := os.ReadFile(filepath.Join(dir, "ready"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					pid, err := strconv.Atoi(string(data))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if processRunning(pid) {
+						t.Fatal("standalone leader survived SIGKILL")
+					}
+				}
+				data, err := os.ReadFile(filepath.Join(dir, "descendant"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -262,37 +275,26 @@ func TestServerStopBoundedTeardown(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if processRunning(pid) {
-					t.Fatal("standalone leader survived SIGKILL")
+				if mode == "pipe" || mode == "ignore-pipe" || mode == "escaped-tree" {
+					if !processRunning(pid) {
+						t.Fatal("escaped descendant should survive PID/group-only stop")
+					}
+				} else {
+					waitFor(t, func() bool { return !processRunning(pid) })
+					if elapsed < grace {
+						t.Fatalf("did not allow grace: %s", elapsed)
+					}
 				}
-			}
-			data, err := os.ReadFile(filepath.Join(dir, "descendant"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			pid, err := strconv.Atoi(string(data))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode == "pipe" || mode == "ignore-pipe" || mode == "escaped-tree" {
-				if !processRunning(pid) {
-					t.Fatal("escaped descendant should survive PID/group-only stop")
+				if mode != "ignore-tree" && mode != "ignore-pipe" && !fileExists(filepath.Join(dir, "cleaned")) {
+					t.Fatal("leader cleanup missing")
 				}
-			} else {
-				waitFor(t, func() bool { return !processRunning(pid) })
-				if elapsed < grace {
-					t.Fatalf("did not allow grace: %s", elapsed)
-				}
-			}
-			if mode != "ignore-tree" && mode != "ignore-pipe" && !fileExists(filepath.Join(dir, "cleaned")) {
-				t.Fatal("leader cleanup missing")
-			}
-		})
+			})
+		}
 	}
 }
 
 func TestDispatchServerStopFailureAccounting(t *testing.T) {
-	for _, reason := range []string{flow.CloseSuperseded, flow.CloseReleased, flow.CloseLeaseExpired} {
+	for _, reason := range []string{flow.CloseSuperseded, flow.CloseSliceDropped, flow.CloseReleased, flow.CloseLeaseExpired} {
 		t.Run(reason, func(t *testing.T) {
 			t.Cleanup(cli.SetServerStopGrace(2 * time.Second))
 			e := newBriefEnv(t)
@@ -326,13 +328,13 @@ func TestDispatchServerStopFailureAccounting(t *testing.T) {
 			helper(t) // Give the shell's Go helper the helper environment.
 			out, code := e.run("pat", "dispatch", "--runner", "example", "--max-failures", "2", "--idle", "1ms", "--every", "5ms", "--", "sh", "-c", script, "runner", os.Args[0], dir)
 			wantLast := "R2"
-			if reason == flow.CloseSuperseded {
+			if reason == flow.CloseSuperseded || reason == flow.CloseSliceDropped {
 				wantLast = "R3"
 			}
 			if code != 1 || reads.Load() != 0 || stops.Load() != 1 || !strings.Contains(out, "last: "+wantLast+" (") || !strings.Contains(out, "after 2 consecutive failed runs") {
 				t.Fatal(code, reads.Load(), stops.Load(), out)
 			}
-			if reason == flow.CloseSuperseded && !strings.Contains(out, "closed by the server (superseded); stopped its command") {
+			if (reason == flow.CloseSuperseded || reason == flow.CloseSliceDropped) && !strings.Contains(out, "closed by the server ("+reason+"); stopped its command") {
 				t.Fatal(out)
 			}
 		})
@@ -340,133 +342,143 @@ func TestDispatchServerStopFailureAccounting(t *testing.T) {
 }
 
 func TestDispatchSupersededCloseEvidence(t *testing.T) {
-	for _, stage := range []string{"execute", "plan", "release"} {
-		for _, mode := range []string{"clean", "nonzero", "read fails", "wrong run", "open run", "unknown reason", "invalid artifact", "output error", "flush error", "credential refusal"} {
-			t.Run(stage+"/"+mode, func(t *testing.T) {
-				var e *env
-				switch stage {
-				case "plan":
-					e = newEnv(t)
-					seedPlanning(e)
-				case "release":
-					e = newEnv(t)
-					seedRelease(e)
-				default:
-					e = newBriefEnv(t)
-				}
-				t.Setenv("TMPDIR", e.dir)
-				e.url = "http://127.0.0.1"
-				t.Setenv("METRONOME_TOKEN", "wrapper-token")
-				wrapperAuth := "Bearer wrapper-token"
-				if mode == "credential refusal" && stage == "plan" {
-					// Secure standalone planning refuses to send without a claim token;
-					// actor-authenticated planning over HTTP sends wrapper credentials.
-					e.url = "http://example.com"
-					t.Setenv("METRONOME_TOKEN", "")
-					wrapperAuth = ""
-				}
-				original := e.http.Transport
-				var reads, closeCalls int
-				e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-					path := req.URL.Path
-					if strings.HasSuffix(path, "/claims") {
-						resp, err := original.RoundTrip(req)
-						if err != nil || resp.StatusCode != 200 {
-							return resp, err
-						}
-						var claim map[string]any
-						if err := json.NewDecoder(resp.Body).Decode(&claim); err != nil {
-							return nil, err
-						}
-						_ = resp.Body.Close()
-						if mode != "credential refusal" || stage != "release" {
-							claim["run_token"] = "run-scoped-token"
-						} else {
-							delete(claim, "run_token")
-						}
-						data, _ := json.Marshal(claim)
-						resp.Body = io.NopCloser(bytes.NewReader(data))
-						resp.ContentLength = int64(len(data))
-						return resp, nil
+	for _, closeReason := range []string{flow.CloseSuperseded, flow.CloseSliceDropped} {
+		for _, stage := range []string{"execute", "plan", "release"} {
+			for _, mode := range []string{"clean", "nonzero", "read fails", "wrong run", "open run", "unknown reason", "invalid artifact", "output error", "flush error", "credential refusal"} {
+				t.Run(closeReason+"/"+stage+"/"+mode, func(t *testing.T) {
+					var e *env
+					switch stage {
+					case "plan":
+						e = newEnv(t)
+						seedPlanning(e)
+					case "release":
+						e = newEnv(t)
+						seedRelease(e)
+					default:
+						e = newBriefEnv(t)
 					}
-					if req.Method == "POST" && strings.HasPrefix(path, "/v1/runs/") && !strings.HasSuffix(path, "/heartbeat") {
-						closeCalls++
-						if strings.HasSuffix(path, "/propose") || strings.HasSuffix(path, "/release-report") {
-							wantAuth := "Bearer run-scoped-token"
+					t.Setenv("TMPDIR", e.dir)
+					e.url = "http://127.0.0.1"
+					t.Setenv("METRONOME_TOKEN", "wrapper-token")
+					wrapperAuth := "Bearer wrapper-token"
+					if mode == "credential refusal" && stage == "plan" {
+						// Secure standalone planning refuses to send without a claim token;
+						// actor-authenticated planning over HTTP sends wrapper credentials.
+						e.url = "http://example.com"
+						t.Setenv("METRONOME_TOKEN", "")
+						wrapperAuth = ""
+					}
+					original := e.http.Transport
+					var reads, closeCalls int
+					e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						path := req.URL.Path
+						if strings.HasSuffix(path, "/claims") {
+							resp, err := original.RoundTrip(req)
+							if err != nil || resp.StatusCode != 200 {
+								return resp, err
+							}
+							var claim map[string]any
+							if err := json.NewDecoder(resp.Body).Decode(&claim); err != nil {
+								return nil, err
+							}
+							_ = resp.Body.Close()
+							if mode != "credential refusal" || stage != "release" {
+								claim["run_token"] = "run-scoped-token"
+							} else {
+								delete(claim, "run_token")
+							}
+							data, _ := json.Marshal(claim)
+							resp.Body = io.NopCloser(bytes.NewReader(data))
+							resp.ContentLength = int64(len(data))
+							return resp, nil
+						}
+						if req.Method == "POST" && strings.HasPrefix(path, "/v1/runs/") && !strings.HasSuffix(path, "/heartbeat") {
+							closeCalls++
+							if strings.HasSuffix(path, "/propose") || strings.HasSuffix(path, "/release-report") {
+								wantAuth := "Bearer run-scoped-token"
+								if mode == "credential refusal" {
+									wantAuth = wrapperAuth
+								}
+								if req.Header.Get("Authorization") != wantAuth {
+									t.Error("report/proposal used unexpected credentials")
+								}
+								return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("unauthorized"))}, nil
+							}
 							if mode == "credential refusal" {
-								wantAuth = wrapperAuth
+								if req.Header.Get("Authorization") != wrapperAuth {
+									t.Error("execute close did not use wrapper credentials")
+								}
+								return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("unauthorized"))}, nil
 							}
-							if req.Header.Get("Authorization") != wantAuth {
-								t.Error("report/proposal used unexpected credentials")
-							}
-							return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("unauthorized"))}, nil
+							return stopResponse(closeReason, strings.Split(path, "/")[3]), nil
 						}
-						if mode == "credential refusal" {
+						if req.Method == "GET" && strings.HasPrefix(path, "/v1/runs/") && len(strings.Split(path, "/")) == 4 {
+							reads++
 							if req.Header.Get("Authorization") != wrapperAuth {
-								t.Error("execute close did not use wrapper credentials")
+								t.Error("run read did not use wrapper credentials")
 							}
-							return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("unauthorized"))}, nil
+							if mode == "read fails" {
+								return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("forbidden"))}, nil
+							}
+							run := flow.Run{ID: strings.Split(path, "/")[3], Closed: true, ClosedReason: closeReason}
+							switch mode {
+							case "wrong run":
+								run.ID = "R999"
+							case "open run":
+								run.Closed = false
+							case "unknown reason":
+								run.ClosedReason = "unknown"
+							}
+							data, _ := json.Marshal(run)
+							return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
 						}
-						return stopResponse(flow.CloseSuperseded, strings.Split(path, "/")[3]), nil
+						return original.RoundTrip(req)
+					})
+					script := `printf example > "$METRONOME_BRANCH_FILE"`
+					switch stage {
+					case "plan":
+						script = `printf '%s' '[{"title":"Example","repo":"acme/app"}]' > "$METRONOME_PLAN_FILE"`
+					case "release":
+						script = `printf '%s' '{"outcome":"released","summary":"Verified","evidence":"https://example.com/release"}' > "$METRONOME_RELEASE_FILE"`
 					}
-					if req.Method == "GET" && strings.HasPrefix(path, "/v1/runs/") && len(strings.Split(path, "/")) == 4 {
-						reads++
-						if req.Header.Get("Authorization") != wrapperAuth {
-							t.Error("run read did not use wrapper credentials")
-						}
-						if mode == "read fails" {
-							return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("forbidden"))}, nil
-						}
-						run := flow.Run{ID: strings.Split(path, "/")[3], Closed: true, ClosedReason: flow.CloseSuperseded}
-						switch mode {
-						case "wrong run":
-							run.ID = "R999"
-						case "open run":
-							run.Closed = false
-						case "unknown reason":
-							run.ClosedReason = "unknown"
-						}
-						data, _ := json.Marshal(run)
-						return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
+					if mode == "nonzero" {
+						script += "; exit 3"
 					}
-					return original.RoundTrip(req)
-				})
-				script := `printf example > "$METRONOME_BRANCH_FILE"`
-				switch stage {
-				case "plan":
-					script = `printf '%s' '[{"title":"Example","repo":"acme/app"}]' > "$METRONOME_PLAN_FILE"`
-				case "release":
-					script = `printf '%s' '{"outcome":"released","summary":"Verified","evidence":"https://example.com/release"}' > "$METRONOME_RELEASE_FILE"`
-				}
-				if mode == "nonzero" {
-					script += "; exit 3"
-				}
-				if mode == "invalid artifact" {
-					script = `printf invalid > "${METRONOME_PLAN_FILE:-${METRONOME_RELEASE_FILE:-$METRONOME_BRANCH_FILE}}"`
+					if mode == "invalid artifact" {
+						script = `printf invalid > "${METRONOME_PLAN_FILE:-${METRONOME_RELEASE_FILE:-$METRONOME_BRANCH_FILE}}"`
+						if stage == "execute" {
+							script = `printf 'first\nsecond' > "$METRONOME_BRANCH_FILE"`
+						}
+					}
+					var output bytes.Buffer
+					var stdout io.Writer = &output
+					if mode == "output error" || mode == "flush error" {
+						stdout = stopErrorWriter{}
+						if mode == "output error" {
+							script += "; printf 'output\\n'"
+						} else {
+							script += "; printf fragment"
+						}
+					}
+					source := new(recordingPR)
+					deps := e.deps()
+					deps.PROpener, deps.GitHub = source, source
+					deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
+					args := []string{"--server", e.url, "--as", "pat", "dispatch", "--runner", "example", "--stage", stage, "--every", "5m", "--max-failures", "1", "--", "sh", "-c", script}
 					if stage == "execute" {
-						script = `printf 'first\nsecond' > "$METRONOME_BRANCH_FILE"`
+						args = append(args[:len(args)-4], append([]string{"--open-pr"}, args[len(args)-4:]...)...)
 					}
-				}
-				var output bytes.Buffer
-				var stdout io.Writer = &output
-				if mode == "output error" || mode == "flush error" {
-					stdout = stopErrorWriter{}
-					if mode == "output error" {
-						script += "; printf 'output\\n'"
-					} else {
-						script += "; printf fragment"
+					code := cli.RunWithDeps(t.Context(), args, stdout, &output, deps)
+					if source.creates != 0 || source.reads != 0 {
+						t.Fatalf("unexpected PR activity: %+v", source)
 					}
-				}
-				deps := e.deps()
-				deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
-				args := []string{"--server", e.url, "--as", "pat", "dispatch", "--runner", "example", "--stage", stage, "--every", "5m", "--max-failures", "1", "--", "sh", "-c", script}
-				code := cli.RunWithDeps(t.Context(), args, stdout, &output, deps)
-				clean := mode == "clean"
-				neutral := strings.Contains(output.String(), "closed by the server (superseded)")
-				if clean != neutral || strings.Contains(output.String(), "; stopped its command") || (clean && code != 0) || (!clean && code != 1) || reads == 0 || closeCalls == 0 {
-					t.Fatalf("code=%d neutral=%v reads=%d closes=%d output=%s", code, neutral, reads, closeCalls, output.String())
-				}
-			})
+					clean := mode == "clean"
+					neutral := strings.Contains(output.String(), "closed by the server ("+closeReason+")")
+					if clean != neutral || strings.Contains(output.String(), "; stopped its command") || (clean && code != 0) || (!clean && code != 1) || reads == 0 || closeCalls == 0 {
+						t.Fatalf("code=%d neutral=%v reads=%d closes=%d output=%s", code, neutral, reads, closeCalls, output.String())
+					}
+				})
+			}
 		}
 	}
 }

@@ -163,6 +163,7 @@ Runners (the connector operations):
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
   submit RUN --branch BRANCH [--replies FILE]  submit work and review replies
       use each brief comment ID at most once; invalid IDs leave the claim open for correction
+  slice drop SLICE_ID [--reason TEXT]  drop a slice and close its active run
   drop RUN                        give the run up; the slice keeps its slots
 
 People:
@@ -537,6 +538,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.ask(ctx, args)
 	case "submit":
 		return a.submit(ctx, args)
+	case "slice":
+		return a.slice(ctx, args)
 	case "drop":
 		return a.runOnly(ctx, args, "drop", "release")
 	case "answer":
@@ -1117,7 +1120,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 			if sl.Workstream != ws.Name {
 				continue
 			}
-			if sl.Status == flow.SliceMerged {
+			if sl.Status == flow.SliceMerged || sl.Status == flow.SliceDropped {
 				continue
 			}
 			pr := "-"
@@ -2530,4 +2533,16 @@ func writeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+func (a *app) slice(ctx context.Context, args []string) error {
+	if len(args) == 0 || args[0] != "drop" {
+		return usagef("usage: slice drop SLICE_ID [--reason TEXT]")
+	}
+	fs := newFlags("slice drop")
+	reason := fs.String("reason", "", "")
+	if err := parse(fs, args[1:], 1); err != nil {
+		return err
+	}
+	return a.post(ctx, "/v1/slices/"+url.PathEscape(fs.Arg(0))+"/drop", api.SliceDropRequest{Reason: *reason})
 }

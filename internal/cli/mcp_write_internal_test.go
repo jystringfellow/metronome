@@ -50,6 +50,7 @@ func TestMCPHeldRunRefusesEveryInboxWrite(t *testing.T) {
 	check(session.startPlan(ctx, request, itemInput{ItemID: "I1"}))
 	check(session.handOff(ctx, request, handOffInput{From: "laptop", To: "cloud"}))
 	check(session.takeBackHandoff(ctx, request, takeBackInput{HandoffID: "H1"}))
+	check(confirmedTool(session, "drop_slice", prepareDropSlice, commitDropSlice)(ctx, request, dropSliceInput{SliceID: "I1.1"}))
 	check(confirmedTool(session, "drop_plan", prepareDropPlan, commitDropPlan)(ctx, request, itemInput{ItemID: "I1"}))
 	check(confirmedTool(session, "sign_off_release", prepareSignoff, commitSignoff)(ctx, request, inboxAskInput{}))
 	check(confirmedTool(session, "merge_pr", session.prepareMerge, session.commitMerge)(ctx, request, mergeInput{}))
@@ -80,6 +81,7 @@ func TestMCPCommitResult(t *testing.T) {
 		{"planning_started", []string{flow.EvPlanStarted, flow.EvPlanProposed, flow.EvFlagRaised}},
 		{"planning_started", []string{flow.EvPlanStarted, flow.EvItemOwnerChanged, flow.EvActionClosed}},
 		{"dropped", []string{flow.EvRunClosed, flow.EvPlanDropped}},
+		{"dropped", []string{flow.EvRunClosed, flow.EvSliceDropped, flow.EvItemDone}},
 		{"sent_back", []string{flow.EvPlanSentBack}},
 		{"owner_changed", []string{flow.EvItemOwnerChanged, flow.EvActionClosed}},
 		{"owner_changed", []string{flow.EvActionClosed, flow.EvItemOwnerChanged}},

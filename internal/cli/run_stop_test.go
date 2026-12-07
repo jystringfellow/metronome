@@ -23,6 +23,7 @@ import (
 func TestHeartbeatCloseReason(t *testing.T) {
 	for _, test := range []struct{ message, want string }{
 		{"run R1 is closed (superseded)", flow.CloseSuperseded},
+		{"run R1 is closed (slice_dropped)", flow.CloseSliceDropped},
 		{"run R1 is closed (released)", flow.CloseReleased},
 		{"run R1 is closed (lease_expired)", flow.CloseLeaseExpired},
 		{"run R1 is closed (submitted)", flow.CloseSubmitted},
@@ -170,23 +171,126 @@ func serverClosureArtifact(stage string) string {
 	}
 }
 
-func closedRunResponse() *http.Response {
-	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"R1","closed":true,"closed_reason":"superseded"}`))}
+func closedRunResponse(reasons ...string) *http.Response {
+	reason := flow.CloseSuperseded
+	if len(reasons) > 0 {
+		reason = reasons[0]
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"id":"R1","closed":true,"closed_reason":"%s"}`, reason)))}
 }
 
-func closedHeartbeatResponse() *http.Response {
-	return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader(`{"code":"conflict","message":"run R1 is closed (superseded)"}`))}
+func closedHeartbeatResponse(reasons ...string) *http.Response {
+	reason := flow.CloseSuperseded
+	if len(reasons) > 0 {
+		reason = reasons[0]
+	}
+	return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"code":"conflict","message":"run R1 is closed (%s)"}`, reason)))}
 }
 
 func TestShutdownZeroExitCannotBeCleanSuperseded(t *testing.T) {
-	for _, stage := range []string{"execute", "plan", "release"} {
-		for _, heartbeat := range []bool{false, true} {
-			for _, invalid := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/heartbeat=%t/invalid=%t", stage, heartbeat, invalid), func(t *testing.T) {
+	for _, reason := range []string{flow.CloseSuperseded, flow.CloseSliceDropped} {
+		for _, stage := range []string{"execute", "plan", "release"} {
+			for _, heartbeat := range []bool{false, true} {
+				for _, invalid := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/heartbeat=%t/invalid=%t", stage, heartbeat, invalid), func(t *testing.T) {
+						ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+						defer cancel()
+						dir := t.TempDir()
+						ready, cleaned := filepath.Join(dir, "ready"), filepath.Join(dir, "cleaned")
+						reaped := make(chan struct{})
+						oldHook := localCommandLifecycle
+						localCommandLifecycle = func(event string) {
+							if event == "waited" {
+								close(reaped)
+							}
+						}
+						t.Cleanup(func() { localCommandLifecycle = oldHook })
+						var closes, reads int
+						client := &http.Client{Transport: diagnosticTransport(func(req *http.Request) (*http.Response, error) {
+							switch {
+							case strings.HasSuffix(req.URL.Path, "/heartbeat"):
+								if err := waitDiagnosticFile(ctx, ready); err != nil {
+									return nil, err
+								}
+								cancel()
+								select {
+								case <-reaped:
+								case <-time.After(3 * time.Second):
+									return nil, errors.New("child did not exit on cancellation")
+								}
+								return closedHeartbeatResponse(reason), nil
+							case req.Method == "GET":
+								reads++
+								return closedRunResponse(reason), nil
+							default:
+								closes++
+								return closedHeartbeatResponse(reason), nil
+							}
+						})}
+						local := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: client}, out: io.Discard, errOut: io.Discard, now: time.Now, wait: waitDelay}
+						script := serverClosureArtifact(stage)
+						if invalid {
+							script = `printf invalid > "${METRONOME_PLAN_FILE:-${METRONOME_RELEASE_FILE:-$METRONOME_BRANCH_FILE}}"`
+							if stage == "execute" {
+								script = `printf 'first\nsecond' > "$METRONOME_BRANCH_FILE"`
+							}
+						}
+						script += `; trap 'touch "$2"; exit 0' TERM; : > "$1"; while :; do sleep 0.01; done`
+						every := time.Hour
+						if heartbeat {
+							every = time.Millisecond
+						}
+						options := runOptions{stage: stage, runner: "example", every: every, args: []string{"sh", "-c", script, "runner", ready, cleaned}}
+						var raw runResult
+						var result finishedRun
+						done := make(chan struct{})
+						go func() {
+							defer close(done)
+							result = local.dispatchRun(ctx, "R1", func(child *app) (runResult, error) {
+								var err error
+								raw, err = child.runClaim(ctx, serverClosureBrief(stage), options)
+								return raw, err
+							})
+						}()
+						defer func() { cancel(); <-done }()
+						if !heartbeat {
+							err := waitDiagnosticFile(ctx, ready)
+							cancel()
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
+						<-done
+						<-reaped
+						if raw.childExitedZero || result.supersededCleanExit || result.stoppedByServer || result.reason != reason || !errors.Is(result.err, exitStatus(143)) {
+							t.Fatalf("raw=%+v finished=%+v", raw, result)
+						}
+						if _, err := os.Stat(cleaned); err != nil {
+							t.Fatal("zero-exit trap did not finish:", err)
+						}
+						wantCloses := 1
+						if heartbeat {
+							wantCloses = 0
+						}
+						if closes != wantCloses || reads == 0 {
+							t.Fatalf("closes=%d reads=%d", closes, reads)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestSupersededRenewalReconciliationReadError(t *testing.T) {
+	for _, reason := range []string{flow.CloseSuperseded, flow.CloseSliceDropped} {
+		for _, stage := range []string{"plan", "release"} {
+			for _, failRead := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/failRead=%t", stage, failRead), func(t *testing.T) {
 					ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 					defer cancel()
 					dir := t.TempDir()
-					ready, cleaned := filepath.Join(dir, "ready"), filepath.Join(dir, "cleaned")
+					ready, exit := filepath.Join(dir, "ready"), filepath.Join(dir, "exit")
 					reaped := make(chan struct{})
 					oldHook := localCommandLifecycle
 					localCommandLifecycle = func(event string) {
@@ -195,75 +299,50 @@ func TestShutdownZeroExitCannotBeCleanSuperseded(t *testing.T) {
 						}
 					}
 					t.Cleanup(func() { localCommandLifecycle = oldHook })
-					var closes, reads int
+					var reads, closes int
 					client := &http.Client{Transport: diagnosticTransport(func(req *http.Request) (*http.Response, error) {
 						switch {
 						case strings.HasSuffix(req.URL.Path, "/heartbeat"):
 							if err := waitDiagnosticFile(ctx, ready); err != nil {
 								return nil, err
 							}
-							cancel()
+							if err := os.WriteFile(exit, nil, 0600); err != nil {
+								return nil, err
+							}
+							// Deliver the conflict only after Wait has reaped an ordinary zero
+							// exit, so the stop cannot own this completion.
 							select {
 							case <-reaped:
 							case <-time.After(3 * time.Second):
-								return nil, errors.New("child did not exit on cancellation")
+								return nil, errors.New("child was not reaped")
 							}
-							return closedHeartbeatResponse(), nil
+							return closedHeartbeatResponse(reason), nil
 						case req.Method == "GET":
 							reads++
-							return closedRunResponse(), nil
+							if failRead && reads == 1 {
+								return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("forbidden"))}, nil
+							}
+							return closedRunResponse(reason), nil
 						default:
 							closes++
-							return closedHeartbeatResponse(), nil
+							return closedHeartbeatResponse(reason), nil
 						}
 					})}
 					local := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: client}, out: io.Discard, errOut: io.Discard, now: time.Now, wait: waitDelay}
-					script := serverClosureArtifact(stage)
-					if invalid {
-						script = `printf invalid > "${METRONOME_PLAN_FILE:-${METRONOME_RELEASE_FILE:-$METRONOME_BRANCH_FILE}}"`
-						if stage == "execute" {
-							script = `printf 'first\nsecond' > "$METRONOME_BRANCH_FILE"`
-						}
-					}
-					script += `; trap 'touch "$2"; exit 0' TERM; : > "$1"; while :; do sleep 0.01; done`
-					every := time.Hour
-					if heartbeat {
-						every = time.Millisecond
-					}
-					options := runOptions{stage: stage, runner: "example", every: every, args: []string{"sh", "-c", script, "runner", ready, cleaned}}
+					script := serverClosureArtifact(stage) + `; : > "$1"; while [ ! -f "$2" ]; do sleep 0.01; done`
+					options := runOptions{stage: stage, runner: "example", every: time.Millisecond, args: []string{"sh", "-c", script, "runner", ready, exit}}
 					var raw runResult
-					var result finishedRun
-					done := make(chan struct{})
-					go func() {
-						defer close(done)
-						result = local.dispatchRun(ctx, "R1", func(child *app) (runResult, error) {
-							var err error
-							raw, err = child.runClaim(ctx, serverClosureBrief(stage), options)
-							return raw, err
-						})
-					}()
-					defer func() { cancel(); <-done }()
-					if !heartbeat {
-						err := waitDiagnosticFile(ctx, ready)
-						cancel()
-						if err != nil {
-							t.Fatal(err)
-						}
-					}
-					<-done
+					result := local.dispatchRun(ctx, "R1", func(child *app) (runResult, error) {
+						var err error
+						raw, err = child.runClaim(ctx, serverClosureBrief(stage), options)
+						return raw, err
+					})
 					<-reaped
-					if raw.childExitedZero || result.supersededCleanExit || result.stoppedByServer || result.reason != flow.CloseSuperseded || !errors.Is(result.err, exitStatus(143)) {
-						t.Fatalf("raw=%+v finished=%+v", raw, result)
+					if !raw.childExitedZero || !raw.supersededClose || result.stoppedByServer || result.supersededCleanExit == failRead || (raw.wrapperErr != nil) != failRead || reads != 2 || closes != 0 {
+						t.Fatalf("reads=%d closes=%d raw=%+v finished=%+v", reads, closes, raw, result)
 					}
-					if _, err := os.Stat(cleaned); err != nil {
-						t.Fatal("zero-exit trap did not finish:", err)
-					}
-					wantCloses := 1
-					if heartbeat {
-						wantCloses = 0
-					}
-					if closes != wantCloses || reads == 0 {
-						t.Fatalf("closes=%d reads=%d", closes, reads)
+					if failRead && !errors.Is(result.err, exitStatus(1)) {
+						t.Fatal(result.err)
 					}
 				})
 			}
@@ -271,155 +350,91 @@ func TestShutdownZeroExitCannotBeCleanSuperseded(t *testing.T) {
 	}
 }
 
-func TestSupersededRenewalReconciliationReadError(t *testing.T) {
-	for _, stage := range []string{"plan", "release"} {
-		for _, failRead := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/failRead=%t", stage, failRead), func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				defer cancel()
-				dir := t.TempDir()
-				ready, exit := filepath.Join(dir, "ready"), filepath.Join(dir, "exit")
-				reaped := make(chan struct{})
-				oldHook := localCommandLifecycle
-				localCommandLifecycle = func(event string) {
-					if event == "waited" {
-						close(reaped)
-					}
-				}
-				t.Cleanup(func() { localCommandLifecycle = oldHook })
-				var reads, closes int
-				client := &http.Client{Transport: diagnosticTransport(func(req *http.Request) (*http.Response, error) {
-					switch {
-					case strings.HasSuffix(req.URL.Path, "/heartbeat"):
-						if err := waitDiagnosticFile(ctx, ready); err != nil {
-							return nil, err
-						}
-						if err := os.WriteFile(exit, nil, 0600); err != nil {
-							return nil, err
-						}
-						// Deliver the conflict only after Wait has reaped an ordinary zero
-						// exit, so the stop cannot own this completion.
-						select {
-						case <-reaped:
-						case <-time.After(3 * time.Second):
-							return nil, errors.New("child was not reaped")
-						}
-						return closedHeartbeatResponse(), nil
-					case req.Method == "GET":
-						reads++
-						if failRead && reads == 1 {
-							return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("forbidden"))}, nil
-						}
-						return closedRunResponse(), nil
-					default:
-						closes++
-						return closedHeartbeatResponse(), nil
-					}
-				})}
-				local := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: client}, out: io.Discard, errOut: io.Discard, now: time.Now, wait: waitDelay}
-				script := serverClosureArtifact(stage) + `; : > "$1"; while [ ! -f "$2" ]; do sleep 0.01; done`
-				options := runOptions{stage: stage, runner: "example", every: time.Millisecond, args: []string{"sh", "-c", script, "runner", ready, exit}}
-				var raw runResult
-				result := local.dispatchRun(ctx, "R1", func(child *app) (runResult, error) {
-					var err error
-					raw, err = child.runClaim(ctx, serverClosureBrief(stage), options)
-					return raw, err
-				})
-				<-reaped
-				if !raw.childExitedZero || !raw.supersededClose || result.stoppedByServer || result.supersededCleanExit == failRead || (raw.wrapperErr != nil) != failRead || reads != 2 || closes != 0 {
-					t.Fatalf("reads=%d closes=%d raw=%+v finished=%+v", reads, closes, raw, result)
-				}
-				if failRead && !errors.Is(result.err, exitStatus(1)) {
-					t.Fatal(result.err)
-				}
-			})
-		}
-	}
-}
-
 // Keep Wait blocked until the stop handler has observed the zombie. A pre-exit
 // marker or Signal(0) cannot prove this ordering.
 func TestQueuedServerStopPreservesUnreapedExit(t *testing.T) {
-	for _, group := range []bool{false, true} {
-		for _, code := range []int{0, 3} {
-			t.Run(fmt.Sprintf("group=%t/code=%d", group, code), func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				defer cancel()
-				dir := t.TempDir()
-				pidFile := filepath.Join(dir, "pid")
-				release := make(chan struct{})
-				var once sync.Once
-				unblock := func() { once.Do(func() { close(release) }) }
-				defer unblock()
-				old := localCommandLifecycle
-				localCommandLifecycle = func(event string) {
-					switch event {
-					case "before wait":
-						select {
-						case <-release:
-						case <-ctx.Done():
+	for _, reason := range []string{flow.CloseSuperseded, flow.CloseSliceDropped} {
+		for _, group := range []bool{false, true} {
+			for _, code := range []int{0, 3} {
+				t.Run(fmt.Sprintf("group=%t/code=%d", group, code), func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+					defer cancel()
+					dir := t.TempDir()
+					pidFile := filepath.Join(dir, "pid")
+					release := make(chan struct{})
+					var once sync.Once
+					unblock := func() { once.Do(func() { close(release) }) }
+					defer unblock()
+					old := localCommandLifecycle
+					localCommandLifecycle = func(event string) {
+						switch event {
+						case "before wait":
+							select {
+							case <-release:
+							case <-ctx.Done():
+							}
+						case "probed":
+							unblock()
 						}
-					case "probed":
-						unblock()
 					}
-				}
-				defer func() { localCommandLifecycle = old }()
-				var observed bool
-				client := &http.Client{Transport: diagnosticTransport(func(req *http.Request) (*http.Response, error) {
-					if strings.HasSuffix(req.URL.Path, "/heartbeat") {
-						if err := waitDiagnosticFile(ctx, pidFile); err != nil {
-							return nil, err
-						}
-						data, err := os.ReadFile(pidFile)
-						if err != nil {
-							return nil, err
-						}
-						var pid int
-						if _, err := fmt.Sscanf(string(data), "%d", &pid); err != nil {
-							return nil, err
-						}
-						for {
-							exited, err := commandExited(pid)
+					defer func() { localCommandLifecycle = old }()
+					var observed bool
+					client := &http.Client{Transport: diagnosticTransport(func(req *http.Request) (*http.Response, error) {
+						if strings.HasSuffix(req.URL.Path, "/heartbeat") {
+							if err := waitDiagnosticFile(ctx, pidFile); err != nil {
+								return nil, err
+							}
+							data, err := os.ReadFile(pidFile)
 							if err != nil {
 								return nil, err
 							}
-							if exited {
-								observed = true
-								return closedHeartbeatResponse(), nil
-							}
-							if err := waitDelay(ctx, time.Millisecond); err != nil {
+							var pid int
+							if _, err := fmt.Sscanf(string(data), "%d", &pid); err != nil {
 								return nil, err
 							}
+							for {
+								exited, err := commandExited(pid)
+								if err != nil {
+									return nil, err
+								}
+								if exited {
+									observed = true
+									return closedHeartbeatResponse(reason), nil
+								}
+								if err := waitDelay(ctx, time.Millisecond); err != nil {
+									return nil, err
+								}
+							}
 						}
+						if req.Method == "GET" {
+							return closedRunResponse(reason), nil
+						}
+						t.Error("unexpected write after server closure:", req.URL.Path)
+						return closedHeartbeatResponse(reason), nil
+					})}
+					local := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: client}, out: io.Discard, errOut: io.Discard, now: time.Now, wait: waitDelay, terminal: func() bool { return false }}
+					options := runOptions{runner: "example", every: time.Millisecond, args: []string{"sh", "-c", serverClosureArtifact("execute") + fmt.Sprintf("; echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exit %d", code), "runner", pidFile}}
+					var raw runResult
+					var err error
+					if group {
+						finished := local.dispatchRun(ctx, "R1", func(child *app) (runResult, error) {
+							raw, err = child.runClaim(ctx, serverClosureBrief("execute"), options)
+							return raw, err
+						})
+						if finished.stoppedByServer || finished.supersededCleanExit != (code == 0) {
+							t.Fatalf("finished=%+v", finished)
+						}
+					} else {
+						raw, err = local.runClaim(ctx, serverClosureBrief("execute"), options)
 					}
-					if req.Method == "GET" {
-						return closedRunResponse(), nil
+					if !observed || raw.stoppedByServer || raw.childExitedZero != (code == 0) {
+						t.Fatalf("observed=%t raw=%+v err=%v", observed, raw, err)
 					}
-					t.Error("unexpected write after server closure:", req.URL.Path)
-					return closedHeartbeatResponse(), nil
-				})}
-				local := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: client}, out: io.Discard, errOut: io.Discard, now: time.Now, wait: waitDelay, terminal: func() bool { return false }}
-				options := runOptions{runner: "example", every: time.Millisecond, args: []string{"sh", "-c", serverClosureArtifact("execute") + fmt.Sprintf("; echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exit %d", code), "runner", pidFile}}
-				var raw runResult
-				var err error
-				if group {
-					finished := local.dispatchRun(ctx, "R1", func(child *app) (runResult, error) {
-						raw, err = child.runClaim(ctx, serverClosureBrief("execute"), options)
-						return raw, err
-					})
-					if finished.stoppedByServer || finished.supersededCleanExit != (code == 0) {
-						t.Fatalf("finished=%+v", finished)
+					if code != 0 && !errors.Is(err, exitStatus(code)) {
+						t.Fatalf("exit=%v, want %d", err, code)
 					}
-				} else {
-					raw, err = local.runClaim(ctx, serverClosureBrief("execute"), options)
-				}
-				if !observed || raw.stoppedByServer || raw.childExitedZero != (code == 0) {
-					t.Fatalf("observed=%t raw=%+v err=%v", observed, raw, err)
-				}
-				if code != 0 && !errors.Is(err, exitStatus(code)) {
-					t.Fatalf("exit=%v, want %d", err, code)
-				}
-			})
+				})
+			}
 		}
 	}
 }
@@ -615,29 +630,31 @@ func TestCommandExitedWhileStopped(t *testing.T) {
 
 // Confirmed closure must not erase an independent error in runner output.
 func TestRejectedClosedSubmitPreservesReplyError(t *testing.T) {
-	replies := filepath.Join(t.TempDir(), "replies.json")
-	if err := os.WriteFile(replies, []byte("invalid"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	var reads, submits int
-	client := &http.Client{Transport: diagnosticTransport(func(req *http.Request) (*http.Response, error) {
-		switch {
-		case req.Method == http.MethodPost && req.URL.Path == "/v1/runs/R1/submit":
-			submits++
-			return closedHeartbeatResponse(), nil
-		case req.Method == http.MethodGet && req.URL.Path == "/v1/runs/R1":
-			reads++
-			return closedRunResponse(), nil
-		default:
-			t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
-			return nil, errors.New("unexpected request")
+	for _, reason := range []string{flow.CloseSuperseded, flow.CloseSliceDropped} {
+		replies := filepath.Join(t.TempDir(), "replies.json")
+		if err := os.WriteFile(replies, []byte("invalid"), 0600); err != nil {
+			t.Fatal(err)
 		}
-	})}
-	a := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: client}, out: io.Discard, errOut: io.Discard, now: time.Now}
-	b := serverClosureBrief("execute")
-	var result runResult
-	err := a.closeAfterExit(t.Context(), b, "example", "example/branch", "", b.Claim.LeaseUntil, nil, &result, "", replies)
-	if err == nil || !strings.Contains(err.Error(), "invalid replies file") || result.supersededClose || result.branch != "" || submits != 1 || reads != 1 {
-		t.Fatalf("err=%v result=%+v submits=%d reads=%d", err, result, submits, reads)
+		var reads, submits int
+		client := &http.Client{Transport: diagnosticTransport(func(req *http.Request) (*http.Response, error) {
+			switch {
+			case req.Method == http.MethodPost && req.URL.Path == "/v1/runs/R1/submit":
+				submits++
+				return closedHeartbeatResponse(reason), nil
+			case req.Method == http.MethodGet && req.URL.Path == "/v1/runs/R1":
+				reads++
+				return closedRunResponse(reason), nil
+			default:
+				t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
+				return nil, errors.New("unexpected request")
+			}
+		})}
+		a := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: client}, out: io.Discard, errOut: io.Discard, now: time.Now}
+		b := serverClosureBrief("execute")
+		var result runResult
+		err := a.closeAfterExit(t.Context(), b, "example", "example/branch", "", b.Claim.LeaseUntil, nil, &result, "", replies)
+		if err == nil || !strings.Contains(err.Error(), "invalid replies file") || result.supersededClose || result.branch != "" || submits != 1 || reads != 1 {
+			t.Fatalf("err=%v result=%+v submits=%d reads=%d", err, result, submits, reads)
+		}
 	}
 }
