@@ -23,8 +23,10 @@ func TestDroppedSliceIsNotTracked(t *testing.T) {
 		{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: "abc", State: PRMerged},
 		{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: "abc", State: PRClosed},
 	} {
-		if actions, notes := Reconcile(sl, snapshot); len(actions) != 0 || len(notes) != 0 {
-			t.Fatal(actions, notes)
+		for _, phase := range []reconcilePhase{phaseAll, phaseLifecycle, phaseVerdicts} {
+			if actions, notes := reconcileInPhase(sl, snapshot, flow.DefaultMergeSettings(), flow.DefaultReviewSettings(), false, phase); len(actions) != 0 || len(notes) != 0 {
+				t.Fatal(phase, actions, notes)
+			}
 		}
 	}
 }

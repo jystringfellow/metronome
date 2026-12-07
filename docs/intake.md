@@ -721,6 +721,19 @@ same event; ask changes follow them.
 {"seq":42,"at":"2026-11-27T10:00:00Z","workstream":"example","item_id":"I3","ref":"acme/app#7","slice_id":"I3.1","transition":"pr_open","from":"submitted","pr":{"repo":"acme/app","number":12,"head":"abc123"},"actor":"github"}
 ```
 
+For example, dropping one slice acknowledges that slice without releasing the parent claim. If the
+remaining work later finishes, a separate item-level `done` transition completes the item:
+
+```json
+{"seq":43,"item_id":"I3","ref":"acme/app#7","slice_id":"I3.1","transition":"slice_dropped"}
+{"seq":51,"item_id":"I3","ref":"acme/app#7","transition":"done","dropped_slices":["I3.1"]}
+```
+
+For compatibility, `"transition":"dropped"` with a nonempty `slice_id` is also a slice drop. An absent
+or empty `slice_id` makes `dropped` an item drop, which retains the publisher's normal status and claim
+release behaviour, even when it shares a sequence with a slice drop. `done.dropped_slices` records the
+explicitly abandoned work; it does not say that those slices merged.
+
 | Field | Meaning |
 | --- | --- |
 | `seq`, `at` | Log sequence and event time (RFC 3339). |

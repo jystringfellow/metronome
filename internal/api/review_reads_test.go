@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"slices"
@@ -33,8 +34,11 @@ func TestReviewReadDroppedSlice(t *testing.T) {
 	if len(getReviewReadBoard(t, client).ReviewReads) != 0 {
 		t.Fatal("dropped slice still has a review note")
 	}
-	if err := client.Post(t.Context(), reviewReadPath, "after", req, nil); flow.CodeOf(err) != flow.CodeConflict {
-		t.Fatal(err)
+	before := eng.LastSeq()
+	err := client.Post(t.Context(), reviewReadPath, "after", req, nil)
+	var status *api.StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusConflict || flow.CodeOf(err) != flow.CodeConflict || eng.LastSeq() != before {
+		t.Fatal(err, eng.LastSeq())
 	}
 }
 
