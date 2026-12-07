@@ -156,10 +156,10 @@ func (a *app) waitLocalCommand(ctx context.Context, cmd *exec.Cmd, signals <-cha
 			// every output descriptor has already closed.
 			tick := time.NewTicker(10 * time.Millisecond)
 			defer tick.Stop()
-			for syscall.Kill(-cmd.Process.Pid, 0) != syscall.ESRCH {
+			for groupAlive(cmd) {
 				select {
 				case <-expired:
-					err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+					err := killGroup(cmd)
 					if err != nil && err != syscall.ESRCH {
 						outcome.err = errors.Join(outcome.err, err)
 					}
@@ -186,7 +186,7 @@ func (a *app) waitLocalCommand(ctx context.Context, cmd *exec.Cmd, signals <-cha
 				return finish(outcome)
 			default:
 			}
-			if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+			if err := probeProcess(cmd); err != nil {
 				if !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
 					signalErr = fmt.Errorf("check command: %w", err)
 					fmt.Fprintf(a.errOut, "metronome run: %v\n", signalErr)

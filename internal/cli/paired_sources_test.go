@@ -76,7 +76,7 @@ func pairedMetronome(args []string) (int, error) {
 			return 0, err
 		}
 		defer lock.Close()
-		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		if err := tryLockShared(lock); err != nil {
 			return 0, appendConnectorLog("overlap", round.Target)
 		}
 	}
@@ -228,7 +228,7 @@ func fakePairedGitHub(args []string) (int, error) {
 				return 0, err
 			}
 			defer lock.Close()
-			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			if err := tryLockExclusive(lock); err != nil {
 				return 0, err
 			}
 			signal.Ignore(syscall.SIGTERM)
@@ -810,7 +810,7 @@ func TestServePairedSources(t *testing.T) {
 		t.Fatal("a publisher wrote to a foreign item")
 	}
 	write("writer-lock", "", 0600)
-	if err := syscall.Mkfifo(filepath.Join(dir, "writer-fifo"), 0600); err != nil {
+	if err := makeTestFifo(filepath.Join(dir, "writer-fifo")); err != nil {
 		t.Fatal(err)
 	}
 	write("include-four", "", 0600)

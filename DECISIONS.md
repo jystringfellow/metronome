@@ -339,6 +339,34 @@ The wording below follows I57.1's acceptance criteria; confirm against the origi
   an authenticating proxy that strips client-supplied `X-Metronome-Actor` and sets the verified actor.
 - Operators own the executable, allowable parameters, execution actor and credentials.
 
+## Agent decision (2026-11-30): building on Windows
+
+- The `metronome` binary builds for Windows, so people on Windows can sign in, read the board and assign
+  work. The credential lock uses `LockFileEx` there and `flock` on Unix, with the same non-blocking retry.
+- Go reports every regular Windows file as `0666` or `0444`, so mode bits cannot show credential privacy
+  there. On Windows the CLI writes each credential file with a protected DACL that grants only the
+  signed-in user, and refuses a file whose DACL allows anyone except that user, `SYSTEM` or
+  `Administrators`. Unix keeps the `0600` check.
+- On Windows `logout` keeps the lock file. Windows cannot delete a file while the held lock handle has
+  it open, and keeping it still serializes sign-ins.
+- Windows cannot send SIGTERM or SIGINT to another process. When `run` or `dispatch` forwards a signal or
+  cancels a child there, it stops the child outright, and the child's own children keep running. Unix
+  behaviour is unchanged.
+- On every platform, once a runner's command exits, `run` waits at most 5 seconds for processes it left
+  holding its output, then stops waiting. A clean exit still counts as success. Before, a leftover process
+  kept `run` waiting and the lease renewing until it exited.
+- `serve` hands its startup secrets to a fresh copy of itself through a pipe and an in-place exec, which
+  Windows does not have. On Windows the handoff always fails, so `serve` refuses to start while its
+  environment holds secrets, as it does on Unix when the handoff fails.
+- A Windows CI job runs `go vet` and the sign-in, lock and output-wait tests natively. Tests that rely on
+  Unix signals, process groups and FIFOs are in `unix`-tagged files.
+
+## Open (2026-11-30): Windows follow-up
+
+- Should `run` and `dispatch` on Windows put the child in a job object so that stopping it also stops
+  everything it started?
+- Should more of the `cli` tests run on Windows? Most start their runners through `sh`.
+
 ## Agent decision (2026-11-30): instance branding
 
 - The optional `branding` block supplies the board's display name, light and dark logos, favicon,
