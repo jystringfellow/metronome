@@ -247,7 +247,22 @@ for chart checks and image upgrades.
   Optional fields are `actor_domain`, `client_id` (required for CLI and device board sign-in), `cli_token` (`access_token`
   by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),
   and `anonymous_reads` (defaults to false). The corresponding `--auth-*` serve flags override file
-  fields; `--auth-scopes` accepts comma-separated values. `board_origin` enables board sign-in and
+  fields; `--auth-scopes` accepts comma-separated values.
+  Instance-file-only `cli_sign_in` accepts `device` or `code`; `cli_code_client_id` selects a
+  separate public code client. Either setting requires `client_id` for device fallback.
+  Client-ID-only configs select device; a code client without an explicit flow selects code;
+  explicit code without a separate client reuses `client_id`. Explicit device with a code client
+  is invalid. Code flow requires `openid` in effective scopes. The code client must contain no
+  spaces or controls and must differ from `board_client_id` (it may equal `client_id` or `audience`).
+  Use a public standard-flow client with PKCE S256 required and loopback redirects on any port;
+  enable the device authorization grant on `client_id` for fallback and `--no-browser`.
+  `idp_hint` and `idp_hint_param` are also instance-file only. Hints cannot be blank or contain
+  controls; parameter names must be non-reserved query names and require a hint. Keycloak issuer
+  paths ending `/realms/<realm>` default to `kc_idp_hint`; other issuers require an explicit name
+  such as `domain_hint`. Both CLI code flow and board redirects forward the hint when set.
+  `/v1/auth/config` exposes CLI flow, effective code client and resolved hints, but no board client.
+  See [CLI sign-in](authentication.md) for fallback triggers, launch boundaries and client setup.
+  `board_origin` enables board sign-in and
   requires `client_id` unless `board_client_id` is set. It must be the exact external HTTPS origin (HTTP only on loopback), with a
   lowercase host and no path, even `/`, query, fragment or user info. Omit default ports (HTTPS 443,
   HTTP 80); other ports must be decimal from 1 to 65535 with no leading zeros. Omit an empty port's

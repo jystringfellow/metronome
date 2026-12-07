@@ -16,6 +16,10 @@ import (
 )
 
 type Auth struct {
+	CLISignIn            string          `json:"cli_sign_in,omitempty"`
+	CLICodeClientID      string          `json:"cli_code_client_id,omitempty"`
+	IDPHint              string          `json:"idp_hint,omitempty"`
+	IDPHintParam         string          `json:"idp_hint_param,omitempty"`
 	Issuer               string          `json:"issuer"`
 	Audience             string          `json:"audience"`
 	ActorClaim           string          `json:"actor_claim"`
@@ -125,6 +129,35 @@ func (a *Auth) Check(issues *validation.Issues) {
 			if add(validation.Path("scopes", index), fmt.Errorf("invalid auth scope")) {
 				return
 			}
+		}
+	}
+	if a.CLISignIn != "" && a.CLISignIn != "device" && a.CLISignIn != "code" && add("cli_sign_in", fmt.Errorf("auth cli_sign_in must be device or code")) {
+		return
+	}
+	if (a.CLISignIn != "" || a.CLICodeClientID != "") && strings.TrimSpace(a.ClientID) == "" && add("client_id", fmt.Errorf("auth CLI sign-in settings require client_id")) {
+		return
+	}
+	if a.CLISignIn == "device" && a.CLICodeClientID != "" && add("cli_code_client_id", fmt.Errorf("auth cli_code_client_id cannot be used with cli_sign_in device")) {
+		return
+	}
+	if (a.CLISignIn == "code" || a.CLICodeClientID != "") && !slices.Contains(a.Scopes, "openid") && add("scopes", fmt.Errorf("auth CLI code sign-in requires the openid scope")) {
+		return
+	}
+	if a.CLICodeClientID != "" {
+		if strings.ContainsFunc(a.CLICodeClientID, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) && add("cli_code_client_id", fmt.Errorf("auth cli_code_client_id must not contain spaces or control characters")) {
+			return
+		}
+		if a.CLICodeClientID == a.BoardClientID && add("cli_code_client_id", fmt.Errorf("auth cli_code_client_id must differ from board_client_id")) {
+			return
+		}
+	}
+	if _, err := oidc.ResolveIDPHintParam(a.Issuer, a.IDPHint, a.IDPHintParam); err != nil {
+		field := "idp_hint_param"
+		if strings.TrimSpace(a.IDPHint) == "" && a.IDPHint != "" || strings.ContainsFunc(a.IDPHint, unicode.IsControl) {
+			field = "idp_hint"
+		}
+		if add(field, err) {
+			return
 		}
 	}
 	if a.BoardClientID != "" {

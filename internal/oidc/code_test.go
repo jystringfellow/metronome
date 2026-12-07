@@ -168,3 +168,58 @@ func TestIDTokenVerifier(t *testing.T) {
 		t.Fatal("unset verifier accepted a token")
 	}
 }
+
+func TestAuthorizeURLCLIAndHints(t *testing.T) {
+	for _, test := range []struct {
+		issuer, hint, param, want string
+		invalid                   bool
+	}{
+		{issuer: "https://issuer.example.com/realms/acme", hint: "example", want: "kc_idp_hint"},
+		{issuer: "https://issuer.example.com/auth/realms/acme", hint: "example", want: "kc_idp_hint"},
+		{issuer: "https://issuer.example.com", hint: "example", param: "domain_hint", want: "domain_hint"},
+		{issuer: "https://issuer.example.com"},
+		{issuer: "https://issuer.example.com", hint: "example", invalid: true},
+		{issuer: "https://issuer.example.com", param: "domain_hint", invalid: true},
+		{issuer: "https://issuer.example.com", hint: " \t", param: "domain_hint", invalid: true},
+		{issuer: "https://issuer.example.com", hint: "example\n", param: "domain_hint", invalid: true},
+	} {
+		for _, offline := range []bool{false, true} {
+			req := oidc.AuthorizeRequest{Scopes: []string{"openid", "offline_access"}, AllowOfflineAccess: offline, IDPHint: test.hint, IDPHintParam: test.param}
+			raw, err := oidc.AuthorizeURL(oidc.Discovery{Issuer: test.issuer, Authorization: "https://issuer.example.com/authorize?tenant=acme"}, req)
+			if (err != nil) != test.invalid {
+				t.Fatalf("unexpected hint validation: %v", err)
+			}
+			if err != nil {
+				continue
+			}
+			u, _ := url.Parse(raw)
+			wantScope := "openid"
+			if offline {
+				wantScope += " offline_access"
+			}
+			q := u.Query()
+			if q.Get("scope") != wantScope || q.Get("tenant") != "acme" {
+				t.Fatal("scope or endpoint fields lost")
+			}
+			if test.want != "" && q.Get(test.want) != test.hint {
+				t.Fatal("hint not forwarded")
+			}
+			if test.want == "" && (q.Has("kc_idp_hint") || q.Has("domain_hint")) {
+				t.Fatal("unexpected hint")
+			}
+		}
+	}
+	for _, param := range []string{"response_type", "response_mode", "client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "prompt", "code_verifier", "client_secret", "STATE", "bad&name"} {
+		if _, err := oidc.ResolveIDPHintParam("https://issuer.example.com", "example", param); err == nil {
+			t.Errorf("accepted reserved or invalid param %s", param)
+		}
+		if _, err := oidc.AuthorizeURL(oidc.Discovery{Issuer: "https://issuer.example.com", Authorization: "https://issuer.example.com/authorize"}, oidc.AuthorizeRequest{IDPHint: "example", IDPHintParam: param}); err == nil {
+			t.Errorf("authorization accepted reserved or invalid hint param %s", param)
+		}
+	}
+	for _, issuer := range []string{"https://issuer.example.com/realms", "https://issuer.example.com/realms/", "https://issuer.example.com/realms/acme/extra"} {
+		if oidc.IsKeycloakIssuer(issuer) {
+			t.Errorf("misidentified Keycloak issuer %s", issuer)
+		}
+	}
+}

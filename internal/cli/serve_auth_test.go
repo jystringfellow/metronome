@@ -68,7 +68,7 @@ func TestServiceAuthBoardOrigin(t *testing.T) {
 	}
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	authFlags(flags)
-	for _, name := range []string{"auth-board-origin", "auth-board-sign-in-timeout", "auth-trusted-proxies", "auth-board-client-id", "auth-board-auto-sign-in"} {
+	for _, name := range []string{"auth-cli-sign-in", "auth-cli-code-client-id", "auth-idp-hint", "auth-idp-hint-param", "auth-board-origin", "auth-board-sign-in-timeout", "auth-trusted-proxies", "auth-board-client-id", "auth-board-auto-sign-in"} {
 		if flags.Lookup(name) != nil {
 			t.Fatalf("%s must only be configurable in the instance file", name)
 		}

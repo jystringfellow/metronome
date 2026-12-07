@@ -30,6 +30,8 @@ type AuthorizeRequest struct {
 	ClientID, RedirectURI, State, Nonce, Challenge string
 	Scopes                                         []string
 	Silent                                         bool
+	AllowOfflineAccess                             bool
+	IDPHint, IDPHintParam                          string
 }
 
 // AuthorizeURL builds an authorization code request with PKCE S256 against the issuer's advertised
@@ -47,9 +49,16 @@ func AuthorizeURL(d Discovery, req AuthorizeRequest) (string, error) {
 	if err != nil {
 		return "", errors.New("issuer does not advertise a usable authorization endpoint")
 	}
+	param, err := ResolveIDPHintParam(d.Issuer, req.IDPHint, req.IDPHintParam)
+	if err != nil {
+		return "", err
+	}
+	if param != "" {
+		query.Set(param, req.IDPHint)
+	}
 	var scopes []string
 	for _, scope := range req.Scopes {
-		if scope != "offline_access" {
+		if scope != "offline_access" || req.AllowOfflineAccess {
 			scopes = append(scopes, scope)
 		}
 	}
@@ -78,8 +87,8 @@ func ExchangeAuthCode(ctx context.Context, tokenEndpoint, clientID, code, redire
 	})
 }
 
-// IDTokenVerifier checks ID tokens issued to the board's browser client. It is deliberately not an
-// Authenticator: an ID token never authenticates API requests.
+// IDTokenVerifier checks ID tokens issued to the supplied code-flow client. It is deliberately not an
+// Authenticator: code-flow verification alone never authenticates an API request.
 type IDTokenVerifier struct {
 	Keys     *KeySet
 	ClientID string
