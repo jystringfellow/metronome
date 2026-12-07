@@ -1,12 +1,15 @@
 package flow_test
 
 import (
+	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func (h *harness) workstream(name string, limits flow.PartialLimits) {
@@ -85,7 +88,7 @@ func TestWorkstreamLimitsAndReplay(t *testing.T) {
 		if s.StageUsage("acme").Review != 1 || s.StageUsage("example").Review != 1 || s.Usage().Review != 2 {
 			t.Fatal("incorrect review usage")
 		}
-		if s.Workstreams["example"].Limits != h.cfg.Limits.Stages() {
+		if s.Workstreams["example"].Limits() != h.cfg.Limits.Stages() {
 			t.Fatal("wrong default limits")
 		}
 	})
@@ -112,7 +115,7 @@ func TestWorkstreamZeroCapacity(t *testing.T) {
 	if h.item("I2").Status != flow.ItemPlanning || h.item("I1").Status != flow.ItemReady {
 		t.Fatal("plan did not skip source")
 	}
-	h.ok(h.eng.ProposePlan(ctx(), "pat", "", "I2", []flow.SliceSpec{{Title: "example", Repo: "acme/app"}}, ""))
+	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I2", []flow.SliceSpec{{Title: "example", Repo: "acme/app"}}, ""))
 	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I2", nil))
 	h.ok(h.eng.SetWorkstreamLimits(ctx(), "pat", "", "source", flow.PartialLimits{Plan: intp(1)}))
 	h.approvedItem("I1", 1)
@@ -120,6 +123,30 @@ func TestWorkstreamZeroCapacity(t *testing.T) {
 	wantCode(t, err, flow.CodeNoCapacity)
 	if claim := h.claim("laptop"); claim.Workstream != "default" {
 		t.Fatalf("claim = %+v", claim)
+	}
+}
+
+func TestConflictReworkClaimUsesFirstPRObservation(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.Limits.Execute, cfg.Limits.Review = 4, 4
+		cfg.WorkstreamDefaults.Merge.LandOlderFirst = new(true)
+	})
+	h.backlog(3)
+	for _, id := range []string{"I1", "I2", "I3"} {
+		h.approvedItem(id, 1)
+	}
+	for index, id := range []string{"I2.1", "I1.1"} {
+		claim, _ := flow.ClaimFrom(h.ok(h.eng.Claim(ctx(), "runner", "", "runner", "", id)))
+		h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "metronome/"+id))
+		h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 40-index, "sha-"+id))
+		h.clock.advance(time.Minute)
+	}
+	h.ok(h.eng.PROpened(ctx(), "github", "", "I2.1", "acme/app", 40, "newer-head"))
+	h.ok(h.eng.PRRework(ctx(), "github", "", "I1.1", "sha-I1.1", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
+	h.clock.advance(time.Minute)
+	h.ok(h.eng.PRRework(ctx(), "github", "", "I2.1", "newer-head", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
+	if claim := h.claim("runner"); claim.SliceID != "I2.1" {
+		t.Fatal(claim)
 	}
 }
 
@@ -189,7 +216,7 @@ func TestWorkstreamLegacyReplay(t *testing.T) {
 		if s.Runs["R1"].RunAs != "" {
 			t.Fatal("legacy claim acquired a run identity")
 		}
-		if len(s.Workstreams) != 1 || s.Workstreams["default"].Limits != h.cfg.Limits.Stages() || s.Items["I1"].Workstream != "default" || s.Slices["I1.1"].Workstream != "default" {
+		if len(s.Workstreams) != 1 || s.Workstreams["default"].Limits() != h.cfg.Limits.Stages() || s.Items["I1"].Workstream != "default" || s.Slices["I1.1"].Workstream != "default" {
 			t.Fatal("legacy workstream replay failed")
 		}
 	})
@@ -228,12 +255,12 @@ func TestWorkstreamRunAs(t *testing.T) {
 	h := newHarness(t, nil)
 	h.workstream("example", flow.PartialLimits{})
 	set := func(ws, value string) flow.Result {
-		return h.ok(h.eng.SetRunAs(ctx(), "pat", "", ws, value))
+		return h.ok(h.eng.SetRunAs(ctx(), "operator", "", ws, value))
 	}
-	_, err := h.eng.SetRunAs(ctx(), "pat", "", "missing", "")
+	_, err := h.eng.SetRunAs(ctx(), "operator", "", "missing", "")
 	wantCode(t, err, flow.CodeNotFound)
 	for _, invalid := range []string{"a\x00b", "a\nb", " space", "space\u00a0", "\xff", strings.Repeat("é", 129)} {
-		_, err := h.eng.SetRunAs(ctx(), "pat", "", "example", invalid)
+		_, err := h.eng.SetRunAs(ctx(), "operator", "", "example", invalid)
 		wantCode(t, err, flow.CodeInvalid)
 	}
 	const identity = "Acme:team one"
@@ -265,4 +292,158 @@ func TestWorkstreamRunAs(t *testing.T) {
 			t.Fatal("run identities changed on replay")
 		}
 	})
+}
+
+func TestWorkstreamSettingsRequireManagement(t *testing.T) {
+	ignore, quiet := "ignore", 120
+	for _, test := range []struct {
+		name, event string
+		set         func(context.Context, *flow.Engine, string, string, string) (flow.Result, error)
+	}{
+		{"limits", flow.EvWorkstreamLimitsSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetWorkstreamLimits(c, actor, id, ws, flow.PartialLimits{Execute: intp(9)})
+		}},
+		{"adopt label", flow.EvWorkstreamAdoptLabelSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetAdoptLabel(c, actor, id, ws, ws+"-adopt")
+		}},
+		{"run as", flow.EvWorkstreamRunAsSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetRunAs(c, actor, id, ws, "svc-example")
+		}},
+		{"merge", flow.EvWorkstreamMergeSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetMergeSettings(c, actor, id, ws, flow.PartialMergeSettings{OnBehind: &ignore})
+		}},
+		{"repos", flow.EvWorkstreamReposSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetWorkstreamRepos(c, actor, id, ws, []string{"acme/app"})
+		}},
+		{"groups", flow.EvWorkstreamGroupsSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetWorkstreamGroups(c, actor, id, ws, []string{"platform"})
+		}},
+		{"release", flow.EvWorkstreamReleaseSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetReleaseSettings(c, actor, id, ws, flow.ReleaseSettings{ClaimTiers: "all"})
+		}},
+		{"review", flow.EvWorkstreamReviewSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
+			return e.SetReviewSettings(c, actor, id, ws, flow.PartialReviewSettings{QuietSeconds: &quiet})
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.workstream("example", flow.PartialLimits{})
+			h.ok(h.eng.CreateWorkstream(ctx(), "lee", "", "team", flow.PartialLimits{}))
+			events := func() int {
+				t.Helper()
+				log, err := h.store.Load(ctx())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(log)
+			}
+			refuse := func(c context.Context, actor, id string) {
+				t.Helper()
+				before := events()
+				_, err := test.set(c, h.eng, actor, id, "example")
+				wantCode(t, err, flow.CodeForbidden)
+				if events() != before {
+					t.Fatal("refusal changed the event log")
+				}
+			}
+			runGrant := flow.WithRunGrant(ctx(), flow.RunGrant{RunID: "R1"})
+			refuse(ctx(), "other", "")
+			refuse(ctx(), "lee", "")
+			refuse(runGrant, "pat", "")
+			refuse(runGrant, "operator", "")
+			refuse(flow.WithInstanceConfig(runGrant), "other", "")
+
+			wantEventTypes(t, h.ok(test.set(ctx(), h.eng, "pat", "settings", "example")), test.event)
+			if !h.ok(test.set(ctx(), h.eng, "pat", "settings", "example")).Duplicate {
+				t.Fatal("owner retry is not a duplicate")
+			}
+			refuse(ctx(), "other", "settings")
+			_, err := h.eng.StartPlan(ctx(), "pat", "settings", "", "")
+			wantCode(t, err, flow.CodeForbidden)
+			_, err = h.eng.TickRequest(ctx(), "settings")
+			wantCode(t, err, flow.CodeForbidden)
+			_, err = test.set(ctx(), h.eng, "lee", "settings", "team")
+			wantCode(t, err, flow.CodeForbidden)
+
+			synced := h.ok(h.eng.SyncBacklog(ctx(), "lee", "sync", "team", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "lee"}}))
+			before := events()
+			replayed := h.ok(test.set(ctx(), h.eng, "lee", "sync", "team"))
+			if !replayed.Duplicate || !reflect.DeepEqual(replayed.Events, synced.Events) || events() != before {
+				t.Fatalf("a non-management request ID applied settings: %+v", replayed)
+			}
+
+			wantEventTypes(t, h.ok(test.set(ctx(), h.eng, "operator", "", "team")), test.event)
+			wantEventTypes(t, h.ok(test.set(flow.WithInstanceConfig(ctx()), h.eng, "other", "", "default")), test.event)
+		})
+	}
+}
+
+func TestWorkstreamGroups(t *testing.T) {
+	h := newHarness(t, nil)
+	h.workstream("example", flow.PartialLimits{})
+
+	res := h.ok(h.eng.SetWorkstreamGroups(ctx(), "pat", "", "example", []string{"Platform", "pat", "platform", "core.team-1"}))
+	wantEventTypes(t, res, flow.EvWorkstreamGroupsSet)
+
+	want := []string{"core.team-1", "pat", "platform"}
+	var got []string
+	h.eng.View(func(s *flow.State) {
+		for _, view := range s.WorkstreamViews() {
+			if view.Name == "example" {
+				got = view.Groups
+			}
+		}
+	})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("groups: got %v, want %v", got, want)
+	}
+
+	if res := h.ok(h.eng.SetWorkstreamGroups(ctx(), "pat", "", "example", []string{"platform", "pat", "core.team-1"})); len(res.Events) != 0 {
+		t.Fatalf("expected no event when groups unchanged, got %+v", res.Events)
+	}
+
+	for _, invalid := range [][]string{
+		{""},
+		{" bad"},
+		{"has space"},
+		{"-leading"},
+		{"a/b"},
+		{strings.Repeat("a", 65)},
+	} {
+		_, err := h.eng.SetWorkstreamGroups(ctx(), "pat", "", "example", invalid)
+		wantCode(t, err, flow.CodeInvalid)
+	}
+	tooMany := make([]string, 51)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("g%d", i)
+	}
+	_, err := h.eng.SetWorkstreamGroups(ctx(), "pat", "", "example", tooMany)
+	wantCode(t, err, flow.CodeInvalid)
+
+	replayed, err := flow.NewEngine(ctx(), flow.DefaultConfig(), h.store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed.View(func(s *flow.State) {
+		if !reflect.DeepEqual(s.Workstreams["example"].Groups, want) {
+			t.Fatalf("replayed groups: got %v, want %v", s.Workstreams["example"].Groups, want)
+		}
+	})
+
+	wantEventTypes(t, h.ok(h.eng.SetWorkstreamGroups(ctx(), "pat", "", "example", nil)), flow.EvWorkstreamGroupsSet)
+	h.eng.View(func(s *flow.State) {
+		if len(s.Workstreams["example"].Groups) != 0 {
+			t.Fatalf("expected cleared groups, got %v", s.Workstreams["example"].Groups)
+		}
+	})
+
+	badStore := store.NewMemory()
+	if _, err := badStore.Append(ctx(), []flow.Event{
+		{ID: "bad-groups", Type: flow.EvWorkstreamGroupsSet, Data: []byte(`{"workstream":"default","groups":["bad/group"]}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flow.NewEngine(ctx(), flow.DefaultConfig(), badStore, nil); flow.CodeOf(err) != flow.CodeInvalid {
+		t.Fatalf("expected invalid error replaying malformed groups, got %v", err)
+	}
 }

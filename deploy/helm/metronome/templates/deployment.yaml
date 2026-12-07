@@ -1,4 +1,5 @@
 {{- include "metronome.validate" . -}}
+{{- $secretFiles := (include "metronome.secretFiles" . | fromYaml).files -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,8 +8,17 @@ metadata:
     {{- include "metronome.labels" . | nindent 4 }}
 spec:
   replicas: 1
+  {{- if .Values.standby.enabled }}
+  minReadySeconds: {{ .Values.standby.minReadySeconds }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  {{- else }}
   strategy:
     type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "metronome.selectorLabels" . | nindent 6 }}
@@ -46,18 +56,34 @@ spec:
             - --db
             - /data/metronome.db
             {{- end }}
+            {{- if $secretFiles }}
+            - --secret-files-only
+            {{- range $secretFiles }}
+            - --secret-file
+            - {{ .name | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.standby.enabled }}
+            - --standby
+            - --standby-hold
+            - {{ .Values.standby.hold | quote }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 7340
           env:
             - name: METRONOME_ACTOR
               value: {{ .Values.actor | quote }}
-            {{- if eq .Values.database.type "postgres" }}
+            {{- if and (eq .Values.database.type "postgres") (not $secretFiles) }}
             - name: METRONOME_DB
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.database.postgres.existingSecret | quote }}
                   key: {{ .Values.database.postgres.key | quote }}
+            {{- end }}
+            {{- range $secretFiles }}
+            - name: {{ printf "%s_FILE" .name | quote }}
+              value: {{ printf "/run/metronome/secrets/%s" .name | quote }}
             {{- end }}
             {{- with .Values.secretEnv }}
             {{- include "metronome.secretEnv" . | nindent 12 }}
@@ -83,6 +109,11 @@ spec:
           readinessProbe:
             {{- toYaml .Values.probes.readiness | nindent 12 }}
           volumeMounts:
+            {{- if $secretFiles }}
+            - name: secret-files
+              mountPath: /run/metronome/secrets
+              readOnly: true
+            {{- end }}
             - name: config
               mountPath: /etc/metronome
               readOnly: true
@@ -126,6 +157,19 @@ spec:
             {{- toYaml .Values.authProxy.resources | nindent 12 }}
         {{- end }}
       volumes:
+        {{- if $secretFiles }}
+        - name: secret-files
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- range $secretFiles }}
+              - secret:
+                  name: {{ .secretName | quote }}
+                  items:
+                    - key: {{ .key | quote }}
+                      path: {{ .name | quote }}
+              {{- end }}
+        {{- end }}
         - name: config
           configMap:
             name: {{ include "metronome.fullname" . }}-config

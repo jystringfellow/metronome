@@ -33,12 +33,116 @@ type harness struct {
 func newHarness(t *testing.T, tweak func(*flow.Config)) *harness {
 	t.Helper()
 	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	cfg.CriteriaSyncActor = "github"
 	if tweak != nil {
 		tweak(&cfg)
 	}
 	h := &harness{t: t, clock: newClock(), store: store.NewMemory(), cfg: cfg}
 	h.eng = h.reload()
 	return h
+}
+
+func TestClaimPinsPushRepository(t *testing.T) {
+	for _, fork := range []string{"", "example/app"} {
+		for _, reworkFork := range []string{"", "team/app"} {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			if h.slice("I1.1").PushRepo != "" {
+				t.Fatal("slice pinned before claim")
+			}
+			if fork != "" {
+				h.cfg.Forks = map[string]string{"acme/app": fork}
+			}
+			h.eng = h.reload()
+			claim := h.claim("runner")
+			want := fork
+			if want == "" {
+				want = "acme/app"
+			}
+			if got := h.slice(claim.SliceID).PushRepo; got != want {
+				t.Fatalf("push repo = %q; want %q", got, want)
+			}
+			for _, event := range h.eng.EventsAfter(0, 100) {
+				if event.Type == flow.EvSliceClaimed {
+					var payload map[string]any
+					if err := json.Unmarshal(event.Data, &payload); err != nil || payload["push_repo"] != want {
+						t.Fatal(payload, err)
+					}
+				}
+			}
+			h.cfg.Forks = nil
+			h.eng = h.reload()
+			if h.slice(claim.SliceID).PushRepo != want {
+				t.Fatal("pin lost without config")
+			}
+			h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "topic"))
+			h.ok(h.eng.PROpened(ctx(), "github", "", claim.SliceID, "acme/app", 7, "abc"))
+			h.ok(h.eng.ChecksCompleted(ctx(), "github", "", claim.SliceID, "abc", false))
+			h.cfg.Forks = nil
+			if reworkFork != "" {
+				h.cfg.Forks = map[string]string{"acme/app": reworkFork}
+			}
+			h.eng = h.reload()
+			if got := h.slice(claim.SliceID).PushRepo; got != want {
+				t.Fatalf("replayed push repo = %q; want %q", got, want)
+			}
+			next := h.claim("runner")
+			if got := h.slice(next.SliceID).PushRepo; got != want {
+				t.Fatalf("rework push repo = %q; want %q", got, want)
+			}
+			for _, event := range h.eng.EventsAfter(0, 100) {
+				if event.Type == flow.EvSliceClaimed {
+					var payload map[string]any
+					if err := json.Unmarshal(event.Data, &payload); err != nil || payload["push_repo"] != want {
+						t.Fatal(payload, err)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestHistoricalPushRepoReplay(t *testing.T) {
+	for _, adopted := range []bool{false, true} {
+		h := newHarness(t, nil)
+		if adopted {
+			h.ok(h.eng.AdoptPR(ctx(), "github", "", adoption()))
+		} else {
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			h.claim("runner")
+		}
+		events, err := h.store.Load(ctx())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, event := range events {
+			if event.Type != flow.EvSliceClaimed && event.Type != flow.EvPRAdopted {
+				continue
+			}
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(event.Data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			delete(payload, "push_repo")
+			delete(payload, "head_repo")
+			events[index].Data, err = json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.store = store.NewMemory()
+		if _, err := h.store.Append(ctx(), events); err != nil {
+			t.Fatal(err)
+		}
+		h.cfg.Forks = map[string]string{"acme/app": "example/app"}
+		h.eng = h.reload()
+		if got := h.slice("I1.1").PushRepo; got != "acme/app" {
+			t.Fatal(got)
+		}
+	}
 }
 
 func (h *harness) reload() *flow.Engine {
@@ -488,6 +592,87 @@ func TestReworkFixedReturnsToReviewAndReplays(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReworkFixedOnAGreenRerunOfTheFailedHead(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("laptop").SliceID
+	h.toReview(id)
+	head := h.slice(id).PR.HeadSHA
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
+	before := h.slice(id)
+	if before.Status != flow.SliceStalled || before.ReworkReason != flow.ResumeChecksFailed || before.FailedHead != head || before.PR.CommandsFrom.IsZero() {
+		t.Fatalf("slice before rerun = %+v, PR = %+v", before, before.PR)
+	}
+	commandsFrom, headSeenAt := before.PR.CommandsFrom, before.PR.HeadSeenAt
+	h.clock.advance(time.Minute)
+	result := h.ok(h.eng.ReworkFixed(ctx(), "github", "fixed", id, "acme/app", 10, head, ""))
+	if len(result.Events) != 2 || result.Events[0].Type != flow.EvChecksCompleted || result.Events[1].Type != flow.EvReworkFixed {
+		t.Fatal(result)
+	}
+	var checks struct {
+		HeadSHA string `json:"head_sha"`
+		Success bool   `json:"success"`
+	}
+	if err := json.Unmarshal(result.Events[0].Data, &checks); err != nil || checks.HeadSHA != head || !checks.Success {
+		t.Fatalf("checks = %+v, decode error = %v", checks, err)
+	}
+	sl := h.slice(id)
+	if sl.Status != flow.SliceInReview || !sl.HoldsReview || sl.HoldsExecute || sl.Rework || sl.Resume != "" || sl.ReworkReason != "" || sl.FailedHead != "" ||
+		sl.PR.HeadSHA != head || !sl.PR.ChecksGreen || !sl.PR.ChecksRecorded || sl.PR.CommandsFrom != commandsFrom || sl.PR.HeadSeenAt != headSeenAt {
+		t.Fatalf("slice after rerun = %+v, PR = %+v", sl, sl.PR)
+	}
+	h.eng = h.reload()
+	if !reflect.DeepEqual(h.slice(id), sl) {
+		t.Fatal("replayed state differs", h.slice(id))
+	}
+}
+
+func TestReworkFixedOnTheFailedHeadDoesNotReapplyAnOldChangeRequest(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("laptop").SliceID
+	h.toReview(id)
+	requestID := "github:I1.1:acme/app#10:review:r1"
+	h.ok(h.eng.PRChangesRequested(ctx(), "github", requestID, id, "rev"))
+	h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 10, "ccc", "sam"))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "ccc", false))
+	h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 10, "ccc", ""))
+	before, count := h.slice(id), len(h.eng.EventsAfter(0, 0))
+	result := h.ok(h.eng.PRChangesRequested(ctx(), "github", requestID, id, "rev"))
+	if !result.Duplicate || !reflect.DeepEqual(h.slice(id), before) || len(h.eng.EventsAfter(0, 0)) != count {
+		t.Fatalf("repeated review changed the slice: %+v, result = %+v", h.slice(id), result)
+	}
+}
+
+func TestReworkFixedOnTheRecordedHeadRefusesInvalidRequests(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("laptop").SliceID
+	h.toReview(id)
+	refuse := func(head, by, message string) {
+		t.Helper()
+		before, count := h.slice(id), len(h.eng.EventsAfter(0, 0))
+		_, err := h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 10, head, by)
+		wantCode(t, err, flow.CodeConflict)
+		if !strings.Contains(err.Error(), message) || !reflect.DeepEqual(h.slice(id), before) || len(h.eng.EventsAfter(0, 0)) != count {
+			t.Fatalf("refused request changed the slice or gave the wrong error: %+v, error = %v", h.slice(id), err)
+		}
+	}
+	h.ok(h.eng.PRChangesRequested(ctx(), "github", "", id, "rev"))
+	refuse(h.slice(id).PR.HeadSHA, "", "sent back for rework")
+	h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 10, "bbb", "sam"))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "bbb", false))
+	if sl := h.slice(id); sl.Status != flow.SliceStalled || sl.ReworkReason != flow.ResumeChecksFailed || sl.FailedHead != "bbb" {
+		t.Fatal(sl)
+	}
+	refuse("bbb", "sam", "nothing was pushed")
+	h.newHead(id, "ccc")
+	refuse("ccc", "", "sent back for rework")
 }
 
 func TestReworkFixedRefusesInvalidRequests(t *testing.T) {
@@ -994,6 +1179,91 @@ func TestRunTokenReplayReissueAndLease(t *testing.T) {
 	}
 }
 
+func TestSubmitTimeUpdatesOnResubmitAndReplays(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.claim("runner")
+	sliceID := claim.SliceID
+	if got := h.slice(sliceID).SubmittedAt; !got.IsZero() {
+		t.Fatal(got)
+	}
+	submit := func(claim flow.Claim) {
+		t.Helper()
+		h.clock.advance(time.Minute)
+		result := h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "topic"))
+		wantEventTypes(t, result, flow.EvRunClosed)
+		want := result.Events[0].At
+		if got := h.slice(sliceID).SubmittedAt; !got.Equal(want) || !got.Equal(h.clock.Now()) {
+			t.Fatalf("submitted at %s, want %s", got, want)
+		}
+		h.eng = h.reload()
+		if got := h.slice(sliceID).SubmittedAt; !got.Equal(want) {
+			t.Fatalf("replayed submission at %s, want %s", got, want)
+		}
+	}
+	submit(claim)
+	h.ok(h.eng.PROpened(ctx(), "github", "", sliceID, "acme/app", 10, "abc"))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", sliceID, "abc", false))
+	submit(h.claim("runner"))
+}
+
+func TestPRCommandFloor(t *testing.T) {
+	for _, scenario := range []string{"new head", "rework fixed", "legacy replay"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			claim := h.claim("runner")
+			id := claim.SliceID
+			h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "metronome/"+id))
+			submitted := h.slice(id).SubmittedAt
+			h.clock.advance(time.Minute)
+			opened := h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 10, "abc"))
+			wantEventTypes(t, opened, flow.EvPROpened)
+			before := h.slice(id)
+			if submitted.IsZero() || !before.PR.CommandsFrom.Equal(submitted) {
+				t.Fatalf("command floor = %s, want %s", before.PR.CommandsFrom, submitted)
+			}
+			h.eng = h.reload()
+			if !reflect.DeepEqual(before, h.slice(id)) {
+				t.Fatal("new event replay changed slice", h.slice(id))
+			}
+			if scenario == "legacy replay" {
+				events, err := h.store.Load(ctx())
+				if err != nil {
+					t.Fatal(err)
+				}
+				events[len(events)-1].Data = json.RawMessage(`{"slice_id":"I1.1","repo":"acme/app","number":10,"head_sha":"abc"}`)
+				h.store = store.NewMemory()
+				if _, err := h.store.Append(ctx(), events); err != nil {
+					t.Fatal(err)
+				}
+				h.eng = h.reload()
+				before.PR.CommandsFrom = time.Time{}
+				if !reflect.DeepEqual(before, h.slice(id)) {
+					t.Fatal("legacy event replay changed slice", h.slice(id))
+				}
+				return
+			}
+			if scenario == "rework fixed" {
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "abc", false))
+				if got := h.slice(id).PR.CommandsFrom; !got.Equal(submitted) {
+					t.Fatal(got)
+				}
+				h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, "acme/app", 10, "def", "pat"))
+			} else {
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "abc", true))
+				h.ok(h.eng.ReadyForReview(ctx(), "github", "", id))
+				h.newHead(id, "def")
+			}
+			if pr := h.slice(id).PR; !pr.CommandsFrom.IsZero() || pr.HeadSHA != "def" {
+				t.Fatal(pr)
+			}
+		})
+	}
+}
+
 func TestSubmitRejectsRunTokenBranches(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
@@ -1084,8 +1354,8 @@ func TestClaimHistoryIsRebuiltFromTheEventLog(t *testing.T) {
 	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", second.SliceID, "abc123", false))
 	third := h.claim("cloud")
 	want := flow.SliceHistory{Reason: flow.ResumeChecksFailed, Rework: true, ReworkReason: flow.ResumeChecksFailed,
-		ReviewComments: []flow.ReviewComment{},
-		FailedHead:     "abc123", PreviousRun: second.RunID, Branch: "metronome/I1.1",
+		ReviewComments: []flow.ReviewComment{}, ReviewCommands: []flow.HistoryCommand{},
+		FailedHead: "abc123", PreviousRun: second.RunID, Branch: "metronome/I1.1",
 		PR:   &flow.HistoryPR{Repo: "acme/app", Number: 7, HeadSHA: "abc123"},
 		Asks: []flow.HistoryAsk{{ID: "F2", Type: flow.AskAnswer, Question: "CSV or JSON?", Answer: "CSV", AnsweredBy: "pat", AnsweredAt: h.clock.Now()}}}
 	if history := h.history(third.RunID); !reflect.DeepEqual(history, want) {
@@ -1149,7 +1419,7 @@ func TestAMergeIsRefusedWhileTheSliceIsBeingReworked(t *testing.T) {
 	c := h.claim("laptop")
 	h.toReview(c.SliceID)
 	h.ok(h.eng.PRChangesRequested(ctx(), "github", "", c.SliceID, "rev"))
-	_, err := h.eng.PRMerged(ctx(), "github", "", c.SliceID, "pat")
+	_, err := h.eng.PRMerged(ctx(), "github", "missing-identity", c.SliceID, "pat")
 	wantCode(t, err, flow.CodeConflict)
 }
 
@@ -1362,9 +1632,45 @@ func TestMergeReadinessNeedsAllApprovalsAndReleaseSlot(t *testing.T) {
 		t.Fatal(got)
 	}
 	one := 1
-	h.ok(h.eng.SetWorkstreamLimits(ctx(), "pat", "", "default", flow.PartialLimits{Release: &one}))
+	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Release: &one}))
 	if got := open(); len(got.Events) != 1 || got.Events[0].Type != flow.EvFlagRaised {
 		t.Fatal(got)
+	}
+}
+
+func TestMergeReadinessReleasePolicy(t *testing.T) {
+	for _, test := range []struct {
+		name, atApproval, atReadiness string
+		wantAsk                       bool
+	}{
+		{name: "no release", atApproval: "none", atReadiness: "none", wantAsk: true},
+		{name: "awaiting under 2_and_3", atApproval: "2_and_3", atReadiness: "2_and_3"},
+		{name: "awaiting under all", atApproval: "all", atReadiness: "all"},
+		{name: "still awaiting after none", atApproval: "2_and_3", atReadiness: "none"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, func(cfg *flow.Config) { cfg.Limits.Release = 0 })
+			h.setReleasePolicy(test.atApproval)
+			h.backlog(1)
+			h.approvedItem("I1", 2)
+			first := h.claimAndApprove()
+			h.claimAndApprove()
+			h.setReleasePolicy(test.atReadiness)
+			if !test.wantAsk && h.item("I1").Status != flow.ItemAwaitingRelease {
+				t.Fatal(h.item("I1"))
+			}
+			result := h.ok(h.eng.MergeReadiness(ctx(), "github", "", first, "acme/app", 10, "sha-"+first, "", true, ""))
+			if test.wantAsk {
+				h.eng.View(func(s *flow.State) {
+					ask := s.SliceView(first).MergeAsk
+					if ask == nil || ask.Ask != flow.AskMerge || !strings.Contains(ask.Question, "ready to merge") {
+						t.Fatal(ask, result)
+					}
+				})
+			} else if len(result.Events) != 0 {
+				t.Fatal(result)
+			}
+		})
 	}
 }
 
@@ -1400,7 +1706,7 @@ func TestMergeAskIsAutomaticAndNotReworkHistory(t *testing.T) {
 			}
 		}
 	})
-	h.ok(h.eng.PRRework(ctx(), "github", "", first, "new-head", flow.ResumeConflictsWithBase, ""))
+	h.ok(h.eng.PRRework(ctx(), "github", "", first, "new-head", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
 	if claim := h.claim("runner"); claim.SliceID != first || len(h.history(claim.RunID).Asks) != 0 {
 		t.Fatalf("rework claim = %+v, history = %+v", claim, h.history(claim.RunID))
 	}

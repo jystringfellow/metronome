@@ -1,9 +1,66 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
+
+func TestServeRedactsSlackTokensAlongsideFileSecretWithoutChangingEnvironment(t *testing.T) {
+	const token = "slack-token-sentinel"
+	const appToken = "slack"
+	const fileToken = "example-file-secret"
+	clearSecretTestEnv(t)
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", token)
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", appToken)
+	writeSecretTestFile(t, "GH_TOKEN", fileToken)
+	var logs bytes.Buffer
+	app := &app{errOut: &logs, now: time.Now, auth: &appAuth{getenv: func(string) string { return "" }}}
+	if err := app.dispatch(t.Context(), "serve", []string{"--secret-file", "GH_TOKEN", "--config", filepath.Join(t.TempDir(), "missing.json")}); err == nil || !strings.Contains(err.Error(), "missing.json") {
+		t.Fatal("serve unexpectedly accepted a missing configuration file")
+	}
+	if os.Getenv("METRONOME_SLACK_BOT_TOKEN") != token || slices.Contains(app.inheritedEnviron(), "METRONOME_SLACK_BOT_TOKEN="+token) {
+		t.Fatal("serve changed its host environment or exposed the Slack token to children")
+	}
+	if os.Getenv("METRONOME_SLACK_APP_TOKEN") != appToken || slices.Contains(app.inheritedEnviron(), "METRONOME_SLACK_APP_TOKEN="+appToken) {
+		t.Fatal("serve changed its host environment or exposed the Slack app token to children")
+	}
+	health := supervise.NewHealth(time.Now, app.redact)
+	supervise.Run(t.Context(), []supervise.Loop{{
+		Name: "example", Redact: app.redact, Every: time.Minute,
+		Round: func(context.Context) error {
+			return errors.New("diagnostic: " + token + "/" + appToken + "/" + fileToken)
+		},
+	}}, supervise.Options{
+		Health: health, Err: &logs,
+		Wait: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	report, err := json.Marshal(health.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range []string{string(report), logs.String()} {
+		if strings.Contains(result, token) || strings.Contains(result, appToken) || strings.Contains(result, fileToken) ||
+			!strings.Contains(result, "diagnostic: [redacted]/[redacted]/[redacted]") {
+			t.Fatal("supervised health or log did not redact the Slack and file tokens")
+		}
+	}
+}
+
+func TestRedactSecretsDoesNotRewriteItsOwnMarker(t *testing.T) {
+	if got := redactSecrets("example-bot-token and redact", []string{"example-bot-token", "redact"}); got != "[redacted] and [redacted]" {
+		t.Fatalf("redaction rewrote its marker: %q", got)
+	}
+}
 
 func TestEnvironmentSecretsAreRedacted(t *testing.T) {
 	key := "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----"

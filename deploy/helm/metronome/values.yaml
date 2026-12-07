@@ -12,6 +12,7 @@ database:
   postgres:
     existingSecret: ""
     key: url
+    asFile: false
   sqlite:
     persistence:
       existingClaim: ""
@@ -19,6 +20,14 @@ database:
       storageClassName: ""
       accessModes: [ReadWriteOnce]
       annotations: {}
+# PostgreSQL only; upgrade to a handoff-capable image before enabling.
+standby:
+  enabled: false
+  hold: 25s
+  # Availability delay consumes the request hold. Raise hold with this setting:
+  # hold must exceed minReadySeconds + 18s, with extra room for measured startup.
+  # Verify routing propagation in staging.
+  minReadySeconds: 5
 config:
   version: 1
 branding:
@@ -29,6 +38,7 @@ branding:
     favicon: ""
     theme: ""
 secretEnv: []
+secretFiles: []
 envFromSecrets: []
 extraEnv: []
 resources:

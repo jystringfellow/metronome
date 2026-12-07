@@ -38,17 +38,35 @@ Use one of these examples, not both. Stop and remove the container before replac
 volume. For a filesystem backup, stop the server before copying the database directory, including
 any `-wal` and `-shm` files; do not copy a live database's files independently.
 
-For hosted instances, PostgreSQL is recommended. Provide `METRONOME_DB` from your secret store (a URL
-such as `postgres://metronome@db.example.com/metronome`, with credentials supplied securely). Override the
-default command; no `/data` volume is needed for the PostgreSQL event store:
+For hosted instances, PostgreSQL is recommended. Mount a protected file containing the URL from your
+secret store (with no trailing newline, readable by UID/GID 65532). Override the default command;
+no `/data` volume is needed for the PostgreSQL event store:
 
 ```sh
 docker run -d --name metronome -p 127.0.0.1:7340:7340 \
-  -e METRONOME_DB "$IMAGE" serve --addr 0.0.0.0:7340 --db-env METRONOME_DB
+  --mount "type=bind,source=$PWD/db-url,target=/run/secrets/db-url,readonly" \
+  -e METRONOME_DB_FILE=/run/secrets/db-url \
+  "$IMAGE" serve --addr 0.0.0.0:7340 --db-env METRONOME_DB \
+  --secret-files-only --secret-file METRONOME_DB
 ```
 
 Keep one server per database/schema and use a stop-then-start rollout. See [operations](operations.md)
 for PostgreSQL setup, migration and backups. The image still defaults to SQLite for small installations.
+
+`serve` removes captured DB and connector credentials from its own initial environment before serving;
+it cannot remove values from the container's `tini` PID 1. A same-UID reader may still find injected
+environment secrets in `/proc/1/environ`. Account for that when allowing same-UID commands, or mount
+secrets as files where supported (for example the GitHub App key). See [startup secret handling](operations.md#startup-secret-handling)
+for the handoff limit, failure messages and other exclusions. Standalone loop containers do not perform
+the `serve` handoff.
+
+Use a supporting image tag or digest before adopting these flags (for Helm, `image.digest` overrides
+`image.tag`). An older image exits nonzero on the unknown flag before serving. You can use the same
+pattern with SQLite and `GH_TOKEN_FILE` plus `--secret-file GH_TOKEN` for a configured GitHub loop.
+File delivery keeps values out of `tini`'s initial PID 1 environment; the guard refuses known direct
+credentials, not every value under a neutral name. It does not prevent another process from reading
+mounted files its UID can access or protect intentionally inherited credentials. Restart to rotate.
+These flags are for `serve`, not the standalone client commands below.
 
 ## Run the loops alongside the server
 
@@ -131,6 +149,21 @@ docker buildx build --platform linux/amd64,linux/arm64 .
 ```
 
 The latter needs a builder supporting both target platforms (for example with emulation).
+
+To stamp the build from the current checkout, pass its version, commit and working tree state:
+
+```sh
+version=$(git describe --tags --always) && commit=$(git rev-parse HEAD) &&
+status=$(git status --porcelain) &&
+docker build --build-arg VERSION="$version" --build-arg COMMIT="$commit" \
+  --build-arg MODIFIED="$(test -z "$status" && echo false || echo true)" \
+  -t metronome .
+```
+
+The build context excludes `.git`. With no build args the binary reports `version: "devel"`,
+`commit: ""`, and `modified: null`. Published images built with this Dockerfile but without a stamping
+workflow also report an empty commit and unknown modified state. Stamping begins with the first image
+published by the updated workflow.
 
 To exercise the native image export and the two-platform OCI export with SBOM and provenance,
 run `METRONOME_TEST_IMAGE_BUILD=1 go test -count=1 -timeout=30m -run '^TestContainerBuild$' ./cmd/metronome`.

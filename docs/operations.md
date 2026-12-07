@@ -1,5 +1,19 @@
 # Running Metronome as a service
 
+## Upgrading to read-only child tokens
+
+With a GitHub App configured, intake, manager and custom publisher children now default to read-only
+installation tokens. Before upgrading, set `github_permissions: write` on managers that file, label or
+rank issues, including the built-in follow-ups and flakes managers, and on custom publishers that write.
+Commands that read commit statuses also need `write`, because statuses are not included in the read set.
+Use `--github-permissions write` on standalone loops. For enterprise-account installations, any child that
+needs a token must opt into `write` per command: scoped minting accepts only `Organization` or `User`
+installation targets. See [GitHub App permissions](github-app.md#app-permissions) for the scope and limits.
+
+Paired-source GitHub publishers and direct `github publish` invocations of the running Metronome binary
+keep their write access by default. A shell wrapper or another copy of the binary needs the explicit opt-in.
+Metronome's own GitHub operations and setups without a GitHub App are unchanged.
+
 ## Staging and rolling back runtime loop management
 
 Before upgrading an instance, take a database backup (for PostgreSQL, use the operator's backup
@@ -14,6 +28,90 @@ and confirming the old binary rejects a disposable copy of the newer log. Stop t
 restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.
 Verify readiness and board state before reopening traffic. Never point both versions at the same live log.
 
+The `waits_notified`, `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened` and
+`team_notice_state_updated` events are also forward-only, including the staged fields on `pr_ended`.
+Older binaries cannot replay these events, including once changed team notice state has committed.
+To roll back after a notify loop has recorded delivery or a team notice loop has ended a PR, recorded
+delivery or committed changed state, stop the upgraded service and restore a pre-event backup (such as
+the pre-upgrade backup) before starting the older binary. Removing
+the loop from configuration does not remove events already written.
+
+`slack_ask_message` approval receipts are also forward-only. Actionable posts add
+`recipient_id`, `action`, `plan_revision` or `amend_revision`, and a presence-aware `tier`
+(including explicit zero). Button removal from an open but ineligible ask records `op: disable`.
+Binaries that predate these fields or operations cannot replay the newer receipts; the previous
+strict field decoder fails startup with `invalid Slack receipt payload fields` after the first
+unsupported actionable post.
+
+Answer receipts extend this forward-only boundary: an actionable `slack_ask_message` post with
+`action: "answer"` and `recipient_id` has zero/omitted plan and amend revisions and no `tier` field.
+The I144.1 binary rejects this post during replay with `invalid Slack ask action receipt`.
+The boundary is crossed when the Answer button is posted, before anyone submits an answer.
+An `op: "disable"` receipt for an answer-owner span is also forward-only: I144.1 does not
+support disabling that span. Disable records carry no action metadata and follow ownership-span
+validation, rather than producing the action-validation error themselves.
+Disabling Slack, removing buttons or replacing the executable does not make an existing log compatible.
+
+Back up before upgrading and before the first actionable receipt. Rehearse the new receipt and
+rollback boundary on a disposable database copy using the actual older binary. To roll back,
+stop the upgraded service and all writers, restore a compatible backup from before the unsupported
+receipts, then start the older binary. This loses all writes after the backup. Verify readiness and board
+state before reopening traffic. Never rewrite receipt events or run both versions against the
+same live log. See [Slack decision recovery](slack.md#decisions-in-slack) for a temporary write
+pause following an uncertain approval or answer. The next write automatically reconciles the stored batch
+and resumes once history can be read and validated; no Slack re-click or restart is required.
+Failed reads or unexpected history keep writes fenced.
+
+An older binary that predates `remote_task_recorded` cannot replay that event, written by resumable
+hosted remote execute, planning, and release dispatchers. To roll back across that event boundary, restore a
+pre-upgrade backup before starting the older binary. A binary that does not support recovery for a stage
+will not adopt its recorded runs; drain those runs before rolling back if their results must be collected.
+Older binaries ignore the optional `dispatcher` on claims and `note` on run closures.
+
+`workstream_dispatcher_paused` and `workstream_dispatcher_resumed` are also forward-only. To roll back
+after either event has been written, restore a pre-upgrade backup before starting the older binary.
+Resuming or removing a dispatcher does not remove its earlier pause events from the log.
+
+`workstream_groups_set` is also forward-only: an older binary fails replay with an "unknown event type"
+error once any workstream has groups set or cleared. To roll back across that event boundary, stop the
+upgraded service and restore a pre-upgrade backup before starting the older binary. Workstream groups are
+returned on `GET /v1/workstreams` and `GET /v1/board`, so when `anonymous_reads` is enabled, group names
+and memberships are visible to unauthenticated readers alongside workstream names.
+
+Dropping a slice records `slice_dropped` and, when no non-dropped slices remain, `item_dropped`.
+An active slice lease is closed first in the same transaction. These events are forward-only: an
+older standby reader that does not recognize either event cannot take over a log containing it.
+Rollback requires restoring a pre-upgrade backup, not just starting an older binary.
+Dropped slices retain their PR identity and block dependent siblings until a person changes the plan;
+done item records include the dropped slice IDs rather than implying that their work merged.
+The slice transition is `slice_dropped`; only an item drop publishes `dropped`.
+Retained dropped PRs do not participate in older-first merge holds. The drop route is live on the default
+service. Take a backup, upgrade standby readers to a build that replays both new events, and upgrade all
+runner/dispatcher binaries first. Upgrade the active service **last**: there is no switch, and it starts
+accepting authorized slice drops immediately on startup. Do not let
+an older standby take over after the first drop; rollback across this boundary needs the pre-upgrade backup.
+Older runners without `slice_dropped` stop recognition may keep local commands running and count the close
+as a failure, though the tracker refuses late submits, heartbeats and other mutations. Updated local runners
+stop the command on confirmed closure. Remote polling stops without guaranteeing platform-task cancellation;
+remote drops count toward dispatcher `--max-failures`. Operators must inspect and cancel uncollected tasks separately.
+Dropping neither closes nor merges the retained external PR, nor changes its comments, labels or approvals.
+CLI/API results and MCP confirmation name its recorded open state and warn that it can still be merged;
+the drop operation does not check live GitHub state. Close the PR on GitHub if it should not ship.
+The poller reads that exact retained repository/number even after the item is done or all-dropped. A
+confirmed merge raises one persistent item decide flag naming the slice and PR. The owner must reconcile
+shipped code and any replacement work. The slice view retains `dropped_pr_merged` from event replay.
+Once that merge is recorded, polling stops GitHub reads and observation POSTs for the PR; duplicate
+acknowledgements emit no additional poll note. Authorized operators and the configured poller can replay
+the same observation across observer changes. Retries and restarts do not recreate an answered flag.
+Open and closed-unmerged PRs raise no merge flag; failed, missing or mismatched reads and ownerless work
+produce diagnostics and retry later. This observation never undoes the drop, satisfies prerequisites,
+changes completion accounting or resumes review/rework. Archived workstream write restrictions still apply.
+
+Use `metronome slice drop ID [--reason TEXT]` or confirmed person-only MCP `drop_slice` to drop a slice.
+The board provides read-only audit visibility in the item dialog (actor, timestamp, optional reason and
+dropped IDs on done items) and history/activity. It removes dropped slices from active work and attention,
+but preserves dropped-prerequisite warnings on dependent siblings.
+
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.
 
@@ -22,10 +120,85 @@ or single small host; no PostgreSQL installation is required. Select the store u
 
 For Kubernetes installations, see the [Helm chart guide](kubernetes.md).
 
+## Auditing proposed actions
+
+Use `metronome proposal list --all` or `GET /v1/proposals?all=1` with an operator's verified bearer.
+Non-party operators can inspect proposal status, proposer identity, the pinned ask and result event IDs,
+but not arguments, notes or reasons. `/v1/events` sends `Cache-Control: no-store` and redacts proposal
+data and the linked result fields for readers who are not verified parties. This is an API view; backups
+and the event store contain the complete events and should be protected accordingly. See the
+[proposal audit schema](proposals.md#audit-events).
+
+An older binary cannot replay `action_proposed`, `action_confirmed` or `action_closed`. To roll back after
+recording them, follow the pre-upgrade backup and restore process above.
+
 ## Upgrading GitHub pollers
 
 Upgrade the server before upgrading `metronome github poll` clients. Newer pollers send
 `merge_commit` and `merged_at` to `/v1/github/merged`, and older servers reject them as unknown fields.
+Newer pollers also send `ready` to `/v1/github/checks` and `held` to `/v1/github/review-commands-tracked`,
+which older servers also reject as unknown fields.
+
+If `GET /v1/board` has no `review_reads` field, the poller skips posting incomplete-review notes and keeps
+reporting review-read errors as before. An older poller never sends these notes, even to an upgraded server.
+
+## Pre-checking a deployment
+
+Run `metronome config check FILE` before starting `serve`. Pass the deployment's `--db` or `--db-env`,
+repeatable `--secret-file`, `--secret-files-only` and `--auth-*` flags. Exit `0` means the local check
+passed; `1` means the target `FILE` was unreadable; `2` means command or flag syntax was invalid;
+`3` means validation failed, including missing referenced branding, WIQL or secret/key files.
+It reports one decode error or, after decoding, all independent errors with their paths.
+
+Use the pod flags, environment and mounts where possible. With no file `actor`, the fallback is
+`--as`, `METRONOME_ACTOR`, then `$USER`; a CI runner with `$USER` can pass where a container without
+it fails. The check evaluates the invoking environment's `METRONOME_GITHUB_APP_*` settings when
+activated, required Slack bot token (when configured), connector secret env vars (presence is stricter
+than `serve`), declared secret mounts, explicit `--db-env` and `--secret-files-only` policy. For an
+offline pre-check use `metronome --as example config check FILE` with nonblank placeholders where only
+presence is checked; App keys must still be valid and files-only delivery must obey the guard.
+
+Continue with normal deployment validation. The offline check validates file members but cannot
+detect clashes involving stored or runtime identities. It doesn't open a DB, replay events or
+acquire a lock, or check post-replay `applyInstance` limits or release settings, stored
+`adopt_label` collisions, owner seeding, stored-loop clashes or target drift, or live provider access
+(`metronome slack check`, for example).
+The check rejects configured Notion bearers shorter than eight bytes, with a fixed diagnostic
+that stays readable even when the bearer overlaps its words.
+See [instance configuration](configuration.md#check-an-instance-before-startup) for examples.
+
+## Startup secret handling
+
+On Linux and macOS, `serve` captures the `--db-env` value, the four GitHub App settings (ID,
+installation ID, private key and key-file path), `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+`GITHUB_ENTERPRISE_TOKEN`, both Slack tokens, and the configured HTTP and Notion bearer variables. With any nonempty
+captured value it replaces its image in place, keeping its PID, and hands the already-read configuration
+and values to the new image through a private pipe. Process tests on both platforms check that the
+captured names and values are gone from the serving image's initial environment (`/proc/<pid>/environ`
+on Linux, `ps eww -p <pid>` on macOS). The internal handoff marker is not a secret and is not inherited
+by children. A FIFO configuration only needs one writer; `serve` does not reopen it after replacement.
+
+The database URL and HTTP bearers no longer go to unrelated children. A `--db-env` name cannot be
+a reserved process, GitHub, App or Metronome setting, or a configured HTTP or Notion token name.
+Before upgrading, check custom `--db-env` names: prefixes `GO`, `LD_`, `SSH_`, `XDG_`, `LC_` and `GIT_`
+and the suffix `_PROXY` are now rejected. For example, move `GOOGLE_SQL_URL` to `METRONOME_DB`.
+An invalid name is a usage error (exit 2). If the handoff cannot start or the new
+image rejects it, startup fails before listening (exit 1) with `startup secret handoff failed` or
+`invalid startup secret handoff`, respectively. Neither message includes secret values. If the handoff exceeds
+64 KiB, startup reports only its byte size and the limit. This is a combined limit for the config,
+captured values, declared file values and protocol fields. Reduce configuration or credential sizes, or
+switch to supported file delivery and remove direct captured values so no handoff is needed. Without a
+handoff there is no 64 KiB config limit, and `--secret-file` retains its 1 MiB per-file limit. A declared
+name that is also set directly (even to an empty value) and a nonempty direct secret refused by
+`--secret-files-only` both produce usage errors (exit 2), before replacement.
+
+This is not a same-UID security boundary. It does not prevent reads before the exec, same-user
+ptrace or debuggers, or access to process memory through `/proc/<pid>/mem`. On macOS the executable
+path is checked for replacement before exec, and a participating replacement checks the build identity;
+a nonparticipating binary swapped in between the check and exec is outside the guarantee. The
+container's `tini` PID 1 can retain injected secrets in `/proc/1/environ`: account for that in the
+same-UID threat model or mount credentials as files where supported. Standalone `intake`, `poll` and
+`publish` do not perform the `serve` handoff.
 
 ## PostgreSQL
 
@@ -39,18 +212,80 @@ Set `METRONOME_DB` to the connection URL using your secret store, and start Metr
 metronome serve --db-env METRONOME_DB --config instance.json
 ```
 
-Using `--db-env` keeps the URL out of process arguments; Metronome does not print connection credentials
-or the URL. Give the instance its own database or an existing dedicated schema (set `search_path` in the URL).
+Using `--db-env` keeps the URL out of process arguments; Metronome does not print the PostgreSQL URL or its
+credentials. Give the instance its own database or an existing dedicated schema (set `search_path` in the URL).
 Use a `postgres://` or `postgresql://` URL; keyword/value connection strings and malformed URL schemes
 are rejected rather than interpreted as file paths.
-The database role needs permission to create tables and write events in that schema. Use a direct or
+The database role needs schema USAGE/CREATE and table SELECT/INSERT rights in that schema.
+Standby holder/marker checks work with those schema-only rights; no monitoring role is required. Use a direct or
 session-preserving connection, not transaction pooling. Schema setup is automatic and versioned. Configure
 TLS according to your database provider, for example with `sslmode=verify-full`.
 
-Only one writer may hold the database/schema's advisory lock. A second instance refuses to start, so use
-a stop-then-start (Recreate) rollout, not overlapping replicas. If a connection is lost, Metronome reconnects
-and takes the lock again before accessing the log. If another writer holds the lock or the log sequence
-or schema version has changed, readiness fails and the instance refuses further writes. Restart it to replay the log.
+Schema setup and event append transactions acquire an exclusive transaction advisory gate, keyed by
+FNV-1a over `metronome-gate-v1:<schema>`. The gate serialises these operations with cooperating database
+sessions that take its shared counterpart; it is not a substitute for the exclusive writer lock.
+
+Only one writer may hold the database/schema's advisory lock. Ordinary startup still refuses a second
+writer. For overlapping PostgreSQL rollouts, `serve --standby` waits behind a handoff-capable writer:
+positive `--drain-delay` (default 3s) advertises a shared marker on the writer's lock session. The
+candidate takes the shared gate before checking the target schema, event types and holder marker,
+then tries the writer lock. After acquisition it rechecks compatibility and cold-replays before
+applying configuration and starting loops. Rollback requires a compatible schema and handoff-capable
+incumbent; use Recreate for legacy binaries. The candidate resolves the target schema once and
+checks its own relations, even with same-named tables later in `search_path`. Every attempt scans
+all stored event types and checks the current main holder's marker before trying main. Under main,
+a fresh exclusive-gated transaction checks compatibility before create-only setup; it never migrates
+v1 or repairs incompatible tables. The checks retain relation locks through setup. This catches
+ungated changes committed before the final check; arbitrary concurrent SQL outside the protocol
+after validation is outside the guarantee.
+
+Complete type scans are intentional: an unchanged max(seq) cannot prove that old rows still contain
+known types, including after ungated edits or table replacement. Each attempt holds the shared gate
+during its full scan, blocking cooperating appends that need the exclusive gate. Attempts retry after
+100ms plus check time, so scan cost grows with the log and can delay incumbent writes throughout a
+long standby wait. The 2,000-event rehearsal provides evidence at that scale, not a general throughput
+bound; account for this cost when sizing a rollout.
+
+The main key is FNV-1a(`metronome:<schema>`), the shared session marker is
+FNV-1a(`metronome-handoff-v1:<schema>`), and the gate key is described above. The marker is taken
+before main on initial connection and reconnect when drain is positive. Gate snapshots begin only
+after the candidate has obtained the shared session gate, which it releases between attempts.
+A marker advertises handoff capability, not compatibility: cold replay may still reject payloads.
+The event-type check uses the replay dispatcher, so every type this binary can replay is recognized;
+payload validation still happens during cold replay.
+
+On SIGTERM readiness immediately reports draining and traffic continues for the drain delay. After
+drain, HTTP admission stops, HTTP shuts down, admitted handlers finish and loops cancel and join
+against a shared 15s graceful shutdown deadline (HTTP gets at most 5s). At expiry, store admission
+closes immediately, outside the append mutex: queued operations fail with `ErrReleased`, while an
+already admitted append may finish within its existing 30s transaction bound. The 15s deadline is
+not an absolute exit limit. Loop joins stop at the graceful deadline and report overdue loops.
+Stop/join the watchdog, then let lock release wait on the store mutex for admitted transactions
+to finish; it never closes the connection beneath a transaction. Explicitly unlock main (requiring
+true), unlock the shared marker, and close the session. Allow termination grace for the drain, admitted-write exception and bounded cleanup.
+A fenced writer cuts off new requests, wakes held requests, cancels loops and exits nonzero with `ErrFenced`,
+including during drain. An idle writer checks its session every 2s. Parent cancellation adds no drain.
+For routing requirements see [Kubernetes](kubernetes.md).
+
+For an executable rehearsal, set `METRONOME_TEST_POSTGRES_URL` using your secret delivery and run:
+
+```sh
+go test -count=1 -run TestServePostgresStandbyRehearsal -v ./cmd/metronome
+```
+
+It tests two successive handoffs, routing failure controls, acknowledged-write durability after
+SIGKILL and cold replay. By default its restart uses the same binary: this is same-format restart
+evidence, not historical version rollback evidence. Set `METRONOME_TEST_ROLLBACK_BINARY` to an
+absolute path to a designated earlier compatible handoff-capable executable to exercise that
+version with the unchanged config and resulting v2 log; it is never downloaded by the test.
+
+For an actual version rollback, retain the previous image digest and config, verify that both
+versions implement this marker/gate protocol and accept the stored schema and event types, then
+start the earlier version with `--standby`. Observe 200 standby/taking_over, drain the incumbent,
+and verify 200 ready plus persisted reads/writes on the earlier version before completing the
+rollout. If compatibility fails, keep the incumbent and use Recreate for a compatible legacy
+binary; an incompatible older schema requires restoring its pre-upgrade backup with all writers
+stopped. Same-binary rehearsals do not replace staged version rollback and release-gate evidence.
 
 Use your database provider's backups and point-in-time restore, or PostgreSQL's `pg_dump` and `pg_restore`.
 Stop the instance and its writers before restoring and verify `/readyz` afterwards. The `metronome backup`
@@ -82,15 +317,55 @@ curl -i http://127.0.0.1:7340/healthz
 curl -i http://127.0.0.1:7340/readyz
 ```
 
-- `/healthz` returns 200 `{"status":"ok"}` without accessing the database. Use it for liveness and startup.
+- `/healthz` returns HTTP 200 with `status: "ok"` and the running build's `version`, `commit`, and
+  `modified`, without accessing the database. Use it for liveness and startup. An empty `commit`
+  means the revision is unknown. `modified: null` means the source's state is unknown, not clean;
+  `false` means clean and `true` means modified. A status-only body is compatible with older Metronome versions.
 - `/readyz` returns 503 `{"status":"starting"}` during replay. After replay it checks that the event table
   is readable and returns 200 `{"status":"ready","last_seq":0}` (the sequence is zero for an empty log).
   A failed database check returns 503 `{"status":"unavailable","error":"..."}`. Use this for readiness.
-- Other routes return 503 with `Retry-After: 1` until replay completes.
+- In standby mode `/readyz` reports 200 `standby` after compatibility and 200 `taking_over` during
+  cold replay and configuration. External requests wait up to `--standby-hold` (default 25s), then
+  return 503 with `Retry-After: 1` if startup is not complete. Shutdown or startup failure wakes
+  waiters with 503. Readiness reports 503 `draining` or `fenced` on those transitions. Without standby,
+  other routes return 503 with `Retry-After: 1` until replay completes.
 
-Supervised loop health is on the board, not in the probes.
+Readiness deliberately allows bounded waiting traffic before an engine exists:
+
+| State | `/readyz` | External application requests |
+| --- | --- | --- |
+| starting | 503 | Held in standby mode; otherwise startup 503 |
+| standby | 200 | Held, before authentication |
+| taking_over | 200 | Held through check, replay, config and owner seeding |
+| ready | 200 with `last_seq` | Served |
+| draining | 503 | Served until drain ends |
+| fenced or stopped | 503 | Immediate 503; all waiters wake |
+
+A request gets one arrival-based hold deadline across standby and takeover, not a fresh timeout
+per state. GET/HEAD probes remain accessible; `/healthz` never requires a database check. Local
+configuration calls bypass only the hold, using the existing trusted local transport. External
+callers cannot opt into that bypass. Terminal states cannot be reopened by a late Ready callback.
+
+Supervised loop health is on the board. `/healthz` also includes aggregate [Slack ask counts](slack.md#ask-dms)
+after the first configured Slack pass; those counts do not change its liveness status.
+
+`metronome --server URL version [--json]` shows both the CLI build and the server's `/healthz` build.
+It sends no Metronome credentials, refuses URLs containing userinfo, and does not follow redirects.
+The probe times out after 10 seconds. If it cannot read the server build, the command still exits zero
+and reports why (`server: null` and a non-empty `server_error` in JSON). A status-only response reports
+the server version as `unknown`.
 
 ## SQLite backup
+
+Team notice adapters may persist `METRONOME_NOTICE_STATE`: private UTF-8 text up to 256 KiB with no NUL,
+supporting atomic regular-file replacement and truncate-to-clear. State commits only on successful rounds;
+refused writes retain old state and valid receipts while loop health fails. State can lag deliveries after
+refusal or transient record failure (pending receipts retry without state), so adapters must deduplicate by ID.
+A lost commit acknowledgment may still replay committed state and receipts. HTTP event/record responses redact
+state, but the local-only state endpoint, raw event store, backups and migrations retain it. Do not store
+credentials. Once an adapter writes changed state and `team_notice_state_updated` commits, older binaries
+cannot replay the forward-only event; rollback requires restoring a compatible pre-event backup, losing
+subsequent events. See [team notices](team-notify.md).
 
 Run the backup command where the database is mounted, even while `serve` runs:
 
@@ -127,3 +402,51 @@ loops after verifying the restore.
 
 For a configuration-managed instance, verify the restore without `--config` first, then stop and restart
 with `--config` to resume the loops.
+
+## Retiring a workstream and rollback
+
+Leave a workstream idle when you expect to resume its existing queue. Archive it when it is retired:
+`metronome workstream archive example --json` drops Ready/shelved work, releases its refs permanently,
+and hides it from default reads. Only an instance operator without a run token can archive/unarchive;
+board-session writes are forbidden. Open work (including Review and Release), asks, pending proposals,
+stored sources/dispatchers and instance declarations block archive. Remove the declaration and restart
+before archiving; remove stored loops too. The implicit `default` cannot be archived.
+
+Complete publisher handoff before another workstream imports the released refs. First finish open work
+and drain paired publication, including claim releases, while the stored source is still present. Remove
+the source/dispatcher and instance declaration, then archive. Use the old standalone publisher's
+batch/advance cursor to drain remaining terminal publication work, and stop the old publisher before
+reimporting. Standalone cursors are separate from paired source cursors; preserve their existing identities
+and tolerate replayed delivery using the publisher's normal deduplication. Archive itself emits no dropped-item transitions. Standalone publisher batch/advance
+remain available after archive. There is no external-write fence between two publishers sharing a ref;
+archive is not a substitute for draining and stopping the old publisher.
+
+Take and verify a **pre-upgrade backup** before deploying this version if rollback may be needed.
+Collaborators introduce three forward-only events: `workstream_collaborator_added`,
+`workstream_collaborator_removed` and `workstream_collaborators_seeded`. Seeding can append the last
+event at startup, including an explicit empty seed. Older binaries cannot replay these events.
+Removing collaborators or deleting the config field does not restore compatibility: stop the service
+and restore a compatible pre-event backup before running an older binary, losing subsequent writes.
+Collaborator write and driver powers are inactive until Slice 2. Default configuration changes no
+existing command permissions; explicitly setting `workstream_creation: operators` restricts creation.
+
+`workstream_archived` and `workstream_unarchived` are forward-only events: a pre-change binary fails
+replay with `unknown event type "workstream_archived"` after an archive. Unarchive leaves the archive
+event in the log and does not restore compatibility. To roll back, stop the new service and restore a
+compatible pre-event backup with the previous binary and config, losing subsequent writes. Rehearse
+on disposable database copies; never open the same SQLite store with both binaries concurrently.
+
+`metronome workstream unarchive example` restores default visibility and writability, but neither
+revives dropped items nor reclaims released refs. If another active workstream took its adopt label,
+resolve that collision first. A fresh repeat archive/unarchive returns 409; an exact Idempotency-Key
+retry returns `duplicate=true` and the original `dropped_items`.
+
+Use `board --archived`, `workstream list --archived`, `GET /v1/board?archived=true` or
+`GET /v1/workstreams?archived=true` to include archived entries alongside active ones. MCP `list_work`
+accepts `archived: true`; `get_item` reads old IDs. `/items/ID` opens preserved details, slices and recent
+history read-only, while the overview and rail remain filtered. Full retained events and authorized
+run/release history remain on their existing API routes. When `anonymous_reads` is enabled, archive
+metadata and history are visible to unauthenticated readers too. With board sign-in, an actor whose
+only entitlement was ownership of the archived stream loses session eligibility; an operator or owner
+of another active stream remains eligible. Archiving grants no extra cookie permissions on run/release
+history routes and is not an access-control boundary.

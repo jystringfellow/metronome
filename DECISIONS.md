@@ -1,7 +1,261 @@
 # Decisions and open questions
 
-This file records what has been decided about Metronome, what the review of SPEC.md found, and what is still
-open.
+This file records what was decided about Metronome, what the review of SPEC.md found, and what was still open,
+up to 2026-12-02. It is frozen and takes no new entries. Decisions that change behaviour now go into SPEC.md
+and the docs, and each PR records its other decisions and open questions in its description.
+
+## Agent decision (2026-12-02): Clear your inbox over MCP (I76.1)
+
+- Implement F140 and F147 for the local stdio connector. `my_inbox` is always available; `--write`
+  opts into `answer_ask`, `approve_plan`, `send_back_plan`, `sign_off_release` and `merge_pr` only for
+  a person's session without a runner, run token or held run. Existing lifecycle privileges are unchanged.
+- Return a form in `InputRequests` and pair it with `RequestState`, not a direct `Elicit` call. The SDK
+  bridges the form on 2025-11-25 and the client handles the round trip on 2026-07-28. A single-use,
+  ten-minute nonce binds the tool, arguments, actor, displayed message and pinned state. Acceptance
+  requires boolean `confirm: true`; no form capability, a decline, or cancellation cannot write.
+- Re-read the pinned target after consent. Approval and send-back POST the displayed proposal revision;
+  an answer or sign-off POSTs the flag ID and its owner. The tracker checks these optional preconditions
+  inside the command. Conditioned replays need a matching actor, action, target and revision or flag
+  owner. A flag closed without an answer cannot replay as an answer. Omitting a precondition preserves
+  existing API behavior.
+- Use only `GH_HOST` or `github.com` and the person's cached `gh` login. Do not derive a host from an
+  ask or pass GitHub tokens or `METRONOME_*` settings to `gh`. Recheck the same ask and PR, require
+  live approval and green checks at the full recorded head, and pin the head in the merge PUT. Choose
+  the first of merge, squash, then rebase allowed by every applicable pull-request rule and by the
+  repository. Refuse merge queues, enabled classic branch protection, and unknown queue/protection
+  status. Leave the tracker update and ask closure to the poller.
+- The `gh pr view`, branch rules, branch protection and GraphQL fixtures use read-only captures from
+  public GitHub with neutral identifiers and a normalized ready PR. The merge PUT response is simulated
+  from the documented shape and a read-only merged PR record; verification never sends a live merge PUT.
+
+## Open (2026-12-02): Send back a pending plan over MCP
+
+- The tracker and CLI can decline a pending plan (I85.1); supporting it in MCP is a follow-up. The MCP
+  tool only sends back unclaimed, automatically approved plans and does not change the tracker
+  requirement for human approval after a send-back.
+
+## Decided by the maintainer (2026-12-02): F130 a merge during rework is recorded
+
+- When the recorded PR of a slice waiting for rework (queued or stalled) or being reworked by a run
+  merges and GitHub names the merger, Metronome returns the slice to review at the merged head,
+  records approval by the merger, then records the merge, regardless of checks. An active rework run
+  closes as superseded. Flagged slices and merges with no named merger stay report-only.
+- This narrows the 2026-11-26 and 2026-11-27 rules against recording merges during rework, the
+  2026-11-28 "running rework is unaffected" rule and, for merges only, the 2026-11-28 rule that a red
+  or unchecked head leaves the slice in rework.
+
+## Agent decision (2026-12-02): recording a merge during rework
+
+- Record the entire merge in one `PRMergedWith` command; `PRMerged` delegates without PR identity.
+  For queued or stalled slices with a new green head, emit `pr_opened`, green `checks_completed`,
+  `rework_fixed` by the pusher, `pr_approved` by the merger, then `pr_merged`. Otherwise emit
+  `run_closed` with reason `superseded` if running, `pr_opened` if the head moved, and `rework_merged`
+  to return the slice to review without asserting green checks, then `pr_approved` and `pr_merged`.
+  The approval moves slots as usual; `item_done` may follow the merge. The superseded close clears
+  the slice run without changing its status before `rework_merged`; later commands for the run conflict.
+  `rework_merged` enters review like `rework_fixed`, so it starts a review wait key, and the approval
+  and merge in the same command end that wait at once.
+- A supplied repo or number must match the recorded PR in every status; a supplied head must match
+  in `pr_open`, `in_review`, and `approved`. A merge during rework requires repo, number, head and
+  merger; refusals are conflicts. Matching or omitted identity keeps repeat merges idempotent.
+- The merge request carries `pushed_by` and `checks_green`, exposed as `--pushed-by` and
+  `--checks-green`. The poller sends a single `merged` action. For non-adopted rework slices eligible
+  for this rule, it looks up the recorded PR by number when branch lookup does not find it, using
+  that snapshot only if merged. A lookup error is reported without recording anything for the slice.
+- On 2026-12-02, clarified the lookup diagnostic: ordinary failures name the slice and the recorded
+  repository and PR number. A missing GitHub App installation keeps its once-per-repository note.
+- On 2026-12-02, with I74.1 merged from the base, keep `commands_from` for submissions only;
+  `pr_opened` during a rework merge leaves it unset.
+
+## Agent decision (2026-12-02): submit-time review command floor (I74.1)
+
+Record `commands_from` when deciding `pr_opened` for a submitted slice, using its submit time. Other PR
+openings clear the field. Replay copies the recorded value without deriving it for older events. For fix
+commands only, use the earlier of the usual head-or-rework cutoff and the later of submit and last rework.
+The cutoff is exclusive. Plain comments, quiet periods, and Request changes (including its brief) are
+unchanged. A bare command with no other brief entries gets one empty-text entry.
+
+Report trusted, unhandled commands skipped at the cutoff once per slice and comment in a poller process,
+excluding commands at or before the last rework and reviews acted on through Request changes. The note
+omits the body, records no event, and can appear again after a restart.
+
+## Agent decision (2026-12-02): required AI reviewers and fallback approvers (I64.1)
+
+- Store `required_ai_reviewers` as normalized GitHub bot logins and `fallback_approvers` as sorted,
+  deduplicated, exact Metronome identities validated as both actors and identities. Both default to empty,
+  including when replaying older review settings events. Fallback approvers are stored for ownerless items;
+  a later slice uses them for notices.
+- `required_ai_reviewers` grants no rework trust. `CanApprove` excludes those logins and `trusted_bots`,
+  regardless of case or `[bot]` suffix. `PRApproved` rejects them with a conflict, and the poller filters
+  them before choosing an approval in both `follow` and the review-source `reviewActions` path, including
+  recovered rework. Standalone `Reconcile` and `ReconcileWith` use default review settings.
+- No legacy recovery is promised for slices already approved by a bot. Merge before approval remains
+  unchanged: the merger is recorded as approver. For a merge ask, `mergeReadinessBlocker` requires an
+  approved slice, a non-empty head matching both the recorded PR head and approved SHA, recorded green
+  checks, and every item slice approved or merged. The item must not be awaiting release and, if it needs a
+  release slot, must be releasing and hold that slot.
+- 2026-12-02: merged main (I71.1 wait notifications) into I64.1; notify does not yet read
+  `fallback_approvers` — wiring it is left to I64.2.
+- 2026-12-02: merged main (workstream settings need an owner or operator) into I64.1;
+  required AI reviewers and fallback approvers are review settings, so changing them needs workstream
+  management permissions like the rest.
+
+## Open (2026-12-02): review-ready notices (I64.2)
+
+- The production approval selector is covered in I64.1. The read optimization must preserve existing rework
+  behavior; positive proof of readiness and suppression of repeat notices on unchanged polls carry forward
+  to I64.2.
+
+## Agent decision (2026-12-02): workstream settings use management permissions
+
+- Changing workstream limits, adopt label, run-as identity, merge, planning repositories, release and review
+  settings now uses workstream management permissions, like the plan gate, sources and dispatchers: a
+  workstream owner or instance operator, never a run token. Refusals return forbidden (HTTP 403) and write
+  nothing. Old logs replay unchanged.
+- Why: any authenticated actor could previously change these through `POST /v1/workstreams/{name}/...`.
+  That let an unprivileged actor change the identity remote work runs as, the merge rules, the release
+  policy and the review settings, including which bots are trusted to trigger rework.
+- Their events join workstream management for request-ID replay: an ID first used for a settings change
+  cannot be replayed through a non-management command or another workstream. An ID first used for an
+  ordinary command and repeated on a settings change returns the earlier result and changes nothing.
+  Like other management commands, a settings change no longer runs a tick before it applies.
+- `serve --config` still applies the file's workstream settings at startup without making the instance actor
+  an owner or operator. The service marks its own in-process configuration requests; HTTP callers cannot.
+- With sign-in off and no operators, a workstream without owners, including `default` unless the file seeds
+  owners, refuses settings changes. Add an `operators` entry to allow them.
+
+## Agent decision (2026-12-02): notify people about waits (I71.1)
+
+F129 numbering follows the product decisions in this slice's criteria:
+
+1. F129(1): Run one operator-configured, supervised notify command per workstream.
+2. F129(2): Tell the addressee of each open owned ask and the distinct named approvers of slices in
+   review, falling back to the item's approver and then owner when no approvers are named.
+3. F129(3): Tell once per wait and person, record it in the event log, and do not send reminders.
+4. F129(4): Require a strict ID-only report and record it all or nothing.
+5. F129(5): Keep message bodies, delivery targets, credentials and child output out of events, health
+   and logs. Notification event payloads contain only wait keys and persons.
+6. F129(6): Strip Metronome and GitHub credential settings; the command is trusted, not sandboxed.
+7. F129(7): Only operators can configure or disable delivery in the instance file. No HTTP configure
+   or suppression route is available.
+
+- A review key includes the event sequence at entry into `in_review`, set by `pr_ready_for_review`
+  or `rework_fixed`, not a head-only `pr_opened` update. A pair ID is `n-` plus the hex SHA-256 of
+  the wait key, a NUL byte, and the person.
+- Record exactly the issued pairs, using historical workstream membership even after a wait ends or
+  a slice disappears. The tracker retains the last-recorded time, which can go stale when a wait
+  with the same key and person becomes active again: it is not re-told. A move to a different
+  addressee does produce a new pair; this does not decide when the ask times out.
+- Carry failed batches in memory, retaining order for pairs still waiting. Losing carry on restart
+  is safe: the log holds successful records, and IDs for pending pairs stay the same. Fit all issued
+  pairs under the record body cap using a 768 KiB JSON budget; skip identities or single pairs that
+  cannot be recorded.
+- Kill the command process group on report overflow. Strip the `METRONOME_CREDENTIALS` key itself
+  rather than inheriting the usual `none` marker. A trusted command can still load credentials from
+  disk with its service account's permissions.
+- `waits_notified` is forward-only. Restore a pre-upgrade backup to roll back after recording it.
+
+## Open (2026-12-02): notify follow-up
+
+- Reminders, real delivery channels, a told-at display, stored notifiers, stderr exposure, and a
+  persisted carry for restart-stable retry ordering.
+
+## Agent decision (2026-12-01): built-in paired connectors
+
+- Run built-ins as child invocations of Metronome, not provider calls in the server. Validated
+  built-in options use `--flag=value` argv with no shell; this is safe for the fixed flag parsers and
+  does not relax the env-only rule for arbitrary registered commands. On replacement or removal, stop
+  both halves, including their local provider subprocesses, before starting either replacement.
+- In built-in loop health and logs, mask the self-exec prefix and flag values, including local WIQL
+  paths. Leave fixed subcommand words visible so ordinary summaries remain readable.
+- Profiles bind the actor, claim instance, allowed repositories/projects, GitHub App owner, Azure
+  organization, assignee/process and any local WIQL paths. HTTP bearer values are read from configured
+  environment names, never saved as parameters. HTTP bodies are limited to 16 MiB and 30 seconds; check
+  every redirect against the prefixes, refuse downgrades and strip authorization on origin changes.
+- Record the resolved target in source settings and item intake events. Shelve old-target Ready work
+  on a target change or recreation; keep held work and unique refs but exclude them from the new pair.
+  HTTP is intake only and has no stored target identity.
+- Use `workstream/name@target` for paired publisher cursor and state. Legacy events without a target
+  keep `workstream/name`. The source publisher routes are in-process only and use the loop revision
+  fence. A pair has two health rows; a configured name clash disables both.
+- An explicit execution-run drop releases the external claim only for the matching stored pair, and
+  only if no sibling slice still holds it. Keep the slice stalled and resumable, keep its local
+  slots, and leave provider workflow state and links alone. Legacy publishers and lease expiry keep
+  `stalled`; do not rewind acknowledged cursors to replay cleanup.
+- 2026-12-01: In paired-source tests, propose hand plans as a different actor from the owner who
+  approves them. PR CI tests the merge with `main`, where hand proposals require separate approvers.
+- 2026-12-02: Count resolved connector actors as intake actors for owner changes. Paired readers
+  use the publisher's assignee to exclude its assignment on items with their own claim marker.
+- 2026-12-02: Pass the configured GitHub assignee to intake even when publishing is disabled.
+- 2026-12-02: Exclude the GitHub Project from intake identity so project edits preserve Ready items.
+  Key publisher cursors and state by a separate target that includes the project.
+- 2026-12-02: Hide raw item targets on the board; use a short SHA-256 target ID for intake snapshots.
+  Keep raw targets in events for replay.
+- 2026-12-02: Normalize combined GitHub targets in older source and item events on replay, without
+  changing event payloads or the original publishing cursor key.
+
+## Open (2026-12-01): connector follow-up
+
+- Should removing a source shelve its Ready items? Should an HTTP URL edit orphan previously imported
+  items? Should GitHub accept multiple labels or OR selection? The distributed-claim race is unchanged.
+- Should a workstream refuse two stored sources that resolve to the same target? Today each publisher acts only on its own items.
+- The hosted CI matrix and PostgreSQL job execution on the reviewed head remain pending. Local
+  PostgreSQL was unavailable; package and container registry downloads returned HTTP 403.
+- Tier-3 gate evidence remains pending: staged UAT against approved targets, rollback rehearsal,
+  two human approvers including a domain owner, and the repository approver's verdict for the reviewed
+  head. Maintainer confirmation against the original F78 wording remains open.
+
+## Agent decision (2026-12-01): who may change owners through intake
+
+The owner-change review (PR #121) found that an intake caller could bypass manual owner permissions,
+and that intake could mistake publisher assignments and configured fallbacks for source changes.
+
+- Intake applies source owner changes only for the resolved instance actor, configured intake loop
+  actors and operators. For anyone else, keep the owner, report a note and apply other intake updates
+  as before. With authentication off, actor identities are still self-asserted.
+- Mark fallback owners with `owner_defaulted`. New items still use the fallback, but it is not a
+  source assignment and never changes an existing owner. Old events replay as before.
+- Readers exclude the publisher's assignee on items bearing this instance's claim marker. Use matching
+  `--instance` and `--assignee` values; GitHub can default to the signed-in login.
+- Manual permission refusals return forbidden (HTTP 403), not conflict. Note a difference from the
+  last reported source owner when setting the owner by hand, not on each intake poll.
+- 2026-12-01, after merging runtime loop management: the instance `operators` list serves both
+  workstream/loop management and item owner changes. Entries must be valid identities with no
+  surrounding spaces. Registered intake commands' resolved actors count as intake actors; stored
+  sources can change owners only for their own items. The item-owner API type is `ItemOwnerRequest`,
+  distinct from workstream `OwnerRequest`.
+
+## Agent decision (2026-12-01): changing an item's owner
+
+- `metronome owner ITEM WHO` is limited to the current owner and explicitly configured instance
+  `operators`, matched exactly. The instance actor has no implicit permission. With auth off, actors
+  remain self-asserted. A refused actor gets forbidden (HTTP 403), even when requesting the existing owner.
+- Intake applies owner changes to listed items in the same workstream except Done and Dropped, which
+  also refuse manual changes. Add-only sync still does not update items.
+- Track the last source-reported owner separately, initialized from the owner on item creation
+  (including direct PR adoption and legacy events). An unchanged source owner does not undo a manual
+  change. If the source changes to the current owner, record a source-only sync with no ask moves or
+  change to the previous owner shown on the board.
+- `item_owner_changed` records the old and new owners, whether the change came from intake, and exactly
+  which open asks and plan approver move. Replay applies what the event records without rechecking
+  operator permissions. The board keeps the most recent prior owner; the feed keeps the history.
+- Move open item and slice asks addressed to the old owner and the plan approver if they are that
+  owner. Keep the ask clocks and leave other addressees, closed asks and named PR reviewers alone.
+  Active claims, leases, slots and assignments do not change; newly read briefs show the live owner.
+  Existing separate-person rules still govern planner approvals and release sign-off.
+- Owner changes do not emit publisher transitions.
+
+## Open (2026-12-01): owner follow-up
+
+- Should operators come from workstream roles once membership exists? Should the instance actor be
+  an operator by default?
+- Should publishers mirror owner changes back to the source?
+- Should intake also update value, tier or slices?
+- Should moving an ask restart its timeout? Moving an ask does notify the new addressee (I71.1);
+  the timeout question remains open.
+- Should Metronome learn the publisher's assignee instead of requiring a matching reader flag?
+- Should intake from untrusted actors be refused outright rather than noting the skipped owner change?
+- Should workstream owners be allowed to change item owners in their workstream?
 
 ## Agent decision (2026-12-01): implementing runtime loop management
 
@@ -43,7 +297,8 @@ shim, stored publishers and per-action roles are outside this slice.
   `release_reported` and closes the run as `reported`; the existing close reason `released` still means dropped.
 - Workstreams default to `claim_tiers: 2_and_3`; `all` is evaluated at final PR approval and does not
   change the path of items already approved. Opted-in tiers 0 and 1 finish on `released` without sign-off.
-- At tiers 2 and 3, only the item owner, as a different actor from the runner, can sign off a report.
+- At tiers 2 and 3, only the item owner can sign off a report without a run token. See F84 below for
+  the distinct-actor rule on unverified reports.
   Failure keeps the slot and creates an ask that blocks automatic claims until answered; an explicit
   `--item` claim supersedes that ask. Neither the sign-off nor the failure ask times out.
 - Drops and expired leases do not free the slot or park the item. `release-done` finishes by hand and
@@ -100,6 +355,9 @@ The wording below follows I57.1's acceptance criteria; confirm against the origi
 - On every platform, once a runner's command exits, `run` waits at most 5 seconds for processes it left
   holding its output, then stops waiting. A clean exit still counts as success. Before, a leftover process
   kept `run` waiting and the lease renewing until it exited.
+- `serve` hands its startup secrets to a fresh copy of itself through a pipe and an in-place exec, which
+  Windows does not have. On Windows the handoff always fails, so `serve` refuses to start while its
+  environment holds secrets, as it does on Unix when the handoff fails.
 - A Windows CI job runs `go vet` and the sign-in, lock and output-wait tests natively. Tests that rely on
   Unix signals, process groups and FIFOs are in `unix`-tagged files.
 
@@ -255,17 +513,19 @@ Planning runs share run IDs, reporting, asks and lease semantics with slice runs
 stage and item subject. Use `--stage plan` and prefer items holding Plan slots; pull eligible Ready items
 when capacity allows, skipping pre-planned and PR-bearing items. Expiry and release retain the Plan slot
 until the stall timeout parks the item. Proposals close the run as `proposed`; a human proposal or drop
-supersedes it. Only the owner's distinct actor can approve a planner proposal. The lease fences proposals;
-workstream repository settings optionally fence repo names. Item criteria and slice notes travel in briefs;
-source text is data and is quoted in planner text output. Planning transitions are distinct from slice
-transitions and built-in publishers ignore them. Existing slice event meanings are unchanged.
+supersedes it. The original distinct-actor approval rule is superseded by F84 (2026-12-01) below.
+The lease fences proposals; workstream repository settings optionally fence repo names. Item criteria
+and slice notes travel in briefs; source text is data and is quoted in planner text output. Planning
+transitions are distinct from slice transitions and built-in publishers ignore them. Existing slice event
+meanings are unchanged.
 
 Agent decision (2026-11-29): retain a nonempty plan in a private temporary file if a close cannot be
 confirmed, whether the lease expired or retries stopped before expiry. Recovery uses the planning claim
 and proposal commands, never the execute branch command. A timed-out planning ask is recorded as
 `ask_timed_out`; completing or superseding a proposal clears the planning stall timestamp. A new planning
 claim moves the item's resume reason into the run's history. Approval also clears any reason remaining
-on the item, including when the owner proposed a plan without a new claim.
+on the item, including when the owner proposed a plan by hand without a new claim (which now needs another
+actor to approve).
 
 ## Open (2026-11-29): planning follow-up
 
@@ -644,8 +904,8 @@ the close diagnostic. No event or replay changes.
 - **No directory groups.** A workstream's settings list its members and their roles (owner or member). Owners
   change its limits and settings.
 - **Who is accountable for automatic cloud dispatch is a workstream setting:** a named service identity or the
-  item's owner. A slice can be moved from cloud to local and back by command. A move hands over the lease and
-  keeps the slice's slots, so it never frees or takes capacity.
+  item's owner. A runner handoff only changes assignments and, with `--release-running`, releases the
+  person's running claims through the existing release path, leaving their branches.
 - **Execution starts local only.** Runners on people's machines claim work through the CLI, the MCP server or
   the API, from one shared, hosted record. Authentication for cloud runners is deferred. The preferred design is
   a cloud runner platform that issues tokens with Metronome as their audience, bound to the run.
@@ -763,8 +1023,8 @@ the close diagnostic. No event or replay changes.
 - A slice waiting for rework (queued or stalled, not claimed by a run) returns to review when its recorded
   PR gets a new green head. Record the pusher; no runner is needed. This avoids the stuck item seen in #48.
 - A subsequent merge is recorded as for any slice in review, counting as approval by whoever merged it.
-- Running rework is unaffected: the runner's push and submit remain the path.
-- A new red head or one without completed checks leaves the slice in rework.
+- Running rework is unaffected: the runner's push and submit remain the path. (Narrowed for merges by F130, 2026-12-02.)
+- A new red head or one without completed checks leaves the slice in rework. (Narrowed for merges by F130, 2026-12-02.)
 - Cover these rules in reconcile cases and end-to-end poll tests. This narrows the 2026-11-26 rule against
   recording merges during rework and the 2026-11-27 rule that open PRs wait for resubmit, for queued and
   stalled slices only.
@@ -827,6 +1087,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Ready zero adds nothing; the global refill threshold is compared against each workstream's Ready usage.
   This preserves the current refill policy. Refs remain globally unique and known refs are skipped, since moving
   items by reference is not implemented.
+  Resolved 2026-12-02: the threshold is now per workstream; see the maintainer decision of 2026-12-02.
 - Lowering limits retains held slots; no new slot is allocated while usage meets or exceeds the limit. Release
   increases fill waiting items immediately, and a freed Release slot goes to the same workstream only, so
   release capacity is neither stranded nor transferred to another board.
@@ -840,6 +1101,7 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Who may change limits once membership and ownership are built? For now anyone can, with the actor recorded.
 - Should sync report refs skipped because they already belong to a different workstream?
 - Should the Ready refill threshold become per workstream?
+  Resolved 2026-12-02: yes, derived from the Ready limit; see the maintainer decision of 2026-12-02.
 - This branch lacks the main branch's claim brief, `metronome run`, runners guide and web board. On merge,
   carry `claim.workstream` from `flow.Claim` into the brief; carry `--workstream` into `next` and `run` and the
   runners guide (`docs/runners.md`); group the web board by workstream.
@@ -921,7 +1183,8 @@ Recorded so the data model leaves room for it. Nothing here is in the proof of c
 - Two instances can take an unmarked item before either source command publishes a claim. Should Metronome
   detect this or write the marker itself?
 - Should a higher-ranked new item displace a lower-ranked Ready one?
-- Should intake update owner, value, tier or slices of Ready items?
+- Should intake update value, tier or slices of Ready items? The owner part of this question was
+  answered by MET-55 (2026-12-01).
 - Should shelved items expire?
 - Should an intake command have a timeout?
 - On merge with main, link `docs/intake.md` from `docs/runners.md` and list it alongside `docs/backlog.md`
@@ -1061,10 +1324,12 @@ core still never writes to a source or holds its credentials. The GitHub publish
   filter), so a runner can see why. Existing capacity errors keep precedence.
 - An approved item or slice cannot be dropped by the current engine: `plan drop` is only for items still
   planning. Dropping a plan therefore cannot strand a recorded dependent slice. A closed PR, or one
-  merged on GitHub but not recordable in Metronome (for example, during rework or with no named merger
-  when one is required), can still leave dependencies waiting. On each poll, report the waiting slices
+  merged on GitHub but not recordable in Metronome (for example, on a flagged slice or with no named merger
+  when one is required), can still leave dependencies waiting. A qualifying rework merge satisfies slice
+  prerequisites; item prerequisites still require the item to be done. On each poll, report the waiting slices
   alongside the dependency's PR and say a person must decide. Record no new event and do not release
   dependencies on an unrecorded merge. This surfaces the blockage without treating incomplete work as clean.
+  (Updated 2026-12-02.)
 
 ## Open (2026-11-27): slice dependencies follow-up
 
@@ -1203,10 +1468,16 @@ Choices made while building step 1 where SPEC.md was silent. Each is easy to cha
 - **Reported, not recorded:** a PR closed without merging, and a closed or merged PR on the branch that
   Metronome never recorded for the slice, such as one left from an earlier use of the branch name. The poller
   also follows a slice being reworked (queued, running, flagged or stalled) that has a recorded PR. Queued
-  or stalled slices return to review on a new green head and may then merge. Running and flagged slices
-  still wait for the fixer. Otherwise, when that PR is merged or closed, the poll names the slice, the PR,
-  what happened and who merged if known, and says a person must decide. The engine refuses a merge while
-  the slice remains in rework. (Updated 2026-11-28.)
+  or stalled slices return to review on a new green head. A merge of the recorded PR by a named merger
+  is recorded for queued, stalled or running rework, regardless of checks. A close, a merge of a flagged
+  slice's PR, or a merge without a named merger still gets a note naming the slice, the PR, what happened
+  and who merged if known, saying a person must decide.
+  A submitted slice with a branch but no recorded PR is the exception. Each poll looks up
+  PRs whose head is exactly that branch in the slice's repository. It links an open one (latest update,
+  then highest number), otherwise the most recently merged one (latest merge, then highest number), if it
+  merged after the slice was submitted.
+  Forks and PRs closed without merging are ignored. A merge without a named merger is reported,
+  not recorded. An empty result changes nothing and is retried each poll. (Updated 2026-12-02.)
 
 ## Verified on the development machine
 
@@ -1237,8 +1508,14 @@ Agent decisions (2026-11-28):
 - Engine PR uniqueness plus request IDs make retrying safe. Reuse issue body parsing for PR criteria.
 - Add an `adopted` publisher transition, mapped to In progress; set the claim marker without assigning the issue.
   Since adoption immediately tracks a PR, do not raise an extra untracked ask as described in SPEC section 8.
-- Azure DevOps GitHub ArtifactLink connection-to-repository resolution is Unverified. Report the link and
-  ask for a `PR:` line rather than guessing its repository.
+- Azure DevOps GitHub ArtifactLink repository resolution: **Verified 2026-12-06** by the owner's
+  sanitized live recording of the Development-panel request and response (not a live lookup by this run).
+  The board UI POSTs `_apis/Contribution/HierarchyQuery/project/{projectId}?api-version=7.1-preview.1`
+  with `ms.vss-work-web.github-link-data-provider`, identifiers and `workItemId`, reproduced through
+  `az rest` with resource `499b84ac-1321-427f-aa17-267ca6975798`. The GUID is a repository internal ID;
+  results match by type, repository ID and PR number, with null-state or missing results unresolved.
+  See `internal/ado/testdata/github_artifact_*` and its provenance README. Preview lookup failures retain
+  the hold and guidance to add a `PR:` line rather than guessing a repository.
 - Agent decision (2026-11-28 review): keep unresolved linked-PR items out of fresh planning by marking them
   claimed when no explicit PR reference exists. Skip direct PR references in the issue publisher (including
   later item transitions); intake does not report direct adoptions missing from its source or newly named PRs
@@ -1341,6 +1618,16 @@ Everything section 12 of SPEC.md marks Open or Unverified, plus:
 `audience`/`resource` device parameters, additional signing algorithms, logout revocation, GitHub identity
 linking and whether to hide authenticated subjects from anonymous feeds.
 
+## Agent decision (2026-12-02): open the device verification page (I62.1)
+
+- The plan records Tier 2 approval (F91), overriding the Tier 1 intake prediction. Desktop UAT and human
+  sign-off are release evidence.
+- After printing the manual sign-in instructions, fresh `login` opens only the exact base
+  `verification_uri`, not the complete link. `--no-browser` skips the launch; refresh and logout never launch.
+- Use `open` on macOS and `xdg-open` on Linux without a shell. Strip Metronome credentials and GitHub App
+  settings from the child environment, discard child output and reap the child without delaying polling.
+  A launch error prints a fixed manual sign-in reminder and does not affect authentication.
+
 ## Agent decision (2026-11-29): run tokens
 
 These are implementation decisions beyond the backlog's run-token criteria:
@@ -1357,12 +1644,53 @@ These are implementation decisions beyond the backlog's run-token criteria:
   a replaced token cannot replay results.
 - Return the secret in the API claim response, not in `next` output or the brief. Run and dispatch
   pass it to local and remote adapters only for HTTPS or loopback URLs. The wrapper keeps using its
-  own credentials. With OIDC off, run tokens still work but are not required.
+  own credentials except for wrapped plan proposals and release reports, as decided in F84 below. With OIDC off, run tokens
+  still work but are not required by the API.
 
 **Open (2026-11-29):** whether intake and publish need scoped credentials; whether to offer explicit
-revocation or reissue; whether wrappers should use the run token; whether to hide token hashes from
-anonymous event reads; and how Metronome-issued tokens relate to the preferred platform-issued
+revocation or reissue; whether other wrapper commands should use the run token; whether to hide token
+hashes from anonymous event reads; and how Metronome-issued tokens relate to the preferred platform-issued
 credentials for cloud runners.
+
+## F84 maintainer decisions (2026-12-01): planning approval, release sign-off and wrapper credentials
+
+- A planning run accepts proposals using its own token or, without a token, from its claimant only.
+  This applies on signed-in and unsigned boards. The additive event `source` marks verified proposals and
+  release reports as `run`, unverified ones as `claimant`, and direct plans as `hand` or `backlog`.
+  Unscoped release reports retain their existing acceptance, including from actors other than the claimant.
+  Public `proposed_by` still names the actor of a proposal through a run. Verified proposals also record
+  `runner_id` and expose `proposal_runner` for display on the board and in history.
+- Wrappers use the fresh claim token for plan proposals and, when available, release reports on HTTPS or
+  loopback. They never retry a refused run token with the person's bearer. On a proposal 401, read the run
+  using the wrapper's credentials and preserve any unconfirmed plan privately. On unsigned non-loopback HTTP,
+  propose without a bearer. Other wrapper commands are unchanged.
+
+Same-actor rules and how runs are treated (2026-12-01):
+
+- Plan approval: only token-verified proposals and historical proposals with a run ID but no `source`
+  get the run-backed rule. The owner approves separately and may be the claimant. An unverified claimant
+  proposal needs a different actor: the owner approves if someone else proposed, or another actor approves
+  if the owner proposed. Direct hand proposals also need a different actor. The actor who started an authored
+  backlog proposal may still approve it.
+- Release sign-off: only the owner signs off. The owner may be the claimant or reporter on a token-verified
+  report or a historical run report with no `source`. On a new unverified report the owner must be distinct
+  from both the claimant and reporter. Run tokens never approve plans or sign off releases, including over
+  trusted in-process HTTP.
+
+Agent decisions (2026-12-01): a legacy proposal without a run or source is authored only if it immediately
+follows a start for the same item, actor and timestamp, reproduces the authored slices, and matches the request
+prefix when both events have one. A start alone never supplies a proposal. A credential-safe claim missing
+its token preserves nonempty plan output privately, drops the run and exits nonzero without proposing.
+
+Agent decision (2026-12-01): after a proposal 401, only `proposed` and `flagged` run closures confirm a
+proposal or ask. A drop or supersession is not confirmation: preserve nonempty plan output privately and
+exit nonzero, without retrying with the person's bearer.
+
+Agent decision (2026-12-01): after merging `main`, run-backed and hand-proposal approval rules apply unchanged
+to items from stored intake sources. `Item.Source` records intake provenance separately from the internal proposal source.
+
+Maintainer decision (2026-12-01): this item stays at tier 2, as confirmed at plan approval. Run-bearer
+handling on trusted in-process HTTP was surfaced as a Tier 3 authentication signal under SPEC.md §6.
 
 ## Agent decision (2026-11-30): credential-bearing branches
 
@@ -1794,3 +2122,209 @@ There are no maintainer decisions beyond the backlog criteria; the following cho
 
 - Should `get_brief` become or sit beside SPEC §9's `get_bundle`?
 - Who resolves context for a bundle?
+
+## Agent decision (2026-12-02): branch PR discovery (I65.1)
+
+Only validated branch discovery can record an already-merged PR on a submitted slice without a recorded PR.
+Legacy branch lookup is unchanged. Discovery retries every poll without a limit, pages the REST listing,
+and reads the selected PR with `gh pr view` to get the merger.
+
+Updated after review (2026-12-02): GitHub's merge time must be strictly after the slice's latest submit
+time, projected from the submit event's timestamp on replay. The poller compares the two clocks directly.
+Earlier merges, including a PR merged by hand before submission, and merges without timing evidence are
+reported as never recorded; a person decides. Matching the submitted head instead would require changes to
+the submit API, CLI and event. If GitHub returns PRs for the exact branch but the head repository name does
+not match, the poller reports the mismatch rather than retrying silently.
+
+## Agent decision (2026-12-01): per-workstream plan gate (I69.1)
+
+- This relaxes SPEC §2's human plan approval only for workstreams that opt in. The runtime setting is
+  `always` (the default), `never`, or `human_from_tier` with a threshold from 1 through 3. Changing it
+  uses workstream management permissions: owner or instance operator, never a run token. Old logs replay
+  unchanged and show the default gate.
+- For eligible run-backed proposals the tracker closes the newly raised approval ask and emits the existing
+  approval event as `metronome`, with a `plan_auto_approved` marker recording the gate, tier, run and notice.
+  Direct proposals and defaulted tiers require a person. An item question (`decide`, `answer` or `verify`)
+  is unanswered if open, timed out or closed by the tracker. Any such question or earlier send-back
+  requires human approval.
+- The verify notice can be acknowledged or ignored and is closed on the first slice claim. Before that
+  claim only the item owner can send back the plan. A new approval reuses slice IDs because none of the
+  withdrawn slices were claimed. The original rule that a veto retakes a Plan slot even at the limit is
+  superseded by the plan gate review decision below.
+- Board history identifies automatic approvals by the `plan_approved`, verify notice and
+  `plan_auto_approved` sequence, not the actor name. Ask resolutions record whether someone answered or
+  the tracker closed the ask without an answer. On replay, unmarked closures are treated as park closures
+  only when the item, actor, timestamp and standard park answer match a recorded park.
+
+## Agent decision (2026-12-01): plan gate review fixes (I69.1)
+
+- Only a proposal authenticated with its planning run's own token can be approved automatically.
+  Tokenless proposals still go to the owner for approval, even when submitted through a run.
+- A question answered by the proposer or any planning-run claimant for the item does not count as answered
+  for automatic approval.
+- Send-back closes open asks on withdrawn slices and excludes all their asks from the histories of future
+  slices that reuse those IDs.
+- Send-back retakes a Plan slot only if there is room. At the limit, the item moves to the front of Ready;
+  its next planning claim still carries the send-back reason.
+- The automatic approval and related ask events are attributed to Metronome without the proposer's auth.
+  The proposal events retain their original auth for audit and idempotent retries.
+- A release claim that supersedes a release-failure ask records it as closed without an answer.
+
+## Agent decision (2026-12-01): plan gate after MET-69 merge (I69.1)
+
+- The gate uses `plan_proposed` provenance: only `run` (verified with the planning run's own token) is
+  eligible for automatic approval. `claimant`, `hand`, `backlog` and historical proposals without a source
+  are never approved automatically. `ApprovePlan` keeps MET-69's human approval rules.
+- With PR #124 merged, `metronome run --stage plan` sends the run token on HTTPS and loopback HTTP, so its
+  proposals can qualify there. On non-loopback HTTP the proposal waits for a person.
+
+## Open (2026-12-01): plan gate follow-up
+
+- Publishers dedupe by item, slice and transition; a second `planning` transition after send-back may not
+  reach GitHub or Azure DevOps boards.
+- The plan gate cannot be set in the instance configuration file.
+- Merge, execution and release gates are separate items.
+- There is no hold window before an automatically approved plan's slices can be claimed.
+
+## Agent decision (2026-12-02): React + MUI board at /ui-v2/ (I63.1)
+
+- Use Vite with Node 24.13.0 pinned in `ui/.nvmrc`. Commit the generated bundle under
+  `internal/api/ui-v2/` so Go can embed it without Node. The bundle has fixed asset names and Vite
+  clears the output directory on each build. `ui/check-bundle.sh` checks for changes before and after
+  a rebuild, including untracked files that Vite would otherwise erase.
+- Serve `/ui-v2/` alongside the unchanged `/`. Register only the page, redirect, single-segment
+  item route, and exact embedded asset paths, with no SPA catch-all. Record mux registrations for
+  the auth table test; keep the anonymous data reads and bearer rules unchanged.
+- MUI alone supplies interactive component behaviour, including tabs, dialog dismissal and focus trapping.
+  Use React and the browser history API for state and URLs, without a second behaviour library.
+  Poll the read-only board snapshot while the page is visible.
+- Generate a fresh `crypto/rand` nonce per page response and add it only to `style-src`. Pass it through
+  a meta element to Emotion's cache. Serve the page with `Cache-Control: no-store`.
+- Use the same 24 properties as the original board. Load the hosted stylesheet after the bundle CSS.
+  Read the computed colours through a CSSOM probe and normalise them to RGB, including named colours,
+  before passing them to MUI. Rebuild the theme when the system colour scheme changes.
+- Chromium checks wait for each mapped style after switching schemes. The body colour can settle before
+  MUI's chip backgrounds do; test both directions without disabling those transitions.
+
+| Properties | UI mapping |
+| --- | --- |
+| `--bg`, `--text`, `--font` | CssBaseline body background, foreground and font |
+| `--surface`, `--surface-2` | Card and column Paper backgrounds |
+| `--muted`, `--border`, `--focus` | Secondary text, outlined card border and button focus outline |
+| `--accent`, `--accent-text` | Active Tab background and text; accent text also supplies primary colour |
+| `--ok`, `--ok-bg`, `--warn`, `--warn-bg` | Positive and warning Chip text and background |
+| `--danger`, `--danger-bg`, `--info`, `--info-bg` | Danger and information Chip text and background |
+| `--radius-s`, `--radius-m`, `--radius-l` | Chip, Card and Dialog Paper radii |
+| `--brand-ink`, `--brand-pendulum`, `--brand-logo-height` | Mark path fills and hosted logo height |
+
+## Agent decision (2026-12-02): /ui-v2/ parity (I63.2)
+
+- Build Needs attention and Mine from `/v1/board` and read recent history from `/v1/events`. Keep Me and
+  favorites in `metronome.me` and `metronome.favorites` in local storage. The personal inbox remains proposed;
+  the board does not call `/v1/inbox/{owner}`. CLI commands remain read-only previews.
+- Read `/v1/whoami` before `/v1/board`. With board sign-in (I58.2), Mine uses the session actor: exact item
+  owner or assigned runner. Otherwise Mine uses local-storage Me. A 401 or the `session_expires` timer shows
+  sign-in required; polling resumes after browser sign-in. Tier override stays in the CLI.
+- Accept both `?item=` and `/ui-v2/items/<id>` for item details. With no selected workstream, All, Favorites
+  and Mine show the overview; Needs attention and Recent activity cover every workstream in view, as on `/`.
+- Match `/` for connection status, lease countdowns on open runs and relative last-activity times.
+- Browser tests require each allowed `(path, status)` error exactly once and reject all others.
+  The legacy merge-handoff test now sets a wide viewport and focuses Me before typing; the original board
+  is unchanged.
+
+## Agent decision (2026-12-02): React board at / (I63.3)
+
+- Replace the original board with the React + MUI board at `/` and `/items/<id>`. Remove the original
+  HTML, CSS and JavaScript, and embed the regenerated bundle from `internal/api/board/`. Keep the
+  per-response style nonce, branding routes and 24-property theme contract.
+- Use 301 redirects (F95(d)) from `/ui-v2`, `/ui-v2/` and `/ui-v2/items/<id>`, preserving the query.
+  Redirect `/?item=<id>` only for a single-segment ID, dropping `item` and preserving the other
+  query parameters in order. Do not redirect old `/ui-v2/assets/` paths.
+- Adjust only the always-public GET/HEAD set (F97): add single-segment item pages and exact bundled
+  asset paths, keep the redirect sources, and drop the old asset paths. Tier 2 rests on the
+  route-derived auth table; follow the approver if it computes tier 3.
+- Port the owner-handoff browser test and use `TestBoardPage*` for all board browser tests so the
+  existing CI filter runs them without a workflow change.
+
+## Open (2026-12-02): Browser CI filter cleanup
+
+- Drop the obsolete `TestUIV2` alternative from the CI browser test filter in a change that can edit `.github/`.
+
+## Agent decision (2026-12-02): dispatch-branch-token flake (I73.1)
+
+- The test's immediate `context.Canceled` wait raced the second failed completion, so it could take either
+  a failed drain (exit 1) or a clean drain (exit 0). Keep the documented drain exit codes and production
+  code unchanged. The test waits for dispatch to cancel the backoff and asserts the `--max-failures 2` stop.
+
+## Decided by the maintainer (2026-12-02): per-workstream Ready refill threshold (I75.1)
+
+- For a workstream Ready limit of 10 or less, use `limits.ready_refill_below` (default 6). Above 10,
+  ignore that setting and use 60% of the workstream's Ready limit, rounded down to a minimum of 1.
+- Sync and intake refill only below that threshold and only up to the Ready limit. A workstream
+  at or above its Ready limit does not refill. Intake counts Ready after shelving and reports the
+  same threshold in wait notes. No new setting, event or API field is needed.
+- Compute the scaled threshold with integer quotient and remainder to avoid overflow at large limits.
+
+## Agent decision (2026-12-02): none release policy and release_wait (I66.1)
+
+- Keep `2_and_3` as the default and `all` as the opt-in for every tier. With `none`, every tier finishes
+  on its last merge without Release capacity, a release run or sign-off. Final approval fixes the path:
+  items already in or waiting for Release keep that path, and items approved under `none` still finish
+  at merge if the policy switches to `2_and_3`.
+- Base merge completion and merge readiness on the item's recorded status, not its tier or live policy.
+  Awaiting Release still blocks merge readiness. An early merge while executing now records `frees_review`
+  even at tiers 2 and 3; the approval already cleared that slice's hold, so Review accounting is unchanged.
+- On `/v1/board`, only fully merged items holding a Release slot get `release_wait`. Prefer the open run,
+  then the open sign-off ask, then `No release runner is dispatching for this workstream`. The fallback
+  does not inspect dispatcher configuration. Failure and unrelated asks do not replace it.
+- Release settings follow the 2026-12-02 decision "workstream settings use management permissions"
+  (PR #147): a workstream owner or instance operator can change them, but a run token cannot.
+  `serve --config` applies the file's release policy at startup through the in-process instance-config marker.
+  Validate `workstream_release_set` on replay as well as on write.
+- Switching to `none` leaves items awaiting a slot in the queue and lets open release runs report and raise
+  sign-off as before.
+
+## Open (2026-12-02): release policy role gating and richer release_wait (I66.1 review)
+
+PR #143 raised three questions. PR #147 answered the first:
+
+- Answered: Workstream owners and instance operators can set the release policy. `serve --config`
+  uses the in-process instance-config marker, not a seed path or an owner requirement for its actor.
+- Should `release_wait` name configured release dispatchers (stored or from `serve --config`) and
+  blocking failure or item asks before falling back to the unclaimed text?
+- Should items in `awaiting_release` without a Release slot get a line explaining that they are waiting
+  for a slot?
+
+The remaining questions would change I66.1's board acceptance criterion (12). Amend that criterion
+before changing the board behavior, or specify the new contracts in a follow-up slice.
+
+**2026-12-02, I66.1 rework:** CI tests the PR merged with `main`. Since PR #147 restricts release
+settings to owners and operators, these tests now set the policy as an operator. PR #147 supersedes
+criterion 11's requirement to keep `SetReleaseSettings` on `e.execute` and out of `managementWorkstream`;
+the valid run-token refusal still applies.
+
+## Agent decision (2026-12-02): nightly seeded monkey test (I25.1)
+
+- F106, F108, F112 and F117 are final. This slice uses an opt-in seeded schedule with trusted input witnesses and
+  a periodic interaction probe, reconciles armed and delivered faults against Chromium's completed requests,
+  and verifies both replay signatures and shutdown draining. The lossless CDP transport and raw observer are
+  monkey-only for now; PR browser CI keeps the existing filter and transport.
+- A restart means service recovery in one test server: swap to a new engine and service over the same event
+  store, and require the first completed post-swap board request to return 200 before checking the renamed card.
+  Persist the rename through an unserved engine, so even an overrun of the bounded 503 window cannot expose
+  the renamed card from the old service. Intake and replay do not hold the request routing lock.
+- In a Chromium 158 run, the shutdown sentinel happened to arrive before its evaluate response. HTTP error logs carried
+  `networkRequestId` without a separate app `console.error`. An explicit fetch abort reported `canceled=true` and
+  `net::ERR_ABORTED`; a reload with a deliberately held response did not emit a terminal event for that old request.
+  Scheduled document changes wait for outstanding API requests first; the oracle still treats any missing terminal
+  event as a finding.
+- Merged main (dialog fit #145, I73.1 #148) without changing the monkey test design.
+- Updated after review (2026-12-02): Clear inputs with the `selectAll` editing command and a trusted Backspace,
+  not platform modifiers. Identify the first post-swap board request by the serving handler's ticket sequence,
+  not Chromium's `wallTime`. Wait for the shutdown sentinel and evaluate response in either order. Include seed
+  and action overrides in the replay command only for `TestMonkeyBoard`.
+
+## Open (2026-12-02): Schedule and file monkey findings
+
+- Add the nightly workflow in a slice allowed to edit `.github/`. Issue filing from actionable findings is also
+  follow-up work.

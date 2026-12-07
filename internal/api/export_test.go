@@ -1,0 +1,49 @@
+package api
+
+import (
+	"reflect"
+	"slices"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/brand"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
+)
+
+func PendingBoardFlows(s *Service) []bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var done []bool
+	for _, pending := range s.pending {
+		done = append(done, pending.done)
+	}
+	return done
+}
+
+func FillBoardSessions(s *Service, unrelated string, identity oidc.Identity, expiry time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions[boardID(unrelated)] = boardSession{Identity: identity, Expires: expiry}
+	for len(s.sessions) < sessionLimit {
+		s.sessions[boardID(newBoardID())] = boardSession{Identity: identity, Expires: expiry.Add(time.Minute)}
+	}
+}
+
+func StoredBoardSessionFields(s *Service) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, session := range s.sessions {
+		var names []string
+		for _, field := range reflect.VisibleFields(reflect.TypeOf(session)) {
+			if !field.Anonymous {
+				names = append(names, field.Name)
+			}
+		}
+		return names
+	}
+	return nil
+}
+
+func RoutePatterns(eng *flow.Engine, assets *brand.Assets) []string {
+	return slices.Clone(handler(eng, nil, assets, nil, newReviewReadStore(), nil).(*routeMux).patterns)
+}

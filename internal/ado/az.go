@@ -5,21 +5,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type AZ struct {
-	Run func(ctx context.Context, args ...string) ([]byte, error)
+	artifactTimeout time.Duration
+	Run             func(ctx context.Context, args ...string) ([]byte, error)
 }
 
 type Target struct {
+	ArtifactRepos               []string
+	ArtifactPolicyInvalid       bool
 	Org, Project, WIQL, QueryID string
 }
 
@@ -28,7 +34,20 @@ type Source interface {
 	WorkItems(ctx context.Context, org, project string, ids []int) ([]WorkItem, error)
 }
 
+type Hyperlink struct{ URL, Comment string }
+
+// Relation retains the original response position, including unrelated relations.
+type Relation struct {
+	Index      int
+	Rel, URL   string
+	Attributes struct{ Name, Comment string }
+}
+
 type WorkItem struct {
+	ArtifactPRs                                               *ArtifactResolution
+	Parent                                                    int
+	Children                                                  []int
+	Relations                                                 []Relation
 	LinkedPRs                                                 int
 	ID                                                        int
 	Title, State, AssignedTo, Description, AcceptanceCriteria string
@@ -36,24 +55,86 @@ type WorkItem struct {
 	Tags                                                      []string
 	Predecessors                                              []int
 	Rev                                                       int
-	Project                                                   string
+	Project, Type                                             string
 	Links                                                     []string
+	Hyperlinks                                                []Hyperlink
 }
 
 func runAZ(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "az", args...)
-	cmd.Stderr = io.Discard
+	cmd.Env = processenv.WithoutSlackToken(cmd.Environ())
+	var stderr azStderr
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, err
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && ctx.Err() == nil {
+			return nil, newAZExit(exit.ExitCode(), classifyAZStatus(stderr.data))
+		}
+		return nil, errors.New("az failed to start or was canceled")
 	}
 	return out, nil
 }
 
-func (az AZ) invoke(ctx context.Context, org, project, resource, id, method, mediaType string, body any) ([]byte, error) {
+const maxAZStderr = 64 * 1024
+
+type azStderr struct{ data []byte }
+
+func (b *azStderr) Write(p []byte) (int, error) {
+	n := len(p)
+	b.data = append(b.data, p[:min(len(p), maxAZStderr-len(b.data))]...)
+	return n, nil
+}
+
+// Match HTTP diagnostics, never arbitrary exit codes or unrelated digit strings.
+var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+(403|429|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
+
+func classifyAZStatus(data []byte) int {
+	matches := azHTTPStatus.FindAllSubmatch(data, -1)
+	status := 0
+	for _, match := range matches {
+		for _, group := range match[1:] {
+			if len(group) == 0 {
+				continue
+			}
+			code, _ := strconv.Atoi(string(group))
+			switch strings.ToLower(string(group)) {
+			case "forbidden":
+				code = 403
+			case "toomanyrequests", "too many requests":
+				code = 429
+			}
+			if status != 0 && status != code {
+				return 0
+			}
+			status = code
+		}
+	}
+	return status
+}
+
+type azExitError struct {
+	message    string
+	ExitCode   int
+	StatusCode int
+}
+
+func newAZExit(exitCode, statusCode int) *azExitError {
+	message := fmt.Sprintf("exit status %d", exitCode)
+	if statusCode != 0 {
+		message += fmt.Sprintf(" (HTTP %d)", statusCode)
+	}
+	return &azExitError{message: message, ExitCode: exitCode, StatusCode: statusCode}
+}
+
+func (err *azExitError) Error() string { return err.message }
+
+func (az AZ) invoke(ctx context.Context, org, project, resource string, route, query []string, method, mediaType string, body any) ([]byte, error) {
 	args := []string{"devops", "invoke", "--org", org, "--area", "wit", "--resource", resource, "--route-parameters", "project=" + project}
-	if id != "" {
-		args = append(args, "id="+id)
+	args = append(args, route...)
+	if len(query) > 0 {
+		args = append(args, "--query-parameters")
+		args = append(args, query...)
 	}
 	args = append(args, "--http-method", method)
 	if body != nil {
@@ -83,29 +164,105 @@ func (az AZ) invoke(ctx context.Context, org, project, resource, id, method, med
 	data, err := run(ctx, args...)
 	if err != nil {
 		status := "failed"
+		var classified *azExitError
 		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			status = fmt.Sprintf("exit status %d", exit.ExitCode())
+		if errors.As(err, &classified) {
+			classified = newAZExit(classified.ExitCode, classified.StatusCode)
+		} else if errors.As(err, &exit) {
+			classified = newAZExit(exit.ExitCode(), classifyAZStatus(exit.Stderr[:min(len(exit.Stderr), maxAZStderr)]))
 		}
-		return nil, fmt.Errorf("az devops invoke wit/%s %s: %s; check az devops login or AZURE_DEVOPS_EXT_PAT", resource, method, status)
+		if classified != nil {
+			status = classified.Error()
+		}
+		message := fmt.Sprintf("az devops invoke wit/%s %s: %s; check az devops login or AZURE_DEVOPS_EXT_PAT", resource, method, status)
+		if classified != nil && ctx.Err() == nil {
+			classified.message = message
+			return nil, classified
+		}
+		return nil, errors.New(message)
 	}
 	return data, nil
 }
 
+type workItemTypeInfo struct {
+	Name        string
+	States      []struct{ Name string }
+	Transitions map[string][]struct{ To string }
+}
+
+func parseWorkItemType(data []byte) (workItemTypeInfo, error) {
+	var info workItemTypeInfo
+	if err := json.Unmarshal(data, &info); err != nil || len(info.States) == 0 {
+		return info, fmt.Errorf("invalid work item type metadata")
+	}
+	for _, state := range info.States {
+		if state.Name == "" || strings.TrimSpace(state.Name) != state.Name {
+			return info, fmt.Errorf("invalid work item type State")
+		}
+	}
+	var seen []string
+	for from, transitions := range info.Transitions {
+		if strings.TrimSpace(from) != from || transitions == nil || includesFold(seen, from) {
+			return info, fmt.Errorf("invalid work item type transitions")
+		}
+		seen = append(seen, from)
+		for _, transition := range transitions {
+			if transition.To == "" || strings.TrimSpace(transition.To) != transition.To {
+				return info, fmt.Errorf("invalid work item type transition")
+			}
+		}
+	}
+	return info, nil
+}
+
+func (az AZ) workItemType(ctx context.Context, org, project, itemType string) (workItemTypeInfo, error) {
+	data, err := az.invoke(ctx, org, project, "workitemtypes", []string{"type=" + itemType}, nil, "GET", "", nil)
+	if err != nil {
+		return workItemTypeInfo{}, err
+	}
+	info, err := parseWorkItemType(data)
+	if err == nil && info.Name != "" && !strings.EqualFold(info.Name, itemType) {
+		return info, fmt.Errorf("inconsistent work item type response")
+	}
+	return info, err
+}
+
 func (az AZ) Query(ctx context.Context, target Target) ([]int, error) {
-	var body any
-	if target.QueryID == "" {
-		body = map[string]string{"query": target.WIQL}
+	wiql := target.WIQL
+	if target.QueryID != "" {
+		saved, err := az.savedQueryWIQL(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		wiql = saved
 	}
-	method := "GET"
-	if body != nil {
-		method = "POST"
-	}
-	data, err := az.invoke(ctx, target.Org, target.Project, "wiql", target.QueryID, method, "", body)
+	data, err := az.invoke(ctx, target.Org, target.Project, "wiql", nil, nil, "POST", "", map[string]string{"query": wiql})
 	if err != nil {
 		return nil, err
 	}
 	return ParseQuery(data)
+}
+
+func (az AZ) savedQueryWIQL(ctx context.Context, target Target) (string, error) {
+	data, err := az.invoke(ctx, target.Org, target.Project, "queries", []string{"query=" + target.QueryID}, []string{"$expand=wiql"}, "GET", "", nil)
+	if err != nil {
+		return "", err
+	}
+	return ParseSavedQuery(data)
+}
+
+func ParseSavedQuery(data []byte) (string, error) {
+	var result struct {
+		IsFolder bool   `json:"isFolder"`
+		WIQL     string `json:"wiql"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return "", fmt.Errorf("saved query: %w", err)
+	}
+	if result.IsFolder || strings.TrimSpace(result.WIQL) == "" {
+		return "", fmt.Errorf("the saved query has no WIQL; use a saved query, not a folder")
+	}
+	return result.WIQL, nil
 }
 
 func ParseQuery(data []byte) ([]int, error) {
@@ -143,6 +300,7 @@ type rawWorkItem struct {
 		Project            string                                    `json:"System.TeamProject"`
 		Title              string                                    `json:"System.Title"`
 		State              string                                    `json:"System.State"`
+		WorkItemType       string                                    `json:"System.WorkItemType"`
 		AssignedTo         *struct{ UniqueName, DisplayName string } `json:"System.AssignedTo"`
 		Description        string                                    `json:"System.Description"`
 		AcceptanceCriteria string                                    `json:"Microsoft.VSTS.Common.AcceptanceCriteria"`
@@ -152,7 +310,7 @@ type rawWorkItem struct {
 	} `json:"fields"`
 	Relations []struct {
 		Rel, URL   string
-		Attributes struct{ Name string }
+		Attributes struct{ Name, Comment string }
 	} `json:"relations"`
 }
 
@@ -185,6 +343,7 @@ func (raw rawWorkItem) workItem() (WorkItem, error) {
 	}
 	item := WorkItem{ID: raw.ID, Title: fields.Title, State: strings.TrimSpace(fields.State), Description: fields.Description, AcceptanceCriteria: fields.AcceptanceCriteria, Rank: fields.Priority}
 	item.Rev, item.Project = raw.Rev, fields.Project
+	item.Type = strings.TrimSpace(fields.WorkItemType)
 	if item.Rank == nil {
 		item.Rank = fields.StackRank
 	}
@@ -202,25 +361,34 @@ func (raw rawWorkItem) workItem() (WorkItem, error) {
 			item.Tags = append(item.Tags, tag)
 		}
 	}
-	for _, rel := range raw.Relations {
+	for index, rel := range raw.Relations {
+		item.Relations = append(item.Relations, Relation{Index: index, Rel: rel.Rel, URL: rel.URL, Attributes: rel.Attributes})
 		if rel.Rel == "Hyperlink" {
 			item.Links = append(item.Links, rel.URL)
+			item.Hyperlinks = append(item.Hyperlinks, Hyperlink{URL: rel.URL, Comment: rel.Attributes.Comment})
 		}
 		if rel.Rel == "ArtifactLink" && (rel.Attributes.Name == "GitHub Pull Request" || rel.Attributes.Name == "Pull Request") {
 			item.LinkedPRs++
 		}
-		if rel.Rel != "System.LinkTypes.Dependency-Reverse" {
+		if rel.Rel != "System.LinkTypes.Dependency-Reverse" && rel.Rel != "System.LinkTypes.Hierarchy-Reverse" && rel.Rel != "System.LinkTypes.Hierarchy-Forward" {
 			continue
 		}
 		parsed, err := url.Parse(rel.URL)
 		if err != nil {
-			return WorkItem{}, fmt.Errorf("AB#%d: invalid predecessor URL", raw.ID)
+			return WorkItem{}, fmt.Errorf("AB#%d: invalid work item relation URL", raw.ID)
 		}
 		id, err := strconv.Atoi(path.Base(parsed.Path))
 		if err != nil || id <= 0 {
-			return WorkItem{}, fmt.Errorf("AB#%d: invalid predecessor URL", raw.ID)
+			return WorkItem{}, fmt.Errorf("AB#%d: invalid work item relation URL", raw.ID)
 		}
-		item.Predecessors = append(item.Predecessors, id)
+		switch rel.Rel {
+		case "System.LinkTypes.Hierarchy-Reverse":
+			item.Parent = id
+		case "System.LinkTypes.Hierarchy-Forward":
+			item.Children = append(item.Children, id)
+		default:
+			item.Predecessors = append(item.Predecessors, id)
+		}
 	}
 	return item, nil
 }
@@ -230,7 +398,7 @@ func (az AZ) WorkItems(ctx context.Context, org, project string, ids []int) ([]W
 	for start := 0; start < len(ids); start += 200 {
 		batch := ids[start:min(start+200, len(ids))]
 		body := map[string]any{"ids": batch, "$expand": "relations", "errorPolicy": "fail"}
-		data, err := az.invoke(ctx, org, project, "workitemsbatch", "", "POST", "", body)
+		data, err := az.invoke(ctx, org, project, "workitemsbatch", nil, nil, "POST", "", body)
 		if err != nil {
 			return nil, err
 		}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -52,10 +53,48 @@ func CodeOf(err error) ErrorCode {
 }
 
 type Result struct {
-	Events    []Event  `json:"events"`
-	Duplicate bool     `json:"duplicate,omitempty"`
-	Notes     []string `json:"notes,omitempty"`
-	RunToken  string   `json:"run_token,omitempty"`
+	DroppedItems     []string `json:"dropped_items,omitempty"`
+	CriteriaRevision *int64   `json:"criteria_revision,omitempty"`
+	ProposalID       string   `json:"proposal_id,omitempty"`
+	Events           []Event  `json:"events"`
+	Duplicate        bool     `json:"duplicate,omitempty"`
+	Notes            []string `json:"notes,omitempty"`
+	RunToken         string   `json:"run_token,omitempty"`
+}
+
+var errWorkstreamReplay = fail(CodeForbidden, "request ID belongs to workstream management")
+
+func checkConditionReplay[Payload any](res Result, err error, actor, requestID string, eventTypes []string, match func(Payload) bool) (Result, error) {
+	if errors.Is(err, errWorkstreamReplay) {
+		return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
+	}
+	if err != nil || !res.Duplicate {
+		return res, err
+	}
+	if matchesCommandEvent(res.Events, actor, eventTypes, match) {
+		return res, nil
+	}
+	return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
+}
+
+func matchesCommandEvent[Payload any](events []Event, actor string, eventTypes []string, match func(Payload) bool) bool {
+	for _, event := range events {
+		var payload Payload
+		if event.Actor == actor && slices.Contains(eventTypes, event.Type) && json.Unmarshal(event.Data, &payload) == nil && match(payload) {
+			return true
+		}
+	}
+	return false
+}
+
+func proposalPrecondition(it *Item, revision *int64) (int64, error) {
+	if revision == nil {
+		return 0, nil
+	}
+	if *revision <= 0 || it.ProposalRevision != *revision {
+		return 0, fail(CodeConflict, "the plan for %s changed: revision %d, you confirmed %d", it.ID, it.ProposalRevision, *revision)
+	}
+	return *revision, nil
 }
 
 type Engine struct {
@@ -68,14 +107,25 @@ type Engine struct {
 	transitions []Transition
 	byID        map[string]int
 	changed     chan struct{}
+
+	uncertainSlackReceipt   *Event
+	uncertainSlackApprovals map[string]bool
 }
 
 func NewEngine(ctx context.Context, cfg Config, store Store, clock func() time.Time) (*Engine, error) {
+	if cfg.WorkstreamCreation != "" && cfg.WorkstreamCreation != "anyone" && cfg.WorkstreamCreation != "operators" {
+		return nil, fail(CodeInvalid, "workstream_creation must be anyone or operators")
+	}
+	defaults, err := cfg.WorkstreamDefaults.checked()
+	if err != nil {
+		return nil, err
+	}
 	if clock == nil {
 		clock = time.Now
 	}
+	cfg.WorkstreamDefaults = defaults
 	e := &Engine{cfg: cfg, store: store, clock: clock, state: NewState(), byID: map[string]int{}, changed: make(chan struct{})}
-	e.state.Workstreams[DefaultWorkstream].Limits = cfg.Limits.Stages()
+	*e.state.defaults = settingDefaults{WorkstreamDefaults: defaults, builtInLimits: cfg.Limits.Stages()}
 	events, err := store.Load(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load events: %w", err)
@@ -92,6 +142,8 @@ func NewEngine(ctx context.Context, cfg Config, store Store, clock func() time.T
 }
 
 func (e *Engine) Config() Config { return e.cfg }
+
+func (e *Engine) Now() time.Time { return e.clock() }
 
 func (e *Engine) LastSeq() int64 {
 	e.mu.Lock()
@@ -141,20 +193,39 @@ func (e *Engine) Tick(ctx context.Context) (Result, error) {
 func (e *Engine) TickRequest(ctx context.Context, requestID string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if i, ok := e.requestStart(requestID); ok {
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
+			if e.events[j].Type == EvPersonSettingSet {
+				return Result{}, fail(CodeConflict, "request ID belongs to a personal settings operation")
+			}
+			if ruleCommandEvent(e.events[j]) {
+				return Result{}, errRuleReplay
+			}
 			if managementWorkstream(e.events[j]) != "" {
 				return Result{}, fail(CodeForbidden, "request ID belongs to workstream management")
 			}
 		}
+		requestID = ""
 	}
-	return e.tickLocked(ctx, e.clock())
+	return e.tickLocked(ctx, e.clock(), requestID)
 }
 
-func (e *Engine) tickLocked(ctx context.Context, now time.Time) (Result, error) {
-	d := e.newDecider(now, "metronome", "")
+func (e *Engine) tickLocked(ctx context.Context, now time.Time, requestID string) (Result, error) {
+	d := e.newDecider(now, "metronome", requestID)
+	if requestID != "" {
+		d.emit(EvTickRequestBound, struct{}{})
+		d.requestID = ""
+	}
+	d.holdRelease = ctx.Value(instanceConfigKey{}) == true
 	d.tick()
-	return e.commit(ctx, d)
+	result, err := e.commit(ctx, d)
+	if err == nil && requestID != "" {
+		result.Events = result.Events[1:]
+	}
+	return result, err
 }
 
 func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d *decider) error) (Result, error) {
@@ -164,10 +235,24 @@ func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d
 }
 
 func (e *Engine) executeLocked(ctx context.Context, actor, requestID string, fn func(d *decider) error) (Result, error) {
-	return e.executeScoped(ctx, actor, requestID, "", false, fn)
+	return e.executeScoped(ctx, actor, requestID, "", false, proposalOp{}, nil, fn)
 }
 
-func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, fn func(d *decider) error) (Result, error) {
+type commandCheck struct {
+	precheck   func(*State, string) error
+	matchRetry func([]Event, string) bool
+}
+
+func (e *Engine) executeChecked(ctx context.Context, actor, requestID string, check commandCheck, fn func(d *decider) error) (Result, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.executeScoped(ctx, actor, requestID, "", false, proposalOp{}, &check, fn)
+}
+
+func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, proposal proposalOp, check *commandCheck, fn func(d *decider) error) (Result, error) {
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	now := e.clock()
 	grant, scoped := ctx.Value(runGrantKey{}).(RunGrant)
 	var lifetimeErr error
@@ -180,28 +265,87 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 		actor = grant.Actor
 	}
 	if i, ok := e.requestStart(requestID); ok {
+		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
+			if e.events[j].Type == EvPersonSettingSet {
+				if lifetimeErr != nil {
+					return Result{}, lifetimeErr
+				}
+				return Result{}, fail(CodeConflict, "request ID belongs to a personal settings operation")
+			}
+			if ruleCommandEvent(e.events[j]) {
+				if lifetimeErr != nil {
+					return Result{}, lifetimeErr
+				}
+				return Result{}, errRuleReplay
+			}
+			if e.events[j].Type == EvTickRequestBound {
+				if lifetimeErr != nil {
+					return Result{}, lifetimeErr
+				}
+				return Result{}, fail(CodeForbidden, "request ID belongs to tick")
+			}
+		}
+		if auth := AuthFrom(ctx); auth != nil && auth.Request != "" && !e.sessionReplay(i, requestID, actor, *auth) {
+			return Result{}, fail(CodeConflict, "request ID %s was used for a different command or sign-in", requestID)
+		}
 		if scoped && !grant.ownsEvent(e.events[i]) {
 			if lifetimeErr != nil {
 				return Result{}, lifetimeErr
 			}
 			return Result{}, fail(CodeConflict, "request ID was already used outside this run credential")
 		}
+		proposalID, err := e.proposalReplay(ctx, actor, requestID, i, proposal)
+		if err != nil {
+			return Result{}, err
+		}
+		op, _ := ctx.Value(handoffOpKey{}).(string)
+		priorOp := handoffOp(e.events[i])
+		if op != priorOp || (op != "" && e.events[i].Actor != actor) {
+			return Result{}, fail(CodeConflict, "request ID was already used by a different operation or handoff actor")
+		}
 		var prior []Event
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
 			ev := e.events[j]
+			if (ev.Type == EvWorkstreamArchived || ev.Type == EvWorkstreamUnarchived) && ctx.Value(archiveOperationKey{}) != ev.Type {
+				return Result{}, errWorkstreamReplay
+			}
 			if ws := managementWorkstream(ev); ws != "" &&
 				(ws != managementWS || creating != (e.events[i].Type == EvWorkstreamCreated)) {
-				return Result{}, fail(CodeForbidden, "request ID belongs to workstream management")
+				return Result{}, errWorkstreamReplay
 			}
 			prior = append(prior, ev)
 		}
-		return Result{Events: prior, Duplicate: true}, nil
+		if !matchCollaboratorReplay(ctx, actor, e.events[i]) {
+			return Result{}, fail(CodeConflict, "request ID was already used by a different operation or actor")
+		}
+		if !matchMemberReplay(ctx, actor, e.events[i]) {
+			if ctx.Value(memberReplayKey{}) == nil {
+				return Result{}, errWorkstreamReplay
+			}
+			return Result{}, fail(CodeConflict, "request ID was already used by a different operation or actor")
+		}
+		if check, ok := ctx.Value(handoffReplayKey{}).(handoffReplayCheck); ok && !check(prior) {
+			return Result{}, fail(CodeConflict, "request ID was already used with different handoff arguments or candidates")
+		}
+		if check != nil && !check.matchRetry(prior, actor) {
+			if err := check.precheck(e.state, actor); CodeOf(err) == CodeForbidden {
+				return Result{}, err
+			}
+			return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
+		}
+		return Result{Events: prior, Duplicate: true, ProposalID: proposalID}, nil
 	}
 	if lifetimeErr != nil {
 		return Result{}, lifetimeErr
 	}
+	if check != nil {
+		if err := check.precheck(e.state, actor); err != nil {
+			return Result{}, err
+		}
+	}
 	if managementWS != "" {
 		d := e.newDecider(now, actor, requestID)
+		d.holdRelease = ctx.Value(instanceConfigKey{}) == true
 		if err := fn(d); err != nil {
 			return Result{}, err
 		}
@@ -211,15 +355,23 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 	if AuthFrom(ctx) != nil {
 		tickCtx = context.WithValue(ctx, authContextKey{}, (*EventAuth)(nil))
 	}
-	if _, err := e.tickLocked(tickCtx, now); err != nil {
+	if _, err := e.tickLocked(tickCtx, now, ""); err != nil {
 		return Result{}, err
 	}
 	d := e.newDecider(now, actor, requestID)
 	d.runGrant = grant
+	d.holdRelease = ctx.Value(instanceConfigKey{}) == true
 	if err := fn(d); err != nil {
 		return Result{}, err
 	}
 	return e.commit(ctx, d)
+}
+
+func (e *Engine) Seen(requestID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, seen := e.requestStart(requestID)
+	return seen
 }
 
 func (e *Engine) requestStart(requestID string) (int, bool) {
@@ -232,8 +384,26 @@ func (e *Engine) requestStart(requestID string) (int, bool) {
 
 type authContextKey struct{}
 
+func (e *Engine) sessionReplay(start int, requestID, actor string, auth EventAuth) bool {
+	matched := false
+	for i := start; i < len(e.events) && e.events[i].ID == eventID(requestID, i-start); i++ {
+		event := e.events[i]
+		if event.Auth != nil {
+			if *event.Auth != auth || event.Actor != actor {
+				return false
+			}
+			matched = true
+		}
+	}
+	return matched
+}
+
 func WithAuth(ctx context.Context, issuer, subject string) context.Context {
 	return context.WithValue(ctx, authContextKey{}, &EventAuth{Issuer: issuer, Subject: subject})
+}
+
+func WithSessionAuth(ctx context.Context, issuer, subject, request string) context.Context {
+	return context.WithValue(ctx, authContextKey{}, &EventAuth{Issuer: issuer, Subject: subject, Request: request})
 }
 
 func AuthFrom(ctx context.Context) *EventAuth {
@@ -241,23 +411,43 @@ func AuthFrom(ctx context.Context) *EventAuth {
 	return auth
 }
 
+func VerifiedAuth(ctx context.Context) *EventAuth {
+	auth := AuthFrom(ctx)
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped || auth == nil || auth.RunToken != "" || auth.Issuer == "" || auth.Subject == "" {
+		return nil
+	}
+	return auth
+}
+
 func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
+	if e.uncertainSlackReceipt != nil {
+		return Result{}, fail(CodeConflict, "unresolved Slack receipt before commit")
+	}
 	if len(d.events) == 0 {
-		return Result{Events: []Event{}, Notes: d.notes}, nil
+		return Result{Events: []Event{}, Notes: d.notes, CriteriaRevision: d.criteriaRevision}, nil
 	}
 	if auth := AuthFrom(ctx); auth != nil {
 		for i := range d.events {
-			d.events[i].Auth = auth
+			if !d.gateEvents[i] {
+				d.events[i].Auth = auth
+			}
 		}
 	}
 	stored, err := e.store.Append(ctx, d.events)
 	if err != nil {
 		return Result{}, fmt.Errorf("append events: %w", err)
 	}
+	if err := e.projectAppend(stored); err != nil {
+		return Result{}, err
+	}
+	return Result{Events: stored, Notes: d.notes, CriteriaRevision: d.criteriaRevision, RunToken: d.runToken, ProposalID: d.proposalID}, nil
+}
+
+func (e *Engine) projectAppend(stored []Event) error {
 	for _, ev := range stored {
 		transitions, err := e.state.ApplyTransitions(ev)
 		if err != nil {
-			return Result{}, err
+			return err
 		}
 		e.transitions = append(e.transitions, transitions...)
 		e.record(ev)
@@ -266,7 +456,7 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 		close(e.changed)
 		e.changed = make(chan struct{})
 	}
-	return Result{Events: stored, Notes: d.notes, RunToken: d.runToken}, nil
+	return nil
 }
 
 func (e *Engine) newDecider(now time.Time, actor, requestID string) *decider {
@@ -286,20 +476,25 @@ func randomID() string {
 }
 
 type decider struct {
-	s         *State
-	cfg       Config
-	now       time.Time
-	actor     string
-	requestID string
-	events    []Event
-	notes     []string
-	newItems  int
-	newRuns   int
-	newFlags  int
-	runToken  string
-	runGrant  RunGrant
+	criteriaRevision *int64
+	slackDecision    *SlackDecisionAudit
+	holdRelease      bool
+	s                *State
+	cfg              Config
+	now              time.Time
+	actor            string
+	requestID        string
+	events           []Event
+	notes            []string
+	newItems         int
+	newRuns          int
+	newFlags         int
+	runToken         string
+	runGrant         RunGrant
+	proposalID       string
 
 	closedFlags map[string]bool
+	gateEvents  map[int]bool
 }
 
 func (d *decider) note(format string, args ...any) {

@@ -1,0 +1,1 @@
+{"object":"list","type":"property_item","property_item":{"id":"intent_id","type":"rich_text","rich_text":{}},"has_more":false,"next_cursor":null,"results":[{"object":"property_item","id":"intent_id","type":"rich_text","rich_text":{"type":"text","text":{"content":"Line two"},"plain_text":"Line two"}}]}

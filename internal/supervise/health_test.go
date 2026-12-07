@@ -1,0 +1,217 @@
+package supervise
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+func TestLoopHealthUnroutable(t *testing.T) {
+	health := NewHealth(nil, func(text string) string { return strings.ReplaceAll(text, "private", "[redacted]") })
+	if got := health.Sanitize("private\u2028a\u2029b mrt_R1_" + strings.Repeat("a", 43)); got != "[redacted] a b [redacted]" {
+		t.Fatal(got)
+	}
+	loop := Loop{Name: "team notify", Kind: "team_notify"}
+	reporter := &Reporter{health: health, name: loop.Name, generation: health.register(loop), ctx: t.Context(), now: health.now}
+	page := TeamNotifyUnroutable{Count: 22, Exhausted: true}
+	for number := 1; number <= 22; number++ {
+		page.PRs = append(page.PRs, UnroutablePR{PR: fmt.Sprintf("acme/private#%d", number), Head: "private", Base: "private", Reason: strings.Repeat("x", 256)})
+	}
+	reporter.TeamNotifyUnroutable(&page)
+	reporter.Succeeded("healthy")
+	got := health.Snapshot().Loops[0].Unroutable
+	if got == nil || got.Count != 22 || len(got.PRs) != 20 || got.Exhausted || got.Next == nil || *got.Next != (flow.PRCursor{Repo: "acme/private", Number: 20}) || got.PRs[0].PR != "acme/[redacted]#1" || got.PRs[0].Head != "[redacted]" || got.PRs[0].Base != "[redacted]" || len(got.PRs[0].Reason) != 256 || len(got.PRs[1].Reason) != 256 {
+		t.Fatalf("preview: %+v", got)
+	}
+	got.PRs[0].Reason = "changed"
+	got.Next.Number = 99
+	reporter.Failed(errors.New("failed"))
+	got = health.Snapshot().Loops[0].Unroutable
+	if len(got.PRs[0].Reason) != 256 || got.Next.Number != 20 {
+		t.Fatal("snapshot aliases mutable data")
+	}
+	reporter.TeamNotifyUnroutable(&TeamNotifyUnroutable{})
+	if health.Snapshot().Loops[0].Unroutable != nil {
+		t.Fatal("preview not cleared")
+	}
+}
+
+func TestReporterMergeHoldCounts(t *testing.T) {
+	health := NewHealth(nil, nil)
+	loop := Loop{Name: "poll", Kind: "github_poll"}
+	generation := health.register(loop)
+	reporter := &Reporter{health: health, name: loop.Name, generation: generation}
+	for _, step := range []struct {
+		count int
+		had   bool
+	}{{3, false}, {1, true}, {0, true}, {0, false}} {
+		if had := reporter.MergeHoldCount(step.count); had != step.had {
+			t.Fatalf("previous hold visibility = %t, want %t", had, step.had)
+		}
+		loop := health.Snapshot().Loops[0]
+		data, err := json.Marshal(loop)
+		if loop.MergeHolds != step.count || err != nil || !strings.Contains(string(data), `"merge_holds":`) {
+			t.Fatalf("health projection: %s, %v", data, err)
+		}
+	}
+}
+
+func TestReporterDiagnostic(t *testing.T) {
+	reporter := &Reporter{
+		health: NewHealth(nil, func(text string) string { return strings.ReplaceAll(text, "alpha beta", "[redacted]") }),
+		redact: func(text string) string { return strings.ReplaceAll(text, "acme/widgets", "[redacted]") },
+	}
+	for _, raw := range []string{
+		"x alpha\tbeta y", "x alpha\u2028beta y", "x alpha\u2029beta y", "x ghp_" + strings.Repeat("a", 20),
+		"x mrt_R1_" + strings.Repeat("a", 43), "push to acme/widgets refused", "\t \u2028 ",
+		strings.Repeat("界", 220) + "alpha beta" + strings.Repeat("界", 70),
+	} {
+		if got, ok := reporter.Diagnostic(raw, 160); got != "" || ok {
+			t.Errorf("accepted %q as %q", raw, got)
+		}
+	}
+	for _, test := range []struct{ raw, want string }{
+		{"  a\tb\u2028c\u2029d\x00e\r", "a b c d e"},
+		{strings.Repeat("界", 400), strings.Repeat("界", 159) + "…"},
+	} {
+		if got, ok := reporter.Diagnostic(test.raw, 160); !ok || got != test.want {
+			t.Errorf("got %q, %t, want %q", got, ok, test.want)
+		}
+	}
+	var absent *Reporter
+	if _, ok := absent.Diagnostic("clean", 160); ok {
+		t.Fatal("nil reporter accepted a diagnostic")
+	}
+}
+
+func TestReporterShows(t *testing.T) {
+	reporter := &Reporter{health: NewHealth(nil, nil), redact: func(text string) string {
+		return strings.ReplaceAll(text, "3: open", "[redacted]")
+	}}
+	if reporter.Shows("run R1 failed (released, command exited 3: open config.yaml)", ": open config.yaml)") {
+		t.Fatal("accepted a diagnostic redacted across its boundary")
+	}
+	if reporter.Shows(strings.Repeat("界", 301), "界") {
+		t.Fatal("accepted a clipped message")
+	}
+	if !reporter.Shows(strings.Repeat("界", 300), "界") {
+		t.Fatal("rejected an unclipped message")
+	}
+}
+
+func TestReporterGaps(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := NewHealth(func() time.Time { return now }, func(text string) string {
+		return strings.ReplaceAll(text, "secret", "[redacted]")
+	})
+	loop := Loop{Name: "team", Kind: "team_notify"}
+	reporter := &Reporter{health: health, name: loop.Name, generation: health.register(loop)}
+	var absent *Reporter
+	absent.SetGaps(nil)
+	(&Reporter{}).SetGaps(nil)
+	gaps := make([]LoopGap, 101)
+	for index := range gaps {
+		gaps[index] = LoopGap{Kind: "repo", Target: fmt.Sprintf("acme/%03d", 100-index), Reason: "secret\nmissing", RecordedAt: now, ExpiresAt: now.Add(24 * time.Hour)}
+	}
+	reporter.SetGaps(gaps)
+	reporter.update(func(status *LoopStatus) { status.State = "stopped" })
+	gaps[100].Reason = "changed"
+	got := health.Snapshot().Loops[0].Gaps
+	if len(got) != 100 || got[0].Target != "acme/000" || got[0].Reason != "[redacted] missing" {
+		t.Fatalf("unexpected gaps: %+v", got)
+	}
+	got[0].Reason = "changed"
+	if health.Snapshot().Loops[0].Gaps[0].Reason != "[redacted] missing" {
+		t.Fatal("snapshot shares gap storage")
+	}
+	now = now.Add(24*time.Hour - time.Nanosecond)
+	if len(health.Snapshot().Loops[0].Gaps) != 100 {
+		t.Fatal("gaps expired early")
+	}
+	now = now.Add(time.Nanosecond)
+	status := health.Snapshot().Loops[0]
+	data, err := json.Marshal(status)
+	if status.Gaps != nil || err != nil || strings.Contains(string(data), `"gaps"`) {
+		t.Fatalf("expired gaps: %s, %v", data, err)
+	}
+}
+
+func TestReporterGapOrderingAndRedaction(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := NewHealth(func() time.Time { return now }, nil)
+	reporter := &Reporter{health: health, name: "team", generation: health.register(Loop{Name: "team"}), redact: func(text string) string {
+		return strings.ReplaceAll(text, "private", "[redacted]")
+	}}
+	githubToken := "ghp_" + strings.Repeat("a", 20)
+	runToken := "mrt_R1_" + strings.Repeat("a", 43)
+	reporter.SetGaps([]LoopGap{
+		{Kind: "repo", Target: "acme/example", Head: "b", Reason: "private " + githubToken + " " + runToken},
+		{Kind: "repo", Target: "acme/example", Head: "a", Reason: "second"},
+		{Kind: "repo", Target: "acme/example", Head: "a", Reason: "first"},
+		{Kind: "pr", Target: "acme/example#1", ExpiresAt: now},
+	})
+	got := health.Snapshot().Loops[0].Gaps
+	if len(got) != 3 || got[0].Reason != "first" || got[1].Reason != "second" || got[2].Head != "b" {
+		t.Fatalf("unexpected order or expiry: %+v", got)
+	}
+	for _, secret := range []string{"private", githubToken, runToken} {
+		if strings.Contains(got[2].Reason, secret) {
+			t.Fatal("gap reason was not redacted")
+		}
+	}
+	reporter.SetGaps([]LoopGap{})
+	if health.Snapshot().Loops[0].Gaps != nil {
+		t.Fatal("empty gaps not normalized")
+	}
+}
+
+func TestReporterGapCapExcludesExpired(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := NewHealth(func() time.Time { return now }, nil)
+	reporter := &Reporter{health: health, name: "team", generation: health.register(Loop{Name: "team"})}
+	gaps := []LoopGap{{Kind: "repo", Target: "acme/000", ExpiresAt: now}}
+	for index := 1; index <= 100; index++ {
+		gaps = append(gaps, LoopGap{Kind: "repo", Target: fmt.Sprintf("acme/%03d", index), ExpiresAt: now.Add(time.Hour)})
+	}
+	reporter.SetGaps(gaps)
+	got := health.Snapshot().Loops[0].Gaps
+	if len(got) != 100 || got[0].Target != "acme/001" || got[99].Target != "acme/100" {
+		t.Fatalf("expired gap displaced an active gap: %+v", got)
+	}
+}
+
+func TestSnapshotGapAndUnroutableIsolation(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := NewHealth(func() time.Time { return now }, nil)
+	reporter := &Reporter{health: health, name: "team", generation: health.register(Loop{Name: "team"})}
+	reporter.SetGaps([]LoopGap{{Kind: "pr_route", Target: "acme/app#1", Reason: "temporary\u2028gap\u2029reason", RecordedAt: now, ExpiresAt: now.Add(24 * time.Hour)}})
+	reporter.TeamNotifyUnroutable(&TeamNotifyUnroutable{
+		Count: 2, PRs: []UnroutablePR{{PR: "acme/app#2", Reason: "No owning team"}},
+		Next: &flow.PRCursor{Repo: "acme/app", Number: 2},
+	})
+	reporter.SlackAskCounts(SlackAskStatus{Skipped: map[string]int{"example": 1}})
+	reporter.update(func(status *LoopStatus) { status.State = "stopped" })
+	got := health.Snapshot().Loops[0]
+	if got.Gaps[0].Reason != "temporary gap reason" {
+		t.Fatalf("unsanitized gap: %+v", got.Gaps)
+	}
+	got.Gaps[0].Reason = "changed"
+	got.Unroutable.PRs[0].Reason = "changed"
+	got.Unroutable.Next.Number = 99
+	got.SlackAsks.Skipped["example"] = 99
+	got = health.Snapshot().Loops[0]
+	if got.Gaps[0].Reason != "temporary gap reason" || got.Unroutable.PRs[0].Reason != "No owning team" || got.Unroutable.Next.Number != 2 || got.SlackAsks.Skipped["example"] != 1 {
+		t.Fatalf("snapshot aliases mutable data: %+v", got)
+	}
+	now = now.Add(24 * time.Hour)
+	got = health.Snapshot().Loops[0]
+	data, err := json.Marshal(got)
+	if err != nil || got.State != "stopped" || got.Gaps != nil || strings.Contains(string(data), `"gaps"`) || got.Unroutable.Count != 2 || got.Unroutable.PRs[0].Reason != "No owning team" {
+		t.Fatalf("expiry affected durable preview: %s, %v", data, err)
+	}
+}

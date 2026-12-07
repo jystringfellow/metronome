@@ -1,6 +1,8 @@
 package flow
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -76,27 +78,144 @@ func (s *State) waitsOnItems(sl *Slice) []string {
 	return refs
 }
 
+func (s *State) holdAsks(sl *Slice) []Flag {
+	if sl.Status != SliceQueued && sl.Status != SliceStalled {
+		return nil
+	}
+	subject := Subject{Kind: SubjectSlice, ID: sl.ID}
+	var asks []Flag
+	for _, flag := range s.Flags {
+		if flag.Closed || flag.withdrawn || flag.Subject != subject {
+			continue
+		}
+		switch flag.Ask {
+		case AskDecide, AskAnswer, AskApprove, AskVerify:
+			asks = append(asks, *flag)
+		}
+	}
+	sort.Slice(asks, func(left, right int) bool { return flagIDLess(asks[left].ID, asks[right].ID) })
+	return asks
+}
+
+func HoldMessage(asks []Flag) string {
+	if len(asks) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(asks))
+	for _, ask := range asks {
+		part := ask.ID
+		if ask.Owner != "" {
+			part += " waiting on " + ask.Owner
+		}
+		parts = append(parts, part)
+	}
+	return "held: " + strings.Join(parts, ", ")
+}
+
+func (s *State) blockMessage(sl *Slice, detailed bool) string {
+	if sl.AmendHold {
+		return "held for a plan amend"
+	}
+	wait, hold := s.waitMessage(sl, detailed), HoldMessage(s.holdAsks(sl))
+	if wait != "" && hold != "" {
+		return wait + ", " + hold
+	}
+	return wait + hold
+}
+
+func SourceTargetID(target string) string {
+	if target == "" {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(target))
+	return hex.EncodeToString(digest[:8])
+}
+
 func (s *State) ItemView(id string) Item {
 	it := *s.Items[id]
+	it.DroppedSlices = s.droppedSlices(&it, "")
+	it.Criteria = slices.Clone(it.Criteria)
+	it.CriteriaMetadata = it.CriteriaMetadata.Clone()
+	it.RetiredCriteria = cloneRetiredCriteria(it.RetiredCriteria)
+	if it.Amend != nil {
+		amend := *it.Amend
+		it.Amend = &amend
+	}
+	it.SourceTargetID = SourceTargetID(it.SourceTarget)
 	if it.Assignment != nil {
 		assignment := *it.Assignment
 		it.Assignment = &assignment
 	}
 	it.Dependencies = s.ItemDependenciesOf(id)
+	it.ReleaseWait = s.releaseWait(&it)
+	it.EarlierWork = it.hasEarlierWork()
 	return it
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	if sl.DroppedPRMerged != nil {
+		observed := *sl.DroppedPRMerged
+		sl.DroppedPRMerged = &observed
+	}
+	sl.Criteria = slices.Clone(sl.Criteria)
+	sl.CriteriaMetadata = sl.CriteriaMetadata.Clone()
+	sl.PendingCriteriaSync = clonePendingCriteria(sl.PendingCriteriaSync)
+	sl.CriteriaSyncComments = slices.Clone(sl.CriteriaSyncComments)
+	if sl.PR != nil {
+		pr := *sl.PR
+		sl.PR = &pr
+	}
+	if sl.ReviewHold != nil {
+		hold := *sl.ReviewHold
+		hold.Threads = slices.Clone(hold.Threads)
+		sl.ReviewHold = &hold
+	}
+	if sl.BranchUpdate != nil {
+		attempt := *sl.BranchUpdate
+		sl.BranchUpdate = &attempt
+	}
+	sl.PermissionReworkBases = slices.Clone(sl.PermissionReworkBases)
+	sl.ReviewCommands = slices.Clone(sl.ReviewCommands)
+	if sl.CommandTracking != nil {
+		tracking := *sl.CommandTracking
+		tracking.Seen = slices.Clone(tracking.Seen)
+		sl.CommandTracking = &tracking
+	}
 	sl.ItemDependencies = s.ItemDependencies(id)
-	if f := s.lastMergeAsk(id); f != nil {
+	if sl.MergeHold != nil {
+		hold := *sl.MergeHold
+		sl.MergeHold = &hold
+	}
+	sl.MergeHoldRecheck = sl.mergeHoldPending()
+	sl.mergeHoldHandoff = nil
+	if f := s.lastAsk(id, AskMerge); f != nil {
 		sl.LastMergeAskID = f.ID
 		if !f.Closed {
-			copy := *f
+			copy := s.FlagView(f)
 			sl.MergeAsk = &copy
+		}
+	}
+	if f := s.lastAsk(id, AskReview); f != nil {
+		sl.LastReviewAskID = f.ID
+		for _, open := range s.openFlagsFor(f.Subject) {
+			if open.Ask == AskReview {
+				sl.ReviewAsks = append(sl.ReviewAsks, *open)
+			}
+		}
+		sort.Slice(sl.ReviewAsks, func(left, right int) bool { return flagIDLess(sl.ReviewAsks[left].ID, sl.ReviewAsks[right].ID) })
+		if len(sl.ReviewAsks) > 0 && sl.PR != nil {
+			sl.ReviewAskHead = sl.PR.HeadSHA
+		}
+	}
+	if flag := s.lastAsk(id, AskReply); flag != nil {
+		sl.LastReplyAskID = flag.ID
+		if !flag.Closed {
+			sl.ReplyAsks = []Flag{*flag}
 		}
 	}
 	if sl.Status == SliceQueued || sl.Status == SliceStalled {
 		sl.WaitsOnItems = s.waitsOnItems(&sl)
+		sl.HoldAsks = s.holdAsks(&sl)
 	}
 	return sl
 }
@@ -105,6 +224,10 @@ func (s *State) waitMessage(sl *Slice, detailed bool) string {
 	var parts, names []string
 	for _, dep := range s.Dependencies(sl.ID) {
 		if dep.Status == SliceMerged {
+			continue
+		}
+		if dep.Status == SliceDropped {
+			parts = append(parts, "on "+dep.SliceID+" (prerequisite was dropped; a person must decide)")
 			continue
 		}
 		name := dep.SliceID
@@ -233,7 +356,8 @@ func validateItemGraph(graph map[string][]string) error {
 	return nil
 }
 
-func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem, update bool) ([]BacklogItem, error) {
+func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem, update bool, ignored map[string]bool) ([]BacklogItem, error) {
+	target := d.s.sourceTarget(ws, sourceName)
 	graph := d.s.itemGraph(ws)
 	source := map[string]bool{}
 	claimed := map[string]bool{}
@@ -243,14 +367,14 @@ func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem
 	}
 	if update {
 		for _, it := range d.s.Items {
-			if it.Workstream == ws && it.Source == sourceName && it.Status == ItemReady && (!source[it.Ref] || claimed[it.Ref]) {
+			if it.Workstream == ws && it.Source == sourceName && it.SourceTarget == target && it.Status == ItemReady && !ignored[it.Ref] && (!source[it.Ref] || claimed[it.Ref]) {
 				graph[it.Ref] = allItemRefs(BacklogItem{Slices: it.PlannedSlices})
 			}
 		}
 	}
 	for index, bi := range items {
 		known := d.s.itemByRef(bi.Ref)
-		if known != nil && (!update || known.Workstream != ws || known.Source != sourceName ||
+		if known != nil && (!update || known.Workstream != ws || known.Source != sourceName || known.SourceTarget != target ||
 			bi.ClaimedBy != "" || (known.Status != ItemReady && known.Status != ItemShelved)) {
 			continue
 		}
@@ -294,7 +418,7 @@ func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem
 				switch dep.Status {
 				case ItemPlanning, ItemExecuting, ItemAwaitingRelease, ItemReleasing:
 					if len(bi.PRs) > 0 {
-						d.note("%s names PRs for adoption; after %s is not kept", bi.Ref, dep.Ref)
+						d.note("%s names PRs; after %s is not kept", bi.Ref, dep.Ref)
 					} else {
 						bi.After = append(bi.After, dep.Ref)
 					}
@@ -328,6 +452,7 @@ func (s *State) heldDependenciesChanged(it *Item, after []string, positions map[
 }
 
 func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, limit int, refill, restore bool) (int, int) {
+	sourceTarget := d.s.sourceTarget(ws, source)
 	added := map[string]bool{}
 	claimed := map[string]string{}
 	listed := map[string]bool{}
@@ -339,7 +464,7 @@ func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, lim
 	}
 	eligible := func(bi BacklogItem) bool {
 		it := d.s.itemByRef(bi.Ref)
-		return !added[bi.Ref] && claimed[bi.Ref] == "" && (it == nil || (restore && it.Workstream == ws && it.Source == source && it.Status == ItemShelved))
+		return !added[bi.Ref] && claimed[bi.Ref] == "" && (it == nil || (restore && it.Workstream == ws && it.Source == source && it.SourceTarget == sourceTarget && it.Status == ItemShelved))
 	}
 	missing := func(bi BacklogItem) string {
 		if it := d.s.itemByRef(bi.Ref); it != nil {
@@ -350,7 +475,7 @@ func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, lim
 				continue
 			}
 			target := d.s.itemByRef(ref)
-			if target == nil || (restore && target.Workstream == ws && target.Source == source && target.Status == ItemShelved && target.ShelvedReason == "missing" && listed[ref] && claimed[ref] == "") {
+			if target == nil || (restore && target.Workstream == ws && target.Source == source && target.SourceTarget == sourceTarget && target.Status == ItemShelved && target.ShelvedReason == "missing" && listed[ref] && claimed[ref] == "") {
 				return ref
 			}
 		}
@@ -366,7 +491,7 @@ func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, lim
 				continue
 			}
 			if it := d.s.itemByRef(bi.Ref); it != nil {
-				d.emit(EvItemRestored, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: index + 1, Title: bi.Title, Intent: bi.Intent, Labels: bi.Labels, PRs: bi.PRs, After: bi.After})
+				d.emit(EvItemRestored, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: index + 1, Title: bi.Title, Intent: bi.Intent, Details: bi.Details, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: bi.Takeover})
 				d.noteBacklogDifferences(it, bi)
 			} else {
 				d.addBacklogItem(ws, source, bi, index+1)
@@ -406,6 +531,10 @@ func (d *decider) noteReleasedDependencies(ws string) error {
 		projected.Items[id] = &copy
 	}
 	for _, event := range d.events {
+		// Owner changes do not affect dependencies, and this projection shares flags with live state.
+		if event.Type == EvItemOwnerChanged || event.Type == EvActionClosed {
+			continue
+		}
 		if err := projected.apply(event); err != nil {
 			return err
 		}
@@ -424,6 +553,21 @@ func (d *decider) noteReleasedDependencies(ws string) error {
 				d.note("%s (%s) does not wait on %s: %s", it.Ref, it.ID, dep.Ref, dep.Reason)
 			}
 		}
+	}
+	return nil
+}
+
+// ValidateIgnoredRefs checks the request-scoped exclusions in a source snapshot.
+func ValidateIgnoredRefs(items []BacklogItem, refs []string) error {
+	seen := map[string]bool{}
+	for _, item := range items {
+		seen[strings.TrimSpace(item.Ref)] = true
+	}
+	for _, ref := range refs {
+		if !validAdoptionRef(ref) || seen[ref] {
+			return fail(CodeInvalid, "ignored refs must be valid, distinct and absent from items")
+		}
+		seen[ref] = true
 	}
 	return nil
 }

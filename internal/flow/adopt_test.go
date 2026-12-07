@@ -1,6 +1,7 @@
 package flow_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -8,6 +9,79 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+func TestConfiguredForkAdoption(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Forks = map[string]string{"acme/app": "example/app"} })
+	req := adoption()
+	for _, head := range []string{"", "example/", "/app", "example/..", "example/app/extra", "other/app"} {
+		req.HeadRepo = head
+		before := h.eng.LastSeq()
+		_, err := h.eng.AdoptPR(ctx(), "github", "", req)
+		wantCode(t, err, flow.CodeInvalid)
+		if h.eng.LastSeq() != before {
+			t.Fatal("refused adoption changed state")
+		}
+		if head == "other/app" && (!strings.Contains(err.Error(), head) || !strings.Contains(err.Error(), "example/app")) {
+			t.Fatal(err)
+		}
+	}
+	req.HeadRepo = "example/app"
+	result := h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+	var payload map[string]any
+	if err := json.Unmarshal(result.Events[0].Data, &payload); err != nil || payload["head_repo"] != req.HeadRepo {
+		t.Fatal(payload, err)
+	}
+	h.cfg.Forks = nil
+	h.eng = h.reload()
+	if h.slice("I1.1").PushRepo != req.HeadRepo {
+		t.Fatal(h.slice("I1.1"))
+	}
+}
+
+func TestAdoptedForkReworkKeepsPushRepository(t *testing.T) {
+	for _, fork := range []string{"", "team/app"} {
+		t.Run("replacement="+fork, func(t *testing.T) {
+			h := newHarness(t, func(cfg *flow.Config) { cfg.Forks = map[string]string{"acme/app": "example/app"} })
+			req := adoption()
+			req.HeadRepo = "example/app"
+			h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+			h.ok(h.eng.ChecksCompleted(ctx(), "github", "", "I1.1", req.HeadSHA, false))
+			h.cfg.Forks = nil
+			if fork != "" {
+				h.cfg.Forks = map[string]string{"acme/app": fork}
+			}
+			h.eng = h.reload()
+			result := h.ok(h.eng.Claim(ctx(), "runner", "", "runner", "", "I1.1"))
+			if h.slice("I1.1").PushRepo != req.HeadRepo {
+				t.Fatal(h.slice("I1.1"))
+			}
+			for _, event := range result.Events {
+				if event.Type == flow.EvSliceClaimed {
+					var payload map[string]any
+					if err := json.Unmarshal(event.Data, &payload); err != nil || payload["push_repo"] != req.HeadRepo {
+						t.Fatal(payload, err)
+					}
+				}
+			}
+			h.eng = h.reload()
+			if h.slice("I1.1").PushRepo != req.HeadRepo {
+				t.Fatal("rework claim lost its pin on replay")
+			}
+		})
+	}
+}
+
+func TestAdoptionConflictsByPushRepo(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Forks = map[string]string{"acme/app": "example/app"} })
+	req := adoption()
+	h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+	req.Number++
+	req.HeadRepo = "example/app"
+	h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+	req.Number++
+	_, err := h.eng.AdoptPR(ctx(), "github", "", req)
+	wantCode(t, err, flow.CodeConflict)
+}
 
 func adoption() flow.Adoption {
 	return flow.Adoption{Repo: "acme/app", Number: 12, HeadRepo: "acme/app", Branch: "feature-x", HeadSHA: "abc", Author: "pat", Title: "Export"}
@@ -24,7 +98,7 @@ func TestAdoptPR(t *testing.T) {
 		t.Fatal(result)
 	}
 	it, sl := h.item("I1"), h.slice("I1.1")
-	if it.Status != flow.ItemExecuting || it.Owner != "pat" || it.Workstream != "example" || it.Ref != "acme/app#12" || it.ConfirmedTier != 1 || !it.TierDefaulted {
+	if it.PlanConfirmedTier || it.Status != flow.ItemExecuting || it.Owner != "pat" || it.Workstream != "example" || it.Ref != "acme/app#12" || it.ConfirmedTier != 1 || !it.TierDefaulted {
 		t.Fatal(it)
 	}
 	if sl.Status != flow.SlicePROpen || !sl.HoldsReview || sl.HoldsExecute || sl.Branch != req.Branch || sl.PR.HeadSHA != req.HeadSHA || sl.Adopted.Author != req.Author {
@@ -57,10 +131,10 @@ func TestAdoptRefusesForkAndFullReview(t *testing.T) {
 	req.HeadRepo = "other/app"
 	_, err := h.eng.AdoptPR(ctx(), "github", "", req)
 	wantCode(t, err, flow.CodeInvalid)
-	if !strings.Contains(err.Error(), "fork") || h.usage().Review != 0 {
+	if err.Error() != "invalid: acme/app#12 comes from a fork (other/app); runners cannot push to it, so Metronome does not adopt it" || h.usage().Review != 0 {
 		t.Fatal(err)
 	}
-	h.ok(h.eng.SetWorkstreamLimits(ctx(), "pat", "", "default", flow.PartialLimits{Review: intp(1)}))
+	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", "default", flow.PartialLimits{Review: intp(1)}))
 	req = adoption()
 	h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
 	req.Number++
@@ -177,6 +251,38 @@ func TestAdoptSourceEmptyArrays(t *testing.T) {
 	}
 }
 
+func TestAdoptSourceCriteria(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		itemCriteria []string
+		planned      []flow.SliceSpec
+		title        string
+		criteria     []string
+		approvers    []string
+	}{
+		{name: "item criteria", itemCriteria: []string{"item"}, title: "Export", criteria: []string{"item"}, approvers: []string{}},
+		{name: "planned slice criteria", itemCriteria: []string{"item"}, planned: []flow.SliceSpec{{Title: "Authored slice", Repo: "example/lib", Criteria: []string{"slice"}, Approvers: []string{"rev"}}}, title: "Authored slice", criteria: []string{"slice"}, approvers: []string{"rev"}},
+		{name: "no criteria", title: "Export", criteria: []string{}, approvers: []string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.intake(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat", PRs: []string{"acme/app#12"}, Criteria: test.itemCriteria, Slices: test.planned})
+			req := adoption()
+			req.ItemID = "I1"
+			h.ok(h.eng.AdoptPR(ctx(), "github", "", req))
+			checkSlice := func() {
+				t.Helper()
+				if sl := h.slice("I1.1"); sl.Title != test.title || sl.Repo != req.Repo || !reflect.DeepEqual(sl.Criteria, test.criteria) || !reflect.DeepEqual(sl.Approvers, test.approvers) {
+					t.Fatal(sl)
+				}
+			}
+			checkSlice()
+			h.eng = h.reload()
+			checkSlice()
+		})
+	}
+}
+
 func TestBacklogPRValidation(t *testing.T) {
 	var many []string
 	for number := 1; number <= 11; number++ {
@@ -209,11 +315,11 @@ func TestSetAdoptLabel(t *testing.T) {
 		ws, label string
 		code      flow.ErrorCode
 	}{{"default", "a,b", flow.CodeInvalid}, {"default", strings.Repeat("é", 51), flow.CodeInvalid}, {"missing", "adopt", flow.CodeNotFound}} {
-		_, err := h.eng.SetAdoptLabel(ctx(), "pat", "", test.ws, test.label)
+		_, err := h.eng.SetAdoptLabel(ctx(), "operator", "", test.ws, test.label)
 		wantCode(t, err, test.code)
 	}
-	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "pat", "", "default", " Adopt ")), flow.EvWorkstreamAdoptLabelSet)
-	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "pat", "", "default", "Adopt")))
+	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "operator", "", "default", " Adopt ")), flow.EvWorkstreamAdoptLabelSet)
+	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "operator", "", "default", "Adopt")))
 	_, err := h.eng.SetAdoptLabel(ctx(), "pat", "", "example", "aDOPT")
 	wantCode(t, err, flow.CodeConflict)
 	h.eng = h.reload()
@@ -222,7 +328,7 @@ func TestSetAdoptLabel(t *testing.T) {
 			t.Fatal(s.WorkstreamViews())
 		}
 	})
-	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "pat", "", "default", "")), flow.EvWorkstreamAdoptLabelSet)
+	wantEventTypes(t, h.ok(h.eng.SetAdoptLabel(ctx(), "operator", "", "default", "")), flow.EvWorkstreamAdoptLabelSet)
 	h.eng = h.reload()
 	h.eng.View(func(s *flow.State) {
 		if s.Workstreams["default"].AdoptLabel != "" {

@@ -5,24 +5,41 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
 )
 
 type AuthConfig struct {
-	Issuer   string   `json:"issuer"`
-	Audience string   `json:"audience"`
-	ClientID string   `json:"client_id"`
-	Scopes   []string `json:"scopes"`
-	CLIToken string   `json:"cli_token"`
+	Issuer          string   `json:"issuer"`
+	Audience        string   `json:"audience"`
+	ClientID        string   `json:"client_id"`
+	Scopes          []string `json:"scopes"`
+	CLIToken        string   `json:"cli_token"`
+	BrowserSessions bool     `json:"browser_sessions"`
+	// BoardSignIn is "device" or "redirect" when browser sessions are on, and omitted otherwise.
+	BoardSignIn string `json:"board_sign_in,omitempty"`
+	// BoardAutoSignIn is set only in redirect mode with auth.board_auto_sign_in on.
+	BoardAutoSignIn bool `json:"board_auto_sign_in,omitempty"`
 }
 
 type AuthOptions struct {
-	Authenticator  oidc.Authenticator
-	Config         AuthConfig
-	AnonymousReads bool
+	Authenticator      oidc.Authenticator
+	Config             AuthConfig
+	AnonymousReads     bool
+	BoardOrigin        string
+	BoardClientID      string
+	BoardAutoSignIn    bool
+	BoardIDVerifier    *oidc.IDTokenVerifier
+	BoardSignInTimeout time.Duration
+	TrustedProxies     []netip.Prefix
+	Context            context.Context
+	Now                func() time.Time
+	Wait               func(context.Context, time.Duration) error
+	After              func(time.Duration) <-chan time.Time
 }
 
 type localRequest struct{}
@@ -35,8 +52,13 @@ func invalidRunToken(w http.ResponseWriter, err error) {
 }
 
 func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow.Engine) *http.Request {
-	if r.Context().Value(localRequest{}) == true {
-		return r
+	if r.Context().Value(localRequest{}) != true && remoteTaskRoute(r) {
+		writeError(w, remoteTaskForbidden())
+		return nil
+	}
+	if r.Context().Value(localRequest{}) != true && s.redirectMode() && isCallback(r) {
+		s.callback(w, r, eng)
+		return nil
 	}
 	auth := r.Header.Values("Authorization")
 	for _, header := range auth {
@@ -50,19 +72,62 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow
 			return authenticateRun(w, r, eng, fields[1])
 		}
 	}
+	if r.Context().Value(localRequest{}) == true {
+		return r
+	}
+	marked := r.Method == http.MethodPost && r.Header.Get("X-Metronome-Board") == "1"
+	sessionPath := strings.HasPrefix(r.URL.Path, "/v1/session/")
+	boardEnabled := s.auth.Authenticator != nil && s.auth.BoardOrigin != ""
+	if !boardEnabled {
+		if sessionPath {
+			writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "not found"})
+			return nil
+		}
+		if marked {
+			writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "board actions need board sign-in"})
+			return nil
+		}
+	}
 	if s.auth.Authenticator == nil {
 		return r
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if read {
+		if boardPublic(r.URL.Path) || boardItemRoute(r) {
+			return r
+		}
 		switch r.URL.Path {
-		case "/", "/board.js", "/board.css", "/favicon.svg", brandLogo, brandDarkLogo, brandFavicon, brandTheme,
+		case "/", "/favicon.svg", brandLogo, brandDarkLogo, brandFavicon, brandTheme,
 			"/v1/auth/config", "/healthz", "/readyz":
 			return r
-		case "/v1/board", "/v1/events", "/v1/workstreams":
-			if s.auth.AnonymousReads && len(auth) == 0 {
-				return r
+		}
+	}
+	if boardEnabled {
+		switch {
+		case sessionPath:
+			s.sessionRoute(w, r, eng, marked)
+			return nil
+		case marked:
+			if !s.boardOriginMatches(r) {
+				writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "board origin required"})
+				return nil
 			}
+			if len(auth) != 0 {
+				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "board requests cannot include Authorization"})
+				return nil
+			}
+			return s.authenticateBoard(w, r, eng, true)
+		case read && len(auth) == 0:
+			if _, err := r.Cookie(s.boardCookieName(false)); err == nil {
+				return s.authenticateBoard(w, r, eng, false)
+			}
+		}
+	}
+	if read && s.auth.AnonymousReads && len(auth) == 0 {
+		switch r.URL.Path {
+		case "/v1/board", "/v1/events", "/v1/workstreams", "/v1/team-notify/unroutable":
+			return r
 		}
 	}
 	var fields []string
@@ -70,8 +135,7 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow
 		fields = strings.Fields(auth[0])
 	}
 	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
-		w.Header().Set("WWW-Authenticate", bearerChallenge)
-		writeError(w, &flow.Error{Code: "unauthenticated", Message: "sign-in required"})
+		signInRequired(w)
 		return nil
 	}
 	id, err := s.auth.Authenticator.Authenticate(r.Context(), fields[1])
@@ -98,8 +162,7 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow
 
 func authenticateRun(w http.ResponseWriter, r *http.Request, eng *flow.Engine, token string) *http.Request {
 	if eng == nil {
-		w.Header().Set("Retry-After", "1")
-		writeError(w, &flow.Error{Code: "unavailable", Message: "metronome is starting"})
+		writeStarting(w)
 		return nil
 	}
 	id := runTokenRoute(r)
@@ -159,7 +222,9 @@ func trustLocal(r *http.Request) *http.Request {
 
 type Identity struct {
 	oidc.Identity
-	Authenticated bool `json:"authenticated"`
+	Authenticated  bool       `json:"authenticated"`
+	Session        bool       `json:"session,omitempty"`
+	SessionExpires *time.Time `json:"session_expires,omitempty"`
 }
 
 func whoami(w http.ResponseWriter, r *http.Request) {
@@ -167,6 +232,9 @@ func whoami(w http.ResponseWriter, r *http.Request) {
 	if auth := flow.AuthFrom(r.Context()); auth != nil {
 		id.Authenticated = true
 		id.Issuer, id.Subject = auth.Issuer, auth.Subject
+	}
+	if session, ok := r.Context().Value(boardSessionKey{}).(boardSession); ok {
+		id.Session, id.SessionExpires = true, &session.Expires
 	}
 	writeJSON(w, http.StatusOK, id)
 }

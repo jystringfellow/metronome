@@ -16,10 +16,24 @@ metronome --server https://metronome.example.com board
 metronome logout --server https://metronome.example.com
 ```
 
+On fresh sign-in, `login` prints the verification link and code, then tries to open the base link with
+`open` on macOS or `xdg-open` on Linux. The launcher does not receive Metronome credentials, and launch
+failures do not affect sign-in. If no browser opens, use the printed link and code. To skip the launch
+on a machine without a browser or to sign in from another device, run `metronome login --server URL --no-browser`.
+
 An optional actor domain strips a matching `@domain` suffix (case-insensitive), refusing other domains.
+With `auth.require_email_verified: true`, the verified JWT must contain the literal JSON boolean
+`email_verified: true`; missing claims, `false`, strings, and other types are refused. This applies to
+CLI bearer verification and board sign-in and does not lowercase or otherwise change the mapped actor.
+Verify that the provider includes the claim in the JWT Metronome actually verifies. [Slack delivery,
+decisions and diagnostics](slack.md) require this setting and `actor_claim: "email"`, and separately
+check Slack's own confirmation field. An auth-off instance cannot send notices or accept Slack decisions.
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.
 The event feed records the verified issuer and subject alongside the actor for authenticated writes.
 Assigning an item records the signed-in actor as the assigner, with their verified issuer and subject.
+[Personal notification rules](notify.md#personal-rules) also require verified sign-in, including to
+share, unshare, list shared rules or copy them. The mapped actor owns the rule; actor headers and
+run tokens are not sign-ins.
 
 Metronome checks the signature (RS256 or ES256), issuer, audience and expiry, allowing 60 seconds of
 clock skew. It refreshes signing keys after an hour and rate-limits refreshes on an unknown key to one
@@ -30,6 +44,21 @@ workstream reads public to anyone who can reach the API, including audit subject
 A supplied bearer must still be valid. Leave anonymous reads disabled unless that data should be
 visible or an authenticating proxy and network controls restrict all access to those routes.
 
+[Proposed actions](proposals.md) require a verified OIDC identity. The CLI and other direct API clients
+use a bearer; board sessions can read, confirm, and decline individual proposals. With OIDC enabled,
+missing or invalid credentials return 401; with authentication off, through trusted local transport, or
+with a valid run token, these routes return 403. The actor header is not proof of identity. Confirmation
+compares the verified actor name to the pinned addressee, so the
+actor claim must be stable, unique across accepted issuers, and provider-controlled. A bot signed in with
+its own identity can still answer asks directly where the direct command permits it.
+The CLI previews the pinned target and asks before posting (unless you pass `--yes`), and refuses to
+confirm redacted records.
+
+Only a verified proposer or addressee sees private proposal text and arguments in `/v1/events`.
+Anonymous readers and signed-in non-parties, including operators, see redacted proposal and confirmation
+result data. Actor, issuer and subject remain visible to readers of the feed. See
+[proposal audit visibility](proposals.md#audit-events) for where confirmed answers can still appear.
+
 The CLI stores tokens per server in `metronome/credentials` under the user's configuration directory,
 with mode 0600. It refreshes them near expiry; if refresh fails, run `login` again. `logout` deletes the
 local cache but does not revoke tokens at the provider. For CI, supply a bearer in `METRONOME_TOKEN`
@@ -37,33 +66,227 @@ instead; it takes precedence over the cache. Use HTTPS (HTTP is only accepted on
 
 Behind an ingress that already signs users in, let bearer requests through to Metronome unchanged, or
 exclude the relevant API paths from the proxy's browser redirect. Allow `/v1/auth/config` through for
-device sign-in. Metronome validates bearers itself and does not trust proxy identity headers or cookies.
-The browser board has no built-in sign-in flow; a proxy must forward a compatible bearer on its data
-requests, or protect anonymous board reads itself. See [Kubernetes](kubernetes.md#authenticating-proxy-and-ingress).
+device sign-in. Metronome validates bearers itself and does not trust proxy identity headers or proxy cookies.
+
+## Board sign-in
+
+Set `auth.board_origin` to the board's exact public origin (for example `https://board.example.com`,
+with a lowercase host, no trailing slash, and no explicit default port) and configure the OIDC
+`client_id` for device sign-in. With no board origin, the session endpoints are unavailable and the board's
+existing read authentication is unchanged.
+After an unauthenticated `GET /v1/whoami` (`401`), the board reads `GET /v1/auth/config` once per page and
+offers **Sign in** only if `browser_sessions` is true. That field is true only when OIDC auth is on
+and `board_origin` is set; `/v1/auth/config` is unavailable when auth is off. With auth off or a proxy
+bearer, the board stays read-only and uses local Me for Mine.
+
+The board sign-in API uses device codes. `POST /v1/session/start` returns the verification URL and user
+code. After signing in at the issuer, poll `POST /v1/session/poll` at the returned interval until it
+returns the signed-in identity (`202` means still pending). Each request carries the pending cookie
+issued by start. The service checks the configured OIDC token and only signs in configured operators
+or current workstream owners. Neither the proxy identity nor an item owner title alone grants a session.
+The board shows the user code, verification URL, and a complete verification link only when the issuer
+provides one. After sign-in, Me shows the session actor, and Mine matches that actor exactly against an
+item's owner or assigned runner. It does not use aliases or count items merely assigned by the actor.
+
+A replica holds at most 64 pending flows, with at most 4 per client IP, including flows in discovery
+or finished but not yet collected. `POST /v1/session/start` returns `429` at either cap; rate-limit that
+route at the ingress as well. A pending flow expires at the earliest of the issuer's deadline, the
+configured `auth.board_sign_in_timeout` measured from registration (15 minutes by default), or idle
+time of the greater of 60 seconds or three times the current issuer interval, including `slow_down`.
+Only polls of a live unfinished flow renew its idle deadline. Start reports the lesser of the issuer's
+lifetime and the whole seconds left under the configured timeout.
+
+By default the direct peer's IP is the client key. For a proxy deployment, list only proxy CIDRs that
+reliably supply a sanitized, ordered `X-Forwarded-For` chain in `auth.trusted_proxies`. Strip or overwrite
+client-supplied forwarding data at the trust boundary and preserve hop order through trusted proxies.
+Metronome only reads the chain from a listed direct peer. It scans from right to left, skips trusted hops,
+and takes the first untrusted IP. An invalid hop encountered during that walk, an absent header, or an
+all-trusted chain falls back to the direct peer. `Forwarded` is ignored. If an untrusted caller can affect
+the selected hop, one client can spread across buckets; if requests key on a shared proxy, all clients
+can share a single bucket of 4. Forwarded IPs affect only rate-limit keying, never identity, authorization
+or origin checks. For app-facing peer configuration and staging verification in a mesh, see
+[Service mesh ingress and sidecar](kubernetes.md#service-mesh-ingress-and-sidecar).
+
+The resulting cookie is `HttpOnly`, `SameSite=Strict` and scoped to `/`. An HTTPS `board_origin` gives
+it the `__Host-` prefix and `Secure` even if the proxy terminates TLS. The session ends at the token's
+expiry, or at the next request after the actor loses their last eligible role. Sessions use one
+replica's memory, so a restart or standby takeover requires another sign-in. Pending device flows
+also do not transfer between replicas. Overlapping rollout does not promise seamless browser
+authentication: a request may reach a replica that has neither its cookie session nor pending device
+flow, and the user may need to sign in again. Standby holds external requests before authentication
+through replay, configuration and owner seeding; timeout or failed startup returns 503 with
+`Retry-After: 1`, while health/readiness probes remain accessible. No refresh token is kept. `POST
+/v1/session/sign-out` ends the local session without revoking the provider token.
+A successful re-sign-in replaces all existing local sessions identified by session cookies on the
+completing poll. Pending, expired, denied or ineligible attempts leave those sessions intact.
+The board pauses updates when `session_expires` is reached, when a request returns `401`, or when the server
+revokes the session. Signing in again resumes polling without reloading. **Sign out** removes board actions
+and restores local Me wherever anonymous reads are allowed.
+
+Sessions can read `/v1/whoami`, `/v1/board`, `/v1/events`, `/v1/workstreams` and individual proposals at
+`/v1/proposals/{id}` subject to proposal visibility. Only the addressee can confirm or decline a pending
+proposal using a board session. Sessions can also approve or
+send back plans, assign or unassign items, answer flags, and revise criteria as the item owner, subject to
+existing command permissions. Criteria revisions use `POST /v1/criteria/revise` with the same Origin,
+board marker and actor matching rules.
+Session POSTs and sign-in endpoints require `X-Metronome-Board: 1` and an `Origin` equal to
+`auth.board_origin`; don't send `Authorization` with them. A cookie alone does not authorize an
+unmarked POST. Approval takes the `proposal_revision` shown in the board's `proposals` object. An old
+revision conflicts; the owner or approver can repeat the same approval and tier without writing events.
+The board confirms the displayed predicted tier; overriding the tier stays in the CLI. The item dialog
+shows server refusals and does not change the board optimistically.
+On event-writing actions, `Idempotency-Key` is bound to the signed-in identity, command and arguments.
+A matching retry returns the previous events; reusing the key for a different action or identity conflicts.
+
+Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` unchanged on `/v1/`. Metronome
+does not trust proxy identity or forwarded-origin headers, and refuses an actor header that conflicts
+with a board write's signed-in actor. See [Kubernetes](kubernetes.md#authenticating-proxy-and-ingress).
+Roll out to staging first. To roll back, remove `auth.board_origin`, `auth.board_sign_in_timeout` and
+`auth.trusted_proxies`, restart, and verify `/v1/session/*` returns `404` and the board and CLI still
+use the configured read mode, with no browser sign-in or actions.
+
+### Redirect sign-in
+
+`auth.board_client_id` and `auth.board_auto_sign_in` add a same-tab browser sign-in: an authorization code
+flow with PKCE (S256) for a public client. Both are instance-file only, with no serve flags.
+
+Register a separate public client at the issuer for the board, with PKCE S256, no client secret, the
+redirect URI `<board_origin>/v1/session/callback` exactly, and the `openid` scope. Set its ID as
+`board_client_id`; it must differ from `audience` and from `client_id`, needs `board_origin` and needs
+`openid` in the effective `scopes` (the default scopes include it). `client_id` stays optional with
+`board_client_id`, but the CLI still needs it. `board_auto_sign_in: true` (requires `board_client_id`)
+allows silent starts with `prompt=none`.
+
+With `board_client_id` set, `/v1/auth/config` reports `"board_sign_in": "redirect"` (and
+`"board_auto_sign_in": true` when enabled); without it, browser sessions report `"board_sign_in": "device"`.
+`POST /v1/session/start` takes an optional JSON body `{"return_to": "/items/I1", "silent": false}` and
+returns `authorization_url` and `expires_in`; send the browser to that URL in the same tab. The issuer
+redirects back to `GET /v1/session/callback`, which signs the browser in and redirects `303` to
+`return_to`. `POST /v1/session/poll` returns `404` in this mode. Each start sets its own
+`SameSite=Lax` pending cookie named `metronome-redirect-<suffix>` (with `__Host-` on HTTPS) that lives as
+long as the flow: `auth.board_sign_in_timeout` for an interactive flow, 60 seconds for a silent one. The
+callback expires it once matched. Starting an interactive sign-in again replaces the interactive flows
+whose cookies the browser presents. Redirect flows count against the same 64 and 4-per-client caps.
+
+The callback answers a failed interactive sign-in with a short HTML page linking back to `return_to`, and
+a failed silent sign-in with a quiet `303` to `return_to`, so the board stays read-only. It never shows the
+issuer's error description, code or tokens. A callback that matches no live flow and cookie redirects to
+`/` and changes nothing. More than 20 callbacks per client per minute, a callback carrying
+`Authorization`, a non-GET callback and a callback during startup get an HTML `429`, `400`, `405` or
+`503`. The callback limit uses the same client key as the start caps, including `trusted_proxies`, so
+clients behind one NAT share it.
+
+With `cli_token: id_token` the board identity comes from the ID token. With `access_token` it comes from
+the access token, checked as an API bearer, which must share the ID token's `iss` and `sub`; the session
+ends at the earlier expiry. Setting `board_client_id` also makes the API refuse any bearer whose `aud`
+names the board client, so a board ID token can never be used against the API; check that the issuer's
+API access tokens do not include the board client in `aud` before enabling it.
+
+Pending flows and sessions live in one replica's memory: run one replica, or route `/v1/session/start`
+and `/v1/session/callback` for a browser to the same replica. Forward `Cookie` unchanged on the
+callback and keep its query string intact.
+
+On the board, Sign in then takes the browser to the issuer in the same tab and brings it back to the page
+and query it started from, signed in. The button stays disabled as "Signing in…" while the browser leaves,
+and no device code is shown. Until the board has read `/v1/auth/config` it does not know the sign-in mode:
+Sign in waits for that read, retries it if it failed, and shows a retryable error rather than guessing.
+If the browser blocks or cancels the navigation to the issuer, the button stays "Signing in…" until the
+page is reloaded; a reload recovers.
+
+With `board_auto_sign_in: true`, opening the board signed out tries a silent sign-in once. If the issuer
+session is live and the person is an operator or workstream owner, the board signs in without a click;
+otherwise it quietly shows the read-only board (or the sign-in-required view when anonymous reads are off)
+with a Sign in button. Each browser tab remembers in `sessionStorage` that it tried, and also that its user
+signed out or that its session expired or was revoked, so that tab does not try again, even after a
+reload. A new tab starts fresh. If the browser refuses `sessionStorage`, on a read or a write, the tab
+never tries. The tab notes an expiry or revocation only when an open board page notices it: a tab that was
+closed or discarded and is reopened or reloaded after its session expired has no note, so it tries once and,
+while the issuer session lasts, signs in again. If the browser blocks the navigation of a silent attempt, the
+board stays without sign-in controls until the page is reloaded; the reload does not try again.
+
+With `cli_token: id_token`, a board session ends when the ID token expires, so an issuer with short-lived
+ID tokens gives short board sessions.
+
+> **Warning:** board Sign out ends the Metronome session only. The issuer session stays alive, so with
+> `board_auto_sign_in` a new tab signs the same person in again without asking. Do not enable
+> `board_auto_sign_in` where people share a device or browser profile.
+
+To roll back to device sign-in, remove `auth.board_auto_sign_in` and `auth.board_client_id`, keep or add
+`auth.client_id`, restart, and check that `/v1/auth/config` reports `"board_sign_in": "device"` and that
+`POST /v1/session/start` returns a device `user_code`. Without a `client_id`, remove `auth.board_origin`
+as well and verify `/v1/session/*` returns `404`.
 
 ## Workstream management
 
-Only owners and configured operators can change owners, stored intake sources or stored dispatchers.
+Only owners and configured operators can change owners, collaborators, runtime members, stored intake sources or stored dispatchers.
+Collaborator writes keep that role check with auth off. Collaborator write and driver powers are inactive
+until Slice 2; adding a collaborator grants no permissions in this slice. Existing members keep their driver
+behavior and no existing command's permissions change under the default configuration.
+`workstream_creation: anyone` is the default and preserves creation by any caller without a run token.
+Explicit `workstream_creation: operators` restricts creation to operators, with startup configuration
+exempt. It remains enforced with auth off, but is not a security control there because
+`X-Metronome-Actor` is self-asserted.
+
+`GET /v1/workstreams/{name}/collaborators` exposes active collaborators with owners' read visibility
+and no owner check. Board and workstream aggregate reads also include them, including anonymous reads
+when enabled. Dedicated GET requires sign-in in OIDC mode, as owners do. POST `/collaborators/add` and
+`/collaborators/remove` under that path accept `{"actor":"sam"}` and require an owner or operator.
+Add refuses service actors, any workstream's run_as and unsafe identities. Remove validates format and
+redaction safety but permits collided recorded identities. Active eligibility is recomputed against
+current config and run_as state; removal is durable even for a one-time file seed.
 Run tokens cannot manage them, even for an owning claimant. OIDC attributes writes to the verified actor
 and rejects a conflicting `X-Metronome-Actor` header. Listing managed definitions requires sign-in in OIDC
 mode, even with anonymous board reads enabled.
+
+Active membership qualifies verified signed-in callers for the opt-in [driver rule](#ownership-on-claim)
+and grants nothing else: no board session, management, approval or assignment rights.
+With `anonymous_reads`, `/v1/board` and `/v1/workstreams` show the union of file and runtime members,
+including inactive entries. The separate member management routes (`GET /members`, `POST /members/add`
+and `POST /members/remove` under the workstream path) require OIDC sign-in in sign-in mode, not a board
+session or run token. A runtime removal does not erase a member from the instance file. See
+[workstream configuration](configuration.md#file-contract) for removal and collision behavior.
 
 With auth off there is no sign-in: the service trusts `X-Metronome-Actor`. Bind to loopback for trusted
 local clients, or make the service reachable only through an authenticating proxy. The proxy must strip
 client-supplied actor headers and set the asserted actor from its verified identity. Never expose the
 auth-off listener directly to an untrusted network.
 
+## Ownership on claim
+
+With `owner_on_claim: driver`, eligible drivers include the item's workstream owners and the instance
+operators. An active member of the item's workstream also qualifies on `plan start` or an unassigned
+planning claim, but only with sign-in on and a verified identity on their own request. Neither the
+assigned runner's sign-in nor recorded assignment evidence qualifies a member under this rule. Only
+owners and operators can grant ownership of an existing workstream at runtime. Instance configuration
+controls the operator list and can seed owners, and creating a workstream makes its creator an owner of
+that new workstream. An operator can already make themselves the item owner with `metronome owner`.
+An actual transfer gives the driver item-owner powers, including plan approval and release sign-off
+under the existing rules. The default `keep` does not transfer ownership.
+
+With sign-in on, `plan start` and an unassigned planning claim require the caller's signed-in issuer and
+subject to transfer ownership. For owners and operators, an assigned planning claim uses the assignment's
+recorded issuer and subject instead (board sessions count). Handoff records its actor's evidence; take-back
+restores the previous assignment, including any evidence it had. Historical assignments without this evidence
+do not transfer in sign-in mode. With sign-in off, only owners and operators qualify for the transfer as
+assigners or `plan start` callers. Trusted clients assert identities, and unassigned claims never transfer ownership.
+
+Intake identities (including the instance actor), every workstream's `run_as` identity, `[bot]` actors, the
+effective `review.trusted_bots` and `review.required_ai_reviewers`, and run tokens do not qualify. These are
+extra filters to keep known services from collecting approval asks, not the gate. A run-token event marker
+is not sign-in evidence for an assignment, even if the token's claimant is an owner or operator.
+
 ## Run tokens
 
-A successful slice or planning claim returns `run_token` in the API response. It is an opaque bearer
+A successful slice, planning or release claim returns `run_token` in the API response. It is an opaque bearer
 of the form `mrt_<run-id>_<random-secret>`. Treat the entire value as a secret. The event log contains
 only its hash at issuance and a short token ID on authenticated actions, not the bearer. Run-token
 requests are attributed to the claimant, including their OIDC issuer and subject when available.
 
 The token can report, ask, submit, propose, report a release outcome or drop on its own run, and read that
 run, its history and its brief (`GET /v1/runs/{id}/brief`).
-It cannot claim work, approve plans, change settings, use intake or act on another run. A valid token
-used outside its scope or with the wrong actor gets 403; an invalid, replaced, expired or closed-run
+It cannot claim or assign work, start a plan, approve plans, sign off releases, change settings, use intake or act on another run,
+even through the trusted in-process HTTP transport. An explicit run bearer is authenticated before local trust applies.
+A valid token used outside its scope or with the wrong actor gets 403; an invalid, replaced, expired or closed-run
 token gets 401 for reads and new commands. After closure or expiry, the same token and request ID
 can still retrieve that token's previously recorded command result without changing state.
 Renewing a lease extends the token's lifetime.
@@ -72,6 +295,7 @@ claimant identity issues a replacement and invalidates the previous token.
 
 Run tokens work even with OIDC off, where they are optional and clients without them retain their
 existing access. Run and dispatch pass the bearer to children over HTTPS or loopback configurations,
-not the person's credentials. See [runner credentials](runners.md#sign-in-and-child-credentials).
+not the person's credentials. Wrappers also use the fresh claim token to propose plans or report releases
+over those transports. See [runner credentials](runners.md#sign-in-and-child-credentials).
 Never write a run token to `METRONOME_BRANCH_FILE`. The wrapper and server refuse submitted branches
 containing a run-token or GitHub-token shape, whichever credential authenticates the submit.

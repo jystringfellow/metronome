@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,12 +20,21 @@ const (
 )
 
 type Brief struct {
-	Plan    *PlanningBrief `json:"-"`
-	Release *ReleaseBrief  `json:"-"`
-	Claim   BriefClaim     `json:"claim"`
-	Slice   BriefSlice     `json:"slice"`
-	Item    BriefItem      `json:"item"`
-	History BriefHistory   `json:"history"`
+	Plan      *PlanningBrief  `json:"-"`
+	Release   *ReleaseBrief   `json:"-"`
+	Claim     BriefClaim      `json:"claim"`
+	Slice     BriefSlice      `json:"slice"`
+	Item      BriefItem       `json:"item"`
+	History   BriefHistory    `json:"history"`
+	Decisions []BriefDecision `json:"decisions"`
+}
+
+type BriefDecision struct {
+	Question   string    `json:"question"`
+	Answer     string    `json:"answer"`
+	Assumed    string    `json:"assumed"`
+	AnsweredBy string    `json:"answered_by"`
+	AnsweredAt time.Time `json:"answered_at"`
 }
 
 func (b Brief) MarshalJSON() ([]byte, error) {
@@ -35,6 +45,9 @@ func (b Brief) MarshalJSON() ([]byte, error) {
 		return json.Marshal(b.Release)
 	}
 	type executeBrief Brief
+	if b.Decisions == nil {
+		b.Decisions = []BriefDecision{}
+	}
 	return json.Marshal(executeBrief(b))
 }
 
@@ -55,15 +68,19 @@ func NewBriefClaim(c flow.Claim) BriefClaim {
 }
 
 type BriefSlice struct {
-	After            []flow.Dependency     `json:"after"`
-	Notes            string                `json:"notes"`
-	ItemDependencies []BriefItemDependency `json:"item_dependencies"`
-	Adopted          *flow.AdoptedPR       `json:"adopted"`
-	ID               string                `json:"id"`
-	Repo             string                `json:"repo"`
-	Title            string                `json:"title"`
-	Criteria         []string              `json:"criteria"`
-	Approvers        []string              `json:"approvers"`
+	Status   flow.SliceStatus `json:"status"`
+	PushRepo string           `json:"push_repo"`
+	flow.CriteriaMetadata
+	PendingCriteriaSync []flow.PendingCriteriaSync `json:"pending_criteria_sync,omitempty"`
+	After               []flow.Dependency          `json:"after"`
+	Notes               string                     `json:"notes"`
+	ItemDependencies    []BriefItemDependency      `json:"item_dependencies"`
+	Adopted             *flow.AdoptedPR            `json:"adopted"`
+	ID                  string                     `json:"id"`
+	Repo                string                     `json:"repo"`
+	Title               string                     `json:"title"`
+	Criteria            []string                   `json:"criteria"`
+	Approvers           []string                   `json:"approvers"`
 }
 
 type BriefItemDependency struct {
@@ -82,6 +99,7 @@ func briefDependencies(deps []flow.ItemDependency) []BriefItemDependency {
 }
 
 type BriefItem struct {
+	flow.CriteriaMetadata
 	Criteria []string `json:"criteria"`
 	Owner    string   `json:"owner"`
 	Notice   string   `json:"notice"`
@@ -89,14 +107,17 @@ type BriefItem struct {
 	Ref      string   `json:"ref"`
 	Title    string   `json:"title"`
 	Intent   string   `json:"intent"`
+	Details  string   `json:"details"`
 	Labels   []string `json:"labels"`
+	Started  string   `json:"started,omitempty"`
 }
 
 func makeBriefItem(it flow.Item) BriefItem {
-	return BriefItem{ID: it.ID, Ref: it.Ref, Title: it.Title, Intent: it.Intent, Labels: append([]string{}, it.Labels...), Criteria: append([]string{}, it.Criteria...), Owner: it.Owner, Notice: ItemNotice}
+	return BriefItem{CriteriaMetadata: it.CriteriaMetadata.Clone(), ID: it.ID, Ref: it.Ref, Title: it.Title, Intent: it.Intent, Details: it.Details, Labels: append([]string{}, it.Labels...), Criteria: append([]string{}, it.Criteria...), Owner: it.Owner, Notice: ItemNotice, Started: it.Started}
 }
 
 type BriefHistory struct {
+	Handoff              *flow.HistoryHandoff `json:"handoff"`
 	ReviewTrigger        string               `json:"review_trigger"`
 	ReworkBy             string               `json:"rework_by"`
 	ReviewComments       []flow.ReviewComment `json:"review_comments"`
@@ -110,6 +131,15 @@ type BriefHistory struct {
 	Branch               string               `json:"branch"`
 	PR                   *BriefPR             `json:"pr"`
 	Asks                 []BriefAsk           `json:"asks"`
+
+	ReviewCommands        []flow.HistoryCommand `json:"review_commands"`
+	ReviewCommandsOmitted int                   `json:"review_commands_omitted"`
+	ReviewCommentsOmitted int                   `json:"review_comments_omitted"`
+
+	ReviewCommentsUnstored int  `json:"review_comments_unstored,omitempty"`
+	ReviewPages            int  `json:"review_pages,omitempty"`
+	ReviewPagesLive        bool `json:"review_pages_live,omitempty"`
+	ReviewPage             int  `json:"review_page,omitempty"`
 }
 
 type BriefPR struct {
@@ -130,10 +160,18 @@ type BriefAsk struct {
 func newBriefHistory(snapshot flow.SliceHistory) BriefHistory {
 	history := BriefHistory{Reason: snapshot.Reason, Rework: snapshot.Rework, ReworkReason: snapshot.ReworkReason,
 		FailedHead: snapshot.FailedHead, ChangesRequestedBy: snapshot.ChangesRequestedBy,
-		PreviousRun: snapshot.PreviousRun, Branch: snapshot.Branch, Asks: []BriefAsk{}}
+		PreviousRun: snapshot.PreviousRun, Branch: snapshot.Branch, Asks: []BriefAsk{}, Handoff: snapshot.Handoff}
 	history.ReviewTrigger, history.ReworkBy = snapshot.ReviewTrigger, snapshot.ReworkBy
 	history.ReviewComments = append([]flow.ReviewComment{}, snapshot.ReviewComments...)
-	if len(history.ReviewComments) > 0 {
+	history.ReviewCommands = append([]flow.HistoryCommand{}, snapshot.ReviewCommands...)
+	history.ReviewCommandsOmitted = snapshot.ReviewCommandsOmitted
+	history.ReviewCommentsOmitted = snapshot.ReviewCommentsOmitted
+	history.ReviewCommentsUnstored = snapshot.ReviewCommentsUnstored
+	history.ReviewPages = snapshot.ReviewPages
+	if scope, ok := snapshot.ReviewScope(); ok {
+		history.ReviewPagesLive = scope.Live
+	}
+	if len(history.ReviewComments) > 0 || len(history.ReviewCommands) > 0 {
 		history.ReviewCommentsNotice = ReviewCommentsNotice
 	}
 	if snapshot.PR != nil {
@@ -164,12 +202,36 @@ func slicePrerequisites(sl flow.Slice, all []flow.Slice) []flow.Dependency {
 // ExecutionBrief projects an execution claim, its slice and item as /v1/board serves them, and the run's
 // claim-time history. slices needs to contain at least the slice's prerequisites.
 func ExecutionBrief(c flow.Claim, sl flow.Slice, slices []flow.Slice, it flow.Item, history flow.SliceHistory) Brief {
+	if sl.PushRepo == "" {
+		sl.PushRepo = sl.Repo
+	}
+	decisions := make([]BriefDecision, 0, len(history.Decisions))
+	for _, decision := range history.Decisions {
+		decisions = append(decisions, BriefDecision{Question: decision.Question, Answer: decision.Answer,
+			Assumed: decision.Assumed, AnsweredBy: decision.AnsweredBy, AnsweredAt: decision.AnsweredAt.UTC()})
+	}
 	return Brief{
 		Claim: NewBriefClaim(c),
-		Slice: BriefSlice{After: slicePrerequisites(sl, slices), Notes: sl.Notes, ID: sl.ID, Repo: sl.Repo, Title: sl.Title, Adopted: sl.Adopted, ItemDependencies: briefDependencies(sl.ItemDependencies),
+		Slice: BriefSlice{Status: sl.Status, PushRepo: sl.PushRepo, CriteriaMetadata: sl.CriteriaMetadata.Clone(), PendingCriteriaSync: sl.PendingCriteriaSync, After: slicePrerequisites(sl, slices), Notes: sl.Notes, ID: sl.ID, Repo: sl.Repo, Title: sl.Title, Adopted: sl.Adopted, ItemDependencies: briefDependencies(sl.ItemDependencies),
 			Criteria: append([]string{}, sl.Criteria...), Approvers: append([]string{}, sl.Approvers...)},
-		Item:    makeBriefItem(it),
-		History: newBriefHistory(history),
+		Item:      makeBriefItem(it),
+		History:   newBriefHistory(history),
+		Decisions: decisions,
+	}
+}
+
+func WriteDecisionsText(text *strings.Builder, decisions []BriefDecision) {
+	if len(decisions) == 0 {
+		return
+	}
+	fmt.Fprintln(text, "decisions (answered; follow like answered asks):")
+	indent := func(value string) string { return strings.ReplaceAll(value, "\n", "\n     ") }
+	for index, decision := range decisions {
+		fmt.Fprintf(text, "  %d. %s\n     answer: %s (by %s", index+1, indent(decision.Question), indent(decision.Answer), indent(decision.AnsweredBy))
+		if decision.Answer != decision.Assumed {
+			fmt.Fprintf(text, "; assumed %s", indent(decision.Assumed))
+		}
+		fmt.Fprintln(text, ")")
 	}
 }
 
@@ -178,6 +240,8 @@ type PlanningItem struct {
 	PredictedTier int                   `json:"predicted_tier"`
 	TierDefaulted bool                  `json:"tier_defaulted"`
 	Dependencies  []BriefItemDependency `json:"dependencies"`
+	Slices        []flow.SliceSpec      `json:"slices,omitempty"`
+	EarlierPRs    []flow.PRObservation  `json:"earlier_prs,omitempty"`
 }
 
 type PlanningWorkstream struct {
@@ -200,7 +264,7 @@ func PlanBriefClaim(c flow.PlanClaim) Brief {
 
 // PlanningContext projects the item and workstream repositories of a planning claim from items, slices and
 // workstreams as /v1/board serves them. Its history is left for the caller to fill.
-func PlanningContext(c flow.PlanClaim, items []flow.Item, slices []flow.Slice, workstreams []flow.WorkstreamView) (PlanningBrief, error) {
+func PlanningContext(c flow.PlanClaim, items []flow.Item, workSlices []flow.Slice, workstreams []flow.WorkstreamView) (PlanningBrief, error) {
 	p := PlanningBrief{Claim: c, Workstream: PlanningWorkstream{Name: c.Workstream, Repos: []string{}, KnownRepos: []string{}}}
 	for _, stream := range workstreams {
 		if stream.Name == c.Workstream {
@@ -211,6 +275,12 @@ func PlanningContext(c flow.PlanClaim, items []flow.Item, slices []flow.Slice, w
 	for _, it := range items {
 		if it.ID == c.ItemID {
 			p.Item = PlanningItem{BriefItem: makeBriefItem(it), PredictedTier: it.PredictedTier, TierDefaulted: it.TierDefaulted, Dependencies: briefDependencies(it.Dependencies)}
+			if it.Started != "" || it.EarlierWork {
+				p.Item.Slices = slices.Clone(it.PlannedSlices)
+			}
+			if it.EarlierWork {
+				p.Item.EarlierPRs = slices.Clone(it.PRObserved)
+			}
 		}
 		if it.Workstream == c.Workstream {
 			for _, spec := range it.PlannedSlices {
@@ -218,7 +288,7 @@ func PlanningContext(c flow.PlanClaim, items []flow.Item, slices []flow.Slice, w
 			}
 		}
 	}
-	for _, sl := range slices {
+	for _, sl := range workSlices {
 		if sl.Workstream == c.Workstream {
 			known[strings.ToLower(sl.Repo)] = true
 		}

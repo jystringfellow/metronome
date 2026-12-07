@@ -24,42 +24,84 @@ type ReleaseSettings struct {
 }
 
 func (p ReleaseSettings) Validate() error {
-	if p.ClaimTiers != "2_and_3" && p.ClaimTiers != "all" {
-		return fail(CodeInvalid, "release claim_tiers must be 2_and_3 or all")
+	switch p.ClaimTiers {
+	case "2_and_3", "all", "none":
+		return nil
+	default:
+		return fail(CodeInvalid, "release claim_tiers must be 2_and_3, all or none")
 	}
-	return nil
 }
 
+var defaultReleaseSettings = ReleaseSettings{ClaimTiers: "2_and_3"}
+
 func (ws Workstream) ReleaseSettings() ReleaseSettings {
-	if ws.Release == nil {
-		return ReleaseSettings{ClaimTiers: "2_and_3"}
-	}
-	return *ws.Release
+	return resolveSettings(releaseFields, defaultReleaseSettings, ws.settingDefaults().Release, ws.OwnRelease)
 }
 
 type releaseSettingsSet struct {
+	Own        *[]string       `json:"own,omitempty"`
 	Workstream string          `json:"workstream"`
 	Settings   ReleaseSettings `json:"settings"`
 }
 
 func (e *Engine) SetReleaseSettings(ctx context.Context, actor, requestID, workstream string, settings ReleaseSettings) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
-		ws := d.s.Workstreams[workstream]
-		if ws == nil {
-			return errUnknown("workstream", workstream)
-		}
+	return e.manage(ctx, actor, requestID, workstream, func(d *decider, ws *Workstream) error {
 		if err := settings.Validate(); err != nil {
 			return err
 		}
-		if settings != ws.ReleaseSettings() {
-			d.emit(EvWorkstreamReleaseSet, releaseSettingsSet{Workstream: workstream, Settings: settings})
+		if own, changed := settingsUpdate(releaseFields, ws.OwnRelease, &settings, ws.ReleaseSettings(), settings); changed {
+			d.emit(EvWorkstreamReleaseSet, releaseSettingsSet{Workstream: workstream, Settings: settings, Own: own})
 		}
 		return nil
 	})
 }
 
 func (d *decider) releaseRequired(it *Item) bool {
-	return it.needsRelease() || d.s.Workstreams[it.Workstream].ReleaseSettings().ClaimTiers == "all"
+	switch d.s.Workstreams[it.Workstream].ReleaseSettings().ClaimTiers {
+	case "none":
+		return false
+	case "all":
+		return true
+	default:
+		return it.needsRelease()
+	}
+}
+
+type ReleaseWait struct {
+	Kind   string `json:"kind"`
+	RunID  string `json:"run_id,omitempty"`
+	Runner string `json:"runner,omitempty"`
+	FlagID string `json:"flag_id,omitempty"`
+	Owner  string `json:"owner,omitempty"`
+	Text   string `json:"text"`
+}
+
+type ReleaseWaitRef struct {
+	Kind   string `json:"kind"`
+	RunID  string `json:"run_id,omitempty"`
+	FlagID string `json:"flag_id,omitempty"`
+}
+
+func (wait ReleaseWait) Ref() ReleaseWaitRef {
+	return ReleaseWaitRef{Kind: wait.Kind, RunID: wait.RunID, FlagID: wait.FlagID}
+}
+
+func (s *State) releaseWait(it *Item) *ReleaseWait {
+	if !it.HoldsRelease {
+		return nil
+	}
+	for _, id := range it.Slices {
+		if s.Slices[id].Status != SliceMerged && s.Slices[id].Status != SliceDropped {
+			return nil
+		}
+	}
+	if run := s.Runs[it.ReleaseRunID]; run != nil && !run.Closed {
+		return &ReleaseWait{Kind: "run", RunID: run.ID, Runner: run.RunnerID, Text: fmt.Sprintf("Release run %s by %s", run.ID, run.RunnerID)}
+	}
+	if flag := s.Flags[it.ReleaseSignoff]; flag != nil && !flag.Closed {
+		return &ReleaseWait{Kind: "verify", FlagID: flag.ID, Owner: flag.Owner, Text: fmt.Sprintf("Verify ask %s waiting on %s", flag.ID, flag.Owner)}
+	}
+	return &ReleaseWait{Kind: "unclaimed", Text: "No release runner is dispatching for this workstream"}
 }
 
 type ReleaseClaimRequest struct {
@@ -102,7 +144,7 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 				return fail(CodeConflict, "item %s is %s and does not hold a release slot", it.ID, it.Status)
 			}
 			for _, sl := range d.s.itemSlices(it.ID) {
-				if sl.Status != SliceMerged {
+				if sl.Status != SliceMerged && sl.Status != SliceDropped {
 					return fail(CodeConflict, "slice %s of item %s has not merged", sl.ID, it.ID)
 				}
 			}
@@ -152,10 +194,10 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 		}
 		runID := d.nextRunID()
 		if f := d.s.Flags[it.ReleaseFailure]; f != nil && !f.Closed {
-			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: "superseded by release claim " + runID})
+			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: "superseded by release claim " + runID, Resolution: flagClosedWithoutAnswer})
 		}
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(it)
-		d.emit(EvReleaseClaimed, itemClaimed{TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: req.Runner, LeaseUntil: d.now.Add(d.cfg.Lease)})
+		d.emit(EvReleaseClaimed, itemClaimed{Dispatcher: DispatcherFrom(ctx), TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: req.Runner, LeaseUntil: d.now.Add(d.cfg.Lease)})
 		return nil
 	})
 }
@@ -196,6 +238,7 @@ type releaseReported struct {
 	RunID  string `json:"run_id"`
 	ItemID string `json:"item_id"`
 	FlagID string `json:"flag_id,omitempty"`
+	Source string `json:"source,omitempty"`
 	ReleaseReport
 }
 
@@ -205,10 +248,12 @@ type ReleaseOutcome struct {
 }
 
 type releaseDone struct {
-	ItemID  string `json:"item_id"`
-	By      string `json:"by"`
-	RunID   string `json:"run_id,omitempty"`
-	Signoff string `json:"signoff,omitempty"`
+	DroppedSlices []string        `json:"dropped_slices,omitempty"`
+	ItemID        string          `json:"item_id"`
+	By            string          `json:"by"`
+	RunID         string          `json:"run_id,omitempty"`
+	Signoff       string          `json:"signoff,omitempty"`
+	ExpectedWait  *ReleaseWaitRef `json:"expected_wait,omitempty"`
 }
 
 func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID string, report ReleaseReport) (Result, error) {
@@ -220,10 +265,13 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 		if r.Stage != "release" {
 			return fail(CodeConflict, "run %s is not a release run", r.ID)
 		}
+		it := d.s.Items[r.ItemID]
+		if it == nil || it.ReleaseRunID != r.ID {
+			return fail(CodeConflict, "release run %s no longer holds item %s", r.ID, r.ItemID)
+		}
 		if err := report.Validate(); err != nil {
 			return err
 		}
-		it := d.s.Items[r.ItemID]
 		var flag flagRaised
 		if report.Outcome == "failed" {
 			report.Summary, report.Evidence = "", ""
@@ -233,25 +281,34 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 			report.Reason = ""
 			if it.needsRelease() {
 				flag.Ask = AskVerify
+				flag.CriteriaRevision = it.CriteriaRevision
 				flag.Question = fmt.Sprintf("Release of %s reported: %s (%s). Answer %q to finish; other answers are refused.", it.ID, report.Summary, report.Evidence, SignoffAnswer)
+				flag.Question += fmt.Sprintf(" Criteria revision %d: %q", it.CriteriaRevision, it.Criteria)
+				if it.CriteriaRevisedBy != "" {
+					flag.Question += fmt.Sprintf(" Revised by %s: %s", it.CriteriaRevisedBy, it.CriteriaRevisedReason)
+				}
 			}
 		}
 		if flag.Ask != "" {
 			flag.FlagID, flag.Subject, flag.Owner = d.nextFlagID(), Subject{Kind: SubjectItem, ID: it.ID}, it.Owner
 		}
-		d.emit(EvReleaseReported, releaseReported{RunID: r.ID, ItemID: it.ID, FlagID: flag.FlagID, ReleaseReport: report})
+		source := proposalClaimant
+		if d.runGrant.RunID == r.ID {
+			source = proposalRun
+		}
+		d.emit(EvReleaseReported, releaseReported{RunID: r.ID, ItemID: it.ID, FlagID: flag.FlagID, Source: source, ReleaseReport: report})
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseReported})
 		if flag.Ask != "" {
 			d.emit(EvFlagRaised, flag)
 		} else {
-			d.finishRelease(it, r.ID, "")
+			d.finishRelease(it, r.ID, "", nil)
 		}
 		return nil
 	})
 }
 
-func (d *decider) finishRelease(it *Item, runID, signoff string) {
-	d.emit(EvReleaseDone, releaseDone{ItemID: it.ID, By: d.actor, RunID: runID, Signoff: signoff})
+func (d *decider) finishRelease(it *Item, runID, signoff string, expected *ReleaseWaitRef) {
+	d.emit(EvReleaseDone, releaseDone{ItemID: it.ID, By: d.actor, RunID: runID, Signoff: signoff, ExpectedWait: expected, DroppedSlices: d.s.droppedSlices(it, "")})
 	d.fillReleaseSlot(it.Workstream)
 }
 
@@ -316,6 +373,7 @@ func (s *State) applyReleaseReported(e Event) error {
 		it.ReleaseFailure, run.ReleaseFailure = p.FlagID, p.FlagID
 	} else {
 		it.ReleaseSignoff, it.ReleaseReporter = p.FlagID, e.Actor
+		it.ReleaseVerified = p.Source == proposalRun || p.Source == ""
 	}
 	return nil
 }

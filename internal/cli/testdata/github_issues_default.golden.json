@@ -1,0 +1,65 @@
+{
+  "items": [
+    {
+      "ref": "acme/app#1",
+      "title": "Import",
+      "intent": "",
+      "owner": "pat",
+      "owner_defaulted": true,
+      "value": 0,
+      "slices": [
+        {
+          "title": "Import",
+          "repo": "acme/app",
+          "criteria": [],
+          "approvers": []
+        }
+      ]
+    },
+    {
+      "prs": [
+        "acme/app#12",
+        "acme/app#13"
+      ],
+      "ref": "ACME-2",
+      "title": "Export",
+      "intent": "Exports have two problems:",
+      "details": "Exports have two problems:\n\n- Rows lack headers.\n- Dates are ambiguous.\n\n## Proposal\nUse ISO dates and include headers.\n\n```json\n{\"date\":\"2026-01-01\"}\n```",
+      "owner": "rev",
+      "value": 0,
+      "predicted_tier": 0,
+      "slices": [
+        {
+          "title": "Export",
+          "repo": "acme/app",
+          "criteria": [
+            "CSV has headers",
+            "Dates use ISO format"
+          ],
+          "approvers": []
+        }
+      ],
+      "claimed_by": "example"
+    },
+    {
+      "after": [
+        "ACME-2"
+      ],
+      "ref": "acme/app#3",
+      "title": "Report",
+      "intent": "Summarize exports.",
+      "details": "Summarize exports.",
+      "owner": "pat",
+      "owner_defaulted": true,
+      "value": 0,
+      "slices": [
+        {
+          "title": "Report",
+          "repo": "acme/app",
+          "criteria": [],
+          "approvers": []
+        }
+      ]
+    }
+  ]
+}

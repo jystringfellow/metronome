@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 const (
@@ -20,10 +22,36 @@ const (
 	EvSourceRemoved     = "workstream_source_removed"
 	EvDispatcherSet     = "workstream_dispatcher_set"
 	EvDispatcherRemoved = "workstream_dispatcher_removed"
+	EvDispatcherPaused  = "workstream_dispatcher_paused"
+	EvDispatcherResumed = "workstream_dispatcher_resumed"
 )
 
 type LoopPolicy interface {
 	ValidateLoop(workstream, name, kind, command string, params map[string]string) error
+}
+
+type FileDispatchers interface {
+	FileDispatcher(workstream, name string) bool
+}
+
+type SourceTargeter interface {
+	SourceTarget(workstream, name, command string, params map[string]string) (target, publishTarget string, err error)
+}
+
+type EffectiveStateMap struct {
+	Fallback map[string]string
+	ByType   map[string]map[string]string
+}
+
+type SourceStateMapper interface {
+	SourceStateMap(workstream string, source StoredSource) EffectiveStateMap
+}
+
+func (e *Engine) SourceStateMap(workstream string, source StoredSource) EffectiveStateMap {
+	if policy, ok := e.cfg.Loops.(SourceStateMapper); ok {
+		return policy.SourceStateMap(workstream, source)
+	}
+	return EffectiveStateMap{}
 }
 
 type SourceSpec struct {
@@ -59,35 +87,38 @@ func DefaultDispatcherSettings() DispatcherSettings {
 }
 
 func (d DispatcherSettings) Validate(every string, executable bool) error {
+	issues := &validation.Issues{}
+	d.Check(every, executable, issues)
+	return issues.First()
+}
+
+func (d DispatcherSettings) Check(every string, executable bool, issues *validation.Issues) {
 	idle, _ := time.ParseDuration(d.Idle)
 	maximum, _ := time.ParseDuration(d.MaxIdle)
 	poll, _ := time.ParseDuration(d.Poll)
 	interval, _ := time.ParseDuration(every)
-	switch {
-	case strings.TrimSpace(d.Runner) == "" || strings.ContainsFunc(d.Runner, unicode.IsControl):
-		return errors.New("runner must be nonempty without control characters")
-	case d.Stage != "execute" && d.Stage != "plan" && d.Stage != "release":
-		return errors.New("stage must be execute, plan or release")
-	case !executable:
-		return errors.New("command must have a nonempty executable")
-	case d.Concurrency < 1 || d.Concurrency > 64:
-		return errors.New("concurrency must be 1 to 64")
-	case d.MaxFailures < 1:
-		return errors.New("max-failures must be positive")
-	case idle <= 0 || maximum < idle:
-		return errors.New("idle and max-idle must be positive and idle <= max-idle")
-	case interval <= 0:
-		return errors.New("every must be a positive duration")
-	case d.Poll != "" && (!d.Remote || poll <= 0):
-		return errors.New("poll must be positive and requires remote")
-	case d.OpenPR && d.Stage != "execute":
-		return errors.New("open-pr requires stage execute")
-	case d.Remote && d.Stage == "release":
-		return errors.New("remote is not supported for stage release")
-	case !d.OpenPR && (d.Draft || d.PRBase != ""):
-		return errors.New("pr-base and draft require open-pr")
+	for _, rule := range []struct {
+		field   string
+		invalid bool
+		reason  string
+	}{
+		{"runner", strings.TrimSpace(d.Runner) == "" || strings.ContainsFunc(d.Runner, unicode.IsControl), "runner must be nonempty without control characters"},
+		{"stage", d.Stage != "execute" && d.Stage != "plan" && d.Stage != "release", "stage must be execute, plan or release"},
+		{"command", !executable, "command must have a nonempty executable"},
+		{"concurrency", d.Concurrency < 1 || d.Concurrency > 64, "concurrency must be 1 to 64"},
+		{"max_failures", d.MaxFailures < 1, "max-failures must be positive"},
+		{"idle", idle <= 0, "idle and max-idle must be positive and idle <= max-idle"},
+		{"max_idle", (idle > 0 && maximum < idle) || (issues.All && maximum <= 0), "idle and max-idle must be positive and idle <= max-idle"},
+		{"every", interval <= 0, "every must be a positive duration"},
+		{"poll", d.Poll != "" && (!d.Remote || poll <= 0), "poll must be positive and requires remote"},
+		{"open_pr", d.OpenPR && d.Stage != "execute", "open-pr requires stage execute"},
+		{"draft", !d.OpenPR && d.Draft, "pr-base and draft require open-pr"},
+		{"pr_base", !d.OpenPR && d.PRBase != "", "pr-base and draft require open-pr"},
+	} {
+		if rule.invalid && issues.Add(rule.field, errors.New(rule.reason)) {
+			return
+		}
 	}
-	return nil
 }
 
 type DispatcherSpec struct {
@@ -145,7 +176,11 @@ func (p DispatcherPatch) Apply(d *DispatcherSpec) {
 
 type StoredSource struct {
 	SourceSpec
-	Revision int64 `json:"revision"`
+	Revision         int64  `json:"revision"`
+	Target           string `json:"target,omitempty"`
+	PublishTarget    string `json:"publish_target,omitempty"`
+	Paired           bool   `json:"paired,omitempty"`
+	SliceMirrorSince int64  `json:"slice_mirror_since,omitempty"`
 }
 
 type StoredDispatcher struct {
@@ -167,6 +202,17 @@ type loopRef struct {
 type sourceSet struct {
 	Workstream string `json:"workstream"`
 	SourceSpec
+	Target        string `json:"target,omitempty"`
+	PublishTarget string `json:"publish_target,omitempty"`
+	Paired        bool   `json:"paired,omitempty"`
+}
+
+func intakeTargetFromLegacy(target string) string {
+	if strings.HasPrefix(target, "github ") {
+		intake, _, _ := strings.Cut(target, " project=")
+		return intake
+	}
+	return target
 }
 
 type dispatcherSet struct {
@@ -174,9 +220,16 @@ type dispatcherSet struct {
 	DispatcherSpec
 }
 
+func ruleCommandEvent(ev Event) bool {
+	return ev.Type == EvRuleAdded || ev.Type == EvRuleRemoved || ev.Type == EvRuleShared || ev.Type == EvRuleUnshared
+}
+
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
-	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved:
+	case EvWorkstreamArchived, EvWorkstreamUnarchived, EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
+		EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamPlanGateSet,
+		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamOwnerOnClaimSet, EvWorkstreamMergeSet, EvWorkstreamReposSet, EvWorkstreamGroupsSet,
+		EvWorkstreamReleaseSet, EvWorkstreamReviewSet, EvWorkstreamSettingsInherited, EvItemSourceAdopted:
 		var ref loopRef
 		// Replay has already validated the payload.
 		_ = json.Unmarshal(ev.Data, &ref)
@@ -196,6 +249,34 @@ func (s *State) applyManagement(ev Event) error {
 		return errUnknown("workstream", ref.Workstream)
 	}
 	switch ev.Type {
+	case EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded:
+		var change collaboratorChange
+		if err := json.Unmarshal(ev.Data, &change); err != nil {
+			return err
+		}
+		switch ev.Type {
+		case EvCollaboratorAdded:
+			ws.Collaborators = append(slices.Clone(ws.Collaborators), change.Actor)
+		case EvCollaboratorRemoved:
+			ws.Collaborators = without(ws.Collaborators, change.Actor)
+		case EvCollaboratorsSeeded:
+			ws.Collaborators = append(slices.Clone(ws.Collaborators), change.Collaborators...)
+			ws.CollaboratorsSeeded = true
+		}
+		slices.Sort(ws.Collaborators)
+		ws.Collaborators = slices.Compact(ws.Collaborators)
+	case EvMemberAdded, EvMemberRemoved:
+		var change memberChange
+		if err := json.Unmarshal(ev.Data, &change); err != nil {
+			return err
+		}
+		if ev.Type == EvMemberAdded {
+			if !slices.Contains(ws.RuntimeMembers, change.Actor) {
+				ws.RuntimeMembers = append(slices.Clone(ws.RuntimeMembers), change.Actor)
+			}
+		} else {
+			ws.RuntimeMembers = without(ws.RuntimeMembers, change.Actor)
+		}
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded:
 		var p ownerChange
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
@@ -220,7 +301,18 @@ func (s *State) applyManagement(ev Event) error {
 		if ws.Sources == nil {
 			ws.Sources = map[string]*StoredSource{}
 		}
-		ws.Sources[p.Name] = &StoredSource{SourceSpec: p.SourceSpec, Revision: ev.Seq}
+		if p.Paired && p.PublishTarget == "" {
+			p.PublishTarget = p.Target
+			p.Target = intakeTargetFromLegacy(p.Target)
+		}
+		var mirrorSince int64
+		if p.Params["slice_type"] != "" {
+			mirrorSince = ev.Seq
+			if prior := ws.Sources[p.Name]; prior != nil && prior.Target == p.Target && prior.PublishTarget == p.PublishTarget && prior.Params["slice_type"] == p.Params["slice_type"] {
+				mirrorSince = prior.SliceMirrorSince
+			}
+		}
+		ws.Sources[p.Name] = &StoredSource{SourceSpec: p.SourceSpec, Revision: ev.Seq, Target: p.Target, PublishTarget: p.PublishTarget, Paired: p.Paired, SliceMirrorSince: mirrorSince}
 	case EvDispatcherSet:
 		var p dispatcherSet
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
@@ -229,11 +321,22 @@ func (s *State) applyManagement(ev Event) error {
 		if ws.Dispatchers == nil {
 			ws.Dispatchers = map[string]*StoredDispatcher{}
 		}
+		if ws.Dispatchers[p.Name] == nil {
+			delete(ws.Paused, p.Name)
+		}
 		ws.Dispatchers[p.Name] = &StoredDispatcher{DispatcherSpec: p.DispatcherSpec, Revision: ev.Seq}
 	case EvSourceRemoved:
 		delete(ws.Sources, ref.Name)
 	case EvDispatcherRemoved:
 		delete(ws.Dispatchers, ref.Name)
+		delete(ws.Paused, ref.Name)
+	case EvDispatcherPaused:
+		if ws.Paused == nil {
+			ws.Paused = map[string]bool{}
+		}
+		ws.Paused[ref.Name] = true
+	case EvDispatcherResumed:
+		delete(ws.Paused, ref.Name)
 	}
 	return nil
 }
@@ -246,9 +349,40 @@ func (e *Engine) canManage(ws *Workstream, actor string) bool {
 	return ws != nil && (slices.Contains(ws.Owners, actor) || slices.Contains(e.cfg.Operators, actor))
 }
 
-func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn func(*decider, *Workstream) error) (Result, error) {
+func (e *Engine) BoardActor(actor string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.boardActorLocked(actor)
+}
+
+func (e *Engine) boardActorLocked(actor string) bool {
+	if slices.Contains(e.cfg.Operators, actor) {
+		return true
+	}
+	for _, ws := range e.state.Workstreams {
+		if !ws.Archived && slices.Contains(ws.Owners, actor) {
+			return true
+		}
+	}
+	return false
+}
+
+type instanceConfigKey struct{}
+
+func WithInstanceConfig(ctx context.Context) context.Context {
+	return context.WithValue(ctx, instanceConfigKey{}, true)
+}
+
+func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn func(*decider, *Workstream) error) (Result, error) {
+	return e.manageChecked(ctx, actor, requestID, name, nil, fn)
+}
+
+func (e *Engine) manageChecked(ctx context.Context, actor, requestID, name string, check func() error, fn func(*decider, *Workstream) error) (Result, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot manage workstream loops")
 	}
@@ -256,15 +390,31 @@ func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn f
 	if ws == nil {
 		return Result{}, errUnknown("workstream", name)
 	}
-	if !e.canManage(ws, actor) {
+	if !e.canManage(ws, actor) && (check != nil || ctx.Value(instanceConfigKey{}) != true) {
+		if start, ok := e.requestStart(requestID); ok && check == nil {
+			if _, err := e.proposalReplay(ctx, actor, requestID, start, proposalOp{}); err != nil {
+				return Result{}, err
+			}
+		}
 		return Result{}, fail(CodeForbidden, "workstream management requires an owner or operator")
 	}
-	return e.executeScoped(ctx, actor, requestID, name, false, func(d *decider) error { return fn(d, ws) })
+	if err := archivedConflict(ws); err != nil {
+		return Result{}, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return Result{}, err
+		}
+	}
+	return e.executeScoped(ctx, actor, requestID, name, false, proposalOp{}, nil, func(d *decider) error { return fn(d, ws) })
 }
 
 func (e *Engine) SeedOwners(ctx context.Context, actor string, seeds map[string][]string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot seed workstream owners")
 	}
@@ -273,6 +423,9 @@ func (e *Engine) SeedOwners(ctx context.Context, actor string, seeds map[string]
 		ws := d.s.Workstreams[name]
 		if ws == nil {
 			return Result{}, errUnknown("workstream", name)
+		}
+		if err := archivedConflict(ws); err != nil {
+			return Result{}, err
 		}
 		if ws.OwnersSeeded {
 			continue
@@ -359,10 +512,37 @@ func (d *decider) saveSource(ws string, spec SourceSpec, old *StoredSource) erro
 	if err := d.validateLoop(ws, "intake", &spec); err != nil {
 		return err
 	}
-	if old == nil || !sameSource(old.SourceSpec, spec) {
-		d.emit(EvSourceSet, sourceSet{Workstream: ws, SourceSpec: spec})
+	setting := sourceSet{Workstream: ws, SourceSpec: spec}
+	if policy, ok := d.cfg.Loops.(SourceTargeter); ok {
+		var err error
+		setting.Target, setting.PublishTarget, err = policy.SourceTarget(ws, spec.Name, spec.Command, spec.Params)
+		if err != nil {
+			return fail(CodeInvalid, "%s", err)
+		}
+		setting.Paired = setting.PublishTarget != ""
+		if setting.Paired && setting.Target == "" {
+			return fail(CodeInvalid, "paired source needs a target")
+		}
+	}
+	if old == nil || !sameSource(old.SourceSpec, spec) || old.Target != setting.Target || old.PublishTarget != setting.PublishTarget || old.Paired != setting.Paired {
+		d.emit(EvSourceSet, setting)
+		for _, id := range slices.Sorted(maps.Keys(d.s.Items)) {
+			it := d.s.Items[id]
+			if it.Workstream == ws && it.Source == spec.Name && it.SourceTarget != setting.Target && it.Status == ItemReady {
+				d.emit(EvItemShelved, itemShelved{ItemID: id, Reason: "missing"})
+			}
+		}
 	}
 	return nil
+}
+
+func (s *State) sourceTarget(ws, name string) string {
+	if workstream := s.Workstreams[ws]; name != "" && workstream != nil {
+		if source := workstream.Sources[name]; source != nil {
+			return source.Target
+		}
+	}
+	return ""
 }
 
 func sameSource(a, b SourceSpec) bool {
@@ -399,6 +579,9 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 	}
 	if old == nil || old.DispatcherSettings != spec.DispatcherSettings || !sameSource(old.SourceSpec, spec.SourceSpec) {
 		d.emit(EvDispatcherSet, dispatcherSet{Workstream: ws, DispatcherSpec: spec})
+		if old != nil {
+			d.releaseDispatcherRuns(ws, spec.Name, old.Revision, "dispatcher definition changed")
+		}
 	}
 	return nil
 }
@@ -409,6 +592,65 @@ func (e *Engine) RemoveSource(ctx context.Context, actor, requestID, ws, name st
 
 func (e *Engine) RemoveDispatcher(ctx context.Context, actor, requestID, ws, name string) (Result, error) {
 	return e.removeLoop(ctx, actor, requestID, ws, name, true)
+}
+
+func dispatcherExists(policy LoopPolicy, ws *Workstream, name string) bool {
+	files, _ := policy.(FileDispatchers)
+	return ws.Dispatchers[name] != nil || (files != nil && files.FileDispatcher(ws.Name, name))
+}
+
+func (e *Engine) PauseDispatcher(ctx context.Context, actor, requestID, ws, name string) (Result, error) {
+	return e.setDispatcherPaused(ctx, actor, requestID, ws, name, true)
+}
+
+func (e *Engine) ResumeDispatcher(ctx context.Context, actor, requestID, ws, name string) (Result, error) {
+	return e.setDispatcherPaused(ctx, actor, requestID, ws, name, false)
+}
+
+func (e *Engine) setDispatcherPaused(ctx context.Context, actor, requestID, ws, name string, paused bool) (Result, error) {
+	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
+		if !dispatcherExists(d.cfg.Loops, state, name) && (paused || !state.Paused[name]) {
+			return errUnknown("dispatcher", name)
+		}
+		if state.Paused[name] != paused {
+			kind := EvDispatcherResumed
+			if paused {
+				kind = EvDispatcherPaused
+			}
+			d.emit(kind, loopRef{Workstream: ws, Name: name})
+		}
+		return nil
+	})
+}
+
+type DispatcherStatus struct {
+	Workstream string `json:"workstream"`
+	Name       string `json:"name"`
+	Paused     bool   `json:"paused"`
+	OpenRuns   int    `json:"open_runs"`
+	Drained    bool   `json:"drained"`
+}
+
+func (e *Engine) DispatcherStatus(ws, name string) (DispatcherStatus, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.state.Workstreams[ws]
+	if state == nil {
+		return DispatcherStatus{}, errUnknown("workstream", ws)
+	}
+	status := DispatcherStatus{Workstream: ws, Name: name, Paused: state.Paused[name]}
+	if !status.Paused && !dispatcherExists(e.cfg.Loops, state, name) {
+		return DispatcherStatus{}, errUnknown("dispatcher", name)
+	}
+	now := e.clock()
+	for _, run := range e.state.Runs {
+		ref := run.Dispatcher
+		if ref != nil && ref.Workstream == ws && ref.Name == name && !run.Closed && now.Before(run.LeaseUntil) {
+			status.OpenRuns++
+		}
+	}
+	status.Drained = status.Paused && status.OpenRuns == 0
+	return status, nil
 }
 
 func (e *Engine) removeLoop(ctx context.Context, actor, requestID, ws, name string, dispatch bool) (Result, error) {
@@ -423,6 +665,9 @@ func (e *Engine) removeLoop(ctx context.Context, actor, requestID, ws, name stri
 			return errUnknown("source", name)
 		}
 		d.emit(kind, loopRef{Workstream: ws, Name: name})
+		if dispatch {
+			d.releaseDispatcherRuns(ws, name, state.Dispatchers[name].Revision, "dispatcher definition removed")
+		}
 		return nil
 	})
 }

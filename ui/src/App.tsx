@@ -1,0 +1,580 @@
+import { Alert, AppBar, Box, Button, Chip, CircularProgress, Paper, Stack, Toolbar, Typography, useMediaQuery } from '@mui/material';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { stages, useBoard, type Board, type Item, type Workstream } from './api';
+import { Attention, attentionRows, attentionSummary } from './Attention';
+import { ClockContext } from './clock';
+import { CapacityChip, Columns, ItemCard, RelativeTime } from './Columns';
+import { active, groupStreams, groupWorkstreams, lookupBoard, mineItems, planGateText, scopedBoard, sessionMine, type Lookup } from './derive';
+import { eventPlacement, eventSentence, type BoardEvent } from './events';
+import { WorkstreamHealth } from './Health';
+import { EventRow, ItemDialog } from './ItemDialog';
+import { BoardLink, EmptyFinder, hasIdentity, Navigation, Rail, Star, type Open, type StreamCount } from './Rail';
+import { boardURL, useRoute, type Selection } from './route';
+import { boardPost, requestID, responseMessage, suppressAutoSignIn } from './session';
+import { SignIn } from './SignIn';
+import { ProposalPanel } from './ProposalPanel';
+import { usePreferences } from './storage';
+import { ThemeModeContext } from './theme';
+
+const instanceName = document.querySelector<HTMLMetaElement>('meta[name="application-name"]')?.content || 'Metronome';
+
+function plainClick(event: MouseEvent) {
+  return event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+function Brand({ home }: { home: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const template = document.querySelector<HTMLTemplateElement>('#brand')!;
+    ref.current!.replaceChildren(template.content.cloneNode(true));
+  }, []);
+  return <Stack ref={ref} direction="row" gap={2} alignItems="center" flexWrap="wrap" onClick={event => {
+    if (!plainClick(event) || !(event.target instanceof Element) || !event.target.closest('.brand-link')) return;
+    event.preventDefault();
+    home();
+  }} />;
+}
+
+function Capacity({ stream }: { stream: Workstream }) {
+  return <Stack direction="row" gap={1} flexWrap="wrap" aria-label="Capacity">
+    {stages.map(stage => <CapacityChip key={stage} stream={stream} stage={stage} named />)}
+  </Stack>;
+}
+
+function SummaryTile({ label, value, note, highlight }: { label: string; value: string | number; note: string; highlight?: boolean }) {
+  return <Paper variant="outlined" className={highlight ? 'tile needs' : 'tile'} sx={{
+    flex: '1 1 180px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 0.25,
+    px: 2,
+    py: 1.75,
+    bgcolor: 'var(--surface)',
+    borderColor: highlight ? 'var(--focus)' : 'var(--border)',
+  }}>
+    <Typography component="span" sx={{ color: 'var(--muted)', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', fontWeight: 600 }}>
+      {label}
+    </Typography>
+    <Typography component="span" sx={{
+      fontSize: '1.75rem', lineHeight: 1.2, fontWeight: 700, fontVariantNumeric: 'tabular-nums',
+      color: highlight ? 'var(--accent-text)' : 'var(--text)',
+    }}>
+      {value}
+    </Typography>
+    <Typography component="span" sx={{ color: 'var(--muted)', fontSize: '0.8125rem' }}>{note}</Typography>
+  </Paper>;
+}
+
+function Activity({ events, lookup, selection, mine, favorites, groupStreamsSet }: {
+  events: BoardEvent[]; lookup: Lookup; selection: Selection; mine: Set<string>; favorites: Set<string>; groupStreamsSet?: Set<string>;
+}) {
+  const [open, setOpen] = useState(false);
+  let unplaced = 0;
+  let matching = 0;
+  const entries = [];
+  for (const event of events.slice().reverse()) {
+    const { item, workstream } = eventPlacement(event, lookup);
+    if (selection.workstream && workstream && workstream !== selection.workstream) continue;
+    if (groupStreamsSet && workstream && !groupStreamsSet.has(workstream)) continue;
+    if ((selection.workstream || groupStreamsSet) && !workstream || (selection.label || selection.filter === 'mine') && !item) {
+      unplaced++;
+      continue;
+    }
+    if (selection.label && !item?.labels?.includes(selection.label)) continue;
+    if (selection.filter === 'mine' && !mine.has(item?.id ?? '')) continue;
+    if (selection.filter === 'favorites' && !selection.workstream && !favorites.has(workstream ?? '')) continue;
+    matching++;
+    if (entries.length < 30) entries.push({ event, prefix: !selection.workstream && workstream ? `${workstream} · ` : '' });
+  }
+  const hasContent = entries.length > 0 || unplaced > 0;
+  return <Paper component="section" id="events" variant="outlined" sx={{ px: 2, py: 1.25, bgcolor: 'var(--surface)', borderColor: 'var(--border)' }}>
+    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap"
+      sx={hasContent ? { cursor: 'pointer' } : undefined}
+      onClick={hasContent ? event => {
+        if (event.target instanceof Element && event.target.closest('a, button')) return;
+        setOpen(!open);
+      } : undefined}>
+      <Stack direction="row" alignItems="baseline" gap={1.25} flexWrap="wrap">
+        <Typography component="h2" variant="h6">Recent activity</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+          {matching ? <>{matching} {matching === 1 ? 'event' : 'events'} · latest <RelativeTime at={entries[0].event.at} /></> : 'No matching events'}
+        </Typography>
+      </Stack>
+      {hasContent && <Button data-key="events:toggle" aria-expanded={open} aria-controls="events-list"
+        aria-label={open ? 'Hide recent activity' : 'Show recent activity'} onClick={() => setOpen(!open)}>
+        {open ? 'Hide' : 'Show'}
+      </Button>}
+    </Stack>
+    {open && hasContent && <Box id="events-list" mt={1.25} pt={1} sx={{ borderTop: '1px solid var(--border)' }}>
+      {entries.length ? <Box component="ol" sx={{
+        m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 0.75, fontSize: '0.875rem',
+        '& > li': { pt: 0.75, borderTop: '1px solid var(--border)' },
+        '& > li:first-of-type': { pt: 0, borderTop: 0 },
+      }}>{entries.map(({ event, prefix }) => <EventRow key={event.id} {...{ event, prefix, lookup }} />)}</Box> :
+        <Typography color="text.secondary">No matching events</Typography>}
+      {!!unplaced && <Typography color="text.secondary" mt={1}>{unplaced} recent events could not be placed in this view</Typography>}
+    </Box>}
+  </Paper>;
+}
+
+function visible(root: ParentNode, selector: string) {
+  return [...root.querySelectorAll<HTMLElement>(selector)].filter(node => node.getClientRects().length);
+}
+
+export function App() {
+  const { snapshot, error, auth, connection, controls } = useBoard();
+  const { route, navigate } = useRoute();
+  const preferences = usePreferences();
+  const { railHidden, setRailHidden } = preferences;
+  const narrow = useMediaQuery('(max-width: 767px)');
+  const [railOpen, setRailOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const focusTarget = useRef('');
+  const previousItem = useRef<{ id: string; card?: string }>(null);
+  const board = snapshot?.board;
+  const lookup = board && lookupBoard(board, snapshot.events);
+  const candidateItem = lookup?.items.get(route.item);
+  const candidate = !route.workstream || route.workstream === candidateItem?.workstream ? candidateItem : undefined;
+  const archiveKey = `${route.item}\0${route.workstream ?? ''}\0${auth.state}\0${auth.state === 'session' ? auth.actor : ''}`;
+  const [archiveRead, setArchiveRead] = useState<{ key: string; board?: Board; error?: string; pending?: boolean }>();
+  const hasBoard = !!board;
+  useEffect(() => {
+    setArchiveRead(undefined);
+    if (!route.item || candidate || !hasBoard || auth.state === 'sign-in-required') return;
+    const controller = new AbortController();
+    const key = archiveKey;
+    setArchiveRead({ key, pending: true });
+    void (async () => {
+      try {
+        const response = await fetch('/v1/board?archived=true', {
+          credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(await responseMessage(response, `Item read failed (${response.status}).`));
+        const inclusive = await response.json() as Board;
+        if (!controller.signal.aborted) setArchiveRead({ key, board: inclusive });
+      } catch (failure) {
+        if (!controller.signal.aborted) setArchiveRead({ key, error: failure instanceof Error ? failure.message : 'Item read failed.' });
+      }
+    })();
+    return () => controller.abort();
+  }, [archiveKey, candidate?.id, hasBoard]);
+  const archiveLookup = archiveRead?.key === archiveKey && archiveRead.board && snapshot ? lookupBoard(archiveRead.board, snapshot.events) : undefined;
+  const archivedItem = archiveLookup?.items.get(route.item);
+  const dialogLookup = candidate ? lookup : archiveLookup;
+  const dialogItem = candidate ?? ((!route.workstream || route.workstream === archivedItem?.workstream) ? archivedItem : undefined);
+  const item = !route.workstream || route.workstream === candidate?.workstream ? candidate : undefined;
+  const workstream = route.workstream ?? (route.group !== undefined ? undefined : item?.workstream);
+  const activeGroup = workstream ? undefined : route.group;
+  const selection = { ...route, workstream, group: activeGroup };
+  const selected = board?.workstreams.find(stream => stream.name === workstream);
+  const signedOut = auth.state === 'sign-in-required';
+  const actor = auth.state === 'session' ? auth.actor : undefined;
+  const identity = actor ?? preferences.identity;
+  const [signOutError, setSignOutError] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
+  const signOutRequest = useRef<AbortController>(null);
+
+  useEffect(() => () => signOutRequest.current?.abort(), []);
+
+  async function signOut() {
+    if (signOutRequest.current) return;
+    const controller = new AbortController();
+    signOutRequest.current = controller;
+    suppressAutoSignIn();
+    setSigningOut(true);
+    setSignOutError('');
+    try {
+      const response = await boardPost('/v1/session/sign-out', undefined, requestID(), controller.signal);
+      if (!response.ok) throw new Error(await responseMessage(response, `Sign-out failed (${response.status}).`));
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      setSignOutError(failure instanceof Error ? `Could not confirm server sign-out: ${failure.message}` : 'Could not confirm server sign-out.');
+    } finally {
+      signOutRequest.current = null;
+      if (!controller.signal.aborted) {
+        controls.current?.resume('signed-out');
+        setSigningOut(false);
+      }
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (route.item) previousItem.current = { id: route.item, card: route.fromCard };
+    document.title = route.item ? `${item ? `${item.ref} ${item.title}` : route.item} · ${instanceName}` :
+      selected ? `${selected.name} · ${instanceName}` :
+      activeGroup !== undefined ? `${activeGroup || 'Unknown group'} · ${instanceName}` : instanceName;
+  }, [route.item, route.fromCard, item?.ref, item?.title, selected?.name, activeGroup]);
+
+  const focusRail = useCallback((selector: string) => {
+    const target = visible(document, selector)[0];
+    if (target) target.focus();
+    else {
+      focusTarget.current = selector;
+      if (narrow) setRailOpen(true);
+      else if (railHidden) setRailHidden(false);
+    }
+  }, [narrow, railHidden, setRailHidden]);
+  useLayoutEffect(() => {
+    if (narrow || railHidden || !focusTarget.current) return;
+    const target = document.querySelector<HTMLElement>(focusTarget.current);
+    if (!target) return;
+    target.focus();
+    focusTarget.current = '';
+  });
+  useLayoutEffect(() => {
+    if (!narrow) setRailOpen(false);
+  }, [narrow]);
+  function railOpened() {
+    document.querySelector<HTMLElement>(focusTarget.current || '#search')?.focus();
+    focusTarget.current = '';
+  }
+  useEffect(() => {
+    function keyboard(event: KeyboardEvent) {
+      if (route.item || event.ctrlKey || event.metaKey || event.altKey || !(event.target instanceof HTMLElement)) return;
+      const target = event.target;
+      const finder = visible(document, '.finder-link');
+      if (event.key === '/' && !target.matches('input, [contenteditable]')) {
+        event.preventDefault();
+        focusRail('#search');
+        return;
+      }
+      if (target.id === 'search') {
+        if (event.key === 'ArrowDown' && finder.length) {
+          event.preventDefault();
+          finder[0].focus();
+        } else if (event.key === 'Enter') {
+          const workstreams = visible(document, '#workstreams [data-key^="ws:"].finder-link');
+          const unique = new Set(workstreams.map(link => link.getAttribute('href')));
+          if (unique.size === 1) workstreams[0].click();
+        }
+        return;
+      }
+      const finderIndex = finder.indexOf(target);
+      if (finderIndex >= 0 && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+        event.preventDefault();
+        finder[Math.max(0, Math.min(finder.length - 1, finderIndex + (event.key === 'ArrowUp' ? -1 : 1)))].focus();
+        return;
+      }
+      const column = target.closest('[data-stage]');
+      if (!column || !target.matches('[data-card]')) return;
+      const cards = visible(column, '[data-card]');
+      const index = cards.indexOf(target);
+      let destination;
+      switch (event.key) {
+        case 'Home': destination = cards[0]; break;
+        case 'End': destination = cards.at(-1); break;
+        case 'ArrowUp': destination = cards[Math.max(0, index - 1)]; break;
+        case 'ArrowDown': destination = cards[Math.min(cards.length - 1, index + 1)]; break;
+        case 'ArrowLeft': case 'ArrowRight': {
+          let sibling = event.key === 'ArrowLeft' ? column.previousElementSibling : column.nextElementSibling;
+          while (sibling) {
+            const other = visible(sibling, '[data-card]');
+            if (other.length) { destination = other[Math.min(index, other.length - 1)]; break; }
+            sibling = event.key === 'ArrowLeft' ? sibling.previousElementSibling : sibling.nextElementSibling;
+          }
+          break;
+        }
+        default: return;
+      }
+      event.preventDefault();
+      destination?.focus();
+    }
+    document.addEventListener('keydown', keyboard);
+    return () => document.removeEventListener('keydown', keyboard);
+  }, [route.item, focusRail]);
+
+  const open: Open = (event, url, key) => {
+    if (!plainClick(event)) return;
+    event.preventDefault();
+    navigate(url, key);
+    if (event.currentTarget.matches('.finder-link, .group-link')) {
+      setQuery('');
+      if (!key && !narrow) document.getElementById('view-title')?.focus({ preventScroll: true });
+    }
+    setRailOpen(false);
+  };
+  function home() {
+    navigate('/');
+    setQuery('');
+    setRailOpen(false);
+    document.getElementById('view-title')?.focus({ preventScroll: true });
+  }
+  function close() {
+    if (route.fromCard) history.back();
+    else navigate(boardURL({ ...selection, item: undefined }), undefined, true);
+  }
+  function restoreFocus() {
+    const target = previousItem.current;
+    if (!target) return;
+    const cards = visible(document, '[data-card]').filter(card => card.dataset.card === target.id);
+    const source = visible(document, '[data-key]').find(link => link.dataset.key === target.card);
+    (source ?? cards.find(card => card.id === target.card) ?? cards.find(card => card.dataset.kind === 'item') ?? cards[0] ??
+      document.getElementById('view-title'))?.focus();
+    previousItem.current = null;
+  }
+
+  const mine = lookup ? actor === undefined ? mineItems(lookup, identity) : sessionMine(lookup, actor) : new Set<string>();
+  const counts = new Map<string, StreamCount>(board?.workstreams.map(ws => [ws.name, { ws, activeCount: 0, mineCount: 0, runs: 0, asks: 0 }]));
+  if (board && lookup) {
+    for (const entry of board.items.filter(active)) {
+      const stream = counts.get(entry.workstream);
+      if (!stream) continue;
+      stream.activeCount++;
+      if (mine.has(entry.id)) stream.mineCount++;
+      stream.asks += lookup.itemFlags.get(entry.id)?.length ?? 0;
+    }
+    for (const run of [...board.runs, ...(board.plan_runs ?? []), ...(board.release_runs ?? [])]) {
+      const stream = counts.get(lookup.items.get(run.item_id || lookup.slices.get(run.slice_id)?.item_id)?.workstream ?? '');
+      if (stream) stream.runs++;
+    }
+  }
+  const normalized = query.trim().toLowerCase();
+  const matchesItem = (entry: Item) => `${entry.ref} ${entry.title}`.toLowerCase().includes(normalized);
+  const visibleStream = (stream?: StreamCount) => stream && (route.filter === 'all' ||
+    (route.filter === 'favorites' ? preferences.favorites.has(stream.ws.name) : stream.mineCount > 0));
+  const streams = [...counts.values()].filter(stream => visibleStream(stream) &&
+    (stream.ws.name.toLowerCase().includes(normalized) || (stream.ws.groups ?? []).some(group => group.includes(normalized))));
+  const hasGroups = !!board?.workstreams.some(ws => (ws.groups?.length ?? 0) > 0);
+  const groupStreamsSet = activeGroup !== undefined && board ? groupWorkstreams(board.workstreams, activeGroup) : undefined;
+  const overviewStreams = activeGroup !== undefined ? streams.filter(stream => activeGroup !== '' && stream.ws.groups?.includes(activeGroup)) : streams;
+  const groupTotalWorkstreams = activeGroup !== undefined && board ? board.workstreams.filter(ws => activeGroup !== '' && ws.groups?.includes(activeGroup)).length : board?.workstreams.length ?? 0;
+  const groupedOverview = hasGroups && activeGroup === undefined ? groupStreams(overviewStreams) : [];
+  const matches = normalized ? board?.items.filter(entry => active(entry) && visibleStream(counts.get(entry.workstream)) &&
+    (route.filter !== 'mine' || mine.has(entry.id)) && matchesItem(entry)).slice(0, 8) ?? [] : [];
+  const full = board && lookup && scopedBoard(board, { workstream, group: activeGroup }, lookup, mine, preferences.favorites);
+  const scoped = board && lookup && scopedBoard(board, selection, lookup, mine, preferences.favorites);
+  const myWork = !workstream && route.filter === 'mine' ? scoped?.items.filter(entry => active(entry) &&
+    (matchesItem(entry) || entry.workstream.toLowerCase().includes(normalized) ||
+      (lookup?.workstreams.get(entry.workstream)?.groups ?? []).some(group => group.includes(normalized)))) ?? [] : [];
+  const focusMe = () => focusRail('#me');
+  const empty = { filter: route.filter, identity, query: query.trim(), focusMe };
+  const now = snapshot?.now ?? Date.now();
+  const changes = snapshot?.changes;
+
+  const { mode, toggle: toggleTheme } = useContext(ThemeModeContext);
+  const nextMode = mode === 'dark' ? 'light' : 'dark';
+  const attention = board && scoped && lookup ? attentionRows(scoped, lookup, now) : [];
+  const totalRuns = overviewStreams.reduce((sum, entry) => sum + entry.runs, 0);
+  const totalReady = overviewStreams.reduce((sum, entry) => sum + entry.ws.usage.ready, 0);
+  const visibleStreams = new Set(overviewStreams.map(entry => entry.ws.name));
+  const totalReview = scoped?.slices.filter(slice => slice.status === 'in_review' &&
+    visibleStreams.has(lookup?.items.get(slice.item_id)?.workstream ?? '')).length ?? 0;
+  const approverCap = board?.limits?.per_approver ?? 0;
+  const formatApprovers = (usage?: Record<string, number>) => {
+    const entries = Object.entries(usage ?? {}).sort();
+    return {
+      anyOverCap: entries.some(([, used]) => used > approverCap),
+      line: entries.map(([name, used]) => `${name} ${used}/${approverCap}${used > approverCap ? ' over cap' : ''}`).join(' · '),
+    };
+  };
+  const globalApprovers = formatApprovers(board?.usage?.per_approver);
+
+  return <ClockContext.Provider value={snapshot ? snapshot.now - +snapshot.updated : 0}><Navigation.Provider value={open}>
+    <AppBar position="static" color="default" elevation={0}>
+      <Toolbar sx={{ gap: 1.5, flexWrap: 'wrap', py: 1.25, px: { xs: 2, md: 3 }, justifyContent: 'space-between' }}>
+        <Stack direction="row" gap={1.5} alignItems="center" flexWrap="wrap">
+          <Brand home={home} />
+          <Typography id="host" variant="caption" color="text.secondary" className="mono" sx={{ overflowWrap: 'anywhere' }}>{location.host}</Typography>
+        </Stack>
+        <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+          {connection && <Stack direction="row" alignItems="center" gap={0.75} sx={{
+            px: 1.5, py: 0.5, border: '1px solid var(--border)', borderRadius: '999px', bgcolor: 'var(--surface)',
+          }}>
+            <Box component="span" aria-hidden="true" sx={{
+              width: 8, height: 8, borderRadius: '50%',
+              bgcolor: connection === 'Live' ? 'var(--ok)' : 'var(--warn)',
+            }} />
+            <Typography id="live" data-live={connection === 'Live' || undefined} variant="body2" color="text.secondary">{connection}</Typography>
+          </Stack>}
+          {auth.state === 'signed-in' && <Chip size="small" data-auth="signed-in" label={`Signed in as ${auth.actor}`} />}
+          {auth.state === 'session' && <><Chip size="small" data-auth="session" label={`Signed in as ${auth.actor}`} />
+            <Button onClick={signOut} disabled={signingOut}>Sign out</Button></>}
+          {auth.state === 'anonymous' && <Chip size="small" data-auth="anonymous" label="Anonymous · read-only" />}
+          {(auth.state === 'anonymous' || signedOut) && auth.browserSessions &&
+            <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut}
+              mode={auth.boardSignIn} ensureConfig={() => controls.current?.ensureConfig() ?? Promise.resolve(undefined)} />}
+          {route.proposal === undefined && !narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={!railHidden} onClick={() => setRailHidden(!railHidden)}>
+            {railHidden ? 'Workstreams' : 'Hide rail'}
+          </Button>}
+          <Button id="mode" onClick={toggleTheme} aria-label={`Switch to ${nextMode} mode`}>
+            {nextMode === 'light' ? 'Light' : 'Dark'}
+          </Button>
+        </Stack>
+      </Toolbar>
+    </AppBar>
+    <Stack direction="row" alignItems="flex-start">
+      {route.proposal === undefined && !signedOut && board && (narrow || !railHidden) && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor }}
+        explicitWorkstream={route.workstream} shown={railOpen} opened={railOpened} close={() => setRailOpen(false)} labelsFrom={full?.items ?? []} />}
+      <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere' }}>
+        {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
+          sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
+        {signOutError && <Alert severity="warning">{signOutError}</Alert>}
+        {route.proposal !== undefined && <ProposalPanel key={`${route.proposal}:${actor ?? ''}:${signingOut}`} id={route.proposal}
+          actor={actor} active={!signingOut} updated={snapshot?.updated} refresh={() => { void controls.current?.refresh(true); }}
+          expired={() => controls.current?.requireSignIn('expired')} />}
+        {signedOut ? <Alert severity="warning" data-auth="sign-in-required">
+          Sign-in required. {auth.browserSessions ? auth.reason === 'expired' ? 'Your board session expired.' :
+            auth.reason === 'revoked' ? 'Your board session is no longer authorized.' : 'Sign in to continue.' :
+            'This board needs an authenticating proxy that adds a bearer; reload after signing in.'}
+        </Alert> : route.proposal === undefined && <>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap">
+            <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
+              <Typography id="view-title" tabIndex={-1} component="h1" variant="h4" fontWeight={700} className={selected || activeGroup ? 'mono' : undefined}>
+                {selected?.name ?? (activeGroup !== undefined ? activeGroup || 'Unknown group' : 'Workstream overview')}
+              </Typography>
+              {selected && <Star name={selected.name} preferences={preferences} />}
+              {selected && !!selected.groups?.length && <Stack direction="row" gap={0.5} flexWrap="wrap" aria-label="Workstream groups">
+                {selected.groups.map(group => <BoardLink key={group} underline="none" data-key={`header-group:${group}`}
+                  selection={{ ...selection, workstream: undefined, group, item: undefined }}
+                  sx={{
+                    px: 1, py: 0.25, borderRadius: '999px', fontSize: '0.75rem', fontWeight: 600,
+                    border: '1px solid var(--border)', bgcolor: 'var(--surface)', color: 'var(--muted)',
+                    '&:hover': { borderColor: 'var(--focus)', color: 'var(--text)' },
+                  }}
+                  className="mono">{group}</BoardLink>)}
+              </Stack>}
+              {!selected && activeGroup !== undefined && <>
+                <Chip size="small" data-tone="info" label="Group" />
+                <BoardLink underline="hover" data-key="clear-group" selection={{ ...selection, group: undefined, item: undefined }}
+                  sx={{ fontSize: '0.875rem' }}>All workstreams</BoardLink>
+              </>}
+            </Stack>
+            {selected && board && full && <Stack direction="row" alignItems="center" gap={1.5} flexWrap="wrap">
+              <Typography variant="body2" color="text.secondary">
+                Plan gate: {planGateText(selected.plan_gate)} · {full.items.filter(entry => entry.status === 'done').length} done · {full.items.filter(entry => entry.status === 'dropped').length} dropped items · {full.slices.filter(slice => slice.status === 'merged').length} merged slices · {full.slices.filter(slice => slice.status === 'dropped').length} dropped slices not shown
+              </Typography>
+              <LastActivity event={snapshot?.events.activity.get(selected.name)} lookup={lookup!} />
+            </Stack>}
+          </Stack>
+          {selected && <Box component="section" aria-label="Workstream members">
+            <Typography variant="subtitle2" component="h2">Members</Typography>
+            {selected.members?.length ? <Box component="ul" sx={{ m: 0, pl: 3 }}>
+              {selected.members.map(member => <Typography key={member.actor} component="li" variant="body2">
+                {member.actor}{!member.active && ` (inactive: ${member.reason})`}
+              </Typography>)}
+            </Box> : <Typography variant="body2" color="text.secondary">None</Typography>}
+          </Box>}
+          {preferences.failed && <Alert severity="warning">Board preferences are not saved in this browser.</Alert>}
+          {!board && !error && <CircularProgress aria-label="Loading board" />}
+          {error && <Alert role="status" severity="warning">{snapshot ? `Not updated since ${snapshot.updated.toLocaleTimeString()}` : 'Not yet updated'}: {error}</Alert>}
+          {board && full && scoped && lookup && <>
+            {!workstream && <Stack id="tiles" component="section" aria-label="Summary" direction="row" flexWrap="wrap" gap={1.5}>
+              <SummaryTile label="Workstreams" value={overviewStreams.length}
+                note={activeGroup !== undefined ? `of ${groupTotalWorkstreams} in group` : `of ${board.workstreams.length} total`} />
+              <SummaryTile label="Needs attention" value={attention.length} highlight={attention.length > 0}
+                note={attentionSummary(attention)} />
+              <SummaryTile label="Running" value={totalRuns}
+                note={`${totalReady} ready across view`} />
+              <SummaryTile label="In review" value={totalReview} highlight={globalApprovers.anyOverCap}
+                note={globalApprovers.line ? `Instance-wide approver load: ${globalApprovers.line}` : `Instance-wide approver cap: ${approverCap}`} />
+            </Stack>}
+            {route.label && !full.items.some(entry => entry.labels?.includes(route.label!)) && <Alert severity="warning">
+              No items labelled {route.label}. <BoardLink data-key="unknown-label" selection={{ ...selection, item: undefined, label: undefined }}>Clear label</BoardLink>
+            </Alert>}
+            <Attention board={scoped} {...{ lookup, selection, now }} />
+            <Box id="lanes">
+              {selected ? <Stack key={selected.name} spacing={1.5}>
+                {route.filter === 'mine' && !hasIdentity(identity) && <EmptyFinder {...empty} surface="board" />}
+                <WorkstreamHealth board={board} name={selected.name} />
+                <Columns board={scoped} workstream={selected} {...{ full, lookup, selection, changes }} />
+              </Stack> : workstream ? <Alert severity="warning">No workstream named {workstream}. <BoardLink
+                selection={{ ...selection, workstream: undefined, item: undefined }}>Show workstreams</BoardLink></Alert> : <Stack spacing={2}>
+                {myWork.length > 0 && <Box component="section" className="my-work">
+                  <Typography component="h2" variant="h6" mb={1}>My work</Typography>
+                  <Stack spacing={1}>{myWork.map(entry => <ItemCard key={entry.id} item={entry} {...{ lookup, selection, changes }} />)}</Stack>
+                </Box>}
+                {activeGroup !== undefined && groupTotalWorkstreams === 0 ? <Alert severity="warning">{activeGroup ? `No workstreams in group ${activeGroup}.` : 'No group specified.'} <BoardLink
+                  data-key="empty-group" selection={{ ...selection, group: undefined, item: undefined }}>Show all workstreams</BoardLink></Alert> :
+                overviewStreams.length ? hasGroups && activeGroup === undefined ? <Stack spacing={2.5} className="overview-groups">
+                  {groupedOverview.map(group => {
+                    const groupRuns = group.streams.reduce((sum, entry) => sum + entry.runs, 0);
+                    const groupAsks = group.streams.reduce((sum, entry) => sum + entry.asks, 0);
+                    const groupKey = group.name ? `group:${group.name}` : 'ungrouped';
+                    return <Stack key={groupKey} component="section" className="overview-group" data-group={group.name} spacing={1.25}>
+                      <Stack direction="row" alignItems="baseline" justifyContent="space-between" gap={1.5} flexWrap="wrap">
+                        <Typography component="h2" variant="h6" className={group.name ? 'mono' : undefined} sx={{ fontWeight: 700 }}>
+                          {group.name ? <BoardLink underline="hover" data-key={`overview-group:${group.name}`}
+                            selection={{ ...selection, workstream: undefined, group: group.name, item: undefined }}>{group.label}</BoardLink> : group.label}
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                          {group.streams.length} {group.streams.length === 1 ? 'workstream' : 'workstreams'} · {groupRuns} running · {groupAsks} {groupAsks === 1 ? 'ask' : 'asks'}
+                        </Typography>
+                      </Stack>
+                      <Box className="overview" sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))' }}>
+                        {group.streams.map(entry => <OverviewCard key={`${groupKey}:${entry.ws.name}`} entry={entry} heading="h3"
+                          dataKey={`overview:${groupKey}:${entry.ws.name}`} activity={snapshot.events.activity.get(entry.ws.name)}
+                          {...{ selection, preferences, identity, lookup }} />)}
+                      </Box>
+                    </Stack>;
+                  })}
+                </Stack> : <Box className="overview" sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))' }}>
+                  {overviewStreams.map(entry => <OverviewCard key={entry.ws.name} entry={entry} heading="h2"
+                    dataKey={`overview:${entry.ws.name}`} activity={snapshot.events.activity.get(entry.ws.name)}
+                    {...{ selection, preferences, identity, lookup }} />)}
+                </Box> : <EmptyFinder {...empty} surface="overview" />}
+              </Stack>}
+            </Box>
+            <Paper component="section" id="reviewers" variant="outlined" sx={{ px: 2, py: 1.25, bgcolor: 'var(--surface)', borderColor: globalApprovers.anyOverCap ? 'var(--warn)' : 'var(--border)' }}>
+              <Stack direction="row" alignItems="baseline" justifyContent="space-between" gap={1.5} flexWrap="wrap">
+                <Typography component="h2" variant="h6">Per approver (cap {approverCap})</Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {globalApprovers.line || 'No PRs in review'}
+                </Typography>
+              </Stack>
+            </Paper>
+            <Activity events={snapshot.events.recent} favorites={preferences.favorites} {...{ lookup, selection, mine, groupStreamsSet }} />
+          </>}
+        </>}
+        {!error && !signedOut && !!changes?.size && <Typography role="status" color="text.secondary">
+          {changes.size} changes since {snapshot?.previous?.toLocaleTimeString()}
+        </Typography>}
+        <Typography id="updated" variant="caption" color="text.secondary" sx={{ pt: 1.5, borderTop: '1px solid var(--border)' }}>
+          {snapshot ? `Last updated ${snapshot.updated.toLocaleTimeString()}` : signedOut ? 'Not yet updated' : ''}
+        </Typography>
+      </Stack>
+    </Stack>
+    {route.proposal === undefined && !signedOut && <ItemDialog {...{ selection, close, restoreFocus }} item={dialogItem} lookup={dialogLookup}
+      readError={archiveRead?.key === archiveKey ? archiveRead.error : undefined}
+      pending={(!board && !error) || (!!route.item && !candidate && !!board && (archiveRead?.key !== archiveKey || !!archiveRead.pending))}
+      events={snapshot?.events.recent ?? []} actions={actor === undefined || signingOut || !candidate ? undefined : {
+        actor, proposal: item && board?.proposals?.[item.id], refresh: () => { void controls.current?.refresh(true); },
+        expired: () => controls.current?.requireSignIn('expired'), checkSession: async () => { await controls.current?.checkSession(); },
+      }} />}
+  </Navigation.Provider></ClockContext.Provider>;
+}
+
+function OverviewCard({ entry, selection, preferences, identity, activity, lookup, heading, dataKey }: {
+  entry: StreamCount; selection: Selection; preferences: ReturnType<typeof usePreferences>;
+  identity: string; activity?: BoardEvent; lookup: Lookup; heading: 'h2' | 'h3'; dataKey: string;
+}) {
+  const { ws, asks, runs, mineCount } = entry;
+  return <Paper component="section" variant="outlined" className="overview-card" data-workstream={ws.name}
+    sx={{ p: 2, bgcolor: 'var(--surface)', borderColor: asks > 0 ? 'var(--focus)' : 'var(--border)', display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
+      <Stack direction="row" alignItems="center" gap={1} minWidth={0}>
+        <Box component="span" aria-hidden="true" sx={{
+          width: 9, height: 9, borderRadius: '50%', flex: 'none',
+          bgcolor: runs > 0 ? 'var(--ok)' : asks > 0 ? 'var(--focus)' : 'var(--muted)',
+        }} />
+        <Typography component={heading} variant="h6" className="mono">
+          <BoardLink underline="hover" selection={{ ...selection, workstream: ws.name, group: undefined, item: undefined }} data-key={dataKey}>{ws.name}</BoardLink>
+        </Typography>
+      </Stack>
+      <Star name={ws.name} preferences={preferences} />
+    </Stack>
+    <Capacity stream={ws} />
+    <Typography variant="body2" color="text.secondary">Plan gate: {planGateText(ws.plan_gate)}</Typography>
+    <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+      {ws.usage.ready} ready · {runs} running · {asks} {asks === 1 ? 'ask' : 'asks'}{identity ? ` · ${mineCount} mine` : ''}
+    </Typography>
+    <Box sx={{ pt: 1, borderTop: '1px solid var(--border)' }}>
+      <LastActivity event={activity} lookup={lookup} />
+    </Box>
+  </Paper>;
+}
+
+function LastActivity({ event, lookup }: { event?: BoardEvent; lookup: Lookup }) {
+  return <Typography className="last-activity" color="text.secondary">
+    {event ? <><RelativeTime at={event.at} /> · {eventSentence(event, lookup)}</> : 'No activity recorded'}
+  </Typography>;
+}

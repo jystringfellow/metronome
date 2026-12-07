@@ -14,12 +14,59 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+type CollaboratorsResponse struct {
+	Collaborators []string `json:"collaborators"`
+}
+
 type OwnersResponse struct {
 	Owners []string `json:"owners"`
 }
 
+type MembersResponse struct {
+	Members []flow.MemberView `json:"members"`
+}
+
 type OwnerRequest struct {
 	Actor string `json:"actor"`
+}
+
+type DispatcherView struct {
+	flow.StoredDispatcher
+	Paused bool `json:"paused"`
+}
+
+type SourceView struct {
+	flow.StoredSource
+	StateMap      map[string]string            `json:"state_map,omitzero"`
+	TypeStateMaps map[string]map[string]string `json:"type_state_maps,omitempty"`
+}
+
+func listSources(eng *flow.Engine) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		var views []SourceView
+		eng.View(func(st *flow.State) {
+			ws := st.Workstreams[name]
+			if ws == nil {
+				return
+			}
+			views = make([]SourceView, 0, len(ws.Sources))
+			for _, sourceName := range slices.Sorted(maps.Keys(ws.Sources)) {
+				source := *ws.Sources[sourceName]
+				source.Params = maps.Clone(source.Params)
+				views = append(views, SourceView{StoredSource: source})
+			}
+		})
+		if views == nil {
+			writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"})
+			return
+		}
+		for index := range views {
+			mapping := eng.SourceStateMap(name, views[index].StoredSource)
+			views[index].StateMap, views[index].TypeStateMaps = mapping.Fallback, mapping.ByType
+		}
+		writeJSON(w, http.StatusOK, views)
+	}
 }
 
 func managementCommand[T any](fn func(*http.Request, call, T) (flow.Result, error), defaults ...func() T) http.HandlerFunc {
@@ -64,22 +111,15 @@ func managementRead[T any](eng *flow.Engine, view func(*flow.Workstream) T) http
 	}
 }
 
-func registerLoopRoutes[S, P, V any](mux *http.ServeMux, eng *flow.Engine, kind string,
-	list func(*flow.Workstream) map[string]*V,
+func registerLoopRoutes[S, P any](mux *routeMux, kind string,
+	list http.HandlerFunc,
 	add func(context.Context, string, string, string, S) (flow.Result, error),
 	set func(context.Context, string, string, string, string, P) (flow.Result, error),
 	remove func(context.Context, string, string, string, string) (flow.Result, error),
 	defaults ...func() S,
 ) {
 	path := "/v1/workstreams/{name}/" + kind
-	mux.HandleFunc("GET "+path, managementRead(eng, func(ws *flow.Workstream) []*V {
-		definitions := list(ws)
-		views := make([]*V, 0, len(definitions))
-		for _, name := range slices.Sorted(maps.Keys(definitions)) {
-			views = append(views, definitions[name])
-		}
-		return views
-	}))
+	mux.HandleFunc("GET "+path, list)
 	mux.HandleFunc("POST "+path, managementCommand(func(r *http.Request, c call, spec S) (flow.Result, error) {
 		return add(r.Context(), c.actor, c.requestID, r.PathValue("name"), spec)
 	}, defaults...))
@@ -91,8 +131,14 @@ func registerLoopRoutes[S, P, V any](mux *http.ServeMux, eng *flow.Engine, kind 
 	}))
 }
 
-func (s *server) registerManagement(mux *http.ServeMux) {
+func (s *server) registerManagement(mux *routeMux) {
 	eng := s.eng
+	for action, fn := range map[string]func(context.Context, string, string, string) (flow.Result, error){"archive": eng.ArchiveWorkstream, "unarchive": eng.UnarchiveWorkstream} {
+		mux.HandleFunc("POST /v1/workstreams/{name}/"+action, managementCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"))
+		}))
+	}
+	mux.HandleFunc("POST /v1/workstreams/{name}/sources/{loop}/adopt", s.adoptSource)
 	const owners = "/v1/workstreams/{name}/owners"
 	mux.HandleFunc("GET "+owners, managementRead(eng, func(ws *flow.Workstream) OwnersResponse {
 		return OwnersResponse{Owners: append([]string{}, ws.Owners...)}
@@ -104,8 +150,65 @@ func (s *server) registerManagement(mux *http.ServeMux) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
 		}))
 	}
-	registerLoopRoutes(mux, eng, "sources", func(ws *flow.Workstream) map[string]*flow.StoredSource { return ws.Sources },
-		eng.AddSource, eng.SetSource, eng.RemoveSource)
-	registerLoopRoutes(mux, eng, "dispatchers", func(ws *flow.Workstream) map[string]*flow.StoredDispatcher { return ws.Dispatchers },
-		eng.AddDispatcher, eng.SetDispatcher, eng.RemoveDispatcher, flow.DefaultDispatcherSpec)
+	const members = "/v1/workstreams/{name}/members"
+	mux.HandleFunc("GET "+members, func(w http.ResponseWriter, r *http.Request) {
+		eng.View(func(st *flow.State) {
+			name := r.PathValue("name")
+			if st.Workstreams[name] == nil {
+				writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"})
+				return
+			}
+			writeJSON(w, http.StatusOK, MembersResponse{Members: st.WorkstreamMembers(eng.Config(), name)})
+		})
+	})
+	for action, fn := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
+		"add": eng.AddMember, "remove": eng.RemoveMember,
+	} {
+		mux.HandleFunc("POST "+members+"/"+action, managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
+		}))
+	}
+	const collaborators = "/v1/workstreams/{name}/collaborators"
+	mux.HandleFunc("GET "+collaborators, func(w http.ResponseWriter, r *http.Request) {
+		eng.View(func(st *flow.State) {
+			name := r.PathValue("name")
+			if st.Workstreams[name] == nil {
+				writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"})
+				return
+			}
+			writeJSON(w, http.StatusOK, CollaboratorsResponse{Collaborators: st.ActiveCollaborators(eng.Config(), name)})
+		})
+	})
+	for action, fn := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
+		"add": eng.AddCollaborator, "remove": eng.RemoveCollaborator,
+	} {
+		mux.HandleFunc("POST "+collaborators+"/"+action, managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
+		}))
+	}
+	registerLoopRoutes(mux, "sources", listSources(eng), eng.AddSource, eng.SetSource, eng.RemoveSource)
+	registerLoopRoutes(mux, "dispatchers", managementRead(eng, func(ws *flow.Workstream) []DispatcherView {
+		views := make([]DispatcherView, 0, len(ws.Dispatchers))
+		for _, name := range slices.Sorted(maps.Keys(ws.Dispatchers)) {
+			views = append(views, DispatcherView{StoredDispatcher: *ws.Dispatchers[name], Paused: ws.Paused[name]})
+		}
+		return views
+	}), eng.AddDispatcher, eng.SetDispatcher, eng.RemoveDispatcher, flow.DefaultDispatcherSpec)
+	const dispatcher = "/v1/workstreams/{name}/dispatchers/{loop}"
+	for action, fn := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
+		"pause": eng.PauseDispatcher, "resume": eng.ResumeDispatcher,
+	} {
+		mux.HandleFunc("POST "+dispatcher+"/"+action, managementCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("loop"))
+		}))
+	}
+	mux.HandleFunc("GET "+dispatcher+"/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		status, err := eng.DispatcherStatus(r.PathValue("name"), r.PathValue("loop"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+	})
 }

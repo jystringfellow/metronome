@@ -1,0 +1,41 @@
+{
+  "number": 7,
+  "url": "https://github.com/acme/app/pull/7",
+  "title": "Export records",
+  "baseRefName": "trunk",
+  "headRefOid": "c93d9229bbee5cda699d19a474b5eaaef95f77d3",
+  "isDraft": false,
+  "state": "OPEN",
+  "updatedAt": "2026-12-01T17:10:20Z",
+  "mergedBy": null,
+  "mergeCommit": null,
+  "mergedAt": null,
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "CLEAN",
+  "reviewDecision": "APPROVED",
+  "commits": [],
+  "reviews": [{
+    "id": "PRR_example",
+    "author": {"login": "rev"},
+    "commit": {"oid": "c93d9229bbee5cda699d19a474b5eaaef95f77d3"},
+    "state": "APPROVED",
+    "submittedAt": "2026-12-01T16:43:39Z"
+  }],
+  "statusCheckRollup": [{
+    "__typename": "CheckRun",
+    "completedAt": "2026-12-01T17:10:20Z",
+    "conclusion": "SUCCESS",
+    "detailsUrl": "https://github.com/acme/app/actions/runs/1/job/2",
+    "name": "Build",
+    "startedAt": "2026-12-01T17:06:52Z",
+    "status": "COMPLETED",
+    "workflowName": "CI"
+  }, {
+    "__typename": "CheckRun",
+    "conclusion": "FAILURE",
+    "name": "lint",
+    "startedAt": "2026-12-01T17:06:52Z",
+    "status": "COMPLETED",
+    "workflowName": "CI"
+  }]
+}

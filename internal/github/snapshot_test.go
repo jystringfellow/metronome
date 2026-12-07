@@ -2,12 +2,32 @@ package github
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+func TestRunGHWithNoEnvironStripsSlackToken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX sh")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\ntest \"${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_SLACK_APP_TOKEN-unset}\" = unset:unset\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
+	if _, err := runGH(t.Context(), nil, "acme/example", "pr", "list"); err != nil {
+		t.Fatal("gh inherited the Slack token", err)
+	}
+}
 
 const prList = `[
   {"number": 3, "headRefOid": "old", "isDraft": false, "state": "CLOSED", "updatedAt": "2026-11-26T10:00:00Z", "reviews": [], "statusCheckRollup": []},
@@ -28,7 +48,7 @@ func TestParsePRListPrefersTheOpenPRAndKeepsURLAndReviewCommits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Number != 7 || snap.HeadSHA != "aaa" || !snap.Draft || snap.State != PROpen || snap.HeadChecks != ChecksSuccess {
+	if snap.Number != 7 || snap.HeadSHA != "aaa" || !snap.Draft || snap.State != PROpen || snap.HeadChecks != ChecksSuccess || snap.UpdatedAt.Format(time.RFC3339) != "2026-11-26T09:00:00Z" {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 	if snap.WebURL != "https://git.example.com/acme/app/pull/7" {
@@ -104,13 +124,13 @@ func TestGHAsksForThePRsOfOneBranch(t *testing.T) {
 	var got []string
 	g := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		got = args
-		return []byte(`[]`), nil
+		return []byte(`[{"number":7,"state":"OPEN","reviewDecision":"REVIEW_REQUIRED"}]`), nil
 	}}
-	if _, err := g.PRForBranch(context.Background(), "acme/app", "metronome/I1.1"); err != nil {
-		t.Fatal(err)
+	if snap, err := g.PRForBranch(context.Background(), "acme/app", "metronome/I1.1"); err != nil || snap.ReviewDecision != "REVIEW_REQUIRED" {
+		t.Fatal(snap, err)
 	}
 	want := []string{"pr", "list", "--repo", "acme/app", "--head", "metronome/I1.1", "--state", "all", "--limit", "10", "--json", prFields}
-	if !slices.Equal(got, want) {
+	if !slices.Equal(got, want) || !slices.Contains(strings.Split(got[len(got)-1], ","), "reviewDecision") {
 		t.Fatalf("gh %v", got)
 	}
 }

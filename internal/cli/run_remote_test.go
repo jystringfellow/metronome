@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
@@ -48,6 +49,11 @@ func fakeRemoteStatus(dir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if report, err := os.ReadFile(path("release")); err == nil {
+		if err := os.WriteFile(os.Getenv("METRONOME_RELEASE_FILE"), report, 0600); err != nil {
+			return 0, err
+		}
+	}
 	if string(state) == "succeeded" {
 		if plan, err := os.ReadFile(path("plan")); err == nil {
 			if err := os.WriteFile(os.Getenv("METRONOME_PLAN_FILE"), plan, 0600); err != nil {
@@ -62,6 +68,66 @@ func fakeRemoteStatus(dir string) (int, error) {
 	}
 	fmt.Println(string(state))
 	return 0, nil
+}
+
+const remoteReleaseReport = `{"outcome":"released","summary":"Deployment verified","evidence":"https://example.com/deployments/42"}`
+
+func TestRunRemoteReleaseResults(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, report, outcome, note string
+		ask                                 flow.AskType
+	}{
+		{name: "released", status: "succeeded", report: remoteReleaseReport, outcome: "released", ask: flow.AskVerify},
+		{name: "reported failure", status: "succeeded", report: `{"outcome":"failed","reason":"Unhealthy"}`, outcome: "failed", ask: flow.AskDecide},
+		{name: "empty", status: "succeeded", note: "invalid release report"},
+		{name: "invalid", status: "succeeded", report: `{"outcome":"released"}`, note: "invalid release report"},
+		{name: "platform failure", status: "failed Unavailable", report: remoteReleaseReport, note: "remote task T1 failed: Unavailable"},
+		{name: "platform cancellation", status: "cancelled Interrupted", report: remoteReleaseReport, note: "remote task T1 cancelled: Interrupted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReleaseServiceEnv(t)
+			seedRelease(e)
+			writeRemote(e, "release", tc.report)
+			writeRemote(e, "state", tc.status)
+			args := append([]string{"run", "--stage", "release"}, remoteArgs(e)[1:]...)
+			out, code := e.run("releaser", args...)
+			client := api.Client{BaseURL: e.serverURL()}
+			run := remoteRestartRun(t, client, "R2")
+			board := e.board()
+			var history flow.ReleaseHistory
+			if err := client.Get(t.Context(), "/v1/items/I1/release-history", &history); err != nil || len(history.Attempts) != 1 || history.Attempts[0].RunID != "R2" {
+				t.Fatalf("unexpected release history: %+v, %v", history, err)
+			}
+			if tc.outcome != "" {
+				if code != 0 || run.ClosedReason != flow.CloseReported || history.Attempts[0].Outcome != tc.outcome ||
+					len(board.Flags) != 1 || board.Flags[0].Ask != tc.ask || board.Flags[0].Owner != "pat" {
+					t.Fatalf("exit %d, run %+v, asks %+v: %s", code, run, board.Flags, out)
+				}
+			} else if code != 1 || run.ClosedReason != flow.CloseReleased || history.Attempts[0].Outcome != "dropped" ||
+				len(board.Flags) != 0 || !strings.Contains(out, tc.note) || !strings.Contains(run.LastNote, tc.note) {
+				t.Fatalf("exit %d, run %+v, asks %+v: %s", code, run, board.Flags, out)
+			}
+		})
+	}
+}
+
+func TestDispatchRemoteReleaseReportedFailureIsDispatchSuccess(t *testing.T) {
+	e := newReleaseServiceEnv(t)
+	seedRelease(e)
+	writeRemote(e, "release", `{"outcome":"failed","reason":"Unhealthy"}`)
+	writeRemote(e, "state", "succeeded")
+	args := append([]string{"dispatch", "--stage", "release", "--max-failures", "1"}, remoteArgs(e)[1:]...)
+	deps := e.deps()
+	deps.Wait = func(_ context.Context, delay time.Duration) error {
+		if delay == 10*time.Millisecond {
+			return nil
+		}
+		return context.Canceled
+	}
+	var output runOutputBuffer
+	if code := cli.RunWithDeps(t.Context(), append([]string{"--server", e.serverURL(), "--as", "releaser"}, args...), &output, &output, deps); code != 0 || !strings.Contains(output.String(), "run R2 reported") || strings.Contains(output.String(), "consecutive failed runs") {
+		t.Fatalf("exit %d: %s", code, output.String())
+	}
 }
 
 func writeRemote(e *env, name, data string) {
@@ -111,7 +177,7 @@ func TestRemoteFinishes(t *testing.T) {
 		t.Run("branch="+branch, func(t *testing.T) {
 			e := newBriefEnv(t)
 			t.Setenv("METRONOME_TASK", "stale")
-			e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
+			e.ok("operator", "workstream", "set", "default", "--run-as", "svc-example")
 			cmd := startRun(e, remoteArgs(e)...)
 			waitPolls(e, 2)
 			waitFor(t, func() bool { return strings.Contains(e.ok("pat", "events"), "\theartbeat\t") })

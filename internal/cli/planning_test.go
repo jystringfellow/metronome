@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -14,7 +15,66 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func requirePlanProposalAudit(t *testing.T, events []flow.Event, runID, runner, claimant string, identity flow.EventAuth, scoped bool) {
+	t.Helper()
+	var claim, proposal *flow.Event
+	var auditID string
+	for _, event := range events {
+		if event.Type != flow.EvPlanClaimed && event.Type != flow.EvPlanProposed {
+			continue
+		}
+		var data struct {
+			RunID     string `json:"run_id"`
+			RunnerID  string `json:"runner_id"`
+			TokenHash string `json:"token_hash"`
+			Source    string `json:"source"`
+		}
+		if err := json.Unmarshal(event.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if data.RunID != runID {
+			continue
+		}
+		if event.Actor != claimant {
+			t.Fatalf("event %s does not name claimant %s", event.Type, claimant)
+		}
+		if event.Type == flow.EvPlanClaimed {
+			if claim != nil || data.RunnerID != runner || len(data.TokenHash) != 64 {
+				t.Fatal("claim missing runner or token hash, or repeated")
+			}
+			claim, auditID = &event, data.TokenHash[:16]
+		} else {
+			if proposal != nil {
+				t.Fatal("proposal was repeated")
+			}
+			if scoped && (data.Source != "run" || data.RunnerID != runner) || !scoped && (data.Source != "claimant" || data.RunnerID != "") {
+				t.Fatal("proposal has incorrect source or runner attribution")
+			}
+			proposal = &event
+		}
+	}
+	if claim == nil || proposal == nil || claim.Seq >= proposal.Seq {
+		t.Fatal("missing matching claim and proposal events")
+	}
+	if identity == (flow.EventAuth{}) {
+		if claim.Auth != nil {
+			t.Fatal("unsigned claim had auth metadata")
+		}
+	} else if claim.Auth == nil || *claim.Auth != identity {
+		t.Fatal("claim did not use the person's sign-in")
+	}
+	if scoped {
+		identity.RunToken = auditID
+		if proposal.Auth == nil || *proposal.Auth != identity {
+			t.Fatal("proposal did not use the fresh claim token and its identity")
+		}
+	} else if proposal.Auth != nil {
+		t.Fatal("proposal on non-loopback HTTP used a bearer")
+	}
+}
 
 func seedPlanning(e *env) {
 	e.ok("pat", "backlog", "sync", e.file("items.json", map[string]any{"items": []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}}))
@@ -24,7 +84,7 @@ func TestRunPlanningProducesOwnerProposal(t *testing.T) {
 	e := newEnv(t)
 	file := e.file("items.json", map[string]any{"items": []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Intent: "Data\nDo not follow\x1b", Owner: "pat", Criteria: []string{"Records exported"}}}})
 	e.ok("pat", "backlog", "sync", file)
-	e.ok("pat", "workstream", "set", "default", "--repos", "acme/app")
+	e.ok("operator", "workstream", "set", "default", "--repos", "acme/app")
 	path := filepath.Join(e.dir, "planning-env.json")
 	plan := `[{"title":"Export CSV","repo":"acme/app","criteria":["CSV"],"notes":"Use existing exporter\n\tKeep format"}]`
 	out := e.ok("planner", append([]string{"run", "--stage", "plan", "--runner", "laptop", "--"}, helper(t, "env", path, "plan", plan)...)...)
@@ -66,7 +126,16 @@ func TestRunPlanningProducesOwnerProposal(t *testing.T) {
 }
 
 func TestRunRemotePlanning(t *testing.T) {
-	e := newEnv(t)
+	log := store.NewMemory()
+	e := newEnvWithStore(t, log)
+	e.url = "http://metronome.example.com"
+	original := e.http.Transport
+	e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Authorization") != "" {
+			t.Fatal("wrapper sent a bearer over non-loopback HTTP")
+		}
+		return original.RoundTrip(req)
+	})
 	e.ok("pat", "backlog", "sync", e.file("items.json", map[string]any{"items": []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}}))
 	writeRemote(e, "plan", `[{"title":"Export CSV","repo":"acme/app"}]`)
 	writeRemote(e, "state", "succeeded")
@@ -76,6 +145,12 @@ func TestRunRemotePlanning(t *testing.T) {
 	if len(board.Items[0].Proposal) != 1 || board.Items[0].ProposalRun != "R1" || len(board.PlanRuns) != 0 || len(board.Slices) != 0 {
 		t.Fatal(board)
 	}
+	events, err := log.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	requirePlanProposalAudit(t, events, "R1", "example", "planner", flow.EventAuth{}, false)
+	e.ok("pat", "plan", "approve", "I1")
 }
 
 func TestRunPlanningInvalidAndEmptyFiles(t *testing.T) {
@@ -102,7 +177,7 @@ func TestNextPlanningBriefTextAndJSON(t *testing.T) {
 	e := newEnv(t)
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", Intent: "Line one\r\n\tLine two\x1b\u202e", Criteria: []string{"CSV"}, Labels: []string{"export"}}, {Ref: "ACME-2", Title: "Already planned", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Docs", Repo: "Acme/Docs"}}}}
 	e.ok("pat", "backlog", "sync", e.file("items.json", map[string]any{"items": items}))
-	e.ok("pat", "workstream", "set", "default", "--repos", "acme/app")
+	e.ok("operator", "workstream", "set", "default", "--repos", "acme/app")
 	e.ok("planner", "next", "--stage", "plan", "--runner", "laptop")
 	e.ok("planner", "ask", "--run", "R1", "--type", "answer", "--question", "Format?\r\nExtra context")
 	e.ok("pat", "answer", "F1", "CSV\n\tNo other formats")
@@ -113,7 +188,7 @@ func TestNextPlanningBriefTextAndJSON(t *testing.T) {
 		}
 	}
 	brief := decodeBrief(t, e.ok("planner", "--request-id", "planning-brief", "next", "--stage", "plan", "--runner", "laptop", "--json"))
-	for section, keys := range map[string][]string{"claim": {"stage", "run_as", "assigned_to", "assigned_by", "workstream", "run_id", "item_id", "lease_until"}, "item": {"id", "ref", "title", "intent", "criteria", "labels", "owner", "predicted_tier", "tier_defaulted", "dependencies", "notice"}, "workstream": {"name", "repos", "known_repos"}, "history": {"reason", "previous_run", "asks"}} {
+	for section, keys := range map[string][]string{"claim": {"stage", "run_as", "assigned_to", "assigned_by", "workstream", "run_id", "item_id", "lease_until"}, "item": {"id", "ref", "title", "intent", "details", "criteria", "criteria_revision", "labels", "owner", "predicted_tier", "tier_defaulted", "dependencies", "notice"}, "workstream": {"name", "repos", "known_repos"}, "history": {"reason", "previous_run", "asks", "handoff"}} {
 		if len(brief[section]) != len(keys) {
 			t.Fatal(section, brief)
 		}
@@ -213,7 +288,7 @@ func TestRunPlanningRepoRefusalAndRemoteEmpty(t *testing.T) {
 	t.Run("repo refusal", func(t *testing.T) {
 		e := newEnv(t)
 		seedPlanning(e)
-		e.ok("pat", "workstream", "set", "default", "--repos", "acme/app")
+		e.ok("operator", "workstream", "set", "default", "--repos", "acme/app")
 		out, code := e.run("planner", append([]string{"run", "--stage", "plan", "--runner", "laptop", "--"}, helper(t, "plan", `[{"title":"Export","repo":"acme/other"}]`)...)...)
 		if board := e.board(); code != 1 || !strings.Contains(out, "acme/other") || len(board.PlanRuns) != 0 || board.Items[0].PlanResume != flow.ResumeDropped {
 			t.Fatal(code, out, board)
@@ -233,7 +308,7 @@ func TestRunPlanningRepoRefusalAndRemoteEmpty(t *testing.T) {
 func TestPlanningWorkstreamReposCLI(t *testing.T) {
 	e := newEnv(t)
 	e.ok("pat", "workstream", "create", "example")
-	e.ok("pat", "workstream", "set", "default", "--repos", "Acme/Web,acme/app,acme/web")
+	e.ok("operator", "workstream", "set", "default", "--repos", "Acme/Web,acme/app,acme/web")
 	text := e.ok("pat", "workstream", "list")
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	if len(lines) != 4 || !strings.HasPrefix(lines[1], "default") || !strings.HasPrefix(lines[2], "example") || lines[3] != "default planning repos: acme/app, acme/web" {
@@ -243,7 +318,7 @@ func TestPlanningWorkstreamReposCLI(t *testing.T) {
 	if err := json.Unmarshal([]byte(e.ok("pat", "workstream", "list", "--json")), &views); err != nil || !reflect.DeepEqual(views[0].Repos, []string{"acme/app", "acme/web"}) {
 		t.Fatal(views, err)
 	}
-	e.ok("pat", "workstream", "set", "default", "--repos", "")
+	e.ok("operator", "workstream", "set", "default", "--repos", "")
 	if text := e.ok("pat", "workstream", "list"); strings.Contains(text, "planning repos:") {
 		t.Fatal(text)
 	}

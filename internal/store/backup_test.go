@@ -38,7 +38,7 @@ func TestLegacySQLiteBackupAndUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer upgraded.Close()
-	auth := &flow.EventAuth{Issuer: "https://issuer.example", Subject: "pat-id"}
+	auth := &flow.EventAuth{Issuer: "https://issuer.example", Subject: "pat-id", Request: "example-fingerprint"}
 	if _, err := upgraded.Append(ctx, []flow.Event{{ID: "new/0", Type: "example", At: time.Now(), Actor: "pat", Data: []byte(`{}`), Auth: auth}}); err != nil {
 		t.Fatal(err)
 	}

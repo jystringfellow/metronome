@@ -6,19 +6,23 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/secretenv"
 )
 
 type appAuth struct {
-	once   sync.Once
-	getenv func(string) string
-	source *githubapp.Source
-	err    error
-	log    io.Writer
+	once         sync.Once
+	getenv       func(string) string
+	customGetenv bool
+	source       *githubapp.Source
+	err          error
+	log          io.Writer
 }
 
 func (a *app) loadGitHubApp() error {
@@ -38,37 +42,85 @@ func (a *app) loadGitHubApp() error {
 }
 
 func (a *app) githubEnv(ctx context.Context, target string, base []string) ([]string, error) {
+	return a.githubEnvFor(ctx, target, githubapp.Full, a.withAmbientGitHub(a.withoutCaptured(slices.Clone(base))))
+}
+
+func (a *app) withAmbientGitHub(base []string) []string {
+	if a.startup == nil {
+		return base
+	}
+	for _, name := range secretenv.GitHubNames() {
+		entry := a.startup.snapshot.Entries[name]
+		if entry.Set && !slices.ContainsFunc(base, func(item string) bool { return strings.HasPrefix(item, name+"=") }) {
+			base = append(base, name+"="+entry.Value)
+		}
+	}
+	return base
+}
+
+func (a *app) githubEnvFor(ctx context.Context, target string, kind githubapp.Kind, base []string) ([]string, error) {
+	return a.githubEnvFrom(ctx, target, kind, a.secretFileEnv(base))
+}
+
+func (a *app) githubEnvFrom(ctx context.Context, target string, kind githubapp.Kind, base []string) ([]string, error) {
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
 	}
-	base = withoutMetronomeCredentials(slices.Clone(base))
+	base = withoutMetronomeCredentials(base)
 	if a.auth == nil || a.auth.source == nil {
 		return base, nil
 	}
-	return a.auth.source.Environ(ctx, target, base)
+	return a.auth.source.EnvironFor(ctx, target, kind, base)
 }
 
-func (a *app) childEnv(ctx context.Context, owner string, args []string, extra ...string) ([]string, error) {
-	base := withoutMetronomeCredentials(os.Environ())
+func githubKind(setting string) githubapp.Kind {
+	if setting == "write" {
+		return githubapp.Full
+	}
+	return githubapp.ReadOnly
+}
+
+func (a *app) childEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, extra ...string) ([]string, error) {
+	base := a.secretFileEnv(a.withAmbientGitHub(a.inheritedEnviron()))
 	if err := a.loadGitHubApp(); err != nil {
 		return nil, err
 	}
-	if a.auth != nil && a.auth.source != nil && a.auth.source.Discovering() && owner == "" {
+	if a.auth != nil && a.auth.source != nil && owner == "" && a.auth.source.Discovering() {
 		owners := commandOwners(args)
 		switch len(owners) {
 		case 0:
-			return append(githubapp.WithoutCredentials(base), extra...), nil
+			return a.extendChildEnv(githubapp.WithoutCredentials(withoutMetronomeCredentials(base)), extra...), nil
 		case 1:
 			owner = owners[0]
 		default:
 			return nil, fmt.Errorf("command names GitHub owners %s; a command gets one owner's token; split it or set github_owner", strings.Join(owners, " and "))
 		}
 	}
-	env, err := a.githubEnv(ctx, owner, base)
+	env, err := a.githubEnvFrom(ctx, owner, kind, base)
 	if err != nil {
 		return nil, fmt.Errorf("github app token: %w", err)
 	}
-	return append(env, extra...), nil
+	return a.extendChildEnv(env, extra...), nil
+}
+
+func (a *app) providerChildEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, provider string, extra ...string) ([]string, error) {
+	if provider != "" && provider != "github" {
+		return a.extendChildEnv(githubapp.WithoutCredentials(withoutMetronomeCredentials(a.secretFileEnv(a.inheritedEnviron()))), extra...), nil
+	}
+	return a.childEnv(ctx, owner, kind, args, extra...)
+}
+
+func loopCommand(ctx context.Context, args []string, kind string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	if kind != "" {
+		startInOwnGroup(cmd)
+		stop := syscall.SIGKILL
+		if kind == "github" || kind == "ado" {
+			stop = syscall.SIGTERM
+		}
+		cmd.Cancel = func() error { return stopGroup(cmd, stop) }
+	}
+	return cmd
 }
 
 func commandOwners(args []string) []string {
@@ -105,7 +157,11 @@ func (a *app) environmentSecrets() []string {
 }
 
 func (a *app) redact(value string) string {
-	value = redactSecrets(value, a.environmentSecrets())
+	return a.redactWithSecrets(value, a.environmentSecrets())
+}
+
+func (a *app) redactWithSecrets(value string, secrets []string) string {
+	value = redactSecrets(value, secrets)
 	if a.credentials != nil {
 		value = a.credentials.redact(value)
 	}
@@ -122,6 +178,7 @@ func (a *app) holds(data []byte) bool {
 type redactingOutput struct {
 	writer     io.Writer
 	redact     func(string) string
+	onLine     func(string)
 	pending    bytes.Buffer
 	privateKey bool
 }
@@ -152,7 +209,11 @@ func (w *redactingOutput) flush() error {
 		}
 		value = ""
 	}
-	_, err := io.WriteString(w.writer, w.redact(value))
+	value = w.redact(value)
+	if w.onLine != nil && value != "" {
+		w.onLine(value)
+	}
+	_, err := io.WriteString(w.writer, value)
 	w.pending.Reset()
 	return err
 }

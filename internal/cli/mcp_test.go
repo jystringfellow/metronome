@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -25,17 +26,31 @@ import (
 )
 
 type mcpPeer struct {
-	t       *testing.T
-	session *mcp.ClientSession
-	stdout  runOutputBuffer
-	stderr  runOutputBuffer
-	mu      sync.Mutex
-	results []string
-	done    chan int
+	t         *testing.T
+	session   *mcp.ClientSession
+	stdout    runOutputBuffer
+	stderr    runOutputBuffer
+	mu        sync.Mutex
+	results   []string
+	done      chan int
+	closeOnce sync.Once
+	exitCode  int
 }
 
 // startMCP runs metronome mcp in-process over pipes and connects the SDK client to its stdin and stdout.
 func startMCP(t *testing.T, deps cli.Deps, args ...string) *mcpPeer {
+	t.Helper()
+	return startMCPWith(t, deps, mcpClientOptions{}, args...)
+}
+
+type mcpClientOptions struct {
+	version     string
+	elicit      func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error)
+	caps        *mcp.ClientCapabilities
+	disableMRTR bool
+}
+
+func startMCPWith(t *testing.T, deps cli.Deps, options mcpClientOptions, args ...string) *mcpPeer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -51,13 +66,18 @@ func startMCP(t *testing.T, deps cli.Deps, args ...string) *mcpPeer {
 		_ = stdoutW.Close()
 		p.done <- code
 	}()
-	client := mcp.NewClient(&mcp.Implementation{Name: "example-agent", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdoutR, Writer: stdinW}, nil)
+	clientOptions := &mcp.ClientOptions{ElicitationHandler: options.elicit, Capabilities: options.caps,
+		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: options.disableMRTR}}
+	client := mcp.NewClient(&mcp.Implementation{Name: "example-agent", Version: "1"}, clientOptions)
+	session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdoutR, Writer: stdinW}, &mcp.ClientSessionOptions{ProtocolVersion: options.version})
 	if err != nil {
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		<-p.done
 		t.Fatalf("connect: %v; stderr: %s", err, p.stderr.String())
 	}
 	p.session = session
-	t.Cleanup(func() { _ = session.Close() })
+	t.Cleanup(func() { p.close() })
 	return p
 }
 
@@ -115,14 +135,15 @@ func (p *mcpPeer) fails(name string, args map[string]any, want ...string) string
 // close disconnects the client, which closes the command's stdin, and returns the exit code.
 func (p *mcpPeer) close() int {
 	p.t.Helper()
-	_ = p.session.Close()
-	select {
-	case code := <-p.done:
-		return code
-	case <-time.After(10 * time.Second):
-		p.t.Fatal("metronome mcp did not exit after the client disconnected")
-		return -1
-	}
+	p.closeOnce.Do(func() {
+		_ = p.session.Close()
+		select {
+		case p.exitCode = <-p.done:
+		case <-time.After(10 * time.Second):
+			p.t.Fatal("metronome mcp did not exit after the client disconnected")
+		}
+	})
+	return p.exitCode
 }
 
 func (p *mcpPeer) assertProtocolStdout() {
@@ -227,29 +248,112 @@ func TestMCPUsageErrorsKeepStdoutEmpty(t *testing.T) {
 }
 
 func TestMCPToolSurface(t *testing.T) {
-	p := startMCP(t, newBriefEnv(t).deps(), mcpArgs("agent")...)
-	res, err := p.session.ListTools(context.Background(), nil)
+	for _, mode := range []string{"default", "runner"} {
+		t.Run(mode, func(t *testing.T) {
+			args := mcpArgs("agent")
+			if mode == "runner" {
+				args = append(args, "--runner", "example")
+			}
+			p := startMCP(t, newBriefEnv(t).deps(), args...)
+			res, err := p.session.ListTools(context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, tool := range res.Tools {
+				names = append(names, tool.Name)
+				for _, banned := range []string{"approve", "merge", "answer", "assign", "limit", "exec", "http", "command", "release_done", "tick"} {
+					if strings.Contains(tool.Name, banned) {
+						t.Errorf("tool %s exposes %s", tool.Name, banned)
+					}
+				}
+			}
+			slices.Sort(names)
+			want := []string{"ask_human", "drop_work", "get_brief", "get_item", "list_collaborators", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}
+			if !slices.Equal(names, want) {
+				t.Fatalf("tools %v, want %v", names, want)
+			}
+			if code := p.close(); code != 0 {
+				t.Fatal(code, p.stderr.String())
+			}
+			p.assertProtocolStdout()
+		})
+	}
+}
+
+func TestMCPGetItem(t *testing.T) {
+	const token = "mcp-example-person-token"
+	t.Setenv("METRONOME_TOKEN", token)
+	item := flow.Item{ID: "I1", Ref: "ACME-1", Title: "Export " + token, Status: flow.ItemReleasing,
+		Owner: "pat", Workstream: "example", Labels: []string{"export"}, PredictedTier: 3, ConfirmedTier: 2,
+		Assignment: &flow.Assignment{Runner: "laptop", By: "pat"}, HandoffID: "H1", ProposalRevision: 11,
+		ReleaseWait: &flow.ReleaseWait{Kind: "signoff", Text: "Waiting for sign-off"}}
+	itemSlice := flow.Slice{ID: "I1.1", ItemID: "I1", Title: "Export API", Status: flow.SliceMerged}
+	board := api.Board{
+		Items: []flow.Item{item, {ID: "I2"}}, Slices: []flow.Slice{itemSlice, {ID: "I2.1", ItemID: "I2"}},
+		Flags: []flow.Flag{
+			{ID: "F1", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, Ask: flow.AskAnswer, Question: "Item question"},
+			{ID: "F2", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Ask: flow.AskAnswer, Question: "Slice question"},
+			{ID: "F3", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, Closed: true},
+			{ID: "F4", Subject: flow.Subject{Kind: flow.SubjectItem, ID: "I1.1"}},
+			{ID: "F5", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I2.1"}},
+		},
+	}
+	var calls atomic.Int32
+	deps := cli.Deps{HTTP: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.Path != "/v1/board" || request.Header.Get("Authorization") != "Bearer "+token {
+			t.Errorf("unexpected board request: %s %s (credential matches: %v)", request.Method, request.URL, request.Header.Get("Authorization") == "Bearer "+token)
+		}
+		call := calls.Add(1)
+		wantQuery := ""
+		if call == 3 || call == 5 || call == 8 {
+			wantQuery = "archived=true"
+		}
+		if request.URL.RawQuery != wantQuery {
+			t.Errorf("board call %d query = %q, want %q", call, request.URL.RawQuery, wantQuery)
+		}
+		if call == 6 || call == 8 {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"code":"forbidden","message":"board denied"}`)
+			return
+		}
+		response := board
+		if call == 2 || call == 7 {
+			response.Items = nil
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Error(err)
+		}
+	})}}}
+	peer := startMCP(t, deps, "--server", "https://metronome.example.com", "mcp", "--runner", "laptop")
+	result, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_item", Arguments: map[string]any{"item_id": "I1"}})
+	if err != nil || result.IsError {
+		t.Fatalf("get_item: %+v, %v", result, err)
+	}
+	structured, err := json.Marshal(result.StructuredContent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, tool := range res.Tools {
-		names = append(names, tool.Name)
-		for _, banned := range []string{"approve", "merge", "answer", "assign", "limit", "exec", "http", "command", "release_done", "tick"} {
-			if strings.Contains(tool.Name, banned) {
-				t.Errorf("tool %s exposes %s", tool.Name, banned)
-			}
+	item.Title = "Export [redacted]"
+	for _, data := range [][]byte{structured, []byte(result.Content[0].(*mcp.TextContent).Text)} {
+		var view struct {
+			Item   flow.Item
+			Slices []flow.Slice
+			Asks   []struct{ ID string }
+			Notice string
+		}
+		if err := json.Unmarshal(data, &view); err != nil || !reflect.DeepEqual(view.Item, item) ||
+			!reflect.DeepEqual(view.Slices, []flow.Slice{itemSlice}) || len(view.Asks) != 2 || view.Asks[0].ID != "F1" || view.Asks[1].ID != "F2" || view.Notice != api.ItemNotice {
+			t.Fatalf("get_item response: %s (%v)", data, err)
 		}
 	}
-	slices.Sort(names)
-	want := []string{"ask_human", "drop_work", "get_brief", "list_work", "next_work", "propose_plan", "renew", "report", "submit_work"}
-	if !slices.Equal(names, want) {
-		t.Fatalf("tools %v, want %v", names, want)
+	peer.ok("get_item", map[string]any{"item_id": "I1"}, nil)
+	peer.fails("get_item", map[string]any{"item_id": "unknown"}, "unknown item")
+	peer.fails("get_item", map[string]any{"item_id": "I1"}, "board denied")
+	peer.fails("get_item", map[string]any{"item_id": "unknown"}, "board denied")
+	if calls.Load() != 8 {
+		t.Fatalf("got %d requests, want active hit=1, archived hit=2, true miss=2, primary error=1, fallback error=2", calls.Load())
 	}
-	if code := p.close(); code != 0 {
-		t.Fatal(code, p.stderr.String())
-	}
-	p.assertProtocolStdout()
 }
 
 func TestMCPRunnerIdentity(t *testing.T) {
@@ -416,9 +520,9 @@ func TestMCPAskAndDrop(t *testing.T) {
 }
 
 func TestMCPPlanningProposal(t *testing.T) {
-	e := newEnv(t)
+	e := newServiceEnv(t, store.NewMemory())
 	seedPlanning(e)
-	p := startMCP(t, e.deps(), mcpArgs("planner", "--runner", "laptop")...)
+	p := startMCP(t, e.deps(), "--server", e.serverURL(), "--as", "planner", "mcp", "--runner", "laptop")
 	p.fails("next_work", map[string]any{"stage": "plan", "slice": "I1.1"}, "--slice cannot be used with --stage plan")
 	var claimed mcpBrief
 	p.ok("next_work", map[string]any{"stage": "plan", "item": "I1"}, &claimed)
@@ -427,11 +531,15 @@ func TestMCPPlanningProposal(t *testing.T) {
 	}
 	p.fails("ask_human", map[string]any{"run_id": "R1", "type": "approve", "question": "Approve?"}, "planning approval is requested by proposing a plan")
 	p.fails("submit_work", map[string]any{"run_id": "R1", "branch": "acme/plan"}, "is a planning run")
+	proposal := map[string]any{"run_id": "R1", "slices": []map[string]any{{"title": "Export CSV", "repo": "acme/app", "criteria": []string{"CSV"}}}}
+	proposal["request_id"] = "slack:internal"
+	p.fails("propose_plan", proposal, "reserved idempotency key")
 	if board := e.board(); len(board.PlanRuns) != 1 || len(board.Flags) != 0 {
 		t.Fatalf("denials changed the run: %+v", board)
 	}
 	var proposed mcpChange
-	p.ok("propose_plan", map[string]any{"run_id": "R1", "slices": []map[string]any{{"title": "Export CSV", "repo": "acme/app", "criteria": []string{"CSV"}}}}, &proposed)
+	proposal["request_id"] = "example-plan"
+	p.ok("propose_plan", proposal, &proposed)
 	if !strings.Contains(proposed.Status, "not approved") {
 		t.Fatalf("propose: %+v", proposed)
 	}
@@ -445,6 +553,21 @@ func TestMCPPlanningProposal(t *testing.T) {
 	e.ok("pat", "plan", "approve", "I1")
 	if board := e.board(); len(board.Slices) != 1 {
 		t.Fatalf("approval did not create the slice: %+v", board.Slices)
+	}
+}
+
+func TestMCPPlanningProposalAutomaticallyApproved(t *testing.T) {
+	e := newServiceEnv(t, store.NewMemory())
+	e.ok("pat", "workstream", "create", "example")
+	e.ok("pat", "workstream", "set", "example", "--plan-approval", "never")
+	e.ok("pat", "backlog", "sync", "--workstream", "example", e.file("items.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", PredictedTier: intp(1)}}}))
+	p := startMCP(t, e.deps(), "--server", e.serverURL(), "--as", "planner", "mcp", "--runner", "laptop")
+	var claimed mcpBrief
+	p.ok("next_work", map[string]any{"stage": "plan", "item": "I1"}, &claimed)
+	var proposed mcpChange
+	p.ok("propose_plan", map[string]any{"run_id": claimed.Brief.Claim.RunID, "slices": []map[string]any{{"title": "Export CSV", "repo": "acme/app"}}}, &proposed)
+	if !strings.Contains(proposed.Status, "approved automatically by the workstream's plan gate") || e.board().Items[0].AutoApproval == nil {
+		t.Fatal(proposed)
 	}
 }
 
@@ -750,6 +873,7 @@ func TestMCPStdioUsesServerAndCredentials(t *testing.T) {
 				t.Setenv("METRONOME_TOKEN", "")
 				login := deps
 				login.Wait = func(context.Context, time.Duration) error { return nil }
+				login.OpenBrowser = func(string) error { return nil }
 				var output bytes.Buffer
 				if code := cli.RunWithDeps(t.Context(), []string{"login", "--server", cs.url}, &output, &output, login); code != 0 {
 					t.Fatalf("device sign-in failed: %s", output.String())
@@ -913,6 +1037,7 @@ func TestMCPRedactsEchoedCredentials(t *testing.T) {
 				t.Setenv("METRONOME_TOKEN", "")
 				login := deps
 				login.Wait = func(context.Context, time.Duration) error { return nil }
+				login.OpenBrowser = func(string) error { return nil }
 				var output bytes.Buffer
 				if code := cli.RunWithDeps(t.Context(), []string{"login", "--server", cs.url}, &output, &output, login); code != 0 {
 					t.Fatalf("device sign-in failed: %s", output.String())
@@ -945,5 +1070,71 @@ func TestMCPRedactsEchoedCredentials(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMCPListWorkGroups(t *testing.T) {
+	t.Setenv("METRONOME_RUNNER", "")
+	e := newEnv(t)
+	e.ok("pat", "workstream", "create", "billing")
+	e.ok("sam", "workstream", "create", "search")
+	e.ok("pat", "workstream", "set", "billing", "--groups", "Platform,pat")
+	e.ok("sam", "workstream", "set", "search", "--groups", "platform")
+	e.ok("pat", "backlog", "sync", "--workstream", "billing", e.file("billing.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Billing task", Owner: "pat"}}}))
+	e.ok("sam", "backlog", "sync", "--workstream", "search", e.file("search.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-2", Title: "Search task", Owner: "sam"}}}))
+	e.ok("operator", "backlog", "sync", "--workstream", "default", e.file("default.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-3", Title: "Default task", Owner: "lee"}}}))
+
+	p := startMCP(t, e.deps(), mcpArgs("pat")...)
+	type workResult struct {
+		Workstreams []struct {
+			Name   string   `json:"name"`
+			Groups []string `json:"groups"`
+		} `json:"workstreams"`
+		Items []struct {
+			Ref        string `json:"ref"`
+			Workstream string `json:"workstream"`
+		} `json:"items"`
+	}
+
+	var all workResult
+	p.ok("list_work", nil, &all)
+	byName := map[string][]string{}
+	for _, ws := range all.Workstreams {
+		byName[ws.Name] = ws.Groups
+	}
+	if !slices.Equal(byName["billing"], []string{"pat", "platform"}) || !slices.Equal(byName["search"], []string{"platform"}) || len(byName["default"]) != 0 {
+		t.Fatalf("unexpected groups in unfiltered list_work: %+v", all.Workstreams)
+	}
+
+	var patGroup workResult
+	p.ok("list_work", map[string]any{"group": "pat"}, &patGroup)
+	if len(patGroup.Workstreams) != 1 || patGroup.Workstreams[0].Name != "billing" || !slices.Equal(patGroup.Workstreams[0].Groups, []string{"pat", "platform"}) ||
+		len(patGroup.Items) != 1 || patGroup.Items[0].Ref != "ACME-1" {
+		t.Fatalf("unexpected pat group list_work: %+v", patGroup)
+	}
+
+	var platformGroup workResult
+	p.ok("list_work", map[string]any{"group": "Platform"}, &platformGroup)
+	if len(platformGroup.Workstreams) != 2 || platformGroup.Workstreams[0].Name != "billing" || platformGroup.Workstreams[1].Name != "search" || len(platformGroup.Items) != 2 {
+		t.Fatalf("unexpected platform group list_work: %+v", platformGroup)
+	}
+
+	var matchingIntersection workResult
+	p.ok("list_work", map[string]any{"workstream": "billing", "group": "platform"}, &matchingIntersection)
+	if len(matchingIntersection.Workstreams) != 1 || matchingIntersection.Workstreams[0].Name != "billing" || len(matchingIntersection.Items) != 1 || matchingIntersection.Items[0].Ref != "ACME-1" {
+		t.Fatalf("unexpected matching intersection list_work: %+v", matchingIntersection)
+	}
+
+	var disjointIntersection workResult
+	p.ok("list_work", map[string]any{"workstream": "search", "group": "pat"}, &disjointIntersection)
+	if len(disjointIntersection.Workstreams) != 0 || len(disjointIntersection.Items) != 0 {
+		t.Fatalf("unexpected disjoint intersection list_work: %+v", disjointIntersection)
+	}
+
+	p.fails("list_work", map[string]any{"workstream": "unknown", "group": "platform"}, "unknown workstream")
+	p.fails("list_work", map[string]any{"group": "bad/group"}, "invalid group")
+
+	if code := p.close(); code != 0 {
+		t.Fatalf("exit %d: %s", code, p.stderr.String())
 	}
 }

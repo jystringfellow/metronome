@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/jystringfellow/metronome/internal/api"
@@ -17,9 +18,23 @@ import (
 )
 
 func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
+	ctx = flow.WithInstanceConfig(ctx)
 	var current []flow.WorkstreamView
-	if err := a.client.Get(ctx, "/v1/workstreams", &current); err != nil {
+	if err := a.client.Get(ctx, "/v1/workstreams?archived=true", &current); err != nil {
 		return err
+	}
+	archived := map[string]bool{}
+	for _, ws := range current {
+		archived[ws.Name] = ws.Archived
+	}
+	var conflicts []string
+	for _, ws := range cfg.Workstreams {
+		if archived[ws.Name] {
+			conflicts = append(conflicts, ws.Name)
+		}
+	}
+	if len(conflicts) > 0 {
+		return fmt.Errorf("instance file declares archived workstreams: %s", strings.Join(conflicts, ", "))
 	}
 	known := map[string]bool{}
 	for _, ws := range current {
@@ -35,7 +50,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 				if !errors.As(err, &status) || status.Code != http.StatusConflict {
 					return err
 				}
-				if err := a.client.Get(ctx, "/v1/workstreams", &current); err != nil {
+				if err := a.client.Get(ctx, "/v1/workstreams?archived=true", &current); err != nil {
 					return err
 				}
 				found := false
@@ -68,10 +83,13 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			labelChanged = len(result.Events) > 0
 		}
 		identityChanged := false
+		ownerOnClaimChanged := false
 		reposChanged := false
+		groupsChanged := false
 		reviewChanged := false
 		mergeChanged := false
 		releaseChanged := false
+		planGateChanged := false
 		if ws.Release != nil {
 			var result flow.Result
 			if err := a.client.Post(ctx, path+"/release", "", ws.Release, &result); err != nil {
@@ -93,12 +111,26 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			}
 			reviewChanged = len(result.Events) > 0
 		}
+		if ws.PlanGate != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/plan-gate", "", ws.PlanGate, &result); err != nil {
+				return err
+			}
+			planGateChanged = len(result.Events) > 0
+		}
 		if ws.RunAs != nil {
 			var result flow.Result
 			if err := a.client.Post(ctx, path+"/run-as", "", api.RunAsRequest{RunAs: *ws.RunAs}, &result); err != nil {
 				return err
 			}
 			identityChanged = len(result.Events) > 0
+		}
+		if ws.OwnerOnClaim != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/owner-on-claim", "", api.OwnerOnClaimRequest{OwnerOnClaim: *ws.OwnerOnClaim}, &result); err != nil {
+				return err
+			}
+			ownerOnClaimChanged = len(result.Events) > 0
 		}
 		if ws.Repos != nil {
 			var result flow.Result
@@ -107,6 +139,13 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			}
 			reposChanged = len(result.Events) > 0
 		}
+		if ws.Groups != nil {
+			var result flow.Result
+			if err := a.client.Post(ctx, path+"/groups", "", api.GroupsRequest{Groups: *ws.Groups}, &result); err != nil {
+				return err
+			}
+			groupsChanged = len(result.Events) > 0
+		}
 		switch {
 		case created:
 			fmt.Fprintf(a.out, "config: created workstream %s\n", ws.Name)
@@ -114,14 +153,20 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 			fmt.Fprintf(a.out, "config: workstream %s limits set\n", ws.Name)
 		case labelChanged:
 			fmt.Fprintf(a.out, "config: workstream %s adopt label set\n", ws.Name)
-		case !identityChanged && !reposChanged && !reviewChanged && !mergeChanged && !releaseChanged:
+		case !identityChanged && !ownerOnClaimChanged && !reposChanged && !groupsChanged && !reviewChanged && !mergeChanged && !releaseChanged && !planGateChanged:
 			fmt.Fprintf(a.out, "config: workstream %s unchanged\n", ws.Name)
 		}
 		if identityChanged {
 			fmt.Fprintf(a.out, "config: workstream %s run identity set\n", ws.Name)
 		}
+		if ownerOnClaimChanged {
+			fmt.Fprintf(a.out, "config: workstream %s owner_on_claim set\n", ws.Name)
+		}
 		if reposChanged {
 			fmt.Fprintf(a.out, "config: workstream %s planning repos set\n", ws.Name)
+		}
+		if groupsChanged {
+			fmt.Fprintf(a.out, "config: workstream %s groups set\n", ws.Name)
 		}
 		if reviewChanged {
 			fmt.Fprintf(a.out, "config: workstream %s review settings set\n", ws.Name)
@@ -131,6 +176,9 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		}
 		if mergeChanged {
 			fmt.Fprintf(a.out, "config: workstream %s merge settings set\n", ws.Name)
+		}
+		if planGateChanged {
+			fmt.Fprintf(a.out, "config: workstream %s plan gate set\n", ws.Name)
 		}
 	}
 	return nil
@@ -211,11 +259,12 @@ func (a *app) buildLoop(loop supervise.Loop, schedule instance.Schedule, round f
 	return loop
 }
 
-func dispatcherRound(ws string, dispatcher instance.Dispatcher, env []string) func(context.Context, *app) error {
+func dispatcherRound(ref flow.DispatcherRef, dispatcher instance.Dispatcher, env []string) func(context.Context, *app) error {
 	return func(ctx context.Context, local *app) error {
-		options := dispatcherOptions(dispatcher, ws)
+		ctx = flow.WithDispatcher(ctx, ref)
+		options := dispatcherOptions(dispatcher, ref.Workstream)
 		options.env = env
-		err := local.dispatchRuns(ctx, dispatcher, options, nil)
+		err := local.dispatchRuns(ctx, dispatcher, options, nil, nil)
 		if errors.Is(err, errDispatchStopped) {
 			<-ctx.Done()
 			return ctx.Err()
@@ -233,7 +282,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 	for _, ws := range cfg.Workstreams {
 		if ws.Intake != nil {
 			add(supervise.Loop{Name: "intake " + ws.Name, Kind: "intake", Workstream: ws.Name}, ws.Intake.Schedule, func(ctx context.Context, local *app) error {
-				if err := local.intakeOnce(ctx, ws.Name, ws.Intake.GitHubOwner, ws.Intake.Command, intakeOptions{}); err != nil {
+				if err := local.intakeOnce(ctx, ws.Name, ws.Intake.GitHubOwner, ws.Intake.GitHubPermissions, ws.Intake.Command, intakeOptions{}); err != nil {
 					return fmt.Errorf("%w; nothing synced", err)
 				}
 				return nil
@@ -242,7 +291,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 		if manager := ws.Manager; manager != nil {
 			failures := 0
 			add(supervise.Loop{Name: "manager " + ws.Name, Kind: "manager", Workstream: ws.Name, RetryOnSchedule: true}, manager.Schedule, func(ctx context.Context, local *app) error {
-				err := local.managerOnce(ctx, ws.Name, manager.GitHubOwner, manager.Command.Command, nil)
+				err := local.managerOnce(ctx, ws.Name, manager.GitHubOwner, manager.GitHubPermissions, manager.Command.Command, nil)
 				if err == nil {
 					failures = 0
 				} else if ctx.Err() == nil {
@@ -256,18 +305,36 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 				return err
 			})
 		}
+		if notifier := ws.Notify; notifier != nil {
+			round := notifyRound(ws.Name, *notifier)
+			var gate *notifyGate
+			if notifier.Rules {
+				gate = &notifyGate{}
+				round = gate.wrap(round)
+			}
+			add(supervise.Loop{Name: "notify " + ws.Name, Kind: "notify", Workstream: ws.Name}, notifier.Schedule, round)
+			if gate != nil {
+				add(supervise.Loop{Name: "notify-rules " + ws.Name, Kind: "notify_rules", Workstream: ws.Name, RetryOnSchedule: true}, notifier.Schedule, notifyRulesRound(ws.Name, *notifier, gate))
+			}
+		}
 		for _, dispatcher := range ws.Dispatch {
-			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, dispatcherRound(ws.Name, dispatcher, nil))
+			ref := flow.DispatcherRef{Workstream: ws.Name, Name: dispatcher.Name, Origin: "config"}
+			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, dispatcherRound(ref, dispatcher, nil))
 		}
 		for _, pub := range ws.Publish {
+			notice := &publishNotice{}
 			add(supervise.Loop{Name: "publish " + ws.Name + "/" + pub.Name, Kind: "publish", Workstream: ws.Name, Target: pub.Name}, pub.Schedule, func(ctx context.Context, local *app) error {
-				return local.publishOnce(ctx, ws.Name, pub.Name, pub.GitHubOwner, pub.BatchSize(), pub.Command.Command)
+				return local.publishOnce(ctx, ws.Name, pub.Name, pub.GitHubOwner, pub.GitHubPermissions, pub.BatchSize(), pub.Command.Command, notice)
 			})
 		}
 	}
+	if notify := cfg.TeamNotify; notify != nil {
+		add(supervise.Loop{Name: "team notify", Kind: "team_notify"}, notify.Schedule, teamNotifyRound(cfg))
+	}
 	if poll := cfg.GitHubPoll; poll != nil {
+		skipped := &github.SkippedCommands{}
 		add(supervise.Loop{Name: "github poll", Kind: "github_poll"}, poll.Schedule, func(ctx context.Context, local *app) error {
-			return local.pollOnce(ctx, github.Poller{Client: local.client, Source: local.prs, Adopt: local.pullRequests, AdoptRepos: poll.AdoptRepos, Reviews: local.reviews, Now: local.now, Merges: mergeSource(local.prs)})
+			return local.pollOnce(ctx, local.reviewPoller(poll.AdoptRepos, poll.Budget(), skipped))
 		})
 	}
 	return loops

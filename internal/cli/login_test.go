@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,10 +29,12 @@ func TestRunChildDoesNotInheritBearer(t *testing.T) {
 	e := newBriefEnv(t)
 	t.Setenv("METRONOME_TOKEN", "example-token")
 	t.Setenv("METRONOME_RUN_TOKEN", "inherited-token")
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	var out bytes.Buffer
 	code := cli.RunWithDeps(t.Context(), []string{"--server", "https://metronome.example.com", "--as", "pat",
 		"run", "--runner", "example", "--", "sh", "-ec",
-		`test -z "${METRONOME_TOKEN-}"; test "$METRONOME_CREDENTIALS" = none
+		`test -z "${METRONOME_TOKEN-}"; test "$METRONOME_CREDENTIALS" = none; test "${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_SLACK_APP_TOKEN-unset}" = unset:unset
 case "$METRONOME_RUN_TOKEN" in mrt_R1_*) ;; *) exit 2 ;; esac
 printf '%s\n' "$METRONOME_RUN_TOKEN"
 printf '%s\n' example > "$METRONOME_BRANCH_FILE"`},
@@ -50,6 +53,9 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 		{"cache-ask", flow.CloseFlagged, "", 1, 1, 0},
 		{"drop", flow.CloseReleased, "", 1, 1, 0},
 		{"plan", flow.CloseProposed, "", 1, 1, 0},
+		{"plan-remote", flow.CloseProposed, "", 1, 2, 0},
+		{"plan-auth-off", flow.CloseProposed, "", 1, 1, 0},
+		{"plan-remote-auth-off", flow.CloseProposed, "", 1, 2, 0},
 		{"dispatch", flow.CloseSubmitted, "example/local", 2, 2, 0},
 		{"remote", flow.CloseSubmitted, "example/remote", 1, 2, 0},
 		{"remote-failure", flow.CloseReleased, "", 1, 2, 1},
@@ -61,6 +67,8 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			mode := tc.mode
+			planning := strings.HasPrefix(mode, "plan")
+			authOff := strings.HasSuffix(mode, "auth-off")
 			refusedBranch := strings.HasSuffix(mode, "branch-token")
 			dispatch := strings.HasPrefix(mode, "dispatch")
 			t.Setenv("METRONOME_ACTOR", "")
@@ -84,7 +92,7 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 				}
 			}
 			must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat"}}))
-			if mode != "plan" {
+			if !planning {
 				must(eng.StartPlan(ctx, "pat", "", "", "I1"))
 				var specs []flow.SliceSpec
 				for n := range tc.runs {
@@ -104,19 +112,26 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 			auth := api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
 				Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
 			}}, Config: api.AuthConfig{Issuer: issuer.URL, ClientID: "example-cli", CLIToken: "access_token"}}
-			if mode == "auth-off" {
+			if authOff {
 				auth = api.AuthOptions{}
 			}
 			svc := api.NewService(auth)
 			svc.Ready(eng, log)
 			type report struct{ path, token string }
 			reports := make(chan report, 16)
-			var concurrentReports, submits atomic.Int32
+			proposals := make(chan report, 4)
+			var claims, concurrentReports, submits atomic.Int32
 			bothRunning := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/claims" {
+					claims.Add(1)
+				}
 				token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 				if strings.HasSuffix(r.URL.Path, "/submit") {
 					submits.Add(1)
+				}
+				if strings.HasSuffix(r.URL.Path, "/propose") {
+					proposals <- report{r.URL.Path, token}
 				}
 				if strings.HasPrefix(token, "mrt_") && strings.HasSuffix(r.URL.Path, "/heartbeat") {
 					rec := httptest.NewRecorder()
@@ -157,20 +172,37 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 				var output bytes.Buffer
 				login := deps
 				login.Wait = func(context.Context, time.Duration) error { return nil }
+				login.OpenBrowser = func(string) error { return nil }
 				if code := cli.RunWithDeps(ctx, []string{"login", "--server", server.URL}, &output, &output, login); code != 0 {
 					t.Fatalf("device sign-in failed: %s", output.String())
 				}
 				child[1] = "ask"
 			case "drop":
 				child[1] = "drop"
-			case "plan":
+			case "plan", "plan-remote", "plan-auth-off", "plan-remote-auth-off":
 				flags = []string{"--stage", "plan", "--item", "I1"}
 				child[1] = "plan"
+				if strings.Contains(mode, "remote") {
+					flags = append(flags, "--remote", "--poll", "5ms")
+					child[1] = "plan-remote"
+				}
+				if authOff {
+					t.Setenv("METRONOME_TOKEN", "")
+					prefix = []string{"--as", "pat"}
+				}
 			case "dispatch", "dispatch-branch-token":
 				command = "dispatch"
 				flags = []string{"--concurrency", "2"}
 				child[1] = mode
-				deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
+				if refusedBranch {
+					flags = append(flags, "--max-failures", "2")
+					deps.Wait = func(ctx context.Context, _ time.Duration) error {
+						<-ctx.Done()
+						return ctx.Err()
+					}
+				} else {
+					deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
+				}
 			case "remote", "remote-failure", "remote-malformed", "remote-branch-token":
 				flags = []string{"--remote", "--poll", "5ms"}
 				child[1] = mode
@@ -215,12 +247,21 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 					strings.Count(stderr.String(), "(branch file contained a credential)") != tc.runs {
 					t.Fatal("wrapper did not refuse the branch before submit and explain the drop")
 				}
-				if dispatch && strings.Count(stderr.String(), "failed (released, command exited 1)") != tc.runs {
-					t.Fatal("dispatch did not report the failed runs")
+				if dispatch {
+					if strings.Count(stderr.String(), "failed (released, command exited 1)") != tc.runs {
+						t.Fatal("dispatch did not report the failed runs")
+					}
+					const stop = "metronome dispatch: stopped dispatching for runner example (execute) after 2 consecutive failed runs"
+					if count := strings.Count(stderr.String(), stop); count != 1 {
+						t.Fatalf("got %d failure-limit stop messages, want 1: %s", count, output)
+					}
+					if count := claims.Load(); count != 2 {
+						t.Fatalf("got %d POST /v1/claims requests, want 2: %s", count, output)
+					}
 				}
 			}
 			parent := api.Client{BaseURL: server.URL, Actor: "pat"}
-			if mode != "auth-off" {
+			if !authOff {
 				parent.Token = func(context.Context) (string, error) { return userToken, nil }
 			}
 			var board api.Board
@@ -231,8 +272,9 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 				t.Fatal("closed runs must not appear in active board lists")
 			}
 			var lastRuns []string
-			if mode == "plan" {
-				if len(board.Items) != 1 || board.Items[0].Status != flow.ItemPlanning || len(board.Items[0].Proposal) != 1 || len(board.Slices) != 0 {
+			if planning {
+				if len(board.Items) != 1 || board.Items[0].Status != flow.ItemPlanning || len(board.Items[0].Proposal) != 1 || len(board.Slices) != 0 ||
+					len(board.Flags) != 1 || board.Flags[0].Ask != flow.AskApprove || board.Flags[0].Owner != "pat" {
 					t.Fatal("proposal must await separate approval")
 				}
 				lastRuns = append(lastRuns, board.Items[0].LastPlanRunID)
@@ -283,7 +325,7 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 				}
 				if ev.Type == flow.EvHeartbeat && ev.Auth != nil && ev.Auth.RunToken != "" {
 					scoped++
-					if ev.Actor != "pat" || mode != "auth-off" && ev.Auth.Subject != "pat-id" {
+					if ev.Actor != "pat" || !authOff && ev.Auth.Subject != "pat-id" {
 						t.Error("child report lost signed-in identity")
 					}
 				}
@@ -306,6 +348,26 @@ func TestRunnerTokenLifecycle(t *testing.T) {
 			}
 			if scoped != tc.reports || mode == "auth-off" && tokenless == 0 {
 				t.Errorf("recorded %d scoped and %d tokenless reports", scoped, tokenless)
+			}
+			if planning {
+				if len(proposals) != 1 {
+					t.Fatal("wrapper should send one plan proposal")
+				}
+				proposal := <-proposals
+				if proposal.path != "/v1/runs/R1/propose" || proposal.token != tokens["R1"] {
+					t.Fatal("proposal did not send the fresh token for its run")
+				}
+				var identity flow.EventAuth
+				if !authOff {
+					identity = flow.EventAuth{Issuer: issuer.URL, Subject: "pat-id"}
+				}
+				requirePlanProposalAudit(t, events, "R1", "example", "pat", identity, true)
+				if err := parent.Post(ctx, "/v1/items/I1/plan/approve", "approve", api.ApproveRequest{}, nil); err != nil {
+					t.Fatal("claimant could not approve separately", err)
+				}
+				if err := parent.Get(ctx, "/v1/board", &board); err != nil || len(board.Slices) != 1 || len(board.Flags) != 0 {
+					t.Fatal("approval did not create the slice and close the ask", err)
+				}
 			}
 			for _, id := range lastRuns {
 				if closes[id] != 1 {
@@ -343,12 +405,21 @@ func runWithClaimToken(mode string) (int, error) {
 	switch mode {
 	case "branch-token", "dispatch-branch-token":
 		return 0, os.WriteFile(os.Getenv("METRONOME_BRANCH_FILE"), []byte(token+"\n"), 0600)
-	case "remote", "remote-failure", "remote-branch-token":
+	case "remote", "remote-failure", "remote-branch-token", "plan-remote":
 		_, err := fmt.Fprintf(os.Stdout, `{"task":"T1","status":[%q,"run-token",%q]}`+"\n", os.Args[0], mode+"-status")
 		return 0, err
 	case "remote-malformed":
 		_, err := fmt.Fprintln(os.Stdout, "not a task")
 		return 0, err
+	case "plan", "plan-remote-status":
+		if err := os.WriteFile(os.Getenv("METRONOME_PLAN_FILE"), []byte(`[{"title":"Build","repo":"acme/app"}]`), 0600); err != nil {
+			return 0, err
+		}
+		if mode == "plan-remote-status" {
+			_, err := fmt.Fprintln(os.Stdout, "succeeded")
+			return 0, err
+		}
+		return 0, nil
 	case "remote-status", "remote-failure-status", "remote-branch-token-status":
 		if os.Getenv("METRONOME_TASK") != "T1" {
 			return 0, fmt.Errorf("missing task reference")
@@ -401,12 +472,6 @@ func runWithClaimToken(mode string) (int, error) {
 		terminal = []string{"ask", "--run", run, "--type", "answer", "--question", "CSV or JSON?"}
 	case "drop":
 		terminal = []string{"drop", run}
-	case "plan":
-		path := os.Getenv("METRONOME_PLAN_FILE")
-		if err := os.WriteFile(path, []byte(`[{"title":"Build","repo":"acme/app"}]`), 0600); err != nil {
-			return 0, err
-		}
-		terminal = []string{"plan", "propose", os.Getenv("METRONOME_ITEM_ID"), "--run", run, "--slices", path}
 	default:
 		return 0, fmt.Errorf("unknown runner mode %q", mode)
 	}
@@ -430,18 +495,20 @@ func TestRunTokenSubmitRetryWithReplies(t *testing.T) {
 	deps := cli.Deps{HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		switch {
-		case r.Method == "GET" && r.URL.Path == "/v1/runs/R1/history":
-			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprintln(w, `{"code":"unauthenticated","message":"run R1 is closed"}`)
 		case r.Method == "POST" && r.URL.Path == "/v1/runs/R1/submit":
 			posts++
 			var body api.SubmitRequest
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
-			if r.Header.Get("Authorization") != "Bearer mrt_test" || r.Header.Get(api.HeaderRequestID) != "submit-one" ||
+			if r.Header.Get("Authorization") != "Bearer mrt_test" ||
 				len(body.Replies) != 1 || body.Replies[0].Comment != "T1" {
-				t.Error("retry did not preserve the credential, request ID and replies")
+				t.Error("submit did not preserve the credential and replies")
+			}
+			if r.Header.Get(api.HeaderRequestID) != "submit-one" {
+				w.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprintln(w, `{"code":"unauthenticated","message":"run R1 is closed"}`)
+				break
 			}
 			fmt.Fprintln(w, `{"duplicate":true,"events":[]}`)
 		default:
@@ -457,8 +524,140 @@ func TestRunTokenSubmitRetryWithReplies(t *testing.T) {
 		t.Fatalf("submit retry = %d, posts = %d: %s", code, posts, out.String())
 	}
 	out.Reset()
-	if code := cli.RunWithDeps(t.Context(), command, &out, &out, deps); code != 1 || posts != 1 {
+	if code := cli.RunWithDeps(t.Context(), command, &out, &out, deps); code != 1 || posts != 2 {
 		t.Fatalf("submit without request ID = %d, posts = %d", code, posts)
+	}
+}
+
+func TestLoginOpensVerificationPage(t *testing.T) {
+	t.Setenv("METRONOME_ACTOR", "")
+	for _, test := range []struct {
+		name       string
+		noBrowser  bool
+		openError  error
+		invalidURI bool
+	}{
+		{name: "default"},
+		{name: "manual", noBrowser: true},
+		{name: "launcher error", openError: errors.New("launcher-diagnostic")},
+		{name: "invalid URI", invalidURI: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			issuer := oidctest.New(t)
+			base := issuer.URL + "/device?tenant=a&x=b%20c"
+			if test.invalidURI {
+				base = "http://example.com/verify"
+			}
+			complete := issuer.URL + "/device?tenant=a&x=b%20c&user_code=EXAMPLE"
+			issuer.Device = func(url.Values) map[string]any {
+				return map[string]any{"device_code": "example-secret-device", "user_code": "EXAMPLE", "verification_uri": base, "verification_uri_complete": complete, "expires_in": 600}
+			}
+			token := oidctest.Sign(t, "RS256", "first", map[string]any{"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "preferred_username": "pat", "sub": "pat-id"})
+			var polls atomic.Int64
+			issuer.Token = func(values url.Values) map[string]any {
+				if values.Get("grant_type") != "refresh_token" {
+					switch polls.Add(1) {
+					case 1:
+						return map[string]any{"error": "authorization_pending"}
+					case 2:
+						return map[string]any{"error": "slow_down"}
+					}
+				}
+				return map[string]any{"access_token": token, "refresh_token": "example-refresh", "expires_in": 3600}
+			}
+			service := api.NewService(api.AuthOptions{
+				Authenticator: oidc.Issuers{issuer.URL: {Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"}}},
+				Config:        api.AuthConfig{Issuer: issuer.URL, Audience: "metronome", ClientID: "example-cli", CLIToken: "access_token"},
+			})
+			mem := store.NewMemory()
+			engine, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), mem, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service.Ready(engine, mem)
+			server := httptest.NewServer(service)
+			defer server.Close()
+
+			var stdout, stderr bytes.Buffer
+			var targets, prompts []string
+			var waits []time.Duration
+			deps := cli.Deps{
+				ConfigDir: t.TempDir(),
+				Getenv:    func(string) string { return "" },
+				Wait: func(_ context.Context, delay time.Duration) error {
+					waits = append(waits, delay)
+					return nil
+				},
+				OpenBrowser: func(target string) error {
+					targets = append(targets, target)
+					prompts = append(prompts, stderr.String())
+					return test.openError
+				},
+			}
+			run := func(want int, args ...string) {
+				t.Helper()
+				stdout.Reset()
+				stderr.Reset()
+				got := cli.RunWithDeps(t.Context(), args, &stdout, &stderr, deps)
+				for _, secret := range []string{token, "example-refresh", "example-secret-device", "launcher-diagnostic"} {
+					if strings.Contains(stdout.String(), secret) || strings.Contains(stderr.String(), secret) {
+						t.Fatal("output leaked credentials or launcher diagnostics")
+					}
+				}
+				if got != want {
+					t.Fatalf("%v = %d, want %d: %s", args, got, want, stderr.String())
+				}
+			}
+			args := []string{"login", "--server", server.URL}
+			if test.noBrowser {
+				args = append(args, "--no-browser")
+			}
+			if test.invalidURI {
+				run(1, args...)
+				if len(targets) != 0 || len(waits) != 0 || !strings.Contains(stderr.String(), "invalid device authorization response") {
+					t.Fatal("invalid verification URI was not rejected before launch and polling")
+				}
+				return
+			}
+			run(0, args...)
+			prompt := "To sign in, open " + base + " and enter code EXAMPLE\nOr open " + complete + "\n"
+			wantStderr := prompt
+			if test.openError != nil {
+				wantStderr += "Could not open a browser; open the link above to continue.\n"
+			}
+			if stderr.String() != wantStderr {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), wantStderr)
+			}
+			wantResult := "signed in to " + server.URL + " as pat\n"
+			if stdout.String() != wantResult {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), wantResult)
+			}
+			if want := []time.Duration{5 * time.Second, 5 * time.Second, 10 * time.Second}; !slices.Equal(waits, want) {
+				t.Fatalf("poll delays = %v, want %v", waits, want)
+			}
+			if test.noBrowser {
+				if len(targets) != 0 {
+					t.Fatal("--no-browser invoked the launcher")
+				}
+				return
+			}
+			if !slices.Equal(targets, []string{base}) || !slices.Equal(prompts, []string{prompt}) {
+				t.Fatal("expected one launch of the exact base URI after printing both instructions")
+			}
+			if test.openError != nil {
+				return
+			}
+			waits = nil
+			run(0, args...)
+			if stdout.String() != wantResult || stderr.Len() != 0 || len(waits) != 0 || len(targets) != 1 {
+				t.Fatal("cached refresh did not sign in without launching or polling")
+			}
+			run(2, "logout", "--server", server.URL, "--no-browser")
+			run(0, "logout", "--server", server.URL)
+			if !strings.Contains(stdout.String(), "signed out") || len(targets) != 1 {
+				t.Fatal("logout did not sign out without launching")
+			}
+		})
 	}
 }
 
@@ -504,7 +703,7 @@ func TestDeviceLoginAndAuthenticatedService(t *testing.T) {
 	defer server.Close()
 	dir := t.TempDir()
 	var waits []time.Duration
-	deps := cli.Deps{ConfigDir: dir, Now: func() time.Time { return now }, Wait: func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }}
+	deps := cli.Deps{ConfigDir: dir, Now: func() time.Time { return now }, Wait: func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }, OpenBrowser: func(string) error { return nil }}
 	run := func(want int, args ...string) string {
 		t.Helper()
 		var out bytes.Buffer

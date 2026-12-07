@@ -19,7 +19,11 @@ import (
 )
 
 type PublishOptions struct {
+	commentClaims                        map[string][]CommentClaim
+	claimLogins                          map[string]string
+	Claim, ClaimLogin, Label             string
 	Project                              Project
+	Repo                                 string
 	Field, Instance, Assignee, StateFile string
 	Mapping                              map[string]string
 }
@@ -34,16 +38,21 @@ func DefaultMapping() map[string]string {
 
 func KnownTransition(name string) bool {
 	switch name {
-	case "planning", "ready", "executing", "awaiting_release", "releasing", "done", "dropped", "claimed", "adopted", "submitted", "pr_open", "in_review", "approved", "merged", "rework", "stalled", "parked", "flagged", "asked", "answered", "ask_timed_out":
+	case "planning", "ready", "executing", "awaiting_release", "releasing", "done", "dropped", "claimed", "adopted", "submitted", "pr_open", "in_review", "approved", "merged", "rework", "stalled", "parked", "flagged", "asked", "answered", "ask_timed_out", flow.TransitionClaimReleased, flow.TransitionHumanReviewNeeded, flow.TransitionSliceDropped:
 		return true
 	}
 	return false
 }
 
+func SliceDropTransition(record flow.Transition) bool {
+	return record.Transition == flow.TransitionSliceDropped || record.Transition == "dropped" && record.SliceID != ""
+}
+
 type publishedIssue struct {
-	Status   string   `json:"status,omitempty"`
-	Assigned string   `json:"assigned,omitempty"`
-	Linked   []string `json:"linked,omitempty"`
+	AdoptedSeq int64    `json:"adopted_seq,omitempty"`
+	Status     string   `json:"status,omitempty"`
+	Assigned   string   `json:"assigned,omitempty"`
+	Linked     []string `json:"linked,omitempty"`
 }
 
 type publishState struct {
@@ -98,8 +107,8 @@ func savePublishState(path string, state publishState) error {
 
 var issueReference = regexp.MustCompile(`^([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)$`)
 
-func (g GH) resolveIssue(ctx context.Context, board *projectBoard, ref string) (*projectIssue, error) {
-	if match := issueReference.FindStringSubmatch(ref); match != nil && !strings.HasSuffix(match[1], "/.") && !strings.HasSuffix(match[1], "/..") {
+func (g GH) resolveIssue(ctx context.Context, board *projectBoard, ref, repo string) (*projectIssue, error) {
+	if match := issueReference.FindStringSubmatch(ref); match != nil && (repo == "" || strings.EqualFold(repo, match[1])) && !strings.HasSuffix(match[1], "/.") && !strings.HasSuffix(match[1], "/..") {
 		for _, issue := range board.Issues {
 			if strings.EqualFold(issue.ref(), ref) {
 				return issue, nil
@@ -118,7 +127,7 @@ func (g GH) resolveIssue(ctx context.Context, board *projectBoard, ref string) (
 	}
 	var found *projectIssue
 	for _, issue := range board.Issues {
-		if issue.ID != "" && bodyRef(issue.Body) == ref {
+		if issue.ID != "" && (repo == "" || strings.EqualFold(repo, issue.Repo)) && bodyRef(issue.Body) == ref {
 			if found != nil {
 				return nil, nil
 			}
@@ -138,6 +147,25 @@ func includesFold(values []string, value string) bool {
 }
 
 func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader, out, notes io.Writer) error {
+	if options.Claim == "" {
+		options.Claim = "label"
+	}
+	if options.Claim != "label" && options.Claim != "comment" {
+		return fmt.Errorf("claim must be label or comment")
+	}
+	if options.Claim == "label" && (options.Project.Owner == "" || options.Project.Number <= 0) {
+		return fmt.Errorf("label claims require a project")
+	}
+	if options.Claim == "comment" {
+		if options.Label == "" {
+			options.Label = "metronome"
+		}
+		if strings.TrimSpace(options.Label) == "" || strings.Contains(options.Label, ",") {
+			return fmt.Errorf("label must be one nonempty label")
+		}
+	}
+	options.commentClaims = map[string][]CommentClaim{}
+	options.claimLogins = map[string]string{}
 	state, err := loadPublishState(options.StateFile)
 	if err != nil {
 		return err
@@ -148,25 +176,26 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 	if options.Mapping == nil {
 		options.Mapping = DefaultMapping()
 	}
-	board, err := g.scanProject(ctx, options.Project, options.Field)
-	if err != nil {
-		return err
-	}
-	for _, target := range options.Mapping {
-		if target != "" && board.Options[target] == "" {
-			return fmt.Errorf("project field lacks option %q", target)
-		}
-	}
-	if options.Assignee == "" {
-		data, err := g.call(ctx, options.Project.Owner, "api", "user", "--jq", ".login")
+	var board projectBoard
+	if options.Claim == "label" {
+		board, err = g.scanProject(ctx, options.Project, options.Field)
 		if err != nil {
-			return fmt.Errorf("could not read the signed-in login (give --assignee LOGIN; required with a GitHub App): %w", err)
+			return err
 		}
-		options.Assignee = strings.TrimSpace(string(data))
+		for _, target := range options.Mapping {
+			if target != "" && board.Options[target] == "" {
+				return fmt.Errorf("project field lacks option %q", target)
+			}
+		}
 		if options.Assignee == "" {
-			return fmt.Errorf("gh returned no login")
+			login, err := g.Login(ctx, options.Project.Owner)
+			if err != nil {
+				return fmt.Errorf("could not read the signed-in login (give --assignee LOGIN; required with a GitHub App): %w", err)
+			}
+			options.Assignee = login
 		}
 	}
+	resolver := &commentIssueResolver{}
 	created := map[string]bool{}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -186,19 +215,36 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 		if record.Seq > 0 && (record.Seq < state.Seq || record.Seq == state.Seq && slices.Contains(state.Completed, key)) {
 			continue
 		}
-		issue, err := g.resolveIssue(ctx, &board, record.Ref)
+		actionable := true
+		var issue *projectIssue
+		var err error
+		if SliceDropTransition(record) {
+			actionable = false
+		} else if options.Claim == "comment" {
+			actionable = record.Transition == "claimed" || record.Transition == "adopted" || record.Transition == "done" || record.Transition == "dropped" || record.Transition == flow.TransitionClaimReleased || record.PR != nil && record.PR.Number > 0
+			if actionable {
+				issue, err = g.resolveCommentIssueCached(ctx, options, record.Ref, resolver)
+			}
+		} else {
+			issue, err = g.resolveIssue(ctx, &board, record.Ref, options.Repo)
+		}
 		if err != nil {
 			return err
 		}
-		if issue == nil {
-			fmt.Fprintf(notes, "%s: no unique project issue; skipped\n", record.Ref)
+		if SliceDropTransition(record) {
+		} else if issue == nil {
+			if options.Claim != "comment" {
+				fmt.Fprintf(notes, "%s: no unique project issue; skipped\n", record.Ref)
+			} else if actionable {
+				fmt.Fprintf(notes, "%s: no unique source issue; skipped\n", record.Ref)
+			}
 		} else if issue.IsPullRequest {
 			fmt.Fprintf(notes, "%s: pull request, not a source issue; skipped\n", record.Ref)
 		} else {
 			ref := strings.ToLower(issue.ref())
 			entry := state.Issues[ref]
-			if entry == nil {
-				entry = &publishedIssue{}
+			if entry == nil || record.AdoptedSeq > 0 && record.AdoptedSeq != entry.AdoptedSeq {
+				entry = &publishedIssue{AdoptedSeq: record.AdoptedSeq}
 				state.Issues[ref] = entry
 			}
 			if err := g.publishRecord(ctx, options, board, issue, entry, record, created, save, out, notes); err != nil {
@@ -222,7 +268,7 @@ func (g GH) Publish(ctx context.Context, options PublishOptions, input io.Reader
 func (g GH) publishRecord(ctx context.Context, options PublishOptions, board projectBoard, issue *projectIssue, entry *publishedIssue, record flow.Transition, created map[string]bool, save func() error, out, notes io.Writer) error {
 	endpoint := issue.endpoint()
 	label := claimPrefix + options.Instance
-	if record.Transition == "claimed" || record.Transition == "adopted" {
+	if options.Claim != "comment" && (record.Transition == "claimed" || record.Transition == "adopted") {
 		if !includesFold(issue.Labels, label) {
 			if !created[issue.Repo] {
 				if _, err := g.call(ctx, issue.Repo, "label", "create", label, "--repo", issue.Repo, "--force", "--color", "BFDADC", "--description", "Claimed by Metronome instance "+options.Instance); err != nil {
@@ -247,6 +293,11 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 			}
 		}
 	}
+	if options.Claim == "comment" {
+		if err := g.publishClaimComment(ctx, options, issue, record, out); err != nil {
+			return err
+		}
+	}
 	if record.PR != nil && record.PR.Number > 0 {
 		pr := fmt.Sprintf("%s#%d", record.PR.Repo, record.PR.Number)
 		if !slices.Contains(entry.Linked, pr) {
@@ -267,6 +318,9 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 				return err
 			}
 		}
+	}
+	if options.Claim == "comment" {
+		return nil
 	}
 	if target := options.Mapping[record.Transition]; target != "" {
 		switch {
@@ -294,7 +348,7 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 		issue.State = "closed"
 		fmt.Fprintf(out, "closed %s\n", issue.ref())
 	}
-	if record.Transition == "done" || record.Transition == "dropped" {
+	if record.Transition == "done" || record.Transition == "dropped" || record.Transition == flow.TransitionClaimReleased {
 		if includesFold(issue.Labels, label) {
 			if _, err := g.call(ctx, issue.Repo, "api", "-X", "DELETE", endpoint+"/labels/"+url.PathEscape(label)); err != nil {
 				return err
@@ -307,6 +361,7 @@ func (g GH) publishRecord(ctx context.Context, options PublishOptions, board pro
 			}
 			issue.Assignees = slices.DeleteFunc(issue.Assignees, func(value string) bool { return strings.EqualFold(value, entry.Assigned) })
 		}
+		entry.Assigned = ""
 	}
 	return nil
 }

@@ -19,6 +19,10 @@ func workstreamPath(name string) string {
 	return "/v1/workstreams/" + url.PathEscape(name)
 }
 
+func dispatcherPath(ws, name string) string {
+	return workstreamPath(ws) + "/dispatchers/" + url.PathEscape(name)
+}
+
 func (a *app) workstreamOwners(ctx context.Context, args []string) error {
 	if len(args) == 2 && args[0] == "list" {
 		var result api.OwnersResponse
@@ -34,6 +38,79 @@ func (a *app) workstreamOwners(ctx context.Context, args []string) error {
 		return a.post(ctx, workstreamPath(args[1])+"/owners/"+args[0], api.OwnerRequest{Actor: args[2]})
 	}
 	return usagef("usage: workstream owners list|add|remove WORKSTREAM [ACTOR]")
+}
+
+func (a *app) workstreamCollaborators(ctx context.Context, args []string) error {
+	if len(args) == 2 && args[0] == "list" {
+		var result api.CollaboratorsResponse
+		if err := a.client.Get(ctx, workstreamPath(args[1])+"/collaborators", &result); err != nil {
+			return err
+		}
+		for _, owner := range result.Collaborators {
+			fmt.Fprintln(a.out, owner)
+		}
+		return nil
+	}
+	if len(args) == 3 && (args[0] == "add" || args[0] == "remove") {
+		return a.post(ctx, workstreamPath(args[1])+"/collaborators/"+args[0], api.OwnerRequest{Actor: args[2]})
+	}
+	return usagef("usage: workstream collaborators list|add|remove WORKSTREAM [ACTOR]")
+}
+
+func (a *app) workstreamMembers(ctx context.Context, args []string) error {
+	if len(args) == 2 && args[0] == "list" {
+		var result api.MembersResponse
+		if err := a.client.Get(ctx, workstreamPath(args[1])+"/members", &result); err != nil {
+			return err
+		}
+		for _, member := range result.Members {
+			fmt.Fprintln(a.out, memberText(member))
+		}
+		return nil
+	}
+	if len(args) == 3 && (args[0] == "add" || args[0] == "remove") {
+		return a.post(ctx, workstreamPath(args[1])+"/members/"+args[0], api.OwnerRequest{Actor: args[2]})
+	}
+	return usagef("usage: workstream members list|add|remove WORKSTREAM [ACTOR]")
+}
+
+func memberText(member flow.MemberView) string {
+	if member.Active {
+		return member.Actor
+	}
+	return fmt.Sprintf("%s (inactive: %s)", member.Actor, member.Reason)
+}
+
+func (a *app) workstreamShow(ctx context.Context, args []string) error {
+	fs := newFlags("workstream show")
+	asJSON := fs.Bool("json", false, "")
+	if err := parse(fs, args, 1); err != nil {
+		return err
+	}
+	var views []flow.WorkstreamView
+	if err := a.client.Get(ctx, "/v1/workstreams?archived=true", &views); err != nil {
+		return err
+	}
+	for _, view := range views {
+		if view.Name != fs.Arg(0) {
+			continue
+		}
+		if *asJSON {
+			return writeJSON(a.out, view)
+		}
+		if view.Archived {
+			fmt.Fprintln(a.out, "Archived (read-only)")
+		}
+		fmt.Fprintf(a.out, "Workstream: %s\nOwners: %s\n", view.Name, dash(strings.Join(view.Owners, ", ")))
+		members := make([]string, 0, len(view.Members))
+		for _, member := range view.Members {
+			members = append(members, memberText(member))
+		}
+		fmt.Fprintf(a.out, "Collaborators: %s\n", dash(strings.Join(view.Collaborators, ", ")))
+		fmt.Fprintf(a.out, "Members: %s\n", dash(strings.Join(members, ", ")))
+		return nil
+	}
+	return &flow.Error{Code: flow.CodeNotFound, Message: fmt.Sprintf("unknown workstream %q", fs.Arg(0))}
 }
 
 func loopFlag[T any](fs *flag.FlagSet, bind func(string, T, string) *T, name string) func() *T {
@@ -60,6 +137,11 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 	collection := kind + "s"
 	fs := newFlags(kind + " " + action)
 	switch action {
+	case "adopt":
+		if kind != "source" {
+			return usagef("only stored sources support adoption")
+		}
+		return a.adoptSource(ctx, fs, args)
 	case "list":
 		asJSON := fs.Bool("json", false, "")
 		if err := parse(fs, args, 1); err != nil {
@@ -71,6 +153,11 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 			return err
 		}
 		return a.post(ctx, workstreamPath(fs.Arg(0))+"/"+collection+"/"+url.PathEscape(fs.Arg(1))+"/remove", nil)
+	case "pause", "resume", "status":
+		if kind == "dispatcher" {
+			return a.dispatcherStatusCommand(ctx, action, fs, args)
+		}
+		return usagef("usage: %s add|set|list|remove WORKSTREAM [NAME]", kind)
 	case "add", "set":
 	default:
 		return usagef("usage: %s add|set|list|remove WORKSTREAM [NAME]", kind)
@@ -151,10 +238,85 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 	return a.post(ctx, path, spec)
 }
 
+func (a *app) adoptSource(ctx context.Context, fs *flag.FlagSet, args []string) error {
+	dryRun := fs.Bool("dry-run", false, "")
+	asJSON := fs.Bool("json", false, "")
+	pos, err := positionalArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 3 {
+		return usagef("usage: source adopt WORKSTREAM NAME [--dry-run] [--json] REF...")
+	}
+	path := workstreamPath(pos[0]) + "/sources/" + url.PathEscape(pos[1]) + "/adopt"
+	var result flow.SourceAdoptResult
+	if err := a.client.Post(ctx, path, "", api.SourceAdoptRequest{Refs: pos[2:], DryRun: *dryRun}, &result); err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(a.out, result)
+	}
+	for _, move := range result.Moves {
+		action := "adopted"
+		if result.DryRun {
+			action = "would adopt"
+		}
+		if move.Unchanged {
+			action = "unchanged"
+		}
+		from := move.FromSource
+		if from == "" {
+			from = "legacy"
+		}
+		if move.FromTargetID != "" {
+			from += "/" + move.FromTargetID
+		}
+		to := move.Source
+		if move.SourceTargetID != "" {
+			to += "/" + move.SourceTargetID
+		}
+		fmt.Fprintf(a.out, "%s %s (%s): %s -> %s\n", action, move.Ref, move.ItemID, from, to)
+	}
+	return nil
+}
+
+func (a *app) dispatcherStatusCommand(ctx context.Context, action string, fs *flag.FlagSet, args []string) error {
+	asJSON := fs.Bool("json", false, "")
+	if err := parse(fs, args, 2); err != nil {
+		return err
+	}
+	ws, name := fs.Arg(0), fs.Arg(1)
+	if !flow.ValidWorkstreamName(ws) || !flow.ValidWorkstreamName(name) {
+		return usagef("invalid workstream or dispatcher name")
+	}
+	path := dispatcherPath(ws, name)
+	if action != "status" {
+		if err := a.client.Post(ctx, path+"/"+action, a.requestID, struct{}{}, nil); err != nil {
+			return err
+		}
+	}
+	var status flow.DispatcherStatus
+	if err := a.client.Get(ctx, path+"/status", &status); err != nil {
+		if action == "resume" && flow.CodeOf(err) == flow.CodeNotFound {
+			if *asJSON {
+				return writeJSON(a.out, nil)
+			}
+			_, err := fmt.Fprintln(a.out, "dispatcher resumed; no current definition")
+			return err
+		}
+		return err
+	}
+	if *asJSON {
+		return writeJSON(a.out, status)
+	}
+	_, err := fmt.Fprintf(a.out, "paused: %t\nopen runs: %d\ndrained: %t\n", status.Paused, status.OpenRuns, status.Drained)
+	return err
+}
+
 func (a *app) listLoops(ctx context.Context, path, kind string, asJSON bool) error {
 	tw := tabwriter.NewWriter(a.out, 0, 2, 2, ' ', 0)
 	if kind == "source" {
-		var views []flow.StoredSource
+		var views []api.SourceView
 		if err := a.client.Get(ctx, path, &views); err != nil {
 			return err
 		}
@@ -166,7 +328,7 @@ func (a *app) listLoops(ctx context.Context, path, kind string, asJSON bool) err
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.Name, v.Command, loopParamsText(v.Params), v.Every)
 		}
 	} else {
-		var views []flow.StoredDispatcher
+		var views []api.DispatcherView
 		if err := a.client.Get(ctx, path, &views); err != nil {
 			return err
 		}

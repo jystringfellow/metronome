@@ -18,6 +18,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
@@ -40,6 +41,7 @@ func (a *app) manage(ctx context.Context, args []string) error {
 	fs := newFlags("manage")
 	ws := fs.String("workstream", "", "")
 	owner := fs.String("github-owner", "", "")
+	permissions := fs.String("github-permissions", "", "")
 	force := fs.Bool("force", false, "")
 	if err := parse(fs, args[:separator], 0); err != nil {
 		return err
@@ -50,10 +52,13 @@ func (a *app) manage(ctx context.Context, args []string) error {
 	if *owner != "" && !githubapp.ValidOwner(*owner) {
 		return usagef("invalid --github-owner")
 	}
+	if !instance.ValidGitHubPermissions(*permissions) {
+		return usagef("invalid --github-permissions; use read or write")
+	}
 	if a.requestID != "" {
 		return usagef("manage does not accept --request-id")
 	}
-	return a.managerOnce(ctx, *ws, *owner, args[separator+1:], func(board api.Board) error {
+	return a.managerOnce(ctx, *ws, *owner, *permissions, args[separator+1:], func(board api.Board) error {
 		if *force {
 			return nil
 		}
@@ -66,7 +71,7 @@ func (a *app) manage(ctx context.Context, args []string) error {
 	})
 }
 
-func (a *app) managerOnce(ctx context.Context, ws, owner string, args []string, refuse func(api.Board) error) error {
+func (a *app) managerOnce(ctx context.Context, ws, owner, permissions string, args []string, refuse func(api.Board) error) error {
 	var board api.Board
 	if err := a.client.Get(ctx, "/v1/board?workstream="+url.QueryEscape(ws), &board); err != nil {
 		return err
@@ -102,7 +107,7 @@ func (a *app) managerOnce(ctx context.Context, ws, owner string, args []string, 
 
 	var stdout bytes.Buffer
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Env, err = a.childEnv(ctx, owner, args, "METRONOME_WORKSTREAM="+ws, "METRONOME_CONTEXT="+file.Name())
+	cmd.Env, err = a.childEnv(ctx, owner, githubKind(permissions), args, "METRONOME_WORKSTREAM="+ws, "METRONOME_CONTEXT="+file.Name())
 	if err != nil {
 		return err
 	}

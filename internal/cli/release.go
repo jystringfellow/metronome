@@ -53,6 +53,7 @@ func (a *app) claimRelease(ctx context.Context, runner, ws, item string, assigne
 
 func writeReleaseText(w io.Writer, p releaseBrief) error {
 	var text strings.Builder
+	writeCriteriaMetadata(&text, p.Item.CriteriaMetadata)
 	fmt.Fprintf(&text, "run %s claimed item %s for release; lease until %s\n", p.Claim.RunID, p.Item.ID, p.Claim.LeaseUntil.Local().Format("3:04PM"))
 	fmt.Fprintf(&text, "workstream: %s\nowner: %s\ntier: %d\n", p.Claim.Workstream, sourceMetadata(p.Item.Owner), p.Item.Tier)
 	if p.Claim.RunAs != "" {
@@ -70,6 +71,10 @@ func writeReleaseText(w io.Writer, p releaseBrief) error {
 	quote(p.Item.Ref + " " + p.Item.Title)
 	fmt.Fprintln(&text, "intent:")
 	quote(p.Item.Intent)
+	if p.Item.Details != "" {
+		fmt.Fprintln(&text, "details:")
+		quote(p.Item.Details)
+	}
 	fmt.Fprintln(&text, "criteria:")
 	for _, criterion := range p.Item.Criteria {
 		quote(criterion)

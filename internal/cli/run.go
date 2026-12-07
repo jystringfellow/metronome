@@ -48,7 +48,12 @@ type runOptions struct {
 }
 
 type runResult struct {
-	branch, action string
+	branch, action                                    string
+	stderr, remoteState, remoteReason                 string
+	leftOpen                                          bool
+	stoppedByServer, childExitedZero, supersededClose bool
+	closedReason                                      string
+	wrapperErr                                        error
 }
 
 func (options *runOptions) flags(fs *flag.FlagSet) {
@@ -91,9 +96,6 @@ func (a *app) parseRun(fs *flag.FlagSet, options *runOptions, args []string) err
 	if options.stage != "execute" && options.stage != "plan" && options.stage != "release" {
 		return usagef("--stage must be execute, plan or release")
 	}
-	if options.remote && options.stage == "release" {
-		return usagef("--remote is not supported with --stage release")
-	}
 	if !options.openPR && (set["pr-base"] || set["draft"]) {
 		return usagef("--pr-base and --draft require --open-pr")
 	}
@@ -134,26 +136,88 @@ func (a *app) runClaim(ctx context.Context, b brief, options runOptions) (runRes
 	return result, err
 }
 
-func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, result *runResult) (runErr error) {
-	runner, every, poll, args := options.runner, options.every, options.poll, options.args
-	runID := b.Claim.RunID
-	started := false
+func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, options runOptions) (result runResult, runErr error) {
+	if serviceStopping(ctx) {
+		return runResult{leftOpen: true}, nil
+	}
+	path := "/v1/runs/" + record.RunID
+	runBrief := brief{resumed: true}
+	var plan api.PlanningBrief
+	var release api.ReleaseBrief
+	var destination any = &runBrief.Brief
+	switch record.Stage {
+	case "plan":
+		destination = &plan
+	case "release":
+		destination = &release
+	}
+	if err := a.client.Get(ctx, path+"/brief", destination); err != nil {
+		if serviceStopping(ctx) && errors.Is(err, ctx.Err()) {
+			return runResult{leftOpen: true}, nil
+		}
+		return result, err
+	}
+	switch record.Stage {
+	case "plan":
+		runBrief.Brief = api.PlanBriefClaim(plan.Claim).WithPlan(plan)
+	case "release":
+		runBrief.Brief = api.ReleaseBriefClaim(release.Claim).WithRelease(release)
+	}
+	files, env, cleanup, err := a.prepareRun(runBrief, options)
+	if err != nil {
+		return result, err
+	}
+	defer cleanup()
+	defer a.finishRunPR(ctx, runBrief, options, files, &result, &runErr)
+	note := "resumed polling remote task " + record.Task + " after service restart"
+	task := remoteTask{Task: record.Task, Status: record.Status}
+	var renewed flow.Result
+	if err := a.client.Post(ctx, path+"/heartbeat", "", api.ReportRequest{Note: note}, &renewed); err != nil {
+		if serviceStopping(ctx) && errors.Is(err, ctx.Err()) {
+			result.leftOpen = true
+			return result, nil
+		}
+		if flow.CodeOf(err) == flow.CodeConflict {
+			return result, a.remoteAlreadyClosed(ctx, runBrief, options.runner, task.displayRef(), "", renewal{until: record.LeaseUntil}, err)
+		}
+		return result, err
+	}
+	var outputMu sync.Mutex
+	a.out, a.errOut = guardedOutput(&outputMu, a.out), guardedOutput(&outputMu, a.errOut)
+	fmt.Fprintln(a.errOut, "metronome run: "+note)
+	monitor := a.startRenewal(ctx, record.RunID, options.every, heartbeatDeadline(renewed, record.LeaseUntil), true)
+	runErr = a.finishRemoteTask(ctx, runBrief, options.runner, files.branch, env, options.poll, nil, task, true, remoteOutcome{}, monitor, &result)
+	return result, runErr
+}
+
+type runFiles struct {
+	dir, branch string
+	summary     *os.File
+}
+
+func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _ func(), err error) {
+	var files runFiles
+	if err := b.writeText(a.errOut); err != nil {
+		return files, nil, nil, err
+	}
+	temp, err := os.MkdirTemp("", "metronome-run-")
+	if err != nil {
+		return files, nil, nil, err
+	}
+	cleanup := func() {
+		if files.summary != nil {
+			files.summary.Close()
+		}
+		os.RemoveAll(temp)
+	}
 	defer func() {
-		if !started {
-			a.closeRun(ctx, runID, "", "command could not be started")
+		if err != nil {
+			cleanup()
 		}
 	}()
-	if err := b.writeText(a.errOut); err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp("", "metronome-run-")
+	dir, err := filepath.Abs(temp)
 	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	dir, err = filepath.Abs(dir)
-	if err != nil {
-		return err
+		return files, nil, nil, err
 	}
 	briefPath, branchPath := filepath.Join(dir, "brief.json"), filepath.Join(dir, "branch")
 	if b.Plan != nil {
@@ -164,37 +228,36 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	repliesPath := filepath.Join(dir, "replies.json")
 	if b.Plan == nil && b.Release == nil {
 		if err := os.WriteFile(repliesPath, nil, 0600); err != nil {
-			return err
+			return files, nil, nil, err
 		}
 	}
 	var data bytes.Buffer
 	if err := writeJSON(&data, b); err != nil {
-		return err
+		return files, nil, nil, err
 	}
 	if err := os.WriteFile(briefPath, data.Bytes(), 0o600); err != nil {
-		return err
+		return files, nil, nil, err
 	}
 	if err := os.WriteFile(branchPath, nil, 0o600); err != nil {
-		return err
+		return files, nil, nil, err
 	}
-	cmd := runnerCommand(args[0], args[1:]...)
-	cmd.Env = append(withoutMetronomeCredentials(githubapp.WithoutAppSettings(os.Environ())),
-		"METRONOME_RUN_ID="+runID,
+	files.dir, files.branch = dir, branchPath
+	env := append(withoutMetronomeCredentials(githubapp.WithoutAppSettings(a.secretFileEnv(a.withAmbientGitHub(a.inheritedEnviron())))),
+		"METRONOME_RUN_ID="+b.Claim.RunID,
 		"METRONOME_RUN_AS="+b.Claim.RunAs,
 		"METRONOME_SLICE_ID="+b.Claim.SliceID,
-		"METRONOME_RUNNER="+runner,
+		"METRONOME_RUNNER="+options.runner,
 		"METRONOME_BRIEF="+briefPath,
 		"METRONOME_BRANCH_FILE="+branchPath,
 		"METRONOME_REPLIES_FILE="+repliesPath,
 		"METRONOME_URL="+a.runnerURL(),
 		"METRONOME_ACTOR="+a.client.Actor,
 	)
-	cmd.Env = withLoopEnv(cmd.Env, options.env)
-	passRunToken := b.runToken != "" && oidc.SecureURL(a.runnerURL())
-	if passRunToken {
-		cmd.Env = append(cmd.Env, "METRONOME_RUN_TOKEN="+b.runToken)
+	env = withLoopEnv(env, options.env)
+	if b.runToken != "" && oidc.SecureURL(a.runnerURL()) {
+		env = append(env, "METRONOME_RUN_TOKEN="+b.runToken)
 	}
-	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+	env = slices.DeleteFunc(env, func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
 		case "METRONOME_SUMMARY_FILE", "METRONOME_STAGE", "METRONOME_ITEM_ID", "METRONOME_PLAN_FILE", "METRONOME_RELEASE_FILE":
@@ -206,26 +269,47 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		}
 	})
 	if b.Plan != nil {
-		cmd.Env = append(cmd.Env, "METRONOME_STAGE=plan", "METRONOME_ITEM_ID="+b.Claim.ItemID, "METRONOME_PLAN_FILE="+branchPath)
+		env = append(env, "METRONOME_STAGE=plan", "METRONOME_ITEM_ID="+b.Claim.ItemID, "METRONOME_PLAN_FILE="+branchPath)
 	} else if b.Release != nil {
-		cmd.Env = append(cmd.Env, "METRONOME_STAGE=release", "METRONOME_ITEM_ID="+b.Claim.ItemID, "METRONOME_RELEASE_FILE="+branchPath)
+		env = append(env, "METRONOME_STAGE=release", "METRONOME_ITEM_ID="+b.Claim.ItemID, "METRONOME_RELEASE_FILE="+branchPath)
 	} else {
-		summary, err := os.OpenFile(filepath.Join(dir, "summary"), os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0600)
+		files.summary, err = os.OpenFile(filepath.Join(dir, "summary"), os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0600)
 		if err != nil {
-			return err
+			return files, nil, nil, err
 		}
-		defer summary.Close()
-		cmd.Env = append(cmd.Env, "METRONOME_SUMMARY_FILE="+summary.Name())
-		defer func() {
-			if options.openPR && result.branch != "" {
-				if err := a.openSubmittedPR(ctx, b, result.branch, summary, options); err != nil {
-					fmt.Fprintf(a.errOut, "metronome run: submitted %s on %s, but could not open a PR: %s; open one for branch %s in %s\n", runID, result.branch, a.redact(err.Error()), result.branch, b.Slice.Repo)
-					runErr = exitStatus(1)
-				}
-			}
-		}()
-		cmd.Env = append(cmd.Env, "METRONOME_STAGE=execute", "METRONOME_ITEM_ID="+b.Item.ID)
+		env = append(env, "METRONOME_SUMMARY_FILE="+files.summary.Name(), "METRONOME_STAGE=execute", "METRONOME_ITEM_ID="+b.Item.ID)
 	}
+	return files, a.extendChildEnv(env), cleanup, nil
+}
+
+func (a *app) finishRunPR(ctx context.Context, b brief, options runOptions, files runFiles, result *runResult, runErr *error) {
+	if !result.stoppedByServer && files.summary != nil && options.openPR && result.branch != "" {
+		if err := a.openSubmittedPR(ctx, b, result.branch, files.summary, options); err != nil {
+			fmt.Fprintf(a.errOut, "metronome run: submitted %s on %s, but could not open a PR: %s; open one for branch %s in %s\n", b.Claim.RunID, result.branch, a.redact(err.Error()), prHead(b, result.branch), b.Slice.Repo)
+			*runErr = exitStatus(1)
+		}
+	}
+}
+
+func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, result *runResult) (runErr error) {
+	runner, every, poll, args := options.runner, options.every, options.poll, options.args
+	runID := b.Claim.RunID
+	started := false
+	defer func() {
+		if !started {
+			a.closeRun(ctx, runID, "", "command could not be started")
+		}
+	}()
+	files, env, cleanup, err := a.prepareRun(b, options)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	defer a.finishRunPR(ctx, b, options, files, result, &runErr)
+	branchPath := files.branch
+	cmd := runnerCommand(args[0], args[1:]...)
+	cmd.Env = env
+	passRunToken := b.runToken != "" && oidc.SecureURL(a.runnerURL())
 	var outputMu sync.Mutex
 	a.out, a.errOut = guardedOutput(&outputMu, a.out), guardedOutput(&outputMu, a.errOut)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, a.out, a.errOut
@@ -234,17 +318,22 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		stderr := &runTokenOutput{out: a.errOut, token: b.runToken}
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 		defer func() {
-			if err := errors.Join(stdout.flush(), stderr.flush()); err != nil && runErr == nil {
-				runErr = err
+			if err := errors.Join(stdout.flush(), stderr.flush()); err != nil {
+				result.wrapperErr = errors.Join(result.wrapperErr, err)
+				if runErr == nil {
+					runErr = err
+				}
 			}
 		}()
 	}
 	remoteErrOut := cmd.Stderr
 	var childStderr *prefixedOutput
+	var tail *stderrTail
 	if a.group {
 		// Keep child fragments separate from renewal and close diagnostics.
 		childStderr = &prefixedOutput{writer: cmd.Stderr}
-		cmd.Stderr = childStderr
+		tail = &stderrTail{token: b.runToken}
+		cmd.Stderr = io.MultiWriter(childStderr, tail)
 	}
 	var submitOutput remoteOutput
 	if poll > 0 {
@@ -262,14 +351,35 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		startInOwnGroup(cmd)
 	}
 	terminal := !a.group && a.terminal()
+	var output commandOutput
+	if poll == 0 {
+		if err := output.prepare(cmd); err != nil {
+			return err
+		}
+	}
 	if err := cmd.Start(); err != nil {
+		output.closeWriters()
+		_, _ = output.finish()
 		return err
 	}
 	started = true
+	output.closeWriters()
 	monitor := a.startRenewal(ctx, runID, every, b.Claim.LeaseUntil, poll > 0)
-	code := a.waitCommand(ctx, cmd, signals, terminal)
+	var outcome commandOutcome
+	if poll > 0 {
+		outcome.code = a.waitCommand(ctx, cmd, signals, terminal)
+	} else {
+		outcome = a.waitLocalCommand(ctx, cmd, signals, terminal, monitor.serverStop)
+		forced, outputErr := output.finish()
+		result.wrapperErr = errors.Join(outcome.err, outputErr)
+		if forced && !outcome.stopped {
+			fmt.Fprintf(a.errOut, "metronome run: run %s output drain timed out; closed inherited output pipes\n", runID)
+		}
+	}
+	code := outcome.code
 	if childStderr != nil {
 		if err := childStderr.flush(); err != nil {
+			result.wrapperErr = errors.Join(result.wrapperErr, err)
 			defer func() {
 				if runErr == nil {
 					runErr = err
@@ -277,15 +387,41 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 			}()
 		}
 	}
+	if !outcome.stopped && tail != nil && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() > 0 && ctx.Err() == nil {
+		result.stderr = tail.finish()
+	}
 	if a.group && ctx.Err() != nil && code == 0 {
 		code = 128 + int(syscall.SIGTERM)
 	}
 	if poll > 0 {
 		remote := *a
 		remote.errOut = remoteErrOut
-		return remote.finishRemote(ctx, b, runner, branchPath, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
+		return remote.finishRemote(ctx, b, runner, files, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
 	}
+	result.childExitedZero = code == 0 && outcome.err == nil
 	lease := monitor.stop()
+	result.closedReason = lease.reason
+	if outcome.stopped {
+		result.stoppedByServer = true
+		if code != 0 {
+			return exitStatus(code)
+		}
+		return result.wrapperErr
+	}
+	if outputErr := result.wrapperErr; outputErr != nil {
+		defer func() {
+			if runErr == nil {
+				runErr = outputErr
+			}
+		}()
+	}
+	// Artifact and output failures must never qualify as a clean superseded exit.
+	if result.childExitedZero {
+		result.wrapperErr = errors.Join(result.wrapperErr, validateRunArtifacts(b, branchPath, filepath.Join(files.dir, "replies.json"), a))
+	}
+	if lease.closed && neutralServerCloseReason(lease.reason) && result.wrapperErr == nil {
+		result.supersededClose = true
+	}
 	if !lease.closed {
 		var branch, reason string
 		if code == 0 {
@@ -307,11 +443,12 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		} else {
 			reason = exitStatus(code).Error()
 		}
-		if err := a.closeAfterExit(ctx, b, runner, branch, reason, lease.until, signals, result, repliesPath); err != nil && code == 0 {
+		if err := a.closeAfterExit(ctx, b, runner, branch, reason, lease.until, signals, result, "", filepath.Join(files.dir, "replies.json")); err != nil && code == 0 {
 			code = 1
 		}
 	} else if (b.Plan != nil || b.Release != nil) && code == 0 {
-		if err := a.remoteAlreadyClosed(ctx, b, runner, "", branchPath, lease); err != nil {
+		if err := a.remoteAlreadyClosed(ctx, b, runner, "", branchPath, lease, nil); err != nil {
+			result.wrapperErr = errors.Join(result.wrapperErr, err)
 			code = 1
 		}
 	}
@@ -402,22 +539,27 @@ func (a *app) waitCommand(ctx context.Context, cmd *exec.Cmd, signals <-chan os.
 
 type renewal struct {
 	closed  bool
+	reason  string
 	expired bool
 	until   time.Time
 }
 
 type leaseMonitor struct {
-	done   chan struct{}
-	cancel context.CancelFunc
-	result renewal
+	done       chan struct{}
+	serverStop chan struct{}
+	cancel     context.CancelFunc
+	result     renewal
 }
 
 func (a *app) startRenewal(ctx context.Context, runID string, every time.Duration, until time.Time, remote bool) *leaseMonitor {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	monitor := &leaseMonitor{done: make(chan struct{}), cancel: cancel}
+	monitor := &leaseMonitor{done: make(chan struct{}), serverStop: make(chan struct{}), cancel: cancel}
 	go func() {
 		defer close(monitor.done)
 		monitor.result = a.renew(ctx, runID, every, until, remote)
+		if !remote && serverStopReason(monitor.result.reason) {
+			close(monitor.serverStop)
+		}
 	}()
 	return monitor
 }
@@ -444,6 +586,7 @@ func heartbeatDeadline(result flow.Result, previous time.Time) time.Time {
 }
 
 func (a *app) renew(ctx context.Context, runID string, every time.Duration, leaseUntil time.Time, remote bool) renewal {
+	var lastCriteriaRevision int64
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	var expiry <-chan time.Time
@@ -476,12 +619,18 @@ func (a *app) renew(ctx context.Context, runID string, every time.Duration, leas
 			}
 			if flow.CodeOf(err) == flow.CodeConflict {
 				fmt.Fprintf(a.errOut, "metronome run: run %s is closed; stopped renewing: %v\n", runID, err)
-				return renewal{closed: true, until: leaseUntil}
+				return renewal{closed: true, reason: heartbeatCloseReason(err, runID), until: leaseUntil}
 			}
 			if err != nil && ctx.Err() == nil {
 				fmt.Fprintf(a.errOut, "metronome run: renew %s: %v\n", runID, err)
 			}
 			if err == nil {
+				if result.CriteriaRevision != nil && *result.CriteriaRevision > lastCriteriaRevision {
+					for _, note := range result.Notes {
+						fmt.Fprintln(a.errOut, "metronome run: "+note)
+					}
+					lastCriteriaRevision = *result.CriteriaRevision
+				}
 				leaseUntil = heartbeatDeadline(result, leaseUntil)
 				if remote {
 					deadline.Reset(leaseUntil.Add(closeLeaseGrace).Sub(a.now()))
@@ -538,18 +687,37 @@ func newRunClose(runID, branch, reason string) runClose {
 func (a *app) closeAttempt(ctx context.Context, close runClose, requestID string) error {
 	ctx, cancel := context.WithTimeout(ctx, closeAttemptTimeout)
 	defer cancel()
-	err := a.client.Post(ctx, "/v1/runs/"+close.runID+"/"+close.action, requestID, close.body, nil)
+	var result flow.Result
+	var response any
+	if close.action == "propose" || close.action == "submit" {
+		response = &result
+	}
+	err := a.client.Post(ctx, "/v1/runs/"+close.runID+"/"+close.action, requestID, close.body, response)
 	if err == nil {
-		fmt.Fprintln(a.errOut, "metronome run: "+close.message)
+		if close.action == "submit" {
+			for _, note := range result.Notes {
+				fmt.Fprintln(a.errOut, "metronome run: "+note)
+			}
+		}
+		message := close.message
+		if planApprovedAutomatically(result) {
+			message += " (approved automatically by the workstream's plan gate)"
+		}
+		fmt.Fprintln(a.errOut, "metronome run: "+message)
 	}
 	return err
 }
 
-func (a *app) reportCloseError(close runClose, err error) error {
-	if flow.CodeOf(err) == flow.CodeConflict {
-		fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to %s): %v\n", close.runID, close.wanted, err)
-		return nil
+func planApprovedAutomatically(result flow.Result) bool {
+	for _, event := range result.Events {
+		if event.Type == flow.EvPlanAutoApproved {
+			return true
+		}
 	}
+	return false
+}
+
+func (a *app) reportCloseError(close runClose, err error) error {
 	if err != nil {
 		fmt.Fprintf(a.errOut, "metronome run: could not %s run %s: %v\n", close.action, close.target, err)
 	}
@@ -584,7 +752,7 @@ func readReplies(path string) ([]flow.ReviewReply, error) {
 	return replies, nil
 }
 
-func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reason string, leaseUntil time.Time, signals <-chan os.Signal, result *runResult, replyPaths ...string) error {
+func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reason string, leaseUntil time.Time, signals <-chan os.Signal, result *runResult, remoteRef string, replyPaths ...string) error {
 	if !a.group {
 		select {
 		case <-signals:
@@ -615,7 +783,14 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			report, err := readReleaseReport(branch)
 			if err != nil {
 				replyErr = err
+				const note = "invalid release report in $METRONOME_RELEASE_FILE"
 				fmt.Fprintln(a.errOut, "metronome run: invalid release report:", err)
+				operation = newRunClose(b.Claim.RunID, "", note)
+				if remoteRef != "" {
+					noteCtx, stopNote := context.WithTimeout(ctx, closeAttemptTimeout)
+					_ = a.client.Post(noteCtx, "/v1/runs/"+b.Claim.RunID+"/heartbeat", "", api.ReportRequest{Note: note}, nil)
+					stopNote()
+				}
 			} else {
 				operation = runClose{runID: b.Claim.RunID, action: "release-report", target: b.Claim.RunID, wanted: "report release", message: "reported " + report.Outcome + " for " + b.Claim.ItemID, body: report}
 			}
@@ -624,15 +799,15 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 	} else if b.Plan != nil {
 		operation = newRunClose(b.Claim.RunID, "", reason)
 		if branch != "" {
-			specs, err := readPlan(branch)
+			plan, err := readPlan(branch)
 			if os.IsNotExist(err) {
 				err = nil
 			}
 			if err != nil {
 				replyErr = err
 				a.reportPlanFailure(ctx, b.Claim.RunID, err)
-			} else if len(specs) > 0 {
-				operation = runClose{runID: b.Claim.RunID, action: "propose", target: b.Claim.ItemID, wanted: "propose plan", message: "proposed plan for " + b.Claim.ItemID, body: api.RunProposeRequest{ItemID: b.Claim.ItemID, Slices: specs}}
+			} else if len(plan.Slices) > 0 {
+				operation = runClose{runID: b.Claim.RunID, action: "propose", target: b.Claim.ItemID, wanted: "propose plan", message: "proposed plan for " + b.Claim.ItemID, body: api.RunProposeRequest{ItemID: b.Claim.ItemID, Slices: plan.Slices, Decisions: plan.Decisions}}
 			} else {
 				branch = ""
 			}
@@ -644,8 +819,8 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			replyErr = nil
 		}
 		if replyErr == nil {
-			if err := flow.ValidateReplyIDs(replies, b.History.ReviewComments); err != nil {
-				return a.reportCloseError(operation, err)
+			if err := flow.ValidateReplyShape(replies); err != nil {
+				return errors.Join(replyErr, a.reportCloseError(operation, err))
 			}
 			replyErr = flow.ValidateReplyNotes(replies)
 		}
@@ -654,6 +829,23 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			fmt.Fprintln(a.errOut, replyErr)
 		}
 		operation.body = api.SubmitRequest{Branch: branch, Replies: replies}
+	}
+	attemptCtx := ctx
+	usedRunToken := false
+	if operation.action == "propose" && oidc.SecureURL(a.client.BaseURL) {
+		if b.runToken == "" && !b.resumed {
+			err := fmt.Errorf("planning claim %s did not return a run token; no proposal sent", b.Claim.RunID)
+			a.recoverPlan(b, runner, branch, err.Error())
+			_ = a.closeRun(ctx, b.Claim.RunID, "", "missing planning run token")
+			return err
+		}
+		if b.runToken != "" {
+			attemptCtx = withHeldRunToken(ctx, b.runToken)
+			usedRunToken = true
+		}
+	} else if operation.action == "release-report" && b.runToken != "" && oidc.SecureURL(a.client.BaseURL) {
+		attemptCtx = withHeldRunToken(ctx, b.runToken)
+		usedRunToken = true
 	}
 	requestID := "metronome-run-" + b.Claim.RunID + "-close"
 	started := a.now()
@@ -668,7 +860,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			err = ctx.Err()
 			break
 		}
-		err = a.closeAttempt(ctx, operation, requestID)
+		err = a.closeAttempt(attemptCtx, operation, requestID)
 		if err == nil {
 			if operation.action == "submit" {
 				result.branch = branch
@@ -678,6 +870,12 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		}
 		var status *api.StatusError
 		if errors.As(err, &status) && status.Code < http.StatusInternalServerError {
+			if operation.action == "propose" && status.Code == http.StatusUnauthorized {
+				return errors.Join(replyErr, a.reconcileProposal(ctx, b, runner, branch, err, usedRunToken, result))
+			}
+			if operation.action == "release-report" && status.Code == http.StatusUnauthorized && usedRunToken && replyErr == nil {
+				a.confirmSuperseded(ctx, b.Claim.RunID, result)
+			}
 			if operation.action == "release-report" && flow.CodeOf(err) == flow.CodeInvalid {
 				_ = a.closeRun(ctx, b.Claim.RunID, "", "invalid release report")
 				return err
@@ -692,6 +890,21 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 				var run flow.Run
 				readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run)
 				stopRead()
+				if readErr == nil && run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) && replyErr == nil {
+					result.supersededClose = true
+					result.closedReason = run.ClosedReason
+				}
+				if readErr != nil {
+					result.wrapperErr = errors.Join(result.wrapperErr, readErr)
+				}
+				if readErr == nil && remoteRef != "" {
+					switch run.ClosedReason {
+					case flow.CloseSuperseded, flow.CloseSliceDropped:
+						return a.remoteUncollected(remoteRef, run.ClosedReason)
+					case flow.CloseFlagged:
+						return nil
+					}
+				}
 				if readErr == nil && run.ClosedReason == flow.CloseLeaseExpired {
 					a.reportExpired(b, runner, branch, run.LeaseUntil)
 					if branch == "" && operation.action != "release-report" {
@@ -699,8 +912,17 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 					}
 					return err
 				}
+				if readErr == nil && run.Closed {
+					fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to %s): %v\n", operation.runID, operation.wanted, err)
+					return replyErr
+				}
+				if readErr == nil {
+					fmt.Fprintf(a.errOut, "metronome run: run %s remains open until %s; renewal has stopped; retry the corrected request or run metronome drop %s\n", run.ID, run.LeaseUntil.UTC().Format(time.RFC3339), run.ID)
+				} else {
+					fmt.Fprintf(a.errOut, "metronome run: could not confirm whether run %s is closed: %v\n", operation.runID, readErr)
+				}
 			}
-			return a.reportCloseError(operation, err)
+			return errors.Join(replyErr, a.reportCloseError(operation, err))
 		}
 		remaining := stop.Sub(a.now())
 		if remaining <= 0 || ctx.Err() != nil {
@@ -737,6 +959,28 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			fmt.Fprintf(a.errOut, "metronome run: gave up dropping run %s after %s (%s); run metronome drop %s, or let its lease expire at %s\n", b.Claim.RunID, elapsed, cause, b.Claim.RunID, deadline)
 		}
 	}
+	return err
+}
+
+func (a *app) reconcileProposal(ctx context.Context, b brief, runner, path string, err error, usedRunToken bool, result *runResult) error {
+	readCtx, cancel := context.WithTimeout(ctx, closeAttemptTimeout)
+	defer cancel()
+	var run flow.Run
+	if readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run); readErr == nil {
+		if usedRunToken && run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) {
+			result.supersededClose = true
+			result.closedReason = run.ClosedReason
+		}
+		if run.Closed && (run.ClosedReason == flow.CloseProposed || run.ClosedReason == flow.CloseFlagged) {
+			fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to propose plan)\n", b.Claim.RunID)
+			return nil
+		}
+		if run.ClosedReason == flow.CloseLeaseExpired || (!run.Closed && !a.now().Before(run.LeaseUntil)) {
+			a.reportExpired(b, runner, path, run.LeaseUntil)
+			return err
+		}
+	}
+	a.recoverPlan(b, runner, path, fmt.Sprintf("the service refused the run token for %s and the proposal could not be confirmed", b.Claim.RunID))
 	return err
 }
 

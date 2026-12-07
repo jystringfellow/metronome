@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -57,15 +57,21 @@ type ReviewBody struct {
 }
 type Activity struct {
 	Visibility, Viewer string
+	HeadSHA            string
+	Author             Author
 	Threads            []Thread
 	Conversation       []Comment
 	ReviewBodies       []ReviewBody
 	Truncated          bool
+	Gaps               []Gap
 }
 type connection[T any] struct {
 	Nodes      []T
 	TotalCount int
-	PageInfo   struct{ HasNextPage, HasPreviousPage bool }
+	PageInfo   struct {
+		HasNextPage, HasPreviousPage bool
+		StartCursor, EndCursor       string
+	}
 }
 
 func (c connection[T]) truncated() bool {
@@ -74,61 +80,30 @@ func (c connection[T]) truncated() bool {
 
 const commentFields = `id url body createdAt author { login __typename }`
 const pageFields = `totalCount pageInfo { hasNextPage hasPreviousPage }`
-const activityQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){reviewThreads(first:100){` + pageFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + pageFields + ` nodes{` + commentFields + `}}}} comments(last:100){` + pageFields + ` nodes{` + commentFields + `}} reviews(last:100){` + pageFields + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}}}}}`
+const activityQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + pageFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + pageFields + ` nodes{` + commentFields + `}}}} comments(last:100){` + pageFields + ` nodes{` + commentFields + `}} reviews(last:100){` + pageFields + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}} author{login __typename}}}}`
 
 func ParseActivity(data []byte) (*Activity, error) {
-	var wire struct {
-		Data struct {
-			Viewer     struct{ Login string }
-			Repository struct {
-				Visibility  string
-				PullRequest *struct {
-					ReviewThreads connection[struct {
-						ID, Path               string
-						Line, OriginalLine     int
-						IsResolved, IsOutdated bool
-						Comments               connection[Comment]
-					}]
-					Comments connection[Comment]
-					Reviews  connection[struct {
-						ID, URL, Body string
-						Author        Author
-						SubmittedAt   time.Time
-						State         ReviewState
-						Commit        struct{ Oid string }
-					}]
-				}
-			}
-		}
-		Errors []json.RawMessage
-	}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	wire, err := parseActivityPage(data)
+	if err != nil {
 		return nil, err
 	}
 	pr := wire.Data.Repository.PullRequest
-	if len(wire.Errors) > 0 || pr == nil {
-		return nil, fmt.Errorf("incomplete GitHub review activity")
+	activity := &Activity{HeadSHA: pr.HeadRefOid, Author: pr.Author, Visibility: wire.Data.Repository.Visibility, Viewer: wire.Data.Viewer.Login, Conversation: pageNodes(pr.Comments)}
+	activity.Gaps = appendInitialGap(activity.Gaps, "reviewThreads", pr.ReviewThreads)
+	for _, thread := range pageNodes(pr.ReviewThreads) {
+		activity.Threads = append(activity.Threads, thread.thread(pageNodes(thread.Comments)))
+		activity.Gaps = appendInitialGap(activity.Gaps, threadPart(thread.ID), thread.Comments)
 	}
-	activity := &Activity{Visibility: wire.Data.Repository.Visibility, Viewer: wire.Data.Viewer.Login, Conversation: pr.Comments.Nodes, Truncated: pr.Comments.truncated() || pr.ReviewThreads.truncated() || pr.Reviews.truncated()}
-	for _, thread := range pr.ReviewThreads.Nodes {
-		line := thread.Line
-		if line == 0 {
-			line = thread.OriginalLine
-		}
-		activity.Threads = append(activity.Threads, Thread{thread.ID, thread.Path, line, thread.IsResolved, thread.IsOutdated, thread.Comments.Nodes})
-		activity.Truncated = activity.Truncated || thread.Comments.truncated()
+	for _, review := range pageNodes(pr.Reviews) {
+		activity.ReviewBodies = append(activity.ReviewBodies, review.body())
 	}
-	for _, review := range pr.Reviews.Nodes {
-		activity.ReviewBodies = append(activity.ReviewBodies, ReviewBody{Comment: Comment{review.ID, review.URL, review.Body, review.Author, review.SubmittedAt}, State: review.State, CommitSHA: review.Commit.Oid})
-	}
+	activity.Gaps = appendInitialGap(activity.Gaps, "comments", pr.Comments)
+	activity.Gaps = appendInitialGap(activity.Gaps, "reviews", pr.Reviews)
+	activity.Truncated = len(activity.Gaps) > 0
 	return activity, nil
 }
-func (g GH) Activity(ctx context.Context, repo string, number int) (*Activity, error) {
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok {
-		return nil, fmt.Errorf("invalid repository")
-	}
-	data, err := g.call(ctx, repo, "api", "graphql", "-f", "query="+activityQuery, "-f", "owner="+owner, "-f", "name="+name, "-F", fmt.Sprintf("number=%d", number))
+func (g GH) ActivityPage(ctx context.Context, repo string, number int) (*Activity, error) {
+	data, err := g.reviewQuery(ctx, repo, number, activityQuery)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +115,7 @@ func (g GH) CanWrite(ctx context.Context, repo, login string) (bool, error) {
 		if strings.Contains(err.Error(), "HTTP 404") {
 			return false, nil
 		}
-		return false, err
+		return false, fmt.Errorf("%w; check review.trust (fork instances can use logins)", err)
 	}
 	var permission struct {
 		Permission string
@@ -216,26 +191,31 @@ func includes(logins []string, login string) bool {
 
 const replyMarker = "<!-- metronome:reply"
 
-func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, res *PollResult) {
+func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, read *ActivityRead, res *PollResult) (changed bool) {
 	if sl.PR == nil || sl.PR.Repo != snap.Repo || sl.PR.Number != snap.Number {
 		return
 	}
-	activity, err := p.Reviews.Activity(ctx, snap.Repo, snap.Number)
-	if err != nil {
-		res.repoError(snap.Repo, sl.ID, err)
-		return
-	}
-	if activity == nil || activity.Truncated || activity.Viewer == "" {
+	read.pinHold(sl)
+	p.readActivity(ctx, snap, read, readFull)
+	activity := read.Activity
+	if read.Truncated || activity == nil || activity.Viewer == "" {
 		res.Notes = append(res.Notes, "incomplete GitHub activity; replies deferred")
 		return
 	}
 	for _, pending := range sl.PendingReplies {
+		var err error
 		if pending.Head == "" {
 			continue
 		}
 		if pending.Repo != snap.Repo || pending.Number != snap.Number {
 			res.Notes = append(res.Notes, sl.ID+": submitted PR differs from the PR in the review brief; replies deferred")
 			continue
+		}
+		checked := false
+		guard := func() bool {
+			checked = true
+			current, ok := p.preflight(ctx, sl, res)
+			return ok && slices.ContainsFunc(current.PendingReplies, func(entry flow.PendingReplies) bool { return reflect.DeepEqual(entry, pending) })
 		}
 		req := flow.ReviewRepliesRequest{SliceID: sl.ID, RunID: pending.RunID}
 		var conversation []string
@@ -284,16 +264,25 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 			}
 			id := find(thread.Comments, marker)
 			if id == "" {
+				if !guard() {
+					return
+				}
+				changed = true
 				id, err = p.Reviews.ReplyToThread(ctx, snap.Repo, snap.Number, comment.ID, body)
 				if err != nil {
 					break
 				}
 			}
 			if reply.Addressed && !thread.Resolved {
+				if !guard() {
+					return
+				}
+				changed = true
 				err = p.Reviews.ResolveThread(ctx, snap.Repo, comment.ID)
 				if err != nil {
 					break
 				}
+				thread.Resolved = true
 			}
 			if reply.Addressed {
 				resolved++
@@ -324,6 +313,10 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 					}
 					bodies = append(bodies, signedReply(conversation[index], footer, conversationMarkers[index]))
 				}
+				if !guard() {
+					return
+				}
+				changed = true
 				id, err := p.Reviews.CommentOnPR(ctx, snap.Repo, snap.Number, strings.Join(bodies, "\n\n"))
 				if err != nil {
 					res.repoError(snap.Repo, sl.ID, err)
@@ -332,8 +325,11 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 				req.Posted = append(req.Posted, id)
 			}
 		}
+		if !checked && !guard() {
+			return
+		}
 		var out flow.Result
-		err = p.Client.Post(ctx, "/v1/github/review-replies", fmt.Sprintf("github:%s:replies:%s", sl.ID, pending.RunID), req, &out)
+		err = p.trackerPost(ctx, "/v1/github/review-replies", fmt.Sprintf("github:%s:replies:%s", sl.ID, pending.RunID), req, &out, res)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			return
@@ -342,13 +338,14 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 			res.Recorded = append(res.Recorded, Action{Event: "review-replies", Request: api.GitHubRequest{SliceID: sl.ID}, ReplyText: fmt.Sprintf("%s replied to %d comments for run %s (%d resolved)", sl.ID, len(req.Replied), pending.RunID, resolved)})
 		}
 	}
+	return changed
 }
 
 func signedReply(body, footer, marker string) string {
 	if footer != "" {
 		body += "\n\n" + footer
 	}
-	return strings.ReplaceAll(body, replyMarker, "&lt;!-- metronome:reply") + "\n\n" + marker
+	return escapeMarkers(body) + "\n\n" + marker
 }
 
 func isViewer(author Author, viewer string) bool {
@@ -366,7 +363,7 @@ func isViewer(author Author, viewer string) bool {
 func Counted(comment Comment, settings flow.ReviewSettings, sl flow.Slice, activity *Activity, canWrite func(string) (bool, error)) (bool, error) {
 	author := comment.Author
 	login := strings.ToLower(author.Login)
-	if login == "" || login == "ghost" || slices.Contains(sl.ReviewReplies, comment.ID) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, replyMarker)) {
+	if login == "" || login == "ghost" || slices.Contains(sl.ReviewReplies, comment.ID) || slices.Contains(sl.CriteriaSyncComments, comment.ID) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, criteriaMarker)) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, replyMarker)) {
 		return false, nil
 	}
 	if author.Bot || strings.HasSuffix(login, "[bot]") {
@@ -408,103 +405,212 @@ func commandBody(body, command string) (bool, string) {
 	}
 	return false, body
 }
-func capText(text string) string {
-	if len(text) <= 8192 {
-		return text
+func commandsToRecord(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, includeResolved bool, canWrite func(string) (bool, error)) ([]flow.RecordedCommand, error) {
+	tracking := sl.CommandTracking
+	if tracking == nil || tracking.Since.IsZero() || activity == nil {
+		return nil, nil
 	}
-	text = text[:8192-len("[truncated]")]
-	for !utf8.ValidString(text) {
-		text = text[:len(text)-1]
+	seen := map[string]bool{}
+	for _, ids := range [][]string{tracking.Seen, sl.ReviewHandled} {
+		for _, id := range ids {
+			seen[id] = true
+		}
 	}
-	return text + "[truncated]"
+	var commands []flow.RecordedCommand
+	add := func(comment Comment, kind, entryID, path string, line int) error {
+		matched, text := commandBody(comment.Body, settings.Command)
+		if !matched || seen[comment.ID] || !comment.CreatedAt.After(tracking.Since) || !comment.CreatedAt.After(sl.PR.FirstSeenAt) {
+			return nil
+		}
+		ok, err := Counted(comment, settings, sl, activity, canWrite)
+		if !ok || err != nil {
+			return err
+		}
+		seen[comment.ID] = true
+		commands = append(commands, flow.RecordedCommand{
+			HistoryCommand: flow.HistoryCommand{CommandID: comment.ID, Kind: kind, EntryID: entryID, Author: comment.Author.Login, URL: comment.URL, CreatedAt: comment.CreatedAt, Text: flow.CapReviewText(text)},
+			Repo:           tracking.Repo, Number: tracking.Number, Bare: text == "", Path: path, Line: line,
+		})
+		return nil
+	}
+	for _, thread := range activity.Threads {
+		if thread.Resolved && !includeResolved {
+			continue
+		}
+		for _, comment := range thread.Comments {
+			if err := add(comment, "thread", thread.ID, thread.Path, thread.Line); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, comment := range activity.Conversation {
+		if err := add(comment, "conversation", comment.ID, "", 0); err != nil {
+			return nil, err
+		}
+	}
+	for _, review := range activity.ReviewBodies {
+		if err := add(review.Comment, "review", review.ID, "", 0); err != nil {
+			return nil, err
+		}
+	}
+	slices.SortFunc(commands, flow.CompareReviewCommands)
+	return commands, nil
 }
 
-func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, error) {
-	if activity == nil || activity.Truncated {
-		return nil, []string{"incomplete GitHub review activity; no review trigger recorded"}, nil
+type SkippedCommand struct {
+	SliceID, Kind, ID, URL, Author string
+	CreatedAt                      time.Time
+	Cutoff                         string
+	CutoffAt                       time.Time
+}
+
+type reviewEntry struct {
+	comment flow.ReviewComment
+	gap     bool
+	latest  time.Time
+	top     bool
+}
+
+func startedByRequiredAI(thread Thread, logins []string) bool {
+	if len(thread.Comments) == 0 || len(logins) == 0 {
+		return false
+	}
+	first := thread.Comments[0].CreatedAt
+	for _, comment := range thread.Comments {
+		if comment.CreatedAt.Before(first) {
+			first = comment.CreatedAt
+		}
+	}
+	for _, comment := range thread.Comments {
+		if comment.CreatedAt.Equal(first) && slices.Contains(logins, flow.NormalizeBotLogin(comment.Author.Login)) {
+			return true
+		}
+	}
+	return false
+}
+
+func rankReviewEntries(entries []reviewEntry) {
+	slices.SortStableFunc(entries, func(left, right reviewEntry) int {
+		if left.top != right.top {
+			if left.top {
+				return -1
+			}
+			return 1
+		}
+		if order := right.latest.Compare(left.latest); order != 0 {
+			return order
+		}
+		return strings.Compare(left.comment.ID, right.comment.ID)
+	})
+}
+
+func reviewBrief(entries []reviewEntry, includeGap bool, last *flow.ReviewComment) ([]flow.ReviewComment, []flow.ReviewComment, int) {
+	var comments, overflow []flow.ReviewComment
+	var unstored int
+	limit := flow.ReviewPageLimit
+	seen := map[string]bool{}
+	if last != nil {
+		limit--
+		seen[last.ID] = true
+	}
+	for _, entry := range entries {
+		if (entry.gap && !includeGap) || seen[entry.comment.ID] {
+			continue
+		}
+		seen[entry.comment.ID] = true
+		switch {
+		case len(comments) < limit:
+			comments = append(comments, entry.comment)
+		case len(overflow) < flow.ReviewOverflowLimit:
+			comment := entry.comment
+			comment.Text = flow.CapOverflowText(comment.Text)
+			overflow = append(overflow, comment)
+		default:
+			unstored++
+		}
+	}
+	if last != nil {
+		comments = append(comments, *last)
+	}
+	return comments, overflow, unstored
+}
+
+func reviewNotes(omitted int, notes []string) []string {
+	if omitted == 0 {
+		return notes
+	}
+	return append([]string{fmt.Sprintf("%d additional review comments omitted", omitted)}, notes...)
+}
+
+func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, []SkippedCommand, error) {
+	if activity == nil || activity.Truncated || snap.ReviewsIncomplete {
+		return nil, []string{"incomplete GitHub review activity; no review trigger recorded"}, nil, nil
 	}
 	anchor := sl.PR.HeadSeenAt
 	if sl.ReworkAt.After(anchor) {
 		anchor = sl.ReworkAt
 	}
-	var comments []flow.ReviewComment
+	floor, cutoff := anchor, "head recording"
+	if !sl.PR.CommandsFrom.IsZero() {
+		submitFloor := sl.PR.CommandsFrom
+		if sl.ReworkAt.After(submitFloor) {
+			submitFloor = sl.ReworkAt
+		}
+		if submitFloor.Before(anchor) {
+			floor, cutoff = submitFloor, "submit"
+		}
+	}
+	var skipped []SkippedCommand
 	var newest, command Comment
-	var bareCommand flow.ReviewComment
 	var count int
-	consider := func(comment Comment, quiet bool) {
-		if !comment.CreatedAt.After(anchor) {
-			return
+	owned, recorded := map[string]bool{}, map[string]bool{}
+	var latest flow.RecordedCommand
+	for _, cmd := range sl.ReviewCommands {
+		if !sl.MatchesPR(cmd.Repo, cmd.Number) {
+			continue
 		}
-		matched, _ := commandBody(comment.Body, settings.Command)
-		if matched && comment.CreatedAt.After(command.CreatedAt) {
-			command = comment
+		recorded[cmd.CommandID] = true
+		if cmd.CarriedBy != "" {
+			owned[cmd.CommandID] = true
+			if cmd.Kind != "thread" {
+				owned[cmd.EntryID] = true
+			}
+		} else if latest.CommandID == "" || flow.CompareReviewCommands(cmd, latest) > 0 {
+			latest = cmd
 		}
-		if quiet {
+	}
+	consider := func(comment Comment, kind string, matched, quiet bool) bool {
+		if matched && !owned[comment.ID] && comment.CreatedAt.After(sl.ReworkAt) && !slices.Contains(sl.ReviewHandled, comment.ID) {
+			if !comment.CreatedAt.After(floor) {
+				if !recorded[comment.ID] {
+					skipped = append(skipped, SkippedCommand{SliceID: sl.ID, Kind: kind, ID: comment.ID, URL: comment.URL, Author: comment.Author.Login, CreatedAt: comment.CreatedAt, Cutoff: cutoff, CutoffAt: floor})
+				}
+			} else if comment.CreatedAt.After(command.CreatedAt) {
+				command = comment
+			}
+		}
+		if quiet && comment.CreatedAt.After(anchor) {
 			count++
 			if comment.CreatedAt.After(newest.CreatedAt) {
 				newest = comment
 			}
 		}
+		return matched && comment.ID == command.ID
 	}
-	for _, thread := range activity.Threads {
-		if thread.Resolved {
-			continue
-		}
-		var entry flow.ReviewComment
-		var texts []string
-		for _, comment := range thread.Comments {
-			ok, err := Counted(comment, settings, sl, activity, canWrite)
-			if err != nil {
-				return nil, nil, err
-			}
-			if !ok {
-				continue
-			}
-			consider(comment, true)
-			if entry.ID == "" {
-				entry = flow.ReviewComment{Kind: "thread", ID: thread.ID, Author: comment.Author.Login, Path: thread.Path, Line: thread.Line, Outdated: thread.Outdated, URL: comment.URL, CreatedAt: comment.CreatedAt}
-			}
-			texts = append(texts, comment.Author.Login+": "+comment.Body)
-		}
-		if entry.ID != "" {
-			entry.Text = capText(strings.Join(texts, "\n"))
-			comments = append(comments, entry)
-		}
+	entries, bareCommand, err := collectReviewEntries(sl, settings, activity, canWrite, reviewEntryScope{
+		owned: owned, head: snap.HeadSHA, floor: floor, consider: consider,
+	})
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	addComment := func(comment Comment, kind string) error {
-		ok, err := Counted(comment, settings, sl, activity, canWrite)
-		if err != nil {
-			return err
-		}
-		if !ok || !comment.CreatedAt.After(sl.PR.FirstSeenAt) || slices.Contains(sl.ReviewHandled, comment.ID) {
-			return nil
-		}
-		matched, text := commandBody(comment.Body, settings.Command)
-		consider(comment, strings.TrimSpace(text) != "")
-		entry := flow.ReviewComment{Kind: kind, ID: comment.ID, Author: comment.Author.Login, URL: comment.URL, CreatedAt: comment.CreatedAt, Text: capText(text)}
-		if strings.TrimSpace(text) != "" {
-			comments = append(comments, entry)
-		} else if matched && comment.ID == command.ID {
-			bareCommand = entry
-		}
-		return nil
-	}
-	for _, comment := range activity.Conversation {
-		if err := addComment(comment, "conversation"); err != nil {
-			return nil, nil, err
-		}
-	}
-	for _, review := range activity.ReviewBodies {
-		if err := addComment(review.Comment, "review"); err != nil {
-			return nil, nil, err
-		}
-	}
+	rankReviewEntries(entries)
 	var notes []string
-	if len(comments) > 100 {
-		notes = append(notes, fmt.Sprintf("%d additional review comments omitted", len(comments)-100))
-		comments = comments[:100]
+	request := api.GitHubRequest{SliceID: sl.ID, HeadSHA: snap.HeadSHA}
+	setPages := func(includeGap bool, last *flow.ReviewComment) {
+		request.Comments, request.Overflow, request.OverflowOmitted = reviewBrief(entries, includeGap, last)
 	}
-	request := api.GitHubRequest{SliceID: sl.ID, HeadSHA: snap.HeadSHA, Comments: comments}
+	omissionNotes := func() []string { return reviewNotes(len(request.Overflow)+request.OverflowOmitted, notes) }
+	setPages(false, nil)
 	for _, verdict := range latestVerdicts(snap.Reviews, sl.Approvers) {
 		if verdict.State != ReviewChangesRequested || verdict.CommitSHA != snap.HeadSHA {
 			continue
@@ -524,47 +630,132 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			}
 			ok, err := Counted(review.Comment, settings, sl, activity, canWrite)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if ok {
-				if strings.TrimSpace(review.Body) != "" && !slices.Contains(sl.ReviewHandled, review.ID) {
-					found := false
-					for _, comment := range request.Comments {
-						if comment.ID == review.ID {
-							found = true
-							break
-						}
-					}
-					if !found {
-						entry := flow.ReviewComment{Kind: "review", ID: review.ID, Author: review.Author.Login, URL: review.URL, CreatedAt: review.CreatedAt, Text: capText(review.Body)}
-						if len(request.Comments) == 100 {
-							request.Comments[99] = entry
-						} else {
-							request.Comments = append(request.Comments, entry)
-						}
-					}
+				if strings.TrimSpace(review.Body) != "" && !owned[review.ID] && !slices.Contains(sl.ReviewHandled, review.ID) {
+					entry := flow.ReviewComment{Kind: "review", ID: review.ID, Author: review.Author.Login, URL: review.URL, CreatedAt: review.CreatedAt, Text: flow.CapReviewText(review.Body)}
+					setPages(false, &entry)
 				}
 				request.By = verdict.Author
-				return &Action{Event: "changes-requested", RequestID: requestID, Request: request}, notes, nil
+				skipped = slices.DeleteFunc(skipped, func(command SkippedCommand) bool { return command.ID == verdict.ID })
+				return &Action{Event: "changes-requested", RequestID: requestID, Request: request}, omissionNotes(), skipped, nil
 			}
 		}
 		notes = append(notes, "change request from "+verdict.Author+" did not pass review trust")
 	}
 	if command.ID != "" {
+		setPages(true, nil)
 		if len(request.Comments) == 0 && bareCommand.ID == command.ID {
 			request.Comments = []flow.ReviewComment{bareCommand}
 		}
 		request.Trigger = "command"
 		request.By = command.Author.Login
-		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, command.ID, sl.Version), Request: request, CommandText: settings.Command}, notes, nil
+		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, command.ID, sl.Version), Request: request, CommandText: settings.Command}, omissionNotes(), skipped, nil
+	}
+	if latest.CommandID != "" && settings.Command != "" {
+		setPages(true, nil)
+		if len(request.Comments) == 0 {
+			request.Comments = []flow.ReviewComment{latest.Entry()}
+		}
+		request.Trigger, request.By = "command", latest.Author
+		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, latest.CommandID, sl.Version), Request: request, CommandText: settings.Command}, omissionNotes(), skipped, nil
 	}
 	if settings.QuietSeconds > 0 && count > 0 {
 		deadline := newest.CreatedAt.Add(time.Duration(settings.QuietSeconds) * time.Second)
 		if !now.Before(deadline) {
 			request.Trigger = "comments"
-			return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:comments:%s:v%d", sl.ID, newest.ID, sl.Version), Request: request}, notes, nil
+			return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:comments:%s:v%d", sl.ID, newest.ID, sl.Version), Request: request}, omissionNotes(), skipped, nil
 		}
 		notes = append(notes, fmt.Sprintf("%d new comments; rework at %s unless more arrive", count, deadline.Format("15:04")))
 	}
-	return nil, notes, nil
+	return nil, omissionNotes(), skipped, nil
+}
+
+type reviewEntryScope struct {
+	owned         map[string]bool
+	head          string
+	floor, cutoff time.Time
+	consider      func(comment Comment, kind string, matched, quiet bool) bool
+}
+
+func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, canWrite func(string) (bool, error), scope reviewEntryScope) ([]reviewEntry, flow.ReviewComment, error) {
+	var entries []reviewEntry
+	var bareCommand flow.ReviewComment
+	live := !scope.cutoff.IsZero()
+	excluded := func(comment Comment) bool {
+		return scope.owned[comment.ID] || (live && comment.CreatedAt.After(scope.cutoff))
+	}
+	for _, thread := range activity.Threads {
+		if thread.Resolved {
+			continue
+		}
+		var entry flow.ReviewComment
+		var texts []string
+		var latestActivity time.Time
+		for _, comment := range thread.Comments {
+			if excluded(comment) {
+				continue
+			}
+			ok, err := Counted(comment, settings, sl, activity, canWrite)
+			if err != nil {
+				return nil, bareCommand, err
+			}
+			if !ok {
+				continue
+			}
+			if scope.consider != nil {
+				matched, _ := commandBody(comment.Body, settings.Command)
+				scope.consider(comment, "thread", matched, true)
+			}
+			if entry.ID == "" {
+				entry = flow.ReviewComment{Kind: "thread", ID: thread.ID, Author: comment.Author.Login, Path: thread.Path, Line: thread.Line, Outdated: thread.Outdated, URL: comment.URL, CreatedAt: comment.CreatedAt}
+			}
+			if len(texts) == 0 || comment.CreatedAt.After(latestActivity) {
+				latestActivity = comment.CreatedAt
+			}
+			texts = append(texts, comment.Author.Login+": "+comment.Body)
+		}
+		if entry.ID != "" {
+			entry.Text = flow.CapReviewText(strings.Join(texts, "\n"))
+			entries = append(entries, reviewEntry{comment: entry, latest: latestActivity, top: !thread.Outdated || startedByRequiredAI(thread, settings.RequiredAIReviewers)})
+		}
+	}
+	addComment := func(comment Comment, kind string, top bool) error {
+		if excluded(comment) {
+			return nil
+		}
+		ok, err := Counted(comment, settings, sl, activity, canWrite)
+		if err != nil {
+			return err
+		}
+		if !ok || slices.Contains(sl.ReviewHandled, comment.ID) {
+			return nil
+		}
+		matched, text := commandBody(comment.Body, settings.Command)
+		gap := !comment.CreatedAt.After(sl.PR.FirstSeenAt)
+		hasText := strings.TrimSpace(text) != ""
+		selectedCommand := scope.consider != nil && scope.consider(comment, kind, matched, !gap && hasText)
+		if gap && (live || !matched || !comment.CreatedAt.After(scope.floor)) {
+			return nil
+		}
+		entry := flow.ReviewComment{Kind: kind, ID: comment.ID, Author: comment.Author.Login, URL: comment.URL, CreatedAt: comment.CreatedAt, Text: flow.CapReviewText(text)}
+		if hasText {
+			entries = append(entries, reviewEntry{comment: entry, gap: gap, latest: comment.CreatedAt, top: top})
+		} else if selectedCommand {
+			bareCommand = entry
+		}
+		return nil
+	}
+	for _, comment := range activity.Conversation {
+		if err := addComment(comment, "conversation", true); err != nil {
+			return nil, bareCommand, err
+		}
+	}
+	for _, review := range activity.ReviewBodies {
+		if err := addComment(review.Comment, "review", review.CommitSHA == scope.head); err != nil {
+			return nil, bareCommand, err
+		}
+	}
+	return entries, bareCommand, nil
 }

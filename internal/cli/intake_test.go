@@ -21,12 +21,15 @@ import (
 func TestIntakeSyncsFromACommand(t *testing.T) {
 	e := newEnv(t)
 	t.Setenv("METRONOME_CREDENTIALS", "inherited")
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	e.ok("pat", "workstream", "create", "example")
+	e.ok("pat", "workstream", "set", "example", "--repos", "acme/app")
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "first", Owner: "pat"}, {Ref: "ACME-2", Title: "second", Owner: "pat"}, {Ref: "ACME-3", Title: "third", Owner: "pat"}}
 	items[0].Labels = []string{" Slow ", "business"}
 	source := e.file("source.json", api.BacklogRequest{Items: items})
 	copyPath := filepath.Join(e.dir, "snapshot.json")
-	args := []string{"intake", "--workstream", "example", "--", "sh", "-c", `echo reading >&2; test "${METRONOME_TOKEN-unset}:${METRONOME_CREDENTIALS-}" = unset:none && test "$METRONOME_WORKSTREAM" = example && cp "$METRONOME_ITEMS" "$1" && cat "$2"`, "sh", copyPath, source}
+	args := []string{"intake", "--workstream", "example", "--", "sh", "-c", `echo reading >&2; test "${METRONOME_TOKEN-unset}:${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_SLACK_APP_TOKEN-unset}:${METRONOME_CREDENTIALS-}" = unset:unset:unset:none && test "$METRONOME_WORKSTREAM" = example && cp "$METRONOME_ITEMS" "$1" && cat "$2"`, "sh", copyPath, source}
 	if out := e.ok("pat", args...); !strings.Contains(out, "reading") || strings.Count(out, "item_added") != 3 {
 		t.Fatal(out)
 	}
@@ -34,7 +37,7 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 		t.Fatal(labels)
 	}
 	data, err := os.ReadFile(copyPath)
-	if err != nil || !strings.Contains(string(data), `"workstream":"example"`) {
+	if err != nil || (!strings.Contains(string(data), `"workstream":"example"`) || !strings.Contains(string(data), `"repos":["acme/app"]`)) {
 		t.Fatal(string(data), err)
 	}
 	if out := e.ok("pat", args...); !strings.Contains(out, "no change") {
@@ -58,6 +61,27 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 	}
 }
 
+func TestOneShotIntakeReportsOwnerChange(t *testing.T) {
+	cfg := flow.DefaultConfig()
+	cfg.IntakeActors = []string{"intake"}
+	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
+	source := e.file("source.json", api.BacklogRequest{Items: items})
+	args := []string{"intake", "--workstream", "default", "--", "cat", source}
+	e.ok("intake", args...)
+	items[0].Owner = "sam"
+	e.file("source.json", api.BacklogRequest{Items: items})
+	out := e.ok("intake", args...)
+	for _, want := range []string{
+		"\titem_owner_changed\t", `"item_id":"I1","owner":"sam","previous":"pat","source":true`,
+		"note ACME-1 (I1): the source changed owner from pat to sam",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+}
+
 func TestIntakeFailuresSyncNothing(t *testing.T) {
 	e := newEnv(t)
 	e.ok("pat", "intake", "--workstream", "default", "--", "echo", `{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}`)
@@ -73,6 +97,8 @@ func TestIntakeFailuresSyncNothing(t *testing.T) {
 		{"unknown field", "unknown field", []string{"echo", `{"items":[],"extra":true}`}},
 		{"multiple values", "exactly one JSON value", []string{"echo", `{"items":[]} {}`}},
 		{"wrong workstream", "disagree", []string{"echo", `{"workstream":"example","items":[]}`}},
+		{"invalid ignored", "ignored refs", []string{"echo", `{"items":[],"ignored":["ACME-1","ACME-1"]}`}},
+		{"invalid ignored UTF-8", "not UTF-8", []string{"sh", "-c", `printf '{"items":[],"ignored":["\377"]}'`}},
 		{"invalid item", "invalid", []string{"echo", `{"items":[{"ref":"ACME-2"}]}`}},
 		{"missing command", "command failed", []string{filepath.Join(e.dir, "missing-command")}},
 	} {

@@ -59,6 +59,49 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end -}}
 
+{{- /* Parse a positive Go duration into nanoseconds without overflowing int64.
+     Split integer/fractional parts so a fractional second is not lost beside a large integer. */ -}}
+{{- define "metronome.standbyHoldNanos" -}}
+{{- $error := "standby.hold must be a Go duration string of at least 1s within the duration range (for example 25s or 1m30s)" -}}
+{{- if not (kindIs "string" .) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $part := `([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)` -}}
+{{- if not (regexMatch (printf `^\+?(%s)+$` $part) .) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $units := dict "ns" 1 "us" 1000 "µs" 1000 "μs" 1000 "ms" 1000000 "s" 1000000000 "m" 60000000000 "h" 3600000000000 -}}
+{{- $limit := int64 "9223372036854775807" -}}
+{{- $total := int64 0 -}}
+{{- range regexFindAll $part . -1 -}}
+{{- $unit := int64 (get $units (regexFind `(ns|us|µs|μs|ms|s|m|h)$` .)) -}}
+{{- $number := regexFind `^[0-9.]+` . -}}
+{{- $pieces := splitList "." $number -}}
+{{- $whole := regexReplaceAll `^0+` (index $pieces 0) "" -}}
+{{- $maxWhole := printf "%d" (div $limit $unit) -}}
+{{- if or (gt (len $whole) (len $maxWhole)) (and (eq (len $whole) (len $maxWhole)) (gt $whole $maxWhole)) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $nanos := mul (int64 $whole) $unit -}}
+{{- if eq (len $pieces) 2 -}}
+{{- /* Like time.ParseDuration, truncate each fractional component to nanoseconds. */ -}}
+{{- $fraction := int64 (mulf (float64 (printf "0.%s" (index $pieces 1))) (float64 $unit) | floor) -}}
+{{- if gt $fraction (sub $limit $nanos) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $nanos = add $nanos $fraction -}}
+{{- end -}}
+{{- if gt $nanos (sub $limit $total) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $total = add $total $nanos -}}
+{{- end -}}
+{{- if lt $total 1000000000 -}}
+{{- fail $error -}}
+{{- end -}}
+{{- $total -}}
+{{- end -}}
+
 {{- define "metronome.validate" -}}
 {{- if not (or .Values.image.tag .Values.image.digest) -}}
 {{- fail "set image.tag to a published Metronome version (or image.digest); the chart does not default to a rolling tag" -}}
@@ -69,12 +112,92 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if not (has .Values.database.type (list "postgres" "sqlite")) -}}
 {{- fail "database.type must be postgres or sqlite" -}}
 {{- end -}}
+{{- if .Values.standby.enabled -}}
+{{- if ne .Values.database.type "postgres" -}}
+{{- fail "standby.enabled requires database.type=postgres" -}}
+{{- end -}}
+{{- if .Values.authProxy.enabled -}}
+{{- fail "standby.enabled does not support authProxy.enabled: proxy shutdown is not drained" -}}
+{{- end -}}
+{{- range $setting := list (dict "name" "terminationGracePeriodSeconds" "value" .Values.terminationGracePeriodSeconds "minimum" 20) (dict "name" "standby.minReadySeconds" "value" .Values.standby.minReadySeconds "minimum" 1) -}}
+{{- /* Values files and --set use different numeric kinds. Check before conversion. */ -}}
+{{- $numeric := has (kindOf $setting.value) (list "int" "int64" "float64") -}}
+{{- if not $numeric -}}
+{{- fail (printf "%s must be an integer at least %d when standby.enabled=true" $setting.name $setting.minimum) -}}
+{{- end -}}
+{{- $number := float64 $setting.value -}}
+{{- if or (ne $number (floor $number)) (lt $number (float64 $setting.minimum)) -}}
+{{- fail (printf "%s must be an integer at least %d when standby.enabled=true" $setting.name $setting.minimum) -}}
+{{- end -}}
+{{- end -}}
+{{- $hold := include "metronome.standbyHoldNanos" .Values.standby.hold | int64 -}}
+{{- /* Compare seconds without multiplying arbitrary minReadySeconds into int64 overflow. */ -}}
+{{- $budget := addf (float64 .Values.standby.minReadySeconds) 18 -}}
+{{- $seconds := div $hold 1000000000 | float64 -}}
+{{- if or (gt $budget $seconds) (and (eq $budget $seconds) (eq (mod $hold 1000000000) 0)) -}}
+{{- fail "standby.hold must exceed standby.minReadySeconds plus 18s (3s drain + 15s release allowance); raise standby.hold with standby.minReadySeconds and allow extra startup time" -}}
+{{- end -}}
+{{- end -}}
 {{- if and (eq .Values.database.type "postgres") (not .Values.database.postgres.existingSecret) -}}
 {{- fail (printf "database.postgres.existingSecret is required when database.type is postgres: create a Secret holding the postgres:// URL under key %s, or set database.type=sqlite" .Values.database.postgres.key) -}}
+{{- end -}}
+{{- if and .Values.database.postgres.asFile (ne .Values.database.type "postgres") -}}
+{{- fail "database.postgres.asFile requires database.type=postgres" -}}
+{{- end -}}
+{{- if and .Values.secretFiles (eq .Values.database.type "postgres") (not .Values.database.postgres.asFile) -}}
+{{- fail "secretFiles with PostgreSQL requires database.postgres.asFile=true" -}}
+{{- end -}}
+{{- $files := (include "metronome.secretFiles" . | fromYaml).files -}}
+{{- if $files -}}
+{{- if or .Values.secretEnv .Values.envFromSecrets -}}
+{{- fail "secretEnv and envFromSecrets are not allowed in secret file mode" -}}
+{{- end -}}
+{{- $known := list "GH_TOKEN" "GITHUB_TOKEN" "GH_ENTERPRISE_TOKEN" "GITHUB_ENTERPRISE_TOKEN" "METRONOME_DB" "METRONOME_GITHUB_APP_PRIVATE_KEY" -}}
+{{- $connectorNames := dict -}}
+{{- range .Values.config.connectors -}}
+  {{- range .token_envs -}}
+    {{- $_ := set $connectorNames . true -}}
+  {{- end -}}
+  {{- with .token_env -}}
+    {{- $_ := set $connectorNames . true -}}
+  {{- end -}}
+{{- end -}}
+{{- range .Values.secretFiles -}}
+  {{- $name := .name | default "" | toString -}}
+  {{- if eq $name "METRONOME_DB" -}}
+    {{- fail "METRONOME_DB is managed by database.postgres.asFile, not secretFiles" -}}
+  {{- end -}}
+  {{- $reserved := or (has $name (list "PATH" "HOME" "USER" "LOGNAME" "SHELL" "PWD" "OLDPWD" "TMPDIR" "TERM" "LANG" "LANGUAGE" "TZ" "TMP" "TEMP" "ENV" "BASH_ENV" "CDPATH" "SHELLOPTS" "BASHOPTS" "SSL_CERT_FILE" "SSL_CERT_DIR" "CURL_CA_BUNDLE")) (hasSuffix "_PROXY" $name) (regexMatch `^(METRONOME_|LC_|XDG_|GIT_|GH_|GITHUB_|SSL_CERT_|GO|LD_|DYLD_|SSH_)` $name) -}}
+  {{- if or (not (regexMatch `^[A-Z_][A-Z0-9_]*$` $name)) (hasSuffix "_FILE" $name) (and $reserved (not (has $name $known))) -}}
+    {{- fail (printf "invalid secretFiles name %q" $name) -}}
+  {{- end -}}
+{{- end -}}
+{{- $declared := dict -}}
+{{- range $files -}}
+  {{- $path := printf "%s_FILE" .name -}}
+  {{- if hasKey $declared .name -}}
+    {{- fail (printf "duplicate secretFiles name %s" .name) -}}
+  {{- end -}}
+  {{- if not (and .secretName .key) -}}
+    {{- fail (printf "secret file for %s requires a nonempty secretName and key" .name) -}}
+  {{- end -}}
+  {{- if hasKey $connectorNames $path -}}
+    {{- fail (printf "%s cannot also be a connector credential" $path) -}}
+  {{- end -}}
+  {{- $_ := set $declared .name true -}}
+  {{- $_ := set $declared $path true -}}
+{{- end -}}
+{{- range .Values.extraEnv -}}
+  {{- $name := .name | default "" | toString -}}
+  {{- if or (hasKey (.valueFrom | default dict) "secretKeyRef") (has $name $known) (eq $name "METRONOME_DB_FILE") (hasKey $declared $name) (hasKey $connectorNames $name) (and (ne $name "METRONOME_GITHUB_APP_PRIVATE_KEY_FILE") (regexMatch `(?i)(TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|CREDENTIAL|(^|_)PAT$)` $name)) -}}
+    {{- fail (printf "extraEnv name %q is not allowed in secret file mode" $name) -}}
+  {{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if and .Values.authProxy.enabled (not (and .Values.authProxy.image.repository .Values.authProxy.image.tag)) -}}
 {{- fail "authProxy.enabled requires authProxy.image.repository and authProxy.image.tag" -}}
 {{- end -}}
+
 {{- if and .Values.ingress.enabled (not .Values.authProxy.enabled) (not .Values.ingress.allowWithoutProxy) -}}
 {{- fail "the board and API are unauthenticated: enable authProxy, or set ingress.allowWithoutProxy=true if the ingress controller authenticates" -}}
 {{- end -}}
@@ -99,4 +222,12 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- else if $hasFiles -}}
 {{- fail "branding.files requires branding.existingConfigMap" -}}
 {{- end -}}
+{{- end -}}
+
+{{- define "metronome.secretFiles" -}}
+{{- $files := .Values.secretFiles | default list -}}
+{{- if and (eq .Values.database.type "postgres") .Values.database.postgres.asFile -}}
+  {{- $files = append $files (dict "name" "METRONOME_DB" "secretName" .Values.database.postgres.existingSecret "key" .Values.database.postgres.key) -}}
+{{- end -}}
+{{- toYaml (dict "files" $files) -}}
 {{- end -}}

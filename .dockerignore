@@ -6,6 +6,7 @@
 **/*.db-shm
 metronome
 dist/
+ui/node_modules/
 **/.env
 **/.env.*
 **/*.pem

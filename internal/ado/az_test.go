@@ -14,6 +14,59 @@ import (
 	"testing"
 )
 
+func TestRunAZStripsSlackToken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX sh")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "az"), []byte("#!/bin/sh\ntest \"${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_SLACK_APP_TOKEN-unset}\" = unset:unset\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
+	if _, err := runAZ(t.Context(), "devops", "invoke"); err != nil {
+		t.Fatal("az inherited the Slack token", err)
+	}
+}
+
+func TestRunAZPatchFailureDiscardsOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX sh")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AZURE_DEVOPS_EXT_PAT", "pat-token-sentinel")
+	script := `#!/bin/sh
+case "$8" in
+workitemsbatch) printf '%s\n' '` + batch(typedFixtureItem(12, 3, "New", claimTag, "Feature")).response + `' ;;
+workitemtypes) printf '%s\n' '` + strings.Replace(featureMetadata, "In Progress", "Committed", 1) + `' ;;
+workitems)
+  printf '%s\n' "stdout-sentinel $AZURE_DEVOPS_EXT_PAT"
+  printf '%s\n' "stderr-sentinel $AZURE_DEVOPS_EXT_PAT" >&2
+  exit 7 ;;
+*) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "az"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := runAZ(t.Context(), "devops", "invoke", "--org", "https://dev.azure.com/example", "--area", "wit", "--resource", "workitems")
+	if data != nil || err == nil {
+		t.Fatal(data, err)
+	}
+	out, notes, err := publishRound(t, AZ{}, publishOptions(t, "null"), strings.Replace(claimRecord, `"claimed"`, `"adopted"`, 1))
+	var exit *azExitError
+	if !errors.As(err, &exit) || !strings.Contains(err.Error(), "wit/workitems PATCH: exit status 7") || out != "" || notes != "" {
+		t.Fatal(out, notes, err)
+	}
+	for _, sentinel := range []string{"stdout-sentinel", "stderr-sentinel", "pat-token-sentinel"} {
+		if strings.Contains(err.Error(), sentinel) {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRunAZHidesOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires POSIX sh")
@@ -78,10 +131,9 @@ func TestParseWorkItemPRLinks(t *testing.T) {
 func TestAZArgumentsAndCleanup(t *testing.T) {
 	const org = "https://dev.azure.com/example"
 	const project = "acme"
-	const guid = "12345678-1234-1234-1234-123456789abc"
 	base := []string{"devops", "invoke", "--org", org, "--area", "wit", "--resource"}
 	suffix := []string{"--api-version", "7.1", "--detect", "false", "--output", "json"}
-	for _, mode := range []string{"wiql", "saved", "batch", "failed"} {
+	for _, mode := range []string{"wiql", "batch", "failed"} {
 		t.Run(mode, func(t *testing.T) {
 			var file string
 			az := AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
@@ -90,26 +142,22 @@ func TestAZArgumentsAndCleanup(t *testing.T) {
 					resource = "workitemsbatch"
 				}
 				want := append(slices.Clone(base), resource, "--route-parameters", "project="+project)
-				if mode == "saved" {
-					want = append(want, "id="+guid, "--http-method", "GET")
-				} else {
-					file = args[slices.Index(args, "--in-file")+1]
-					want = append(want, "--http-method", "POST", "--in-file", file)
-					data, err := os.ReadFile(file)
-					if err != nil {
-						t.Fatal(err)
-					}
-					body := `{"query":"SELECT [System.Id] FROM WorkItems"}`
-					if mode == "batch" {
-						body = `{"$expand":"relations","errorPolicy":"fail","ids":[2,1]}`
-					}
-					if string(data) != body {
-						t.Fatal(string(data))
-					}
-					info, err := os.Stat(file)
-					if err != nil || info.Mode().Perm() != 0600 {
-						t.Fatal(info, err)
-					}
+				file = args[slices.Index(args, "--in-file")+1]
+				want = append(want, "--http-method", "POST", "--in-file", file)
+				data, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := `{"query":"SELECT [System.Id] FROM WorkItems"}`
+				if mode == "batch" {
+					body = `{"$expand":"relations","errorPolicy":"fail","ids":[2,1]}`
+				}
+				if string(data) != body {
+					t.Fatal(string(data))
+				}
+				info, err := os.Stat(file)
+				if err != nil || info.Mode().Perm() != 0600 {
+					t.Fatal(info, err)
 				}
 				want = append(want, suffix...)
 				if !slices.Equal(args, want) {
@@ -131,11 +179,7 @@ func TestAZArgumentsAndCleanup(t *testing.T) {
 					t.Fatal(items)
 				}
 			} else {
-				target := Target{Org: org, Project: project, WIQL: "SELECT [System.Id] FROM WorkItems"}
-				if mode == "saved" {
-					target.QueryID = guid
-				}
-				_, err = az.Query(context.Background(), target)
+				_, err = az.Query(context.Background(), Target{Org: org, Project: project, WIQL: "SELECT [System.Id] FROM WorkItems"})
 			}
 			if (err != nil) != (mode == "failed") {
 				t.Fatal(err)
@@ -146,6 +190,74 @@ func TestAZArgumentsAndCleanup(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAZSavedQueryPostsItsWIQL(t *testing.T) {
+	const org = "https://dev.azure.com/example"
+	const guid = "12345678-1234-1234-1234-123456789abc"
+	const wiql = "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project"
+	suffix := []string{"--api-version", "7.1", "--detect", "false", "--output", "json"}
+	var calls [][]string
+	az := AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, args)
+		if len(calls) == 1 {
+			want := append([]string{"devops", "invoke", "--org", org, "--area", "wit", "--resource", "queries",
+				"--route-parameters", "project=acme", "query=" + guid, "--query-parameters", "$expand=wiql", "--http-method", "GET"}, suffix...)
+			if !slices.Equal(args, want) {
+				t.Fatal(args, want)
+			}
+			return []byte(`{"id":"` + guid + `","name":"Ready","isFolder":false,"wiql":"` + wiql + `"}`), nil
+		}
+		file := args[slices.Index(args, "--in-file")+1]
+		want := append([]string{"devops", "invoke", "--org", org, "--area", "wit", "--resource", "wiql",
+			"--route-parameters", "project=acme", "--http-method", "POST", "--in-file", file}, suffix...)
+		if !slices.Equal(args, want) {
+			t.Fatal(args, want)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil || string(data) != `{"query":"`+wiql+`"}` {
+			t.Fatal(string(data), err)
+		}
+		return []byte(queryFixture), nil
+	}}
+	ids, err := az.Query(context.Background(), Target{Org: org, Project: "acme", QueryID: guid})
+	if err != nil || !slices.Equal(ids, []int{2, 1}) || len(calls) != 2 {
+		t.Fatal(ids, err, len(calls))
+	}
+}
+
+func TestAZSavedQueryStopsWhenItCannotReadTheQuery(t *testing.T) {
+	for name, reply := range map[string]string{"folder": `{"name":"Team","isFolder":true}`, "denied": ""} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			az := AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				calls++
+				if reply == "" {
+					return nil, errors.New("denied")
+				}
+				return []byte(reply), nil
+			}}
+			_, err := az.Query(context.Background(), Target{Org: "https://dev.azure.com/example", Project: "acme", QueryID: "12345678-1234-1234-1234-123456789abc"})
+			if err == nil || calls != 1 {
+				t.Fatal(err, calls)
+			}
+			if reply == "" && !strings.Contains(err.Error(), "wit/queries GET") {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestParseSavedQuery(t *testing.T) {
+	wiql, err := ParseSavedQuery([]byte(`{"isFolder":false,"wiql":"SELECT [System.Id] FROM WorkItems"}`))
+	if err != nil || wiql != "SELECT [System.Id] FROM WorkItems" {
+		t.Fatal(wiql, err)
+	}
+	for _, data := range []string{`{`, `{"isFolder":true}`, `{"isFolder":false,"wiql":"  "}`, `{"isFolder":false}`} {
+		if _, err := ParseSavedQuery([]byte(data)); err == nil {
+			t.Fatal(data)
+		}
 	}
 }
 

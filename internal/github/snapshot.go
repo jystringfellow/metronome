@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type PRState string
@@ -41,30 +42,47 @@ const (
 )
 
 type Review struct {
-	ID          string
-	Author      string
-	State       ReviewState
-	CommitSHA   string
-	SubmittedAt time.Time
+	AuthorPerson bool
+	AuthorBot    bool
+	ID           string
+	Author       string
+	State        ReviewState
+	CommitSHA    string
+	SubmittedAt  time.Time
 }
 
 type Snapshot struct {
-	Mergeable    string
-	MergeState   string
-	FailedAt     time.Time
-	Unrerunnable []string
-	Repo         string
-	Number       int
-	WebURL       string
-	HeadSHA      string
-	HeadAuthor   string
-	Draft        bool
-	State        PRState
-	HeadChecks   Checks
-	Reviews      []Review
-	MergedBy     string
-	MergeCommit  string
-	MergedAt     time.Time
+	ChecksRead         bool
+	AnyRequired        bool
+	NonRequiredFailing []string
+	NonRequiredPending []string
+	RerunScope         RerunScope
+	RerunBaseline      time.Time
+
+	Mergeable         string
+	MergeState        string
+	ReviewDecision    string
+	FailedAt          time.Time
+	Unrerunnable      []string
+	Repo              string
+	Number            int
+	WebURL            string
+	HeadSHA           string
+	BaseSHA           string
+	ChangedFiles      *int
+	HeadAuthor        string
+	Draft             bool
+	State             PRState
+	HeadChecks        Checks
+	ChecksGreenAt     time.Time
+	Reviews           []Review
+	ReviewsIncomplete bool
+	ReviewsGap        Gap
+	MergedBy          string
+	MergeCommit       string
+	MergedAt          time.Time
+	ClosedAt          time.Time
+	UpdatedAt         time.Time
 }
 
 type Source interface {
@@ -72,13 +90,15 @@ type Source interface {
 }
 
 type GH struct {
-	Run     func(ctx context.Context, args ...string) ([]byte, error)
-	Environ func(context.Context, string, []string) ([]string, error)
-	Redact  func(string) string
-	Holds   func([]byte) bool
+	reviewHost       string
+	ReviewPageBudget int
+	Run              func(ctx context.Context, args ...string) ([]byte, error)
+	Environ          func(context.Context, string, []string) ([]string, error)
+	Redact           func(string) string
+	Holds            func([]byte) bool
 }
 
-const prFields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus"
+const prFields = "number,url,headRefOid,isDraft,state,updatedAt,mergedBy,mergeCommit,mergedAt,closedAt,reviews,statusCheckRollup,commits,mergeable,mergeStateStatus,reviewDecision,changedFiles"
 
 func (g GH) PRForBranch(ctx context.Context, repo, branch string) (*Snapshot, error) {
 	out, err := g.call(ctx, repo, "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", prFields)
@@ -90,16 +110,18 @@ func (g GH) PRForBranch(ctx context.Context, repo, branch string) (*Snapshot, er
 
 func runGH(ctx context.Context, environ func(context.Context, string, []string) ([]string, error), target string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Env = processenv.WithoutSlackToken(os.Environ())
 	var token string
 	if environ != nil {
 		var err error
-		cmd.Env, err = environ(ctx, target, os.Environ())
+		cmd.Env, err = environ(ctx, target, cmd.Env)
 		if err != nil {
 			if errors.Is(err, githubapp.ErrNotInstalled) {
 				return nil, err
 			}
 			return nil, fmt.Errorf("github app token: %s", githubapp.Redact(err.Error()))
 		}
+		cmd.Env = processenv.WithoutSlackToken(cmd.Environ())
 		for _, entry := range cmd.Env {
 			if value, ok := strings.CutPrefix(entry, "GH_TOKEN="); ok {
 				token = value
@@ -125,17 +147,21 @@ func runGH(ctx context.Context, environ func(context.Context, string, []string) 
 type ghPR struct {
 	MergeCommit *struct{ OID string } `json:"mergeCommit"`
 	MergedAt    time.Time             `json:"mergedAt"`
+	ClosedAt    time.Time             `json:"closedAt"`
 
-	Mergeable  string                  `json:"mergeable"`
-	MergeState string                  `json:"mergeStateStatus"`
-	Number     int                     `json:"number"`
-	URL        string                  `json:"url"`
-	HeadRefOid string                  `json:"headRefOid"`
-	IsDraft    bool                    `json:"isDraft"`
-	State      PRState                 `json:"state"`
-	UpdatedAt  time.Time               `json:"updatedAt"`
-	MergedBy   *struct{ Login string } `json:"mergedBy"`
-	Commits    []struct {
+	Mergeable      string                  `json:"mergeable"`
+	MergeState     string                  `json:"mergeStateStatus"`
+	ReviewDecision string                  `json:"reviewDecision"`
+	Number         int                     `json:"number"`
+	URL            string                  `json:"url"`
+	HeadRefOid     string                  `json:"headRefOid"`
+	BaseRefOid     string                  `json:"baseRefOid"`
+	ChangedFiles   *int                    `json:"changedFiles"`
+	IsDraft        bool                    `json:"isDraft"`
+	State          PRState                 `json:"state"`
+	UpdatedAt      time.Time               `json:"updatedAt"`
+	MergedBy       *struct{ Login string } `json:"mergedBy"`
+	Commits        []struct {
 		Oid     string `json:"oid"`
 		Authors []struct {
 			Login string `json:"login"`
@@ -157,6 +183,7 @@ type ghPR struct {
 		Conclusion   string    `json:"conclusion"`
 		State        string    `json:"state"`
 		StartedAt    time.Time `json:"startedAt"`
+		CompletedAt  time.Time `json:"completedAt"`
 	} `json:"statusCheckRollup"`
 }
 
@@ -174,15 +201,21 @@ func ParsePRList(repo string, data []byte) (*Snapshot, error) {
 		}
 		return prs[i].UpdatedAt.After(prs[j].UpdatedAt)
 	})
-	return snapshotOf(repo, prs[0]), nil
+	snap := snapshotOf(repo, prs[0])
+	if len(snap.Reviews) >= 100 {
+		snap.ReviewsIncomplete = true
+		snap.ReviewsGap = Gap{"snapshot.reviews", len(snap.Reviews), -1, "gh pr list returns at most 100"}
+	}
+	return snap, nil
 }
 
 func snapshotOf(repo string, p ghPR) *Snapshot {
-	snap := &Snapshot{Repo: repo, Number: p.Number, WebURL: p.URL, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState}
+	snap := &Snapshot{Repo: repo, Number: p.Number, WebURL: p.URL, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState, ReviewDecision: p.ReviewDecision, UpdatedAt: p.UpdatedAt}
+	snap.BaseSHA, snap.ChangedFiles = p.BaseRefOid, p.ChangedFiles
 	if p.MergedBy != nil {
 		snap.MergedBy = p.MergedBy.Login
 	}
-	snap.MergedAt = p.MergedAt
+	snap.MergedAt, snap.ClosedAt = p.MergedAt, p.ClosedAt
 	if p.MergeCommit != nil {
 		snap.MergeCommit = p.MergeCommit.OID
 	}
@@ -205,36 +238,21 @@ func snapshotOf(repo string, p ghPR) *Snapshot {
 		}
 		snap.Reviews = append(snap.Reviews, Review{ID: id, Author: r.Author.Login, State: r.State, CommitSHA: r.Commit.Oid, SubmittedAt: r.SubmittedAt})
 	}
-	type run struct {
-		result       Checks
-		started      time.Time
-		unrerunnable string
-	}
-	latest := map[string]run{}
+	obs := make([]checkObs, 0, len(p.StatusCheckRollup))
 	for _, c := range p.StatusCheckRollup {
-		key := c.Typename + "/" + c.WorkflowName + "/" + c.Name + "/" + c.Context
-		r := run{result: checkResult(c.Typename, c.Status, c.Conclusion, c.State), started: c.StartedAt}
+		completed := c.CompletedAt
 		if c.Typename == "StatusContext" {
-			r.unrerunnable = c.Context
-		} else if c.WorkflowName == "" {
-			r.unrerunnable = c.Name
+			completed = c.StartedAt
 		}
-		if prev, ok := latest[key]; !ok || !r.started.Before(prev.started) {
-			latest[key] = r
-		}
+		obs = append(obs, checkObs{typename: c.Typename, workflow: c.WorkflowName, name: c.Name, context: c.Context,
+			status: c.Status, conclusion: c.Conclusion, state: c.State, started: c.StartedAt, completed: completed})
 	}
-	for _, r := range latest {
-		snap.HeadChecks = worse(snap.HeadChecks, r.result)
-		if r.result == ChecksFailure {
-			if r.started.After(snap.FailedAt) {
-				snap.FailedAt = r.started
-			}
-			if r.unrerunnable != "" {
-				snap.Unrerunnable = append(snap.Unrerunnable, r.unrerunnable)
-			}
-		}
+	latest := latestChecks(obs)
+	snap.HeadChecks, snap.FailedAt, snap.Unrerunnable, _ = foldChecks(latest, nil)
+	if snap.HeadChecks == ChecksSuccess {
+		snap.ChecksGreenAt = checksCompletion(latest)
 	}
-	sort.Strings(snap.Unrerunnable)
+	snap.RerunBaseline = snap.FailedAt
 	return snap
 }
 

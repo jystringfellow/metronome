@@ -1,0 +1,473 @@
+{
+  "Events": [
+    {
+      "seq": 1,
+      "id": "backlog/0",
+      "type": "item_added",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "test",
+      "data": {
+        "workstream": "default",
+        "item_id": "I1",
+        "ref": "ACME-1",
+        "title": "Export",
+        "intent": "",
+        "owner": "pat",
+        "value": 0,
+        "predicted_tier": 2,
+        "rank": 1
+      }
+    },
+    {
+      "seq": 2,
+      "id": "backlog/1",
+      "type": "item_added",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "test",
+      "data": {
+        "workstream": "default",
+        "item_id": "I2",
+        "ref": "ACME-2",
+        "title": "Import",
+        "intent": "",
+        "owner": "pat",
+        "value": 0,
+        "predicted_tier": 2,
+        "rank": 2
+      }
+    },
+    {
+      "seq": 3,
+      "id": "start-export/0",
+      "type": "plan_started",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "item_id": "I1"
+      }
+    },
+    {
+      "seq": 4,
+      "id": "propose-export/0",
+      "type": "plan_proposed",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "item_id": "I1",
+        "slices": [
+          {
+            "title": "Export",
+            "repo": "acme/app",
+            "criteria": null,
+            "approvers": null
+          }
+        ],
+        "decisions": [
+          {
+            "question": "Which label?",
+            "options": [
+              "Export",
+              "Download"
+            ],
+            "assumed": "Export"
+          },
+          {
+            "question": "Which format?",
+            "assumed": "CSV",
+            "affects": [
+              1
+            ]
+          }
+        ],
+        "approver": "pat",
+        "source": "hand"
+      }
+    },
+    {
+      "seq": 5,
+      "id": "propose-export/1",
+      "type": "flag_raised",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "flag_id": "F1",
+        "subject": {
+          "kind": "item",
+          "id": "I1"
+        },
+        "ask": "approve",
+        "question": "Approve the plan for Export (1 slices) and confirm tier 2? planner proposed it and cannot approve or decline it. Approve with: metronome plan approve I1. Decline with: metronome plan send-back I1 --reason TEXT.\nDecisions (assumed answers):\n1. Which label?\n   Assumed: Export\n2. Which format?\n   Assumed: CSV\nFor an override: metronome plan approve I1 --revision N --decide K=TEXT (use the proposal revision from the board or my_inbox).",
+        "owner": "pat",
+        "timeout_at": "2026-11-27T09:00:00Z"
+      }
+    },
+    {
+      "seq": 6,
+      "id": "approve-export/0",
+      "type": "flag_resolved",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "pat",
+      "data": {
+        "flag_id": "F1",
+        "answer": "plan approved",
+        "resolution": "closed_without_answer"
+      }
+    },
+    {
+      "seq": 7,
+      "id": "approve-export/1",
+      "type": "plan_approved",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "pat",
+      "data": {
+        "revision": 4,
+        "item_id": "I1",
+        "confirmed_tier": 2,
+        "slice_ids": [
+          "I1.1"
+        ],
+        "overrides": [
+          {
+            "decision": 1,
+            "answer": "Download"
+          }
+        ]
+      }
+    },
+    {
+      "seq": 8,
+      "id": "withdraw-export/0",
+      "type": "plan_sent_back",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "pat",
+      "data": {
+        "item_id": "I1",
+        "reason": "More detail",
+        "slice_ids": [
+          "I1.1"
+        ]
+      }
+    },
+    {
+      "seq": 9,
+      "id": "start-import/0",
+      "type": "plan_started",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "item_id": "I2"
+      }
+    },
+    {
+      "seq": 10,
+      "id": "propose-import/0",
+      "type": "plan_proposed",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "item_id": "I2",
+        "slices": [
+          {
+            "title": "Export",
+            "repo": "acme/app",
+            "criteria": null,
+            "approvers": null
+          }
+        ],
+        "decisions": [
+          {
+            "question": "Which label?",
+            "options": [
+              "Export",
+              "Download"
+            ],
+            "assumed": "Export"
+          },
+          {
+            "question": "Which format?",
+            "assumed": "CSV",
+            "affects": [
+              1
+            ]
+          }
+        ],
+        "approver": "pat",
+        "source": "hand"
+      }
+    },
+    {
+      "seq": 11,
+      "id": "propose-import/1",
+      "type": "flag_raised",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "flag_id": "F2",
+        "subject": {
+          "kind": "item",
+          "id": "I2"
+        },
+        "ask": "approve",
+        "question": "Approve the plan for Import (1 slices) and confirm tier 2? planner proposed it and cannot approve or decline it. Approve with: metronome plan approve I2. Decline with: metronome plan send-back I2 --reason TEXT.\nDecisions (assumed answers):\n1. Which label?\n   Assumed: Export\n2. Which format?\n   Assumed: CSV\nFor an override: metronome plan approve I2 --revision N --decide K=TEXT (use the proposal revision from the board or my_inbox).",
+        "owner": "pat",
+        "timeout_at": "2026-11-27T09:00:00Z"
+      }
+    },
+    {
+      "seq": 12,
+      "id": "drop-import/0",
+      "type": "flag_resolved",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "pat",
+      "data": {
+        "flag_id": "F2",
+        "answer": "plan dropped",
+        "resolution": "closed_without_answer"
+      }
+    },
+    {
+      "seq": 13,
+      "id": "drop-import/1",
+      "type": "plan_dropped",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "pat",
+      "data": {
+        "item_id": "I2"
+      }
+    }
+  ],
+  "Snapshots": {
+    "drop": {
+      "workstreams": {
+        "default": {
+          "name": "default"
+        }
+      },
+      "items": {
+        "I1": {
+          "plan_sent_back": true,
+          "send_back_reason": "More detail",
+          "plan_resume": "sent_back",
+          "plan_stalled_at": "2026-11-26T09:00:00Z",
+          "pr_check": 1,
+          "workstream": "default",
+          "id": "I1",
+          "ref": "ACME-1",
+          "title": "Export",
+          "intent": "",
+          "labels": [],
+          "owner": "pat",
+          "source_owner": "pat",
+          "value": 0,
+          "predicted_tier": 2,
+          "confirmed_tier": 0,
+          "rank": 1,
+          "status": "planning",
+          "holds_plan": true,
+          "holds_release": false,
+          "front": false,
+          "approver": "pat",
+          "slices": [],
+          "added_at": "2026-11-26T09:00:00Z",
+          "proposal_revision": 4,
+          "decisions": [
+            {
+              "question": "Which label?",
+              "assumed": "Export",
+              "answer": "Download",
+              "answered_by": "pat",
+              "answered_at": "2026-11-26T09:00:00Z"
+            },
+            {
+              "question": "Which format?",
+              "assumed": "CSV",
+              "answer": "CSV",
+              "answered_by": "pat",
+              "answered_at": "2026-11-26T09:00:00Z",
+              "affects": [
+                1
+              ]
+            }
+          ]
+        },
+        "I2": {
+          "pr_check": 1,
+          "workstream": "default",
+          "id": "I2",
+          "ref": "ACME-2",
+          "title": "Import",
+          "intent": "",
+          "labels": [],
+          "owner": "pat",
+          "source_owner": "pat",
+          "value": 0,
+          "predicted_tier": 2,
+          "confirmed_tier": 0,
+          "rank": 2,
+          "status": "dropped",
+          "holds_plan": false,
+          "holds_release": false,
+          "front": false,
+          "approver": "pat",
+          "slices": [],
+          "added_at": "2026-11-26T09:00:00Z",
+          "proposal_revision": 10,
+          "proposal_decisions": [
+            {
+              "question": "Which label?",
+              "options": [
+                "Export",
+                "Download"
+              ],
+              "assumed": "Export"
+            },
+            {
+              "question": "Which format?",
+              "assumed": "CSV",
+              "affects": [
+                1
+              ]
+            }
+          ]
+        }
+      },
+      "slices": {},
+      "runs": {},
+      "flags": {
+        "F1": {
+          "id": "F1",
+          "subject": {
+            "kind": "item",
+            "id": "I1"
+          },
+          "ask": "approve",
+          "question": "Approve the plan for Export (1 slices) and confirm tier 2? planner proposed it and cannot approve or decline it. Approve with: metronome plan approve I1. Decline with: metronome plan send-back I1 --reason TEXT.\nDecisions (assumed answers):\n1. Which label?\n   Assumed: Export\n2. Which format?\n   Assumed: CSV\nFor an override: metronome plan approve I1 --revision N --decide K=TEXT (use the proposal revision from the board or my_inbox).",
+          "owner": "pat",
+          "raised_at": "2026-11-26T09:00:00Z",
+          "timeout_at": "2026-11-27T09:00:00Z",
+          "closed": true,
+          "outcome": "resolved",
+          "answer": "plan approved",
+          "answered_by": "pat",
+          "answered_at": "2026-11-26T09:00:00Z"
+        },
+        "F2": {
+          "id": "F2",
+          "subject": {
+            "kind": "item",
+            "id": "I2"
+          },
+          "ask": "approve",
+          "question": "Approve the plan for Import (1 slices) and confirm tier 2? planner proposed it and cannot approve or decline it. Approve with: metronome plan approve I2. Decline with: metronome plan send-back I2 --reason TEXT.\nDecisions (assumed answers):\n1. Which label?\n   Assumed: Export\n2. Which format?\n   Assumed: CSV\nFor an override: metronome plan approve I2 --revision N --decide K=TEXT (use the proposal revision from the board or my_inbox).",
+          "owner": "pat",
+          "raised_at": "2026-11-26T09:00:00Z",
+          "timeout_at": "2026-11-27T09:00:00Z",
+          "closed": true,
+          "outcome": "resolved",
+          "answer": "plan dropped",
+          "answered_by": "pat",
+          "answered_at": "2026-11-26T09:00:00Z"
+        }
+      },
+      "handoffs": {}
+    },
+    "send-back": {
+      "workstreams": {
+        "default": {
+          "name": "default"
+        }
+      },
+      "items": {
+        "I1": {
+          "plan_sent_back": true,
+          "send_back_reason": "More detail",
+          "plan_resume": "sent_back",
+          "plan_stalled_at": "2026-11-26T09:00:00Z",
+          "pr_check": 1,
+          "workstream": "default",
+          "id": "I1",
+          "ref": "ACME-1",
+          "title": "Export",
+          "intent": "",
+          "labels": [],
+          "owner": "pat",
+          "source_owner": "pat",
+          "value": 0,
+          "predicted_tier": 2,
+          "confirmed_tier": 0,
+          "rank": 1,
+          "status": "planning",
+          "holds_plan": true,
+          "holds_release": false,
+          "front": false,
+          "approver": "pat",
+          "slices": [],
+          "added_at": "2026-11-26T09:00:00Z",
+          "proposal_revision": 4,
+          "decisions": [
+            {
+              "question": "Which label?",
+              "assumed": "Export",
+              "answer": "Download",
+              "answered_by": "pat",
+              "answered_at": "2026-11-26T09:00:00Z"
+            },
+            {
+              "question": "Which format?",
+              "assumed": "CSV",
+              "answer": "CSV",
+              "answered_by": "pat",
+              "answered_at": "2026-11-26T09:00:00Z",
+              "affects": [
+                1
+              ]
+            }
+          ]
+        },
+        "I2": {
+          "pr_check": 1,
+          "workstream": "default",
+          "id": "I2",
+          "ref": "ACME-2",
+          "title": "Import",
+          "intent": "",
+          "labels": [],
+          "owner": "pat",
+          "source_owner": "pat",
+          "value": 0,
+          "predicted_tier": 2,
+          "confirmed_tier": 0,
+          "rank": 2,
+          "status": "ready",
+          "holds_plan": false,
+          "holds_release": false,
+          "front": false,
+          "slices": [],
+          "added_at": "2026-11-26T09:00:00Z"
+        }
+      },
+      "slices": {},
+      "runs": {},
+      "flags": {
+        "F1": {
+          "id": "F1",
+          "subject": {
+            "kind": "item",
+            "id": "I1"
+          },
+          "ask": "approve",
+          "question": "Approve the plan for Export (1 slices) and confirm tier 2? planner proposed it and cannot approve or decline it. Approve with: metronome plan approve I1. Decline with: metronome plan send-back I1 --reason TEXT.\nDecisions (assumed answers):\n1. Which label?\n   Assumed: Export\n2. Which format?\n   Assumed: CSV\nFor an override: metronome plan approve I1 --revision N --decide K=TEXT (use the proposal revision from the board or my_inbox).",
+          "owner": "pat",
+          "raised_at": "2026-11-26T09:00:00Z",
+          "timeout_at": "2026-11-27T09:00:00Z",
+          "closed": true,
+          "outcome": "resolved",
+          "answer": "plan approved",
+          "answered_by": "pat",
+          "answered_at": "2026-11-26T09:00:00Z"
+        }
+      },
+      "handoffs": {}
+    }
+  }
+}

@@ -209,7 +209,7 @@ func TestFileFollowUps(t *testing.T) {
 func assertFollowUpIntake(t *testing.T, wantIntent, body string) {
 	t.Helper()
 	issues := []Issue{{Number: 1, Title: "Follow-up", Body: body, Assignees: []string{"pat"}}}
-	items, notes, err := IssueBacklogWithNotes("acme/app", "", issues, nil, "", nil)
+	items, notes, err := IssueBacklogWithNotes("acme/app", "", issues, nil, IssueOptions{})
 	if err != nil || len(notes) > 0 || len(items) != 1 {
 		t.Fatalf("intake: items=%+v notes=%v error=%v", items, notes, err)
 	}

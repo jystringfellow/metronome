@@ -3,11 +3,13 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -23,6 +25,8 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -46,8 +50,16 @@ type helperEnvironment struct {
 func runHelper(args []string) (int, error) {
 	for len(args) > 0 {
 		switch args[0] {
+		case "server-stop-helper":
+			return serverStopHelper(args[1:])
 		case "metronome":
 			return cli.Run(context.Background(), args[1:], os.Stdout, os.Stderr), nil
+		case "notion-metronome":
+			return cli.RunWithDeps(context.Background(), args[1:], os.Stdout, os.Stderr, cli.Deps{NotionBaseURL: os.Getenv("METRONOME_TEST_NOTION_URL")}), nil
+		case "paired-metronome":
+			return pairedMetronome(args[1:])
+		case "fake-gh", "fake-az":
+			return fakeConnectorProvider(args[0], args[1:])
 		case "run-token":
 			return runWithClaimToken(args[1])
 		case "report":
@@ -195,6 +207,101 @@ func TestRunReleaseProducesOwnerSignoff(t *testing.T) {
 	}
 }
 
+func TestRunReleaseReportUsesClaimToken(t *testing.T) {
+	for _, mode := range []string{"accepted", "unauthorized"} {
+		t.Run(mode, func(t *testing.T) {
+			log := store.NewMemory()
+			e := newEnvWithStore(t, log)
+			seedRelease(e)
+			issuer := oidctest.New(t)
+			person := oidctest.Sign(t, "RS256", "first", map[string]any{
+				"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": "pat-id", "preferred_username": "pat",
+			})
+			t.Setenv("METRONOME_TOKEN", person)
+			t.Setenv("METRONOME_RUN_TOKEN", "inherited-token")
+			eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), log, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
+				Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+			}}})
+			svc.Ready(eng, log)
+			e.url = "http://127.0.0.1"
+			var reportToken string
+			var reports int
+			e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				bearer := req.Header.Get("Authorization")
+				switch req.URL.Path {
+				case "/v1/release/claims":
+					if bearer != "Bearer "+person {
+						t.Fatal("release claim did not use person credentials")
+					}
+				case "/v1/runs/R2/release-report":
+					reports++
+					reportToken = strings.TrimPrefix(bearer, "Bearer ")
+					if !strings.HasPrefix(reportToken, "mrt_R2_") {
+						t.Fatal("release report did not use a run credential")
+					}
+					if mode == "unauthorized" {
+						rec := httptest.NewRecorder()
+						http.Error(rec, "unauthorized", http.StatusUnauthorized)
+						return rec.Result(), nil
+					}
+				}
+				return handlerTransport{svc}.RoundTrip(req)
+			})
+			args := append([]string{"run", "--stage", "release", "--runner", "laptop", "--"}, helper(t, "release-report", `{"outcome":"released","summary":"Deployment verified","evidence":"https://example.com/deployments/42"}`)...)
+			out, code := e.run("pat", args...)
+			if reports != 1 || strings.Contains(out, reportToken) || strings.Contains(out, person) {
+				t.Fatal("release report was not sent exactly once or output leaked a bearer")
+			}
+			var claim, report *flow.Event
+			for _, event := range eng.EventsAfter(0, 0) {
+				switch event.Type {
+				case flow.EvReleaseClaimed:
+					claim = &event
+				case flow.EvReleaseReported:
+					report = &event
+				}
+				if bytes.Contains(event.Data, []byte(reportToken)) {
+					t.Fatal("event data leaked the release bearer")
+				}
+			}
+			var claimData struct {
+				RunID     string `json:"run_id"`
+				RunnerID  string `json:"runner_id"`
+				TokenHash string `json:"token_hash"`
+			}
+			identity := flow.EventAuth{Issuer: issuer.URL, Subject: "pat-id"}
+			if claim == nil || claim.Actor != "pat" || claim.Auth == nil || *claim.Auth != identity ||
+				json.Unmarshal(claim.Data, &claimData) != nil || claimData.RunID != "R2" || claimData.RunnerID != "laptop" ||
+				claimData.TokenHash != fmt.Sprintf("%x", sha256.Sum256([]byte(reportToken))) {
+				t.Fatal("release claim did not record person identity or issue the reporting token")
+			}
+			if mode == "unauthorized" {
+				if code == 0 || report != nil {
+					t.Fatal("refused report was treated as successful")
+				}
+				return
+			}
+			var reportData struct {
+				RunID  string `json:"run_id"`
+				Source string `json:"source"`
+			}
+			identity.RunToken = claimData.TokenHash[:16]
+			if code != 0 || report == nil || report.Actor != "pat" || report.Auth == nil || *report.Auth != identity ||
+				json.Unmarshal(report.Data, &reportData) != nil || reportData.RunID != claimData.RunID || reportData.Source != "run" {
+				t.Fatal("release report did not retain its fresh claim's audit identity")
+			}
+			e.ok("pat", "answer", e.board().Items[0].ReleaseSignoff, flow.SignoffAnswer)
+			if e.board().Items[0].Status != flow.ItemDone {
+				t.Fatal("owner could not sign off the release")
+			}
+		})
+	}
+}
+
 func TestRunReleaseDropsOnEmptyInvalidOrNonzeroExit(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -222,13 +329,11 @@ func TestRunReleaseDropsOnEmptyInvalidOrNonzeroExit(t *testing.T) {
 	}
 }
 
-func TestReleaseWrappersRefuseExecuteAndRemoteOptions(t *testing.T) {
+func TestReleaseWrappersRefuseOpenPR(t *testing.T) {
 	e := newEnv(t)
 	for _, command := range []string{"run", "dispatch"} {
-		for _, opt := range []string{"--open-pr", "--remote"} {
-			if out, code := e.run("releaser", command, "--stage", "release", "--runner", "laptop", opt, "--", "true"); code != 2 {
-				t.Fatal(command, opt, code, out)
-			}
+		if out, code := e.run("releaser", command, "--stage", "release", "--runner", "laptop", "--open-pr", "--", "true"); code != 2 {
+			t.Fatal(command, code, out)
 		}
 	}
 }
@@ -457,7 +562,8 @@ func TestRunAssignedUsesCapturedAssigner(t *testing.T) {
 			} else {
 				e = newBriefEnv(t)
 			}
-			e.ok("pat", "workstream", "set", "default", "--run-as", "svc-example")
+			e.ok("operator", "workstream", "set", "default", "--run-as", "svc-example")
+			e.ok("operator", "workstream", "owners", "add", "default", "pat@example.com")
 			e.ok("pat@example.com", "assign", "I1", "--runner", "platform")
 			stdout, stderr, code := e.runOutput("sam", "run", "--stage", stage, "--runner", "platform", "--assigned", "--", "sh", "-ec",
 				`printf '%s\n' "$METRONOME_RUN_AS"; cat "$METRONOME_BRIEF"; `+output)
@@ -479,7 +585,7 @@ func TestRunAssignedUsesCapturedAssigner(t *testing.T) {
 func checkRunEnvironment(t *testing.T, identity string) {
 	e := newBriefEnv(t)
 	t.Setenv("METRONOME_RUN_AS", "stale")
-	e.ok("pat", "workstream", "set", "default", "--run-as", identity)
+	e.ok("operator", "workstream", "set", "default", "--run-as", identity)
 	t.Setenv("METRONOME_GITHUB_APP_PRIVATE_KEY", "private-fixture")
 	t.Setenv("METRONOME_RUN_ID", "stale")
 	t.Setenv("METRONOME_RUN_TOKEN", "stale")
@@ -525,7 +631,12 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	if decodeBrief(t, seen.Brief)["claim"]["run_as"] != identity {
 		t.Fatal(seen.Brief)
 	}
-	if !reflect.DeepEqual(decodeBrief(t, seen.Brief), decodeBrief(t, want)) || seen.Brief != want {
+	issued, live := decodeBrief(t, seen.Brief), decodeBrief(t, want)
+	if issued["slice"]["status"] != "running" || live["slice"]["status"] != "submitted" {
+		t.Fatal(issued, live)
+	}
+	live["slice"]["status"] = issued["slice"]["status"]
+	if !reflect.DeepEqual(issued, live) {
 		t.Fatalf("brief = %s, want %s", seen.Brief, want)
 	}
 }
@@ -541,12 +652,18 @@ func TestRunInvalidReviewRepliesStillSubmits(t *testing.T) {
 
 func reviewReworkEnv(t *testing.T) *env {
 	t.Helper()
+	return reviewReworkEnvWithOverflow(t, flow.ReviewOverflow{})
+}
+
+func reviewReworkEnvWithOverflow(t *testing.T, overflow flow.ReviewOverflow) *env {
+	t.Helper()
 	e := newBriefEnv(t)
 	e.submittedBrief()
 	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc123", "--success")
 	e.ok("github", "github", "ready-for-review", "--slice", "I1.1")
 	client := api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: e.http}
 	req := api.ReviewReworkRequest{SliceID: "I1.1", HeadSHA: "abc123", Trigger: "comments", Comments: []flow.ReviewComment{{Kind: "thread", ID: "T1", Author: "pat", Path: "app.go", Line: 7, URL: "https://example.com/review", Text: "line one\r\n\x1b[31mline two"}, {Kind: "conversation", ID: "C1", Author: "pat", Text: "line\roverwrite"}}}
+	req.Overflow, req.OverflowOmitted = overflow.Entries, overflow.Omitted
 	if err := client.Post(t.Context(), "/v1/github/review-rework", "", req, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -555,12 +672,14 @@ func reviewReworkEnv(t *testing.T) *env {
 
 func TestInvalidReplyIDsKeepClaimOpen(t *testing.T) {
 	for _, mode := range []string{"submit", "run"} {
-		for _, invalid := range []string{"unknown", "duplicate"} {
+		for _, invalid := range []string{"unknown", "duplicate", "missing"} {
 			t.Run(mode+"/"+invalid, func(t *testing.T) {
 				e := reviewReworkEnv(t)
 				second := "T1"
 				if invalid == "unknown" {
 					second = "not-in-brief"
+				} else if invalid == "missing" {
+					second = ""
 				}
 				replies := []flow.ReviewReply{{Comment: "T1", Addressed: true}, {Comment: second}}
 				file := e.file("replies.json", replies)
@@ -573,7 +692,7 @@ func TestInvalidReplyIDsKeepClaimOpen(t *testing.T) {
 					output, code = e.run("laptop", "submit", "R2", "--branch", "metronome/I1.1", "--replies", file)
 				}
 				message := "reply does not name a brief comment"
-				if invalid == "duplicate" {
+				if invalid != "unknown" {
 					message = "duplicate reply comment ID"
 				}
 				if code != 1 || !strings.Contains(output, message) {
@@ -590,6 +709,30 @@ func TestInvalidReplyIDsKeepClaimOpen(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestInvalidReplyNoteSubmitsWithoutReplies(t *testing.T) {
+	for _, mode := range []string{"submit", "run"} {
+		t.Run(mode, func(t *testing.T) {
+			e := reviewReworkEnv(t)
+			file := e.file("replies.json", []flow.ReviewReply{{Comment: "T1", Addressed: true, Note: "two\nlines"}})
+			var output string
+			var code int
+			if mode == "run" {
+				output, code = e.run("laptop", "run", "--slice", "I1.1", "--runner", "laptop", "--", "sh", "-c", `cat "$1" > "$METRONOME_REPLIES_FILE" && printf '%s\n' metronome/I1.1 > "$METRONOME_BRANCH_FILE"`, "sh", file)
+			} else {
+				e.ok("laptop", "next", "--runner", "laptop", "--slice", "I1.1")
+				output, code = e.run("laptop", "submit", "R2", "--branch", "metronome/I1.1", "--replies", file)
+			}
+			if code != 1 || !strings.Contains(output, "must be single-line") {
+				t.Fatal(code, output)
+			}
+			sl := e.board().Slices[0]
+			if sl.Status != flow.SliceSubmitted || len(sl.PendingReplies) != 1 || sl.PendingReplies[0].Replies[0].Addressed || sl.PendingReplies[0].Replies[0].Note != "" {
+				t.Fatal(sl)
+			}
+		})
 	}
 }
 
@@ -1110,7 +1253,7 @@ func TestRunPlanningCloseGiveUpAndExpiryPreservePlan(t *testing.T) {
 	for _, test := range []struct {
 		name, plan        string
 		expire, reachable bool
-	}{{"give up", plan, false, false}, {"expire while unreachable", plan, true, false}, {"expired by service", plan, true, true}, {"empty give up", "", false, false}} {
+	}{{"give up", plan, false, false}, {"expire while unreachable", plan, true, false}, {"expired by service", plan, true, true}, {"recover decisions object", decisionPlan, true, true}, {"empty give up", "", false, false}} {
 		t.Run(test.name, func(t *testing.T) {
 			clock := newRunClock()
 			e := newEnvWithClock(t, store.NewMemory(), clock)
@@ -1172,6 +1315,207 @@ func TestRunPlanningCloseGiveUpAndExpiryPreservePlan(t *testing.T) {
 			if err != nil || len(paths) != 0 {
 				t.Fatal(paths, err)
 			}
+			if test.plan == decisionPlan {
+				e.http.Transport = original
+				brief := decodeBrief(t, e.ok("planner", "next", "--stage", "plan", "--runner", "laptop", "--item", "I1", "--json"))
+				runID, ok := brief["claim"]["run_id"].(string)
+				if !ok || runID == "" || runID == "R1" {
+					t.Fatal(brief)
+				}
+				e.ok("planner", "plan", "propose", "I1", "--run", runID, "--slices", copies[0])
+				if item := e.board().Items[0]; item.ProposalRun != runID || len(item.ProposalDecisions) != 2 || item.ProposalDecisions[1].Assumed != "CSV" {
+					t.Fatal(item)
+				}
+			}
+		})
+	}
+}
+
+func TestRunPlanningCloseReplayAndUnauthorized(t *testing.T) {
+	const plan = `[{"title":"Export","repo":"acme/app"}]`
+	for _, test := range []struct {
+		name, message, closedReason string
+		attempts, reads, exit       int
+		preserve                    bool
+	}{
+		{"lost response", "proposed plan for I1", flow.CloseProposed, 2, 0, 0, false},
+		{"unticked expiry", "lease expired on R1", "", 1, 1, 1, true},
+		{"replaced", "proposal could not be confirmed", "", 1, 1, 1, true},
+		{"read fails", "proposal could not be confirmed", "", 1, 1, 1, true},
+		{"concurrent run drop", "proposal could not be confirmed", flow.CloseReleased, 1, 1, 1, true},
+		{"concurrent plan drop", "proposal could not be confirmed", flow.CloseSuperseded, 1, 1, 1, true},
+		{"prior proposal", "already closed", flow.CloseProposed, 1, 1, 0, false},
+		{"prior ask", "already closed", flow.CloseFlagged, 1, 1, 0, false},
+		{"missing token", "did not return a run token", flow.CloseReleased, 0, 0, 1, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clock := newRunClock()
+			log := store.NewMemory()
+			e := newEnvWithClock(t, log, clock)
+			seedPlanning(e)
+			t.Setenv("TMPDIR", e.dir)
+			issuer := oidctest.New(t)
+			personToken := oidctest.Sign(t, "RS256", "first", map[string]any{
+				"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": "pat-id", "preferred_username": "pat",
+			})
+			person := "Bearer " + personToken
+			t.Setenv("METRONOME_TOKEN", personToken)
+			t.Setenv("METRONOME_RUN_TOKEN", "inherited-token")
+			eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), log, clock.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
+				Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+			}}})
+			svc.Ready(eng, log)
+			original := handlerTransport{svc}
+			var claim flow.Result
+			var proposeCount, readCount int
+			var requestID string
+			prior := func(req *http.Request, path string, body any, id, bearer string, result any) {
+				t.Helper()
+				client := api.Client{BaseURL: "http://127.0.0.1", Actor: "pat", ExplicitActor: true, HTTP: &http.Client{Transport: original}, Token: func(context.Context) (string, error) { return bearer, nil }}
+				if err := client.Post(req.Context(), path, id, body, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				auth := req.Header.Get("Authorization")
+				switch req.URL.Path {
+				case "/v1/plan/claims":
+					if auth != person {
+						t.Fatal("claim did not use person credentials")
+					}
+					resp, err := original.RoundTrip(req)
+					if err != nil {
+						return nil, err
+					}
+					if err := json.NewDecoder(resp.Body).Decode(&claim); err != nil || claim.RunToken == "" {
+						t.Fatal("claim did not return a token", err)
+					}
+					_ = resp.Body.Close()
+					shown := claim
+					if test.name == "missing token" {
+						shown.RunToken = ""
+					}
+					payload, err := json.Marshal(shown)
+					if err != nil {
+						t.Fatal(err)
+					}
+					resp.Body, resp.ContentLength = io.NopCloser(bytes.NewReader(payload)), int64(len(payload))
+					return resp, nil
+				case "/v1/runs/R1/propose":
+					proposeCount++
+					id := req.Header.Get(api.HeaderRequestID)
+					if auth != "Bearer "+claim.RunToken || id == "" || (requestID != "" && requestID != id) {
+						t.Fatal("proposal or retry did not use the fresh run token and stable request ID")
+					}
+					requestID = id
+					switch test.name {
+					case "lost response":
+						if proposeCount == 1 {
+							resp, err := original.RoundTrip(req)
+							if err != nil || resp.StatusCode != http.StatusOK {
+								t.Fatal("first proposal did not commit", err)
+							}
+							_ = resp.Body.Close()
+							return nil, errors.New("lost response")
+						}
+					case "unticked expiry":
+						clock.advance(flow.DefaultConfig().Lease)
+					case "replaced", "read fails":
+						var replacement flow.Result
+						prior(req, "/v1/plan/claims", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, "claim", personToken, &replacement)
+						if replacement.RunToken == "" || replacement.RunToken == claim.RunToken {
+							t.Fatal("expected a replacement token")
+						}
+					case "concurrent run drop":
+						prior(req, "/v1/runs/R1/release", struct{}{}, "drop", personToken, nil)
+					case "concurrent plan drop":
+						prior(req, "/v1/items/I1/plan/drop", struct{}{}, "drop", personToken, nil)
+					case "prior proposal":
+						prior(req, req.URL.Path, api.RunProposeRequest{ItemID: "I1", Slices: []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}}, "prior", claim.RunToken, nil)
+					case "prior ask":
+						prior(req, "/v1/runs/R1/flag", api.FlagRequest{Ask: flow.AskAnswer, Question: "CSV?"}, "prior", claim.RunToken, nil)
+					}
+				case "/v1/runs/R1":
+					readCount++
+					if auth != person {
+						t.Fatal("reconciliation did not use person credentials")
+					}
+					if test.name == "read fails" {
+						return nil, errors.New("read unavailable")
+					}
+				case "/v1/runs/R1/release":
+					if auth != person {
+						t.Fatal("drop did not use person credentials")
+					}
+				}
+				return original.RoundTrip(req)
+			})
+			args := append([]string{"--server", "http://127.0.0.1", "--as", "pat", "--request-id", "claim", "run", "--stage", "plan", "--runner", "laptop", "--item", "I1", "--"}, helper(t, "plan", plan)...)
+			var out bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), args, &out, &out, e.deps())
+			if code != test.exit || proposeCount != test.attempts || readCount != test.reads || !strings.Contains(out.String(), test.message) {
+				t.Fatalf("exit=%d proposals=%d reads=%d; expected %d/%d/%d and %q", code, proposeCount, readCount, test.exit, test.attempts, test.reads, test.message)
+			}
+			if strings.Contains(out.String(), claim.RunToken) || strings.Contains(out.String(), personToken) {
+				t.Fatal("wrapper printed the bearer")
+			}
+			copies, err := filepath.Glob(filepath.Join(e.dir, "metronome-plan-*.json"))
+			if err != nil || (test.preserve && len(copies) != 1) || (!test.preserve && len(copies) != 0) {
+				t.Fatal("unexpected preserved-plan count", len(copies), err)
+			}
+			if test.preserve {
+				data, readErr := os.ReadFile(copies[0])
+				info, statErr := os.Stat(copies[0])
+				if readErr != nil || statErr != nil || string(data) != plan || info.Mode().Perm() != 0600 || !strings.Contains(out.String(), "metronome plan propose I1 --run NEW --slices "+copies[0]) {
+					t.Fatal("plan was not preserved privately with recovery instructions", readErr, statErr)
+				}
+			}
+			client := api.Client{BaseURL: "http://127.0.0.1", Actor: "pat", HTTP: &http.Client{Transport: original}, Token: func(context.Context) (string, error) { return personToken, nil }}
+			var run flow.Run
+			if err := client.Get(t.Context(), "/v1/runs/R1", &run); err != nil || run.ClosedReason != test.closedReason {
+				t.Fatal("unexpected run close reason", run.ClosedReason, err)
+			}
+			events, err := log.Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var proposals, asks int
+			for _, event := range events {
+				if event.Type == flow.EvPlanProposed {
+					proposals++
+				}
+				if event.Type == flow.EvFlagRaised {
+					asks++
+				}
+			}
+			wantProposals, wantAsks := 0, 0
+			if test.closedReason == flow.CloseProposed {
+				wantProposals, wantAsks = 1, 1
+			}
+			if test.closedReason == flow.CloseFlagged {
+				wantAsks = 1
+			}
+			if proposals != wantProposals || asks != wantAsks {
+				t.Fatal("unexpected proposal/ask counts", proposals, asks)
+			}
+			eng.View(func(s *flow.State) {
+				if len(s.Slices) != 0 {
+					t.Fatal("planning wrapper created slices")
+				}
+			})
+			if test.name == "concurrent run drop" {
+				var result flow.Result
+				if err := client.Post(t.Context(), "/v1/plan/claims", "recovery", api.PlanClaimRequest{RunnerID: "laptop", ItemID: "I1"}, &result); err != nil {
+					t.Fatal(err)
+				}
+				if fresh, ok := flow.PlanClaimFrom(result); !ok || fresh.RunID == run.ID {
+					t.Fatal("dropped run did not allow a fresh claim")
+				}
+			}
 		})
 	}
 }
@@ -1209,4 +1553,60 @@ func TestRunCloseUsesRenewedLease(t *testing.T) {
 		t.Fatal("service recovered earlier than expected")
 	}
 	assertRunClosed(e, flow.CloseSubmitted, "metronome/I1.1")
+}
+
+func TestRunRefusedReworkSubmitDoesNotReportClosed(t *testing.T) {
+	for _, fork := range []string{"", "example/app"} {
+		for _, readFails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("fork=%s/readFails=%t", fork, readFails), func(t *testing.T) {
+				cfg := operatedConfig()
+				if fork != "" {
+					cfg.Forks = map[string]string{"acme/app": fork}
+				}
+				e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+				e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}})
+				e.submittedBrief()
+				client := api.Client{BaseURL: e.serverURL(), Actor: "github", HTTP: e.http}
+				if err := client.Post(t.Context(), "/v1/github/pr-rework", "", api.GitHubRequest{SliceID: "I1.1", HeadSHA: "abc123", Reason: flow.ResumeConflictsWithBase}, nil); err != nil {
+					t.Fatal(err)
+				}
+				original := e.http.Transport
+				reads := 0
+				e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if req.Method == http.MethodGet && req.URL.Path == "/v1/runs/R2" {
+						reads++
+						if readFails {
+							return nil, errors.New("run state unavailable")
+						}
+					}
+					return original.RoundTrip(req)
+				})
+				prs := &recordingPR{}
+				deps := e.deps()
+				deps.GitHub, deps.PROpener = prs, prs
+				var out bytes.Buffer
+				args := as("laptop", "run", "--runner", "laptop", "--slice", "I1.1", "--open-pr", "--")
+				code := cli.RunWithDeps(t.Context(), append(args, helper(t, "branch", "new-branch")...), &out, &out, deps)
+				if code != 1 || !strings.Contains(out.String(), "rework must be submitted on the recorded PR branch") || strings.Contains(out.String(), "already closed") || strings.Contains(out.String(), "submitted R2 on") || reads != 1 {
+					t.Fatalf("rejected submit reported success: exit=%d, reads=%d: %s", code, reads, out.String())
+				}
+				if !readFails && (!strings.Contains(out.String(), "run R2 remains open") || !strings.Contains(out.String(), "renewal has stopped") || !strings.Contains(out.String(), "metronome drop R2")) {
+					t.Fatalf("missing active-claim recovery: %s", out.String())
+				}
+				if prs.reads != 0 || prs.defaults != 0 || prs.creates != 0 {
+					t.Fatalf("PR opening followed a rejected submit: %+v", prs)
+				}
+				board := e.board()
+				if len(board.Runs) != 1 || board.Runs[0].ID != "R2" || board.Runs[0].Closed || board.Slices[0].Status != flow.SliceRunning || board.Slices[0].Branch != "metronome/I1.1" {
+					t.Fatalf("refusal altered active claim: %+v", board)
+				}
+				// The original claim can still submit correctly; it was never closed by the refusal.
+				e.http.Transport = original
+				e.ok("laptop", "submit", "R2", "--branch", "metronome/I1.1")
+				if sl := e.board().Slices[0]; sl.Status != flow.SliceSubmitted || sl.Branch != "metronome/I1.1" || len(e.board().Runs) != 0 {
+					t.Fatalf("could not recover rejected submission: %+v", sl)
+				}
+			})
+		}
+	}
 }

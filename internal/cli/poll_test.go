@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -19,13 +20,79 @@ func (b branchPRs) PRForBranch(_ context.Context, _, branch string) (*github.Sna
 	return b[branch], nil
 }
 
-func (e *env) poll(prs branchPRs, args ...string) (string, int) {
+func (b branchPRs) Activity(_ context.Context, repo string, number int) (*github.Activity, error) {
+	for _, snap := range b {
+		if snap.Repo == repo && snap.Number == number {
+			return fixtureActivity(snap), nil
+		}
+	}
+	return nil, nil
+}
+
+func fixtureActivity(snap *github.Snapshot) *github.Activity {
+	return &github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]", HeadSHA: snap.HeadSHA}
+}
+
+func (branchPRs) CanWrite(context.Context, string, string) (bool, error) { return false, nil }
+func (branchPRs) ReplyToThread(context.Context, string, int, string, string) (string, error) {
+	return "", nil
+}
+func (branchPRs) ResolveThread(context.Context, string, string) error { return nil }
+func (branchPRs) CommentOnPR(context.Context, string, int, string) (string, error) {
+	return "", nil
+}
+
+type discoveringPRs struct{ calls chan string }
+
+func (source discoveringPRs) PRForBranch(context.Context, string, string) (*github.Snapshot, error) {
+	return nil, nil
+}
+
+func (source discoveringPRs) BranchPR(_ context.Context, repo, branch string) (*github.PullRequest, error) {
+	select {
+	case source.calls <- repo + " " + branch:
+	default:
+	}
+	return &github.PullRequest{Snapshot: github.Snapshot{Repo: repo, Number: 42, HeadSHA: "abc1234", State: github.PROpen}}, nil
+}
+
+func (e *env) poll(prs github.Source, args ...string) (string, int) {
 	e.t.Helper()
 	var out, errOut bytes.Buffer
 	code := cli.RunWithDeps(context.Background(),
 		append([]string{"--server", "http://metronome.test", "--as", "github", "github", "poll"}, args...),
 		&out, &errOut, cli.Deps{HTTP: e.http, GitHub: prs})
 	return out.String() + errOut.String(), code
+}
+
+func submitBranchWithoutPR(e *env) {
+	e.t.Helper()
+	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}}}})
+	e.ok("pat", "backlog", "sync", backlog)
+	e.ok("pat", "plan", "start")
+	e.ok("pat", "plan", "approve", "I1")
+	e.ok("laptop", "next", "--runner", "laptop")
+	e.ok("laptop", "submit", "R1", "--branch", "metronome/I1.1")
+}
+
+func TestGitHubPollDiscoversUnlinkedBranchPR(t *testing.T) {
+	e := newEnv(t)
+	submitBranchWithoutPR(e)
+	source := discoveringPRs{calls: make(chan string, 1)}
+	if out, code := e.poll(source); code != 0 || !strings.Contains(out, "recorded I1.1 pr-opened acme/app#42") {
+		t.Fatalf("poll exited %d:\n%s", code, out)
+	}
+	select {
+	case got := <-source.calls:
+		if got != "acme/app metronome/I1.1" {
+			t.Fatal(got)
+		}
+	default:
+		t.Fatal("poll did not use branch discovery")
+	}
+	if pr := e.board().Slices[0].PR; pr == nil || pr.Number != 42 {
+		t.Fatal(pr)
+	}
 }
 
 func TestGitHubPollMovesASliceThroughReviewFromTheCommandLine(t *testing.T) {
@@ -71,7 +138,8 @@ func TestGitHubPollMovesASliceThroughReviewFromTheCommandLine(t *testing.T) {
 	}
 }
 
-func TestGitHubReworkFixedCommand(t *testing.T) {
+func stalledReworkEnv(t *testing.T) *env {
+	t.Helper()
 	e := newEnv(t)
 	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Add export", Owner: "pat", Slices: []flow.SliceSpec{{Title: "API endpoint", Repo: "acme/app"}}}}})
 	e.ok("pat", "backlog", "sync", backlog)
@@ -81,6 +149,11 @@ func TestGitHubReworkFixedCommand(t *testing.T) {
 	e.ok("laptop", "submit", "R1", "--branch", "metronome/I1.1")
 	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa")
 	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "aaa", "--failure")
+	return e
+}
+
+func TestGitHubReworkFixedCommand(t *testing.T) {
+	e := stalledReworkEnv(t)
 	out := e.ok("github", "github", "rework-fixed", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "ccc", "--by", "sam")
 	for _, want := range []string{"pr_opened", "checks_completed", "rework_fixed"} {
 		if !strings.Contains(out, want) {
@@ -92,9 +165,109 @@ func TestGitHubReworkFixedCommand(t *testing.T) {
 	}
 }
 
+func TestGitHubReworkFixedOnAGreenRerun(t *testing.T) {
+	e := stalledReworkEnv(t)
+	args := []string{"github", "rework-fixed", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa"}
+	if out, code := e.run("github", append(args, "--by", "sam")...); code == 0 || !strings.Contains(out, "nothing was pushed") {
+		t.Fatalf("rework-fixed with --by exited %d: %s", code, out)
+	}
+	if sl := e.board().Slices[0]; sl.Status != flow.SliceStalled || sl.ReworkReason != flow.ResumeChecksFailed {
+		t.Fatal(sl)
+	}
+	out := e.ok("github", args...)
+	if !strings.Contains(out, "checks_completed") || !strings.Contains(out, "rework_fixed") || strings.Contains(out, "pr_opened") {
+		t.Fatal(out)
+	}
+	if sl := e.board().Slices[0]; sl.Status != flow.SliceInReview || sl.PR.HeadSHA != "aaa" {
+		t.Fatal(sl)
+	}
+}
+
+func TestGitHubReworkFixedRestoresRecordedApproval(t *testing.T) {
+	for _, bind := range []bool{true, false} {
+		name := "current occurrence"
+		if bind {
+			name = "explicit occurrence"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := stalledReworkEnv(t)
+			args := []string{"github", "rework-fixed", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa"}
+			e.ok("github", args...)
+			e.ok("github", "github", "approved", "--slice", "I1.1", "--head", "aaa", "--by", "rev")
+			e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "aaa", "--failure")
+			client := api.Client{BaseURL: e.serverURL(), Actor: "github", HTTP: e.http}
+			req := api.GitHubRequest{SliceID: "I1.1", HeadSHA: "aaa", Reason: flow.ResumeChecksFailedAfterApproval}
+			var queued flow.Result
+			if err := client.Post(t.Context(), "/v1/github/pr-rework", "red", req, &queued); err != nil {
+				t.Fatal(err)
+			}
+			if out, code := e.run("github", append(args, "--rework-event", "stale")...); code == 0 || !strings.Contains(out, "not the current rework") {
+				t.Fatalf("stale restore exited %d: %s", code, out)
+			}
+			if bind {
+				args = append(args, "--rework-event", e.board().Slices[0].ReworkEvent)
+			}
+			if out := e.ok("github", args...); !strings.Contains(out, "pr_approved") || strings.Contains(out, "pr_opened") {
+				t.Fatal(out)
+			}
+			if sl := e.board().Slices[0]; sl.Status != flow.SliceApproved || sl.PR.ApprovedBy != "rev" {
+				t.Fatal(sl)
+			}
+			if out := e.ok("github", "help"); !strings.Contains(out, "checks_failed slice turns green on a rerun, it returns to review") || !strings.Contains(out, "checks_failed_after_approval slice turns green on a rerun, it restores the recorded approval") {
+				t.Fatal(out)
+			}
+		})
+	}
+}
+
 func TestGitHubPollRefusesANegativeInterval(t *testing.T) {
 	e := newEnv(t)
 	if out, code := e.poll(branchPRs{}, "--every", "-1m"); code != 2 || !strings.Contains(out, "--every") {
 		t.Fatalf("poll --every -1m exited %d:\n%s", code, out)
+	}
+}
+
+func TestGitHubPollReviewPageBudget(t *testing.T) {
+	const fallback = "required-check data unavailable"
+	e := newEnv(t)
+	submitBranchWithoutPR(e)
+	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "7", "--head", "aaa")
+	if out, code := e.poll(branchPRs{}, "--review-page-budget", "0"); code != 2 || !strings.Contains(out, "--review-page-budget must be at least 1") {
+		t.Fatal(out, code)
+	}
+	var calls int
+	var fail bool
+	gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), "isRequired") {
+			return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"aaa","commits":{"nodes":[{"commit":{"oid":"aaa","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
+		}
+		if args[0] == "pr" && args[1] == "list" {
+			return []byte(`[{"number":7,"state":"OPEN","headRefOid":"aaa","statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS"}]}]`), nil
+		}
+		calls++
+		if fail {
+			return nil, errors.New("unavailable")
+		}
+		if !strings.Contains(strings.Join(args, " "), "withThreads=") {
+			return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"aaa","reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","comments":{}}],"pageInfo":{"hasNextPage":true}},"comments":{},"reviews":{}}}}}`), nil
+		}
+		return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"aaa","reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","comments":{}}]},"comments":{},"reviews":{}}}}}`), nil
+	}}
+	if out, code := e.poll(gh, "--review-page-budget", "1"); code != 1 || calls != 1 || strings.Contains(out, fallback) || !strings.Contains(out, "reviewThreads 1/1 (budget exhausted)") {
+		t.Fatal(out, code, calls)
+	}
+	calls = 0
+	if out, code := e.poll(gh); code != 0 || calls != 2 || strings.Contains(out, fallback) {
+		t.Fatal(out, code, calls)
+	}
+	calls, fail = 0, true
+	out, code := e.poll(gh)
+	if code != 1 || calls != 1 || strings.Contains(out, fallback) || strings.Count(out, "incomplete GitHub review data") != 1 {
+		t.Fatal(out, code, calls)
+	}
+	for _, part := range []string{"reviewThreads", "thread comments", "comments", "reviews"} {
+		if !strings.Contains(out, part+" 0/? (error: unavailable)") {
+			t.Fatal(out, part)
+		}
 	}
 }

@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/buildinfo"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
@@ -25,6 +28,13 @@ import (
 
 // TestMain runs the real main when the test binary is started as a child process.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "serve-environment-probe" {
+		if err := writeServeEnvironmentProbe(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv("METRONOME_TEST_RUN_MAIN") == "1" {
 		main()
 		return
@@ -117,6 +127,9 @@ func TestMCPOverProcessStdio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v; stderr: %s", err, stderr.String())
 	}
+	if got, want := session.InitializeResult().ServerInfo.Version, buildinfo.Get().Version; got != want {
+		t.Fatalf("server version = %q, want %q", got, want)
+	}
 	var results []string
 	call := func(name string, args map[string]any) string {
 		t.Helper()
@@ -171,5 +184,76 @@ func TestMCPOverProcessStdio(t *testing.T) {
 		if strings.Contains(output, token) || strings.Contains(output, "mrt_") || flow.HoldsRunToken(output) {
 			t.Fatalf("credential in protocol output, diagnostics or tool results: %.300s", output)
 		}
+	}
+}
+
+func TestMCPToolSurfaceOverProcessStdio(t *testing.T) {
+	read := []string{"ask_human", "drop_work", "get_brief", "get_item", "list_collaborators", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}
+	for _, mode := range []string{"default", "runner", "write"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			args := []string{"mcp"}
+			want := slices.Clone(read)
+			switch mode {
+			case "runner":
+				args = append(args, "--runner", "example")
+			case "write":
+				args = append(args, "--write")
+				want = append(want, "add_collaborator", "remove_collaborator", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner", "drop_plan", "drop_slice",
+					"finish_release", "hand_off", "merge_pr", "revise_criteria", "send_back_plan", "sign_off_release", "start_plan", "take_back_handoff", "unassign_runner")
+				want = append(want, "list_proposals", "get_proposal", "list_rules", "propose_action", "confirm_proposal", "decline_proposal", "withdraw_proposal", "add_rule", "remove_rule", "share_rule", "unshare_rule", "copy_rule")
+			}
+			cmd := exec.CommandContext(ctx, os.Args[0], args...)
+			cmd.Env = slices.DeleteFunc(os.Environ(), func(value string) bool { return strings.HasPrefix(value, "METRONOME_") })
+			cmd.Env = append(cmd.Env, "METRONOME_TEST_RUN_MAIN=1", "METRONOME_CREDENTIALS=none")
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = stdin.Close()
+				if err := cmd.Wait(); err != nil {
+					t.Error(err)
+				}
+			}()
+			client := mcp.NewClient(&mcp.Implementation{Name: "example-agent", Version: "1"}, nil)
+			session, err := client.Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			result, err := session.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, tool := range result.Tools {
+				got = append(got, tool.Name)
+				if mode == "write" {
+					if slices.Contains([]string{"list_proposals", "get_proposal", "list_rules"}, tool.Name) && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
+						t.Errorf("%s is not annotated read-only", tool.Name)
+					}
+					continue
+				}
+				for _, banned := range []string{"approve", "merge", "answer", "assign", "limit", "exec", "http", "command", "release_done", "tick"} {
+					if strings.Contains(tool.Name, banned) {
+						t.Errorf("tool %s exposes %s", tool.Name, banned)
+					}
+				}
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("tools: %v, want %v", got, want)
+			}
+		})
 	}
 }

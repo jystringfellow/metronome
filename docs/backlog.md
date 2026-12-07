@@ -11,29 +11,47 @@ an [intake command](intake.md).
 | `workstream` | string | No | `default` | Target workstream. Must agree with `--workstream` when both are supplied. |
 | `items` | array of items | No | empty | Ranked by position; the first item has rank 1. |
 
+Scheduled intake command output additionally accepts optional `ignored` refs; this is an intake-only
+field, not a `backlog sync` field. It preserves matching tracked exclusions without treating them as
+missing. See the [intake command contract](intake.md#command-contract) for validation and rolling upgrades.
+
 ## Item fields
 
 | Field | Type | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
-| `ref` | string | Yes | — | Backlog reference, unique across workstreams. Known refs are skipped. |
+| `ref` | string | Yes | — | Backlog reference, unique among current ref owners across workstreams. Known refs are skipped; archive releases ownership. |
 | `title` | string | Yes | — | Item title. |
 | `intent` | string | No | `""` | Why the work is needed. |
+| `details` | string | No | `""` | Longer source description, at most 4000 runes. Intake rejects control characters other than newline and tab, and mirrors details on Ready items. |
 | `criteria` | array of strings | No | empty | Item acceptance criteria (at most 50 nonempty entries). Intake updates these on Ready items. |
 | `labels` | array of strings | No | empty | Short tags from the source. |
-| `owner` | string | Yes | — | Person responsible for the item and its plan approval. |
+| `owner` | string | Yes | — | Identity responsible for the item and its plan approval; the source can name a team. Intake updates an open item when the source reports a different owner and the caller is the instance actor, a configured intake loop actor, a registered intake command actor or an operator. |
+| `owner_defaulted` | boolean | No | `false` | True when `owner` is a fallback rather than a source assignment. Intake uses it for new items but does not use it to change an existing owner. A fallback on a new item still allows a driver transfer. |
 | `value` | number | No | `0` | Item value. |
 | `predicted_tier` | integer, 0 to 3 | No | `1` | Tier proposed for confirmation. If absent or `null`, the approval ask explains the default; explicit `0` stays 0. |
 | `slices` | array of slices | No | empty | Pre-planned slices. Absent, `null` or `[]` means the plan must be proposed in Plan. |
 | `labels` | array of strings | No | empty | Source labels saved with the item and shown in board JSON; each must be nonempty. |
 | `claimed_by` | string | No | `""` | Nonempty when the source reports a claim held by someone other than this Metronome instance. The source command recognises its own claims. |
-| `prs` | array of strings | No | empty | Existing GitHub PR references, `OWNER/NAME#N`, for adoption instead of planning. |
+| `started` | string | No | `""` | Source state of work already in progress. Intake can update or clear it on Ready items. Plan includes any authored slices in the planner's brief instead of proposing them automatically. |
+| `takeover` | object | No | absent | Snapshot with nonblank `assignee` and `state` strings. Captured on add or the first Ready update that supplies it, and copied onto every transition. Only a restore can replace or clear it. |
+| `prs` | array of strings | No | empty | Existing GitHub PR references, `OWNER/NAME#N`, normally for adoption. |
+| `prs_complete` | boolean | No | `false` | The source's PR link set is complete. `true` requires `takeover` and nonempty `prs`. |
 | `after` | array of strings | No | empty | Refs of items in the same workstream that must be done before any slice of this item is claimed. |
 
 **PR references:** repository names are lowercased; references are de-duplicated and sorted. At most ten
 distinct references are allowed. Invalid references refuse the whole sync or intake. Items naming PRs may
 have at most one pre-planned slice, with no dependencies. Its title, criteria and approvers are used, but
-the chosen PR determines the repository. `github poll` adopts a single open PR, preferring the only non-draft
-when several are open; otherwise it reports ambiguity. Such Ready items are not eligible for `plan start`.
+the chosen PR determines the repository. Without a pre-planned slice, the adopted slice takes the item's
+title and criteria, with no named approvers. `github poll` adopts a single open PR, preferring the only non-draft
+when several are open; otherwise it reports ambiguity. A Ready item with `prs_complete` is offered for
+planning instead if all its PRs are observed merged or closed. The brief includes them as `earlier_prs`.
+If GitHub cannot resolve a linked PR, the poller names it in a note and blocks the earlier-work offer,
+but can still adopt a single open sibling under the usual adoption rules.
+Without that evidence, `started` does not make a PR item eligible for planning.
+
+**Source metadata:** `started`, `takeover.assignee` and `takeover.state` are each limited to 200 Unicode
+characters and cannot contain control characters. Their values are not trimmed. Invalid values refuse the
+whole sync or intake.
 
 **Labels:** absent, `null` and `[]` all mean no labels. Each label is trimmed, internal whitespace runs
 are collapsed to a single space, and the result is lowercased. Labels are de-duplicated and sorted.
@@ -43,7 +61,8 @@ Commas are not allowed. An invalid label refuses the entire sync or intake, even
 
 ## Slice fields
 
-These are the same fields as each slice in the array accepted by `plan propose ITEM --slices FILE`.
+These are the same fields as each slice in the array accepted by `plan propose ITEM --slices FILE`, whether
+passed directly or as `slices` in a [plan object with decisions](runners.md#decisions-or-ask).
 
 | Field | Type | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -60,8 +79,8 @@ slice itself and not form a cycle. Unknown JSON fields are refused. All items ar
 even known refs; an invalid slice refuses the entire sync and names its item by ref.
 
 Planner proposals additionally require `OWNER/NAME` repositories and respect the workstream restriction
-set by `metronome workstream set default --repos acme/app,acme/docs`. An empty restriction permits any valid
-repository name. Owner approval is still required.
+set by `metronome workstream set default --repos acme/app,acme/docs`, run as a workstream owner or instance
+operator. An empty restriction permits any valid repository name. Owner approval is still required.
 
 ## Dependencies between items
 
@@ -114,14 +133,34 @@ If an item held elsewhere disappears from the source, intake records `item_unlis
 item, releasing its dependants without marking the predecessor done. Items already in Plan or later
 remain held locally even when the source omits them; a person must decide.
 
-Refill adds items only when Ready is below the refill threshold, up to the workstream's Ready limit.
+Refill adds items only when Ready is below the workstream's refill threshold. For a Ready limit of 10
+or less, the threshold is `limits.ready_refill_below` (default 6). Above 10, the configured value is
+ignored: the threshold is 60% of the Ready limit, rounded down to a minimum of 1 (12 for a limit of 20).
+Refill stops at the Ready limit. A workstream at or above its Ready limit does not refill, even if
+the threshold is higher than the limit.
 Known references are skipped in their entirety, including any new slices or tier in the request.
 `backlog sync` also skips and reports items with `claimed_by` set. For an actual mirror rather than
 add-only refill, use [intake](intake.md), which requires an explicit workstream and a non-null `items` array.
 The built-in `metronome github issues` and `metronome ado items` commands produce this contract; see [intake](intake.md).
-`plan start` proposes pre-planned slices and raises an approval ask for the owner. A person can replace
-the proposal with `plan propose`. `plan approve ITEM [--tier N]` approves the plan and confirms the tier;
-without `--tier`, the predicted tier is confirmed.
+`plan start` proposes authored backlog slices and raises an approval ask for the owner, who can approve
+even if they started the plan. With `owner_on_claim: driver`, an eligible caller who takes ownership gets
+the approval ask; if no transfer occurs, the current owner gets it. A person can replace the proposal
+with `plan propose`, but a hand proposal needs a different actor to approve it. `plan approve ITEM [--tier N]`
+approves the plan and confirms the tier; without `--tier`, the predicted tier is confirmed.
+If intake changes the owner while an authored plan is pending, the approver and open approval ask move
+to the new owner. This is routing, not a restriction on direct approval of an authored plan: the person
+who started it can still approve it. A plan proposed with a run token instead requires the current owner.
+For an item without `started` whose backlog entry lists slices, the plan is those authored slices. It
+cannot be declined or withdrawn with `plan send-back`, whether pending, approved, or replaced by a hand
+proposal. To change the plan, edit the backlog item. Authored slices do not block send-back on started items.
+For other plans, the owner or named approver may decline a pending proposal. A hand proposer or a claimant
+who proposed without a run token cannot approve or decline their own proposal; the approval ask names the
+proposer and says so. Self-decline on an otherwise eligible plan returns `forbidden` (HTTP 403), even if
+the proposer becomes the owner. If the proposer is also the owner and sole approver, they can replace the
+proposal with `plan propose`, naming another approver. The owner or recorded approver may withdraw a
+person-approved plan; only the owner may withdraw an automatic approval. In either case, no slice can have
+been claimed or have a PR. See the [Plan gate](runners.md#plan-gate).
+For a planning run, only its token or its claimant can propose. See [planning work](runners.md#planning-work).
 
 ## Example
 
@@ -154,3 +193,20 @@ without `--tier`, the predicted tier is confirmed.
 
 Changes to this contract are additive only: fields may be added, and existing fields keep their meaning
 and defaults.
+
+## Released refs and historical item IDs
+
+A ref identifies its **current owner**, while an item ID identifies one immutable historical identity.
+Archiving a workstream permanently releases refs owned by all its items, including done and dropped
+items. Intake and backlog sync may then import those refs into another stream as new item IDs.
+Unarchive does not reclaim refs or restore dropped items; reimport into that same stream also creates
+new IDs. Repeated archive cycles cannot release refs now owned by another stream. A ref-only PR adoption
+can reuse a released ref, but a PR already followed by a historical slice remains followed and cannot
+be adopted as a second PR identity.
+
+Old stored item fields, events, slices, runs and release history remain attached to the old ID and do
+not receive incoming metadata after ref reuse. Dependencies are derived from current ref ownership,
+so their displayed resolution can change. Read old items through `GET /v1/board?archived=true`,
+`GET /v1/events`, existing run/release-history routes, MCP `get_item` or browser `/items/ID`. These
+retain the existing authorization policy; browser history is bounded to recent retained board events.
+Drain and stop the old publisher before reusing refs; see [operations](operations.md#retiring-a-workstream-and-rollback).

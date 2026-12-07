@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -14,6 +15,8 @@ import (
 
 const loopEnvPrefix = "METRONOME_PARAM_"
 
+var beforeStoredReconcile = func(context.Context) {}
+
 func withLoopEnv(inherited, params []string) []string {
 	if params == nil {
 		return inherited
@@ -22,7 +25,7 @@ func withLoopEnv(inherited, params []string) []string {
 	return append(inherited, params...)
 }
 
-func (a *app) loopRedactor(argv []string, params map[string]string) func(string) string {
+func (a *app) loopRedactor(argv []string, params map[string]string, secrets ...string) func(string) string {
 	var pairs []string
 	for _, args := range [][]string{argv, slices.Collect(maps.Values(params))} {
 		for _, value := range args {
@@ -32,13 +35,15 @@ func (a *app) loopRedactor(argv []string, params map[string]string) func(string)
 		}
 	}
 	replacer := strings.NewReplacer(pairs...)
-	return func(text string) string { return replacer.Replace(a.redact(text)) }
+	return func(text string) string { return replacer.Replace(a.redact(redactSecrets(text, secrets))) }
 }
 
 type desiredLoop struct {
 	ws         string
 	spec       flow.SourceSpec
 	dispatcher *flow.StoredDispatcher
+	source     *flow.StoredSource
+	publisher  bool
 	revision   int64
 }
 
@@ -48,6 +53,86 @@ type storedLoops struct {
 	super    *supervise.Supervisor
 	health   *supervise.Health
 	current  map[string]int64
+	tokens   map[string]string
+}
+
+func (s *storedLoops) resolveSource(ws string, source flow.StoredSource, publisher bool) (instance.ResolvedSource, instance.RegisteredCommand, string, error) {
+	spec := source.SourceSpec
+	resolved, err := s.registry.ResolveSource(ws, spec.Name, spec.Command, spec.Params)
+	if err != nil {
+		return resolved, instance.RegisteredCommand{}, "", err
+	}
+	cmd := resolved.Intake
+	if resolved.Target != source.Target || resolved.PublishTarget != source.PublishTarget {
+		return resolved, cmd, "", fmt.Errorf("connector target changed in configuration; set the source again")
+	}
+	if publisher {
+		cmd.Command = resolved.Publish
+	}
+	if resolved.Provider != "" {
+		if len(s.app.self) == 0 {
+			return resolved, cmd, "", fmt.Errorf("Metronome executable unavailable")
+		}
+		cmd.Command = append(slices.Clone(s.app.self), cmd.Command...)
+	}
+	var bearer string
+	if tokenName := spec.Params["token_env"]; resolved.Provider == "http" && tokenName != "" {
+		bearer = s.app.serveGetenv(tokenName)
+	}
+	if resolved.Provider == "notion" {
+		bearer = s.tokens[resolved.TokenEnv]
+		if !globalEnvSecret(bearer) {
+			if strings.TrimSpace(bearer) == "" {
+				return resolved, cmd, "", fmt.Errorf("Notion token environment variable is empty or unset")
+			}
+			return resolved, cmd, "", fmt.Errorf("Notion token environment variable must contain at least %d bytes", minSecretLength)
+		}
+	}
+	return resolved, cmd, bearer, nil
+}
+
+func (s *storedLoops) loopEnvironment(spec flow.SourceSpec, resolved instance.ResolvedSource, cmd instance.RegisteredCommand, bearer string) ([]string, func(string) string) {
+	env := make([]string, 0, len(spec.Params))
+	redactArgs := cmd.Command
+	if resolved.Provider == "" {
+		for _, key := range slices.Sorted(maps.Keys(spec.Params)) {
+			env = append(env, loopEnvPrefix+strings.ToUpper(key)+"="+spec.Params[key])
+		}
+	} else {
+		if resolved.Provider == "notion" {
+			env = append(env, resolved.TokenEnv+"="+bearer)
+		}
+		if resolved.Provider == "http" && bearer != "" {
+			env = append(env, spec.Params["token_env"]+"="+bearer)
+		}
+		redactArgs = slices.Clone(s.app.self)
+		for _, arg := range cmd.Command[len(s.app.self):] {
+			if flag, ok := strings.CutPrefix(arg, "--"); ok {
+				if _, value, ok := strings.Cut(flag, "="); ok {
+					redactArgs = append(redactArgs, value)
+				}
+			}
+		}
+	}
+	return env, s.app.loopRedactor(redactArgs, spec.Params, bearer)
+}
+
+func (s *storedLoops) readSource(ctx context.Context, ws string, source flow.StoredSource) ([]flow.BacklogItem, error) {
+	resolved, cmd, bearer, err := s.resolveSource(ws, source, false)
+	if err != nil {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: s.app.loopRedactor(nil, source.Params)(err.Error())}
+	}
+	if resolved.Provider == "http" && source.Params["token_env"] != "" && bearer == "" {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: errHTTPBearerMissing.Error()}
+	}
+	env, redact := s.loopEnvironment(source.SourceSpec, resolved, cmd, bearer)
+	req, err := s.app.readIntake(ctx, ws, cmd.GitHubOwner, cmd.GitHubPermissions, cmd.Command, intakeOptions{
+		source: source.Name, target: resolved.Target, provider: resolved.Provider, env: env, bearer: bearer, redact: redact,
+	})
+	if err != nil {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: "source query failed: " + redact(err.Error())}
+	}
+	return *req.Items, nil
 }
 
 func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
@@ -56,30 +141,35 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 	eng.View(func(st *flow.State) {
 		for name, ws := range st.Workstreams {
 			for _, entry := range ws.Sources {
-				desired["stored source "+name+"/"+entry.Name] = desiredLoop{ws: name, spec: entry.SourceSpec, revision: entry.Revision}
+				loop := desiredLoop{ws: name, spec: entry.SourceSpec, source: entry, revision: entry.Revision}
+				desired["stored source "+name+"/"+entry.Name] = loop
+				if entry.Paired {
+					loop.publisher = true
+					desired["stored publish "+name+"/"+entry.Name] = loop
+				}
 			}
 			for _, entry := range ws.Dispatchers {
 				desired["stored dispatch "+name+"/"+entry.Name] = desiredLoop{ws: name, spec: entry.SourceSpec, dispatcher: entry, revision: entry.Revision}
 			}
 		}
 	})
-	for name := range s.current {
-		if _, ok := desired[name]; !ok {
+	replaced := map[string]bool{}
+	for name, revision := range s.current {
+		if entry, ok := desired[name]; !ok || entry.revision != revision {
 			s.super.Stop(name)
 			s.health.Unregister(name)
 			delete(s.current, name)
-			fmt.Fprintln(s.app.out, name+" stopped")
+			if ok {
+				replaced[name] = true
+			} else {
+				fmt.Fprintln(s.app.out, name+" stopped")
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(desired)) {
 		entry := desired[name]
-		revision, exists := s.current[name]
-		if exists && entry.revision == revision {
+		if _, exists := s.current[name]; exists {
 			continue
-		}
-		if exists {
-			s.super.Stop(name)
-			s.health.Unregister(name)
 		}
 		s.current[name] = entry.revision
 		spec := entry.spec
@@ -88,31 +178,51 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		if entry.dispatcher != nil {
 			loop.Kind, loop.Stage = "dispatch", entry.dispatcher.Stage
 		}
-		cmd, err := s.registry.Resolve(entry.ws, spec.Name, loop.Kind, spec.Command, spec.Params)
+		var cmd instance.RegisteredCommand
+		var resolved instance.ResolvedSource
+		var err error
+		bearer := ""
+		if entry.source != nil {
+			if entry.publisher {
+				loop.Kind = "publish"
+			}
+			resolved, cmd, bearer, err = s.resolveSource(entry.ws, *entry.source, entry.publisher)
+		} else {
+			cmd, err = s.registry.Resolve(entry.ws, spec.Name, loop.Kind, spec.Command, spec.Params)
+		}
 		if err != nil {
-			s.health.Disable(loop, s.app.loopRedactor(nil, spec.Params)(err.Error()))
+			s.health.Disable(loop, s.app.loopRedactor(nil, spec.Params, bearer)(err.Error()))
 			continue
 		}
 		schedule.Actor = cmd.Actor
-		env := make([]string, 0, len(spec.Params))
-		for _, key := range slices.Sorted(maps.Keys(spec.Params)) {
-			env = append(env, loopEnvPrefix+strings.ToUpper(key)+"="+spec.Params[key])
-		}
-		loop.Redact = s.app.loopRedactor(cmd.Command, spec.Params)
+		env, redact := s.loopEnvironment(spec, resolved, cmd, bearer)
+		loop.Redact = redact
 		round := func(ctx context.Context, local *app) error {
-			if err := local.intakeOnce(ctx, entry.ws, cmd.GitHubOwner, cmd.Command, intakeOptions{source: spec.Name, env: env}); err != nil {
+			if resolved.Provider == "http" && spec.Params["token_env"] != "" && bearer == "" {
+				return fmt.Errorf("%w; nothing synced", errHTTPBearerMissing)
+			}
+			if err := local.intakeOnce(ctx, entry.ws, cmd.GitHubOwner, cmd.GitHubPermissions, cmd.Command, intakeOptions{source: spec.Name, target: resolved.Target, env: env, bearer: bearer, provider: resolved.Provider}); err != nil {
 				return fmt.Errorf("%w; nothing synced", err)
 			}
 			return nil
 		}
 		if entry.dispatcher != nil {
-			round = dispatcherRound(entry.ws, instance.NewDispatcher(entry.dispatcher.DispatcherSpec, cmd), env)
+			ref := flow.DispatcherRef{Workstream: entry.ws, Name: spec.Name, Origin: "stored", Revision: entry.revision}
+			round = dispatcherRound(ref, instance.NewDispatcher(entry.dispatcher.DispatcherSpec, cmd), env)
+		} else if entry.publisher {
+			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/sources/" + url.PathEscape(spec.Name) + "/publisher"
+			notice := &publishNotice{}
+			round = func(ctx context.Context, local *app) error {
+				return local.publishRoute(ctx, path, cmd.GitHubOwner, cmd.GitHubPermissions, 100, cmd.Command, publishOptions{
+					repo: resolved.PublishRepo, provider: resolved.Provider, env: env, bearer: bearer, notice: notice,
+				})
+			}
 		}
 		s.super.Start(s.app.buildLoop(loop, schedule, func(ctx context.Context, local *app) error {
 			return round(flow.WithLoopRevision(ctx, entry.ws, spec.Name, entry.revision), local)
 		}))
 		action := " started"
-		if exists {
+		if replaced[name] {
 			action = " replaced"
 		}
 		fmt.Fprintln(s.app.out, name+action)
@@ -131,6 +241,10 @@ func (s *storedLoops) run(ctx context.Context, eng *flow.Engine, changed <-chan 
 		case <-ctx.Done():
 			return
 		case <-changed:
+			beforeStoredReconcile(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 			changed = s.reconcile(eng)
 		}
 	}

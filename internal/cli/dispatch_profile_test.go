@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,12 +71,15 @@ func TestDispatchProfileUsage(t *testing.T) {
 	})
 	execute := map[string]any{"command": []string{"true"}}
 	invalid := e.file("bad.json", map[string]any{"version": 2})
-	invalidRelease := e.file("bad-release.json", map[string]any{
-		"version": 1, "runner": "laptop", "stages": map[string]any{
-			"plan": execute, "execute": execute, "release": map[string]any{"command": []string{"true"}, "remote": true},
-		},
-	})
 	valid := profileFile(e, map[string]any{"execute": execute})
+	for _, mode := range []string{"", "Exit", "stop"} {
+		path := e.file("bad-stop.json", map[string]any{
+			"version": 1, "runner": "laptop", "on_stage_stop": mode, "stages": map[string]any{"execute": execute},
+		})
+		if out, code := e.run("pat", "dispatch", "--profile", path); code != 2 || !strings.Contains(out, "on_stage_stop must be") {
+			t.Fatalf("mode %q: exit %d: %s", mode, code, out)
+		}
+	}
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -86,7 +92,6 @@ func TestDispatchProfileUsage(t *testing.T) {
 		{[]string{"--request-id", "example", "dispatch", "--profile", valid}, "generates its own request IDs"},
 		{[]string{"dispatch", "--profile", filepath.Join(e.dir, "missing.json")}, "missing.json"},
 		{[]string{"dispatch", "--profile", invalid}, "version must be 1"},
-		{[]string{"dispatch", "--profile", invalidRelease}, "stage release: remote is not supported for stage release"},
 	} {
 		if out, code := e.run("pat", tc.args...); code != 2 || !strings.Contains(out, tc.want) {
 			t.Fatalf("%v: exit %d: %s", tc.args, code, out)
@@ -122,6 +127,7 @@ func TestDispatchProfileRunsStages(t *testing.T) {
 			stages := map[string]any{}
 			wantExecute := flow.SliceQueued
 			if tc.execute {
+				e.ok("operator", "workstream", "owners", "add", "default", "pat@example.com")
 				e.ok("pat@example.com", "assign", executeID, "--runner", "laptop")
 				wantExecute = flow.SliceSubmitted
 				stages["execute"] = map[string]any{
@@ -146,21 +152,31 @@ printf 'plan stderr ready\nplan stderr tail' >&2`, "sh", planID, profilePlan},
 			}
 			if tc.release {
 				prepareProfileRelease(e, releaseID)
-				stages["release"] = map[string]any{
-					"workstream": "default",
-					"command": []string{"sh", "-ec", `test "$METRONOME_STAGE" = release
+				status := []string{"sh", "-ec", `test "$METRONOME_STAGE" = release
 test "$METRONOME_ITEM_ID" = "$1"
 test -z "$METRONOME_BRANCH_FILE"
 grep -q 'acme/app' "$METRONOME_BRIEF"
 grep -q "$2" "$METRONOME_BRIEF"
 printf '%s\n' '{"outcome":"released","summary":"Deployment verified","evidence":"https://example.com/deployments/42"}' > "$METRONOME_RELEASE_FILE"
-printf 'release child\n'
-printf 'release stderr ready\nrelease stderr tail' >&2`, "sh", releaseID, releaseTestCommit},
+printf 'succeeded\n'
+printf 'release stderr ready\nrelease stderr tail' >&2`, "sh", releaseID, releaseTestCommit}
+				payload, err := json.Marshal(map[string]any{"task": "T1", "status": status})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stages["release"] = map[string]any{
+					"workstream": "default", "remote": true, "poll": "10ms",
+					"command": []string{"sh", "-ec", `printf '%s\n' "$1"`, "sh", string(payload)},
 				}
 			}
 			var out, errOut bytes.Buffer
 			deps := e.deps()
-			deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
+			deps.Wait = func(_ context.Context, delay time.Duration) error {
+				if delay == 10*time.Millisecond {
+					return nil
+				}
+				return context.Canceled
+			}
 			code := cli.RunWithDeps(t.Context(), as("sam", "dispatch", "--profile="+profileFile(e, stages)), &out, &errOut, deps)
 			if code != 0 {
 				t.Fatalf("exit %d:\n%s%s", code, out.String(), errOut.String())
@@ -223,7 +239,7 @@ func assertProfileStage(t *testing.T, out, errOut, stage, subject, reason string
 	}
 	if !ok || !strings.HasPrefix(claim, runID+" claimed "+subject+" ") ||
 		!strings.Contains(errOut, stage+": metronome dispatch: run "+runID+" "+reason+"\n") ||
-		!strings.Contains(out, prefix+stage+" child\n") ||
+		(stage != "release" && !strings.Contains(out, prefix+stage+" child\n")) ||
 		!strings.HasSuffix(strings.Join(stderr, "\n"), stage+" stderr ready\n"+stage+" stderr tail\n"+closeMessage) {
 		t.Fatalf("missing prefixed output for %s:\n%s%s", stage, out, errOut)
 	}
@@ -254,42 +270,314 @@ echo succeeded`},
 	}
 }
 
-func TestDispatchProfileFailureDoesNotStopOtherStage(t *testing.T) {
-	for _, name := range []string{"failure limit", "fatal claim error", "unknown workstream"} {
-		t.Run(name, func(t *testing.T) {
-			e := newProfileEnv(t)
-			execute := map[string]any{"command": []string{"false"}, "max_failures": 1}
-			want := "execute: metronome dispatch: stopped dispatching for runner laptop (execute)"
-			switch name {
-			case "fatal claim error":
+func TestDispatchProfileStageStops(t *testing.T) {
+	for _, mode := range []string{"omitted", "continue", "exit"} {
+		for _, cause := range []string{"failure limit", "fatal claim"} {
+			t.Run(mode+"/"+cause, func(t *testing.T) {
+				e := newProfileEnv(t)
+				ready, proceed := filepath.Join(e.dir, "plan-ready"), filepath.Join(e.dir, "go")
+				execute := map[string]any{"command": helper(t, "wait", filepath.Join(e.dir, "execute-ready"), ready, "exit", "1"), "max_failures": 1}
+				want := "execute: metronome dispatch: stopped dispatching for runner laptop (execute)"
+				var planClaims atomic.Int32
+				readyToStop := make(chan struct{})
+				releaseStop := sync.OnceFunc(func() { close(readyToStop) })
 				transport := e.http.Transport
 				e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-					if req.URL.Path == "/v1/claims" {
-						return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Body: http.NoBody}, nil
+					if req.URL.Path == "/v1/plan/claims" {
+						planClaims.Add(1)
+					}
+					if cause == "fatal claim" && req.URL.Path == "/v1/claims" {
+						if err := waitProfileBarrier(req.Context(), readyToStop); err != nil {
+							return nil, err
+						}
+						return profileRefusal(""), nil
 					}
 					return transport.RoundTrip(req)
 				})
-				want = "execute: metronome dispatch: POST /v1/claims: 403 Forbidden"
-			case "unknown workstream":
-				execute["workstream"] = "missing"
-				want = `execute: metronome dispatch: not_found: unknown workstream "missing"`
+				if cause == "fatal claim" {
+					want = "execute: metronome dispatch: POST /v1/claims: 403 Forbidden"
+				}
+				path := profileWithMode(e, mode, map[string]any{
+					"plan":    map[string]any{"command": helper(t, "wait", ready, proceed, "plan", profilePlan), "workstream": "example"},
+					"execute": execute,
+				})
+				cmd := startRun(e, "dispatch", "--profile", path)
+				t.Cleanup(releaseStop)
+				waitFor(t, func() bool { return fileExists(ready) })
+				releaseStop()
+				waitFor(t, func() bool { return strings.Contains(cmd.errOut.String(), want) })
+				record := profileStopRecord(t, cmd.errOut.String(), "execute")
+				reason := "claim refused: POST /v1/claims: 403 Forbidden: not allowed"
+				if cause == "failure limit" {
+					var ok bool
+					reason, _, ok = strings.Cut(record, " (1/1")
+					if !ok || !strings.HasPrefix(reason, "failure limit reached by run R") {
+						t.Fatal(record)
+					}
+				} else if !strings.Contains(record, "this claim returned no run") {
+					t.Fatal(record)
+				}
+				assertProfileRunning(t, cmd)
+				writeRemote(e, "go", "")
+				if mode != "exit" {
+					waitFor(t, func() bool { return strings.Contains(cmd.errOut.String(), "plan: metronome dispatch: no work (") })
+					cmd.cancel()
+				}
+				cmd.expectExit(t, 1)
+				planStatus := "stopped (context canceled)"
+				if mode == "exit" {
+					planStatus = "drained (on_stage_stop exit)"
+				}
+				if claims := planClaims.Load(); (mode == "exit" && claims != 1) || (mode != "exit" && claims < 2) {
+					t.Fatalf("plan made %d claims", claims)
+				}
+				out := cmd.errOut.String()
+				profileStopRecord(t, out, "execute")
+				assertProfileSummary(t, out, "1: plan "+planStatus+"; execute stopped itself ("+reason+")")
+				if !strings.Contains(out, " proposed\n") || len(e.board().PlanRuns) != 0 {
+					t.Fatalf("plan did not complete: %s", out)
+				}
+			})
+		}
+	}
+}
+
+func profileWithMode(e *env, mode string, stages map[string]any) string {
+	if mode == "omitted" {
+		return profileFile(e, stages)
+	}
+	return e.file("runner.json", map[string]any{"version": 1, "runner": "laptop", "on_stage_stop": mode, "stages": stages})
+}
+
+func waitProfileBarrier(ctx context.Context, barrier <-chan struct{}) error {
+	select {
+	case <-barrier:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func profileRefusal(body string) *http.Response {
+	if body == "" {
+		body = "not allowed"
+	}
+	return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func profileStopRecord(t *testing.T, out, stage string) string {
+	t.Helper()
+	prefix := stage + ": metronome dispatch: stage " + stage + " stopped itself: "
+	if strings.Count(out, prefix) != 1 {
+		t.Fatalf("expected one stop record for %s:\n%s", stage, out)
+	}
+	_, rest, _ := strings.Cut(out, prefix)
+	record, _, _ := strings.Cut(rest, "\n")
+	return record
+}
+
+func assertProfileSummary(t *testing.T, out, want string) {
+	t.Helper()
+	const prefix = "metronome dispatch: profile exiting "
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if strings.Count(out, prefix) != 1 || lines[len(lines)-1] != prefix+want {
+		t.Fatalf("want final summary %q:\n%s", prefix+want, out)
+	}
+}
+
+func assertProfileRunning(t *testing.T, cmd *runningCommand) {
+	t.Helper()
+	select {
+	case <-cmd.done:
+		t.Fatalf("profile exited before its child finished:\n%s", cmd.errOut.String())
+	default:
+	}
+}
+
+func TestDispatchProfileWorkstreamCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name, workstream, want string
+		failLookup             bool
+		code, lookups, claims  int32
+	}{
+		{name: "unknown", workstream: "missing", code: 2, lookups: 1, want: `stage execute: unknown workstream "missing"`},
+		{name: "case mismatch", workstream: "Example", code: 2, lookups: 1, want: `stage execute: unknown workstream "Example"`},
+		{name: "lookup failure", workstream: "example", failLookup: true, code: 1, lookups: 1, want: "list workstreams:"},
+		{name: "one startup snapshot", workstream: "example", lookups: 1, claims: 3},
+		{name: "no workstreams", claims: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.ok("pat", "workstream", "create", "example")
+			var lookups, claims atomic.Int32
+			transport := e.http.Transport
+			e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/v1/workstreams":
+					if req.Method != http.MethodGet || claims.Load() != 0 {
+						t.Errorf("unexpected workstream lookup: %s after %d claims", req.Method, claims.Load())
+					}
+					lookups.Add(1)
+					if tc.failLookup {
+						return &http.Response{StatusCode: 500, Status: "500 Internal Server Error", Body: http.NoBody}, nil
+					}
+				case "/v1/claims", "/v1/plan/claims", "/v1/release/claims":
+					claims.Add(1)
+					if lookups.Load() != tc.lookups {
+						t.Errorf("claim before startup workstream snapshot")
+					}
+				}
+				return transport.RoundTrip(req)
+			})
+			planStream := ""
+			if tc.workstream != "" {
+				planStream = "example"
 			}
-			ready, proceed := filepath.Join(e.dir, "plan-ready"), filepath.Join(e.dir, "go")
 			path := profileFile(e, map[string]any{
-				"plan":    map[string]any{"command": helper(t, "wait", ready, proceed, "plan", profilePlan), "workstream": "example"},
-				"execute": execute,
+				"plan":    map[string]any{"command": []string{"true"}, "workstream": planStream},
+				"execute": map[string]any{"command": []string{"true"}, "workstream": tc.workstream},
+				"release": map[string]any{"command": []string{"true"}},
+			})
+			deps := e.deps()
+			deps.Wait = func(context.Context, time.Duration) error { return context.Canceled }
+			var out bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), as("pat", "dispatch", "--profile", path), io.Discard, &out, deps)
+			if code != int(tc.code) || lookups.Load() != tc.lookups || claims.Load() != tc.claims || !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("exit %d, %d lookups, %d claims: %s", code, lookups.Load(), claims.Load(), out.String())
+			}
+		})
+	}
+}
+
+func TestDispatchProfileAdmissionBoundary(t *testing.T) {
+	e := newProfileEnv(t)
+	planAdmitted, releasePlan, idleRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblockPlan := sync.OnceFunc(func() { close(releasePlan) })
+	var planClaims, releaseClaims atomic.Int32
+	transport := e.http.Transport
+	e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/plan/claims":
+			if planClaims.Add(1) == 1 {
+				close(planAdmitted)
+				if err := waitProfileBarrier(req.Context(), releasePlan); err != nil {
+					return nil, err
+				}
+			}
+		case "/v1/release/claims":
+			if releaseClaims.Add(1) == 1 {
+				close(idleRelease)
+			}
+		case "/v1/claims":
+			for _, barrier := range []<-chan struct{}{planAdmitted, idleRelease} {
+				if err := waitProfileBarrier(req.Context(), barrier); err != nil {
+					return nil, err
+				}
+			}
+			return profileRefusal(""), nil
+		}
+		return transport.RoundTrip(req)
+	})
+	ready, proceed := filepath.Join(e.dir, "plan-ready"), filepath.Join(e.dir, "go")
+	path := profileWithMode(e, "exit", map[string]any{
+		"plan":    map[string]any{"command": helper(t, "wait", ready, proceed, "plan", profilePlan), "workstream": "example"},
+		"execute": map[string]any{"command": []string{"true"}},
+		"release": map[string]any{"command": []string{"true"}},
+	})
+	cmd := startRun(e, "dispatch", "--profile", path)
+	t.Cleanup(unblockPlan)
+	waitFor(t, func() bool { return strings.Contains(cmd.errOut.String(), "execute stopped itself: ") })
+	unblockPlan()
+	waitFor(t, func() bool { return fileExists(ready) })
+	assertProfileRunning(t, cmd)
+	writeRemote(e, "go", "")
+	cmd.expectExit(t, 1)
+	if planClaims.Load() != 1 || releaseClaims.Load() != 1 || !strings.Contains(cmd.errOut.String(), " proposed\n") {
+		t.Fatalf("%d plan claims, %d release claims:\n%s", planClaims.Load(), releaseClaims.Load(), cmd.errOut.String())
+	}
+	assertProfileSummary(t, cmd.errOut.String(), "1: plan drained (on_stage_stop exit); execute stopped itself (claim refused: POST /v1/claims: 403 Forbidden: not allowed); release drained (on_stage_stop exit)")
+}
+
+func TestDispatchProfileOverlappingStops(t *testing.T) {
+	e := newProfileEnv(t)
+	var arrived atomic.Int32
+	barrier := make(chan struct{})
+	transport := e.http.Transport
+	e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1/claims", "/v1/plan/claims":
+			if arrived.Add(1) == 2 {
+				close(barrier)
+			}
+			if err := waitProfileBarrier(req.Context(), barrier); err != nil {
+				return nil, err
+			}
+			return profileRefusal(""), nil
+		}
+		return transport.RoundTrip(req)
+	})
+	stage := map[string]any{"command": []string{"true"}}
+	cmd := startRun(e, "dispatch", "--profile", profileWithMode(e, "exit", map[string]any{"plan": stage, "execute": stage}))
+	cmd.expectExit(t, 1)
+	out := cmd.errOut.String()
+	profileStopRecord(t, out, "plan")
+	profileStopRecord(t, out, "execute")
+	assertProfileSummary(t, out, "1: plan stopped itself (claim refused: POST /v1/plan/claims: 403 Forbidden: not allowed); execute stopped itself (claim refused: POST /v1/claims: 403 Forbidden: not allowed)")
+}
+
+func TestDispatchProfileFailureLimitNamesThresholdRun(t *testing.T) {
+	e := newProfileEnv(t)
+	command := []string{"sh", "-ec", `dir=$1; shift; exec "$@" wait "$dir/$METRONOME_RUN_ID-ready" "$dir/$METRONOME_RUN_ID-go" exit 1`, "sh", e.dir}
+	command = append(command, helper(t)...)
+	path := profileFile(e, map[string]any{
+		"execute": map[string]any{"command": command, "concurrency": 2, "max_failures": 1},
+	})
+	cmd := startRun(e, "dispatch", "--profile", path)
+	waitFor(t, func() bool {
+		return fileExists(filepath.Join(e.dir, "R1-ready")) && fileExists(filepath.Join(e.dir, "R2-ready"))
+	})
+	writeRemote(e, "R2-go", "")
+	waitFor(t, func() bool { return strings.Contains(cmd.errOut.String(), "execute stopped itself: ") })
+	if record := profileStopRecord(t, cmd.errOut.String(), "execute"); !strings.HasPrefix(record, "failure limit reached by run R2 (1/1") || !strings.HasSuffix(record, "; 1 runs still running") {
+		t.Fatal(record)
+	}
+	assertProfileRunning(t, cmd)
+	writeRemote(e, "R1-go", "")
+	cmd.expectExit(t, 1)
+	profileStopRecord(t, cmd.errOut.String(), "execute")
+	assertProfileSummary(t, cmd.errOut.String(), "1: execute stopped itself (failure limit reached by run R2)")
+}
+
+func TestDispatchProfileStopRecordOneLine(t *testing.T) {
+	for _, cause := range []string{"fatal claim after a successful run", "run read"} {
+		t.Run(cause, func(t *testing.T) {
+			e := newProfileEnv(t)
+			const secret = "example-sensitive-value"
+			const message = "a\nb\rc\u0085d\u2028e\u2029f " + secret
+			t.Setenv("EXAMPLE_SECRET", secret)
+			var claims atomic.Int32
+			transport := e.http.Transport
+			e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if cause == "fatal claim after a successful run" && req.URL.Path == "/v1/claims" && claims.Add(1) > 1 {
+					return profileRefusal(message), nil
+				}
+				if cause == "run read" && req.Method == http.MethodGet && req.URL.Path == "/v1/runs/R1" {
+					return profileRefusal(message), nil
+				}
+				return transport.RoundTrip(req)
+			})
+			path := profileWithMode(e, "exit", map[string]any{
+				"execute": map[string]any{"command": helper(t, "branch", "example"), "max_failures": 1},
 			})
 			cmd := startRun(e, "dispatch", "--profile", path)
-			waitFor(t, func() bool { return fileExists(ready) && strings.Contains(cmd.errOut.String(), want) })
-			writeRemote(e, "go", "")
-			waitFor(t, func() bool {
-				out := cmd.errOut.String()
-				return strings.Contains(out, " proposed\n") && strings.Contains(out, "plan: metronome dispatch: no work (")
-			})
-			cmd.cancel()
 			cmd.expectExit(t, 1)
-			if len(e.board().Runs) != 0 {
-				t.Fatal("run still open")
+			out := cmd.errOut.String()
+			record := profileStopRecord(t, out, "execute")
+			if !strings.Contains(record, "a; b; c; d; e; f [redacted]") || strings.ContainsAny(record, "\n\r\u0085\u2028\u2029") || strings.Contains(record, secret) || !strings.HasSuffix(record, "; 0 runs still running") {
+				t.Fatalf("malformed stop record: %q", record)
+			}
+			if cause == "fatal claim after a successful run" && (!strings.Contains(out, "run R1 submitted\n") || !strings.Contains(record, "this claim returned no run") || strings.Contains(record, "R1")) {
+				t.Fatalf("fatal claim record names earlier work or misses no-run marker: %q\n%s", record, out)
 			}
 		})
 	}

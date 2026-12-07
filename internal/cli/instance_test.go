@@ -1,17 +1,190 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
+
+type pollBoardTransport struct {
+	t     *testing.T
+	board api.Board
+}
+
+func (transport pollBoardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != "GET" || req.URL.Path != "/v1/board" {
+		transport.t.Fatal(req.Method, req.URL.Path)
+	}
+	data, err := json.Marshal(transport.board)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
+}
+
+func TestInstanceGitHubPollPassesReviewPageBudget(t *testing.T) {
+	for _, field := range []string{"", `,"review_page_budget":1`} {
+		cfg, err := instance.Parse(strings.NewReader(`{"version":1,"actor":"github","github_poll":{"every":"1m"` + field + `}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls int
+		gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+			if strings.Contains(strings.Join(args, " "), "isRequired") {
+				return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
+			}
+			if args[0] == "pr" {
+				return []byte(`[{"number":7,"state":"OPEN","headRefOid":"abc","reviews":[` + strings.Repeat(`{},`, 99) + `{}],"statusCheckRollup":[{"__typename":"StatusContext","state":"SUCCESS"}]}]`), nil
+			}
+			calls++
+			if calls == 1 {
+				return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","reviews":{"totalCount":2,"nodes":[{"id":"R1"}],"pageInfo":{"hasNextPage":true,"endCursor":"cursor"}}}}}}`), nil
+			}
+			if !slices.Contains(args, "after=cursor") {
+				t.Fatal(args)
+			}
+			return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","reviews":{"totalCount":2,"nodes":[{"id":"R2"}]}}}}}`), nil
+		}}
+		sl := flow.Slice{ID: "I1.1", Repo: "acme/app", Branch: "metronome/I1.1", Status: flow.SliceApproved,
+			PR: &flow.PR{Repo: "acme/app", Number: 7, HeadSHA: "abc", ChecksRecorded: true, ChecksGreen: true}}
+		var output bytes.Buffer
+		local := app{out: &output, errOut: &output, prs: gh, pullRequests: gh, reviews: gh,
+			client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: pollBoardTransport{t, api.Board{Slices: []flow.Slice{sl}}}}}}
+		loops := local.instanceLoops(cfg)
+		if len(loops) != 1 || loops[0].Kind != "github_poll" {
+			t.Fatal(loops)
+		}
+		err = loops[0].Round(t.Context())
+		if strings.Contains(output.String(), "required-check data unavailable") {
+			t.Fatalf("unexpected required-check fallback for config %q:\n%s", field, output.String())
+		}
+		if field == "" && (err != nil || calls != 2) {
+			t.Fatal(field, calls, err, output.String())
+		}
+		if field != "" && (err == nil || calls != 1 || !strings.Contains(output.String(), "snapshot.reviews 1/2 (budget exhausted)")) {
+			t.Fatal(field, calls, err, output.String())
+		}
+	}
+}
+
+func TestInstanceConfigPinsLegacySettingsOnce(t *testing.T) {
+	ctx := t.Context()
+	storage := store.NewMemory()
+	configPath := filepath.Join(t.TempDir(), "instance.json")
+	if err := os.WriteFile(configPath, []byte(`{"version":1,"workstreams":[{"name":"default","limits":{"ready":10},"merge":{"on_behind":"update"},"release":{"claim_tiers":"2_and_3"},"review":{"changes_requested":true,"trusted_bots":["example-bot"]}}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := flow.Event{ID: "legacy", Type: flow.EvWorkstreamReviewSet, Data: []byte(`{"workstream":"default","settings":{"changes_requested":true,"command":"/metronome fix","quiet_seconds":600,"trust":"auto","trusted_bots":["example-bot"]}}`)}
+	if _, err := storage.Append(ctx, []flow.Event{legacy}); err != nil {
+		t.Fatal(err)
+	}
+	read := func(engine *flow.Engine) flow.WorkstreamView {
+		var result flow.WorkstreamView
+		engine.View(func(state *flow.State) { result = state.WorkstreamViews()[0] })
+		result.Sources = nil
+		return result
+	}
+	for _, wantNew := range []int{4, 0} {
+		cfg, err := instance.Load(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := read(engine)
+		previous, err := storage.Load(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := app{client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: api.LocalHTTP(api.Handler(engine))}, out: io.Discard}
+		if err := service.applyInstance(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if after := read(engine); !reflect.DeepEqual(before, after) {
+			t.Fatal(before, after)
+		}
+		events, err := storage.Load(ctx)
+		if err != nil || len(events)-len(previous) != wantNew {
+			t.Fatal(events, err)
+		}
+		if wantNew > 0 {
+			var types []string
+			for _, event := range events[len(previous):] {
+				types = append(types, event.Type)
+			}
+			if !slices.Equal(types, []string{flow.EvWorkstreamLimitsSet, flow.EvWorkstreamReleaseSet, flow.EvWorkstreamMergeSet, flow.EvWorkstreamReviewSet}) {
+				t.Fatal(types)
+			}
+		}
+	}
+}
+
+func TestInstanceOwnerOnClaimOverridesPersistedDriver(t *testing.T) {
+	ctx := t.Context()
+	storage := store.NewMemory()
+	config := flow.DefaultConfig()
+	config.Operators = []string{"operator"}
+	engine, err := flow.NewEngine(ctx, config, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	service := app{client: &api.Client{BaseURL: "http://example.com", Actor: "operator", HTTP: api.LocalHTTP(api.Handler(engine))}, out: &output}
+	list := func(want string) {
+		t.Helper()
+		output.Reset()
+		if err := service.workstream(ctx, []string{"list", "--json"}); err != nil {
+			t.Fatal(err)
+		}
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal(output.Bytes(), &views); err != nil || len(views) != 1 || views[0].OwnerOnClaim != want {
+			t.Fatal(output.String(), err)
+		}
+	}
+	list("keep")
+	output.Reset()
+	if err := service.workstream(ctx, []string{"set", "default", "--owner-on-claim", "driver"}); err != nil {
+		t.Fatal(err)
+	}
+	engine, err = flow.NewEngine(ctx, config, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.client.Actor = "instance"
+	service.client.HTTP = api.LocalHTTP(api.Handler(engine))
+	list("driver")
+	path := filepath.Join(t.TempDir(), "instance.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"workstreams":[{"name":"default","owner_on_claim":"keep"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := instance.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := service.applyInstance(ctx, cfg); err != nil || output.String() != "config: workstream default owner_on_claim set\n" {
+		t.Fatal(output.String(), err)
+	}
+	list("keep")
+}
 
 type flushSink struct {
 	attempts *[]string
@@ -24,6 +197,27 @@ func (sink flushSink) Write(data []byte) (int, error) {
 		return 0, sink.err
 	}
 	return len(data), nil
+}
+
+func TestInstanceNotifyRulesRegistration(t *testing.T) {
+	local := &app{client: &api.Client{}, out: io.Discard, errOut: io.Discard}
+	for _, rules := range []string{"", `,"rules":false`, `,"rules":true`} {
+		cfg, err := instance.Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"default","notify":{"every":"1s","command":["example"]` + rules + `}}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names, kinds []string
+		for _, loop := range local.instanceLoops(cfg) {
+			names, kinds = append(names, loop.Name), append(kinds, loop.Kind)
+		}
+		wantNames, wantKinds := []string{"notify default"}, []string{"notify"}
+		if cfg.Workstreams[0].Notify.Rules {
+			wantNames, wantKinds = append(wantNames, "notify-rules default"), append(wantKinds, "notify_rules")
+		}
+		if !slices.Equal(names, wantNames) || !slices.Equal(kinds, wantKinds) {
+			t.Fatal(rules, names, kinds)
+		}
+	}
 }
 
 func TestBuildLoopIgnoresDeferredFlushErrors(t *testing.T) {
@@ -70,5 +264,75 @@ func TestBuildLoopIgnoresDeferredFlushErrors(t *testing.T) {
 				t.Fatalf("flush attempts = %q, want %q", attempts, want)
 			}
 		})
+	}
+}
+
+func TestInstanceArchivedDeclarationPreflight(t *testing.T) {
+	for _, declarations := range []string{`[{"name":"old"}]`, `[{"name":"new"},{"name":"default","limits":{"ready":1}},{"name":"old"}]`} {
+		cfg, err := instance.Parse(strings.NewReader(`{"version":1,"workstreams":` + declarations + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := flow.DefaultConfig()
+		config.Operators = []string{"operator"}
+		engine, err := flow.NewEngine(t.Context(), config, store.NewMemory(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = engine.CreateWorkstream(t.Context(), "operator", "", "old", flow.PartialLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = engine.ArchiveWorkstream(t.Context(), "operator", "", "old"); err != nil {
+			t.Fatal(err)
+		}
+		service := app{client: &api.Client{BaseURL: "http://example.com", Actor: "operator", HTTP: api.LocalHTTP(api.Handler(engine))}, out: io.Discard}
+		before := engine.LastSeq()
+		err = service.applyInstance(t.Context(), cfg)
+		if err == nil || !strings.Contains(err.Error(), "old") || before != engine.LastSeq() {
+			t.Fatalf("preflight: %v seq %d -> %d", err, before, engine.LastSeq())
+		}
+	}
+}
+
+func TestServeArchivedDeclaration(t *testing.T) {
+	cleanStartupEnv(t)
+	path := filepath.Join(t.TempDir(), "events.db")
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	db, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := flow.NewEngine(t.Context(), cfg, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = engine.CreateWorkstream(t.Context(), "operator", "", "old", flow.PartialLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = engine.ArchiveWorkstream(t.Context(), "operator", "", "old"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := db.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config := startupConfig(t, `{"version":1,"actor":"operator","operators":["operator"],"workstreams":[{"name":"new"},{"name":"old"}]}`)
+	var output bytes.Buffer
+	code := Run(t.Context(), []string{"serve", "--config", config, "--db", path, "--addr", "127.0.0.1:0"}, &output, &output)
+	if code == 0 || !strings.Contains(output.String(), "archived workstreams: old") {
+		t.Fatal(code, output.String())
+	}
+	db, err = store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	after, err := db.Load(t.Context())
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("startup changed event log", err)
 	}
 }

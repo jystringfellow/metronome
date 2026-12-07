@@ -2,12 +2,15 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -21,7 +24,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 		return a.adoPublish(ctx, args[1:])
 	}
 	if len(args) == 0 || args[0] != "items" {
-		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--map TRANSITION=STATE]")
+		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]] [--take-assigned WHO,...]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--no-default-map] [--map TRANSITION=STATE|TYPE:TRANSITION=STATE|TYPE:=] [--take-assigned WHO,...]")
 	}
 	fs := newFlags("ado items")
 	org := fs.String("org", "", "")
@@ -31,6 +34,8 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	owner := fs.String("owner", "", "")
 	states := fs.String("ready-states", ado.DefaultReadyStates, "")
 	instance := fs.String("instance", "", "")
+	assignee := fs.String("assignee", "", "")
+	takeAssigned := fs.String("take-assigned", "", "")
 	if err := parse(fs, args[1:], 0); err != nil {
 		return err
 	}
@@ -41,11 +46,25 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	if *instance != "" && !github.InstanceName.MatchString(*instance) {
 		return usagef("--instance must be a lowercase instance name of 1 to 32 characters")
 	}
-	var fileSet, querySet bool
+	var fileSet, querySet, assigneeSet, takeAssignedSet bool
 	fs.Visit(func(flagValue *flag.Flag) {
 		fileSet = fileSet || flagValue.Name == "wiql"
 		querySet = querySet || flagValue.Name == "query"
+		assigneeSet = assigneeSet || flagValue.Name == "assignee"
+		takeAssignedSet = takeAssignedSet || flagValue.Name == "take-assigned"
 	})
+	taken, err := parseTakeAssigned(*takeAssigned, takeAssignedSet)
+	if err != nil {
+		return err
+	}
+	if assigneeSet {
+		if *instance == "" {
+			return usagef("--assignee requires --instance")
+		}
+		if strings.TrimSpace(*assignee) == "" || strings.ContainsFunc(*assignee, unicode.IsControl) {
+			return usagef("--assignee must be nonempty and contain no control characters")
+		}
+	}
 	if fileSet == querySet {
 		return usagef("specify exactly one of --wiql or --query")
 	}
@@ -77,7 +96,31 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance)
+	if os.Getenv("METRONOME_INTAKE_PROVIDER") == "ado" {
+		for _, item := range items {
+			if !strings.EqualFold(target.Project, item.Project) {
+				return fmt.Errorf("Azure DevOps query returned work outside the selected project")
+			}
+		}
+	}
+	if path := os.Getenv("METRONOME_ITEMS"); path != "" {
+		var snapshot *struct {
+			Repos []string `json:"repos"`
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || json.Unmarshal(data, &snapshot) != nil || snapshot == nil {
+			target.ArtifactPolicyInvalid = true
+		} else {
+			target.ArtifactRepos = snapshot.Repos
+			for _, repo := range snapshot.Repos {
+				if !github.ValidRepo(repo) {
+					target.ArtifactPolicyInvalid = true
+				}
+			}
+		}
+	}
+	items = ado.EnrichArtifactPRs(ctx, a.boards, target, items, taken)
+	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance, strings.TrimSpace(*assignee), taken...)
 	if err != nil {
 		return err
 	}
@@ -85,8 +128,24 @@ func (a *app) ado(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.errOut, note)
 	}
 	return writeJSON(a.out, struct {
-		Items []flow.BacklogItem `json:"items"`
-	}{result.Items})
+		Items   []flow.BacklogItem `json:"items"`
+		Ignored []string           `json:"ignored,omitempty"`
+	}{result.Items, result.Ignored})
+}
+
+func parseTakeAssigned(value string, set bool) ([]string, error) {
+	if !set {
+		return nil, nil
+	}
+	entries := strings.Split(value, ",")
+	for index, entry := range entries {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" || strings.ContainsFunc(entry, unicode.IsControl) || utf8.RuneCountInString(trimmed) > 200 {
+			return nil, usagef("--take-assigned must list nonempty entries without control characters")
+		}
+		entries[index] = trimmed
+	}
+	return entries, nil
 }
 
 func adoTarget(org, project string) (string, string, error) {

@@ -8,38 +8,77 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-func readPlan(path string) ([]flow.SliceSpec, error) {
+type planFile struct {
+	Slices    []flow.SliceSpec    `json:"slices"`
+	Decisions []flow.PlanDecision `json:"decisions"`
+}
+
+func decodePlanObject(data []byte) (planFile, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var plan planFile
+	if err := dec.Decode(&plan); err != nil {
+		return planFile{}, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return planFile{}, fmt.Errorf("plan must contain one JSON object")
+	}
+	if len(plan.Slices) == 0 {
+		return planFile{}, fmt.Errorf("plan needs at least one slice")
+	}
+	return plan, nil
+}
+
+func readHandPlan(path string) (planFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return planFile{}, err
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		return decodePlanObject(data)
+	}
+	var plan planFile
+	err = decodeJSON(path, data, &plan.Slices)
+	return plan, err
+}
+
+func readPlan(path string) (planFile, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return planFile{}, err
 	}
 	data = bytes.TrimSpace(data)
 	if len(data) == 0 {
-		return nil, nil
+		return planFile{}, nil
+	}
+	if data[0] == '{' {
+		return decodePlanObject(data)
 	}
 	if data[0] != '[' {
-		return nil, fmt.Errorf("plan must be a JSON array")
+		return planFile{}, fmt.Errorf("plan must be a JSON array or object")
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var specs []flow.SliceSpec
 	if err := dec.Decode(&specs); err != nil {
-		return nil, err
+		return planFile{}, err
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, fmt.Errorf("plan must contain one JSON array")
+		return planFile{}, fmt.Errorf("plan must contain one JSON array")
 	}
 	if len(specs) == 0 {
-		return nil, fmt.Errorf("plan needs at least one slice")
+		return planFile{}, fmt.Errorf("plan needs at least one slice")
 	}
-	return specs, nil
+	return planFile{Slices: specs}, nil
 }
 
 func (a *app) reportPlanFailure(ctx context.Context, runID string, err error) {
@@ -52,7 +91,11 @@ func (a *app) reportPlanFailure(ctx context.Context, runID string, err error) {
 }
 
 func (a *app) preservePlan(b brief, runner, path string) {
-	fmt.Fprintf(a.errOut, "metronome run: lease expired on %s; claim item %s again with metronome next --stage plan --runner %s --item %s\n", b.Claim.RunID, b.Claim.ItemID, runner, b.Claim.ItemID)
+	a.recoverPlan(b, runner, path, "lease expired on "+b.Claim.RunID)
+}
+
+func (a *app) recoverPlan(b brief, runner, path, reason string) {
+	fmt.Fprintf(a.errOut, "metronome run: %s; claim item %s again with metronome next --stage plan --runner %s --item %s\n", reason, b.Claim.ItemID, runner, b.Claim.ItemID)
 	kept := a.copyPlan(path)
 	if kept != "" {
 		fmt.Fprintf(a.errOut, "preserved plan at %s; metronome plan propose %s --run NEW --slices %s\n", kept, b.Claim.ItemID, kept)
@@ -170,6 +213,7 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 	if p.Claim.AssignedTo != "" {
 		fmt.Fprintf(&text, "assigned:  %s by %s\n", metadata(p.Claim.AssignedTo), metadata(p.Claim.AssignedBy))
 	}
+	writeHandoffHistory(&text, p.History.Handoff)
 	tier := fmt.Sprint(p.Item.PredictedTier)
 	if p.Item.TierDefaulted {
 		tier += " (defaulted)"
@@ -189,6 +233,10 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 	quote(p.Item.Ref + " " + p.Item.Title)
 	fmt.Fprintln(&text, "intent:")
 	quote(p.Item.Intent)
+	if p.Item.Details != "" {
+		fmt.Fprintln(&text, "details:")
+		quote(p.Item.Details)
+	}
 	fmt.Fprintln(&text, "criteria:")
 	for _, criterion := range p.Item.Criteria {
 		quote(criterion)
@@ -205,6 +253,28 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 	for _, dep := range p.Item.Dependencies {
 		quote(dep.Ref + " (" + dependencyStatus(dep) + ")")
 	}
+	if p.Item.Started != "" {
+		fmt.Fprintln(&text, "started (source state):")
+		quote(p.Item.Started)
+	}
+	if len(p.Item.EarlierPRs) > 0 {
+		fmt.Fprintln(&text, "earlier PRs (quoted data):")
+		for _, pr := range p.Item.EarlierPRs {
+			quote(fmt.Sprintf("%s %s %s", pr.Ref, pr.State, pr.UpdatedAt.Format(time.RFC3339Nano)))
+		}
+	}
+	if len(p.Item.Slices) > 0 {
+		fmt.Fprintln(&text, "authored slices:")
+		for index, spec := range p.Item.Slices {
+			quote(fmt.Sprintf("%d. %s: %s", index+1, spec.Repo, spec.Title))
+			if spec.Notes != "" {
+				quote("notes: " + spec.Notes)
+			}
+			for _, criterion := range spec.Criteria {
+				quote("- " + criterion)
+			}
+		}
+	}
 	resume := p.History.Reason
 	if resume == "" {
 		resume = "no earlier run"
@@ -213,6 +283,41 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 		resume += " (" + p.History.PreviousRun + ")"
 	}
 	fmt.Fprintf(&text, "resume: %s\n", resume)
+	if p.History.Reason == "amend" {
+		fmt.Fprintf(&text, "affected positions: %v\nbaseline slices (quoted JSON data):\n", p.History.Affected)
+		for _, spec := range p.History.Baseline {
+			encoded, err := json.Marshal(spec)
+			if err != nil {
+				return err
+			}
+			quote(string(encoded))
+		}
+		if p.History.AmendReason != "" {
+			fmt.Fprintln(&text, "last amend outcome (quoted data):")
+			quote(p.History.AmendReason)
+		}
+		fmt.Fprintln(&text, "Replace each affected position using replaces; omit replaces only to append.")
+	}
+	for index, answer := range p.History.Decisions {
+		fmt.Fprintf(&text, "decision %d (quoted data):\n", index+1)
+		quote(answer.Question)
+		quote("assumed: " + answer.Assumed)
+		quote("final answer: " + answer.Answer)
+		fmt.Fprintf(&text, "answered by %s at %s; affects %v\n", metadata(answer.AnsweredBy), answer.AnsweredAt.Format(time.RFC3339), answer.Affects)
+	}
+	for _, change := range p.History.Changes {
+		fmt.Fprintf(&text, "changed decision %d (quoted data):\n", change.Decision)
+		quote("previous answer: " + change.Previous)
+		quote("changed answer: " + change.Answer)
+	}
+	if p.History.SendBackReason != "" {
+		if p.History.SendBackReasonStale {
+			fmt.Fprintln(&text, "send-back reason (quoted data; source changed since send-back):")
+		} else {
+			fmt.Fprintln(&text, "send-back reason (quoted data):")
+		}
+		quote(p.History.SendBackReason)
+	}
 	if len(p.History.Asks) > 0 {
 		fmt.Fprintln(&text, "answered asks (quoted data):")
 	}

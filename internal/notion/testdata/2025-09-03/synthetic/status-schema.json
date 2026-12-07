@@ -1,0 +1,16 @@
+{
+  "object": "data_source",
+  "id": "00000000-0000-0000-0000-000000000001",
+  "properties": {
+    "Status": {"type": "status", "id": "status_id", "status": {"options": [
+      {"id": "ready", "name": "Ready"}, {"id": "progress", "name": "In progress"}, {"id": "done", "name": "Done"}
+    ]}},
+    "Name": {"type": "title", "id": "title", "title": {}},
+    "Intent": {"type": "rich_text", "id": "intent_id", "rich_text": {}},
+    "Criteria": {"type": "rich_text", "id": "criteria_id", "rich_text": {}},
+    "Links": {"type": "rich_text", "id": "links_id", "rich_text": {}},
+    "People": {"type": "people", "id": "people_id", "people": {}},
+    "Rank": {"type": "number", "id": "rank_id", "number": {"format": "number"}},
+    "Labels": {"type": "multi_select", "id": "labels_id", "multi_select": {"options": []}}
+  }
+}

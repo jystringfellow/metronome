@@ -18,6 +18,8 @@ import (
 )
 
 func TestPublisherCommandFailureResumeAndBatch(t *testing.T) {
+	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
+	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	events := store.NewMemory()
 	e := newEnvWithStore(t, events)
 	e.ok("pat", "workstream", "create", "example")
@@ -41,7 +43,7 @@ func TestPublisherCommandFailureResumeAndBatch(t *testing.T) {
 	result := filepath.Join(e.dir, "result.jsonl")
 	counts := filepath.Join(e.dir, "counts")
 	base = []string{"publish", "--workstream", "example", "--name", "board", "--batch", "2", "--"}
-	output = e.ok("pat", append(base, "sh", "-c", `test "$METRONOME_WORKSTREAM" = example && test "$METRONOME_PUBLISHER" = board && test "$(cat "$METRONOME_PUBLISHER_STATE")" = '{"saved":true}' || exit 9; cat > "$2.batch"; wc -l < "$2.batch" | tr -d " " >> "$2"; cat "$2.batch" >> "$1"`, "sh", result, counts)...)
+	output = e.ok("pat", append(base, "sh", "-c", `test "${METRONOME_SLACK_BOT_TOKEN-unset}:${METRONOME_SLACK_APP_TOKEN-unset}" = unset:unset && test "$METRONOME_WORKSTREAM" = example && test "$METRONOME_PUBLISHER" = board && test "$(cat "$METRONOME_PUBLISHER_STATE")" = '{"saved":true}' || exit 9; cat > "$2.batch"; wc -l < "$2.batch" | tr -d " " >> "$2"; cat "$2.batch" >> "$1"`, "sh", result, counts)...)
 	data, err := os.ReadFile(result)
 	if err != nil || !strings.HasPrefix(string(data), string(first)) {
 		t.Fatal(string(data), err, output)
@@ -120,5 +122,25 @@ func TestPublisherPeriodicRetryAndCancel(t *testing.T) {
 	client := api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: e.http}
 	if err := client.Get(t.Context(), "/v1/workstreams/default/publishers/board/batch", &batch); err != nil || batch.Cursor == 0 || len(batch.Transitions) != 0 {
 		t.Fatal(batch, err)
+	}
+}
+
+func TestPublisherSliceLifecycleFlag(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "intake", "--workstream", "default", "--", "echo", `{"items":[{"ref":"ACME-1","title":"Example","owner":"pat","slices":[{"title":"Slice","repo":"acme/app"}]}]}`)
+	e.ok("pat", "plan", "start")
+	e.ok("pat", "plan", "approve", "I1")
+	for _, lifecycle := range []bool{false, true} {
+		name := "legacy"
+		args := []string{"publish", "--workstream", "default", "--batch", "1"}
+		if lifecycle {
+			name = "lifecycle"
+			args = append(args, "--slice-lifecycle")
+		}
+		args = append(args, "--name", name, "--", "cat")
+		out := e.ok("pat", args...)
+		if strings.Contains(out, `"transition":"slice_created"`) != lifecycle || strings.Contains(out, `"slice_created_seq":`) != lifecycle {
+			t.Fatal(out)
+		}
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"html"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -34,7 +36,20 @@ type Issuer struct {
 	URL     string
 	Fetches atomic.Int64
 	Kid     atomic.Pointer[string]
+	Device  func(url.Values) map[string]any
 	Token   func(url.Values) map[string]any
+	Hook    func(*http.Request)
+	// Discovery, when set, may change the metadata document before it is served.
+	Discovery func(map[string]any)
+	// Authorize, when set, receives the query of each request to the authorization endpoint.
+	Authorize func(url.Values)
+	// AuthorizeRedirect, when set and returning a non-empty URL, answers the authorization endpoint with a
+	// 302 to that URL, as an issuer does when it sends the browser back to the client.
+	AuthorizeRedirect func(url.Values) string
+	// AuthorizePage, when set and returning true for a request, sends the browser to AuthorizeRedirect's URL
+	// from a committed HTML page with a meta refresh, as an issuer's own sign-in page does, instead of a 302.
+	// A navigation from that page is initiated by the issuer's site, not by the site that started sign-in.
+	AuthorizePage func(url.Values) bool
 }
 
 func New(t testing.TB) *Issuer {
@@ -43,10 +58,37 @@ func New(t testing.TB) *Issuer {
 	i.Rotate("first")
 	rsaKey, ec := keys()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i.Hook != nil {
+			i.Hook(r)
+		}
 		var response any
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			response = map[string]string{"issuer": i.URL, "jwks_uri": i.URL + "/keys", "device_authorization_endpoint": i.URL + "/device", "token_endpoint": i.URL + "/token"}
+			metadata := map[string]any{"issuer": i.URL, "jwks_uri": i.URL + "/keys", "device_authorization_endpoint": i.URL + "/device",
+				"token_endpoint": i.URL + "/token", "authorization_endpoint": i.URL + "/authorize"}
+			if i.Discovery != nil {
+				i.Discovery(metadata)
+			}
+			response = metadata
+		case "/authorize":
+			if i.Authorize != nil {
+				i.Authorize(r.URL.Query())
+			}
+			if i.AuthorizeRedirect != nil {
+				if location := i.AuthorizeRedirect(r.URL.Query()); location != "" {
+					if i.AuthorizePage != nil && i.AuthorizePage(r.URL.Query()) {
+						w.Header().Set("Content-Type", "text/html; charset=utf-8")
+						w.Header().Set("Cache-Control", "no-store")
+						_, _ = io.WriteString(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Issuer sign-in</title><link rel="icon" href="data:,">`+
+							`<meta http-equiv="refresh" content="0;url=`+html.EscapeString(location)+`"></head><body><p>Signing in.</p></body></html>`)
+						return
+					}
+					http.Redirect(w, r, location, http.StatusFound)
+					return
+				}
+			}
+			w.WriteHeader(204)
+			return
 		case "/keys":
 			i.Fetches.Add(1)
 			response = map[string]any{"keys": []map[string]string{
@@ -54,7 +96,15 @@ func New(t testing.TB) *Issuer {
 				{"kid": "ec", "kty": "EC", "crv": "P-256", "x": enc(ec.X.FillBytes(make([]byte, 32))), "y": enc(ec.Y.FillBytes(make([]byte, 32)))},
 			}}
 		case "/device":
-			response = map[string]any{"device_code": "example-secret-device", "user_code": "EXAMPLE", "verification_uri": i.URL + "/verify", "expires_in": 600}
+			if i.Device == nil {
+				response = map[string]any{"device_code": "example-secret-device", "user_code": "EXAMPLE", "verification_uri": i.URL + "/verify", "expires_in": 600}
+				break
+			}
+			if r.ParseForm() != nil {
+				w.WriteHeader(400)
+				return
+			}
+			response = i.Device(r.PostForm)
 		case "/token":
 			if r.ParseForm() != nil || i.Token == nil {
 				w.WriteHeader(400)

@@ -24,6 +24,7 @@ type Adoption struct {
 	Intent     string   `json:"intent"`
 	Criteria   []string `json:"criteria"`
 	Tier       *int     `json:"tier"`
+	PRCheck    int64    `json:"pr_check,omitempty"`
 }
 
 type AdoptedPR struct {
@@ -34,6 +35,7 @@ type AdoptedPR struct {
 }
 
 type prAdopted struct {
+	HeadRepo      string   `json:"head_repo,omitempty"`
 	Workstream    string   `json:"workstream"`
 	ItemID        string   `json:"item_id"`
 	Ref           string   `json:"ref,omitempty"`
@@ -77,6 +79,16 @@ func NormalisePRs(refs []string) ([]string, error) {
 
 func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoption) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		name := a.Workstream
+		if it := d.s.Items[a.ItemID]; it != nil {
+			name = it.Workstream
+		}
+		if name == "" {
+			name = DefaultWorkstream
+		}
+		if err := archivedConflict(d.s.Workstreams[name]); err != nil {
+			return err
+		}
 		ref := fmt.Sprintf("%s#%d", strings.ToLower(a.Repo), a.Number)
 		if _, err := NormalisePRs([]string{ref}); err != nil {
 			return err
@@ -84,8 +96,17 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 		if a.Branch == "" || a.HeadSHA == "" || (a.ItemID == "" && (a.Author == "" || a.Title == "")) {
 			return fail(CodeInvalid, "adoption needs branch, head SHA, author and title")
 		}
+		if _, err := NormalisePRs([]string{a.HeadRepo + "#1"}); err != nil {
+			return fail(CodeInvalid, "%s has missing or invalid head repository", ref)
+		}
 		if !strings.EqualFold(a.HeadRepo, a.Repo) {
-			return fail(CodeInvalid, "%s comes from a fork (%s); runners cannot push to it, so Metronome does not adopt it", ref, a.HeadRepo)
+			fork := d.cfg.Forks[strings.ToLower(a.Repo)]
+			if fork == "" {
+				return fail(CodeInvalid, "%s comes from a fork (%s); runners cannot push to it, so Metronome does not adopt it", ref, a.HeadRepo)
+			}
+			if !strings.EqualFold(a.HeadRepo, fork) {
+				return fail(CodeInvalid, "%s comes from %s, not the configured fork %s", ref, a.HeadRepo, fork)
+			}
 		}
 		for _, sl := range sortedSlices(d.s) {
 			if sl.PR != nil && strings.EqualFold(sl.PR.Repo, a.Repo) && sl.PR.Number == a.Number {
@@ -94,11 +115,16 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 			}
 		}
 		for _, sl := range sortedSlices(d.s) {
-			if sl.Status != SliceMerged && strings.EqualFold(sl.Repo, a.Repo) && sl.Branch == a.Branch {
+			pushRepo := sl.PushRepo
+			if pushRepo == "" {
+				pushRepo = sl.Repo
+			}
+			if sl.Status != SliceMerged && sl.Status != SliceDropped && strings.EqualFold(sl.Repo, a.Repo) && strings.EqualFold(pushRepo, a.HeadRepo) && sl.Branch == a.Branch {
 				return fail(CodeConflict, "branch %s of %s is already followed by slice %s", a.Branch, a.Repo, sl.ID)
 			}
 		}
 		p := prAdopted{Workstream: a.Workstream, ItemID: a.ItemID, Repo: strings.ToLower(a.Repo), Number: a.Number, Branch: a.Branch, HeadSHA: a.HeadSHA, Author: a.Author, Criteria: []string{}, Approvers: []string{}}
+		p.HeadRepo = strings.ToLower(a.HeadRepo)
 		if a.ItemID == "" {
 			if p.Workstream == "" {
 				p.Workstream = DefaultWorkstream
@@ -114,10 +140,12 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 			if p.ConfirmedTier < 0 || p.ConfirmedTier > 3 {
 				return fail(CodeInvalid, "tier must be 0 to 3")
 			}
-			for _, it := range d.s.Items {
-				if strings.EqualFold(it.Ref, ref) {
-					return fail(CodeConflict, "item %s already has ref %s", it.ID, ref)
+			for ownedRef, id := range d.s.byRef {
+				if strings.EqualFold(ownedRef, ref) {
+					return fail(CodeConflict, "item %s already has ref %s", id, ref)
 				}
+			}
+			for _, it := range d.s.Items {
 				if it.Workstream == p.Workstream && it.Rank > p.Rank {
 					p.Rank = it.Rank
 				}
@@ -132,6 +160,14 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 			if p.Workstream != "" && p.Workstream != it.Workstream {
 				return fail(CodeConflict, "item %s is in workstream %s", it.ID, it.Workstream)
 			}
+			if a.PRCheck != 0 {
+				if err := it.checkPRObservation(it.ID, a.PRCheck); err != nil {
+					return err
+				}
+				if it.PRUnknown || !slices.ContainsFunc(it.PRObserved, func(obs PRObservation) bool { return obs.Ref == ref && !obs.Terminal() }) {
+					return fail(CodeConflict, "item %s no longer has a current non-terminal observation for %s", it.ID, ref)
+				}
+			}
 			p.Workstream, p.ConfirmedTier, p.SliceTitle = it.Workstream, it.PredictedTier, it.Title
 			p.Owner = it.Owner
 			if len(it.PlannedSlices) > 0 {
@@ -139,14 +175,16 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 				p.SliceTitle = spec.Title
 				p.Criteria = append([]string{}, spec.Criteria...)
 				p.Approvers = append([]string{}, spec.Approvers...)
+			} else {
+				p.Criteria = append([]string{}, it.Criteria...)
 			}
 		}
 		ws := d.s.Workstreams[p.Workstream]
 		if ws == nil {
 			return errUnknown("workstream", p.Workstream)
 		}
-		if d.s.StageUsage(p.Workstream).Review >= ws.Limits.Review {
-			return fail(CodeNoCapacity, "Review in workstream %s is at its limit of %d; %s waits to be adopted", p.Workstream, ws.Limits.Review, ref)
+		if limit := ws.Limits().Review; d.s.StageUsage(p.Workstream).Review >= limit {
+			return fail(CodeNoCapacity, "Review in workstream %s is at its limit of %d; %s waits to be adopted", p.Workstream, limit, ref)
 		}
 		p.SliceID = p.ItemID + ".1"
 		d.emit(EvPRAdopted, p)
@@ -160,7 +198,7 @@ type adoptLabelSet struct {
 }
 
 func (e *Engine) SetAdoptLabel(ctx context.Context, actor, requestID, ws, label string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	return e.manage(ctx, actor, requestID, ws, func(d *decider, _ *Workstream) error {
 		label = strings.TrimSpace(label)
 		stream := d.s.Workstreams[ws]
 		if stream == nil {
@@ -170,7 +208,7 @@ func (e *Engine) SetAdoptLabel(ctx context.Context, actor, requestID, ws, label 
 			return fail(CodeInvalid, "adoption label must have at most 50 characters and no comma")
 		}
 		for name, other := range d.s.Workstreams {
-			if name != ws && label != "" && strings.EqualFold(other.AdoptLabel, label) {
+			if name != ws && !other.Archived && label != "" && strings.EqualFold(other.AdoptLabel, label) {
 				return fail(CodeConflict, "adoption label %q already used by %s", label, name)
 			}
 		}

@@ -9,15 +9,17 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type RegisteredCommand struct {
-	Name        string      `json:"name"`
-	Kind        string      `json:"kind"`
-	Command     []string    `json:"command"`
-	Actor       string      `json:"actor"`
-	GitHubOwner string      `json:"github_owner"`
-	Params      []Parameter `json:"params"`
+	Name              string      `json:"name"`
+	Kind              string      `json:"kind"`
+	Command           []string    `json:"command"`
+	Actor             string      `json:"actor"`
+	GitHubOwner       string      `json:"github_owner"`
+	GitHubPermissions string      `json:"github_permissions,omitempty"`
+	Params            []Parameter `json:"params"`
 }
 
 type Parameter struct {
@@ -33,61 +35,125 @@ type registered struct {
 
 var paramName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
-func validateActors(actors []string) error {
+func (cfg Config) IntakeActors() []string {
+	var actors []string
+	for _, ws := range cfg.Workstreams {
+		if ws.Intake != nil {
+			actors = append(actors, ws.Intake.Actor)
+		}
+	}
+	for _, cmd := range cfg.Commands {
+		if cmd.Kind == "intake" {
+			actors = append(actors, cmd.Actor)
+		}
+	}
+	for _, connector := range cfg.Connectors {
+		actors = append(actors, connector.Actor)
+	}
+	return actors
+}
+
+func checkActors(actors []string, issues *validation.Issues) {
 	seen := map[string]bool{}
-	for _, actor := range actors {
+	for index, actor := range actors {
 		if !flow.ValidActor(actor) || seen[actor] {
-			return fmt.Errorf("invalid or duplicate actor")
+			if issues.Add(validation.Path("", index), fmt.Errorf("invalid or duplicate actor")) {
+				return
+			}
 		}
 		seen[actor] = true
 	}
-	return nil
 }
 
-func (cfg Config) compileCommands() (map[string]registered, error) {
+func (cfg Config) compileCommands(issues *validation.Issues) map[string]registered {
 	out := make(map[string]registered, len(cfg.Commands))
-	for _, cmd := range cfg.Commands {
+	for index, cmd := range cfg.Commands {
+		path := validation.Path("commands", index)
 		if !flow.ValidWorkstreamName(cmd.Name) || out[cmd.Name].Name != "" {
-			return nil, fmt.Errorf("invalid or duplicate registered command name")
+			if issues.Add(path+".name", fmt.Errorf("invalid or duplicate registered command name")) {
+				return nil
+			}
 		}
 		if cmd.Kind != "intake" && cmd.Kind != "dispatch" {
-			return nil, fmt.Errorf("registered command %s: kind must be intake or dispatch", cmd.Name)
+			if issues.Add(path+".kind", fmt.Errorf("registered command %s: kind must be intake or dispatch", cmd.Name)) {
+				return nil
+			}
 		}
-		if cmd.Actor != "" && !flow.ValidActor(cmd.Actor) {
-			return nil, fmt.Errorf("registered command %s: invalid actor", cmd.Name)
+		if !issues.All && cmd.Actor != "" && !flow.ValidActor(cmd.Actor) {
+			if issues.Add(path+".actor", fmt.Errorf("registered command %s: invalid actor", cmd.Name)) {
+				return nil
+			}
 		}
 		if cmd.Kind != "intake" && cmd.GitHubOwner != "" {
-			return nil, fmt.Errorf("registered command %s: github_owner requires intake", cmd.Name)
+			if issues.Add(path+".github_owner", fmt.Errorf("registered command %s: github_owner requires intake", cmd.Name)) {
+				return nil
+			}
 		}
-		if err := (Command{Schedule: Schedule{Every: "5m"}, Command: cmd.Command, GitHubOwner: cmd.GitHubOwner}).validate(); err != nil {
-			return nil, fmt.Errorf("registered command %s: %w", cmd.Name, err)
+		if cmd.Kind != "intake" && cmd.GitHubPermissions != "" {
+			if issues.Add(path+".github_permissions", fmt.Errorf("registered command %s: github_permissions requires intake", cmd.Name)) {
+				return nil
+			}
+		}
+		(Command{Schedule: Schedule{Every: "5m"}, Command: cmd.Command, GitHubOwner: cmd.GitHubOwner, GitHubPermissions: cmd.GitHubPermissions}).check(issues.Scope(path, "registered command "+cmd.Name))
+		if issues.Stopped() {
+			return nil
 		}
 		entry := registered{RegisteredCommand: cmd, patterns: map[string]*regexp.Regexp{}}
-		for _, p := range cmd.Params {
-			if !paramName.MatchString(p.Name) || entry.patterns[p.Name] != nil {
-				return nil, fmt.Errorf("registered command %s: invalid or duplicate parameter name", cmd.Name)
+		seen := map[string]bool{}
+		for index, p := range cmd.Params {
+			param := validation.Path(path, "params", index)
+			if !paramName.MatchString(p.Name) || seen[p.Name] {
+				if issues.Add(param+".name", fmt.Errorf("registered command %s: invalid or duplicate parameter name", cmd.Name)) {
+					return nil
+				}
 			}
+			seen[p.Name] = true
 			pattern, err := regexp.Compile(`\A(?:` + p.Pattern + `)\z`)
 			if p.Pattern == "" || err != nil {
-				return nil, fmt.Errorf("registered command %s: invalid parameter pattern for %s", cmd.Name, p.Name)
+				if issues.Add(param+".pattern", fmt.Errorf("registered command %s: invalid parameter pattern for %s", cmd.Name, p.Name)) {
+					return nil
+				}
 			}
-			entry.patterns[p.Name] = pattern
+			if err == nil && p.Pattern != "" {
+				entry.patterns[p.Name] = pattern
+			}
 		}
 		out[cmd.Name] = entry
 	}
-	return out, nil
+	return out
 }
 
 type LoopRegistry struct {
-	commands map[string]registered
-	file     map[string]string
-	redact   func(string) string
+	githubApp  bool
+	commands   map[string]registered
+	connectors map[string]Connector
+	file       map[string]string
+	redact     func(string) string
 }
 
-func (cfg Config) LoopPolicy(redact func(string) string) (*LoopRegistry, error) {
-	commands, err := cfg.compileCommands()
-	if err != nil {
-		return nil, err
+func (cfg Config) LoopPolicy(redact func(string) string, githubApp ...bool) (*LoopRegistry, error) {
+	issues := &validation.Issues{}
+	status := AppInactive
+	if len(githubApp) > 0 && githubApp[0] {
+		status = AppActive
+	}
+	result := cfg.CheckLoopPolicy(redact, status, issues)
+	return result, issues.First()
+}
+
+type AppStatus int
+
+const (
+	AppInactive AppStatus = iota
+	AppActive
+	AppUnavailable
+)
+
+func (cfg Config) CheckLoopPolicy(redact func(string) string, status AppStatus, issues *validation.Issues) *LoopRegistry {
+	before := issues.Count()
+	commands := cfg.compileCommands(issues)
+	if issues.Stopped() {
+		return nil
 	}
 	file := map[string]string{}
 	for _, ws := range cfg.Workstreams {
@@ -98,11 +164,46 @@ func (cfg Config) LoopPolicy(redact func(string) string) (*LoopRegistry, error) 
 			file[ws.Name+"/"+d.Name] = "dispatch"
 		}
 	}
-	return &LoopRegistry{commands: commands, file: file, redact: redact}, nil
+	p := &LoopRegistry{githubApp: status == AppActive, commands: commands, file: file, redact: redact, connectors: map[string]Connector{}}
+	httpTokens := map[string]bool{}
+	for index, connector := range cfg.Connectors {
+		path := validation.Path("connectors", index)
+		if !flow.ValidWorkstreamName(connector.Name) || !p.safe(connector.Name) || p.commands[connector.Name].Name != "" || p.connectors[connector.Name].Name != "" {
+			if issues.Add(path+".name", fmt.Errorf("invalid or duplicate connector name")) {
+				return nil
+			}
+		}
+		p.checkConnector(&connector, status, issues.Scope(path, "connector "+connector.Name))
+		if issues.Stopped() {
+			return nil
+		}
+		p.connectors[connector.Name] = connector
+		if connector.Kind == "http" {
+			for _, name := range connector.TokenEnvs {
+				httpTokens[name] = true
+			}
+		}
+	}
+	for index, connector := range cfg.Connectors {
+		path := validation.Path("connectors", index)
+		if connector.Kind == "notion" && httpTokens[connector.TokenEnv] {
+			if issues.Add(path+".token_env", fmt.Errorf("connector %s: Notion token_env is also an HTTP token environment name", connector.Name)) {
+				return nil
+			}
+		}
+	}
+	if issues.Count() != before {
+		return nil
+	}
+	return p
 }
 
 func (p *LoopRegistry) safe(value string) bool {
 	return !flow.HoldsRunToken(value) && githubapp.Redact(value) == value && (p.redact == nil || p.redact(value) == value)
+}
+
+func (p *LoopRegistry) FileDispatcher(ws, name string) bool {
+	return p.file[ws+"/"+name] == "dispatch"
 }
 
 func (p *LoopRegistry) ValidateLoop(ws, name, kind, command string, params map[string]string) error {
@@ -111,6 +212,13 @@ func (p *LoopRegistry) ValidateLoop(ws, name, kind, command string, params map[s
 	}
 	if p.file[ws+"/"+name] != "" {
 		return fmt.Errorf("a configured loop named %s runs in workstream %s", name, ws)
+	}
+	if entry, ok := p.connectors[command]; ok {
+		if kind != "intake" {
+			return fmt.Errorf("connectors are registered for intake only")
+		}
+		_, err := p.connectorSource(entry, params)
+		return err
 	}
 	entry, ok := p.commands[command]
 	if !ok {
@@ -140,6 +248,9 @@ func (p *LoopRegistry) ValidateLoop(ws, name, kind, command string, params map[s
 func (p *LoopRegistry) Resolve(ws, name, kind, command string, params map[string]string) (RegisteredCommand, error) {
 	if err := p.ValidateLoop(ws, name, kind, command, params); err != nil {
 		return RegisteredCommand{}, err
+	}
+	if _, ok := p.connectors[command]; ok {
+		return RegisteredCommand{}, fmt.Errorf("use source resolution for connectors")
 	}
 	return p.commands[command].RegisteredCommand, nil
 }

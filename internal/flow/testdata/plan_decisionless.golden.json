@@ -1,0 +1,274 @@
+[
+  [
+    {
+      "seq": 3,
+      "id": "start/0",
+      "type": "plan_started",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "item_id": "I1"
+      }
+    },
+    {
+      "seq": 4,
+      "id": "hand/0",
+      "type": "plan_proposed",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "item_id": "I1",
+        "slices": [
+          {
+            "title": "Export",
+            "repo": "acme/app",
+            "criteria": null,
+            "approvers": [
+              "rev"
+            ]
+          }
+        ],
+        "approver": "pat",
+        "source": "hand"
+      }
+    },
+    {
+      "seq": 5,
+      "id": "hand/1",
+      "type": "flag_raised",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "flag_id": "F1",
+        "subject": {
+          "kind": "item",
+          "id": "I1"
+        },
+        "ask": "approve",
+        "question": "Approve the plan for item 1 (1 slices) and confirm tier 2? planner proposed it and cannot approve or decline it. Approve with: metronome plan approve I1. Decline with: metronome plan send-back I1 --reason TEXT.",
+        "owner": "pat",
+        "timeout_at": "2026-11-27T09:00:00Z"
+      }
+    },
+    {
+      "seq": 8,
+      "id": "run/0",
+      "type": "run_closed",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "run_id": "R1",
+        "reason": "proposed"
+      },
+      "auth": {
+        "issuer": "",
+        "subject": "",
+        "run_token": "61591177e5652331"
+      }
+    },
+    {
+      "seq": 9,
+      "id": "run/1",
+      "type": "plan_proposed",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "run_id": "R1",
+        "runner_id": "laptop",
+        "item_id": "I2",
+        "slices": [
+          {
+            "title": "Export",
+            "repo": "acme/app",
+            "criteria": null,
+            "approvers": [
+              "rev"
+            ]
+          }
+        ],
+        "approver": "pat",
+        "source": "run"
+      },
+      "auth": {
+        "issuer": "",
+        "subject": "",
+        "run_token": "61591177e5652331"
+      }
+    },
+    {
+      "seq": 10,
+      "id": "run/2",
+      "type": "flag_raised",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "planner",
+      "data": {
+        "flag_id": "F2",
+        "subject": {
+          "kind": "item",
+          "id": "I2"
+        },
+        "ask": "approve",
+        "question": "Approve the plan for item 2 (1 slices) and confirm tier 2? Runner laptop proposed it under run R1. Approve with: metronome plan approve I2. Decline with: metronome plan send-back I2 --reason TEXT.",
+        "owner": "pat",
+        "timeout_at": "2026-11-27T09:00:00Z"
+      },
+      "auth": {
+        "issuer": "",
+        "subject": "",
+        "run_token": "61591177e5652331"
+      }
+    },
+    {
+      "seq": 11,
+      "id": "approve/0",
+      "type": "flag_resolved",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "pat",
+      "data": {
+        "flag_id": "F2",
+        "answer": "plan approved",
+        "resolution": "closed_without_answer"
+      }
+    },
+    {
+      "seq": 12,
+      "id": "approve/1",
+      "type": "plan_approved",
+      "at": "2026-11-26T09:00:00Z",
+      "actor": "pat",
+      "data": {
+        "revision": 9,
+        "item_id": "I2",
+        "confirmed_tier": 2,
+        "slice_ids": [
+          "I2.1"
+        ]
+      }
+    }
+  ],
+  {
+    "criteria_revision": 0,
+    "plan_confirmed_tier": false,
+    "pr_check": 1,
+    "workstream": "default",
+    "id": "I1",
+    "ref": "ACME-1",
+    "title": "item 1",
+    "intent": "",
+    "labels": [],
+    "owner": "pat",
+    "source_owner": "pat",
+    "value": 0,
+    "predicted_tier": 2,
+    "confirmed_tier": 0,
+    "rank": 1,
+    "status": "planning",
+    "holds_plan": true,
+    "holds_release": false,
+    "front": false,
+    "proposal": [
+      {
+        "title": "Export",
+        "repo": "acme/app",
+        "criteria": null,
+        "approvers": [
+          "rev"
+        ]
+      }
+    ],
+    "approver": "pat",
+    "slices": [],
+    "added_at": "2026-11-26T09:00:00Z",
+    "proposal_revision": 4
+  },
+  {
+    "criteria_revision": 0,
+    "plan_confirmed_tier": false,
+    "last_plan_run_id": "R1",
+    "proposal_run": "R1",
+    "proposal_runner": "laptop",
+    "proposed_by": "planner",
+    "pr_check": 1,
+    "workstream": "default",
+    "id": "I2",
+    "ref": "ACME-2",
+    "title": "item 2",
+    "intent": "",
+    "labels": [],
+    "owner": "pat",
+    "source_owner": "pat",
+    "value": 0,
+    "predicted_tier": 2,
+    "confirmed_tier": 0,
+    "rank": 2,
+    "status": "planning",
+    "holds_plan": true,
+    "holds_release": false,
+    "front": false,
+    "proposal": [
+      {
+        "title": "Export",
+        "repo": "acme/app",
+        "criteria": null,
+        "approvers": [
+          "rev"
+        ]
+      }
+    ],
+    "approver": "pat",
+    "slices": [],
+    "added_at": "2026-11-26T09:00:00Z",
+    "proposal_revision": 9
+  },
+  {
+    "criteria_revision": 0,
+    "plan_confirmed_tier": true,
+    "plan_approved_by": "pat",
+    "last_plan_run_id": "R1",
+    "proposal_run": "R1",
+    "proposed_by": "planner",
+    "pr_check": 1,
+    "workstream": "default",
+    "id": "I2",
+    "ref": "ACME-2",
+    "title": "item 2",
+    "intent": "",
+    "labels": [],
+    "owner": "pat",
+    "source_owner": "pat",
+    "value": 0,
+    "predicted_tier": 2,
+    "confirmed_tier": 2,
+    "rank": 2,
+    "status": "executing",
+    "holds_plan": false,
+    "holds_release": false,
+    "front": false,
+    "approver": "pat",
+    "slices": [
+      "I2.1"
+    ],
+    "added_at": "2026-11-26T09:00:00Z",
+    "proposal_revision": 9
+  },
+  {
+    "criteria_revision": 0,
+    "criteria_pr_body_synced_rev": 0,
+    "workstream": "default",
+    "id": "I2.1",
+    "item_id": "I2",
+    "seq": 1,
+    "title": "Export",
+    "repo": "acme/app",
+    "criteria": null,
+    "approvers": [
+      "rev"
+    ],
+    "status": "queued",
+    "holds_execute": false,
+    "holds_review": false,
+    "rework": false,
+    "front": false,
+    "version": 0
+  }
+]

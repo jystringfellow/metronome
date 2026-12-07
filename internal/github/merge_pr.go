@@ -1,0 +1,328 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+type MergeTarget struct {
+	Host, Repo, Head string
+	Number           int
+	Delegates        []string
+	Approvers        []string
+	RequiredAI       []string
+}
+
+type MergePreview struct {
+	Repo                      string
+	Number                    int
+	Title, Base, Head, Method string
+}
+
+type MergeOutcome struct {
+	SHA     string
+	Message string
+	Merged  bool
+	Unknown bool
+}
+
+var (
+	mergeHostname = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$`)
+	mergeHeadSHA  = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
+	mergeRefused  = regexp.MustCompile(`(?m)\(HTTP (405|409|422)\)[ \t]*$`)
+	mergeMethods  = []string{"merge", "squash", "rebase"}
+)
+
+const repositoryMergeQuery = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed } }`
+
+func (target MergeTarget) validate() error {
+	if !ValidRepo(target.Repo) || target.Number <= 0 || !mergeHeadSHA.MatchString(target.Head) || !mergeHostname.MatchString(target.Host) {
+		return errors.New("invalid GitHub host, repository, PR number or recorded head SHA")
+	}
+	return nil
+}
+
+func (g GH) MergePreview(ctx context.Context, target MergeTarget) (MergePreview, error) {
+	if err := target.validate(); err != nil {
+		return MergePreview{}, err
+	}
+	const fields = "number,headRefOid,isDraft,state,mergeable,mergeStateStatus,reviewDecision,title,baseRefName"
+	data, err := g.call(ctx, target.Repo, "pr", "view", strconv.Itoa(target.Number), "--repo", target.Host+"/"+target.Repo, "--json", fields)
+	if err != nil {
+		return MergePreview{}, err
+	}
+	var pr struct {
+		ghPR
+		Title          string  `json:"title"`
+		Base           string  `json:"baseRefName"`
+		IsDraft        *bool   `json:"isDraft"`
+		ReviewDecision *string `json:"reviewDecision"`
+	}
+	if err := json.Unmarshal(data, &pr); err != nil {
+		return MergePreview{}, fmt.Errorf("cannot read the GitHub PR: %w", err)
+	}
+	if pr.Number != target.Number || pr.HeadRefOid != target.Head {
+		return MergePreview{}, errors.New("the GitHub PR number or head differs from the recorded PR")
+	}
+	if pr.Base == "" || pr.Base == "." || pr.Base == ".." || pr.Title == "" {
+		return MergePreview{}, errors.New("the GitHub PR title or base is unavailable")
+	}
+	if pr.IsDraft == nil || pr.ReviewDecision == nil {
+		return MergePreview{}, errors.New("the GitHub PR draft or review status is unavailable")
+	}
+	pr.ghPR.IsDraft, pr.ghPR.ReviewDecision = *pr.IsDraft, *pr.ReviewDecision
+	snap := snapshotOf(target.Repo, pr.ghPR)
+	if snap.State != PROpen || snap.Draft {
+		return MergePreview{}, errors.New("PR is not open and ready for review")
+	}
+	if snap.Mergeable != "MERGEABLE" || snap.MergeState != "CLEAN" {
+		return MergePreview{}, errors.New("GitHub must report MERGEABLE and CLEAN")
+	}
+	policy, err := g.readMergePolicy(ctx, target, pr.Base)
+	if err != nil {
+		return MergePreview{}, err
+	}
+	if err := g.manualMergeChecks(ctx, target, snap, policy.Checks); err != nil {
+		return MergePreview{}, err
+	}
+	if err := g.manualMergeReviews(ctx, target, snap, policy.Approvals); err != nil {
+		return MergePreview{}, err
+	}
+	return MergePreview{Repo: target.Repo, Number: target.Number, Title: pr.Title, Base: pr.Base, Head: target.Head, Method: policy.Method}, nil
+}
+
+func (g GH) manualMergeChecks(ctx context.Context, target MergeTarget, snap *Snapshot, required []mergeRequiredCheck) error {
+	query := requiredChecksQuery
+	if slices.ContainsFunc(required, func(check mergeRequiredCheck) bool { return check.IntegrationID != 0 }) {
+		query = mergeChecksQuery
+	}
+	obs, err := g.readRequiredChecks(ctx, target.Host, snap, query)
+	if err != nil {
+		return errors.New("required checks are unavailable for the current head")
+	}
+	snap.applyRequiredChecks(obs)
+	if snap.HeadChecks == ChecksFailure {
+		return errors.New("required checks failed")
+	}
+	if snap.HeadChecks != ChecksSuccess {
+		return errors.New("required checks are not green")
+	}
+	for _, requirement := range required {
+		var matching []checkObs
+		for _, check := range obs {
+			if check.label() == requirement.Context && (requirement.IntegrationID == 0 || check.appID == requirement.IntegrationID) {
+				matching = append(matching, check)
+			}
+		}
+		state, _, _, _ := foldChecks(latestChecks(matching), func(check checkObs) bool { return check.required })
+		if state != ChecksSuccess {
+			return fmt.Errorf("required check %q has no complete green evidence on the current head", requirement.Context)
+		}
+	}
+	return nil
+}
+
+func (g GH) manualMergeReviews(ctx context.Context, target MergeTarget, snap *Snapshot, requiredApprovals int) error {
+	g.reviewHost = target.Host
+	read := ReadReviewActivity(ctx, g, snap)
+	if complete, _ := ReviewActivityComplete(snap, read); complete.Readiness != ReadinessReady {
+		return errors.New(complete.Reason)
+	}
+	if snap.ReviewDecision != "APPROVED" && (snap.ReviewDecision != "" || requiredApprovals > 0) {
+		return errors.New("GitHub has not approved the required reviews")
+	}
+	activity := read.Activity
+	for _, thread := range activity.Threads {
+		if !thread.Resolved {
+			return errors.New("a review thread is unresolved")
+		}
+	}
+	var reviews []Review
+	people := map[string]bool{}
+	for _, review := range activity.ReviewBodies {
+		if review.State == ReviewApproved || review.State == ReviewChangesRequested || review.State == ReviewDismissed {
+			if review.Author.Login == "" || review.CreatedAt.IsZero() || (review.State == ReviewApproved && review.CommitSHA == "") {
+				return errors.New("review verdict evidence is incomplete")
+			}
+		}
+		people[review.Author.Login] = review.Author.Person
+		reviews = append(reviews, review.verdict())
+	}
+	peopleCount := 0
+	eligible := false
+	for _, review := range latestVerdicts(reviews, nil) {
+		if review.State == ReviewChangesRequested {
+			return errors.New("a reviewer has requested changes")
+		}
+		if review.State == ReviewApproved && review.CommitSHA == snap.HeadSHA && people[review.Author] {
+			peopleCount++
+		}
+	}
+
+	snap.Reviews = reviews
+	if blocker := snap.reviewBlocker(target.Approvers); blocker != "" {
+		return errors.New(blocker)
+	}
+	for _, review := range latestVerdicts(reviews, target.Approvers) {
+		if review.State == ReviewApproved && review.CommitSHA == snap.HeadSHA && (people[review.Author] || slices.Contains(target.Delegates, flow.NormalizeBotLogin(review.Author))) {
+			eligible = true
+		}
+	}
+	if peopleCount < requiredApprovals || !eligible {
+		return errors.New("not enough current-head approvals")
+	}
+	for _, login := range target.RequiredAI {
+		if !slices.ContainsFunc(activity.ReviewBodies, func(review ReviewBody) bool {
+			return qualifyingAIReview(review, login, snap.HeadSHA)
+		}) {
+			return fmt.Errorf("waiting for %s to review the current head", login)
+		}
+	}
+	return nil
+}
+
+type mergeBranchRule struct {
+	Type       string `json:"type"`
+	Parameters struct {
+		AllowedMethods    []string             `json:"allowed_merge_methods"`
+		RequiredApprovals *int                 `json:"required_approving_review_count"`
+		RequiredChecks    []mergeRequiredCheck `json:"required_status_checks"`
+	} `json:"parameters"`
+}
+
+type mergeRequiredCheck struct {
+	Context       string `json:"context"`
+	IntegrationID int64  `json:"integration_id"`
+}
+
+type mergePolicy struct {
+	Method    string
+	Approvals int
+	Checks    []mergeRequiredCheck
+}
+
+func (g GH) readMergePolicy(ctx context.Context, target MergeTarget, base string) (mergePolicy, error) {
+	branch := url.PathEscape(base)
+	data, err := g.call(ctx, target.Repo, "api", "--hostname", target.Host, "--paginate", "--slurp", "repos/"+target.Repo+"/rules/branches/"+branch)
+	var pages [][]mergeBranchRule
+	if err != nil || json.Unmarshal(data, &pages) != nil || len(pages) == 0 {
+		return mergePolicy{}, errors.New("unknown merge queue status: cannot read the base branch rules; use GitHub")
+	}
+	methods := slices.Clone(mergeMethods)
+	var policy mergePolicy
+	for _, rules := range pages {
+		if rules == nil {
+			return mergePolicy{}, errors.New("unknown merge queue status: missing base branch rules; use GitHub")
+		}
+		for _, rule := range rules {
+			switch rule.Type {
+			case "":
+				return mergePolicy{}, errors.New("unknown merge queue status: an unreadable base branch rule; use GitHub")
+			case "merge_queue":
+				return mergePolicy{}, errors.New("this base branch uses a merge queue; use GitHub")
+			case "creation", "deletion", "non_fast_forward":
+			case "pull_request":
+				if rule.Parameters.RequiredApprovals == nil || *rule.Parameters.RequiredApprovals < 0 {
+					return mergePolicy{}, errors.New("required review rules are incomplete")
+				}
+				policy.Approvals = max(policy.Approvals, *rule.Parameters.RequiredApprovals)
+				if allowed := rule.Parameters.AllowedMethods; allowed != nil {
+					methods = slices.DeleteFunc(methods, func(method string) bool { return !slices.Contains(allowed, method) })
+				}
+			case "required_status_checks":
+				checks := rule.Parameters.RequiredChecks
+				if checks == nil || slices.ContainsFunc(checks, func(check mergeRequiredCheck) bool {
+					return strings.TrimSpace(check.Context) == "" || check.IntegrationID < 0
+				}) {
+					return mergePolicy{}, errors.New("required status check rules are incomplete")
+				}
+				policy.Checks = append(policy.Checks, checks...)
+			default:
+				return mergePolicy{}, errors.New("unsupported base branch rule; use GitHub")
+			}
+		}
+	}
+	data, err = g.call(ctx, target.Repo, "api", "--hostname", target.Host, "repos/"+target.Repo+"/branches/"+branch)
+	var branchInfo struct {
+		Protection struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"protection"`
+	}
+	if err != nil || json.Unmarshal(data, &branchInfo) != nil || branchInfo.Protection.Enabled == nil {
+		return mergePolicy{}, errors.New("unknown merge queue status: cannot read classic branch protection; use GitHub")
+	}
+	if *branchInfo.Protection.Enabled {
+		return mergePolicy{}, errors.New("classic branch protection is enabled; use GitHub")
+	}
+	owner, name, _ := strings.Cut(target.Repo, "/")
+	data, err = g.call(ctx, target.Repo, "api", "graphql", "--hostname", target.Host,
+		"-f", "query="+repositoryMergeQuery, "-f", "owner="+owner, "-f", "name="+name)
+	if err != nil {
+		return mergePolicy{}, err
+	}
+	var settings struct {
+		Errors []json.RawMessage `json:"errors"`
+		Data   struct {
+			Repository struct {
+				Merge  *bool `json:"mergeCommitAllowed"`
+				Squash *bool `json:"squashMergeAllowed"`
+				Rebase *bool `json:"rebaseMergeAllowed"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(data, &settings) != nil || len(settings.Errors) != 0 {
+		return mergePolicy{}, errors.New("cannot read the repository's GitHub merge methods")
+	}
+	repo := settings.Data.Repository
+	if repo.Merge == nil || repo.Squash == nil || repo.Rebase == nil {
+		return mergePolicy{}, errors.New("the repository's GitHub merge methods are incomplete")
+	}
+	allowed := map[string]bool{"merge": *repo.Merge, "squash": *repo.Squash, "rebase": *repo.Rebase}
+	for _, method := range methods {
+		if allowed[method] {
+			policy.Method = method
+			return policy, nil
+		}
+	}
+	return mergePolicy{}, errors.New("no merge method is allowed by both the branch rules and repository settings")
+}
+
+func (g GH) MergePR(ctx context.Context, target MergeTarget, expected MergePreview) (MergeOutcome, error) {
+	current, err := g.MergePreview(ctx, target)
+	if err != nil {
+		return MergeOutcome{}, err
+	}
+	if current != expected {
+		return MergeOutcome{}, errors.New("the confirmed GitHub PR or merge method changed")
+	}
+	return g.putMerge(ctx, target, current.Method)
+}
+
+func (g GH) putMerge(ctx context.Context, target MergeTarget, method string) (MergeOutcome, error) {
+	data, err := g.call(ctx, target.Repo, "api", "--hostname", target.Host, "-X", "PUT",
+		fmt.Sprintf("repos/%s/pulls/%d/merge", target.Repo, target.Number), "-f", "sha="+target.Head, "-f", "merge_method="+method)
+	if err != nil {
+		if mergeRefused.MatchString(err.Error()) {
+			return MergeOutcome{Message: err.Error()}, nil
+		}
+		return MergeOutcome{Unknown: true}, nil
+	}
+	var result struct {
+		SHA     string `json:"sha"`
+		Message string `json:"message"`
+		Merged  *bool  `json:"merged"`
+	}
+	if json.Unmarshal(data, &result) != nil || result.Merged == nil || (*result.Merged && strings.TrimSpace(result.SHA) == "") {
+		return MergeOutcome{Unknown: true}, nil
+	}
+	return MergeOutcome{SHA: result.SHA, Message: result.Message, Merged: *result.Merged}, nil
+}

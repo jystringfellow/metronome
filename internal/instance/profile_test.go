@@ -14,7 +14,7 @@ func TestProfileStagesAndDefaults(t *testing.T) {
 		"concurrency":2,"idle":"15s","max_idle":"1m","max_failures":4,"every":"1m","remote":true,
 		"poll":"5s","open_pr":true,"pr_base":"main","draft":true}`
 	const plan = `"plan":{"command":["./plan-item"]}`
-	const release = `"release":{"command":["./watch-deploy"]}`
+	const release = `"release":{"command":["./watch-deploy"],"remote":true}`
 	wantExecute := instance.Dispatcher{
 		Schedule: instance.Schedule{Every: "1m"}, Runner: "laptop", Stage: "execute",
 		Command: []string{"./run-agent", "--flag"}, Assigned: true, Concurrency: 2,
@@ -24,6 +24,7 @@ func TestProfileStagesAndDefaults(t *testing.T) {
 	wantPlan.Stage, wantPlan.Runner, wantPlan.Command = "plan", "laptop", []string{"./plan-item"}
 	wantRelease := instance.DefaultDispatcher()
 	wantRelease.Stage, wantRelease.Runner, wantRelease.Command = "release", "laptop", []string{"./watch-deploy"}
+	wantRelease.Remote = true
 	for _, tc := range []struct {
 		stages string
 		want   []instance.Dispatcher
@@ -73,7 +74,6 @@ func TestProfileValidation(t *testing.T) {
 		{"poll without remote", file(`"execute":{"command":["true"],"poll":"2s"}`), "stage execute: poll"},
 		{"reversed idle bounds", file(`"execute":{"command":["true"],"idle":"2m","max_idle":"1m"}`), "stage execute: idle"},
 		{"trailing value", file(plan) + ` {}`, "expected exactly one JSON value"},
-		{"remote on release", file(`"release":{"command":["true"],"remote":true}`), "stage release: remote is not supported for stage release"},
 		{"open PR on release", file(`"release":{"command":["true"],"open_pr":true}`), "stage release: open-pr requires stage execute"},
 		{"invalid release", file(`"release":{"command":["true"],"concurrency":0}`), "stage release: concurrency"},
 	} {
@@ -91,5 +91,60 @@ func TestProfileValidation(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, want)
 			}
 		})
+	}
+}
+
+func TestProfileOnStageStop(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		exit  bool
+		valid bool
+	}{
+		{"", false, true}, {"null", false, true}, {`"continue"`, false, true}, {`"exit"`, true, true},
+		{`""`, false, false}, {`"Exit"`, false, false}, {`"stop"`, false, false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			prefix := ""
+			if tc.value != "" {
+				prefix = `"on_stage_stop":` + tc.value + ","
+			}
+			profile, err := instance.ParseProfile(strings.NewReader(`{` + prefix + `"version":1,"runner":"laptop","stages":{"plan":{"command":["true"]}}}`))
+			if !tc.valid {
+				if err == nil || err.Error() != `on_stage_stop must be "continue" or "exit"` {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err != nil || profile.ExitOnStageStop() != tc.exit {
+				t.Fatalf("exit on stage stop = %v, error = %v", profile.ExitOnStageStop(), err)
+			}
+		})
+	}
+}
+
+func TestProfileExactKeys(t *testing.T) {
+	const root = `{"version":1,"runner":"laptop","stages":{`
+	const plan = `"plan":{"command":["true"]}`
+	for _, tc := range []struct{ data, want string }{
+		{root + plan + `,` + plan + `}}`, `duplicate stage "plan"`},
+		{root + `"Plan":{"command":["true"]}}}`, `json: unknown field "Plan"`},
+		{root + `"plan":{"COMMAND":["true"]}}}`, `stage plan: json: unknown field "COMMAND"`},
+		{root + `"plan":{"Workstream":"example"}}}`, `stage plan: json: unknown field "Workstream"`},
+		{root + plan + `},"Runner":"laptop"}`, `json: unknown field "Runner"`},
+		{root + plan + `},"On_Stage_Stop":"exit"}`, `json: unknown field "On_Stage_Stop"`},
+		{`{"version":2,"stages":{"Plan":{}}}`, `json: unknown field "Plan"`},
+		{root + plan + `},`, `unexpected EOF`},
+	} {
+		if _, err := instance.ParseProfile(strings.NewReader(tc.data)); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: error = %v, want %q", tc.data, err, tc.want)
+		}
+	}
+}
+
+func TestProfileRepeatedKeysLastWins(t *testing.T) {
+	data := `{"version":1,"runner":"","runner":"laptop","stages":{"plan":{"command":["true"],"concurrency":0,"concurrency":2}}}`
+	profile, err := instance.ParseProfile(strings.NewReader(data))
+	if err != nil || profile.Runner != "laptop" || profile.Stages.Plan.Concurrency != 2 {
+		t.Fatalf("unexpected profile: %+v, %v", profile, err)
 	}
 }

@@ -1,0 +1,288 @@
+import { Alert, Box, Button, Dialog, DialogContent, DialogTitle, Link, Stack, Typography } from '@mui/material';
+import { useRef, useState, type ReactNode } from 'react';
+import { criteriaAskText, criteriaBodyRevision, criteriaSyncPending } from './criteria';
+import type { CriteriaMetadata, Item } from './api';
+import { ActionForm, ActionScope, type BoardActions } from './BoardActions';
+import { useNow } from './clock';
+import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText, threadLocation } from './Columns';
+import { active, canAnswerAsk, planGateText, type Lookup } from './derive';
+import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
+import { amendActions, mergeHoldText, nextStep, proposalText, shellArg } from './nextStep';
+import { BoardLink } from './Rail';
+import type { Selection } from './route';
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return <Box component="section" mt={2}>
+    <Typography component="h3" variant="subtitle1" fontWeight={700}
+      sx={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--muted)', mb: 0.75 }}>
+      {title}
+    </Typography>
+    {children}
+  </Box>;
+}
+
+function CriteriaList({ criteria }: { criteria?: string[] | null }) {
+  return criteria?.length ? <ul>{criteria.map((text, index) => <li key={index} style={{ whiteSpace: 'pre-wrap' }}>{text}</li>)}</ul> :
+    <Typography color="text.secondary">No acceptance criteria.</Typography>;
+}
+
+function criteriaAttribution(origin: string) {
+  switch (origin) {
+    case 'criteria_revised': return 'Revised by';
+    case 'amend_approved': return 'Plan amend by';
+    case 'plan_approved': return 'Plan approved by';
+    default: return `${statusText(origin)} by`;
+  }
+}
+
+function Criteria({ target }: { target: CriteriaMetadata & { id: string; criteria?: string[] | null } }) {
+  const revision = target.criteria_revision ?? 0;
+  const latest = target.criteria_history?.slice().reverse().find(change => change.revision === revision);
+  const planChange = latest && latest.origin !== 'criteria_revised';
+  return <Box component="section" aria-label={`${target.id} acceptance criteria`} sx={{ whiteSpace: 'pre-wrap', mt: 1 }}>
+    <Typography fontWeight={700}>Acceptance criteria · revision {revision}</Typography>
+    {planChange ? <Typography>{criteriaAttribution(latest.origin)} {latest.actor}{latest.at && <> · <RelativeTime at={latest.at} /></>}</Typography> :
+      target.criteria_revised_by && <Typography>Revised by {target.criteria_revised_by}{target.criteria_revised_reason && `: ${target.criteria_revised_reason}`}
+        {target.criteria_revised_at && <> · <RelativeTime at={target.criteria_revised_at} /></>}</Typography>}
+    <Box data-current-criteria><CriteriaList criteria={target.criteria} /></Box>
+    {!!target.criteria_history?.length && <details>
+      <summary>Criteria revision history for {target.id}</summary>
+      <ol>{target.criteria_history.map((change, index) => <li key={change.event_id ?? index}>
+        <Typography>Revision {change.previous_revision}</Typography>
+        <CriteriaList criteria={change.previous_criteria} />
+        <Typography>Revision {change.revision} · {criteriaAttribution(change.origin)} {change.actor}{change.reason && `: ${change.reason}`}
+          {change.at && <> · <RelativeTime at={change.at} /></>}</Typography>
+        <CriteriaList criteria={change.criteria} />
+      </li>)}</ol>
+    </details>}
+  </Box>;
+}
+
+export function EventRow({ event, lookup, prefix = '' }: { event: BoardEvent; lookup: Lookup; prefix?: string }) {
+  return <li><Typography component="span" color="text.secondary"><RelativeTime at={event.at} /></Typography> · {prefix}{eventSentence(event, lookup)}</li>;
+}
+
+function Command({ command, alternative, release }: { command: string; alternative?: string | false; release?: boolean }) {
+  const code = useRef<HTMLElement>(null);
+  const [announcement, setAnnouncement] = useState('');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command);
+      setAnnouncement('Copied');
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(code.current!);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      setAnnouncement('Press Ctrl+C to copy');
+    }
+  }
+  return <>
+    <pre><code ref={code}>{command}</code></pre>
+    <Button onClick={() => void copy()} data-key="detail:copy">Copy command</Button>
+    <Typography color="text.secondary" aria-live="polite">{announcement}</Typography>
+    {alternative && <>
+      <Typography>{release ? 'Or finish the release by hand:' : 'Or assign it to a runner:'}</Typography>
+      <pre><code>{alternative}</code></pre>
+    </>}
+  </>;
+}
+
+function Details({ item, lookup, events, selection, actions }: {
+  item: Item; lookup: Lookup; events: BoardEvent[]; selection: Selection; actions?: BoardActions;
+}) {
+  const now = useNow();
+  const slices = lookup.itemSlices.get(item.id) ?? [];
+  const asks = (lookup.itemFlags.get(item.id) ?? []).filter(ask => lookup.slices.get(ask.subject.id)?.status !== 'dropped');
+  const droppedIDs = [...new Set([...(item.dropped_slices ?? []), ...slices.filter(slice => slice.status === 'dropped').map(slice => slice.id)])];
+  const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id || event.data?.dropped_items?.includes(item.id)).slice(0, 50);
+  const [command, explanation, alternative, pr, prAsk] = nextStep(item, slices, asks, lookup, now, actions?.actor);
+  const planRun = lookup.openPlans.get(item.id);
+  const releaseRun = lookup.openReleases.get(item.id);
+  const sendBack = `metronome plan send-back ${shellArg(item.id)} --reason TEXT`;
+  const authored = !!item.planned_slices?.length && !item.started;
+  const untouched = item.status === 'executing' && !!slices.length && slices.every(slice => slice.status === 'queued' && !slice.last_run_id);
+  const noPR = slices.every(slice => !slice.pr && !slice.adopted);
+  const canWithdraw = untouched && noPR && !authored && !item.amend?.revision;
+  const canWithdrawAuto = canWithdraw && (!actions || actions.actor === item.owner);
+  const proposal = actions?.proposal;
+  const proposalRevision = proposal?.revision ?? item.proposal_revision;
+  const itemPath = `/v1/items/${encodeURIComponent(item.id)}`;
+  const amend = item.amend;
+  const amendRevision = amend?.revision;
+  const amendAccess = amendActions(item, actions?.actor);
+  const sendBackForm = <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} field="reason" label="Send back plan"
+    args={proposal && { revision: proposal.revision }} />;
+  return <DialogContent dividers sx={{
+    overflowWrap: 'anywhere',
+    '& pre': {
+      whiteSpace: 'pre-wrap',
+      p: 1.25,
+      my: 1,
+      bgcolor: 'var(--surface-2)',
+      border: '1px solid var(--border)',
+      borderRadius: 'var(--radius-s)',
+      fontSize: '0.8125rem',
+    },
+  }}>
+    <ActionScope actions={actions}>
+    {lookup.workstreams.get(item.workstream)?.archived && <Alert severity="info">Archived workstream · read-only</Alert>}
+    <Typography color="text.secondary" className="mono" sx={{ fontSize: '0.8125rem', mb: 0.5 }}>{item.ref} · {item.owner} · {statusText(item.status)} · <BoardLink
+      data-key="detail:workstream" underline="hover" selection={{ ...selection, item: undefined, workstream: item.workstream }}>{item.workstream}</BoardLink></Typography>
+    <Typography variant="body2">Owner: {item.owner}{item.previous_owner && item.previous_owner !== item.owner ? ` (was ${item.previous_owner})` : ''}</Typography>
+    {!!item.labels?.length && <Stack direction="row" gap={0.75} flexWrap="wrap" mt={1}>{item.labels.map(label => <BoardLink key={label}
+      underline="none"
+      sx={{
+        px: 1, py: 0.25, borderRadius: '999px', fontSize: '0.75rem', fontWeight: 600,
+        border: '1px solid var(--border)', bgcolor: 'var(--surface-2)', color: 'var(--text)',
+        '&:hover': { borderColor: 'var(--focus)', color: 'var(--accent-text)' },
+      }}
+      selection={{ ...selection, item: undefined, workstream: item.workstream, label }}>{label}</BoardLink>)}</Stack>}
+    {item.intent && <Section title="Intent"><Typography>{item.intent}</Typography></Section>}
+    {item.details && <Section title="Details"><Typography sx={{ whiteSpace: 'pre-wrap' }}>{item.details}</Typography></Section>}
+    {item.send_back_reason && (item.status === 'planning' || item.status === 'ready') && <Section title="Send-back">
+      <Typography sx={{ whiteSpace: 'pre-wrap' }}>{item.send_back_reason}</Typography>
+      {item.send_back_reason_stale && <Typography>Refreshed since send-back</Typography>}
+    </Section>}
+    <Criteria target={item} />
+    {!!item.proposal?.length && <Section title="Proposed plan">
+      <Typography>{proposalText(item)}</Typography>
+      {proposalRevision && <Typography>Proposal revision {proposalRevision}{proposal && ` · ${proposal.source}`}{proposal?.hand_proposer && ` · proposed by ${proposal.hand_proposer}`}</Typography>}
+      {actions && <ol>{item.proposal.map((slice, index) => <li key={index}>
+        <strong>{slice.title}</strong>{slice.repo && ` · ${slice.repo}`}
+        {slice.notes && <Typography sx={{ whiteSpace: 'pre-wrap' }}>{slice.notes}</Typography>}
+        {!!slice.criteria?.length && <ul>{slice.criteria.map((criterion, position) => <li key={position}>{criterion}</li>)}</ul>}
+        {!!slice.approvers?.length && <Typography>Approvers: {slice.approvers.join(', ')}</Typography>}
+        {!!slice.after?.length && <Typography>After proposed slices: {slice.after.join(', ')}</Typography>}
+        {!!slice.after_items?.length && <Typography>After items: {slice.after_items.join(', ')}</Typography>}
+      </li>)}</ol>}
+      {!!item.proposal_decisions?.length && <Section title="Decisions (assumed answers)"><ol>{item.proposal_decisions.map((decision, index) => <li key={index}>
+        <Typography sx={{ whiteSpace: 'pre-wrap' }}>{decision.question}</Typography>
+        {!!decision.options?.length && <ul>{decision.options.map((option, position) => <li key={position} style={{ whiteSpace: 'pre-wrap' }}>{option}</li>)}</ul>}
+        <Typography sx={{ whiteSpace: 'pre-wrap' }}>Assumed: {decision.assumed}</Typography>
+        {!!decision.affects?.length && <Typography>Affects slices {decision.affects.join(', ')}</Typography>}
+      </li>)}</ol></Section>}
+      {actions ? !authored && item.status === 'planning' && <>
+        {proposal && <ActionForm name="approve" path={`${itemPath}/plan/approve`} args={{ proposal_revision: proposal.revision }}
+          label={`Approve plan at revision ${proposal.revision} (confirms ${item.predicted_tier === undefined ? 'the predicted tier' : `tier ${item.predicted_tier}`}${item.proposal_decisions?.length ? ' and assumed answers' : ''})`} />}
+        {sendBackForm}
+      </> : !authored && <>
+        <pre><code>metronome plan approve {shellArg(item.id)}</code></pre>
+        <pre><code>{sendBack}</code></pre>
+      </>}
+    </Section>}
+    {!!item.decisions?.length && <Section title="Decisions">
+      {!!item.decision_revision && <Typography>Decision revision {item.decision_revision}</Typography>}
+      <ol>{item.decisions.map((decision, index) => <li key={index}>
+      <Typography sx={{ whiteSpace: 'pre-wrap' }}>{decision.question}</Typography>
+      <Typography sx={{ whiteSpace: 'pre-wrap' }}>Answer: {decision.answer}</Typography>
+      {decision.answer !== decision.assumed && <Typography sx={{ whiteSpace: 'pre-wrap' }}>Assumed: {decision.assumed}</Typography>}
+      <Typography>Answered by {decision.answered_by} · <RelativeTime at={decision.answered_at} /></Typography>
+    </li>)}</ol></Section>}
+    {amend && <Section title="Plan amend">
+      <Typography>{statusText(amend.phase)} · Affected positions: {amend.affected.join(', ')}</Typography>
+      {!!amendRevision && <Typography>Amend revision {amendRevision}</Typography>}
+      {!!amend.patch?.length && <ul>{amend.patch.map((slice, index) => <li key={index}>
+        <strong>{slice.replaces ? `Replace position ${slice.replaces}` : 'Append'}: {slice.title}</strong>{slice.repo && ` · ${slice.repo}`}
+        {slice.notes && <Typography sx={{ whiteSpace: 'pre-wrap' }}>{slice.notes}</Typography>}
+        {!!slice.criteria?.length && <ul>{slice.criteria.map((criterion, position) => <li key={position}>{criterion}</li>)}</ul>}
+        {!!slice.approvers?.length && <Typography>Approvers: {slice.approvers.join(', ')}</Typography>}
+        {!!slice.after?.length && <Typography>After slices: {slice.after.join(', ')}</Typography>}
+        {!!slice.after_items?.length && <Typography>After items: {slice.after_items.join(', ')}</Typography>}
+      </li>)}</ul>}
+      {!!amendRevision && (actions ? <>
+        {amendAccess.approve && <ActionForm name="approve" path={`${itemPath}/plan/approve`} args={{ proposal_revision: amendRevision }} label="Approve amend" />}
+        {amendAccess.decline && <ActionForm name="send-back" path={`${itemPath}/plan/send-back`} args={{ revision: amendRevision }} field="reason" label="Decline amend" />}
+      </> : <>
+        <Typography>Only the eligible approver may approve. The owner or named approver may decline. A tokenless proposer may do neither.</Typography>
+        <pre><code>{`metronome plan approve ${shellArg(item.id)} --revision ${amendRevision}\n${sendBack} --revision ${amendRevision}`}</code></pre>
+      </>)}
+    </Section>}
+    {item.auto_approval ? <Section title="Plan approval">
+      <Typography>Approved automatically by the workstream's plan gate ({planGateText(item.auto_approval.gate)}) at tier {item.auto_approval.tier}.</Typography>
+      {canWithdrawAuto && (actions ? sendBackForm : <pre><code>{sendBack}</code></pre>)}
+    </Section> : item.plan_approved_by && <Section title="Plan approval">
+      <Typography>Approved by {item.plan_approved_by}.</Typography>
+      {canWithdraw && (actions ? sendBackForm : <pre><code>{sendBack}</code></pre>)}
+    </Section>}
+    {(planRun || item.last_plan_run_id) && <Section title="Planning run">{planRun ? <RunView run={planRun} state="planning" now={now} leaseSeconds={lookup.leaseSeconds} full /> :
+      <Typography>Last run: {item.last_plan_run_id}</Typography>}</Section>}
+    {!!item.release_attempts && <Section title="Release">
+      <Typography>Attempts: {item.release_attempts}</Typography>
+      {releaseRun && <RunView run={releaseRun} state="release" now={now} leaseSeconds={lookup.leaseSeconds} full />}
+      <ReleaseReport item={item} />
+    </Section>}
+    {!!droppedIDs.length && <Section title="Dropped slices"><Typography>{droppedIDs.join(', ')}</Typography></Section>}
+    <Section title="Slices">{slices.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{slices.map(slice => {
+      const run = slice.status !== 'dropped' ? lookup.openRuns.get(slice.id) : undefined;
+      return <Box component="li" key={slice.id} sx={{ p: 1.5, border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
+        <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{slice.id} · {slice.title}</Typography>
+        <SliceState {...{ slice, lookup }} dialog />
+        <Criteria target={slice} />
+        {slice.status !== 'dropped' && !!slice.review_hold?.threads?.length && <Box component="ul" sx={{ my: 0.5, pl: 2.5 }} aria-label="Review threads">
+          {slice.review_hold.threads.map(thread => {
+            const label = threadLocation(thread);
+            const href = /^https?:\/\//i.test(thread.url) && URL.canParse(thread.url) ? new URL(thread.url).href : undefined;
+            return <Typography component="li" variant="body2" key={thread.id}>
+              {href ? <Link href={href} target="_blank" rel="noopener noreferrer">{label}</Link> : label}
+              {!slice.review_hold?.threads_current && ' (stale evidence)'}
+            </Typography>;
+          })}
+        </Box>}
+        {slice.repo && <Typography variant="body2" color="text.secondary" className="mono">{slice.repo}</Typography>}
+        {slice.pr && slice.status === 'dropped' && <Typography variant="body2">Historical PR: <PRLink pr={slice.pr} /> · excluded from review/rework; still watched for a merge</Typography>}
+        {slice.pr && slice.status !== 'dropped' && <Typography variant="body2"><PRLink pr={slice.pr} ask={slice.merge_hold ? undefined : slice.merge_ask} /> · {slice.pr.checks_recorded ?
+          slice.pr.checks_green ? 'Checks passed' : 'Checks failed' : 'Checks not recorded'}
+          {slice.merge_hold ? ` · ${mergeHoldText(slice.merge_hold)}` : slice.merge_ask && ` · ${slice.merge_ask.criteria_out_of_date ? 'Merge ask' : 'Ready to merge'} · for @${slice.merge_ask.owner}`}</Typography>}
+        {slice.status !== 'dropped' && slice.merge_ask?.criteria_out_of_date && <Typography data-criteria-ask sx={{ color: 'var(--warn)' }}>{criteriaAskText(slice.merge_ask)}</Typography>}
+        {criteriaSyncPending(item, slice) &&
+          <Typography data-criteria-sync sx={{ color: 'var(--warn)' }}>PR criteria sync pending · body revision {slice.criteria_pr_body_synced_rev ?? 0} · required owner revision {criteriaBodyRevision(slice)} · current revision {slice.criteria_revision ?? 0}</Typography>}
+        {run ? <RunView run={run} state={statusText(slice.status)} now={now} leaseSeconds={lookup.leaseSeconds} full /> : slice.last_run_id && <Typography variant="body2" color="text.secondary">Last run: {slice.last_run_id}</Typography>}
+      </Box>;
+    })}</Box> : <Typography color="text.secondary">No slices yet.</Typography>}</Section>
+    <Section title="Assignment"><Typography>{item.assignment ?
+      `Assigned to ${item.assignment.runner} by ${item.assignment.by} · ${new Date(item.assignment.at ?? 0).toLocaleString()}` : 'Not assigned'}</Typography>
+      {actions && active(item) && <ActionForm name="assign" path={`${itemPath}/assign`} field="runner" label="Assign" />}
+      {actions && item.assignment && <ActionForm name="unassign" path={`${itemPath}/unassign`} label="Unassign" />}
+    </Section>
+    <Section title="Asks">{asks.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{asks.map(ask => <Box component="li" key={ask.id}
+      sx={{ p: 1.5, border: '1px solid var(--focus)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
+      <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</Typography>
+      <Typography sx={{ whiteSpace: 'pre-wrap', mt: 0.5 }}>{ask.id === item.auto_approval?.notice_id && !canWithdrawAuto ?
+        ask.question.replace(`Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back ${item.id} --reason TEXT.`,
+          'Answer to acknowledge.') : ask.question}</Typography>
+      {ask.ask === 'merge' && ask.criteria_out_of_date && <Typography data-criteria-ask sx={{ color: 'var(--warn)' }}>{criteriaAskText(ask)}</Typography>}
+      {ask.raised_at && <Typography variant="body2" color="text.secondary" mt={0.5}>Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
+      {actions?.actor === ask.owner && canAnswerAsk(ask) &&
+        <ActionForm name={`answer:${ask.id}`} path={`/v1/flags/${encodeURIComponent(ask.id)}/resolve`} field="answer" label="Answer ask" />}
+    </Box>)}</Box> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
+    <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} />)}</ol> :
+      <Typography color="text.secondary">No recent events.</Typography>}
+      {events.length === eventLimit && Date.parse(events[0].at) > Date.parse(item.added_at ?? '') &&
+        <Typography color="text.secondary">Older events are not loaded. Run metronome events for the full log.</Typography>}
+    </Section>
+    <Section title="Next step"><Typography>{explanation}</Typography>
+      {pr && <PRLink pr={pr} ask={prAsk} linkKey="detail:next:pr" />}
+      {command && <Command key={command} command={command} alternative={alternative} release={item.holds_release} />}
+    </Section>
+    </ActionScope>
+  </DialogContent>;
+}
+
+export function ItemDialog({ selection, pending, item, lookup, events, close, restoreFocus, actions, readError }: {
+  selection: Selection; pending: boolean; item?: Item; lookup?: Lookup; events: BoardEvent[];
+  close: () => void; restoreFocus: () => void; actions?: BoardActions; readError?: string;
+}) {
+  return <Dialog open={!!selection.item} onClose={close} disableRestoreFocus aria-labelledby="detail-title"
+    fullWidth maxWidth="md" slotProps={{ transition: { onExited: restoreFocus } }}>
+    <Stack direction="row" alignItems="flex-start" justifyContent="space-between" p={2} gap={1}>
+      <DialogTitle id="detail-title" sx={{ p: 0, flex: '1 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}>
+        {item ? `${item.ref} ${item.title}` : pending ? 'Loading item' : `No item ${selection.item} on this board`}
+      </DialogTitle>
+      <Button onClick={close} data-key="detail:close" sx={{ whiteSpace: 'nowrap', flexShrink: 0 }} disableRipple autoFocus>Close</Button>
+    </Stack>
+    {readError && <Alert severity="error">{readError}</Alert>}
+    {item && lookup && <Details key={item.id} item={item} lookup={lookup} events={events} selection={selection} actions={actions} />}
+  </Dialog>;
+}

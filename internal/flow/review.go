@@ -3,13 +3,15 @@ package flow
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 const (
@@ -17,8 +19,13 @@ const (
 	EvReviewRepliesPosted    = "review_replies_posted"
 	EvWorkstreamReviewSet    = "workstream_review_set"
 	EvReviewReworkRequested  = "review_rework_requested"
+	EvReviewCommandsTracked  = "review_commands_tracked"
+	EvReviewCommandRecorded  = "review_command_recorded"
 	ResumeReviewCommand      = "review_command"
 	ResumeReviewComments     = "review_comments"
+	ReviewPageLimit          = 100
+	ReviewOverflowLimit      = 100
+	ReviewOverflowTextRunes  = 1000
 )
 
 type ReviewReply struct {
@@ -27,6 +34,37 @@ type ReviewReply struct {
 	Note      string `json:"note,omitempty"`
 	Reason    string `json:"reason,omitempty"`
 }
+
+type ReviewScope struct {
+	Repo, HeadSHA, SliceID      string
+	Number                      int
+	Cutoff, FirstSeenAt         time.Time
+	Approvers, Handled, Replies []string
+	Owned, Stored               []string
+	Settings                    ReviewSettings
+	Live                        bool
+}
+
+func (h SliceHistory) ReviewScope() (ReviewScope, bool) {
+	if h.reviewScope == nil {
+		return ReviewScope{}, false
+	}
+	scope := *h.reviewScope
+	scope.Approvers = slices.Clone(scope.Approvers)
+	scope.Handled = slices.Clone(scope.Handled)
+	scope.Replies = slices.Clone(scope.Replies)
+	scope.Owned = slices.Clone(scope.Owned)
+	scope.Stored = slices.Clone(scope.Stored)
+	scope.Settings = scope.Settings.clone()
+	return scope, true
+}
+
+type LiveReplies struct {
+	Repo    string
+	Number  int
+	Entries []ReviewComment
+}
+
 type PendingReplies struct {
 	RunID     string          `json:"run_id"`
 	Repo      string          `json:"repo,omitempty"`
@@ -48,20 +86,51 @@ type ReviewRepliesRequest struct {
 	Posted  []string `json:"posted"`
 }
 
-func ValidateReplyIDs(replies []ReviewReply, comments []ReviewComment) error {
-	known := map[string]bool{}
-	for _, comment := range comments {
-		known[comment.ID] = true
-	}
+func ValidateReplyShape(replies []ReviewReply) error {
 	seen := map[string]bool{}
 	for _, reply := range replies {
 		if reply.Comment == "" || seen[reply.Comment] {
 			return fail(CodeInvalid, "missing or duplicate reply comment ID")
 		}
 		seen[reply.Comment] = true
-		if !known[reply.Comment] {
-			return fail(CodeInvalid, "reply does not name a brief comment")
+	}
+	return nil
+}
+
+func ValidateReplyIDs(replies []ReviewReply, pages ...[]ReviewComment) error {
+	if err := ValidateReplyShape(replies); err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, page := range pages {
+		for _, comment := range page {
+			known[comment.ID] = true
 		}
+	}
+	var unknown []string
+	count := 0
+	for _, reply := range replies {
+		if !known[reply.Comment] {
+			count++
+			if len(unknown) < 20 {
+				end := 0
+				for end < len(reply.Comment) {
+					_, size := utf8.DecodeRuneInString(reply.Comment[end:])
+					if len(strconv.Quote(reply.Comment[:end+size])) > 100 {
+						break
+					}
+					end += size
+				}
+				unknown = append(unknown, strconv.Quote(reply.Comment[:end]))
+			}
+		}
+	}
+	if count != 0 {
+		message := strings.Join(unknown, ", ")
+		if count > len(unknown) {
+			message += " and " + strconv.Itoa(count-len(unknown)) + " more"
+		}
+		return fail(CodeInvalid, "reply does not name a brief comment: %s", message)
 	}
 	return nil
 }
@@ -111,26 +180,50 @@ func (e *Engine) ReviewRepliesPosted(ctx context.Context, actor, requestID strin
 	})
 }
 
+const (
+	ReadyRequiresChecks           = "checks"
+	ReadyRequiresCompleteActivity = "complete_activity"
+	ReadyRequiresNoOpenThreads    = "no_open_threads"
+)
+
 type ReviewSettings struct {
-	ChangesRequested bool     `json:"changes_requested"`
-	Command          string   `json:"command"`
-	QuietSeconds     int      `json:"quiet_seconds"`
-	Trust            string   `json:"trust"`
-	Logins           []string `json:"logins,omitempty"`
-	TrustedBots      []string `json:"trusted_bots"`
-	ReplyFooter      string   `json:"reply_footer"`
-	PRFooter         string   `json:"pr_footer"`
+	ReadyRequires       string   `json:"ready_requires,omitempty"`
+	ChangesRequested    bool     `json:"changes_requested"`
+	Command             string   `json:"command"`
+	QuietSeconds        int      `json:"quiet_seconds"`
+	HoldAskAfterSeconds int      `json:"hold_ask_after_seconds"`
+	Trust               string   `json:"trust"`
+	Logins              []string `json:"logins,omitempty"`
+	TrustedBots         []string `json:"trusted_bots"`
+	RequiredAIReviewers []string `json:"required_ai_reviewers"`
+	FallbackApprovers   []string `json:"fallback_approvers"`
+	ReplyFooter         string   `json:"reply_footer"`
+	PRFooter            string   `json:"pr_footer"`
 }
 
 func DefaultReviewSettings() ReviewSettings {
-	return ReviewSettings{ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, Trust: "auto", TrustedBots: []string{}}
+	return ReviewSettings{ReadyRequires: ReadyRequiresChecks, ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, HoldAskAfterSeconds: 1800, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
+}
+
+func NormalizeBotLogin(login string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(login)), "[bot]")
+}
+
+func (s ReviewSettings) CanApprove(login string) bool {
+	login = NormalizeBotLogin(login)
+	return !slices.Contains(s.RequiredAIReviewers, login) && !slices.Contains(s.TrustedBots, login)
 }
 
 func (ws Workstream) ReviewSettings() ReviewSettings {
-	if ws.Review == nil {
-		return DefaultReviewSettings()
-	}
-	return *ws.Review
+	return resolveSettings(reviewFields, DefaultReviewSettings(), ws.settingDefaults().Review, ws.OwnReview).clone()
+}
+
+func (settings ReviewSettings) clone() ReviewSettings {
+	settings.Logins = slices.Clone(settings.Logins)
+	settings.TrustedBots = slices.Clone(settings.TrustedBots)
+	settings.RequiredAIReviewers = slices.Clone(settings.RequiredAIReviewers)
+	settings.FallbackApprovers = slices.Clone(settings.FallbackApprovers)
+	return settings
 }
 
 type ReplyFooter string
@@ -143,14 +236,18 @@ func (footer *ReplyFooter) UnmarshalJSON(data []byte) error {
 }
 
 type PartialReviewSettings struct {
-	ChangesRequested *bool        `json:"changes_requested,omitempty"`
-	Command          *string      `json:"command,omitempty"`
-	QuietSeconds     *int         `json:"quiet_seconds,omitempty"`
-	Trust            *string      `json:"trust,omitempty"`
-	Logins           *[]string    `json:"logins,omitempty"`
-	TrustedBots      *[]string    `json:"trusted_bots,omitempty"`
-	ReplyFooter      *ReplyFooter `json:"reply_footer,omitempty"`
-	PRFooter         *ReplyFooter `json:"pr_footer,omitempty"`
+	ReadyRequires       *string      `json:"ready_requires,omitempty"`
+	ChangesRequested    *bool        `json:"changes_requested,omitempty"`
+	Command             *string      `json:"command,omitempty"`
+	QuietSeconds        *int         `json:"quiet_seconds,omitempty"`
+	HoldAskAfterSeconds *int         `json:"hold_ask_after_seconds,omitempty"`
+	Trust               *string      `json:"trust,omitempty"`
+	Logins              *[]string    `json:"logins,omitempty"`
+	TrustedBots         *[]string    `json:"trusted_bots,omitempty"`
+	RequiredAIReviewers *[]string    `json:"required_ai_reviewers,omitempty"`
+	FallbackApprovers   *[]string    `json:"fallback_approvers,omitempty"`
+	ReplyFooter         *ReplyFooter `json:"reply_footer,omitempty"`
+	PRFooter            *ReplyFooter `json:"pr_footer,omitempty"`
 }
 
 func validFooter(footer string) bool {
@@ -169,25 +266,63 @@ func validFooter(footer string) bool {
 	return true
 }
 
-var loginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+var loginPattern = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
 
-func normalizeLogins(values []string, bots bool) ([]string, error) {
+func normalizeLogins(values []string, bots bool, issues *validation.Issues, indexed bool) []string {
 	result := []string{}
-	for _, value := range values {
+	for index, value := range values {
 		value = strings.ToLower(strings.TrimSpace(value))
 		if bots {
 			value = strings.TrimSuffix(value, "[bot]")
 		}
-		if !loginPattern.MatchString(value) {
-			return nil, fail(CodeInvalid, "invalid GitHub login %q", value)
+		if len(value) > 39 || !loginPattern.MatchString(value) {
+			field := ""
+			if indexed {
+				field = validation.Path("", index)
+			}
+			if issues.Add(field, fail(CodeInvalid, "invalid GitHub login %q", value), "invalid GitHub login") {
+				return nil
+			}
+			continue
 		}
 		result = append(result, value)
 	}
 	slices.Sort(result)
-	return slices.Compact(result), nil
+	return slices.Compact(result)
+}
+
+func normalizeIdentities(values []string, issues *validation.Issues) []string {
+	result := []string{}
+	for index, value := range values {
+		if !ValidActor(value) || !ValidIdentity(value) {
+			if issues.Add(validation.Path("", index), fail(CodeInvalid, "invalid fallback approver %q", value), "invalid fallback approver") {
+				return nil
+			}
+			continue
+		}
+		result = append(result, value)
+	}
+	slices.Sort(result)
+	return slices.Compact(result)
 }
 
 func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, error) {
+	issues := &validation.Issues{}
+	result := p.MergeWith(settings, issues, "")
+	return result, issues.First()
+}
+
+func (p PartialReviewSettings) MergeWith(settings ReviewSettings, issues *validation.Issues, path string) ReviewSettings {
+	if p.ReadyRequires != nil {
+		switch *p.ReadyRequires {
+		case ReadyRequiresChecks, ReadyRequiresCompleteActivity, ReadyRequiresNoOpenThreads:
+			settings.ReadyRequires = *p.ReadyRequires
+		default:
+			if issues.Add(validation.Path(path, "ready_requires"), fail(CodeInvalid, "review ready_requires must be checks, complete_activity or no_open_threads")) {
+				return settings
+			}
+		}
+	}
 	if p.ChangesRequested != nil {
 		settings.ChangesRequested = *p.ChangesRequested
 	}
@@ -197,6 +332,9 @@ func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, e
 	if p.QuietSeconds != nil {
 		settings.QuietSeconds = *p.QuietSeconds
 	}
+	if p.HoldAskAfterSeconds != nil {
+		settings.HoldAskAfterSeconds = *p.HoldAskAfterSeconds
+	}
 	if p.Trust != nil {
 		settings.Trust = *p.Trust
 		settings.Logins = nil
@@ -204,12 +342,14 @@ func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, e
 		case "auto", "all", "write", "approvers":
 		case "logins":
 			if p.Logins == nil {
-				return settings, fail(CodeInvalid, "trust logins requires a login list")
+				if issues.Add(validation.Path(path, "trust"), fail(CodeInvalid, "trust logins requires a login list")) {
+					return settings
+				}
 			}
 		default:
-			logins, err := normalizeLogins(strings.Split(settings.Trust, ","), false)
-			if err != nil {
-				return settings, err
+			logins := normalizeLogins(strings.Split(settings.Trust, ","), false, issues.Scope(validation.Path(path, "trust"), ""), false)
+			if issues.Stopped() {
+				return settings
 			}
 			settings.Trust = "logins"
 			settings.Logins = logins
@@ -217,66 +357,101 @@ func (p PartialReviewSettings) Merge(settings ReviewSettings) (ReviewSettings, e
 	}
 	if p.Logins != nil {
 		if p.Trust != nil && *p.Trust != "logins" {
-			return settings, fail(CodeInvalid, "login list cannot be combined with a trust mode")
+			if issues.Add(validation.Path(path, "trust"), fail(CodeInvalid, "login list cannot be combined with a trust mode")) {
+				return settings
+			}
 		}
-		logins, err := normalizeLogins(*p.Logins, false)
-		if err != nil {
-			return settings, err
+		logins := normalizeLogins(*p.Logins, false, issues.Scope(validation.Path(path, "trust"), ""), true)
+		if issues.Stopped() {
+			return settings
 		}
-		if len(logins) == 0 {
-			return settings, fail(CodeInvalid, "empty trust login list")
+		if len(*p.Logins) == 0 {
+			if issues.Add(validation.Path(path, "trust"), fail(CodeInvalid, "empty trust login list")) {
+				return settings
+			}
 		}
 		settings.Trust, settings.Logins = "logins", logins
 	}
 	if p.TrustedBots != nil {
-		bots, err := normalizeLogins(*p.TrustedBots, true)
-		if err != nil {
-			return settings, err
+		bots := normalizeLogins(*p.TrustedBots, true, issues.Scope(validation.Path(path, "trusted_bots"), ""), true)
+		if issues.Stopped() {
+			return settings
 		}
 		settings.TrustedBots = bots
+	}
+	if p.RequiredAIReviewers != nil {
+		reviewers := normalizeLogins(*p.RequiredAIReviewers, true, issues.Scope(validation.Path(path, "required_ai_reviewers"), ""), true)
+		if issues.Stopped() {
+			return settings
+		}
+		settings.RequiredAIReviewers = reviewers
+	}
+	if p.FallbackApprovers != nil {
+		approvers := normalizeIdentities(*p.FallbackApprovers, issues.Scope(validation.Path(path, "fallback_approvers"), ""))
+		if issues.Stopped() {
+			return settings
+		}
+		settings.FallbackApprovers = approvers
 	}
 	if p.ReplyFooter != nil {
 		settings.ReplyFooter = string(*p.ReplyFooter)
 	}
 	if !validFooter(settings.ReplyFooter) {
-		return settings, fail(CodeInvalid, "invalid reply footer")
+		if issues.Add(validation.Path(path, "reply_footer"), fail(CodeInvalid, "invalid reply footer")) {
+			return settings
+		}
 	}
 	if p.PRFooter != nil {
 		settings.PRFooter = string(*p.PRFooter)
 	}
 	if !validFooter(settings.PRFooter) {
-		return settings, fail(CodeInvalid, "invalid PR footer")
+		if issues.Add(validation.Path(path, "pr_footer"), fail(CodeInvalid, "invalid PR footer")) {
+			return settings
+		}
 	}
 	if settings.QuietSeconds < 0 || settings.QuietSeconds > 7*24*3600 {
-		return settings, fail(CodeInvalid, "quiet period must be between zero and seven days")
+		if issues.Add(validation.Path(path, "quiet_period"), fail(CodeInvalid, "quiet period must be between zero and seven days")) {
+			return settings
+		}
+	}
+	if settings.HoldAskAfterSeconds < 0 || settings.HoldAskAfterSeconds > 7*24*3600 {
+		if issues.Add(validation.Path(path, "hold_ask_after"), fail(CodeInvalid, "hold_ask_after must be between zero and seven days")) {
+			return settings
+		}
 	}
 	cmd := settings.Command
 	invalidCommandCharacter := func(char rune) bool {
 		return unicode.IsControl(char) || unicode.Is(unicode.Cf, char) || (unicode.IsSpace(char) && char != ' ')
 	}
 	if cmd != "" && (!strings.HasPrefix(cmd, "/") || len(cmd) > 100 || strings.TrimSpace(cmd) != cmd || strings.ContainsFunc(cmd, invalidCommandCharacter) || !utf8.ValidString(cmd)) {
-		return settings, fail(CodeInvalid, "invalid review command")
+		if issues.Add(validation.Path(path, "fix_command"), fail(CodeInvalid, "invalid review command")) {
+			return settings
+		}
 	}
-	return settings, nil
+	return settings
 }
 
 type reviewSettingsSet struct {
+	Own        *[]string      `json:"own,omitempty"`
 	Workstream string         `json:"workstream"`
 	Settings   ReviewSettings `json:"settings"`
 }
 
 func (e *Engine) SetReviewSettings(ctx context.Context, actor, requestID, workstream string, partial PartialReviewSettings) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
-		ws := d.s.Workstreams[workstream]
-		if ws == nil {
-			return errUnknown("workstream", workstream)
-		}
-		settings, err := partial.Merge(ws.ReviewSettings())
+	return e.manage(ctx, actor, requestID, workstream, func(d *decider, ws *Workstream) error {
+		before := ws.ReviewSettings()
+		settings, err := partial.Merge(before)
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(settings, ws.ReviewSettings()) {
-			d.emit(EvWorkstreamReviewSet, reviewSettingsSet{workstream, settings})
+		if own, changed := settingsUpdate(reviewFields, ws.OwnReview, partial, before, settings); changed {
+			d.emit(EvWorkstreamReviewSet, reviewSettingsSet{Workstream: workstream, Settings: settings, Own: own})
+			if settings.HoldAskAfterSeconds == 0 {
+				d.closeWorkstreamReplyAsks(workstream)
+			}
+			if reviewAskSettingsChanged(before, settings) {
+				d.closeWorkstreamReviewAsks(workstream, "review settings changed")
+			}
 		}
 		return nil
 	})
@@ -295,15 +470,124 @@ type ReviewComment struct {
 }
 
 type ReviewReworkRequest struct {
-	SliceID  string          `json:"slice_id"`
-	HeadSHA  string          `json:"head_sha"`
-	Trigger  string          `json:"trigger"`
-	By       string          `json:"by"`
-	Comments []ReviewComment `json:"comments"`
+	SliceID         string          `json:"slice_id"`
+	HeadSHA         string          `json:"head_sha"`
+	Trigger         string          `json:"trigger"`
+	By              string          `json:"by"`
+	Comments        []ReviewComment `json:"comments"`
+	Overflow        []ReviewComment `json:"overflow,omitempty"`
+	OverflowOmitted int             `json:"overflow_omitted,omitempty"`
+}
+
+type ReviewOverflow struct {
+	Entries []ReviewComment
+	Omitted int
+}
+
+type reviewCommandsTracked struct {
+	SliceID string `json:"slice_id"`
+	CommandTracking
+}
+
+type reviewCommandRecorded struct {
+	SliceID string `json:"slice_id"`
+	RecordedCommand
+}
+
+func (e *Engine) ReviewCommandsTracked(ctx context.Context, actor, requestID, sliceID, repo string, number int) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if repo == "" || number <= 0 || !utf8.ValidString(repo) {
+			return fail(CodeInvalid, "invalid review command PR")
+		}
+		sl, err := d.sliceWithPR(sliceID)
+		if err != nil {
+			return err
+		}
+		if !sl.TracksReviewCommands(repo, number) || (sl.CommandTracking != nil && !sl.CommandTracking.Since.IsZero()) {
+			return fail(CodeConflict, "review commands cannot start tracking on this slice PR")
+		}
+		since := sl.PR.HeadSeenAt
+		for _, at := range []time.Time{sl.ReworkAt, d.s.inReviewAt[sliceID]} {
+			if at.After(since) {
+				since = at
+			}
+		}
+		d.emit(EvReviewCommandsTracked, reviewCommandsTracked{sliceID, CommandTracking{Repo: repo, Number: number, Since: since}})
+		return nil
+	})
+}
+
+func (e *Engine) HoldReviewCommands(ctx context.Context, actor, requestID, sliceID, repo string, number int) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if repo == "" || number <= 0 || !utf8.ValidString(repo) {
+			return fail(CodeInvalid, "invalid review command PR")
+		}
+		sl, err := d.sliceWithPR(sliceID)
+		if err != nil {
+			return err
+		}
+		tracking := sl.CommandTracking
+		if sl.Status != SlicePROpen || sl.Rework || sl.ReworkCycle || !sl.MatchesPR(repo, number) ||
+			!sl.PR.ChecksRecorded || !sl.PR.ChecksGreen ||
+			(tracking != nil && tracking.Repo == repo && tracking.Number == number && !tracking.Since.IsZero()) {
+			return fail(CodeConflict, "review commands cannot start a hold on this slice PR")
+		}
+		since := sl.PR.ReadySince
+		if since.IsZero() {
+			since = d.now
+		}
+		d.emit(EvReviewCommandsTracked, reviewCommandsTracked{sliceID, CommandTracking{Repo: repo, Number: number, Since: since, Held: true}})
+		return nil
+	})
+}
+
+func (e *Engine) ReviewCommandRecorded(ctx context.Context, actor, requestID, sliceID string, cmd RecordedCommand) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if cmd.Repo == "" || cmd.Number <= 0 || cmd.CommandID == "" || !utf8.ValidString(cmd.Repo) || !utf8.ValidString(cmd.CommandID) || cmd.Bare != (strings.TrimSpace(cmd.Text) == "") {
+			return fail(CodeInvalid, "invalid review command")
+		}
+		if err := validateComments([]ReviewComment{cmd.Entry()}); err != nil {
+			return err
+		}
+		sl, err := d.sliceWithPR(sliceID)
+		if err != nil {
+			return err
+		}
+		tracking := sl.CommandTracking
+		if !sl.TracksReviewCommands(cmd.Repo, cmd.Number) || tracking == nil || tracking.Repo != cmd.Repo || tracking.Number != cmd.Number || tracking.Since.IsZero() || !cmd.CreatedAt.After(tracking.Since) || !cmd.CreatedAt.After(sl.PR.FirstSeenAt) || slices.Contains(tracking.Seen, cmd.CommandID) || slices.Contains(sl.ReviewHandled, cmd.CommandID) {
+			return fail(CodeConflict, "review command is outside the tracking window or already seen")
+		}
+		cmd.CarriedBy, cmd.ForRework = "", false
+		d.emit(EvReviewCommandRecorded, reviewCommandRecorded{sliceID, cmd})
+		return nil
+	})
+}
+
+func (sl *Slice) startReworkCycle() {
+	sl.ReworkCycle = true
+	for index := range sl.ReviewCommands {
+		if sl.ReviewCommands[index].CarriedBy == "" {
+			sl.ReviewCommands[index].ForRework = true
+		}
+	}
+}
+
+func (sl *Slice) endReworkCycle(onlyMarked bool) {
+	sl.ReviewCommands = slices.DeleteFunc(sl.ReviewCommands, func(cmd RecordedCommand) bool {
+		return cmd.CarriedBy == "" && (!onlyMarked || cmd.ForRework)
+	})
+	sl.resetReworkMarks()
+}
+
+func (sl *Slice) resetReworkMarks() {
+	sl.ReworkCycle = false
+	for index := range sl.ReviewCommands {
+		sl.ReviewCommands[index].ForRework = false
+	}
 }
 
 func validateComments(comments []ReviewComment) error {
-	if len(comments) > 100 {
+	if len(comments) > ReviewPageLimit {
 		return fail(CodeInvalid, "too many review comments")
 	}
 	ids := map[string]bool{}
@@ -326,7 +610,38 @@ func validateComments(comments []ReviewComment) error {
 	return nil
 }
 
+func validateOverflow(comments, overflow []ReviewComment, omitted int) error {
+	if len(overflow) > ReviewOverflowLimit || omitted < 0 {
+		return fail(CodeInvalid, "invalid review overflow count")
+	}
+	if err := validateComments(overflow); err != nil {
+		return err
+	}
+	ids := map[string]bool{}
+	for _, comment := range comments {
+		ids[comment.ID] = true
+	}
+	for _, entry := range overflow {
+		if ids[entry.ID] || utf8.RuneCountInString(entry.Text) > ReviewOverflowTextRunes {
+			return fail(CodeInvalid, "invalid review overflow entry")
+		}
+	}
+	return nil
+}
+
+func CapOverflowText(text string) string {
+	const suffix = "[truncated]"
+	if utf8.RuneCountInString(text) <= ReviewOverflowTextRunes {
+		return text
+	}
+	return string([]rune(text)[:ReviewOverflowTextRunes-len(suffix)]) + suffix
+}
+
 func (e *Engine) ReviewRework(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment) (Result, error) {
+	return e.ReviewReworkWith(ctx, actor, requestID, sliceID, headSHA, trigger, by, comments, ReviewOverflow{})
+}
+
+func (e *Engine) ReviewReworkWith(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment, overflow ReviewOverflow) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -341,7 +656,12 @@ func (e *Engine) ReviewRework(ctx context.Context, actor, requestID, sliceID, he
 		if err := validateComments(comments); err != nil {
 			return err
 		}
-		d.emit(EvReviewReworkRequested, ReviewReworkRequest{sliceID, headSHA, trigger, by, comments})
+		if err := validateOverflow(comments, overflow.Entries, overflow.Omitted); err != nil {
+			return err
+		}
+		d.closeReviewAsks(sl.ID, "review rework requested")
+		d.emit(EvReviewReworkRequested, ReviewReworkRequest{SliceID: sliceID, HeadSHA: headSHA, Trigger: trigger, By: by,
+			Comments: comments, Overflow: overflow.Entries, OverflowOmitted: overflow.Omitted})
 		return nil
 	})
 }

@@ -116,27 +116,78 @@ func sameClaimIdentity(left, right *EventAuth) bool {
 	return *left == *right
 }
 
+func claimEventRun(ev Event, ref *DispatcherRef, actor string, auth *EventAuth, eventType string) (string, error) {
+	if ev.Type != eventType || ev.Actor != actor || !sameClaimIdentity(ev.Auth, auth) {
+		return "", nil
+	}
+	var claim struct {
+		RunID      string         `json:"run_id"`
+		Dispatcher *DispatcherRef `json:"dispatcher"`
+	}
+	if err := json.Unmarshal(ev.Data, &claim); err != nil {
+		return "", err
+	}
+	if ref != nil && (claim.Dispatcher == nil || *claim.Dispatcher != *ref) {
+		return "", nil
+	}
+	return claim.RunID, nil
+}
+
+func (e *Engine) dispatcherClaimFence(ctx context.Context, ref *DispatcherRef, actor, requestID, eventType string) error {
+	if start, found := e.requestStart(requestID); found {
+		for index := start; index < len(e.events) && e.events[index].ID == eventID(requestID, index-start); index++ {
+			id, err := claimEventRun(e.events[index], ref, actor, AuthFrom(ctx), eventType)
+			if err != nil {
+				return err
+			}
+			if id != "" {
+				run := e.state.Runs[id]
+				if run == nil || run.Closed || !e.clock().Before(run.LeaseUntil) {
+					return fail(CodeConflict, "claim request %s resolved to a closed or expired run", requestID)
+				}
+				return nil
+			}
+		}
+	}
+	if ws := e.state.Workstreams[ref.Workstream]; ws != nil && ws.Paused[ref.Name] {
+		return fail(CodeConflict, "dispatcher %s/%s is paused", ref.Workstream, ref.Name)
+	}
+	return nil
+}
+
 func (e *Engine) executeClaim(ctx context.Context, actor, requestID, workstream, eventType string, fn func(*decider) error) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if err := e.checkDispatcherRevision(ctx, workstream); err != nil {
 		return Result{}, err
+	}
+	ref := DispatcherFrom(ctx)
+	if ref != nil {
+		if err := e.dispatcherClaimFence(ctx, ref, actor, requestID, eventType); err != nil {
+			return Result{}, err
+		}
 	}
 	res, err := e.executeLocked(ctx, actor, requestID, fn)
 	if err != nil || !res.Duplicate {
 		return res, err
 	}
 	for _, ev := range res.Events {
-		if ev.Type != eventType || ev.Actor != actor || !sameClaimIdentity(ev.Auth, AuthFrom(ctx)) {
-			continue
-		}
-		var claim runTokenIssued
-		if err := json.Unmarshal(ev.Data, &claim); err != nil {
+		id, err := claimEventRun(ev, ref, actor, AuthFrom(ctx), eventType)
+		if err != nil {
 			return Result{}, err
 		}
+		if id == "" {
+			continue
+		}
 		now := e.clock()
-		run := e.state.Runs[claim.RunID]
+		run := e.state.Runs[id]
 		if run == nil || run.Closed || !now.Before(run.LeaseUntil) {
+			if ref != nil {
+				return Result{}, fail(CodeConflict, "claim request %s resolved to a closed or expired run", requestID)
+			}
 			break
 		}
 		d := e.newDecider(now, actor, "")
@@ -146,7 +197,10 @@ func (e *Engine) executeClaim(ctx context.Context, actor, requestID, workstream,
 			return Result{}, err
 		}
 		res.RunToken = issued.RunToken
-		break
+		return res, nil
+	}
+	if ref != nil {
+		return Result{}, fail(CodeConflict, "claim request %s belongs to a different command or dispatcher", requestID)
 	}
 	return res, nil
 }

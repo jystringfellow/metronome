@@ -1,13 +1,13 @@
 # Running Metronome on Kubernetes
 
 The chart at `deploy/helm/metronome` runs one `metronome serve` process with its configured intake,
-publish and GitHub polling loops. It uses a Recreate deployment strategy: the old writer must stop
-before a new one starts. PostgreSQL is the recommended hosted store and the chart default; SQLite
-on a persistent volume is also supported. Neither the database server nor an identity provider is
+publish and GitHub polling loops. By default it uses Recreate: the old writer stops before the new
+one starts. PostgreSQL is the recommended hosted store and the chart default, with opt-in standby
+rollouts described below. SQLite on a persistent volume is also supported. Neither the database server nor an identity provider is
 installed by the chart.
 
 Use a published image version or digest. The examples use `1.4.2` as an illustrative version;
-replace it with a published version. By default the Service is private (ClusterIP), ingress is disabled,
+replace it with a published version supporting the options you enable. By default the Service is private (ClusterIP), ingress is disabled,
 and no service account token is mounted. Enable [OIDC authentication](authentication.md) for a shared API.
 
 ## PostgreSQL (default)
@@ -32,6 +32,7 @@ image:
 database:
   postgres:
     existingSecret: metronome-db
+    asFile: true
 config:
   version: 1
   workstreams:
@@ -39,7 +40,7 @@ config:
       intake:
         every: 10m
         command: [metronome, github, issues, --repo, acme/app, --owner, pat]
-secretEnv:
+secretFiles:
   - name: GH_TOKEN
     secretName: metronome-github
     key: token
@@ -49,7 +50,8 @@ secretEnv:
 helm install metronome deploy/helm/metronome -f values.yaml
 ```
 
-The URL is read by `--db-env METRONOME_DB`, from the existing Secret's `url` key by default.
+The URL is selected by `--db-env METRONOME_DB`; with `asFile: true`, `serve` reads it via
+`METRONOME_DB_FILE`, projected from the existing Secret's `url` key by default.
 
 To sign in to GitHub as a GitHub App instead of with `GH_TOKEN`, see [running on Kubernetes](github-app.md#running-on-kubernetes)
 in the GitHub App guide.
@@ -107,25 +109,234 @@ kubectl port-forward svc/metronome 7340:7340
 ```
 
 From another terminal, request `http://localhost:7340/readyz` and open `http://localhost:7340/` for
-the board. Startup and liveness probes use `/healthz`; readiness uses `/readyz` to wait for replay
-and check store health. Probes directly address Metronome, not an authenticating proxy.
+the board. Startup and liveness probes use `/healthz`; readiness uses `/readyz` to check store health after replay, or to admit bounded waiting traffic
+in standby mode. Probes directly address Metronome, not an authenticating proxy.
+
+## Standby rollouts (PostgreSQL only)
+
+Standby is opt-in: the chart keeps one desired replica, with one surge candidate and exactly one
+writer. It requires PostgreSQL through a direct or session-preserving connection; transaction
+pooling cannot preserve writer and marker locks. SQLite is refused. `authProxy.enabled=true` is
+also refused: the Service targets the proxy container, whose shutdown this protocol does not drain.
+
+Enable in two steps. First pin a published handoff-capable image with standby still off, accepting
+one Recreate interruption. The illustrative `1.4.2` above does not establish standby support. Save
+the previous image digest and configuration for rollback. Clear a stale digest when switching tags
+(a digest takes precedence). Set `terminationGracePeriodSeconds` to at least 20 in this first step
+(30 below), even though standby is off. Kubernetes uses the terminating pod A's own grace period;
+setting the floor only on candidate B in step 2 does not protect the first handoff.
+With your chosen compatible tag in `STANDBY_VERSION`, run:
+
+```sh
+helm upgrade metronome deploy/helm/metronome -f values.yaml \
+  --set-string image.tag="$STANDBY_VERSION" --set-string image.digest= \
+  --set standby.enabled=false,terminationGracePeriodSeconds=30
+kubectl rollout status deployment/metronome
+kubectl exec deployment/metronome -c metronome -- metronome --server http://127.0.0.1:7340 version
+```
+
+Confirm `/readyz` reports `ready` and a safe application read works before the second upgrade:
+
+```sh
+helm upgrade metronome deploy/helm/metronome -f values.yaml \
+  --set-string image.tag="$STANDBY_VERSION" --set-string image.digest= \
+  --set standby.enabled=true,terminationGracePeriodSeconds=30
+kubectl rollout status deployment/metronome
+```
+
+Rollout success does not establish completed takeover: B may still report `standby` or
+`taking_over` when Kubernetes removes A. A failure during replay, configuration apply or owner
+seeding after A is removed is an outage, even after `kubectl rollout status` succeeds.
+`maxUnavailable: 0` protects against candidate failures before B reports Kubernetes Ready; it
+does not preserve A after B becomes available.
+
+After the second upgrade, identify B explicitly. Once rollout completes, require exactly one
+non-terminating pod owned by the Deployment's current ReplicaSet (adjust namespace/release names
+as needed):
+
+```sh
+set -eu
+REVISION=$(kubectl get deployment metronome -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
+RS=$(kubectl get replicasets -l app.kubernetes.io/instance=metronome -o json | \
+  jq -er --arg revision "$REVISION" '[.items[] | select(
+    any(.metadata.ownerReferences[]?; .kind == "Deployment" and .name == "metronome") and
+    .metadata.annotations["deployment.kubernetes.io/revision"] == $revision
+  )] | if length == 1 then .[0].metadata.name else error("expected current ReplicaSet") end')
+B=$(kubectl get pods -l app.kubernetes.io/instance=metronome -o json | \
+  jq -er --arg rs "$RS" '[.items[] | select(.metadata.deletionTimestamp == null and
+    any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .name == $rs)
+  )] | if length == 1 then .[0].metadata.name else error("expected one replacement pod") end')
+test -n "$B" && kubectl port-forward "pod/$B" 7340:7340
+```
+
+Keep that port-forward in the foreground. In another terminal, run this bounded check against B,
+requiring the JSON field `status` to equal `ready`, rather than only HTTP 200:
+
+```sh
+set -e
+python3 - <<'PYTHON'
+import json, time, urllib.error, urllib.request
+
+deadline = time.monotonic() + 120
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:7340/readyz', timeout=2) as response:
+            state = json.load(response)['status']
+        if state == 'ready':
+            print('Replacement takeover completed')
+            break
+        if state not in ('starting', 'standby', 'taking_over'):
+            raise SystemExit('Verification failed: unexpected readiness state ' + str(state))
+    except urllib.error.HTTPError as error:
+        raise SystemExit('Verification failed: readiness HTTP ' + str(error.code))
+    time.sleep(1)
+else:
+    raise SystemExit('Verification failed: replacement never reached ready')
+PYTHON
+metronome --server http://127.0.0.1:7340 board --json
+```
+
+Use your normal CLI sign-in for the safe application read and inspect its result. A timeout,
+unexpected state, failed read or startup failure means verification failed. Stop the port-forward
+when finished. Repeat this final ready-state and application check after a compatible rollback.
+
+This selects RollingUpdate with `maxSurge: 1`, `maxUnavailable: 0`, `minReadySeconds: 5`,
+`--standby` and `--standby-hold 25s`. The candidate cold-replays only after acquiring ownership;
+it does not preload an engine or run loops while waiting. Readiness is 503 while starting, 200
+in compatible `standby` and `taking_over`, 200 `ready` after replay/configuration/owner seeding,
+and 503 while draining or fenced. Application requests wait before authentication through standby
+and takeover with one arrival-based deadline, not a new timeout per state. Hold expiry or startup
+failure returns 503 with `Retry-After: 1`. Allow a client and ingress latency budget of at least
+27s for the default 25s hold, and measure replay/configuration time at your log size.
+
+Continuity is conditional: candidate B must be routable before old A's stale routes end, and A's
+stale routing must end before its default 3s drain ends. Measure from the observation of B's 200
+readiness: M is the interval until A receives SIGTERM, P is the delay until B is actually routable,
+and S is the post-signal overlap until A's stale routes end. Require `P <= M + S` and `S < drain`.
+Measure both route addition and removal through your actual data plane. `minReadySeconds` delays Deployment availability and old-pod removal; it does not
+delay Service eligibility after readiness. B can receive requests immediately, so this availability
+delay counts against each request's arrival-based `standby.hold`. Five seconds is not a universal
+routing guarantee.
+
+### Verify routing in staging
+
+Run these observations in separate foreground terminals while performing a compatible image
+upgrade. Watch EndpointSlices for the release's Service (adjust namespace and Service name if
+needed), recording timestamps, readiness and termination changes:
+
+```sh
+kubectl get endpointslices -l kubernetes.io/service-name=metronome \
+  --watch --output-watch-events -o json | jq --unbuffered -c \
+  '{observed_at: (now | todateiso8601), event: .type, endpoints: .object.endpoints}'
+kubectl get pods -l app.kubernetes.io/instance=metronome --watch \
+  --output-watch-events -o json | jq --unbuffered -c \
+  '{observed_at: (now | todateiso8601), event: .type, pod: .object.metadata.name, terminating: .object.metadata.deletionTimestamp, conditions: .object.status.conditions}'
+```
+
+An EndpointSlice update alone does not prove ingress or data-plane convergence. Correlate pod
+readiness/termination and endpoint changes with timestamped application requests through the real
+Service or ingress. For example, run this bounded parallel read loop with `READ_URL` set to a safe
+application read URL, such as the authenticated `/v1/board` route. Supply any required staging
+authentication through a protected `STAGING_BEARER_TOKEN` environment variable when needed; do not
+put tokens in the script. Each request uses a fresh connection, no retries or redirects, and reports
+status, transport errors and latency:
+
+```sh
+export READ_URL=https://metronome.example.com/v1/board
+python3 - <<'PYTHON'
+import concurrent.futures, datetime, os, time, urllib.error, urllib.request
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def read(_):
+    started = time.monotonic()
+    timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    headers = {'Connection': 'close'}
+    if os.environ.get('STAGING_BEARER_TOKEN'):
+        headers['Authorization'] = 'Bearer ' + os.environ['STAGING_BEARER_TOKEN']
+    request = urllib.request.Request(os.environ['READ_URL'], headers=headers)
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
+            response.read()
+            result = str(response.status)
+    except urllib.error.HTTPError as error:
+        result = str(error.code)
+    except Exception as error:
+        result = 'transport: ' + str(error)
+    print(timestamp, result, round(time.monotonic() - started, 3), flush=True)
+
+def observe(worker):
+    for _ in range(120):
+        read(worker)
+        time.sleep(0.25)
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    # Independent workers keep observing when one request is held.
+    list(pool.map(observe, range(8)))
+PYTHON
+```
+
+Also perform a controlled, uniquely identified staging write (for example, create a disposable item
+with the CLI), retain its acknowledged ID, and read it back after takeover and after rollback.
+Check application results as well as HTTP status. Record gaps, latency and which pod handled each
+request using ingress/access logs. Raise `standby.minReadySeconds` and repeat if B becomes routable
+too late, and raise `standby.hold` with it: for example, add
+`--set standby.minReadySeconds=12,standby.hold=40s` to the upgrade and raise client/ingress budgets
+to at least 42s (also raise the request loop's 30s timeout). The chart requires a Go duration string
+of at least 1s, and refuses unless the hold strictly exceeds `minReadySeconds + 18` seconds:
+3s drain plus the 15s release allowance. This is only a minimum configuration budget; allow extra
+headroom for measured replay/configuration/owner seeding, controller delays and admitted writes.
+The default 25s hold cannot cover a 12s availability delay plus that 18s allowance. A longer
+availability delay cannot fix stale routes lasting beyond A's drain or replay exceeding the hold.
+
+### Shutdown and rollback
+
+With standby enabled, `terminationGracePeriodSeconds` must be an integer at least 20; the default
+remains 30. The floor covers the default 3s drain plus the 15s graceful orchestration budget with
+a small margin, not an absolute exit bound. An already admitted write can take its existing 30s
+transaction bound plus cleanup; increase grace for that exception and measured workload needs.
+At grace expiry Kubernetes can SIGKILL the pod. Session loss releases ownership and B cold-replays
+durable events, but in-flight requests/responses can fail. This fallback is not seamless shutdown
+evidence. Do not add a preStop sleep in place of the server's sequenced drain and release.
+
+Rolling back to a standby-off chart revision uses Recreate and interrupts service. An image-only
+rollback below the standby-capable version while retaining standby flags exits on unknown flags
+and crash-loops; with `maxUnavailable: 0`, the incumbent writer keeps serving while the rollout
+stalls. A compatible standby rollback still requires schema/event compatibility and a persisted
+read/write check. An incompatible schema rollback requires all writers stopped and a pre-upgrade
+backup restored. Follow the [version rollback procedure](operations.md#postgresql). Same-binary
+restart tests are not historical-image rollback evidence; rehearse the designated earlier image
+in staging before release.
+
+Board sessions and pending device/redirect sign-in flows are replica-local. Overlap can require
+sign-in again and disrupt an in-progress sign-in; standby does not provide board authentication
+continuity. Keep these limits in staging and release evidence alongside routing and rollback checks.
 
 ## Configuration and values
 
 Place the [instance configuration](configuration.md) under `config` as a YAML mapping (JSON is also
 valid YAML). The chart writes it as JSON to a read-only ConfigMap mount and restarts the pod on a
 configuration change. The service validates the JSON. Supply credentials through existing Secrets;
-never put them in the configuration or literal environment values. Restart the pod after changing
-environment-based Secrets.
+never put them in the configuration or literal environment values. Restart the pod after rotating
+credentials: `serve` reads declared files only at startup, even if Kubernetes updates the projection.
+
+`serve` removes captured startup credentials from its own process environment before listening. This
+does not scrub `tini`'s environment in the container: a same-UID process may still read `/proc/1/environ`.
+Account for that limitation or use Secret volume mounts where supported, such as for a GitHub App key.
+See [startup secret handling](operations.md#startup-secret-handling) for the 64 KiB handoff limit and startup errors.
 
 | Values | Purpose |
 | --- | --- |
 | `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy`, `imagePullSecrets` | Image reference and pull settings; digest wins over tag. A tag or digest is required. |
-| `database.type`, `database.postgres.existingSecret`, `database.postgres.key` | Store choice and existing PostgreSQL Secret reference. |
+| `database.type`, `database.postgres.existingSecret`, `database.postgres.key`, `database.postgres.asFile` | Store choice and existing PostgreSQL Secret reference; opt into projecting the DSN as a file with `asFile`. |
 | `database.sqlite.persistence` | PVC size, storage class, access modes, annotations or existing claim. |
+| `standby.enabled`, `standby.hold`, `standby.minReadySeconds` | Opt-in PostgreSQL overlap (false), request hold (25s), and positive integer Deployment availability delay (5s). |
 | `actor`, `config` | Default actor (`METRONOME_ACTOR`) and versioned instance configuration. |
 | `branding.existingConfigMap`, `branding.files` | Existing ConfigMap and file keys for the board's branding assets. |
-| `secretEnv`, `envFromSecrets`, `extraEnv` | Individual secret key references, whole existing Secrets, and non-secret environment entries. |
+| `secretFiles` | Project existing Secret keys as files; each entry has `name`, `secretName` and `key`. |
+| `secretEnv`, `envFromSecrets`, `extraEnv` | Legacy individual and whole-Secret environment references, and non-secret environment entries. |
 | `resources`, `probes` | Container resources and startup, liveness, readiness settings. |
 | `service`, `ingress`, `authProxy` | Service port/type, ingress hosts/TLS/class, and optional proxy sidecar. |
 | `serviceAccount`, `podSecurityContext`, `securityContext` | Service account and security settings. |
@@ -140,14 +351,69 @@ as described in [container](container.md), set `image.repository` to its registr
 `registry.example.com/acme/metronome`), and pin its version or digest. The chart passes arguments to
 the existing image entrypoint.
 
+### Secret file mode and upgrades
+
+Before enabling file mode, upgrade to an image supporting `serve --secret-files-only` and `--secret-file`.
+Pin a supporting `image.tag` or `image.digest`; replace or clear any stale `image.digest`, which overrides
+the tag. An older binary exits nonzero on the unknown flag before serving.
+
+Move Metronome's entries from `secretEnv` and `envFromSecrets` to explicit `secretFiles` mappings. With
+PostgreSQL, set `database.postgres.asFile: true` even when the only projected credential is the DSN. The
+chart refuses `secretFiles` with PostgreSQL unless `asFile` is true, and refuses `asFile` with SQLite.
+Without either opt-in, legacy environment delivery is unchanged.
+
+File mode projects existing Secrets read-only under `/run/metronome/secrets` with mode `0440`, sets
+`NAME_FILE` paths, and enables the serve guard. Names are uppercase identifiers (letters, digits and
+underscores, not starting with a digit); reserved process names and `_FILE` suffixes are refused except
+for the supported GitHub credential base names. `METRONOME_DB` is managed by `asFile`, not `secretFiles`.
+Duplicate names, missing Secret names or keys, and generated paths that overlap a configured connector
+token name are refused.
+
+The chart refuses `secretEnv`, `envFromSecrets`, and `extraEnv` entries with a `secretKeyRef`, known
+credentials, DB names, declared names or their generated `_FILE` names, configured connector tokens, or
+names that look secret (`TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `PRIVATE_KEY`, `API_KEY`, `CREDENTIAL`, or
+`PAT` as a whole name or final `_PAT` suffix). The native GitHub App key path can still be set when it
+doesn't collide with a declared path. The chart does not inspect referenced Secrets or their contents,
+environment injected outside the chart, or `authProxy` settings. Neither chart nor runtime can detect
+every credential under a neutral, unconfigured name. File delivery keeps values out of the initial
+container environment (including `tini` at PID 1); it does not prevent children from reading files they
+can access or from reading credentials intentionally passed to them.
+File mode cannot be used with `config.slack`, which still requires a direct `METRONOME_SLACK_BOT_TOKEN`.
+
 ## Authenticating proxy and ingress
 
 To use Metronome OIDC, put `auth` in the instance configuration. You may set
 `ingress.allowWithoutProxy: true` when Metronome enforces authentication itself. Keep anonymous reads
 off unless the data is intended to be public or the proxy and network policy protect those reads.
-With a browser sign-in proxy, pass `Authorization: Bearer` through unchanged or bypass the browser
-sign-in for `/v1/`, including `/v1/auth/config`. Metronome authenticates API requests itself;
-probes stay open. A proxy session alone does not authenticate requests to Metronome.
+With a browser sign-in proxy, forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization`
+unchanged on `/v1/`, including `/v1/auth/config`. If necessary, bypass the proxy's browser sign-in
+redirect for API calls. Metronome authenticates API requests itself; probes stay open. A proxy
+session and proxy identity headers are not Metronome credentials.
+
+To enable [board sign-in](authentication.md#board-sign-in), set `auth.board_origin` to the public
+HTTPS origin, not the internal service address. The chart runs one replica: a pod restart drops
+board sessions, so users must sign in again. When `authProxy.enabled` and `config.auth.board_origin`
+are set, the chart defaults `config.auth.trusted_proxies` to `["127.0.0.1/32", "::1/128"]` unless
+you supply a list. An explicit `[]` opts out. Add ingress CIDRs only if those actual infrastructure
+hops appear in the sanitized `X-Forwarded-For` chain and can be trusted to preserve it; see the
+[proxy-chain contract](authentication.md#board-sign-in). Rate-limit `POST /v1/session/start` at the ingress.
+
+Enable the setting on staging first. Use the real ingress to verify that two clients land in separate
+sign-in buckets, and check device sign-in, a revision-pinned approval and its audit identity, and a CLI
+bearer command. Rehearse rollback by removing `config.auth.board_origin`, `config.auth.board_sign_in_timeout`
+and `config.auth.trusted_proxies` and redeploying: `/v1/session/*` must return `404` and the board and
+CLI must load as before. Enable production only after staging and review gates pass.
+
+For [redirect sign-in](authentication.md#redirect-sign-in), also set
+`config.auth.board_client_id` (and optionally `config.auth.board_auto_sign_in`), and register
+`<board_origin>/v1/session/callback` with the issuer. Route `GET /v1/session/callback` to Metronome
+with `Cookie` and the query string unchanged, and without a proxy sign-in redirect or an injected
+`Authorization` header, which the callback refuses. Pending redirect flows and sessions are per-replica
+memory, so keep the chart's single replica or use sticky routing for `/v1/session/start` and the callback.
+The callback's 20-per-minute limit is keyed like the start caps, so the same `X-Forwarded-For` and
+`config.auth.trusted_proxies` setup applies. Rehearse rollback by removing `config.auth.board_auto_sign_in`
+and `config.auth.board_client_id` with `config.auth.client_id` present and checking that device sign-in
+returns a user code.
 For auth-off deployments, follow the [trusted actor header requirements](authentication.md#workstream-management).
 
 The optional sidecar is proxy-neutral. Supply a pinned proxy image that accepts the configured arguments
@@ -200,6 +466,57 @@ public LoadBalancer or NodePort Service without authentication. Apply network co
 direct in-cluster access to the pod's port 7340; a proxy is not a network policy.
 For private diagnostics with the proxy enabled, forward the Deployment's port 7340 locally rather
 than the Service port. Only trusted operators should have permission to do this.
+
+### Service mesh ingress and sidecar
+
+With local-bind or redirect interception, an inbound mesh sidecar can open the connection to
+Metronome from a local address. If the peer check below confirms those addresses, set
+`config.auth.trusted_proxies` to `["127.0.0.6/32"]` for IPv4-only or `["127.0.0.6/32", "::6/128"]`
+for dual-stack. Which addresses appear depends on the cluster's IP families and the mesh's interception
+mode; `::6/128` is harmless when IPv6 is unused. Transparent interception (TPROXY) can preserve the
+upstream source address, and a sidecarless or ambient path has no pod-local sidecar doing this handoff.
+Verify the cluster's mesh configuration rather than reusing these loopback values for those paths.
+
+The chart injects `["127.0.0.1/32", "::1/128"]` only when `authProxy.enabled` and
+`config.auth.board_origin` are set and `config.auth.trusted_proxies` is absent. An explicit list is
+preserved whether `authProxy` is on or off and replaces, rather than extends, the default, so list
+only actual, trusted peers and hops on the path Metronome sees.
+
+For this topology, verify that the ingress gateway appends its downstream peer to `X-Forwarded-For`
+and that the inbound sidecar passes the header through without appending. Strip or overwrite
+client-supplied forwarding headers at the outer HTTP trust boundary (the gateway, or a fronting
+layer-7 load balancer) and preserve the sanitized hop order thereafter. If the app-facing peer
+matches `auth.trusted_proxies`, Metronome walks `X-Forwarded-For` from right to left, skipping
+trusted CIDRs and selecting the first untrusted IP. It does not consult the gateway's hop count.
+
+For example, a layer-7 balancer supplies the sanitized client IP `198.51.100.10`. The gateway
+appends its balancer peer `192.0.2.25`, and Metronome sees `198.51.100.10, 192.0.2.25` from
+`127.0.0.6`. Trust both `127.0.0.6/32` and `192.0.2.25/32`: the walk skips the balancer and
+keys on `198.51.100.10`. Without the balancer CIDR the key is `192.0.2.25`; adding that CIDR is
+safe only if the balancer supplies a trustworthy client hop. Set any gateway trusted-hop count
+to match the actual trusted upstream chain. Add other trusted proxy CIDRs only if they appear as
+peers or header hops; the gateway's own IP does not appear in this example.
+
+Another meshed pod that reaches the board through the same trusted sidecar peer can forge
+`X-Forwarded-For`, spread starts across client buckets and exhaust the 64-pending-flow replica cap.
+Forwarded headers never affect identity, authorization or origin checks. Require strict mTLS and a
+mesh authorization policy admitting only the ingress gateway's authenticated workload identity
+across the board's entire inbound path, with no bypass. Use network controls to restrict direct
+unmeshed access to port `7340`, while preserving kubelet `/healthz` and `/readyz` probes without
+exempting board or API traffic.
+
+For the operator staging check described above, verify the mesh path and then run the two-client test:
+
+1. For both known client IPs, verify the actual peer and sanitized `X-Forwarded-For` reaching
+   Metronome on port `7340`. Inspect the sidecar's app-facing upstream source and header passthrough
+   configuration or observe the app-facing traffic directly; the inbound listener's bind address is
+   not enough. Apply the CIDR walk to confirm the peer is trusted, every trusted header hop is skipped,
+   and each key is the known client IP, not an intermediary that could also yield separate buckets.
+2. Use two distinct client IPs through the real ingress (and layer-7 balancer if present), routing
+   both to the same clean replica. Send `POST /v1/session/start` with the configured `Origin`,
+   `X-Metronome-Board: 1` and no `Authorization` header. Keep client A's first four successful
+   starts pending without letting them expire. Confirm A's fifth returns Metronome's `429` JSON error
+   with `code: rate_limited`, not an ingress-generated `429`, and that client B's first start succeeds.
 
 ## Branding
 

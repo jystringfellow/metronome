@@ -19,6 +19,7 @@ import (
 const adoQuery = `{"queryType":"flat","queryResultType":"workItem","workItems":[{"id":1},{"id":2},{"id":3},{"id":4},{"id":5}]}`
 const adoBatch = `{"count":5,"value":[{"id":1,"fields":{"System.Title":"Export","System.State":"New","System.Description":"<p>Export &quot;all&quot; &lt;records&gt;</p><p>Repo: acme/app</p>","Microsoft.VSTS.Common.AcceptanceCriteria":"<ul><li>CSV &amp; JSON</li><li>Keep &lt;tags&gt;</li></ul>","System.Tags":"tier:1; export","Microsoft.VSTS.Common.BacklogPriority":1},"relations":[{"rel":"System.LinkTypes.Dependency-Reverse","url":"https://dev.azure.com/example/_apis/wit/workItems/5"},{"rel":"System.LinkTypes.Dependency-Reverse","url":"https://dev.azure.com/example/_apis/wit/workItems/99"}]},{"id":2,"fields":{"System.Title":"Finished","System.State":"Done"}},{"id":3,"fields":{"System.Title":"Claimed","System.State":"New","System.AssignedTo":{"displayName":"rev"}}},{"id":4,"fields":{"System.Title":"Committed","System.State":"Committed"}},{"id":5,"fields":{"System.Title":"Import","System.State":"Approved"}}]}`
 const adoGUID = "12345678-1234-1234-1234-123456789abc"
+const adoSavedQuery = `{"id":"12345678-1234-1234-1234-123456789abc","isFolder":false,"wiql":"SELECT [System.Id] FROM WorkItems"}`
 
 func adoArgs() []string {
 	return []string{"ado", "items", "--org", "https://dev.azure.com/example/", "--project", "acme", "--query", adoGUID, "--owner", "pat"}
@@ -26,18 +27,74 @@ func adoArgs() []string {
 
 func TestADOItemsInstance(t *testing.T) {
 	az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[7] == "queries" {
+			return []byte(adoSavedQuery), nil
+		}
 		if args[7] == "wiql" {
 			return []byte(`{"queryResultType":"workItem","workItems":[{"id":12}]}`), nil
 		}
 		return []byte(`{"count":1,"value":[{"id":12,"fields":{"System.Title":"Export","System.State":"Committed","System.AssignedTo":{"uniqueName":"pat@example.com"},"System.Tags":"metronome:claimed:laptop-a"}}]}`), nil
 	}}
-	var out, notes bytes.Buffer
-	args := append(adoArgs(), "--instance", "laptop-a")
-	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Boards: az}); code != 0 || strings.Contains(out.String(), "claimed_by") || !strings.Contains(out.String(), "AB#12") {
-		t.Fatal(code, out.String(), notes.String())
+	for _, test := range []struct {
+		flags []string
+		code  int
+		want  string
+	}{
+		{[]string{"--instance", "laptop-a", "--assignee", "PAT@example.com"}, 0, "pat"},
+		{[]string{"--instance", "laptop-a", "--assignee", "bot@example.com"}, 0, "pat@example.com"},
+		{[]string{"--instance", "laptop-a"}, 1, "AB#12 has this instance's claim and an Assigned To; pass --assignee"},
+		{[]string{"--assignee", "pat@example.com"}, 2, "--assignee requires --instance"},
+		{[]string{"--instance", "A"}, 2, "--instance must be a lowercase instance name"},
+	} {
+		var out, notes bytes.Buffer
+		if code := cli.RunWithDeps(t.Context(), append(adoArgs(), test.flags...), &out, &notes, cli.Deps{Boards: az}); code != test.code {
+			t.Fatal(test.flags, code, out.String(), notes.String())
+		}
+		if test.code != 0 {
+			if out.Len() != 0 || !strings.Contains(notes.String(), test.want) {
+				t.Fatal(out.String(), notes.String())
+			}
+			continue
+		}
+		var req api.BacklogRequest
+		if err := json.Unmarshal(out.Bytes(), &req); err != nil || len(req.Items) != 1 {
+			t.Fatal(out.String(), err)
+		}
+		if item := req.Items[0]; item.Ref != "AB#12" || item.ClaimedBy != "" || item.Owner != test.want || item.OwnerDefaulted != (test.want == "pat") {
+			t.Fatal(item)
+		}
 	}
-	if code := cli.RunWithDeps(t.Context(), append(adoArgs(), "--instance", "A"), &out, &notes, cli.Deps{Boards: az}); code != 2 {
-		t.Fatal(code, notes.String())
+}
+
+func TestADOItemsRejectsMixedProjectsForBuiltIn(t *testing.T) {
+	az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		switch args[7] {
+		case "queries":
+			return []byte(adoSavedQuery), nil
+		case "wiql":
+			return []byte(`{"queryResultType":"workItem","workItems":[{"id":1},{"id":2}]}`), nil
+		case "workitemsbatch":
+			return []byte(`{"count":2,"value":[{"id":1,"fields":{"System.Title":"Export","System.State":"New","System.TeamProject":"Team"}},{"id":2,"fields":{"System.Title":"Import","System.State":"New","System.TeamProject":"Other"}}]}`), nil
+		default:
+			t.Fatalf("unexpected az call: %q", args)
+			return nil, nil
+		}
+	}}
+	args := adoArgs()
+	args[5] = "Team"
+	var out, notes bytes.Buffer
+	t.Setenv("METRONOME_INTAKE_PROVIDER", "ado")
+	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Boards: az}); code == 0 || out.Len() != 0 || !strings.Contains(notes.String(), "outside the selected project") {
+		t.Fatalf("built-in exit %d, stdout %q, stderr %q", code, out.String(), notes.String())
+	}
+	notes.Reset()
+	t.Setenv("METRONOME_INTAKE_PROVIDER", "")
+	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Boards: az}); code != 0 {
+		t.Fatalf("standalone exit %d, stderr %q", code, notes.String())
+	}
+	var request api.IntakeRequest
+	if err := json.Unmarshal(out.Bytes(), &request); err != nil || request.Items == nil || len(*request.Items) != 2 || (*request.Items)[0].Ref != "AB#1" || (*request.Items)[1].Ref != "AB#2" {
+		t.Fatalf("standalone output %q: %v", out.String(), err)
 	}
 }
 
@@ -116,8 +173,14 @@ func TestADOItemsFailuresAndEmpty(t *testing.T) {
 				if test.fail {
 					return nil, errors.New("az denied")
 				}
+				if args[7] == "queries" {
+					if !slices.Contains(args, "query="+adoGUID) || !slices.Contains(args, "GET") {
+						t.Fatal(args)
+					}
+					return []byte(adoSavedQuery), nil
+				}
 				if args[7] == "wiql" {
-					if !slices.Contains(args, "id="+adoGUID) || !slices.Contains(args, "GET") {
+					if !slices.Contains(args, "POST") {
 						t.Fatal(args)
 					}
 					return []byte(test.data), nil
@@ -152,7 +215,7 @@ func TestADOItemsUsage(t *testing.T) {
 func TestADOItemsRunsAZFromPath(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "az")
-	text := "#!/bin/sh\ncase \"$8\" in\nwiql) printf '%s\\n' '" + adoQuery + "';;\nworkitemsbatch) printf '%s\\n' '" + adoBatch + "';;\n*) exit 1;;\nesac\n"
+	text := "#!/bin/sh\ncase \"$8\" in\nqueries) printf '%s\\n' '" + adoSavedQuery + "';;\nwiql) printf '%s\\n' '" + adoQuery + "';;\nworkitemsbatch) printf '%s\\n' '" + adoBatch + "';;\n*) exit 1;;\nesac\n"
 	if err := os.WriteFile(script, []byte(text), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -168,5 +231,57 @@ func TestADOItemsRunsAZFromPath(t *testing.T) {
 	stderr.Reset()
 	if code := cli.Run(context.Background(), adoArgs(), &out, &stderr); code != 1 || out.Len() != 0 || strings.Contains(stderr.String(), "permission denied") || !strings.Contains(stderr.String(), "exit status 1") {
 		t.Fatal(code, out.String(), stderr.String())
+	}
+}
+
+func TestADOItemsIgnoredJSON(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+			switch args[7] {
+			case "queries":
+				return []byte(adoSavedQuery), nil
+			case "wiql":
+				return []byte(`{"queryResultType":"workItem","workItems":[{"id":1},{"id":2}]}`), nil
+			default:
+				tags := ""
+				if marked {
+					tags = "metronome:slice-retired:other:I2.1"
+				}
+				return []byte(`{"count":2,"value":[{"id":1,"fields":{"System.Title":"Parent","System.State":"New","System.WorkItemType":"Feature"}},{"id":2,"fields":{"System.Title":"Child","System.State":"New","System.WorkItemType":"Product Backlog Item","System.Tags":"` + tags + `"}}]}`), nil
+			}
+		}}
+		var out, notes bytes.Buffer
+		if code := cli.RunWithDeps(t.Context(), adoArgs(), &out, &notes, cli.Deps{Boards: az}); code != 0 {
+			t.Fatal(code, notes.String())
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(out.Bytes(), &fields); err != nil {
+			t.Fatal(err)
+		}
+		_, present := fields["ignored"]
+		if present != marked {
+			t.Fatal(out.String())
+		}
+		var req api.IntakeRequest
+		if err := json.Unmarshal(out.Bytes(), &req); err != nil {
+			t.Fatal(err)
+		}
+		count := 2
+		if marked {
+			count = 1
+			if !slices.Equal(req.Ignored, []string{"AB#2"}) || !strings.Contains(notes.String(), "AB#2 carries a slice marker") {
+				t.Fatal(out.String(), notes.String())
+			}
+		}
+		if req.Items == nil || len(*req.Items) != count {
+			t.Fatal(out.String())
+		}
+		// The exact producer output is accepted by the command and API consumers.
+		e := newEnv(t)
+		source := e.file("ado-source.json", req)
+		e.ok("pat", "intake", "--workstream", "default", "--", "cat", source)
+		if len(e.board().Items) != count {
+			t.Fatal(e.board().Items)
+		}
 	}
 }

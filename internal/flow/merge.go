@@ -4,45 +4,134 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 const (
 	EvWorkstreamMergeSet            = "workstream_merge_set"
 	EvBranchUpdateRequested         = "branch_update_requested"
+	EvBranchUpdateRefused           = "branch_update_refused"
 	EvChecksRerunRequested          = "checks_rerun_requested"
 	EvPRReworkRequested             = "pr_rework_requested"
 	ResumeConflictsWithBase         = "conflicts_with_base"
 	ResumeBehindBase                = "behind_base"
 	ResumeBranchUpdateFailed        = "branch_update_failed"
 	ResumeChecksFailedAfterApproval = "checks_failed_after_approval"
+	defaultMergeHoldTimeout         = 4 * time.Hour
 )
 
 type MergeSettings struct {
-	OnConflict         string `json:"on_conflict"`
-	OnBehind           string `json:"on_behind"`
-	OnRedAfterApproval string `json:"on_red_after_approval"`
+	AutoTiers          []int    `json:"auto_tiers"`
+	Approvers          []string `json:"approvers"`
+	AutoMergeDelay     string   `json:"auto_merge_delay"`
+	OnConflict         string   `json:"on_conflict"`
+	OnBehind           string   `json:"on_behind"`
+	OnRedAfterApproval string   `json:"on_red_after_approval"`
+	UpdateBehind       string   `json:"update_behind"`
+	LandOlderFirst     bool     `json:"land_older_first"`
+	HoldTimeout        string   `json:"hold_timeout"`
 }
 
 func DefaultMergeSettings() MergeSettings {
-	return MergeSettings{"rework", "update", "rerun_then_rework"}
+	return MergeSettings{AutoTiers: []int{}, Approvers: []string{}, AutoMergeDelay: "10m0s", OnConflict: "rework", OnBehind: "update", OnRedAfterApproval: "rerun_then_rework", UpdateBehind: "approved", HoldTimeout: defaultMergeHoldTimeout.String()}
+}
+
+func (s MergeSettings) HoldTimeoutDuration() time.Duration {
+	if s.HoldTimeout == "" {
+		return defaultMergeHoldTimeout
+	}
+	duration, _ := time.ParseDuration(s.HoldTimeout)
+	return duration
+}
+
+func (s MergeSettings) Normalized() MergeSettings {
+	defaults := DefaultMergeSettings()
+	if s.AutoTiers == nil {
+		s.AutoTiers = []int{}
+	}
+	if s.Approvers == nil {
+		s.Approvers = []string{}
+	}
+	if s.OnConflict == "" {
+		s.OnConflict = defaults.OnConflict
+	}
+	if s.OnBehind == "" {
+		s.OnBehind = defaults.OnBehind
+	}
+	if s.OnRedAfterApproval == "" {
+		s.OnRedAfterApproval = defaults.OnRedAfterApproval
+	}
+	if s.UpdateBehind == "" {
+		s.UpdateBehind = defaults.UpdateBehind
+	}
+	if s.HoldTimeout == "" {
+		s.HoldTimeout = defaults.HoldTimeout
+	}
+	if s.AutoMergeDelay == "" {
+		s.AutoMergeDelay = defaults.AutoMergeDelay
+	}
+	return s.clone()
 }
 
 func (ws Workstream) MergeSettings() MergeSettings {
-	if ws.Merge == nil {
-		return DefaultMergeSettings()
-	}
-	return *ws.Merge
+	return resolveSettings(mergeFields, DefaultMergeSettings(), ws.settingDefaults().Merge, ws.OwnMerge).clone()
 }
 
 type PartialMergeSettings struct {
-	OnConflict         *string `json:"on_conflict,omitempty"`
-	OnBehind           *string `json:"on_behind,omitempty"`
-	OnRedAfterApproval *string `json:"on_red_after_approval,omitempty"`
+	AutoTiers          *[]int    `json:"auto_tiers,omitempty"`
+	Approvers          *[]string `json:"approvers,omitempty"`
+	AutoMergeDelay     *string   `json:"auto_merge_delay,omitempty"`
+	OnConflict         *string   `json:"on_conflict,omitempty"`
+	OnBehind           *string   `json:"on_behind,omitempty"`
+	OnRedAfterApproval *string   `json:"on_red_after_approval,omitempty"`
+	UpdateBehind       *string   `json:"update_behind,omitempty"`
+	LandOlderFirst     *bool     `json:"land_older_first,omitempty"`
+	HoldTimeout        *string   `json:"hold_timeout,omitempty"`
 }
 
 func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, error) {
+	issues := &validation.Issues{}
+	result := p.MergeWith(settings, issues, "")
+	return result, issues.First()
+}
+
+func (p PartialMergeSettings) MergeWith(settings MergeSettings, issues *validation.Issues, path string) MergeSettings {
+	settings = settings.clone()
+	if p.AutoTiers != nil {
+		tiers := slices.Clone(*p.AutoTiers)
+		if tiers == nil {
+			tiers = []int{}
+		}
+		for i, tier := range tiers {
+			if tier < 0 || tier > 3 {
+				if issues.Add(validation.Path(validation.Path(path, "auto_tiers"), i), fail(CodeInvalid, "auto_tiers must contain tiers 0..3")) {
+					return settings
+				}
+			}
+		}
+		slices.Sort(tiers)
+		settings.AutoTiers = slices.Compact(tiers)
+	}
+	if p.Approvers != nil {
+		settings.Approvers = normalizeLogins(*p.Approvers, true, issues.Scope(validation.Path(path, "approvers"), ""), true)
+		if issues.Stopped() {
+			return settings
+		}
+	}
+	if p.AutoMergeDelay != nil {
+		duration, err := time.ParseDuration(*p.AutoMergeDelay)
+		if err != nil || duration < time.Second || duration > 168*time.Hour || duration%time.Second != 0 {
+			if issues.Add(validation.Path(path, "auto_merge_delay"), fail(CodeInvalid, "invalid auto_merge_delay: must be a whole-second duration from 1s to 168h")) {
+				return settings
+			}
+		} else {
+			settings.AutoMergeDelay = duration.String()
+		}
+	}
 	if p.OnConflict != nil {
 		settings.OnConflict = *p.OnConflict
 	}
@@ -52,35 +141,63 @@ func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, erro
 	if p.OnRedAfterApproval != nil {
 		settings.OnRedAfterApproval = *p.OnRedAfterApproval
 	}
+	if p.UpdateBehind != nil {
+		settings.UpdateBehind = *p.UpdateBehind
+	}
+	if p.LandOlderFirst != nil {
+		settings.LandOlderFirst = *p.LandOlderFirst
+	}
+	if p.HoldTimeout != nil {
+		duration, err := time.ParseDuration(*p.HoldTimeout)
+		if err != nil || duration <= 0 || duration > 7*24*time.Hour || duration%time.Second != 0 {
+			if issues.Add(validation.Path(path, "hold_timeout"), fail(CodeInvalid, "invalid hold_timeout: must be a whole-second duration from 1s to 168h")) {
+				return settings
+			}
+		} else {
+			settings.HoldTimeout = duration.String()
+		}
+	}
 	if settings.OnConflict != "rework" && settings.OnConflict != "ignore" {
-		return settings, fail(CodeInvalid, "invalid on_conflict")
+		if issues.Add(validation.Path(path, "on_conflict"), fail(CodeInvalid, "invalid on_conflict")) {
+			return settings
+		}
 	}
 	if settings.OnBehind != "update" && settings.OnBehind != "rework" && settings.OnBehind != "ignore" {
-		return settings, fail(CodeInvalid, "invalid on_behind")
+		if issues.Add(validation.Path(path, "on_behind"), fail(CodeInvalid, "invalid on_behind")) {
+			return settings
+		}
 	}
 	if settings.OnRedAfterApproval != "rerun_then_rework" && settings.OnRedAfterApproval != "rework" {
-		return settings, fail(CodeInvalid, "invalid on_red_after_approval")
+		if issues.Add(validation.Path(path, "on_red_after_approval"), fail(CodeInvalid, "invalid on_red_after_approval")) {
+			return settings
+		}
 	}
-	return settings, nil
+	if settings.UpdateBehind != "approved" && settings.UpdateBehind != "always" {
+		if issues.Add(validation.Path(path, "update_behind"), fail(CodeInvalid, "invalid update_behind")) {
+			return settings
+		}
+	}
+	return settings
 }
 
 type mergeSettingsSet struct {
+	Own        *[]string     `json:"own,omitempty"`
 	Workstream string        `json:"workstream"`
 	Settings   MergeSettings `json:"settings"`
 }
 
 func (e *Engine) SetMergeSettings(ctx context.Context, actor, requestID, workstream string, partial PartialMergeSettings) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
-		ws := d.s.Workstreams[workstream]
-		if ws == nil {
-			return errUnknown("workstream", workstream)
-		}
-		settings, err := partial.Merge(ws.MergeSettings())
+	return e.manage(ctx, actor, requestID, workstream, func(d *decider, ws *Workstream) error {
+		before := ws.MergeSettings()
+		settings, err := partial.Merge(before)
 		if err != nil {
 			return err
 		}
-		if settings != ws.MergeSettings() {
-			d.emit(EvWorkstreamMergeSet, mergeSettingsSet{workstream, settings})
+		if own, changed := settingsUpdate(mergeFields, ws.OwnMerge, partial, before, settings); changed {
+			d.emit(EvWorkstreamMergeSet, mergeSettingsSet{Workstream: workstream, Settings: settings, Own: own})
+			if before.LandOlderFirst && !settings.LandOlderFirst {
+				d.liftWorkstreamMergeHolds(workstream)
+			}
 		}
 		return nil
 	})
@@ -88,16 +205,25 @@ func (e *Engine) SetMergeSettings(ctx context.Context, actor, requestID, workstr
 
 type HeadAttempt struct {
 	HeadSHA  string    `json:"head_sha"`
+	BaseSHA  string    `json:"base_sha,omitempty"`
+	Seq      int       `json:"seq,omitempty"`
+	Refused  bool      `json:"refused,omitempty"`
+	Resolved bool      `json:"resolved,omitempty"`
+	Detail   string    `json:"detail,omitempty"`
 	At       time.Time `json:"at"`
 	FailedAt time.Time `json:"failed_at,omitzero"`
 }
 
 type mergeRequest struct {
-	SliceID  string    `json:"slice_id"`
-	HeadSHA  string    `json:"head_sha"`
-	FailedAt time.Time `json:"failed_at,omitzero"`
-	Reason   string    `json:"reason,omitempty"`
-	Detail   string    `json:"detail,omitempty"`
+	SliceID    string    `json:"slice_id"`
+	HeadSHA    string    `json:"head_sha"`
+	FailedAt   time.Time `json:"failed_at,omitzero"`
+	Reason     string    `json:"reason,omitempty"`
+	Detail     string    `json:"detail,omitempty"`
+	BaseSHA    string    `json:"base_sha,omitempty"`
+	Attempt    int       `json:"attempt,omitempty"`
+	Permission bool      `json:"permission,omitempty"`
+	TimedOut   bool      `json:"timed_out,omitempty"`
 }
 
 func (d *decider) mergeHead(sliceID, headSHA string) (*Slice, error) {
@@ -111,18 +237,31 @@ func (d *decider) mergeHead(sliceID, headSHA string) (*Slice, error) {
 	return sl, nil
 }
 
-func (e *Engine) BranchUpdateRequested(ctx context.Context, actor, requestID, sliceID, headSHA string) (Result, error) {
+func (e *Engine) BranchUpdateRequested(ctx context.Context, actor, requestID, sliceID, headSHA, baseSHA string, attempt int) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.mergeHead(sliceID, headSHA)
 		if err != nil {
 			return err
 		}
-		if sl.BranchUpdate != nil && sl.BranchUpdate.HeadSHA == headSHA {
-			return fail(CodeConflict, "already attempted at this head")
+		if d.s.Workstreams[sl.Workstream].MergeSettings().UpdateBehind == "approved" && sl.Status != SliceApproved {
+			return fail(CodeConflict, "branch updates wait for approval")
 		}
-		d.emit(EvBranchUpdateRequested, mergeRequest{SliceID: sliceID, HeadSHA: headSHA})
+		if attempt < 0 || (attempt == 0 && baseSHA != "") {
+			return fail(CodeInvalid, "invalid branch-update attempt")
+		}
+		if (attempt > 0 && attempt != sl.BranchUpdates+1) || (attempt == 0 && sl.BranchUpdates > 0) {
+			return fail(CodeConflict, "stale branch-update attempt")
+		}
+		if sl.BranchUpdate.MatchesUpdate(headSHA, baseSHA) {
+			return fail(CodeConflict, "already attempted at this head and observed base")
+		}
+		d.emit(EvBranchUpdateRequested, mergeRequest{SliceID: sliceID, HeadSHA: headSHA, BaseSHA: baseSHA, Attempt: attempt})
 		return nil
 	})
+}
+
+func (a *HeadAttempt) MatchesUpdate(head, base string) bool {
+	return a != nil && a.HeadSHA == head && (base == "" || a.BaseSHA == base || (a.BaseSHA == "" && !a.Refused && !a.Resolved))
 }
 
 func approvedFailure(sl *Slice) bool {
@@ -150,7 +289,14 @@ func baseRework(reason string) bool {
 	return reason == ResumeConflictsWithBase || reason == ResumeBehindBase || reason == ResumeBranchUpdateFailed
 }
 
-func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSHA, reason, detail string) (Result, error) {
+type ReworkOutcome struct {
+	BaseSHA    string
+	Attempt    int
+	Permission bool
+	TimedOut   bool
+}
+
+func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSHA, reason, detail string, outcome ReworkOutcome) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.mergeHead(sliceID, headSHA)
 		if err != nil {
@@ -159,32 +305,67 @@ func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSH
 		if !baseRework(reason) && reason != ResumeChecksFailedAfterApproval {
 			return fail(CodeInvalid, "invalid PR rework reason")
 		}
+		if (outcome != (ReworkOutcome{}) && reason != ResumeBranchUpdateFailed) || outcome.Attempt < 0 ||
+			(outcome.Attempt == 0 && (outcome.Permission || outcome.BaseSHA != "")) || (outcome.Permission && outcome.TimedOut) {
+			return fail(CodeInvalid, "invalid branch-update outcome")
+		}
+		if reason == ResumeBranchUpdateFailed {
+			attempt := sl.BranchUpdate
+			bound := attempt != nil && attempt.Seq == outcome.Attempt && attempt.HeadSHA == headSHA && attempt.BaseSHA == outcome.BaseSHA
+			requiresBinding := outcome.Attempt > 0 || sl.BranchUpdates > 0 || outcome.TimedOut
+			if (requiresBinding && (!bound || attempt.Refused)) || (bound && attempt.Resolved) {
+				return fail(CodeConflict, "branch-update attempt %d is superseded", outcome.Attempt)
+			}
+		}
 		if reason == ResumeChecksFailedAfterApproval && !approvedFailure(sl) {
 			return fail(CodeConflict, "head is not approved with failing checks")
 		}
 		if err := ValidateReplyNotes([]ReviewReply{{Note: detail}}); err != nil {
 			return err
 		}
+		request := mergeRequest{SliceID: sliceID, HeadSHA: headSHA, Reason: reason, Detail: detail,
+			BaseSHA: outcome.BaseSHA, Attempt: outcome.Attempt, Permission: outcome.Permission, TimedOut: outcome.TimedOut}
+		baseCapped := outcome.BaseSHA != "" && slices.Contains(sl.PermissionReworkBases, outcome.BaseSHA)
+		if (outcome.Permission && outcome.BaseSHA == "") || (baseCapped && (outcome.Permission || outcome.TimedOut)) {
+			d.emit(EvBranchUpdateRefused, request)
+			return nil
+		}
 		if sl.Status == SliceApproved {
 			d.withdrawApproval(sl, headSHA)
 		}
-		d.emit(EvPRReworkRequested, mergeRequest{SliceID: sliceID, HeadSHA: headSHA, Reason: reason, Detail: detail})
+		d.closeReviewAsks(sl.ID, reason)
+		d.closeReplyAsks(sl.ID, reason)
+		d.emit(EvPRReworkRequested, request)
 		return nil
 	})
 }
 
 func (e *Engine) MergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, link string, ready bool, reason string) (Result, error) {
+	return e.mergeReadiness(ctx, actor, requestID, sliceID, repo, number, headSHA, link, ready, reason, "")
+}
+
+func (e *Engine) WithdrawMergeAsk(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, askID, reason string) (Result, error) {
+	return e.mergeReadiness(ctx, actor, requestID, sliceID, repo, number, headSHA, "", false, reason, askID)
+}
+
+func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, link string, ready bool, reason, askID string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl := d.s.Slices[sliceID]
 		if sl == nil {
 			return errUnknown("slice", sliceID)
 		}
 		it := d.s.Items[sl.ItemID]
+		open := d.s.lastAsk(sl.ID, AskMerge)
+		if askID != "" && (sl.PR == nil || sl.PR.HeadSHA != headSHA || open == nil || open.Closed || open.ID != askID) {
+			return nil
+		}
 		sub := Subject{Kind: SubjectSlice, ID: sl.ID}
-		if sl.Status == SliceMerged || it.Status == ItemDropped || (sl.Status == SliceQueued && sl.Front) {
+		if sl.Status == SliceMerged || sl.Status == SliceDropped || it.Status == ItemDropped || (sl.Status == SliceQueued && sl.Front) {
 			switch {
 			case sl.Status == SliceMerged:
 				reason = "PR merged"
+			case sl.Status == SliceDropped:
+				reason = "slice dropped"
 			case it.Status == ItemDropped:
 				reason = "item dropped"
 			default:
@@ -196,7 +377,6 @@ func (e *Engine) MergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 		if sl.PR == nil || sl.PR.Repo != repo || sl.PR.Number != number {
 			return fail(CodeConflict, "PR %s#%d is not the recorded PR for slice %s", repo, number, sliceID)
 		}
-		open := d.s.lastMergeAsk(sl.ID)
 		if ready {
 			reason = d.mergeReadinessBlocker(sl, it, headSHA)
 			if reason == "" {
@@ -237,17 +417,21 @@ func mergePRLink(link, base, repo string, number int) string {
 
 func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) string {
 	switch {
+	case sl.MergeHold != nil:
+		return sl.MergeHold.Status()
+	case sl.mergeHoldPending():
+		return "merge hold awaiting blocker recheck"
 	case sl.Status != SliceApproved || headSHA == "" || sl.PR.HeadSHA != headSHA || sl.PR.ApprovedSHA != headSHA:
 		return "no longer ready: the current head is not approved"
 	case !sl.PR.ChecksRecorded || !sl.PR.ChecksGreen:
 		return "no longer ready: checks are not green"
 	}
 	for _, id := range it.Slices {
-		if status := d.s.Slices[id].Status; status != SliceApproved && status != SliceMerged {
+		if status := d.s.Slices[id].Status; status != SliceApproved && status != SliceMerged && status != SliceDropped {
 			return "no longer ready: not every slice of the item is approved"
 		}
 	}
-	if it.Status == ItemAwaitingRelease || (it.needsRelease() && (it.Status != ItemReleasing || !it.HoldsRelease)) {
+	if it.Status == ItemAwaitingRelease || (it.Status == ItemReleasing && !it.HoldsRelease) {
 		return "no longer ready: waiting for a release slot"
 	}
 	return ""
@@ -266,4 +450,72 @@ func (d *decider) withdrawApproval(sl *Slice, headSHA string) {
 	if releasing {
 		d.fillReleaseSlot(sl.Workstream)
 	}
+}
+
+func (s MergeSettings) clone() MergeSettings {
+	s.AutoTiers = slices.Clone(s.AutoTiers)
+	s.Approvers = slices.Clone(s.Approvers)
+	return s
+}
+
+func (s MergeSettings) ApproverMatches(login string) bool {
+	return slices.Contains(s.Approvers, NormalizeBotLogin(login))
+}
+
+func (s MergeSettings) AutoTierAllowed(tier int) bool {
+	return slices.Contains(s.AutoTiers, tier)
+}
+
+// ApprovalKind evaluates evidence without granting delegation on an unconfirmed tier.
+// An empty kind is legacy, unverified evidence; allowed distinguishes it from refusal.
+func (s MergeSettings) ApprovalKind(it Item, review ReviewSettings, approvers []string, login, authorType string, canWrite bool) (kind string, allowed bool) {
+	if len(approvers) > 0 && !slices.Contains(approvers, login) {
+		return "", false
+	}
+	listed := s.ApproverMatches(login)
+	delegate := listed && it.PlanConfirmedTier && s.AutoTierAllowed(it.ConfirmedTier)
+	if review.CanApprove(login) && authorType == "User" && canWrite {
+		return "human", true
+	}
+	if delegate {
+		return "delegate", true
+	}
+	if listed || !review.CanApprove(login) {
+		return "", false
+	}
+	return "", true
+}
+
+// ClearConflictRework records a fix outside a run without asserting checks or review readiness.
+func (e *Engine) ClearConflictRework(ctx context.Context, actor, requestID, sliceID, repo string, number int, expectedHeadSHA, headSHA, by string) (Result, error) {
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		sl, err := d.sliceWithPR(sliceID)
+		if err != nil {
+			return err
+		}
+		if repo == "" || number <= 0 || expectedHeadSHA == "" || headSHA == "" {
+			return fail(CodeInvalid, "a conflict fix needs a repo, a number, an expected prior head SHA and a head SHA")
+		}
+		if (sl.Status != SliceQueued && sl.Status != SliceStalled) || !sl.Rework || sl.ReworkReason != ResumeConflictsWithBase {
+			return fail(CodeConflict, "slice %s is not waiting for conflicts_with_base rework (queued or stalled)", sl.ID)
+		}
+		if repo != sl.PR.Repo || number != sl.PR.Number {
+			return fail(CodeConflict, "only the recorded PR can clear conflict rework for slice %s", sl.ID)
+		}
+		if expectedHeadSHA != sl.PR.HeadSHA {
+			return fail(CodeConflict, "expected prior head %s but the PR head is %s", expectedHeadSHA, sl.PR.HeadSHA)
+		}
+		conflictHead := sl.FailedHead
+		if conflictHead == "" {
+			conflictHead = sl.PR.HeadSHA
+		}
+		if headSHA == conflictHead {
+			return fail(CodeConflict, "the head %s is the one sent back for conflict rework", headSHA)
+		}
+		if headSHA != sl.PR.HeadSHA {
+			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
+		}
+		d.emit(EvReworkCleared, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, By: by})
+		return nil
+	})
 }

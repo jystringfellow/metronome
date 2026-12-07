@@ -1,9 +1,13 @@
 package cli
 
 import (
+	"os"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 var (
@@ -13,11 +17,67 @@ var (
 
 const minSecretLength = 8
 
+func globalEnvSecret(value string) bool {
+	return len(value) >= minSecretLength && strings.TrimSpace(value) != ""
+}
+
+func (a *app) takeSlackTokens() (bot, application string, err error) {
+	bot, application = a.redactSlackTokens(os.Getenv)
+	botErr := os.Unsetenv(processenv.SlackBotToken)
+	appErr := os.Unsetenv(processenv.SlackAppToken)
+	if botErr != nil {
+		return "", "", botErr
+	}
+	return bot, application, appErr
+}
+
+func (a *app) serveSlackTokens() (string, string) {
+	return a.redactSlackTokens(a.serveGetenv)
+}
+
+func (a *app) redactSlackTokens(getenv func(string) string) (string, string) {
+	a.envSecrets = a.environmentSecrets()
+	read := func(name string) string {
+		value := getenv(name)
+		if strings.TrimSpace(value) == "" {
+			return ""
+		}
+		a.envSecrets = append(a.envSecrets, value)
+		return value
+	}
+	bot, application := read(processenv.SlackBotToken), read(processenv.SlackAppToken)
+	sortSecrets(a.envSecrets)
+	return bot, application
+}
+
+func (a *app) captureNotionTokens(profiles []instance.Connector, getenv func(string) string, connectorSecrets *[]string) map[string]string {
+	tokens := map[string]string{}
+	for _, profile := range profiles {
+		if profile.Kind != "notion" {
+			continue
+		}
+		name := profile.TokenEnv
+		if _, seen := tokens[name]; seen {
+			continue
+		}
+		value := getenv(name)
+		tokens[name] = value
+		if strings.TrimSpace(value) != "" {
+			*connectorSecrets = append(*connectorSecrets, value)
+		}
+		if globalEnvSecret(value) {
+			a.envSecrets = append(a.envSecrets, value)
+		}
+	}
+	sortSecrets(a.envSecrets)
+	return tokens
+}
+
 func environmentSecrets(environ []string) []string {
 	secrets := []string{}
 	for _, entry := range environ {
 		name, secret, ok := strings.Cut(entry, "=")
-		if !ok || len(secret) < minSecretLength || !secretEnvName.MatchString(name) {
+		if !ok || !secretEnvName.MatchString(name) || !globalEnvSecret(secret) {
 			continue
 		}
 		secrets = append(secrets, secret)
@@ -27,15 +87,23 @@ func environmentSecrets(environ []string) []string {
 			}
 		}
 	}
-	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	sortSecrets(secrets)
 	return secrets
 }
 
+func sortSecrets(secrets []string) {
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+}
+
 func redactSecrets(value string, secrets []string) string {
+	var replacements []string
 	for _, secret := range secrets {
-		if strings.Contains(value, secret) {
-			value = strings.ReplaceAll(value, secret, "[redacted]")
+		if secret != "" && strings.Contains(value, secret) {
+			replacements = append(replacements, secret, "[redacted]")
 		}
+	}
+	if len(replacements) != 0 {
+		value = strings.NewReplacer(replacements...).Replace(value)
 	}
 	if strings.Contains(value, "://") {
 		value = urlPassword.ReplaceAllString(value, "${1}[redacted]@")

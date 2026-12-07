@@ -26,14 +26,23 @@ metronome serve --config instance.json
 
 Alternatively, have your secret store set `METRONOME_GITHUB_APP_PRIVATE_KEY` in the service environment
 instead of setting the file variable. Do not print the key or put its contents in a command or values file.
-For Helm, use `extraEnv` for the App ID and `secretEnv` for the key contents, or mount an existing Secret
-through `extraVolumes` and `extraVolumeMounts` and set the file variable.
+Prefer a file for containers so the key is not in PID 1's environment. The native key path still works,
+including with `serve --secret-files-only`. You can also declare `--secret-file METRONOME_GITHUB_APP_PRIVATE_KEY`
+to read the same path through serve's bounded startup reader; unset the direct key variable entirely.
+Neither form passes the key to children. Restart `serve` after rotating the file.
 
-Metronome validates configuration before serving and mints an installation token on demand. Installation
-tokens normally last an hour; Metronome refreshes about ten minutes early (half the lifetime for shorter
-tokens). Transient request failures are retried with backoff. A still-valid cached token with more than a
-minute remaining can be used if refreshing fails. With an App, `gh`, intake, manager and publisher commands receive
-the current token through `GH_TOKEN`, replacing inherited GitHub tokens, and never receive App key settings.
+`serve` captures the App ID, installation ID and key or key-file setting, plus all four ambient GitHub
+token variables, before replacing its startup environment. Use the protected key file to avoid carrying
+the key contents in the 64 KiB handoff or retaining them in a container's PID 1 environment. See
+[startup secret handling](operations.md#startup-secret-handling) for failure messages and limitations.
+
+Metronome validates configuration before serving and mints installation tokens on demand. It caches and
+refreshes the full and read-only tokens independently for each installation. Tokens normally last an hour;
+Metronome refreshes about ten minutes early (half the lifetime for shorter tokens). Transient request failures
+are retried with backoff. If refreshing fails, only a cached token of the same kind with more than a minute
+remaining can be used. Metronome's own `gh` calls use the full installation grant; intake, manager and
+publisher children default to read-only, with the publisher exception below. They receive the selected token
+through `GH_TOKEN`, replacing inherited GitHub tokens, and never receive App key settings.
 Manager children also receive the same installation token as `GITHUB_TOKEN`.
 Runner commands do not receive App settings. With no App configured, existing `gh` authentication works
 as before. Token endpoint failures only report safe categories and HTTP statuses; known issued tokens and
@@ -45,11 +54,15 @@ recognizable token formats are still redacted from diagnostics. Commands must ne
 
 By default Metronome discovers installations with the App JWT, looking up the repository installation or,
 for a Project owner, the organisation installation followed by the user installation on HTTP 404. Successful
-lookups are cached by case-insensitive owner; tokens and refreshes are cached separately by installation ID.
+lookups are cached by case-insensitive owner.
 A missing installation lookup is remembered for five minutes for that repository or owner. A successful
-owner lookup supersedes earlier missing entries. If minting returns 404, Metronome forgets the installation
-and tries discovery again once. A repository without an installation is reported by name once per poll
-round; other repositories continue. A round with errors is still reported as incomplete.
+owner lookup supersedes earlier missing entries. If the installation GET used for a read-only refresh or any
+token mint returns 404, Metronome evicts both token kinds for the installation, clears the resolving owner
+lookup, and tries discovery again once. Neither kind can reuse a token cached before that 404. A mint already
+in flight may still return a newly minted token, and tokens already passed to children are not revoked.
+In limit mode a 404 is an ordinary refresh failure and may use the same-kind fallback. A repository
+without an installation is reported by name once per poll round; other repositories continue. A round
+with errors is still reported as incomplete.
 For an installation limited to selected repositories, an uncovered repository is reported as not installed
 until another repository has cached the owner's installation, after which it fails in `gh` as an ordinary per-slice error.
 
@@ -66,7 +79,10 @@ Azure DevOps or another HTTP source, runs without a GitHub token: the App settin
 fails with its own authentication error. Without an explicit owner, conflicting owners fail
 the round before the child starts. Split commands that need multiple owners;
 a child cannot use multiple installations, including for a Project with issues outside its installation.
-Limit mode and authentication without an App do not require an owner.
+Setting `github_permissions` does not supply an owner. In discovery mode, a stored registered intake
+command gets no GitHub token unless it sets `github_owner` or names an owner in its arguments.
+In limit mode it gets the configured installation's token even without an owner. Authentication without
+an App does not require an owner.
 
 For GitHub Enterprise Server, configure `METRONOME_GITHUB_API_URL=https://github.example.com/api/v3`
 and `GH_HOST=github.example.com`. Metronome also sets `GH_ENTERPRISE_TOKEN` for non-public API hosts;
@@ -78,33 +94,60 @@ Grant the union of the applicable permissions, restricted to the repositories th
 The following permissions are inferred from the API operations used by Metronome; live permission checks
 are still unverified.
 
+Read-only tokens request Contents, Pull requests, Issues, Checks, Actions, Metadata and organisation Projects
+(`organization_projects`) at read, intersected with the installation's grant on each refresh. Metronome
+rejects tokens whose response does not confirm read-only permissions from that set. It never retries a
+scoped mint as a full mint. Read-only minting requires `target_type` to be `Organization` or `User`; other
+account types, including enterprise-account installations, cannot get a read-only token. The exact value
+GitHub returns for enterprise installations is unverified. Commands that need a token for those installations
+must opt in per command with `github_permissions: write` or `--github-permissions write`. There is no
+instance-wide opt-in or connector intake override; use a configurable intake command if it needs write.
+
+Set `github_permissions: write` (CLI: `--github-permissions write`) for writing managers, including
+`github follow-ups` and `github flakes`, and for custom publishers that write. Commands that read commit
+statuses also need `write`: Commit statuses is not in the read set. `write` uses the full installation grant;
+it does not add permissions the installation lacks.
+
+When the setting is unset, a paired-source GitHub publisher or a direct invocation of Metronome's own
+`github publish` automatically gets the full grant. Direct invocations may use global flags before
+`github publish`. A bare `metronome` on `PATH` qualifies only if it resolves to the same file as the running
+binary; a different copy or a shell wrapper does not qualify. Explicit `read` disables this exception for a
+configured publisher. Paired-source GitHub intake remains read-only.
+
 | Feature | Repository permissions | Organisation permissions |
 | --- | --- | --- |
 | PR poll and adoption | Pull requests, Checks, Commit statuses, Contents, Metadata: read | None |
-| Branch updates (Unverified) | Pull requests, Contents: read/write; Workflows: write when the base changes workflow files | None |
+| Branch updates (Unverified) | Contents: read/write (documented); Workflows: write when the base changes workflow files | None |
 | Check reruns (Unverified) | Actions: read/write | None |
 | Review comments and replies (Unverified) | Pull requests: read/write; Issues: write; Metadata: read (collaborator permissions) | None |
 | Issues intake | Issues, Pull requests, Metadata: read | Projects: read if using `--project` |
 | Project publisher | Issues: read/write; Metadata: read | Projects: read/write; Members: read where needed for assignees |
 | Follow-up filing | Contents: read; Issues: read/write; Metadata: read | Projects: read/write |
+| Flake filing | Actions: read; Issues: read/write; Metadata: read | Projects: read/write if using --project |
 
-Reading mergeability requires no additional permissions. The poller uses its own installation credentials for branch
-updates and failed-job reruns; non-Actions checks are not rerun and instead cause rework.
+Reading mergeability requires no additional permissions. Reading `isRequired(pullRequestNumber:)` with an
+installation token on a repository with required status checks is **Unverified**. If the read is unavailable,
+the poller counts all checks and reports the fallback in poll health.
+
+The poller uses its own installation credentials for branch updates and failed-job reruns. Reruns are limited
+to runs of failing required checks, or all failed runs when there are no required checks or the read is
+unavailable. A failing non-Actions check that counts toward the head state cannot be rerun and causes rework.
 
 The publisher needs `--assignee LOGIN` with an installation token, because there is no signed-in person.
 A GitHub App cannot reach a Project owned by a user account. Use an organisation-owned Project or run that
-intake, publisher or follow-ups manager without App configuration, using a person's token with Project access.
+intake, publisher, follow-ups manager or flakes manager without App configuration, using a person's token with Project access.
 
 ## Running on Kubernetes
 
-With the [Helm chart](kubernetes.md), replace the `GH_TOKEN` entry with these values. The existing Secret
-contains the private key, not an installation token:
+With the [Helm chart](kubernetes.md), replace the `GH_TOKEN` mapping with these values. The existing Secret
+contains the private key, not an installation token. For PostgreSQL also set `database.postgres.asFile: true`.
+Use a supporting `image.tag` or `image.digest` (the digest takes precedence).
 
 ```yaml
 extraEnv:
   - name: METRONOME_GITHUB_APP_ID
     value: "123"
-secretEnv:
+secretFiles:
   - name: METRONOME_GITHUB_APP_PRIVATE_KEY
     secretName: metronome-github
     key: app-key
@@ -112,3 +155,31 @@ secretEnv:
 
 Metronome refreshes installation tokens for the loops. Give an App publisher `--assignee pat`.
 Optionally add `METRONOME_GITHUB_APP_INSTALLATION_ID` to `extraEnv` to limit the instance to one installation.
+
+## Criteria revision synchronization
+
+Owner-only `criteria revise` records criteria and pending PR work in Metronome; the API never calls GitHub.
+`metronome github poll` syncs pending revisions asynchronously against the recorded repository and PR number.
+Configured-fork PRs must first match the recorded upstream repository, PR number and pinned fork head.
+It waits for complete activity and a known viewer before modifying anything. An intact Metronome-generated
+criteria block is rewritten; adopted PRs and hand-edited bodies remain untouched. Each revision receives
+one viewer-marker-idempotent comment with its criteria and fenced actor and reason. Rendered source text
+is bounded, including for historical oversized revisions, so it fits GitHub comments without sending
+mentions. Source marker text is escaped, and these comments are excluded from rework. Failed tracker acknowledgements reuse existing comments;
+newer revisions arriving during synchronization remain pending. Merge/drop clear pending work.
+
+PR body updates require Pull requests: write; revision comments use the same documented permissions as
+review conversation replies. Live installation permission behavior remains **Unverified**. Missing reads,
+capabilities or failed writes leave work pending and appear in poll diagnostics. Revision comments are
+still delivered when a body read/write fails or the editor is unavailable. After recovery the poller
+reuses the comment, retries body synchronization and acknowledges; it never records a failed body
+operation as synchronized. Adopted bodies and successfully read hand-edited bodies can complete with
+comments alone. Exact generated-section matching preserves bytes: GitHub web edits that introduce CRLF
+line endings can cause comment-only synchronization without editing the body.
+
+`POST /v1/github/criteria-synced` requires a configured instance operator or the resolved `github_poll`
+actor; other service actors, item/workstream owners without that role, and run tokens cannot acknowledge.
+A standalone poller must use an operator identity when no `github_poll` actor is configured. Existing
+signed-in actor-header checks still apply, including on retries. A revision changes only
+criteria, unlike a plan amend; it preserves slice status and approval. Merge asks show when their raised
+revision is out of date, and prepared MCP merge confirmations must be renewed after an edit.

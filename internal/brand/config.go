@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type Config struct {
@@ -33,26 +35,39 @@ func (b Config) ShowMark() bool {
 }
 
 func (b Config) Validate() error {
+	issues := &validation.Issues{}
+	b.Check(issues)
+	return issues.First()
+}
+
+func (b Config) Check(issues *validation.Issues) {
 	if b.Name != nil {
 		name := *b.Name
 		if name == "" || utf8.RuneCountInString(name) > 64 {
-			return fmt.Errorf("branding name must be 1 to 64 characters")
+			if issues.Add("branding.name", fmt.Errorf("branding name must be 1 to 64 characters")) {
+				return
+			}
 		}
 		if name != strings.TrimSpace(name) || !utf8.ValidString(name) || strings.ContainsFunc(name, func(r rune) bool {
 			return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 		}) {
-			return fmt.Errorf("branding name must be trimmed and contain no control or format characters")
+			if issues.Add("branding.name", fmt.Errorf("branding name must be trimmed and contain no control or format characters")) {
+				return
+			}
 		}
 	}
 	if b.LogoDark != "" && b.Logo == "" {
-		return fmt.Errorf("branding logo_dark requires logo")
+		if issues.Add("branding.logo_dark", fmt.Errorf("branding logo_dark requires logo")) {
+			return
+		}
 	}
 	for _, field := range []struct{ name, path string }{
 		{"logo", b.Logo}, {"logo_dark", b.LogoDark}, {"favicon", b.Favicon}, {"theme", b.Theme},
 	} {
 		if strings.ContainsFunc(field.path, unicode.IsControl) {
-			return fmt.Errorf("branding %s: path contains control characters", field.name)
+			if issues.Add("branding."+field.name, fmt.Errorf("branding %s: path contains control characters", field.name)) {
+				return
+			}
 		}
 	}
-	return nil
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type credentials struct {
@@ -261,8 +262,11 @@ func (c *credentials) token(ctx context.Context, server string) (string, error) 
 
 func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 	fs := newFlags("login")
+	var noBrowser bool
 	if logout {
 		fs = newFlags("logout")
+	} else {
+		fs.BoolVar(&noBrowser, "no-browser", false, "use the printed link and code instead of opening a browser")
 	}
 	server := fs.String("server", a.client.BaseURL, "")
 	if err := parse(fs, args, 0); err != nil {
@@ -357,6 +361,11 @@ func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 			if oidc.SecureURL(device.Complete) {
 				fmt.Fprintf(a.errOut, "Or open %s\n", clean(device.Complete))
 			}
+			if !noBrowser && clean(device.URI) == device.URI && opensInBrowser(device.URI, cfg.Issuer) {
+				if err := a.openBrowser(device.URI); err != nil {
+					fmt.Fprintln(a.errOut, "Could not open a browser; open the link above to continue.")
+				}
+			}
 		}, a.wait)
 		if err != nil {
 			return err
@@ -403,7 +412,7 @@ func (a *app) resolveRunnerActor(ctx context.Context) error {
 }
 
 func withoutMetronomeCredentials(env []string) []string {
-	return append(slices.DeleteFunc(env, func(entry string) bool {
+	return append(slices.DeleteFunc(processenv.WithoutSlackToken(env), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return key == "METRONOME_TOKEN" || key == "METRONOME_CREDENTIALS" || key == "METRONOME_RUN_TOKEN"
 	}), "METRONOME_CREDENTIALS=none")

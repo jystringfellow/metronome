@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -132,6 +133,207 @@ const claimPatch = `[{"op":"test","path":"/rev","value":3},{"op":"add","path":"/
 const linkPatch = `[{"op":"test","path":"/rev","value":4},{"op":"add","path":"/relations/-","value":{"rel":"Hyperlink","url":"https://github.com/acme/app/pull/12","attributes":{"comment":"Metronome slice I3.1"}}}]`
 const releasePatch = `[{"op":"test","path":"/rev","value":5},{"op":"add","path":"/fields/System.State","value":"Done"},{"op":"add","path":"/fields/System.Tags","value":"export"},{"op":"add","path":"/fields/System.AssignedTo","value":""}]`
 
+const featureMetadata = `{"name":"Feature","states":[{"name":"New","color":"ffffff"},{"name":"In Progress"},{"name":"Done"}],"transitions":{"":[{"to":"New"}]}}`
+
+func typedFixtureItem(id, rev int, state, tags, itemType string) string {
+	item := strings.Replace(fixtureItem(rev, "acme", state, "", tags, ""), `"id":12`, fmt.Sprintf(`"id":%d`, id), 1)
+	return strings.Replace(item, `"System.Title"`, fmt.Sprintf(`"System.WorkItemType":%q,"System.Title"`, itemType), 1)
+}
+
+func TestADOInvalidStateIsolation(t *testing.T) {
+	for _, fallbackFails := range []bool{false, true} {
+		t.Run(fmt.Sprint(fallbackFails), func(t *testing.T) {
+			options := publishOptions(t, `{"items":{"AB#12":{"state":"New","baseline":"takeover"}}}`)
+			patches, metadata := 0, 0
+			az := AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				switch args[7] {
+				case "workitemsbatch":
+					return []byte(`{"count":3,"value":[` + strings.Join([]string{
+						typedFixtureItem(12, 3, "New", "export", " Feature "),
+						typedFixtureItem(13, 3, "New", claimTag, "feature"),
+						typedFixtureItem(14, 3, "New", claimTag, "Product Backlog Item"),
+					}, ",") + `]}`), nil
+				case "workitemtypes":
+					metadata++
+					if !slices.Contains(args, "type=Feature") || !slices.Contains(args, "project=acme") || !slices.Contains(args, "GET") {
+						t.Fatal(args)
+					}
+					return []byte(featureMetadata), nil
+				case "workitems":
+					patches++
+					data, err := os.ReadFile(args[slices.Index(args, "--in-file")+1])
+					if err != nil || !bytes.HasPrefix(data, []byte(`[{"op":"test","path":"/rev","value":3}`)) {
+						t.Fatal(string(data), err)
+					}
+					switch patches {
+					case 1:
+						for _, path := range []string{"/fields/System.State", "/fields/System.Tags", "/fields/System.AssignedTo", "/relations/-"} {
+							if !bytes.Contains(data, []byte(path)) {
+								t.Fatal(string(data), path)
+							}
+						}
+					case 2:
+						if bytes.Contains(data, []byte("System.State")) || !bytes.Contains(data, []byte("/relations/-")) ||
+							!bytes.Contains(data, []byte("System.Tags")) || !bytes.Contains(data, []byte("System.AssignedTo")) {
+							t.Fatal(string(data))
+						}
+						if !fallbackFails {
+							return []byte(withoutRelations(fixtureItem(4, "acme", "New", options.Assignee, claimTag, ""))), nil
+						}
+					case 3, 4:
+						if !bytes.Contains(data, []byte(`{"op":"add","path":"/fields/System.State","value":"Committed"}`)) {
+							t.Fatal(string(data))
+						}
+						if patches == 4 {
+							return []byte(typedFixtureItem(14, 4, "Committed", claimTag, "Product Backlog Item")), nil
+						}
+					default:
+						t.Fatal(args)
+					}
+					return nil, &exec.ExitError{}
+				default:
+					t.Fatal(args)
+					return nil, nil
+				}
+			}}
+			input := strings.TrimSpace(claimRecord)
+			input = strings.TrimSuffix(input, "}") + `,"pr":{"repo":"acme/app","number":12}}` + "\n" +
+				`{"seq":2,"item_id":"I4","ref":"AB#13","transition":"adopted"}` + "\n" +
+				`{"seq":3,"item_id":"I5","ref":"AB#14","transition":"adopted"}` + "\n"
+			out, notes, err := publishRound(t, az, options, input)
+			state, stateErr := loadPublishState(options.StateFile)
+			if stateErr != nil || metadata != 1 {
+				t.Fatal(stateErr, metadata)
+			}
+			if fallbackFails {
+				if err == nil || patches != 2 || state.Seq != 0 || out != "" || notes != "" {
+					t.Fatal(err, patches, state, out, notes)
+				}
+				return
+			}
+			entry := state.Items["AB#12"]
+			if err != nil || patches != 4 || state.Seq != 3 || entry.State != "New" || entry.Baseline != "takeover" || entry.Assigned != options.Assignee || len(entry.Linked) != 1 ||
+				strings.Contains(out, "set AB#12") || strings.Contains(out, "set AB#13") || !strings.Contains(out, "linked AB#12") || !strings.Contains(out, "set AB#14 Committed") ||
+				!strings.Contains(notes, "AB#12: invalid State") || !strings.Contains(notes, "AB#13: invalid State") {
+				t.Fatal(err, patches, state, out, notes)
+			}
+		})
+	}
+}
+
+func TestADOStateFailureBoundaries(t *testing.T) {
+	const allowed = `{"name":"Feature","states":[{"name":"New"},{"name":"Committed"}],"transitions":{"":[{"to":"New"}],"NEW":[{"to":"COMMITTED"}]}}`
+	const blocked = `{"name":"Feature","states":[{"name":"New"},{"name":"Committed"}],"transitions":{"":[{"to":"New"}],"NEW":[]}}`
+	for _, tc := range []struct {
+		name, kind, transition, patchError, metadata string
+		reads, metadataReads, rev                    int
+		changed, multi, confirmed                    bool
+	}{
+		{"allowed state denied", "Feature", "adopted", "exit", allowed, 1, 1, 3, false, false, false},
+		{"allowed state transient multi-op", "Feature", "claimed", "exit", allowed, 1, 1, 3, false, true, false},
+		{"unclassified", "Feature", "adopted", "plain", blocked, 1, 0, 3, false, false, false},
+		{"command missing", "Feature", "claimed", "setup", blocked, 1, 0, 3, false, true, false},
+		{"canceled", "Feature", "claimed", "cancel", blocked, 1, 0, 3, false, true, false},
+		{"invalid response", "Feature", "claimed", "invalid", blocked, 1, 0, 3, false, true, false},
+		{"inconsistent response", "Feature", "claimed", "inconsistent", blocked, 1, 0, 3, false, true, false},
+		{"non-state", "Feature", "pr_open", "exit", blocked, 1, 0, 3, false, false, false},
+		{"missing type", "", "adopted", "exit", blocked, 1, 0, 3, false, false, false},
+		{"missing revision", "Feature", "claimed", "exit", blocked, 1, 0, 0, false, true, false},
+		{"metadata failed", "Feature", "adopted", "exit", "", 1, 1, 3, false, false, false},
+		{"empty metadata", "Feature", "adopted", "exit", `{"states":[]}`, 1, 1, 3, false, false, false},
+		{"whitespace transition key", "Feature", "adopted", "exit", strings.Replace(featureMetadata, `"":`, `" ":`, 1), 1, 1, 3, false, false, false},
+		{"duplicate transition key", "Feature", "adopted", "exit", strings.Replace(blocked, `"NEW":[]`, `"NEW":[],"new":[]`, 1), 1, 1, 3, false, false, false},
+		{"wrong metadata type", "Feature", "adopted", "exit", strings.Replace(featureMetadata, "Feature", "Task", 1), 1, 1, 3, false, false, false},
+		{"missing transition entry", "Feature", "adopted", "exit", strings.Replace(blocked, "NEW", "Other", 1), 1, 1, 3, false, false, false},
+		{"forbidden, stable reread", "Feature", "adopted", "exit", blocked, 2, 1, 3, false, false, true},
+		{"forbidden, stale reread", "Feature", "adopted", "exit", blocked, 2, 1, 3, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			options := publishOptions(t, "null")
+			reads, patches, metadata := 0, 0, 0
+			az := AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				switch args[7] {
+				case "workitemsbatch":
+					reads++
+					rev, tags := tc.rev, claimTag
+					if tc.multi {
+						tags = ""
+					}
+					if reads == 2 && tc.changed {
+						rev++
+					}
+					return []byte(batch(typedFixtureItem(12, rev, "New", tags, tc.kind)).response), nil
+				case "workitemtypes":
+					metadata++
+					if tc.metadata == "" {
+						return nil, &exec.ExitError{}
+					}
+					return []byte(tc.metadata), nil
+				case "workitems":
+					patches++
+					switch tc.patchError {
+					case "plain":
+						return nil, errors.New("test runner failure")
+					case "setup":
+						return nil, exec.ErrNotFound
+					case "cancel":
+						cancel()
+					case "invalid":
+						return []byte(`{`), nil
+					case "inconsistent":
+						return []byte(typedFixtureItem(12, tc.rev, "New", claimTag, tc.kind)), nil
+					}
+					return nil, &exec.ExitError{}
+				default:
+					t.Fatal(args)
+					return nil, nil
+				}
+			}}
+			var out, notes bytes.Buffer
+			input := strings.Replace(claimRecord, `"claimed"`, fmt.Sprintf(`%q`, tc.transition), 1)
+			if tc.transition == "pr_open" {
+				input = prRecord
+			}
+			err := az.Publish(ctx, options, strings.NewReader(input), &out, &notes)
+			wantPatches := 1
+			if tc.rev == 0 {
+				wantPatches = 0
+			}
+			if (err == nil) != tc.confirmed || patches != wantPatches || reads != tc.reads || metadata != tc.metadataReads || out.Len() != 0 ||
+				strings.Contains(notes.String(), "AB#12: invalid State") != tc.confirmed {
+				t.Fatal(err, patches, reads, metadata, out.String(), notes.String())
+			}
+		})
+	}
+}
+
+func TestADOCreationTransitionDoesNotRestrictUpdate(t *testing.T) {
+	info, err := parseWorkItemType([]byte(featureMetadata))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := WorkItem{Project: "acme", Type: "Feature"}
+	types := workItemTypes{{item.Project, item.Type}: info}
+	if (AZ{}).invalidState(t.Context(), PublishOptions{}, types, item, "In Progress", false) {
+		t.Fatal("creation transition treated as a restriction on an update")
+	}
+}
+
+func TestADOStateMapTypeReplacesFallback(t *testing.T) {
+	options := PublishOptions{Mapping: map[string]string{"claimed": "Committed", "done": "Done"}, TypeMapping: map[string]map[string]string{
+		"Feature": {"claimed": "In Progress"}, "Taſk": {},
+	}}
+	for _, tc := range []struct{ kind, transition, state string }{
+		{"feature", "claimed", "In Progress"}, {"FEATURE", "done", ""}, {"Task", "claimed", ""}, {"Bug", "claimed", "Committed"}, {"", "done", "Done"},
+	} {
+		if state := options.targetState(tc.kind, tc.transition); state != tc.state {
+			t.Errorf("%+v: got %q", tc, state)
+		}
+	}
+}
+
 func TestADOPublishLifecycle(t *testing.T) {
 	options := publishOptions(t, "null")
 	az := fakePublishAZ(t,
@@ -187,15 +389,15 @@ func TestADOPublishExistingLinkAfterPatchWithoutRelations(t *testing.T) {
 func TestADOPublishNewLinkAfterPatchWithoutRelations(t *testing.T) {
 	options := publishOptions(t, "null")
 	otherLink := "https://github.com/acme/app/pull/11"
-	item := WorkItem{ID: 12, Rev: 4, Project: "acme", State: "Committed", Links: []string{otherLink}}
+	item := WorkItem{ID: 12, Rev: 4, Project: "acme", Type: "Feature", State: "Committed", Links: []string{otherLink}}
 	az := fakePublishAZ(t, azExchange{body: linkPatch, response: withoutRelations(fixtureItem(5, "acme", "Committed", "", "export", ""))})
 	var record flow.Transition
 	if err := json.Unmarshal([]byte(prRecord), &record); err != nil {
 		t.Fatal(err)
 	}
 	var out, notes bytes.Buffer
-	updated, entry, err := az.publishRecord(t.Context(), options, item, publishedItem{}, record, &out, &notes)
-	if err != nil || !slices.Equal(updated.Links, []string{otherLink, prURL}) || !slices.Equal(entry.Linked, []string{"acme/app#12"}) || notes.Len() != 0 {
+	updated, entry, err := az.publishRecord(t.Context(), options, workItemTypes{}, item, publishedItem{}, record, &out, &notes)
+	if err != nil || updated.Type != item.Type || !slices.Equal(updated.Links, []string{otherLink, prURL}) || !slices.Equal(entry.Linked, []string{"acme/app#12"}) || notes.Len() != 0 {
 		t.Fatal(updated, entry, notes.String(), err)
 	}
 }
@@ -254,13 +456,34 @@ func TestADOPublishDropped(t *testing.T) {
 		batch(fixtureItem(3, "acme", "Committed", "pat@example.com", "export; "+claimTag+"; metronome:claimed:laptop-b", "")),
 		azExchange{body: `[{"op":"test","path":"/rev","value":3},{"op":"add","path":"/fields/System.Tags","value":"export; metronome:claimed:laptop-b"},{"op":"add","path":"/fields/System.AssignedTo","value":""}]`, response: fixtureItem(4, "acme", "Committed", "", "export; metronome:claimed:laptop-b", "")},
 	)
-	out, notes, err := publishRound(t, az, options, input)
+	out, notes, err := publishRound(t, az, options, strings.Replace(input, `"item_id"`, `"slice_id":"I1.1","item_id"`, 1)+input)
 	if err != nil || notes != "" || out != "released AB#12\n" {
 		t.Fatal(out, notes, err)
 	}
 	state, err := loadPublishState(options.StateFile)
-	if err != nil || state.Seq != 3 || len(state.Items) != 0 {
+	if err != nil || state.Seq != 3 || len(state.Completed) != 2 || len(state.Items) != 0 {
 		t.Fatal(state, err)
+	}
+}
+
+func TestADOPublishSliceDrop(t *testing.T) {
+	options := publishOptions(t, `{"items":{"AB#12":{"state":"Committed","assigned":"pat@example.com","adopted_seq":1,"linked":["acme/app#7"]}}}`)
+	options.Mapping["dropped"] = "Removed"
+	options.Mapping["slice_dropped"] = "Removed"
+	before, err := loadPublishState(options.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"dropped", "slice_dropped"} {
+		input := fmt.Sprintf(`{"seq":3,"adopted_seq":5,"item_id":"I1","slice_id":"I1.1","ref":"AB#12","transition":%q,"pr":{"repo":"acme/app","number":7}}`, kind)
+		out, notes, err := publishRound(t, fakePublishAZ(t), options, input+"\n"+input)
+		if err != nil || out != "" || notes != "" {
+			t.Fatal(out, notes, err)
+		}
+	}
+	got, err := loadPublishState(options.StateFile)
+	if err != nil || got.Seq != 3 || len(got.Completed) != 2 || !reflect.DeepEqual(got.Items, before.Items) {
+		t.Fatal(got, err)
 	}
 }
 
