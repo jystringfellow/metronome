@@ -2774,3 +2774,98 @@ func TestPollDroppedRetainedPRMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestPollReviewRequestAlreadyActedOnAfterRename(t *testing.T) {
+	for _, test := range []struct{ fallback, renamed bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		t.Run(fmt.Sprintf("fallback=%t/renamed=%t", test.fallback, test.renamed), func(t *testing.T) {
+			ctx := t.Context()
+			clock := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+			now := func() time.Time { return clock }
+			eng := discoveryEngineWithConfig(t, operatedConfig(), now, flow.SliceSpec{Title: "Example", Repo: "acme/app", Approvers: []string{"pat", "sam"}})
+			ok := func(result flow.Result, err error) { must(t, result, err) }
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}
+			source := fakeGitHub{"acme/app metronome/I1.1": snap}
+			reviews := snapshotVerdictReviews{fakeReviews: settledReviews(snap), snap: snap}
+			reviews.now = now
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: source, Reviews: reviews, Now: now}
+			poll := func() github.PollResult {
+				t.Helper()
+				result, err := poller.Once(ctx)
+				if err != nil || len(result.Errors) != 0 {
+					t.Fatal(result, err)
+				}
+				return result
+			}
+			wantRecorded(t, poll(), "pr-opened", "checks", "ready-for-review")
+			required := []string{"example-ai"}
+			ok(eng.SetReviewSettings(ctx, "operator", "settings", "default", flow.PartialReviewSettings{RequiredAIReviewers: &required}))
+			ok(eng.HumanReviewNeeded(ctx, "github", "review-ask", flow.HumanReviewRaise{SliceID: "I1.1", Repo: "acme/app", Number: 7, HeadSHA: "abc", Reviewers: required}))
+			var askID string
+			eng.View(func(s *flow.State) {
+				for id, flag := range s.Flags {
+					if !flag.Closed && flag.Ask == flow.AskReview {
+						askID = id
+					}
+				}
+			})
+			if askID == "" {
+				t.Fatal("review ask did not open")
+			}
+			clock = clock.Add(time.Minute)
+			snap.Reviews = []github.Review{{ID: "R1", Author: "pat", State: github.ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: clock}}
+			wantRecorded(t, poll(), "changes-requested")
+			eng.View(func(s *flow.State) {
+				if !s.Flags[askID].Closed {
+					t.Fatal("review ask remained open")
+				}
+			})
+			ids := slices.Clone(slice(t, eng).ReviewRequestIDs)
+			if len(ids) != 1 || ids[0] != "github:I1.1:acme/app#7:review:R1/1" {
+				t.Fatal(ids)
+			}
+			ok(eng.Claim(ctx, "laptop", "", "laptop", "", "I1.1"))
+			clock = clock.Add(time.Minute)
+			ok(eng.Submit(ctx, "laptop", "", "R2", "metronome/I1.1"))
+			poll()
+			before := slice(t, eng)
+			if before.Status != flow.SliceInReview {
+				t.Fatal(before.Status)
+			}
+			if test.renamed {
+				ok(eng.RenameRepo(ctx, "operator", "rename", "acme/app", "Acme/NewApp"))
+				snap.Repo = "Acme/NewApp"
+				delete(source, "acme/app metronome/I1.1")
+				source["Acme/NewApp metronome/I1.1"] = snap
+			}
+			clock = clock.Add(time.Minute)
+			snap.Reviews = append(snap.Reviews, github.Review{ID: "R2", Author: "sam", State: github.ReviewApproved, CommitSHA: "abc", SubmittedAt: clock})
+			if test.fallback {
+				poller.Reviews = nil
+			}
+			for range 2 {
+				seq := eng.LastSeq()
+				result := poll()
+				for _, action := range result.Recorded {
+					if action.Event == "changes-requested" || action.Event == "review-rework" || action.Event == "approved" {
+						t.Fatal("outstanding change request did not hold review", action)
+					}
+				}
+				for _, event := range eng.EventsAfter(seq, 0) {
+					if event.Type == flow.EvPRChangesRequested || event.Type == flow.EvReviewReworkRequested || event.Type == flow.EvPRApproved {
+						t.Fatal("unexpected review event", event)
+					}
+				}
+				after := slice(t, eng)
+				if after.Status != flow.SliceInReview || !after.ReworkAt.Equal(before.ReworkAt) || !slices.Equal(after.ReviewRequestIDs, ids) {
+					t.Fatal(after.Status, after.ReworkAt, after.ReviewRequestIDs)
+				}
+			}
+			clock = clock.Add(time.Minute)
+			snap.Reviews = append(snap.Reviews, github.Review{ID: "R3", Author: "sam", State: github.ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: clock})
+			wantRecorded(t, poll(), "changes-requested")
+			if slice(t, eng).Status != flow.SliceQueued {
+				t.Fatal("fresh review did not queue rework")
+			}
+		})
+	}
+}

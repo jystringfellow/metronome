@@ -652,9 +652,23 @@ func TestRequestChangesAlreadyActedOnAfterRename(t *testing.T) {
 	start := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 	comment := Comment{ID: "R1", Author: Author{Login: "pat", Person: true}, Body: "Please add tests", CreatedAt: start.Add(time.Minute)}
 	for _, repo := range []string{"Acme/NewApp", "acme/newapp"} {
-		for _, id := range []string{"github:I1.1:old/app#7:review:R1/0", "github:I2.1:old/app#7:review:R1/0", "github:I1.1:old/app#7:review:R2/0", "github:I1.1:old/app#7:review:R1/01", "prefix:github:I1.1:old/app#7:review:R1/0"} {
-			t.Run(repo+"/"+id, func(t *testing.T) {
-				handled := id == "github:I1.1:old/app#7:review:R1/0"
+		for _, test := range []struct {
+			id      string
+			handled bool
+		}{
+			{"github:I1.1:old/app#7:review:R1/0", true},
+			{"github:I1.1:old/app#7:review:R1/1", true},
+			{"github:I1.1:old/app#7:review:R1/12", true},
+			{"github:I1.1:Acme/NewApp#7:review:R1/2", true},
+			{"github:I1.1:old/app#7:review:R1/01", true},
+			{"github:I1.1:old/app#7:review:R1", false},
+			{"github:I1.1:old/app#7:review:R1/no-index", false},
+			{"github:I2.1:old/app#7:review:R1/0", false},
+			{"github:I1.1:old/app#7:review:R2/0", false},
+			{"prefix:github:I1.1:old/app#7:review:R1/0", false},
+		} {
+			t.Run(repo+"/"+test.id, func(t *testing.T) {
+				id, handled := test.id, test.handled
 				sl := flow.Slice{ID: "I1.1", Status: flow.SliceInReview, PR: &flow.PR{HeadSHA: "abc", FirstSeenAt: start, HeadSeenAt: start}, ReviewRequestIDs: []string{id}}
 				if handled {
 					sl.ReworkAt = start.Add(2 * time.Minute)

@@ -391,7 +391,6 @@ func renameFieldClassification() map[string]string {
 			PartialReviewSettings.Command PartialReviewSettings.PRFooter PartialReviewSettings.ReplyFooter ReviewSettings.Command
 			ReviewSettings.PRFooter ReviewSettings.ReplyFooter Run.LastNote
 		`,
-		// ReviewRequestIDs are immutable event IDs; review matching ignores their repo spelling.
 		"metadata": `
 			AdoptedPR.Author AdoptedPR.Branch Assignment.By Assignment.Issuer
 			Assignment.Runner Assignment.Subject AutoApproval.NoticeID AutoApproval.RunID
@@ -621,7 +620,6 @@ func TestRenameApplyPreservesHistory(t *testing.T) {
 	}
 }
 
-// Check every occurrence so slash-prefixed repos and URLs have the same boundaries.
 func containsRenameRepo(value, repo string) bool {
 	value, repo = strings.ToLower(value), strings.ToLower(repo)
 	if repo == "" {
@@ -639,6 +637,10 @@ func containsRenameRepo(value, repo string) bool {
 		end := i + len(repo)
 		left := i == 0 || !ownerByte(value[i-1])
 		right := end == len(value) || !(ownerByte(value[end]) || value[end] == '_' || value[end] == '.')
+		if !right && strings.HasSuffix(value[:i], "https://github.com/") && strings.HasPrefix(value[end:], ".git") {
+			cloneEnd := end + len(".git")
+			right = cloneEnd == len(value) || strings.ContainsRune("/?# \t\r\n", rune(value[cloneEnd]))
+		}
 		if left && right {
 			return true
 		}
@@ -661,9 +663,27 @@ func TestRenameInventoryTokens(t *testing.T) {
 		{"acme/app.git", false}, {"acme/app_extra", false}, {"acme/application", false},
 		{"acme/app7", false}, {"other-acme/app acme/app.git prefix/ACME/APP#7", true},
 		{"acme/app.git prefix/acme/app-extra", false}, {"", false},
+		{"https://github.com/acme/app.git", true}, {"https://github.com/ACME/APP.git/", true},
+		{"https://github.com/acme/app.git?ref=main", true}, {"https://github.com/acme/app.git_extra", false},
+		{"https://github.com/acme/app.git-extra", false}, {"https://example.com/acme/app.git", false},
 	} {
 		if got := containsRenameRepo(test.value, "acme/app"); got != test.want {
 			t.Errorf("%q: got %t", test.value, got)
+		}
+	}
+}
+
+func TestRenameInventoryRepoNameCharacters(t *testing.T) {
+	for _, repo := range []string{"acme/app.git", "acme/app_extra", "acme/app.extra"} {
+		for _, value := range []string{repo, strings.ToUpper(repo) + "#7", "prefix/" + repo, "https://github.com/" + repo + "/pull/7", "https://github.com/" + repo + ".git"} {
+			if !containsRenameRepo(value, repo) {
+				t.Errorf("%q: missing %q", value, repo)
+			}
+		}
+		for _, value := range []string{repo + "-extra", repo + "_extra", repo + ".extra"} {
+			if containsRenameRepo(value, repo) {
+				t.Errorf("%q: matched distinct repo %q", value, repo)
+			}
 		}
 	}
 }
