@@ -289,7 +289,7 @@ func (s *State) teamStageEvidence(pr RegisteredPR) TeamCandidate {
 	var evidence TeamCandidate
 	if sl := s.Slices[pr.SliceID]; sl != nil {
 		evidence.SliceMerged = sl.Status == SliceMerged
-		evidence.Current = sl.PR != nil && prKey(sl.PR.Repo, sl.PR.Number) == prKey(pr.Repo, pr.Number)
+		evidence.Current = sl.Status != SliceDropped && sl.PR != nil && prKey(sl.PR.Repo, sl.PR.Number) == prKey(pr.Repo, pr.Number)
 		if evidence.Current && sl.Status == SliceApproved {
 			evidence.ApprovedSHA, evidence.ApprovedAt = sl.PR.ApprovedSHA, sl.PR.approvedAt
 		}

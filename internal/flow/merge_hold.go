@@ -60,7 +60,7 @@ func (e *Engine) SetMergeHold(ctx context.Context, actor, requestID, sliceID str
 		blocker := d.s.Slices[hold.WaitsOnSlice]
 		if blocker == nil || blocker.ID == sl.ID || blocker.Workstream != sl.Workstream || blocker.PR == nil ||
 			blocker.PR.Repo != hold.Repo || blocker.PR.Number == hold.PRNumber || blocker.PR.Number != hold.WaitsOnPR ||
-			blocker.Status == SliceMerged || d.s.Items[blocker.ItemID].Status == ItemDone || d.s.Items[blocker.ItemID].Status == ItemDropped ||
+			blocker.Status == SliceMerged || blocker.Status == SliceDropped || d.s.Items[blocker.ItemID].Status == ItemDone || d.s.Items[blocker.ItemID].Status == ItemDropped ||
 			!OlderPR(blocker, sl) {
 			return fail(CodeConflict, "merge hold blocker is not an older PR in this workstream and repo")
 		}

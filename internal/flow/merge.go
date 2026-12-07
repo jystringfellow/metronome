@@ -360,10 +360,12 @@ func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 			return nil
 		}
 		sub := Subject{Kind: SubjectSlice, ID: sl.ID}
-		if sl.Status == SliceMerged || it.Status == ItemDropped || (sl.Status == SliceQueued && sl.Front) {
+		if sl.Status == SliceMerged || sl.Status == SliceDropped || it.Status == ItemDropped || (sl.Status == SliceQueued && sl.Front) {
 			switch {
 			case sl.Status == SliceMerged:
 				reason = "PR merged"
+			case sl.Status == SliceDropped:
+				reason = "slice dropped"
 			case it.Status == ItemDropped:
 				reason = "item dropped"
 			default:
@@ -425,7 +427,7 @@ func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) str
 		return "no longer ready: checks are not green"
 	}
 	for _, id := range it.Slices {
-		if status := d.s.Slices[id].Status; status != SliceApproved && status != SliceMerged {
+		if status := d.s.Slices[id].Status; status != SliceApproved && status != SliceMerged && status != SliceDropped {
 			return "no longer ready: not every slice of the item is approved"
 		}
 	}

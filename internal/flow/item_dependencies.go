@@ -133,6 +133,7 @@ func SourceTargetID(target string) string {
 
 func (s *State) ItemView(id string) Item {
 	it := *s.Items[id]
+	it.DroppedSlices = s.droppedSlices(&it, "")
 	it.Criteria = slices.Clone(it.Criteria)
 	it.CriteriaMetadata = it.CriteriaMetadata.Clone()
 	it.RetiredCriteria = cloneRetiredCriteria(it.RetiredCriteria)
@@ -219,6 +220,10 @@ func (s *State) waitMessage(sl *Slice, detailed bool) string {
 	var parts, names []string
 	for _, dep := range s.Dependencies(sl.ID) {
 		if dep.Status == SliceMerged {
+			continue
+		}
+		if dep.Status == SliceDropped {
+			parts = append(parts, "on "+dep.SliceID+" (prerequisite was dropped; a person must decide)")
 			continue
 		}
 		name := dep.SliceID
