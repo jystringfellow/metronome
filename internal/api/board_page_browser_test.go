@@ -1600,3 +1600,305 @@ func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {
 		document.querySelectorAll('[data-key="health:toggle"]').length === 1 &&
 		document.querySelector('[data-key="health:toggle"][aria-expanded="false"]') && !document.getElementById('workstream-health-list')`)
 }
+
+// Criteria history comes from the durable projection, independently of the recent event feed.
+func TestBoardPageCriteriaRevisions(t *testing.T) {
+	boardBrowserPath(t)
+	now := time.Now().UTC()
+	change := func(kind, id, before, after, reason string) flow.CriteriaChange {
+		return flow.CriteriaChange{Target: flow.Subject{Kind: kind, ID: id}, PreviousCriteria: []string{before},
+			Criteria: []string{after}, PreviousRevision: 0, Revision: 1, Actor: "pat", Reason: reason, Origin: flow.EvCriteriaRevised, At: now}
+	}
+	itemChange := change(flow.SubjectItem, "I1", "Old item criterion", "Current item criterion", "Clarify verification")
+	sliceChange := change(flow.SubjectSlice, "I1.1", "Old slice criterion", "Returns CSV\nwith headers", "Clarify output")
+	metadata := func(c flow.CriteriaChange) flow.CriteriaMetadata {
+		return flow.CriteriaMetadata{CriteriaRevision: c.Revision, CriteriaRevisedBy: c.Actor,
+			CriteriaRevisedAt: c.At, CriteriaRevisedReason: c.Reason, CriteriaHistory: []flow.CriteriaChange{c}}
+	}
+	ask := flow.Flag{ID: "F1", Subject: sliceChange.Target, Ask: flow.AskMerge, Owner: "pat", Question: "Merge this change",
+		CriteriaRevision: 0, CurrentCriteriaRevision: 1, CriteriaOutOfDate: true}
+	fresh := ask
+	fresh.ID, fresh.Subject.ID, fresh.CriteriaRevision, fresh.CriteriaOutOfDate = "F2", "I1.2", 1, false
+	earlierAmend := sliceChange
+	earlierAmend.Target.ID = "I1.3"
+	amend := earlierAmend
+	amend.Target.ID, amend.PreviousRevision, amend.Revision, amend.Origin = "I1.3", 1, 2, "amend_approved"
+	amend.Actor, amend.Reason, amend.PreviousCriteria, amend.Criteria = "lee", "", sliceChange.Criteria, nil
+	snapshot := api.Board{
+		Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+		Items: []flow.Item{
+			{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Revised work", Owner: "pat", Status: flow.ItemExecuting,
+				Criteria: itemChange.Criteria, CriteriaMetadata: metadata(itemChange)},
+			{ID: "I2", Workstream: "example", Ref: "EX-2", Title: "Other work", Owner: "pat", Status: flow.ItemExecuting},
+		},
+		Slices: []flow.Slice{
+			{ID: "I1.1", ItemID: "I1", Title: "Revised slice", Status: flow.SliceApproved, Criteria: sliceChange.Criteria,
+				CriteriaMetadata: metadata(sliceChange), PR: &flow.PR{Repo: "acme/app", Number: 12, ChecksRecorded: true, ChecksGreen: true},
+				MergeAsk: &ask, PendingCriteriaSync: []flow.PendingCriteriaSync{{CriteriaChange: sliceChange, Repo: "acme/app", Number: 12}}},
+			{ID: "I1.2", ItemID: "I1", Title: "Fresh ask", Status: flow.SliceApproved, CriteriaMetadata: flow.CriteriaMetadata{CriteriaRevision: 1},
+				CriteriaPRBodySyncedRev: 1, PR: &flow.PR{Repo: "acme/app", Number: 13, ChecksRecorded: true, ChecksGreen: true}, MergeAsk: &fresh},
+			{ID: "I1.3", ItemID: "I1", Title: "Amended slice", Status: flow.SliceQueued,
+				CriteriaMetadata: flow.CriteriaMetadata{CriteriaRevision: 2, CriteriaHistory: []flow.CriteriaChange{earlierAmend, amend}}},
+		},
+		Flags: []flow.Flag{ask, fresh},
+	}
+	base := boardSnapshotServer(t, nil, snapshot)
+	var lock sync.Mutex
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/board" {
+			lock.Lock()
+			defer lock.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		if r.URL.Path == "/v1/events" {
+			// Both target shapes must route to I1; no item_id or slice_id fallback is supplied.
+			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			events := []map[string]any{}
+			for i, c := range []flow.CriteriaChange{itemChange, sliceChange} {
+				if i+1 > after && len(events) < limit {
+					events = append(events, map[string]any{"id": fmt.Sprintf("criteria-%d", i), "seq": i + 1, "at": now,
+						"actor": "pat", "type": flow.EvCriteriaRevised, "data": c})
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(events); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		base.ServeHTTP(w, r)
+	}))
+	page.open("/?workstream=example")
+	page.check(`(() => {
+		const stale = document.querySelector('[data-id="I1.1"]').closest('article');
+		const fresh = document.querySelector('[data-id="I1.2"]').closest('article');
+		return stale.textContent.includes('Merge ask out of date') && stale.textContent.includes('raised revision 0 · current revision 1') &&
+			stale.textContent.includes('Checks passed') && stale.textContent.includes('for @pat') &&
+			!fresh.textContent.includes('out of date') && fresh.textContent.includes('Ready to merge');
+	})()`)
+	page.click(`[data-id="I1.1"]`)
+	page.waitFor(`document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+	page.check(`(() => {
+		const item = document.querySelector('[aria-label="I1 acceptance criteria"]');
+		const slice = document.querySelector('[aria-label="I1.1 acceptance criteria"]');
+		const amend = document.querySelector('[aria-label="I1.3 acceptance criteria"]');
+		const dialog = document.querySelector('[role="dialog"]');
+		return item.textContent.includes('revision 1') && item.textContent.includes('Revised by pat: Clarify verification') &&
+			item.querySelector('[data-current-criteria]').textContent.includes('Current item criterion') &&
+			slice.querySelector('[data-current-criteria]').textContent.includes('Returns CSV\nwith headers') &&
+			amend.querySelector('[data-current-criteria]').textContent.includes('No acceptance criteria') &&
+			amend.children[1].textContent.includes('Plan amend by lee') && !amend.children[1].textContent.includes('Revised by') &&
+			dialog.querySelectorAll('[data-criteria-ask]').length === 2 && dialog.querySelectorAll('[data-criteria-sync]').length === 1 &&
+			dialog.querySelector('[data-history]').textContent.includes('pat revised criteria for I1 to revision 1: Clarify verification') &&
+			dialog.querySelector('[data-history]').textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output');
+	})()`)
+	page.click(`[aria-label="I1 acceptance criteria"] summary`)
+	page.check(`document.querySelector('[aria-label="I1 acceptance criteria"]').innerText.includes('Old item criterion')`)
+	page.click(`[aria-label="I1.1 acceptance criteria"] summary`)
+	page.check(`document.querySelector('[aria-label="I1.1 acceptance criteria"]').innerText.includes('Old slice criterion')`)
+
+	// Comment-only acknowledgement empties the queue but cannot prove the PR body is current.
+	lock.Lock()
+	snapshot.Slices[0].PendingCriteriaSync = nil
+	lock.Unlock()
+	page.click(`[data-key="detail:close"]`)
+	page.open("/items/I1?workstream=example")
+	page.waitFor(`document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+	lock.Lock()
+	snapshot.Slices[0].CriteriaPRBodySyncedRev = 1
+	snapshot.Slices[0].MergeHold = &flow.MergeHold{WaitsOnPR: 10, Reason: "older_pr"}
+	lock.Unlock()
+	boardRefresh(page)
+	page.waitFor(`document.querySelector('[role="dialog"]') && !document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+	page.check(`document.querySelector('[role="dialog"] [data-criteria-ask]').textContent.includes('raised revision 0 · current revision 1')`)
+	page.click(`[data-key="detail:close"]`)
+	boardSetView(page, "/?workstream=example&item=I2")
+	page.waitFor(`document.querySelector('[aria-label="I2 acceptance criteria"]')`)
+	page.check(`!document.querySelector('[data-history]') && document.querySelector('[aria-label="I2 acceptance criteria"]').textContent.includes('revision 0')`)
+
+	page.click(`[data-key="detail:close"]`)
+	page.eval(`localStorage.setItem('metronome.me', 'pat'); window.dispatchEvent(new Event('storage')); true`)
+	boardSetView(page, "/?filter=mine")
+	page.waitFor(`document.querySelector('[data-kind="item"][data-id="I1"]')`)
+	page.check(`document.querySelector('[data-kind="item"][data-id="I1"]').closest('article').textContent.includes('raised revision 0 · current revision 1')`)
+}
+
+func TestBoardPageCriteriaSyncStates(t *testing.T) {
+	boardBrowserPath(t)
+	for _, test := range []struct {
+		name          string
+		itemStatus    flow.ItemStatus
+		sliceStatus   flow.SliceStatus
+		revision      int64
+		bodyRevision  int64
+		pending, noPR bool
+		want          bool
+	}{
+		{name: "queued notice with current body", pending: true, revision: 1, bodyRevision: 1, want: true},
+		{name: "comment only or read only poller", revision: 1, want: true},
+		{name: "body synchronized", revision: 1, bodyRevision: 1},
+		{name: "initial revision"},
+		{name: "no PR", revision: 1, pending: true, noPR: true},
+		{name: "merged", revision: 1, pending: true, sliceStatus: flow.SliceMerged},
+		{name: "done", revision: 1, pending: true, itemStatus: flow.ItemDone},
+		{name: "dropped", revision: 1, pending: true, itemStatus: flow.ItemDropped},
+		{name: "rework PR", revision: 1, sliceStatus: flow.SliceStalled, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			itemStatus, sliceStatus := test.itemStatus, test.sliceStatus
+			if itemStatus == "" {
+				itemStatus = flow.ItemExecuting
+			}
+			if sliceStatus == "" {
+				sliceStatus = flow.SliceApproved
+			}
+			slice := flow.Slice{ID: "I1.1", ItemID: "I1", Title: "Example slice", Status: sliceStatus,
+				CriteriaMetadata: flow.CriteriaMetadata{CriteriaRevision: test.revision}, CriteriaPRBodySyncedRev: test.bodyRevision}
+			if !test.noPR {
+				slice.PR = &flow.PR{Repo: "acme/app", Number: 12, ChecksRecorded: true, ChecksGreen: true}
+			}
+			if test.pending {
+				slice.PendingCriteriaSync = []flow.PendingCriteriaSync{{Repo: "acme/app", Number: 12}}
+			}
+			snapshot := api.Board{
+				Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+				Items:       []flow.Item{{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example work", Status: itemStatus}},
+				Slices:      []flow.Slice{slice},
+			}
+			page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+			page.open("/items/I1?workstream=example")
+			page.waitFor(`document.querySelector('[aria-label="I1.1 acceptance criteria"]')`)
+			page.check(fmt.Sprintf(`Boolean(document.querySelector('[data-criteria-sync]')) === %t`, test.want))
+		})
+	}
+}
+
+func TestBoardPageCriteriaEventPendingPlacement(t *testing.T) {
+	boardBrowserPath(t)
+	snapshot := api.Board{
+		Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+		Items:       []flow.Item{{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example work", Status: flow.ItemExecuting}},
+	}
+	base := boardSnapshotServer(t, nil, snapshot)
+	var lock sync.Mutex
+	available := false
+	event := map[string]any{"id": "criteria-late", "seq": 1, "at": time.Now().UTC(), "type": flow.EvCriteriaRevised,
+		"data": flow.CriteriaChange{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Actor: "pat", Revision: 1, Reason: "Clarify output"}}
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/board":
+			lock.Lock()
+			ready := available
+			lock.Unlock()
+			current := snapshot
+			if ready {
+				current.Slices = []flow.Slice{{ID: "I1.1", ItemID: "I1", Status: flow.SliceQueued, Title: "Newly visible slice"}}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(current); err != nil {
+				t.Error(err)
+			}
+		case "/v1/events":
+			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			events := []map[string]any{}
+			if after < 1 {
+				events = append(events, event)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(events); err != nil {
+				t.Error(err)
+			}
+		default:
+			base.ServeHTTP(w, r)
+		}
+	}))
+	page.open("/?workstream=example")
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelector('#events-list')?.textContent.includes('1 recent events could not be placed')`)
+	lock.Lock()
+	available = true
+	lock.Unlock()
+	boardRefresh(page)
+	// Last activity is populated from the pending queue, without fetching a new event.
+	page.waitFor(`document.querySelector('.last-activity')?.textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output')`)
+	page.check(`document.querySelector('#events-list').textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output') &&
+		!document.querySelector('#events-list').textContent.includes('could not be placed')`)
+	boardSetView(page, "/items/I1?workstream=example")
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output')`)
+}
+
+func TestBoardPageCriteriaOriginAttribution(t *testing.T) {
+	boardBrowserPath(t)
+	for _, test := range []struct{ origin, label string }{
+		{flow.EvCriteriaRevised, "Revised by"},
+		{"amend_approved", "Plan amend by"},
+		{"plan_approved", "Plan approved by"},
+		{"plan_restored", "plan restored by"},
+	} {
+		t.Run(test.origin, func(t *testing.T) {
+			change := flow.CriteriaChange{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"},
+				PreviousRevision: 3, Revision: 4, PreviousCriteria: []string{"Retired criterion"}, Criteria: []string{"Replacement criterion"},
+				Actor: "pat", Origin: test.origin, At: time.Now().UTC()}
+			meta := flow.CriteriaMetadata{CriteriaRevision: 4, CriteriaHistory: []flow.CriteriaChange{change}}
+			if test.origin == flow.EvCriteriaRevised {
+				meta.CriteriaRevisedBy = "pat"
+			}
+			snapshot := api.Board{
+				Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+				Items:       []flow.Item{{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example work", Status: flow.ItemExecuting}},
+				Slices: []flow.Slice{{ID: "I1.1", ItemID: "I1", Title: "Replacement slice", Status: flow.SliceQueued,
+					Criteria: change.Criteria, CriteriaMetadata: meta}},
+			}
+			page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+			page.open("/items/I1?workstream=example")
+			page.waitFor(`document.querySelector('[aria-label="I1.1 acceptance criteria"]')`)
+			page.check(`(() => {
+				const current = document.querySelector('[aria-label="I1.1 acceptance criteria"]').children[1].textContent;
+				return current.startsWith(` + strconv.Quote(test.label+" pat") + `) && !current.includes(':') &&
+					(` + strconv.Quote(test.origin) + ` === 'criteria_revised' || !current.includes('Revised by'));
+			})()`)
+			page.click(`[aria-label="I1.1 acceptance criteria"] summary`)
+			page.check(`(() => {
+				const history = document.querySelector('[aria-label="I1.1 acceptance criteria"] details').innerText;
+				return history.includes(` + strconv.Quote("Revision 4 · "+test.label+" pat") + `) && history.includes('Revision 3') &&
+					history.includes('Retired criterion') && history.includes('Replacement criterion') &&
+					(` + strconv.Quote(test.origin) + ` === 'criteria_revised' || !history.includes('Revised by'));
+			})()`)
+		})
+	}
+}
+
+func TestBoardPageCriteriaEventActorFallback(t *testing.T) {
+	boardBrowserPath(t)
+	snapshot := api.Board{Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}}}
+	base := boardSnapshotServer(t, nil, snapshot)
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/events" {
+			base.ServeHTTP(w, r)
+			return
+		}
+		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		events := []map[string]any{}
+		for i, kind := range []string{flow.EvMemberAdded, flow.EvMemberRemoved} {
+			if i+1 > after && len(events) < limit {
+				events = append(events, map[string]any{"id": fmt.Sprintf("member-%d", i), "seq": i + 1, "at": time.Now().UTC(), "type": kind,
+					"data": map[string]string{"workstream": "example", "actor": "target-member"}})
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(events); err != nil {
+			t.Error(err)
+		}
+	}))
+	page.open("/?workstream=example")
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelector('#events-list')?.textContent.includes('Metronome recorded workstream member removed')`)
+	page.check(`document.querySelector('#events-list').textContent.includes('Metronome recorded workstream member added') &&
+		!document.querySelector('#events-list').textContent.includes('target-member recorded')`)
+}

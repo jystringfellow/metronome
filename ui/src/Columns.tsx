@@ -109,11 +109,16 @@ export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; l
   </>;
 }
 
+export function criteriaAskText(ask: Ask) {
+  return `Merge ask out of date · raised revision ${ask.criteria_revision ?? 0} · current revision ${ask.current_criteria_revision ?? 0}`;
+}
+
 function prChips(pr: PR, slice: Slice) {
   const chips: { label: string; tone: Tone }[] = [!pr.checks_recorded ? { label: 'Checks not recorded', tone: 'info' } :
     pr.checks_green ? { label: 'Checks passed', tone: 'ok' } : { label: 'Checks failed', tone: 'danger' }];
   if (slice.merge_hold) chips.push({ label: mergeHoldText(slice.merge_hold), tone: 'warn' });
-  else if (slice.merge_ask) chips.push({ label: 'Ready to merge', tone: 'ok' });
+  else if (slice.merge_ask && !slice.merge_ask.criteria_out_of_date) chips.push({ label: 'Ready to merge', tone: 'ok' });
+  if (slice.merge_ask?.criteria_out_of_date) chips.push({ label: 'Merge ask out of date', tone: 'warn' });
   return chips;
 }
 
@@ -194,6 +199,7 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
       {!!prParts.length && <Stack px={2} pb={1} gap={0.5}>
         {prParts.map(part => <Stack key={part.id} direction="row" gap={0.75} alignItems="center" flexWrap="wrap">
           <PRLink pr={part.pr!} ask={part.merge_hold ? undefined : part.merge_ask} />
+          {part.merge_ask?.criteria_out_of_date && <Typography variant="body2" component="span" data-criteria-ask>{criteriaAskText(part.merge_ask)}</Typography>}
           {!slice && prChips(part.pr!, part).map(({ label, tone }) => <Chip key={label} label={label} size="small" data-tone={tone} />)}
           {!slice && part.merge_ask && !part.merge_hold && <Typography variant="body2" component="span">for @{part.merge_ask.owner}</Typography>}
         </Stack>)}

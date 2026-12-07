@@ -1977,7 +1977,12 @@ introducing CRLF can leave the body untouched with comment-only synchronization.
 Acknowledgements require an operator or the configured `github_poll` actor. Standalone pollers without
 that configured actor must use an operator identity.
 `status`, board JSON, events, MCP `get_item` and `get_brief` show revision/history and pending sync.
-Merge asks show raised/current revisions and whether they are out of date. Human-confirmed MCP
+The React board shows current item and slice criteria, revision and owner-edit attribution or plan approval/amend
+origin, with expandable criteria revision history. It provides read-only criteria visibility; use the CLI,
+API or MCP to edit. A slice's PR shows pending criteria sync while revisions are queued or its recorded
+body revision trails current criteria, even with green checks or comment-only acknowledgement. The warning
+clears once both conditions clear, and is suppressed for merged slices and terminal items.
+Merge asks on cards and in dialogs show raised/current revisions and whether they are out of date. Human-confirmed MCP
 `merge_pr` is the manual merge path. A criteria edit invalidates its prepared confirmation; prepare
 again to review current criteria and obtain fresh confirmation. Owners request rework through the
 normal review flow when needed.
