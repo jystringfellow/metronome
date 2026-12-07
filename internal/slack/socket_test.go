@@ -36,6 +36,7 @@ type socketWire struct {
 	connections      chan *websocket.Conn
 	replies          chan map[string]string
 	messages         chan map[string]json.RawMessage
+	views            chan map[string]json.RawMessage
 	logs             chan string
 	health           chan string
 	ctx              context.Context
@@ -49,7 +50,7 @@ func newSocketWire(t *testing.T, f *deliveryFixture) *socketWire {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	wire := &socketWire{f: f, bot: New("example-bot"), app: New("example-app"), ctx: ctx, member: eligibleMember,
 		connections: make(chan *websocket.Conn, 4), replies: make(chan map[string]string, 16),
-		messages: make(chan map[string]json.RawMessage, 4), logs: make(chan string, 16), health: make(chan string, 32)}
+		messages: make(chan map[string]json.RawMessage, 4), views: make(chan map[string]json.RawMessage, 4), logs: make(chan string, 16), health: make(chan string, 32)}
 	server := httptest.NewTLSServer(http.HandlerFunc(wire.serve))
 	t.Cleanup(server.Close)
 	t.Cleanup(cancel)
@@ -113,6 +114,13 @@ func (w *socketWire) serve(out http.ResponseWriter, r *http.Request) {
 		}
 		w.messages <- data
 		fmt.Fprint(out, `{"ok":true,"channel":"D123","ts":"123.0001"}`)
+	case "views.open":
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.f.t.Error(err)
+		}
+		w.views <- body
+		fmt.Fprint(out, `{"ok":true}`)
 	case "chat.postEphemeral":
 		var body map[string]string
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

@@ -96,7 +96,18 @@ func readSocket(ctx context.Context, conn *websocket.Conn) (socketEnvelope, erro
 }
 
 type interaction struct {
-	Type string `json:"type"`
+	Type      string `json:"type"`
+	TriggerID string `json:"trigger_id"`
+	View      struct {
+		CallbackID string `json:"callback_id"`
+		Metadata   string `json:"private_metadata"`
+		State      struct {
+			Values map[string]map[string]struct {
+				Type  string  `json:"type"`
+				Value *string `json:"value"`
+			} `json:"values"`
+		} `json:"state"`
+	} `json:"view"`
 	Team struct {
 		ID string `json:"id"`
 	} `json:"team"`
@@ -151,6 +162,9 @@ func (i interaction) decision() (id, verb string, principal flow.SlackDecision) 
 }
 
 func (c *Client) decide(ctx context.Context, eng *flow.Engine, cfg instance.Config, click interaction) string {
+	if click.Type == "view_submission" || (len(click.Actions) == 1 && click.Actions[0].ID == askAnswerButton) {
+		return c.answerAsk(ctx, eng, cfg, click)
+	}
 	if len(click.Actions) == 1 && click.Actions[0].ID == askApproveButton {
 		return c.approveAsk(ctx, eng, cfg, click)
 	}
@@ -194,6 +208,13 @@ func (c *Client) decide(ctx context.Context, eng *flow.Engine, cfg instance.Conf
 }
 
 func (c *Client) ephemeral(ctx context.Context, click interaction, text string) bool {
+	if click.Type == "view_submission" {
+		modal, ok := c.lookupAnswerModal(click.View.Metadata)
+		if !ok || modal.User != click.User.ID || modal.Team != click.Team.ID || (click.User.Team != "" && click.User.Team != modal.Team) {
+			return false
+		}
+		click.Container.Channel = modal.Channel
+	}
 	channel := click.Container.Channel
 	if channel == "" {
 		channel = click.Channel.ID
@@ -225,7 +246,7 @@ func (c *Client) readClicks(ctx context.Context, conn *websocket.Conn, admit fun
 			return fmt.Errorf("Slack socket ACK failed")
 		}
 		var click interaction
-		if env.Type == "interactive" && json.Unmarshal(env.Payload, &click) == nil && click.Type == "block_actions" {
+		if env.Type == "interactive" && json.Unmarshal(env.Payload, &click) == nil && (click.Type == "block_actions" || click.Type == "view_submission") {
 			admit(click)
 		}
 	}
@@ -285,7 +306,7 @@ func (c *Client) RunSocket(ctx context.Context, app *Client, eng *flow.Engine, c
 	admit := func(click interaction) {
 		decisionCtx := ctx
 		cancel := func() {}
-		if len(click.Actions) == 1 && click.Actions[0].ID == askApproveButton {
+		if click.Type == "view_submission" || (len(click.Actions) == 1 && (click.Actions[0].ID == askApproveButton || click.Actions[0].ID == askAnswerButton)) {
 			decisionCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
 		}
 		if !start(decisions, func() { defer cancel(); reply(click, c.decide(decisionCtx, eng, cfg, click)) }) {

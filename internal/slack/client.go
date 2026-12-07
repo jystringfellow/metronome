@@ -23,6 +23,8 @@ type Client struct {
 	mu          sync.Mutex
 	retryUntil  map[string]time.Time
 	buttons     atomic.Bool
+	modalMu     sync.Mutex
+	modals      map[string]answerModal
 }
 
 func New(token string) *Client {
@@ -176,6 +178,7 @@ func (c *Client) openDM(ctx context.Context, recipient string) (string, error) {
 type dmButtons struct {
 	value       string
 	askApproval bool
+	askAnswer   bool
 }
 
 func (c *Client) writeDM(ctx context.Context, channel, ts, text string, buttons dmButtons) (string, error) {
@@ -193,6 +196,9 @@ func (c *Client) writeDM(ctx context.Context, channel, ts, text string, buttons 
 		elements := []any{button(confirmButton, "Confirm"), button(declineButton, "Decline")}
 		if buttons.askApproval {
 			elements = []any{button(askApproveButton, "Approve")}
+		}
+		if buttons.askAnswer {
+			elements = []any{button(askAnswerButton, "Answer")}
 		}
 		body["blocks"] = []any{
 			map[string]any{"type": "section", "text": map[string]string{"type": "mrkdwn", "text": text}},

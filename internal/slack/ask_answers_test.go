@@ -1,0 +1,567 @@
+package slack
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+func answerFixture(t *testing.T) (*deliveryFixture, flow.SlackAsk) {
+	t.Helper()
+	f := newDeliveryFixture(t, "pat")
+	for _, ask := range f.engine.SlackAsks() {
+		if ask.Action == "answer" {
+			return f, ask
+		}
+	}
+	t.Fatal("missing answer action")
+	return nil, flow.SlackAsk{}
+}
+func recordAnswer(f *deliveryFixture, ask flow.SlackAsk) {
+	f.t.Helper()
+	f.ok(f.engine.RecordSlackAskMessage(f.t.Context(), flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: flow.SlackAskPost, Action: "answer", Recipient: "U123", SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T123", Channel: "D123", TS: "123.0001"}}))
+}
+func answerClick(t *testing.T, ask flow.SlackAsk) interaction {
+	click := approvalClick(t, ask)
+	click.Actions[0].ID = askAnswerButton
+	click.TriggerID = "trigger"
+	return click
+}
+func answerSubmission(t *testing.T, handle, answer string) interaction {
+	t.Helper()
+	var click interaction
+	data := fmt.Sprintf(`{"type":"view_submission","team":{"id":"T123"},"user":{"id":"U123","team_id":"T123"},"view":{"callback_id":%q,"private_metadata":%q,"state":{"values":{"answer":{"text":{"type":"plain_text_input","value":%q}}}}}}`, answerCallback, handle, answer)
+	if err := json.Unmarshal([]byte(data), &click); err != nil {
+		t.Fatal(err)
+	}
+	return click
+}
+func openedHandle(t *testing.T, body map[string]json.RawMessage) string {
+	t.Helper()
+	var view struct {
+		Metadata string `json:"private_metadata"`
+	}
+	if err := json.Unmarshal(body["view"], &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Metadata) != 64 {
+		t.Fatal("not opaque", view.Metadata)
+	}
+	return view.Metadata
+}
+
+func TestAskAnswerModalSocketAndNonEcho(t *testing.T) {
+	f, ask := answerFixture(t)
+	wire := newSocketWire(t, f)
+	conn := wire.start()
+	sender := NewAskSender(wire.bot)
+	counts := sender.Deliver(t.Context(), f.engine, f.config)
+	if counts.Posted != 1 {
+		t.Fatal(counts)
+	}
+	posted := receive(t, wire.ctx, wire.messages)
+	if !strings.Contains(string(posted["blocks"]), askAnswerButton) {
+		t.Fatal("missing Answer button")
+	}
+	click := answerClick(t, ask)
+	data, _ := json.Marshal(map[string]any{"type": "interactive", "envelope_id": "open", "payload": click})
+	before := f.engine.LastSeq()
+	wire.send(conn, string(data), "open")
+	body := receive(t, wire.ctx, wire.views)
+	handle := openedHandle(t, body)
+	if f.engine.LastSeq() != before || string(body["trigger_id"]) != `"trigger"` {
+		t.Fatal("open wrote command")
+	}
+	var view map[string]any
+	json.Unmarshal(body["view"], &view)
+	if view["callback_id"] != answerCallback {
+		t.Fatal(view)
+	}
+	blocks := view["blocks"].([]any)
+	input := blocks[1].(map[string]any)["element"].(map[string]any)
+	if input["type"] != "plain_text_input" || input["multiline"] != true || input["max_length"] != float64(3000) || input["min_length"] != float64(1) {
+		t.Fatal(input)
+	}
+	answer := " \t<!channel> <https://example.com|literal>\nanswer "
+	submit := answerSubmission(t, handle, answer)
+	data, _ = json.Marshal(map[string]any{"type": "interactive", "envelope_id": "submit", "payload": submit})
+	wire.send(conn, string(data), "submit")
+	// A verified retry waits behind the first command and produces the replay response.
+	data, _ = json.Marshal(map[string]any{"type": "interactive", "envelope_id": "retry", "payload": submit})
+	wire.send(conn, string(data), "retry")
+	wire.reply(replayReply)
+	counts = sender.Deliver(t.Context(), f.engine, f.config)
+	if counts.Updated != 1 {
+		t.Fatal(counts)
+	}
+	edited := receive(t, wire.ctx, wire.messages)
+	if string(edited["blocks"]) != "[]" || strings.Contains(string(edited["text"]), "literal") || strings.Contains(string(edited["text"]), "channel") {
+		t.Fatal("answer echoed", edited)
+	}
+	f.engine.View(func(s *flow.State) {
+		if s.Flags[ask.FlagID].Answer != answer || !s.Flags[ask.FlagID].Closed {
+			t.Fatal("answer changed")
+		}
+	})
+	if strings.Contains(string(body["view"]), answer) {
+		t.Fatal("answer reached modal request")
+	}
+}
+
+func TestAskAnswerFreshIdentityAndHandleRefusals(t *testing.T) {
+	for _, change := range []string{"success", "unconfirmed", "wrong email", "wrong workspace", "missing field", "bot", "guest", "wrong user", "wrong team", "user team", "unknown", "expired", "restart", "callback", "missing input", "type", "changed answer", "nonboard", "moved", "closed", "tier3"} {
+		t.Run(change, func(t *testing.T) {
+			f, ask := answerFixture(t)
+			recordAnswer(f, ask)
+			wire := newSocketWire(t, f)
+			if got := wire.bot.decide(t.Context(), f.engine, f.config, answerClick(t, ask)); got != "" {
+				t.Fatal(got)
+			}
+			handle := openedHandle(t, receive(t, wire.ctx, wire.views))
+			submit := answerSubmission(t, handle, "<!channel> literal answer")
+			switch change {
+			case "unconfirmed":
+				wire.member = strings.Replace(eligibleMember, `"is_email_confirmed":true`, `"is_email_confirmed":false`, 1)
+			case "wrong email":
+				wire.member = strings.Replace(eligibleMember, "pat@example.com", "other@example.com", 1)
+			case "wrong workspace":
+				wire.member = strings.Replace(eligibleMember, "T123", "T456", 1)
+			case "missing field":
+				wire.member = strings.Replace(eligibleMember, `,"deleted":false`, "", 1)
+			case "bot":
+				wire.member = strings.Replace(eligibleMember, `"is_bot":false`, `"is_bot":true`, 1)
+			case "guest":
+				wire.member = strings.Replace(eligibleMember, `"is_restricted":false`, `"is_restricted":true`, 1)
+			case "wrong user":
+				submit.User.ID = "U456"
+			case "wrong team":
+				submit.Team.ID = "T456"
+			case "user team":
+				submit.User.Team = "T456"
+			case "unknown":
+				submit.View.Metadata = "unknown"
+			case "expired":
+				wire.bot.now = func() time.Time { return time.Now().Add(modalLifetime) }
+			case "restart":
+				wire.bot = NewWithTransport("example-bot", wire.bot.http.Transport)
+				wire.bot.base = wire.app.base
+			case "callback":
+				submit.View.CallbackID = "other"
+			case "missing input":
+				submit.View.State.Values = nil
+			case "type":
+				input := submit.View.State.Values[answerBlock][answerInput]
+				input.Type = "other"
+				submit.View.State.Values[answerBlock][answerInput] = input
+			case "changed answer":
+				if got := wire.bot.decide(t.Context(), f.engine, f.config, submit); got != "" {
+					t.Fatal(got)
+				}
+				submit = answerSubmission(t, handle, "different")
+			case "nonboard":
+				cfg := f.engine.Config()
+				cfg.Operators = nil
+				var err error
+				f.engine, err = flow.NewEngine(t.Context(), cfg, f.storage, func() time.Time { return f.now })
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "moved":
+				f.ok(f.engine.SetOwner(t.Context(), "pat", "", "I1", "sam"))
+			case "closed":
+				f.ok(f.engine.ResolveFlagAsOwner(t.Context(), "pat", "", ask.FlagID, "board", "pat"))
+			case "tier3":
+				reloadAskFixtureTier(f, 3)
+			}
+			before := f.engine.LastSeq()
+			got := wire.bot.decide(t.Context(), f.engine, f.config, submit)
+			if change == "success" {
+				if got != "" {
+					t.Fatal(got)
+				}
+				after := f.engine.LastSeq()
+				if got = wire.bot.decide(t.Context(), f.engine, f.config, submit); got != replayReply || f.engine.LastSeq() != after {
+					t.Fatal("replay failed", got)
+				}
+				wire.member = strings.Replace(eligibleMember, `"is_email_confirmed":true`, `"is_email_confirmed":false`, 1)
+				if got = wire.bot.decide(t.Context(), f.engine, f.config, submit); got != refusedReply || f.engine.LastSeq() != after {
+					t.Fatal("replay skipped verification", got)
+				}
+			} else if got != refusedReply || f.engine.LastSeq() != before {
+				t.Fatal("unsafe submission", got)
+			}
+		})
+	}
+}
+
+func TestAnswerModalBoundsExpiryAndOpenFailure(t *testing.T) {
+	client := New("test")
+	now := time.Now()
+	client.now = func() time.Time { return now }
+	var wg sync.WaitGroup
+	for range modalCapacity {
+		wg.Go(func() {
+			if _, ok := client.allocateAnswerModal(answerModal{}); !ok {
+				t.Error("capacity allocation failed")
+			}
+		})
+	}
+	wg.Wait()
+	if _, ok := client.allocateAnswerModal(answerModal{}); ok {
+		t.Fatal("unbounded handles")
+	}
+	now = now.Add(modalLifetime)
+	if _, ok := client.allocateAnswerModal(answerModal{}); !ok {
+		t.Fatal("expired entries not reclaimed")
+	}
+	f, ask := answerFixture(t)
+	recordAnswer(f, ask)
+	calls := map[string]int{}
+	client = NewWithTransport("test", askTransport(func(req *http.Request) (*http.Response, error) {
+		method := strings.TrimPrefix(req.URL.Path, "/api/")
+		calls[method]++
+		text := `{"ok":true,"team_id":"T123"}`
+		if method == "users.info" {
+			text = `{"ok":true,"user":` + eligibleMember + `}`
+		}
+		if method == "views.open" {
+			text = `{"ok":false}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(text)), Header: make(http.Header)}, nil
+	}))
+	before := f.engine.LastSeq()
+	if got := client.decide(t.Context(), f.engine, f.config, answerClick(t, ask)); got != refusedReply || len(client.modals) != 0 || f.engine.LastSeq() != before {
+		t.Fatal("failed open retained handle", got)
+	}
+	if calls["auth.test"] != 1 || calls["users.info"] != 1 || calls["views.open"] != 1 {
+		t.Fatal(calls)
+	}
+}
+
+type answerCommitStore struct {
+	flow.Store
+	before func(context.Context)
+	lost   bool
+}
+
+func (s *answerCommitStore) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
+	if strings.HasPrefix(events[0].ID, "slack-ask:answer:") {
+		if s.before != nil {
+			s.before(ctx)
+		}
+		stored, err := s.Store.Append(ctx, events)
+		if err != nil {
+			return nil, err
+		}
+		if s.lost {
+			return nil, fmt.Errorf("acknowledgement lost")
+		}
+		return stored, nil
+	}
+	return s.Store.Append(ctx, events)
+}
+func TestAskAnswerWorkerDeadlineAndUncertainty(t *testing.T) {
+	for _, phase := range []string{"auth.test", "users.info", "append", "uncertain"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, ask := answerFixture(t)
+				recordAnswer(f, ask)
+				client := NewWithTransport("test", askTransport(func(req *http.Request) (*http.Response, error) {
+					method := strings.TrimPrefix(req.URL.Path, "/api/")
+					if method == phase {
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					}
+					text := `{"ok":true,"team_id":"T123"}`
+					if method == "users.info" {
+						text = `{"ok":true,"user":` + eligibleMember + `}`
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(text)), Header: make(http.Header)}, nil
+				}))
+				handle, ok := client.allocateAnswerModal(answerModal{Span: ask.SlackAskSpan, SlackDecision: flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"}})
+				if !ok {
+					t.Fatal("handle")
+				}
+				wrapped := &answerCommitStore{Store: f.storage, lost: phase == "uncertain"}
+				if phase == "append" {
+					wrapped.before = func(ctx context.Context) {
+						time.Sleep(11 * time.Second)
+						if ctx.Err() != nil {
+							t.Error("append canceled")
+						}
+					}
+				}
+				var err error
+				f.engine, err = flow.NewEngine(t.Context(), f.engine.Config(), wrapped, func() time.Time { return f.now })
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := f.engine.LastSeq()
+				submit := answerSubmission(t, handle, "literal <!channel>")
+				got := client.decide(t.Context(), f.engine, f.config, submit)
+				switch phase {
+				case "append":
+					if got != "" || f.engine.LastSeq() == before {
+						t.Fatal(got)
+					}
+				case "uncertain":
+					if got != uncertainReply || got == refusedReply {
+						t.Fatal(got)
+					}
+					stored, _ := f.storage.Load(t.Context())
+					if got = client.decide(t.Context(), f.engine, f.config, submit); got != replayReply {
+						t.Fatal(got)
+					}
+					after, _ := f.storage.Load(t.Context())
+					if !reflect.DeepEqual(stored, after) {
+						t.Fatal("retry appended")
+					}
+				default:
+					if got != refusedReply || f.engine.LastSeq() != before {
+						t.Fatal(got)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestSocketAnswerPhasesACKAndBusy(t *testing.T) {
+	for _, submission := range []bool{false, true} {
+		t.Run(fmt.Sprint(submission), func(t *testing.T) {
+			f, ask := answerFixture(t)
+			recordAnswer(f, ask)
+			wire := newSocketWire(t, f)
+			click := answerClick(t, ask)
+			if submission {
+				handle, ok := wire.bot.allocateAnswerModal(answerModal{Span: ask.SlackAskSpan, SlackDecision: flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"}})
+				if !ok {
+					t.Fatal("handle")
+				}
+				click = answerSubmission(t, handle, "literal <!channel>")
+			}
+			entered, release := make(chan struct{}, decisionSlots), make(chan struct{})
+			defer func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}()
+			wire.info = func(context.Context) { entered <- struct{}{}; <-release }
+			conn := wire.start()
+			for i := range decisionSlots {
+				key := fmt.Sprintf("phase%d", i)
+				data, _ := json.Marshal(map[string]any{"type": "interactive", "envelope_id": key, "payload": click})
+				wire.send(conn, string(data), key)
+				receive(t, wire.ctx, entered) // ACK arrives before identity is released.
+			}
+			data, _ := json.Marshal(map[string]any{"type": "interactive", "envelope_id": "overflow", "payload": click})
+			wire.send(conn, string(data), "overflow")
+			wire.reply(busyReply)
+			close(release)
+			if submission {
+				for range decisionSlots - 1 {
+					wire.reply(replayReply)
+				}
+			} else {
+				for range decisionSlots {
+					receive(t, wire.ctx, wire.views)
+				}
+			}
+		})
+	}
+}
+
+func TestAnswerModalPreviewEscapesAndNeverSendsAnswer(t *testing.T) {
+	var captured string
+	client := NewWithTransport("test", askTransport(func(req *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		captured = string(body)
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+	}))
+	if err := client.openModal(t.Context(), "trigger", "opaque", "<!channel> <@U123> <https://example.com|forged> & *question*"); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		View struct {
+			Blocks []struct{ Text struct{ Text string } }
+		}
+	}
+	if err := json.Unmarshal([]byte(captured), &body); err != nil {
+		t.Fatal(err)
+	}
+	text := body.View.Blocks[0].Text.Text
+	for _, raw := range []string{"<!channel>", "<@U123>", "<https://example.com|forged>"} {
+		if strings.Contains(text, raw) {
+			t.Fatal("unescaped question", text)
+		}
+	}
+	if !strings.Contains(text, "&lt;!channel&gt;") {
+		t.Fatal("missing escaped preview", text)
+	}
+}
+
+func TestAskAnswerDeliveredBeforeHello(t *testing.T) {
+	f, ask := answerFixture(t)
+	wire := newSocketWire(t, f)
+	sender := NewAskSender(wire.bot)
+	counts := sender.Deliver(t.Context(), f.engine, f.config)
+	if counts.Posted != 1 {
+		t.Fatal(counts)
+	}
+	posted := receive(t, wire.ctx, wire.messages)
+	if strings.Contains(string(posted["blocks"]), askAnswerButton) {
+		t.Fatal("Answer button offered before hello")
+	}
+	receipt, ok := f.engine.SlackAskReceipt(ask.FlagID, ask.OwnedSeq)
+	if !ok || receipt.Action != "" || receipt.Recipient != "" || receipt.Tier != nil || receipt.PlanRevision != 0 || receipt.AmendRevision != 0 {
+		t.Fatal("pre-hello receipt contains action metadata", receipt)
+	}
+	before := f.engine.LastSeq()
+	stored, err := f.storage.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := wire.bot.decide(t.Context(), f.engine, f.config, answerClick(t, ask)); got != refusedReply {
+		t.Fatal("forged Answer click accepted", got)
+	}
+	after, err := f.storage.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.engine.LastSeq() != before || !reflect.DeepEqual(stored, after) {
+		t.Fatal("forged pre-hello click wrote events")
+	}
+	wire.bot.buttons.Store(true)
+	counts = sender.Deliver(t.Context(), f.engine, f.config)
+	if counts.Posted != 0 || counts.Updated != 0 {
+		t.Fatal("hello retrofitted existing DM", counts)
+	}
+	select {
+	case <-wire.views:
+		t.Fatal("forged pre-hello click opened a modal")
+	default:
+	}
+}
+
+func TestAskAnswerDeliveredBeforeDigestPreference(t *testing.T) {
+	f, ask := answerFixture(t)
+	wire := newSocketWire(t, f)
+	wire.bot.buttons.Store(true)
+	sender := NewAskSender(wire.bot)
+	counts := sender.Deliver(t.Context(), f.engine, f.config)
+	if counts.Posted != 1 {
+		t.Fatal(counts)
+	}
+	posted := receive(t, wire.ctx, wire.messages)
+	if !strings.Contains(string(posted["blocks"]), askAnswerButton) {
+		t.Fatal("delivered DM lacks Answer button")
+	}
+	f.ok(f.engine.SetSlackPreference(flow.WithAuth(t.Context(), "https://issuer.example.com", "pat"), "pat", "", flow.SlackPreference{Mode: "digest", Every: "1h"}))
+	if _, ok := f.engine.SlackAsk(ask.SlackAskSpan); ok {
+		t.Fatal("fixture should filter open digest-mode asks from delivery")
+	}
+	before := f.engine.LastSeq()
+	if got := wire.bot.decide(t.Context(), f.engine, f.config, answerClick(t, ask)); got != "" {
+		t.Fatal("digest preference revoked delivered Answer button", got)
+	}
+	body := receive(t, wire.ctx, wire.views)
+	handle := openedHandle(t, body)
+	var view struct {
+		Blocks []struct{ Text struct{ Text string } }
+	}
+	if err := json.Unmarshal(body["view"], &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.Blocks[0].Text.Text != askText(ask.Question, askPreviewSize) || f.engine.LastSeq() != before {
+		t.Fatal("opening changed question or wrote events")
+	}
+	submission := answerSubmission(t, handle, "Use JSON")
+	if got := wire.bot.decide(t.Context(), f.engine, f.config, submission); got != "" {
+		t.Fatal("digest-mode submission refused", got)
+	}
+	before = f.engine.LastSeq()
+	if got := wire.bot.decide(t.Context(), f.engine, f.config, submission); got != replayReply || f.engine.LastSeq() != before {
+		t.Fatal("digest-mode replay failed", got)
+	}
+}
+
+func TestAnswerModalEmptyPreviewFallback(t *testing.T) {
+	for _, question := range []string{"", " \t\n", "\x00\x7f\r", "\u200b"} {
+		t.Run(fmt.Sprintf("%x", question), func(t *testing.T) {
+			var preview string
+			client := NewWithTransport("test", askTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path != "/api/views.open" {
+					t.Fatal("unexpected method", req.URL.Path)
+				}
+				var body struct {
+					View struct {
+						Blocks []struct{ Text struct{ Text string } }
+					}
+				}
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				preview = body.View.Blocks[0].Text.Text
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+			}))
+			if err := client.openModal(t.Context(), "trigger", "opaque", question); err != nil {
+				t.Fatal(err)
+			}
+			if preview != "Answer ask." {
+				t.Fatal("empty question lacks fallback", preview)
+			}
+		})
+	}
+}
+
+func TestAnswerEphemeralUserTeamBinding(t *testing.T) {
+	for _, team := range []string{"", "T123", "T456"} {
+		t.Run(team, func(t *testing.T) {
+			calls := 0
+			client := NewWithTransport("test", askTransport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if req.URL.Path != "/api/chat.postEphemeral" {
+					t.Fatal("unexpected method", req.URL.Path)
+				}
+				var body map[string]string
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				if body["channel"] != "D123" || body["user"] != "U123" || body["text"] != refusedReply {
+					t.Fatal("unbound reply", body)
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+			}))
+			handle, ok := client.allocateAnswerModal(answerModal{SlackDecision: flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"}})
+			if !ok {
+				t.Fatal("handle allocation failed")
+			}
+			click := answerSubmission(t, handle, "private answer")
+			click.User.Team = team
+			click.Container.Channel, click.Channel.ID = "D456", "D456"
+			sent := client.ephemeral(t.Context(), click, refusedReply)
+			if team == "T456" {
+				if sent || calls != 0 {
+					t.Fatal("mismatched user team sent an ephemeral reply")
+				}
+			} else if !sent || calls != 1 {
+				t.Fatal("matching user team reply failed")
+			}
+		})
+	}
+}

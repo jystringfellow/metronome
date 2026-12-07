@@ -244,10 +244,11 @@ const (
 )
 
 type flagResolved struct {
-	Owner      string         `json:"owner,omitempty"`
-	FlagID     string         `json:"flag_id"`
-	Answer     string         `json:"answer"`
-	Resolution flagResolution `json:"resolution,omitempty"`
+	*SlackDecisionAudit `json:",omitempty"`
+	Owner               string         `json:"owner,omitempty"`
+	FlagID              string         `json:"flag_id"`
+	Answer              string         `json:"answer"`
+	Resolution          flagResolution `json:"resolution,omitempty"`
 }
 
 type flagRef struct {

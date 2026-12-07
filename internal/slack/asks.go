@@ -175,10 +175,12 @@ func (sender *AskSender) write(ctx, phaseCtx context.Context, eng *flow.Engine, 
 	}
 	buttons := dmButtons{}
 	message := flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: ask.Op, SlackAskCoordinates: coords}
-	if ask.Op == flow.SlackAskPost && ask.Action == "approve" && sender.client.buttons.Load() {
-		buttons = dmButtons{value: fmt.Sprintf("%s:%d", ask.FlagID, ask.OwnedSeq), askApproval: true}
+	if ask.Op == flow.SlackAskPost && (ask.Action == "approve" || ask.Action == "answer") && sender.client.buttons.Load() {
+		buttons = dmButtons{value: fmt.Sprintf("%s:%d", ask.FlagID, ask.OwnedSeq), askApproval: ask.Action == "approve", askAnswer: ask.Action == "answer"}
 		tier := ask.Tier
-		message.Tier = &tier
+		if ask.Action == "approve" {
+			message.Tier = &tier
+		}
 		message.Recipient, message.Action, message.PlanRevision, message.AmendRevision = recipient, ask.Action, ask.PlanRevision, ask.AmendRevision
 	}
 	ts, err := sender.client.writeDM(ctx, coords.Channel, coords.TS, askMessage(board, ask), buttons)
