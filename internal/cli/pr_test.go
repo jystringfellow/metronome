@@ -392,3 +392,37 @@ func TestRunPRUsesFreshCriteriaWithoutChangingIssuedBrief(t *testing.T) {
 		})
 	}
 }
+
+func TestRunPRRefusesSubmitThenDrop(t *testing.T) {
+	for _, fork := range []bool{false, true} {
+		t.Run(fmt.Sprint(fork), func(t *testing.T) {
+			cfg := operatedConfig()
+			if fork {
+				cfg.Forks = map[string]string{"acme/app": "example/app"}
+			}
+			e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+			e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}})
+			source := new(recordingPR)
+			deps := e.deps()
+			deps.PROpener, deps.GitHub = source, source
+			if fork {
+				deps.GitHub = recordingForkPR{source}
+			}
+			transport := e.http.Transport
+			dropped := false
+			deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				response, err := transport.RoundTrip(req)
+				if err == nil && req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/submit") && response.StatusCode == 200 {
+					e.ok("pat", "slice", "drop", "I1.1", "--reason", "Refile")
+					dropped = true
+				}
+				return response, err
+			})}
+			var output bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), as("laptop", "run", "--runner", "example", "--open-pr", "--", "sh", "-ec", `echo topic > "$METRONOME_BRANCH_FILE"`), &output, &output, deps)
+			if !dropped || code != 1 || !strings.Contains(output.String(), "slice I1.1 is dropped") || source.reads != 0 || source.creates != 0 || source.defaults != 0 {
+				t.Fatal(code, source, output.String())
+			}
+		})
+	}
+}

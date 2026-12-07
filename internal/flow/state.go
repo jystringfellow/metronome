@@ -202,10 +202,11 @@ type keptApproval struct {
 }
 
 type Slice struct {
-	DroppedBy     string    `json:"dropped_by,omitempty"`
-	DroppedAt     time.Time `json:"dropped_at,omitzero"`
-	DroppedReason string    `json:"dropped_reason,omitempty"`
-	PushRepo      string    `json:"push_repo,omitempty"`
+	DroppedPRMerged *DroppedPRObservation `json:"dropped_pr_merged,omitempty"`
+	DroppedBy       string                `json:"dropped_by,omitempty"`
+	DroppedAt       time.Time             `json:"dropped_at,omitzero"`
+	DroppedReason   string                `json:"dropped_reason,omitempty"`
+	PushRepo        string                `json:"push_repo,omitempty"`
 	CriteriaMetadata
 	CriteriaPRBodySyncedRev int64                 `json:"criteria_pr_body_synced_rev"`
 	PendingCriteriaSync     []PendingCriteriaSync `json:"pending_criteria_sync,omitempty"`

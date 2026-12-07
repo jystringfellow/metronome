@@ -2,6 +2,8 @@ package flow
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -13,8 +15,9 @@ type SliceDropPreconditions struct {
 }
 
 type sliceDropped struct {
-	SliceID string `json:"slice_id"`
-	Reason  string `json:"reason,omitempty"`
+	SliceID    string `json:"slice_id"`
+	Reason     string `json:"reason,omitempty"`
+	RetainedPR *PR    `json:"retained_pr,omitempty"`
 	SliceDropPreconditions
 }
 
@@ -67,7 +70,7 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 			})
 		},
 	}
-	return e.executeChecked(ctx, actor, requestID, check, func(d *decider) error {
+	result, err := e.executeChecked(ctx, actor, requestID, check, func(d *decider) error {
 		sl := d.s.Slices[sliceID]
 		if sl.Status == SliceMerged || sl.Status == SliceDropped || sl.AmendHold {
 			return fail(CodeConflict, "slice %s is terminal or held for amendment", sliceID)
@@ -89,7 +92,7 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 				d.liftMergeHold(waiting, false, "slice dropped")
 			}
 		}
-		d.emit(EvSliceDropped, sliceDropped{SliceID: sliceID, Reason: reason, SliceDropPreconditions: pre})
+		d.emit(EvSliceDropped, sliceDropped{SliceID: sliceID, Reason: reason, RetainedPR: sl.PR, SliceDropPreconditions: pre})
 		dropped := d.s.droppedSlices(it, sliceID)
 		if len(dropped) == len(it.Slices) {
 			for _, run := range []string{it.PlanRunID, it.ReleaseRunID} {
@@ -129,4 +132,25 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 		}
 		return nil
 	})
+	if err == nil {
+		for _, event := range result.Events {
+			if event.Type != EvSliceDropped {
+				continue
+			}
+			var dropped sliceDropped
+			if json.Unmarshal(event.Data, &dropped) == nil {
+				if note := RetainedPRWarning(dropped.SliceID, dropped.RetainedPR); note != "" {
+					result.Notes = append(result.Notes, note)
+				}
+			}
+		}
+	}
+	return result, err
+}
+
+func RetainedPRWarning(sliceID string, pr *PR) string {
+	if pr == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s: %s#%d remains recorded as open on GitHub; close it or it can still be merged. Live GitHub state is not checked by this operation.", sliceID, pr.Repo, pr.Number)
 }

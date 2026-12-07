@@ -169,6 +169,10 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 		}
 	}
 	for _, sl := range b.Slices {
+		if sl.Status == flow.SliceDropped {
+			p.followDroppedPR(ctx, sl, &res)
+			continue
+		}
 		if !Tracked(sl) {
 			continue
 		}
@@ -187,6 +191,10 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 	res.reviewSettings(b)
 	res.round = roundBoard{board: b}
 	for _, sl := range b.Slices {
+		if sl.ID == sliceID && sl.Status == flow.SliceDropped {
+			p.followDroppedPR(ctx, sl, &res)
+			break
+		}
 		if sl.ID == sliceID && Tracked(sl) {
 			p.follow(ctx, sl, nil, &res)
 			break

@@ -847,8 +847,10 @@ in the same transaction, releases its slots and closes its asks. It leaves the e
 Merged, already dropped and amend-held slices are refused; resolve the active amend first. The CLI board
 and MCP `list_work` omit dropped slices from active work. `get_item` keeps their status, `dropped_by`,
 `dropped_at`, `dropped_reason` and the item's terminal `dropped_slices` history.
-The route is currently disabled in production `serve` pending the audit UI. Upgrade older runners before
-enabling it: binaries without `slice_dropped` stop recognition may keep their command running and count
+The route is live in production `serve`; the board shows read-only drop attribution and completion IDs.
+Back up, upgrade standby readers and runner/dispatcher binaries first, then upgrade the active service **last**
+as described in [operations](operations.md). There is no switch; drops are accepted immediately on startup. Older
+binaries without `slice_dropped` stop recognition may keep their command running and count
 the close as a failure, while the tracker still refuses every late mutation.
 
 ### Submit
@@ -1340,7 +1342,7 @@ error. An ordinary refusal of wrapper credentials remains a failure, even if a l
 closure. A nonzero exit that precedes stop delivery remains a failure; a nonzero cleanup-trap exit after delivery remains neutral.
 Server-stopped `released` and `lease_expired` runs and all remote runs retain failure accounting.
 Remote `slice_dropped` runs name the uncollected task and fail without submitting or opening a PR;
-stopping polling does not cancel the platform task.
+remote drops count toward `--max-failures`, and stopping polling does not cancel the platform task.
 After `--max-failures` consecutive failures (default 3), stop taking
 work, drain outstanding runs and exit 1. Fix the command before restarting. Under [serve](configuration.md),
 that dispatcher stays stopped until service restart; other loops continue.
@@ -1993,7 +1995,9 @@ criteria exist, even without an intervening heartbeat. Every response retains th
 caller cannot consume it. Runner renewal prints each observed revision once.
 Read MCP `get_brief` or `GET /v1/runs/{id}/brief` for current criteria and attribution. New rework claims
 use that context. `run --open-pr` fetches the live brief through its parent credentials before creating
-the PR, so post-claim revisions appear in its body. For configured forks, the PR still targets upstream
+the PR, so post-claim revisions appear in its body. The live brief includes `slice.status`; a dropped slice
+is refused before GitHub lookup or creation, including a drop after successful submit but before this read.
+This read does not make remote PR creation atomic with a later drop. For configured forks, the PR still targets upstream
 using the claim's pinned fork head; refreshing criteria does not change the push repository.
 
 For existing PRs, `github poll` asynchronously syncs each pending revision against the exact recorded PR.
