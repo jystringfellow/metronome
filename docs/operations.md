@@ -343,8 +343,10 @@ remotely with its active marker and needs operator inspection. No lookup miss au
 Persistent opaque errors (for example a bare TF rule error without an HTTP status) producing more
 than 100 unresolved fences can saturate the queue and stall the cursor and parent publishing until
 marker reconciliation or the fixed lookup allowance frees capacity. Fixing the rule alone does not
-authorize uncertain reposts. Pre-HTTP startup and login messages are unclassified; a possibly sent
-create uses the same lookup-only fence.
+authorize uncertain reposts. The `az` process discards stderr and returns sanitized process errors
+without classifying diagnostic text, startup errors or login failures. Any unknown error after a
+create attempt uses the same lookup-only fence. HTTP outcomes come only from explicit transport
+status errors; live `az` HTTP-status reporting remains **Unverified**.
 
 For non-destructive recovery, drain `queue_full` after fixing access; for `state_budget`, prune multiple
 items through AdoptedAway housekeeping before replay. The irreducible active-state ceiling is 240 KiB.

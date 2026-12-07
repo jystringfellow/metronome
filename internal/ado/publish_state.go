@@ -78,6 +78,7 @@ type sliceRound struct {
 }
 
 func (s *publishState) resetMirror() {
+	s.mirrorFieldsPresent = false
 	s.SliceType, s.Config, s.Failure = "", "", ""
 	s.Slices, s.Pending, s.Ambiguous = nil, nil, nil
 	s.Round, s.MetronomeHealth = nil, nil

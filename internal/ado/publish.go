@@ -177,6 +177,9 @@ type publishState struct {
 	Items           map[string]publishedItem `json:"items"`
 	Seq             int64                    `json:"seq,omitempty"`
 	Completed       []string                 `json:"completed,omitempty"`
+
+	// Presence survives decoding empty/null fields so legacy cleanup runs once.
+	mirrorFieldsPresent bool
 }
 
 func loadPublishState(path string) (publishState, error) {
@@ -191,6 +194,16 @@ func loadPublishState(path string) (publishState, error) {
 		}
 		if err := json.Unmarshal(data, &state); err != nil {
 			return state, err
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return state, err
+		}
+		for _, key := range []string{"slice_type", "config", "slices", "pending", "ambiguous", "round", "metronome_health"} {
+			if _, exists := fields[key]; exists {
+				state.mirrorFieldsPresent = true
+				break
+			}
 		}
 	}
 	if state.Items == nil {
@@ -256,7 +269,7 @@ func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reade
 	if options.SliceType != "" {
 		return az.publishSlices(ctx, options, state, input, out, notes)
 	}
-	if state.Failure != "" || state.SliceType != "" || state.Config != "" || state.Slices != nil || state.Pending != nil || state.Ambiguous != nil || state.Round != nil || state.MetronomeHealth != nil {
+	if state.mirrorFieldsPresent || state.Failure != "" || state.SliceType != "" || state.Config != "" || state.Slices != nil || state.Pending != nil || state.Ambiguous != nil || state.Round != nil || state.MetronomeHealth != nil {
 		state.resetMirror()
 		if err := savePublishState(options.StateFile, state); err != nil {
 			return err

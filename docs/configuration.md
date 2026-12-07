@@ -669,7 +669,10 @@ issues while preserving rejected-State evidence from tag-only retirement. Parent
 apply. Ambiguous creates remain lookup-only, including after send-back, and drain normally before
 current-page retirement runs in record order.
 A 100-operation cap counts pending, ambiguous and retained issues, with at most 20 issues and overflow
-counted separately. Informational issues yield space rather than causing queue saturation. A 240 KiB
+counted separately. Loop summaries preview up to three retained issues with codes and slice IDs within
+a shared, redacted text budget, and count the remaining issues and overflow. Disabling mirroring also
+clears isolated empty or null mirroring fields once without ADO calls or parent/replay changes.
+Informational issues yield space rather than causing queue saturation. A 240 KiB
 active-plan/state ceiling reserves headroom below 256 KiB for `queue_full`/`state_budget` diagnostics and
 completed progress; saturation holds the cursor. Parent writes reserve both intermediate ownership
 checkpoints with prior completion keys and final completion state before PATCHing, using JSON-escaped
@@ -744,12 +747,12 @@ subsidiary State-validation reads. No fallback PATCH follows a credential hold. 
 named-round pages (one invocation without a round ID). Parent read/PATCH failures leave current-page
 records unacknowledged while preserving checkpointed child progress.
 Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
-Persistent holds can reach `queue_full`; drain after fixing the hold. Recognized contextual numeric
-statuses, az reason phrases, numeric `Operation returned a 403 status code.` and the complete
-`The requested resource requires user authentication:` diagnostic are classified without exposing raw diagnostics.
-Pre-HTTP startup and login messages remain unclassified. Bare TF/VS bodies remain uncertain;
-their digits do not establish HTTP status.
-Synthetic fixtures cover these diagnostic formats; live 401/403/rule-error capture remains Unverified.
+Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
+from the transport drive these codes. The az process discards stderr and returns sanitized
+process errors; it does not classify diagnostic text, startup errors or login failures.
+An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
+Synthetic fixtures supply HTTP statuses; live az HTTP-status reporting, POST and WIQL behavior
+remain **Unverified**.
 
 Item completion retains uncertain creates as lookup-only finalization (or retirement if superseded),
 without POSTing. Once visible, they receive the mapped terminal State or retired marker. Their retry

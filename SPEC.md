@@ -259,10 +259,11 @@ pills and slices and asks as inset bordered list cards.
   `ado publish --slice-type` enables child writes as described below.
 - ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
   omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
-  clear them. Failed `az` calls classify HTTP 403/429 with fixed codes and bounded stderr capture without
-  exposing stdout, stderr or credentials in errors. Child-only State lookup requires a typed map and uses it as a full
-  replacement and falls back from `merged` to `done` only when `merged` is absent. Explicit empty mappings
-  disable writes. Parent State lookup is unchanged; live ADO behavior remains Unverified.
+  clear them. The `az` process discards stderr and returns sanitized process errors without exposing
+  stdout, stderr or credentials. HTTP outcomes come only from explicit transport status errors; live
+  `az` HTTP-status reporting remains **Unverified**. Child-only State lookup requires a typed map and
+  uses it as a full replacement and falls back from `merged` to `done` only when `merged` is absent.
+  Explicit empty mappings disable writes. Parent State lookup is unchanged; live ADO behavior remains Unverified.
 - Standalone ADO child publishing: `--slice-type TYPE` requires persisted state, a `--slice-lifecycle`
   feed and exactly one of `--slice-since SEQ` (explicit zero allowed) or `--server-cutover`. Validate the
   entire batch before any ADO call: positive generation/creation sequence, valid `I1.1` slice identity,
@@ -297,6 +298,9 @@ pills and slices and asks as inset bordered list cards.
   bound retries retain all coalesced State/title/PR updates. Transient saturation diagnostics are removed
   before retrying a drain so diagnostic headroom cannot prevent space-freeing progress. Changing/removing slice type or configuration clears local mirroring, leaving previous
   remote children open with active markers; empty-input cleanup makes no ADO calls for that cleanup.
+  Legacy cleanup also removes isolated empty or null mirroring fields once, without ADO calls or
+  changes to parent bookkeeping and replay progress. Loop summaries preview up to three retained issues,
+  sharing a bounded, redacted text budget, with remaining issues and overflow counted separately.
   Health tracks config (environment identity or slice type), refs, pending operations and issues. Pending,
   ambiguous and retained issues share a 100-operation cap; at most 20 issues are retained, with overflow
   counted and informational issues yielding space. Whole state, including Items/Completed/health and both
@@ -372,12 +376,12 @@ pills and slices and asks as inset bordered list cards.
   named-round pages (one invocation without a round ID). Parent read/PATCH failures leave current-page
   records unacknowledged while preserving checkpointed child progress.
   Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
-  Persistent holds can reach `queue_full`; drain after fixing the hold. Recognized contextual numeric
-  statuses, az reason phrases, numeric `Operation returned a 403 status code.` and the complete
-  `The requested resource requires user authentication:` diagnostic are classified without exposing raw diagnostics.
-  Pre-HTTP startup and login messages remain unclassified. Bare TF/VS bodies remain uncertain;
-  their digits do not establish HTTP status.
-  Synthetic fixtures cover these diagnostic formats; live 401/403/rule-error capture remains Unverified.
+  Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
+  from the transport drive these codes. The az process discards stderr and returns sanitized
+  process errors; it does not classify diagnostic text, startup errors or login failures.
+  An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
+  Synthetic fixtures supply HTTP statuses; live az HTTP-status reporting, POST and WIQL behavior
+  remain **Unverified**.
 
   Item completion retains uncertain creates as lookup-only finalization (or retirement if superseded),
   without POSTing. Once visible, they receive the mapped terminal State or retired marker. Their retry

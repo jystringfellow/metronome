@@ -143,69 +143,44 @@ func TestAZExitStatusRedaction(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires POSIX sh")
 	}
-	for _, test := range []struct {
-		diagnostic string
-		status     int
-	}{
-		// Synthetic diagnostics cover supported error formats; live capture remains Unverified.
-		{"Please run 'az login' to setup account.", 0}, {"Please run 'az login' to setup account. HTTP 403", 403}, {"Before you can run Azure DevOps commands, you need to run the login command(az login if using AAD/MSA identity else az devops login if using PAT token) to setup account.", 0}, {"The requested resource requires user authentication: https://example.com/", 401}, {"Operation returned a 403 status code.", 403}, {"TF401320: Rule Error", 0}, {"The requested resource requires user authentication: https://example.com/ HTTP 403", 0},
-		{"HTTP 403 Forbidden", 403}, {"HTTP/1.1 429 Too Many Requests", 429}, {"Status Code: 403", 403}, {"HTTP Error 403", 403}, {"Operation returned an invalid status code 'Forbidden'", 403}, {"Operation returned an invalid status code 'TooManyRequests'", 429}, {"(403) Forbidden", 0}, {"403 (Forbidden)", 403}, {"unrelated 429 records and 403 rows", 0}, {"HTTP 403 and HTTP 429", 0}, {"HTTP 4030", 0},
-	} {
-		t.Run(test.diagnostic, func(t *testing.T) {
-			dir := t.TempDir()
-			t.Setenv("PATH", dir)
-			t.Setenv("AZURE_DEVOPS_EXT_PAT", "pat-sentinel")
-			t.Setenv("EXAMPLE_AZ_DIAGNOSTIC", test.diagnostic)
-			script := `#!/bin/sh
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("AZURE_DEVOPS_EXT_PAT", "pat-sentinel")
+	script := `#!/bin/sh
 printf '%s' 'stdout-sentinel'
-printf '%s' "$EXAMPLE_AZ_DIAGNOSTIC stderr-sentinel" >&2
-printf '%s' "$AZURE_DEVOPS_EXT_PAT" >&2
+printf '%s' "HTTP 403 stderr-sentinel $AZURE_DEVOPS_EXT_PAT" >&2
 exit 7
 `
-			if err := os.WriteFile(filepath.Join(dir, "az"), []byte(script), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "az"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, invoke := range []bool{false, true} {
+		var data []byte
+		var err error
+		if invoke {
+			data, err = (AZ{}).invoke(t.Context(), "https://example.com", "acme", "workitems", nil, nil, "POST", "", nil)
+		} else {
+			data, err = runAZ(t.Context())
+		}
+		var exit *azExitError
+		if data != nil || !errors.As(err, &exit) || exit.StatusCode != 0 || exit.ExitCode != 7 {
+			t.Fatalf("%v %+v %v", invoke, exit, err)
+		}
+		for _, secret := range []string{"stdout-sentinel", "stderr-sentinel", "pat-sentinel"} {
+			if strings.Contains(err.Error(), secret) {
 				t.Fatal(err)
 			}
-			for _, invoke := range []bool{false, true} {
-				var data []byte
-				var err error
-				if invoke {
-					data, err = (AZ{}).invoke(t.Context(), "https://example.com", "acme", "wiql", nil, nil, "POST", "", nil)
-				} else {
-					data, err = runAZ(t.Context())
-				}
-				var exit *azExitError
-				if data != nil || !errors.As(err, &exit) || exit.StatusCode != test.status || exit.ExitCode != 7 {
-					t.Fatalf("%v %+v %v", invoke, exit, err)
-				}
-				for _, secret := range []string{"stdout-sentinel", "stderr-sentinel", "pat-sentinel"} {
-					if strings.Contains(err.Error(), secret) {
-						t.Fatal(err)
-					}
-				}
-				if errors.Unwrap(exit) != nil {
-					t.Fatal("raw cause exposed")
-				}
-			}
-		})
+		}
+		if errors.Unwrap(exit) != nil {
+			t.Fatal("raw cause exposed")
+		}
 	}
-	// Injected runners retain only fixed status and process codes too.
-	cmd := exec.Command("sh", "-c", "exit 9")
-	err := cmd.Run()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) {
-		t.Fatal(err)
-	}
-	exit.Stderr = []byte("HTTP 429 stderr-sentinel")
-	_, err = (AZ{Run: func(context.Context, ...string) ([]byte, error) { return []byte("stdout-sentinel"), exit }}).invoke(t.Context(), "", "", "wiql", nil, nil, "GET", "", nil)
+	// Even an injected raw process error carries no established HTTP status.
+	exit := &exec.ExitError{Stderr: []byte("HTTP 429 stderr-sentinel")}
+	_, err := (AZ{Run: func(context.Context, ...string) ([]byte, error) { return []byte("stdout-sentinel"), exit }}).invoke(t.Context(), "", "", "wiql", nil, nil, "GET", "", nil)
 	var classified *azExitError
-	if !errors.As(err, &classified) || classified.StatusCode != 429 || strings.Contains(err.Error(), "sentinel") {
+	if !errors.As(err, &classified) || classified.StatusCode != 0 || strings.Contains(err.Error(), "sentinel") {
 		t.Fatal(err)
-	}
-	b := azStderr{}
-	b.Write([]byte(strings.Repeat("x", maxAZStderr+100)))
-	n, _ := b.Write([]byte("HTTP 403"))
-	if n != 8 || len(b.data) != maxAZStderr || classifyAZStatus(b.data) != 0 {
-		t.Fatal("stderr is not bounded")
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()

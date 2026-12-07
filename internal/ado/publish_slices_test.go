@@ -893,3 +893,49 @@ func TestMirrorRetirementBetweenPagesKeepsRoundCap(t *testing.T) {
 		t.Fatal(m.posts, s)
 	}
 }
+
+func TestLegacyPublishClearsIsolatedEmptyMirrorFieldsOnce(t *testing.T) {
+	for _, field := range []string{"slice_type", "config", "slices", "pending", "ambiguous", "round", "metronome_health"} {
+		values := []string{"null"}
+		if field == "slice_type" || field == "config" {
+			values = append(values, `""`)
+		} else {
+			values = append(values, `{}`)
+		}
+		for _, value := range values {
+			t.Run(field+"="+value, func(t *testing.T) {
+				m, o := newMirrorServer(t), mirrorOptions(t)
+				o.SliceType = ""
+				initial := `{"items":{"AB#12":{"assigned":"agent"}},"seq":7,"completed":["I3//claimed"],"` + field + `":` + value + `}`
+				if err := os.WriteFile(o.StateFile, []byte(initial), 0600); err != nil {
+					t.Fatal(err)
+				}
+				runMirror(t, m, o)
+				data, err := os.ReadFile(o.StateFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var saved map[string]json.RawMessage
+				if err := json.Unmarshal(data, &saved); err != nil {
+					t.Fatal(err)
+				}
+				if _, exists := saved[field]; exists {
+					t.Fatalf("mirroring field was not removed: %s", data)
+				}
+				s := mirrorState(t, o)
+				if s.Seq != 7 || s.Items["AB#12"].Assigned != "agent" || !slices.Equal(s.Completed, []string{"I3//claimed"}) {
+					t.Fatal("cleanup changed parent/replay progress", s)
+				}
+				before, err := os.Stat(o.StateFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				runMirror(t, m, o)
+				after, err := os.Stat(o.StateFile)
+				if err != nil || !os.SameFile(before, after) || m.calls != 0 {
+					t.Fatal("idle cleanup rewrote state or invoked az", err, m.calls)
+				}
+			})
+		}
+	}
+}

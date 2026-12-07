@@ -209,21 +209,29 @@ func (a *app) publishRoute(ctx context.Context, path, owner, permissions string,
 	health := readPublisherHealth(state)
 	if len(health.Issues) > 0 || health.IssuesOverflow > 0 {
 		text := "publisher issues"
-		if len(health.Issues) > 0 {
-			issue := health.Issues[0]
+		// Share the bounded preview so one retained failure cannot hide the next.
+		shown := min(len(health.Issues), 3)
+		previews := make([]string, 0, shown)
+		for _, issue := range health.Issues[:shown] {
 			parts := []string{strings.TrimSpace(issue.Code), strings.TrimSpace(issue.Summary)}
 			parts = slices.DeleteFunc(parts, func(part string) bool { return part == "" })
+			preview := "publisher issues"
 			if len(parts) != 0 {
-				text = a.redact(strings.Join(parts, ": "))
+				preview = a.redact(strings.Join(parts, ": "))
 			}
 			if options.bearer != "" {
-				text = strings.ReplaceAll(text, options.bearer, "[redacted]")
+				preview = strings.ReplaceAll(preview, options.bearer, "[redacted]")
 			}
-			if runes := []rune(text); len(runes) > 210 {
-				text = string(runes[:210]) + "…"
+			budget := (210 - 2*(shown-1)) / shown
+			if runes := []rune(preview); len(runes) > budget {
+				preview = string(runes[:budget-1]) + "…"
 			}
+			previews = append(previews, preview)
 		}
-		if more := max(0, len(health.Issues)-1) + max(0, health.IssuesOverflow); more > 0 {
+		if len(previews) > 0 {
+			text = strings.Join(previews, "; ")
+		}
+		if more := len(health.Issues) - shown + max(0, health.IssuesOverflow); more > 0 {
 			text += fmt.Sprintf(" (+%d more)", more)
 		}
 		summary = text + "; " + summary

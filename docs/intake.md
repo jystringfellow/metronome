@@ -675,7 +675,9 @@ not add an idle drain. Housekeeping can save valid state but never advances the 
 work, config or tracked refs stops subsequent invocations for that cause.
 
 Persisted `issues` and `issues_overflow` appear in the same successful round's loop summary and stay visible
-on later clean rounds until the publisher clears them. Overflow without an issue is visible too.
+on later clean rounds until the publisher clears them. Summaries preview up to three retained issues
+with their codes and slice IDs, sharing a bounded text budget; remaining issues and overflow are counted
+separately. Overflow without an issue is visible too.
 Publishers clear issues when resolved, including successful create/link, merge, withdrawal, item completion
 or drop, departure, and configuration change/removal as applicable. Fixed-format stderr warnings
 `slice <id>: ...` and `AB#<id>: slice <id>: ...` are captured alongside invalid-State warnings.
@@ -907,8 +909,9 @@ Once its marker becomes visible it binds and clears the fence. Other retry codes
 
 `slice_updated` edits the bound child's title or a deferred title. `slice_superseded` cancels never-attempted
 creates before draining: after reading the entire page and configuration and pruning adopted-away work,
-the publisher cancels every matching pending generation before any create. If supersession arrives on a
-later page after a create was attempted, cancellation cannot undo that attempt: the child must be retired.
+the publisher cancels every matching pending generation before any create. Supersession on a later page
+cannot undo a completed create: bound children retire, while uncertain POSTs retain the same bounded
+lookup-only fence.
 Unbound superseded or pre-drain-canceled history has no child effects and does not report `child_missing`;
 parent ownership effects still apply. Execution records matching a retired marker are also no-ops for
 the child, and a visible retired marker clears stale lookup and missing-child issues while retaining
@@ -924,6 +927,8 @@ A rejected mapped retirement State is isolated with a tag-only PATCH; its `inval
 visible after retirement until item cleanup or a configuration reset. Lookup-only retirement with no
 attempted create finishes when a clean marker lookup finds nothing.
 Both active and retired tags accumulate in ADO; remote children and their tags are not garbage collected.
+Without `--slice-type`, even isolated empty or null mirroring fields are removed once on empty stdin,
+with zero ADO calls and no changes to parent bookkeeping or replay progress.
 
 Local bindings, pending work, ambiguous entries and issues are pruned on item done/dropped, completed
 retirement, adopted-away departures newer than their adoption watermark, and slice type/configuration changes
@@ -1024,12 +1029,12 @@ subsidiary State-validation reads. No fallback PATCH follows a credential hold. 
 named-round pages (one invocation without a round ID). Parent read/PATCH failures leave current-page
 records unacknowledged while preserving checkpointed child progress.
 Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
-Persistent holds can reach `queue_full`; drain after fixing the hold. Recognized contextual numeric
-statuses, az reason phrases, numeric `Operation returned a 403 status code.` and the complete
-`The requested resource requires user authentication:` diagnostic are classified without exposing raw diagnostics.
-Pre-HTTP startup and login messages remain unclassified. Bare TF/VS bodies remain uncertain;
-their digits do not establish HTTP status.
-Synthetic fixtures cover these diagnostic formats; live 401/403/rule-error capture remains Unverified.
+Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
+from the transport drive these codes. The az process discards stderr and returns sanitized
+process errors; it does not classify diagnostic text, startup errors or login failures.
+An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
+Synthetic fixtures supply HTTP statuses; live az HTTP-status reporting, POST and WIQL behavior
+remain **Unverified**.
 
 Item completion retains uncertain creates as lookup-only finalization (or retirement if superseded),
 without POSTing. Once visible, they receive the mapped terminal State or retired marker. Their retry

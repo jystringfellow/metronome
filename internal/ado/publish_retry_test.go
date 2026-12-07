@@ -13,38 +13,67 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+// azReason supplies an explicit HTTP outcome from the synthetic transport.
 func azReason(reason string) error {
-	return &exec.ExitError{Stderr: []byte("Operation returned an invalid status code '" + reason + "' secret-sentinel")}
+	return newAZExit(1, map[string]int{"Bad Request": 400, "Unauthorized": 401, "Forbidden": 403, "Not Found": 404, "Proxy Authentication Required": 407, "Conflict": 409, "Precondition Failed": 412, "TooManyRequests": 429}[reason])
 }
 
-func TestAZCreateReasonPhrases(t *testing.T) {
-	for phrase, status := range map[string]int{"Bad Request": 400, "Unauthorized": 401, "Forbidden": 403, "Not Found": 404, "Proxy Authentication Required": 407, "Conflict": 409, "Precondition Failed": 412, "TooManyRequests": 429} {
-		t.Run(phrase, func(t *testing.T) {
-			for _, resource := range []string{"workitems", "workitemtypes", "workitemtypefields"} {
-				az := AZ{Run: func(context.Context, ...string) ([]byte, error) { return nil, azReason(phrase) }}
-				_, err := az.invoke(t.Context(), "https://example.com", "acme", resource, nil, nil, "POST", "", nil)
+func TestAZExplicitHTTPStatus(t *testing.T) {
+	for _, status := range []int{400, 401, 403, 404, 407, 409, 412, 429} {
+		for _, resource := range []string{"wiql", "workitemsbatch", "workitems", "workitemtypes", "workitemtypefields"} {
+			for _, method := range []string{"GET", "POST", "PATCH"} {
+				az := AZ{Run: func(context.Context, ...string) ([]byte, error) {
+					return []byte("stdout-sentinel"), &azExitError{message: "secret-sentinel", ExitCode: 1, StatusCode: status}
+				}}
+				_, err := az.invoke(t.Context(), "https://example.com", "acme", resource, nil, nil, method, "", nil)
 				var exit *azExitError
-				if !errors.As(err, &exit) || exit.StatusCode != status || strings.Contains(err.Error(), "secret-sentinel") {
-					t.Fatal(err, exit)
+				if !errors.As(err, &exit) || exit.StatusCode != status || strings.Contains(err.Error(), "sentinel") {
+					t.Fatal(resource, method, status, err)
 				}
 			}
-			text := []byte("Operation returned an invalid status code '" + phrase + "'")
-			if classifyAZInvocationStatus(text, []string{"--resource", "workitems", "--http-method", "POST"}) != status {
-				t.Fatal(phrase)
-			}
-			if status != 400 && classifyAZInvocationStatus(append(text, []byte(" HTTP 400")...), []string{"--resource", "workitems", "--http-method", "POST"}) != 0 {
-				t.Fatal("conflicting diagnostics")
-			}
-		})
-	}
-	for _, text := range []string{"TF401232 VS403 test 400", "Bad Request", "HTTP 4000"} {
-		if classifyHTTPStatus([]byte(text), azCreateHTTPStatus) != 0 {
-			t.Fatal(text)
 		}
 	}
 }
 
-func TestMirrorRealRejectionsNeverQueue(t *testing.T) {
+func TestMirrorRawProcessCreateFailureKeepsLookupFence(t *testing.T) {
+	for _, diagnostic := range []string{"HTTP 403", "HTTP 429"} {
+		t.Run(diagnostic, func(t *testing.T) {
+			m, o := newMirrorServer(t), mirrorOptions(t)
+			m.hidden = true
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				data, err := m.run(ctx, args...)
+				if slices.Contains(args, "workitems") && slices.Contains(args, "POST") {
+					if len(mirrorState(t, o).Ambiguous) != 1 {
+						t.Fatal("create has no durable fence")
+					}
+					return data, &exec.ExitError{Stderr: []byte(diagnostic + " secret-sentinel")}
+				}
+				return data, err
+			}}
+			r := mirrorRecord(1, 1, "slice_created")
+			for _, input := range []string{mirrorInput(r), ""} {
+				_, notes, err := publishRound(t, az, o, input)
+				if err != nil || strings.Contains(notes, "secret-sentinel") {
+					t.Fatal(err, notes)
+				}
+				s := mirrorState(t, o)
+				if m.posts != 1 || len(s.Ambiguous) != 1 || len(s.Pending) != 0 || !hasMirrorIssue(s, workFor(r).key(), "create_ambiguous") {
+					t.Fatal("raw process error authorized a retry", m.posts, s)
+				}
+			}
+			m.hidden = false
+			if _, notes, err := publishRound(t, az, o, ""); err != nil {
+				t.Fatal(err, notes)
+			}
+			s := mirrorState(t, o)
+			if m.posts != 1 || s.Slices[workFor(r).key()].ID != 101 || len(s.Ambiguous) != 0 || hasMirrorIssue(s, workFor(r).key(), "create_ambiguous") {
+				t.Fatal("marker reconciliation did not bind", m.posts, s)
+			}
+		})
+	}
+}
+
+func TestMirrorDefiniteRejectionsNeverQueue(t *testing.T) {
 	for _, mode := range []string{"create", "type", "read", "patch"} {
 		t.Run(mode, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)

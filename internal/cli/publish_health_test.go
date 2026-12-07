@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -429,5 +430,61 @@ printf 'sentinel\nAB#12: slice I1.2: bearer-sentinel\nAB#12: invalid State beare
 		if !strings.Contains(line, "[redacted]") {
 			t.Fatal(line)
 		}
+	}
+}
+
+func TestPublisherRetainedIssueSummariesAfterCleanRoundAndRestart(t *testing.T) {
+	for _, issues := range []string{
+		`[{"code":"invalid_state","summary":"slice I1.2: invalid_state"},{"code":"retry_exhausted","summary":"slice I1.1: retry_exhausted (create_ambiguous)"}]`,
+		`[{"code":"create_failed","summary":"slice I1.1: create_failed"},{"code":"invalid_state","summary":"slice I1.2: invalid_state"},{"code":"create_forbidden","summary":"slice I2.1: create_forbidden"}]`,
+		`[{"code":"create_failed","summary":"slice I1.1: create_failed"},{"code":"invalid_state","summary":"slice I1.2: invalid_state"},{"code":"create_forbidden","summary":"slice I2.1: create_forbidden"},{"code":"child_missing","summary":"slice I2.2: child_missing"}]`,
+	} {
+		t.Run(issues, func(t *testing.T) {
+			state := json.RawMessage(`{"metronome_health":{"issues":` + issues + `,"issues_overflow":2}}`)
+			expected := readPublisherHealth(state)
+			var cursor int64
+			var out, notes bytes.Buffer
+			transport := publishHealthTransport(func(req *http.Request) (*http.Response, error) {
+				var value any = struct{}{}
+				if strings.HasSuffix(req.URL.Path, "/batch") {
+					batch := api.PublishBatch{Cursor: cursor, State: state}
+					if cursor == 0 {
+						batch.Transitions = []flow.Transition{{Seq: 1, ItemID: "I3", Ref: "AB#13", Transition: "executing"}}
+					}
+					value = batch
+				} else {
+					var advance api.PublisherAdvanceRequest
+					if err := json.NewDecoder(req.Body).Decode(&advance); err != nil {
+						return nil, err
+					}
+					cursor = advance.Seq
+				}
+				body, err := json.Marshal(value)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, err
+			})
+			a := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: transport}}, out: &out, errOut: &notes}
+			for _, rounds := range []int{2, 1} { // A clean publish, an idle round, then a fresh supervisor.
+				health := supervise.NewHealth(nil, nil)
+				round := 0
+				supervise.Run(t.Context(), []supervise.Loop{{Name: "publish", Every: time.Hour, Round: func(ctx context.Context) error {
+					return a.publishRoute(ctx, "/publisher", "", "", 10, []string{"sh", "-c", "cat >/dev/null"}, publishOptions{})
+				}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
+					status := health.Snapshot().Loops[0]
+					for _, issue := range expected.Issues[:min(len(expected.Issues), 3)] {
+						if status.State != "healthy" || !strings.Contains(status.Summary, issue.Summary) {
+							t.Errorf("retained issue missing after clean work/restart: %q, want %q", status.Summary, issue.Summary)
+						}
+					}
+					if !strings.Contains(status.Summary, fmt.Sprintf("(+%d more)", max(0, len(expected.Issues)-3)+2)) || utf8.RuneCountInString(status.Summary) > 300 {
+						t.Error(status.Summary)
+					}
+					round++
+					if round == rounds {
+						return errors.New("done")
+					}
+					return nil
+				}})
+			}
+		})
 	}
 }

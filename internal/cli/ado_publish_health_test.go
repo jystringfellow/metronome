@@ -21,6 +21,12 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
+// adoHTTPError is an explicit synthetic transport outcome, never parsed stderr.
+type adoHTTPError int
+
+func (e adoHTTPError) Error() string       { return "synthetic HTTP error secret-sentinel" }
+func (e adoHTTPError) HTTPStatusCode() int { return int(e) }
+
 // This helper exercises the actual publisher subprocess/state boundary without live ADO writes.
 func TestADOMirrorHealthProcess(t *testing.T) {
 	mode := os.Getenv("METRONOME_TEST_ADO_HEALTH")
@@ -39,7 +45,7 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 			return []byte(`{"count":1,"value":[{"id":12,"rev":1,"fields":{"System.TeamProject":"acme","System.WorkItemType":"Feature","System.State":"New"}}]}`), nil
 		case "workitemtypefields":
 			if mode == "create_config" {
-				return nil, &exec.ExitError{Stderr: []byte("HTTP 404")}
+				return nil, adoHTTPError(404)
 			}
 			if mode == "preflight_failed" || mode == "retry_exhausted" {
 				return nil, errors.New("metadata unavailable")
@@ -49,22 +55,22 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 			return []byte(`{"states":[{"name":"New"}]}`), nil
 		case "workitems":
 			if slices.Contains(args, "PATCH") {
-				return nil, &exec.ExitError{Stderr: []byte("HTTP 400")}
+				return nil, adoHTTPError(400)
 			}
 			if mode == "create_auth_required" {
-				return nil, &exec.ExitError{Stderr: []byte("The requested resource requires user authentication: https://example.com/")}
+				return nil, adoHTTPError(401)
 			}
 			if mode == "opaque_create" {
 				return nil, &exec.ExitError{Stderr: []byte("TF401320: Rule Error")}
 			}
 			if mode == "create_failed" {
-				return nil, &exec.ExitError{Stderr: []byte("HTTP 400")}
+				return nil, adoHTTPError(400)
 			}
 			if mode == "create_rate_limited" {
-				return nil, &exec.ExitError{Stderr: []byte("HTTP 429")}
+				return nil, adoHTTPError(429)
 			}
 			if mode == "create_forbidden" {
-				return nil, &exec.ExitError{Stderr: []byte("Operation returned a 403 status code.")}
+				return nil, adoHTTPError(403)
 			}
 			return []byte(`{"id":101,"rev":1,"fields":{"System.TeamProject":"acme","System.WorkItemType":"Task","System.State":"New","System.Title":"Child","System.Tags":"metronome:slice:laptop-a:I3.1:g1"},"relations":[{"rel":"System.LinkTypes.Hierarchy-Reverse","url":"https://example.com/_apis/wit/workItems/12"}]}`), nil
 		}
@@ -129,6 +135,9 @@ func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
 				}
 				if code == "retry_exhausted" && round < 4 {
 					expected = "preflight_failed"
+				}
+				if strings.Contains(notes.String(), "secret-sentinel") {
+					t.Fatal("raw transport error leaked", notes.String())
 				}
 				if status.State != "healthy" || !strings.Contains(status.Summary, expected) || !strings.Contains(status.Summary, "I3.1") {
 					t.Fatal(status, notes.String(), string(state))

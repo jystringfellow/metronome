@@ -383,19 +383,6 @@ func TestMirrorQueueFullHeadroomCanDrainNearByteBudget(t *testing.T) {
 	}
 }
 
-func TestAZBroaderStatusClassificationOnlyOnCreate(t *testing.T) {
-	data := []byte("HTTP 403 and HTTP 400")
-	if classifyAZStatus(data) != 0 || classifyAZInvocationStatus(data, []string{"--resource", "workitems", "--http-method", "PATCH"}) != 0 {
-		t.Fatal("conflicting diagnostics must remain unknown")
-	}
-	if classifyAZInvocationStatus(data, []string{"--resource", "workitems", "--http-method", "POST"}) != 0 {
-		t.Fatal("conflicting create diagnostics must be uncertain")
-	}
-	if classifyAZStatus([]byte("HTTP 400")) != 0 || classifyAZInvocationStatus([]byte("HTTP 400"), []string{"--resource", "workitems", "--http-method", "POST"}) != 400 {
-		t.Fatal("create rejection classification")
-	}
-}
-
 func TestMirrorSupersededHistoryHasNoMissingChild(t *testing.T) {
 	for _, deferred := range []bool{false, true} {
 		t.Run(map[bool]string{false: "same batch", true: "cross round cancellation"}[deferred], func(t *testing.T) {

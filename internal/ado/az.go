@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -18,6 +18,8 @@ import (
 )
 
 type AZ struct {
+	// Run may return explicit HTTP outcomes via an HTTPStatusCode() int error.
+	// Process stderr never establishes an HTTP outcome.
 	Run func(ctx context.Context, args ...string) ([]byte, error)
 }
 
@@ -58,100 +60,17 @@ type WorkItem struct {
 func runAZ(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "az", args...)
 	cmd.Env = processenv.WithoutSlackToken(cmd.Environ())
-	var stderr azStderr
-	cmd.Stderr = &stderr
+	// Discard diagnostics: az may include credentials in either output stream.
+	cmd.Stderr = io.Discard
 	out, err := cmd.Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && ctx.Err() == nil {
-			return nil, newAZExit(exit.ExitCode(), classifyAZInvocationStatus(stderr.data, args))
+			return nil, newAZExit(exit.ExitCode(), 0)
 		}
 		return nil, errors.New("az failed to start or was canceled")
 	}
 	return out, nil
-}
-
-const maxAZStderr = 64 * 1024
-
-type azStderr struct{ data []byte }
-
-func (b *azStderr) Write(p []byte) (int, error) {
-	n := len(p)
-	b.data = append(b.data, p[:min(len(p), maxAZStderr-len(b.data))]...)
-	return n, nil
-}
-
-// Match HTTP diagnostics, never arbitrary exit codes or unrelated digit strings.
-var azCreateHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+([45][0-9]{2}|bad request|unauthorized|not found|conflict|precondition failed|proxy authentication required|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)|\boperation returned a ([45][0-9]{2}) status code\.|\b(the requested resource requires user authentication):`)
-
-func classifyAZStatus(data []byte) int {
-	status := classifyHTTPStatus(data, azCreateHTTPStatus)
-	switch status {
-	case 401, 403, 407, 429:
-		return status
-	}
-	return 0
-}
-
-// Child reads and metadata need definite absence; create needs rejection codes.
-func classifyAZInvocationStatus(data []byte, args []string) int {
-	resource, method := "", ""
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == "--resource" {
-			resource = args[i+1]
-		}
-		if args[i] == "--http-method" {
-			method = args[i+1]
-		}
-	}
-	if resource == "workitems" && method == "PATCH" {
-		status := classifyHTTPStatus(data, azCreateHTTPStatus)
-		switch status {
-		case 401, 403, 404, 407, 429:
-			return status
-		}
-		return 0
-	}
-	if resource == "workitems" || resource == "workitemtypes" || resource == "workitemtypefields" {
-		return classifyHTTPStatus(data, azCreateHTTPStatus)
-	}
-	return classifyAZStatus(data)
-}
-
-func classifyHTTPStatus(data []byte, pattern *regexp.Regexp) int {
-	matches := pattern.FindAllSubmatch(data, -1)
-	status := 0
-	for _, match := range matches {
-		for _, group := range match[1:] {
-			if len(group) == 0 {
-				continue
-			}
-			code, _ := strconv.Atoi(string(group))
-			switch strings.ToLower(string(group)) {
-			case "bad request":
-				code = 400
-			case "unauthorized", "the requested resource requires user authentication":
-				code = 401
-			case "not found":
-				code = 404
-			case "conflict":
-				code = 409
-			case "precondition failed":
-				code = 412
-			case "proxy authentication required":
-				code = 407
-			case "forbidden":
-				code = 403
-			case "toomanyrequests", "too many requests":
-				code = 429
-			}
-			if status != 0 && status != code {
-				return 0
-			}
-			status = code
-		}
-	}
-	return status
 }
 
 type azExitError struct {
@@ -207,10 +126,13 @@ func (az AZ) invoke(ctx context.Context, org, project, resource string, route, q
 		status := "failed"
 		var classified *azExitError
 		var exit *exec.ExitError
+		var httpStatus interface{ HTTPStatusCode() int }
 		if errors.As(err, &classified) {
 			classified = newAZExit(classified.ExitCode, classified.StatusCode)
+		} else if errors.As(err, &httpStatus) && httpStatus.HTTPStatusCode() >= 400 && httpStatus.HTTPStatusCode() <= 599 {
+			classified = newAZExit(1, httpStatus.HTTPStatusCode())
 		} else if errors.As(err, &exit) {
-			classified = newAZExit(exit.ExitCode(), classifyAZInvocationStatus(exit.Stderr[:min(len(exit.Stderr), maxAZStderr)], args))
+			classified = newAZExit(exit.ExitCode(), 0)
 		}
 		if classified != nil {
 			status = classified.Error()
