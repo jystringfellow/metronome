@@ -17,6 +17,7 @@ const TransitionSliceSuperseded = "slice_superseded"
 const TransitionSliceDropped = "slice_dropped"
 
 type Transition struct {
+	DroppedSlices   []string         `json:"dropped_slices,omitempty"`
 	Seq             int64            `json:"seq"`
 	At              time.Time        `json:"at"`
 	Workstream      string           `json:"workstream"`
@@ -58,6 +59,10 @@ type TransitionAsk struct {
 }
 
 func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
+	// Retirement changes visibility and ref ownership without publishing item drops.
+	if e.Type == EvWorkstreamArchived || e.Type == EvWorkstreamUnarchived {
+		return nil, s.Apply(e)
+	}
 	var p struct {
 		ItemID  string  `json:"item_id"`
 		SliceID string  `json:"slice_id"`
@@ -217,6 +222,8 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 			}
 		case SliceSubmitted:
 			t.Transition, t.Branch = "submitted", sl.Branch
+		case SliceDropped:
+			t.Transition = TransitionSliceDropped
 		case SliceQueued:
 			if sl.Rework && !prior.Rework {
 				t.Transition = "rework"
@@ -238,6 +245,9 @@ func (s *State) ApplyTransitions(e Event) ([]Transition, error) {
 	if before != it.Status && it.Status != ItemShelved && before != ItemShelved {
 		t := base
 		t.From, t.Transition = string(before), string(it.Status)
+		if it.Status == ItemDone || it.Status == ItemDropped {
+			t.DroppedSlices = s.droppedSlices(it, "")
+		}
 		out = append(out, t)
 	}
 	if f := s.Flags[p.FlagID]; f != nil {
@@ -332,6 +342,7 @@ func (e *Engine) transitionsAfter(workstream string, after int64, limit int, fil
 		if limit > 0 && len(out) >= limit && t.Seq != out[len(out)-1].Seq {
 			return out, true
 		}
+		t.DroppedSlices = slices.Clone(t.DroppedSlices)
 		out = append(out, t)
 	}
 	return out, false

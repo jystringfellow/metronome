@@ -114,10 +114,10 @@ func (sender *AskSender) deliverDigest(ctx, phaseCtx context.Context, eng *flow.
 		counts.Failed++
 		return
 	}
-	if !slices.Equal(asks, eng.SlackDigestInbox(key)) || phaseCtx.Err() != nil {
+	if !slices.EqualFunc(asks, eng.SlackDigestInbox(key), flow.SlackAsk.Equal) || phaseCtx.Err() != nil {
 		return
 	}
-	ts, err := sender.client.writeDM(ctx, channel, "", text, "")
+	ts, err := sender.client.writeDM(ctx, channel, "", text, dmButtons{})
 	if err != nil {
 		counts.Failed++
 		return

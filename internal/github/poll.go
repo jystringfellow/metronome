@@ -19,6 +19,7 @@ import (
 )
 
 type Poller struct {
+	BodyEditor PRBodyEditor
 	MergeFiles MergeChangedFilesSource
 	Merges     MergeSource
 	Reviews    ReviewSource
@@ -139,10 +140,15 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 	res.round = roundBoard{board: b}
 	waiters := map[string][]dependencyWaiter{}
 	byRef := map[string]flow.Item{}
+	byID := map[string]flow.Item{}
 	for _, it := range b.Items {
 		byRef[it.Ref] = it
+		byID[it.ID] = it
 	}
 	for _, sl := range b.Slices {
+		if sl.Status == flow.SliceDropped {
+			continue
+		}
 		for _, id := range sl.WaitsOn {
 			waiters[id] = append(waiters[id], dependencyWaiter{sliceID: sl.ID})
 		}
@@ -150,12 +156,23 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 			continue
 		}
 		for _, ref := range sl.WaitsOnItems {
-			for _, id := range byRef[ref].Slices {
+			target := byRef[ref]
+			for _, dep := range sl.ItemDependencies {
+				if dep.Ref == ref && dep.Waiting && dep.ItemID != "" {
+					target = byID[dep.ItemID]
+					break
+				}
+			}
+			for _, id := range target.Slices {
 				waiters[id] = append(waiters[id], dependencyWaiter{sliceID: sl.ID, itemRef: ref})
 			}
 		}
 	}
 	for _, sl := range b.Slices {
+		if sl.Status == flow.SliceDropped {
+			p.followDroppedPR(ctx, sl, &res)
+			continue
+		}
 		if !Tracked(sl) {
 			continue
 		}
@@ -174,6 +191,10 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 	res.reviewSettings(b)
 	res.round = roundBoard{board: b}
 	for _, sl := range b.Slices {
+		if sl.ID == sliceID && sl.Status == flow.SliceDropped {
+			p.followDroppedPR(ctx, sl, &res)
+			break
+		}
 		if sl.ID == sliceID && Tracked(sl) {
 			p.follow(ctx, sl, nil, &res)
 			break
@@ -397,6 +418,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if len(target.AskIDs) > 0 {
 		defer p.withdrawHumanReview(ctx, target, snap, review, settings, &read, res)
 	}
+	sl = p.syncCriteria(ctx, sl, snap, &read, res)
 	actions, notes := reconcileInPhase(sl, snap, settings, review, discovered, phaseLifecycle)
 	res.Notes = append(res.Notes, notes...)
 	open := snap != nil && snap.State == PROpen

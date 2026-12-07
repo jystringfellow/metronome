@@ -148,8 +148,10 @@ metronome source add example feed --command example-feed --param url=https://exa
 
 GitHub needs `repo`; `label` defaults to `metronome`. Choosing a `project` enables publishing and
 allows `rank_field` (defaults to `Rank`) and `status_field` (defaults to `Status`). Without a project,
-it is intake only. Set the connector's `assignee` when using a GitHub App so intake can read its
-own claimed issues without looking up a signed-in user, even without a project. Azure requires
+it is intake only unless the operator authorizes `comment_claims=write`, which pairs a comment-only
+publisher; see [claim comments](#github-claim-comments). Set the connector's `assignee` when using a
+GitHub App so intake can read its own claimed issues without looking up a signed-in user, even without
+a project. Azure requires
 `project` and exactly one `query` GUID or profile `wiql` name; it
 also accepts `ready_states` and `take_assigned` (the comma-separated `--take-assigned` list, passed to both
 intake and publish). Both accept a fallback `owner`.
@@ -210,6 +212,88 @@ foreign). Assignees alone do not indicate a claim. The publisher removes its lab
 and removes the assignee only if it added that assignment itself. This works for several local instances,
 or local and hosted instances sharing one source; it does not eliminate the race before a marker appears.
 
+### GitHub claim comments
+
+Comment claims are opt-in. Add `--claim-comments` to `github issues` and use
+`github publish --claim=comment --instance NAME` to coordinate without upstream issue write access.
+Without the intake flag no comments are requested and label claims behave as before. Stored GitHub
+sources select `comment_claims=read` to read comments with their existing publisher choice, or
+`comment_claims=write` to pair intake with a comment-only publisher. Write mode requires the
+operator's connector profile to set `publish: true`; workstream owners cannot grant that capability.
+A project is optional. With a project, intake still reads its rank field; publishing never changes Status.
+
+Post an exact command as the first nonblank line of an issue comment:
+
+```text
+/metronome claim laptop-pat
+/metronome unclaim laptop-pat
+```
+
+These are two separate commands/comments. Keywords are case-insensitive; the instance must match
+`[a-z0-9][a-z0-9._-]{0,31}`. Extra tokens, quoted commands and commands following prose are ignored.
+The latest command in creation order wins separately for each author and instance. Editing an old
+comment does not move it after newer comments. Another author's unclaim cannot clear a held claim.
+Intake reads only issues with a nonzero comment count and pages past 100 comments. Failed or
+incomplete comment reads fail the round rather than importing an uncertain claim snapshot.
+
+An own claim requires both the same instance and the same author (GitHub logins compare without case).
+Identity is `--claim-login`, then `--assignee`, then the signed-in `gh api user` login; intake resolves
+that last fallback only when necessary. With a person's GitHub token, `assignee` may name that person.
+With a GitHub App installation token, comments are authored by the App's `SLUG[bot]` account, not the
+assignee. Set the operator-bound GitHub profile `claim_login` to that exact bot login; App-backed
+`comment_claims=read` and `write` sources refuse to run without it. The profile passes it as
+`--claim-login` to comment intake and publishing, so neither uses `api user` for claim identity.
+For standalone commands using App credentials, give the same bot login with `--claim-login` on both
+commands. Keep the App profile's required `assignee` for legacy label/assignment behavior.
+A foreign instance is reported as `claimed_by: a`; another author's same-instance claim is
+`a@AUTHOR`. These merge with label claims into a sorted, de-duplicated list. When comment claims
+participate, `claimed_by` shows at most five names followed by `,+N more` for omitted distinct names,
+within 512 bytes (long displayed names are truncated at a UTF-8 boundary with `…`). Every held claim
+still participates in deciding whether the issue is foreign. Label-only output is unchanged.
+Comment claims do not assign issues, and an existing human assignee remains the owner.
+
+Any GitHub account able to comment can advertise a claim. This cooperative convention grants no
+permission or approval and can be abused to suppress intake. To clear a held claim, the original author
+posts `/metronome unclaim INSTANCE`. A maintainer can delete an offending held claim comment;
+hiding or minimizing it is not enough because the API still returns hidden comments. Re-run intake
+to observe the resulting history. Removing only an unclaim can expose an older claim.
+A person's unclaim cannot release an App's claim: run the publisher with that App's credentials and bot
+claim login, or have a maintainer remove the held command.
+
+Comment publishing reads live comments on every invocation, posts no duplicate held claim, and
+releases only its own author's claim on `done`, `dropped` or paired `claim_released`. It makes no
+label, assignment, project Status or close calls, and preserves distinct PR-link comments. Failed
+reads or writes leave the transition pending. A claim/unclaim POST must return a nonempty `user.login`
+matching the resolved claim identity, ignoring case. An unexpected or unreadable author fails the
+transition before success is recorded and stops the automatic publisher, including standalone
+`publish --every`. The transition stays pending and earlier completed state is retained. This limits
+an author-verification failure to one POST per publisher loop lifetime. The comment may already exist:
+correct publishing credentials or `--claim-login`/`--assignee`, clear any wrongly authored held claim,
+and deliberately restart the stopped publisher. Restarting without correction may post once more.
+Ordinary read/write failures keep their existing retry behavior.
+If a comment was posted before a later failure, the retry reads live history and does not post that
+held claim again. Direct `OWNER/NAME#N` refs work
+without a project. Stored pairs also resolve legacy `Metronome: REF` lines only among issues carrying
+the intake label (`--label`, default `metronome`), including closed labelled issues for release. A stored
+comment pair forwards its configured label to the publisher. The paginated issue list is read once per
+invocation and reused for that round. Acquisition and release use the same preference for a unique
+open match over closed duplicates; multiple open matches remain ambiguous. Without an open match,
+all open and closed matches count. Missing or ambiguous legacy refs are skipped
+with a note and acknowledged so later records continue; an unresolved release leaves its external claim held and may
+need manual cleanup by the author or a maintainer. Real lookup/read/write failures, malformed data and
+cross-repository direct refs still fail the round. Standalone opaque refs require a project or a
+repository-scoped stored pair; project-only lookup uses project issues, without requiring Status.
+Explicit `--map` and `--status-field` flags are refused in comment mode because it never writes Status.
+Explicit `--label` is refused in default or explicit `--claim=label` mode; it only scopes comment-mode lookup.
+Directly adopted PR refs without a backing issue are skipped with a note and do not block the cursor.
+
+An explicit `metronome drop RUN` produces `claim_released` only for the stored pair and only when
+no sibling slice still holds the item. The next round posts an unclaim; resuming posts a new claim.
+Legacy publishers receive `stalled` on drop and do not release; lease expiry also keeps the claim.
+Source removal or retargeting needs explicit external-claim cleanup before stopping the old publisher.
+The snapshot race between instances is unchanged: both can take an issue before either comment is
+visible. If duplicate PRs appear, the second opener drops its run and explains on the issue.
+
 ## Mirror rules
 
 | Local item status | Intake behaviour |
@@ -222,9 +306,16 @@ or local and hosted instances sharing one source; it does not eliminate the race
 | Done or dropped | Ignore. |
 | In another workstream | Report and skip. |
 
-Refreshing intent or criteria on a Ready, restored or idle Planning item marks any existing send-back
+An owner revision takes precedence over source criteria. `metronome criteria revise ITEM --revision N
+--reason TEXT --criterion TEXT` revises an Executing item's criteria. Later intake reports a criteria
+divergence and keeps that revision, including after send-back into Ready, planning and restore. Other
+permitted source updates still apply. The divergence notice is returned on each disagreeing intake round;
+it writes no event and does not suppress notices for later callers. A slice revision changes only its
+criteria; an amend changes the slice plan, including notes and dependencies. See [criteria revisions](runners.md#criteria-revisions).
+
+Refreshing intent or unprotected criteria on a Ready, restored or idle Planning item marks any existing send-back
 reason stale (`send_back_reason_stale`). Other text changes do not. The reason stays recorded, and the
-marker stays set until a new send-back.
+marker stays set until a new send-back. A rejected source criteria difference does not mark the reason stale.
 
 Intake captures `takeover` on add or on the first Ready update that supplies it. Once captured, the assignee
 and state stay frozen until a restore, which replaces the snapshot or clears it if the source omits it.
@@ -297,7 +388,7 @@ a person's login. Projects must be organisation-owned.
 | `intent` | First prose paragraph, condensed to one line and capped at 500 characters; empty for no body. |
 | `details` | Issue body without HTML comments, directives outside fences, or the Acceptance criteria section. Preserves headings, list markers, indentation, paragraph breaks (collapsing blank-line runs outside fences), and fenced blocks outside that section. Capped at 4000 runes, ending in `…` when truncated. Empty for unedited filed follow-up and flake issues. |
 | `owner` | First assignee's login after excluding this instance's publisher assignment, otherwise `--owner` with `owner_defaulted: true`. |
-| `claimed_by` | Sorted, comma-separated instance names from foreign `metronome:claimed:INSTANCE` labels. |
+| `claimed_by` | Sorted, de-duplicated foreign label and opt-in comment claims; another author using this instance is `INSTANCE@AUTHOR`. With comment claims, display at most five names plus `,+N more` (all claims still decide ownership); label-only output is unchanged. |
 | `predicted_tier` | A `tier:N` label (0–3), omitted when absent. |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines outside fences, plus open PRs linked to the issue through closing references. |
 | `after` | Repeatable standalone `After: TOKEN` lines outside fences (case-insensitive key); `#N`, `OWNER/NAME#N` in this repository or an item's ref in the result. Unresolved local issue numbers use `OWNER/NAME#N`; self-references are skipped. |
@@ -374,16 +465,17 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | rank | `Microsoft.VSTS.Common.BacklogPriority`, falling back to `Microsoft.VSTS.Common.StackRank`. |
 | `predicted_tier`, `labels` | Semicolon-separated `System.Tags`: `tier:N` (0–3) sets tier, other distinct tags are labels. |
 | `slices` | One slice if a repository is named by `Repo: OWNER/NAME` in Description or Acceptance Criteria, or inferred from `prs`; otherwise no pre-planned slices. |
-| `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria, plus GitHub PR Hyperlinks on taken items. |
+| `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria, plus GitHub PR Hyperlinks and resolved Development-panel GitHub PR ArtifactLinks on taken items. |
 | `after` | Refs of predecessors in the query result, finished or not, in link order without duplicates. |
 | `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, or its paragraphs if it has no list items. |
 | `claimed_by` | Foreign `metronome:claimed:INSTANCE` tags (sorted, comma-separated); otherwise assignee or `state STATE` for non-ready, unfinished `System.State`, unless the item is taken or this instance's tag is present. PR holds can still apply. |
 
-PR lines are excluded from intent and criteria. If an Azure DevOps artifact link names a pull request but
-does not identify its repository, intake reports it; resolving that connection is unverified. Without a
-usable PR reference, the item carries `claimed_by: "linked pull request"` if otherwise unclaimed, keeping
-it out of planning until a person supplies a `PR:` line or, for taken items, a PR Hyperlink. The existing Ready
-and foreign-claim rules still apply. For both sources, invalid PR lines fail intake, and `github poll`
+PR lines are excluded from intent and criteria. On taken items, intake attempts to resolve GitHub PR
+Development-panel ArtifactLinks as documented below. PR ArtifactLinks on untaken items, non-GitHub PR
+ArtifactLinks, and unresolved or failed lookups are still reported. Without another usable PR reference,
+the item carries `claimed_by: "linked pull request"` if otherwise unclaimed, keeping it out of planning
+until a person supplies a `PR:` line or, for taken items, a PR Hyperlink. The existing Ready and foreign-claim
+rules still apply. For both sources, invalid PR lines fail intake, and `github poll`
 adopts the selected open PR rather than planning fresh work. Source
 items keep their owner; the PR author is recorded on the adopted slice.
 
@@ -411,16 +503,71 @@ stderr reports `take_assigned matches no Assigned To in the query result`. Finis
 and do not count as matches.
 
 Only for taken items, GitHub pull request Hyperlinks (including `/files`, `/commits` and `/checks` URLs)
-join the `PR:` refs. Links whose comment starts with `Metronome slice ` are ignored. If the combined list
-exceeds 10 distinct PRs, the reader keeps only the `PR:` refs, notes the overflow, and holds the item
-without failing the round. To clear the hold, remove `PR:` lines or GitHub pull request Hyperlinks that
-do not have a `Metronome slice ` comment prefix until at most 10 distinct PRs remain.
-A Development-panel ArtifactLink alone cannot supply a PR ref: intake holds
-the item until a person adds a `PR:` line or a Hyperlink to the GitHub pull request.
+join the `PR:` refs. Links whose comment starts with `Metronome slice ` are ignored. This baseline is
+normalized and deduplicated. If it exceeds 10 distinct PRs, the reader keeps only the `PR:` refs, notes
+the overflow, and holds the item without failing the round.
+
+Development-panel links are optional additions. When a usable baseline exists, only duplicates of its
+refs are admitted: other artifact refs stay unresolved. This conservative precedence protects adoption
+of an authored PR from both overflow and new ambiguity, even when preview states appear harmless.
+Add a desired additional PR explicitly as a `PR:` line or canonical Hyperlink. With no baseline, an
+artifact set exceeding ten distinct refs or naming multiple preview-open PRs is discarded in full and
+stays unresolved. Preview state is only an admission hint; GitHub polling still decides adoption.
+
+For Development-panel links, intake uses the lookup recorded in the owner-supplied live evidence
+([fixtures and method](../internal/ado/testdata/github_artifact_README.md)). After resolving the selected
+project name to its ID with `az devops project show`, it sends a read-only lookup via `az rest`:
+
+```text
+POST https://dev.azure.com/{org}/_apis/Contribution/HierarchyQuery/project/{projectId}?api-version=7.1-preview.1
+resource: 499b84ac-1321-427f-aa17-267ca6975798
+```
+
+```json
+{"contributionIds":["ms.vss-work-web.github-link-data-provider"],"dataProviderContext":{"properties":{"identifiers":[{"itemType":1,"repoInternalId":"11111111-2222-4333-8444-555555555555","numberOrSHA":"42"}],"urls":[],"workItemId":101}}}
+```
+
+The GUID in `vstfs:///GitHub/PullRequest/GUID%2f42` identifies a repository inside the GitHub connection.
+Results are matched by item type, repository ID and number, independently of response order. Only a
+matching result with a non-null, nonempty state, `providerKey == "github.com"`, and valid
+`repoNameWithOwner#numberOrSHA` supplies a ref. Its canonical github.com PR URL must match that ref;
+enterprise hosts, missing providers and mismatched URLs stay unresolved.
+Commits, missing results, null-state constructed URLs and conflicting duplicate results supply none.
+GitHub polling still reads the PR itself and applies all normal adoption and review gates; the preview
+response's state and checks are not gate evidence.
+
+This internal web-UI contribution uses a preview API and can change. Optional project and contribution
+calls time out after 10 seconds each. There are at most ten optional az calls per round, including
+project resolution (skipped for project GUIDs), and eleven unique identifiers per item. After any az
+process error, including authentication, transport or timeout failures, no further optional calls run
+in that round. Invalid response shapes remain item-local; a failed project lookup is cached. Budgets
+and the failure circuit reset next round. Lookup destinations must use HTTPS on `dev.azure.com` with
+an organisation path or an organisation subdomain of `visualstudio.com` (optionally `/DefaultCollection`),
+without credentials, explicit ports, query, fragment or encoded path components. Any lookup error,
+denied access, missing provider, malformed response or unresolved identifier retains unresolved coverage
+without failing the intake round. An artifact-only
+item stays held as `linked pull request`, with guidance to add a `PR: OWNER/NAME#N` line or a canonical
+GitHub PR Hyperlink. Existing usable refs remain available for adoption of an open sibling. Untaken items,
+finished items, slice-marked items and items without PR ArtifactLinks make no optional lookup calls.
+
+When the workstream's `repos` is nonempty, only artifact refs in those repositories are admitted
+(case-insensitive exact matching); other refs remain unresolved with a note. The intake child receives
+this policy in its private workstream snapshot. A malformed supplied policy discards optional refs.
+Unset or empty `repos`, including standalone `ado items` without a snapshot, trusts any connected
+GitHub repository. Anyone able to create a PR mentioning the work item's `AB#N` in an admitted repository
+can create a Development-panel link. Restrict `repos` or author explicit PR refs to narrow that trust.
+The lookup cannot establish that the assignee authored or endorsed a linked PR.
+
+`az rest` requires Azure CLI sign-in for the Azure DevOps resource audience above; a PAT accepted by
+`az devops` alone does not guarantee this route works. The caller needs access to the selected project,
+work item and organisation's GitHub-linked data. Minimum preview-specific scopes have not been verified;
+no write or administrator permission is required by this reader. Unavailable access safely retains the
+hold. GitHub polling credentials and permissions apply separately.
 
 The reader sets `prs_complete` only for a currently taken item with at least one PR ref, no overflow,
-no PR ArtifactLink, and no unreadable PR-shaped Hyperlink. An ArtifactLink means the set is incomplete
-even if a `PR:` line or usable Hyperlink is also present; the item is not offered for planning with earlier PRs.
+complete resolution of every PR ArtifactLink, and no unreadable PR-shaped Hyperlink. An unresolved
+artifact keeps the list incomplete even when another usable ref exists, preventing a planning offer
+based solely on closed or merged siblings.
 Publisher links and unrelated Hyperlinks do not count. For an unreadable link, intake reports:
 “AB#N has a Hyperlink that looks like a pull request but Metronome cannot read it; add a PR: OWNER/NAME#N
 line or a canonical GitHub pull request URL”. Unparseable URLs and unsupported URLs with a `pull` or
@@ -452,8 +599,9 @@ predecessor link.
 Failed reads, link queries, missing or duplicate IDs, invalid fields, missing owners, conflicting tier
 or repo markers fail without printing backlog JSON. A complete empty flat result prints `{"items":[]}`.
 The source is read-only and does not contact the Metronome service; use `ado publish` to publish claims.
-Failures report the operation and exit status without including az output. The az invoke
-resource names and response shapes have been tested against fixtures, not a live Azure DevOps organisation.
+Failures report the operation and exit status without including az output. The required az invoke
+resource names and response shapes remain fixture-tested; the optional Development-panel lookup is based
+on the owner-supplied live recording cited above.
 
 ## Built in: Notion
 
@@ -573,6 +721,19 @@ same event; ask changes follow them.
 {"seq":42,"at":"2026-11-27T10:00:00Z","workstream":"example","item_id":"I3","ref":"acme/app#7","slice_id":"I3.1","transition":"pr_open","from":"submitted","pr":{"repo":"acme/app","number":12,"head":"abc123"},"actor":"github"}
 ```
 
+For example, dropping one slice acknowledges that slice without releasing the parent claim. If the
+remaining work later finishes, a separate item-level `done` transition completes the item:
+
+```json
+{"seq":43,"item_id":"I3","ref":"acme/app#7","slice_id":"I3.1","transition":"slice_dropped"}
+{"seq":51,"item_id":"I3","ref":"acme/app#7","transition":"done","dropped_slices":["I3.1"]}
+```
+
+For compatibility, `"transition":"dropped"` with a nonempty `slice_id` is also a slice drop. An absent
+or empty `slice_id` makes `dropped` an item drop, which retains the publisher's normal status and claim
+release behaviour, even when it shares a sequence with a slice drop. `done.dropped_slices` records the
+explicitly abandoned work; it does not say that those slices merged.
+
 | Field | Meaning |
 | --- | --- |
 | `seq`, `at` | Log sequence and event time (RFC 3339). |
@@ -580,6 +741,7 @@ same event; ask changes follow them.
 | `transition`, `from` | Transition name; previous status (omitted for asks). |
 | `actor` | Who recorded the change. |
 | `slice_id` | Present for slices and asks about slices. |
+| `dropped_slices` | Optional on `done`: IDs of explicitly dropped work, not merged or completed slices. |
 | `pr` | When known for a slice: `repo`, `number`, `head`. |
 | `runner`, `branch` | Runner on claim; branch on submission. |
 | `ask` | On ask transitions: `id`, `type`, `question`, `owner`, and `answer` when answered. |
@@ -592,6 +754,7 @@ same event; ask changes follow them.
 | `executing` | Plan approved or release approval withdrawn. |
 | `awaiting_release`, `releasing` | Waiting for or holding a Release slot. |
 | `done`, `dropped` | Item finished or abandoned. |
+| `slice_dropped` | Slice abandoned; publishers acknowledge progress without changing parent status, claim, PR links or stored baseline. A `dropped` record with `slice_id` is treated the same way. Item-level `dropped` has no `slice_id` and retains normal claim release behaviour. |
 | `claimed`, `submitted` | Slice claimed or submitted. |
 | `plan_claimed`, `plan_proposed`, `plan_stalled`, `plan_superseded`, `plan_flagged` | Planning run activity at item level; ignored by the built-in publishers. |
 | `adopted` | An existing PR is adopted into a slice with its branch and head. |
@@ -730,7 +893,8 @@ on retries. `claimed` adds the instance label and assigns the issue to `--assign
 `adopted` adds the instance label without assigning the issue.
 Records referring directly to a PR rather than a source issue are skipped with a note, including subsequent
 transitions for that item.
-On `done` the issue is closed as completed; `done` and `dropped` clear this instance's claim. Completed
+On `done` the issue is closed as completed; item-level `done` and `dropped` clear this instance's claim.
+Slice drops leave the issue unchanged, including its claim and PR links. Completed
 transition keys are kept in publisher state to avoid replaying successful operations in a partially failed batch.
 Running `github publish` directly without the state file is supported but warns that last-written values will
 not persist; use `metronome publish` for normal operation.
@@ -768,9 +932,12 @@ the publisher leaves it alone.
 
 `claimed` adds `metronome:claimed:INSTANCE` to the semicolon-separated tags and assigns only an unassigned
 item whose assignment has not been changed since the publisher last set it. `adopted` tags without assigning.
-`done` and `dropped` remove only this instance's tag and clear only an assignee the publisher added and
+Item-level `done` and `dropped` remove only this instance's tag and clear only an assignee the publisher added and
 which remains unchanged. Each distinct PR is linked once using a Hyperlink to its GitHub URL; this is not
 an ArtifactLink and does not require a GitHub connection ID or count as an intake PR claim.
+Mirrored child retirement also preserves existing Development-panel PR ArtifactLinks and unrelated
+relations while swapping the active marker and applying the mapped dropped State.
+Slice drops do not change the work item, its claim or its links.
 
 Give `ado publish` the same `--take-assigned` list as intake; `--instance` and `--assignee` are still required.
 If the transition's `takeover` names a listed person and the publisher does not already hold the assignment,
@@ -816,52 +983,6 @@ fixtures; behavior against a live Azure DevOps organization is unverified.
 Supervised publishing includes acknowledged invalid-State warnings in healthy round summaries, even across
 multiple pages. If a later page fails, the loop still reports the failure and surfaces the pending warning
 on clean recovery. Idle rounds retain the warning until a later clean non-empty round.
-
-## Built in: Notion publisher
-
-For stored sources, opt in with `publish: true` on the
-[`notion` source profile](configuration.md#built-in-source-profiles).
-
-Run `metronome publish --workstream example --name notion -- metronome notion publish ...`, using
-the same data source as intake. Keep `--name` stable: the parent commits the cursor and publisher
-state under that name, including state from a failed round. Running the child on its own does not
-persist state. The integration needs update permissions only when enabling writes. For a read-only
-publisher smoke test, use a Notion integration without update capability and run the child with no
-transition input to validate the schema and mapping before scheduling any writes.
-
-The default mapping sets `In progress` for `claimed`, `adopted`, `submitted`, `pr_open`, `rework`,
-`in_review`, and `approved`, and `Done` for `done`. Repeat `--map TRANSITION=STATUS` to override;
-`--map TRANSITION=` disables a mapping. Use `--no-default-map` to start with an empty mapping,
-regardless of flag order; with no `--map` flags, only PR links can be written. Targets must already
-be options. Mapping `planning` also
-requires mapping `ready` so a return to Ready restores a status that intake recognises as ready.
-For example, use `--map 'planning=In progress' --map ready=Ready` and configure `Ready` in the intake
-command's `--ready-statuses`. The publisher only writes status/select by property and option ID and
-never changes the people property.
-
-A full page belonging to another data source is noted and acknowledged without writes. Unexpected
-pages, invalid status properties or failed reads and writes halt the round. Inspect the named page
-or fix access before retrying; `--skip-page ID` explicitly acknowledges the page without requesting
-it, logs the skip and allows the cursor to advance. Use it only for the retry after a halt, then
-remove it. Left in a scheduled command, it skips every later transition for that page, preventing
-status and links writes. Repeat the flag for multiple pages. Pending writes for skipped pages are
-converted into a recorded target so later human edits remain protected. The publisher notes malformed
-`notion:` refs and advances past them without requesting a page.
-
-On replay of a committed pending write, a live value equal to the target is adopted without
-another write; a live value equal to the saved base retries the write. Any third value is treated
-as a human edit and left alone, including on later mapped transitions while the baseline is retained.
-Otherwise a recorded baseline differing from live always wins the guard check, even when live
-already equals the requested target. If a write was lost from state but an older baseline remains,
-the live value is left alone. With no committed baseline, live already equal to the target is
-adopted and a different live value is written. These safeguards apply to retained state, not
-concurrent edits between GET and PATCH; the state retains at most 1,000 pages.
-
-`--links-property` names an optional rich-text property for PR links. An exact existing URL is
-not appended again. Otherwise the publisher preserves existing text, links and annotations and
-adds a newline when needed, then the link. A non-text element such as a mention, or 99 or more
-existing elements, leaves links unchanged with a note without preventing the status write. A links
-error fails the round; when status was already saved, a retry does not write status again.
 
 ### Opt-in slice children
 
@@ -1068,3 +1189,50 @@ ref/adoption/code scopes. Individual resolution and retirement remove attributed
 or whole-code resolution clears aggregate scopes while other items remain tracked. Attribution yields
 byte space to durable work. Unattributed counts (including legacy aggregate-only overflow) remain
 conservative until their tracking envelope is cleaned up.
+
+## Built in: Notion publisher
+
+For stored sources, opt in with `publish: true` on the
+[`notion` source profile](configuration.md#built-in-source-profiles).
+
+Run `metronome publish --workstream example --name notion -- metronome notion publish ...`, using
+the same data source as intake. Keep `--name` stable: the parent commits the cursor and publisher
+state under that name, including state from a failed round. Running the child on its own does not
+persist state. The integration needs update permissions only when enabling writes. For a read-only
+publisher smoke test, use a Notion integration without update capability and run the child with no
+transition input to validate the schema and mapping before scheduling any writes.
+
+The default mapping sets `In progress` for `claimed`, `adopted`, `submitted`, `pr_open`, `rework`,
+`in_review`, and `approved`, and `Done` for `done`. Slice drops never change page status, links or
+the publisher's stored page state. Repeat `--map TRANSITION=STATUS` to override;
+`--map TRANSITION=` disables a mapping. Use `--no-default-map` to start with an empty mapping,
+regardless of flag order; with no `--map` flags, only PR links can be written. Targets must already
+be options. Mapping `planning` also
+requires mapping `ready` so a return to Ready restores a status that intake recognises as ready.
+For example, use `--map 'planning=In progress' --map ready=Ready` and configure `Ready` in the intake
+command's `--ready-statuses`. The publisher only writes status/select by property and option ID and
+never changes the people property.
+
+A full page belonging to another data source is noted and acknowledged without writes. Unexpected
+pages, invalid status properties or failed reads and writes halt the round. Inspect the named page
+or fix access before retrying; `--skip-page ID` explicitly acknowledges the page without requesting
+it, logs the skip and allows the cursor to advance. Use it only for the retry after a halt, then
+remove it. Left in a scheduled command, it skips every later transition for that page, preventing
+status and links writes. Repeat the flag for multiple pages. Pending writes for skipped pages are
+converted into a recorded target so later human edits remain protected. The publisher notes malformed
+`notion:` refs and advances past them without requesting a page.
+
+On replay of a committed pending write, a live value equal to the target is adopted without
+another write; a live value equal to the saved base retries the write. Any third value is treated
+as a human edit and left alone, including on later mapped transitions while the baseline is retained.
+Otherwise a recorded baseline differing from live always wins the guard check, even when live
+already equals the requested target. If a write was lost from state but an older baseline remains,
+the live value is left alone. With no committed baseline, live already equal to the target is
+adopted and a different live value is written. These safeguards apply to retained state, not
+concurrent edits between GET and PATCH; the state retains at most 1,000 pages.
+
+`--links-property` names an optional rich-text property for PR links. An exact existing URL is
+not appended again. Otherwise the publisher preserves existing text, links and annotations and
+adds a newline when needed, then the link. A non-text element such as a mention, or 99 or more
+existing elements, leaves links unchanged with a note without preventing the status write. A links
+error fails the round; when status was already saved, a retry does not write status again.

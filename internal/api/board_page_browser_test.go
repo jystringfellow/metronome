@@ -1600,3 +1600,756 @@ func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {
 		document.querySelectorAll('[data-key="health:toggle"]').length === 1 &&
 		document.querySelector('[data-key="health:toggle"][aria-expanded="false"]') && !document.getElementById('workstream-health-list')`)
 }
+
+// Criteria history comes from the durable projection, independently of the recent event feed.
+func TestBoardPageCriteriaRevisions(t *testing.T) {
+	boardBrowserPath(t)
+	now := time.Now().UTC()
+	change := func(kind, id, before, after, reason string) flow.CriteriaChange {
+		return flow.CriteriaChange{Target: flow.Subject{Kind: kind, ID: id}, PreviousCriteria: []string{before},
+			Criteria: []string{after}, PreviousRevision: 0, Revision: 1, Actor: "pat", Reason: reason, Origin: flow.EvCriteriaRevised, At: now}
+	}
+	itemChange := change(flow.SubjectItem, "I1", "Old item criterion", "Current item criterion", "Clarify verification")
+	sliceChange := change(flow.SubjectSlice, "I1.1", "Old slice criterion", "Returns CSV\nwith headers", "Clarify output")
+	metadata := func(c flow.CriteriaChange) flow.CriteriaMetadata {
+		return flow.CriteriaMetadata{CriteriaRevision: c.Revision, CriteriaRevisedBy: c.Actor,
+			CriteriaRevisedAt: c.At, CriteriaRevisedReason: c.Reason, CriteriaHistory: []flow.CriteriaChange{c}}
+	}
+	ask := flow.Flag{ID: "F1", Subject: sliceChange.Target, Ask: flow.AskMerge, Owner: "pat", Question: "Merge this change",
+		CriteriaRevision: 0, CurrentCriteriaRevision: 1, CriteriaOutOfDate: true}
+	fresh := ask
+	fresh.ID, fresh.Subject.ID, fresh.CriteriaRevision, fresh.CriteriaOutOfDate = "F2", "I1.2", 1, false
+	earlierAmend := sliceChange
+	earlierAmend.Target.ID = "I1.3"
+	amend := earlierAmend
+	amend.Target.ID, amend.PreviousRevision, amend.Revision, amend.Origin = "I1.3", 1, 2, "amend_approved"
+	amend.Actor, amend.Reason, amend.PreviousCriteria, amend.Criteria = "lee", "", sliceChange.Criteria, nil
+	snapshot := api.Board{
+		Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+		Items: []flow.Item{
+			{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Revised work", Owner: "pat", Status: flow.ItemExecuting,
+				Criteria: itemChange.Criteria, CriteriaMetadata: metadata(itemChange)},
+			{ID: "I2", Workstream: "example", Ref: "EX-2", Title: "Other work", Owner: "pat", Status: flow.ItemExecuting},
+		},
+		Slices: []flow.Slice{
+			{ID: "I1.1", ItemID: "I1", Title: "Revised slice", Status: flow.SliceApproved, Criteria: sliceChange.Criteria,
+				CriteriaMetadata: metadata(sliceChange), PR: &flow.PR{Repo: "acme/app", Number: 12, ChecksRecorded: true, ChecksGreen: true},
+				MergeAsk: &ask, PendingCriteriaSync: []flow.PendingCriteriaSync{{CriteriaChange: sliceChange, Repo: "acme/app", Number: 12}}},
+			{ID: "I1.2", ItemID: "I1", Title: "Fresh ask", Status: flow.SliceApproved, CriteriaMetadata: flow.CriteriaMetadata{CriteriaRevision: 1},
+				CriteriaPRBodySyncedRev: 1, PR: &flow.PR{Repo: "acme/app", Number: 13, ChecksRecorded: true, ChecksGreen: true}, MergeAsk: &fresh},
+			{ID: "I1.3", ItemID: "I1", Title: "Amended slice", Status: flow.SliceQueued,
+				CriteriaMetadata: flow.CriteriaMetadata{CriteriaRevision: 2, CriteriaHistory: []flow.CriteriaChange{earlierAmend, amend}}},
+		},
+		Flags: []flow.Flag{ask, fresh},
+	}
+	base := boardSnapshotServer(t, nil, snapshot)
+	var lock sync.Mutex
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/board" {
+			lock.Lock()
+			defer lock.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		if r.URL.Path == "/v1/events" {
+			// Both target shapes must route to I1; no item_id or slice_id fallback is supplied.
+			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			events := []map[string]any{}
+			for i, c := range []flow.CriteriaChange{itemChange, sliceChange} {
+				if i+1 > after && len(events) < limit {
+					events = append(events, map[string]any{"id": fmt.Sprintf("criteria-%d", i), "seq": i + 1, "at": now,
+						"actor": "pat", "type": flow.EvCriteriaRevised, "data": c})
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(events); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		base.ServeHTTP(w, r)
+	}))
+	page.open("/?workstream=example")
+	page.check(`(() => {
+		const stale = document.querySelector('[data-id="I1.1"]').closest('article');
+		const fresh = document.querySelector('[data-id="I1.2"]').closest('article');
+		return stale.textContent.split('Merge ask out of date').length === 2 && stale.textContent.includes('raised revision 0 · current revision 1') &&
+			stale.textContent.includes('Checks passed') && stale.textContent.includes('for @pat') &&
+			!fresh.textContent.includes('out of date') && fresh.textContent.includes('Ready to merge');
+	})()`)
+	page.click(`[data-id="I1.1"]`)
+	page.waitFor(`document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+	page.check(`(() => {
+		const item = document.querySelector('[aria-label="I1 acceptance criteria"]');
+		const slice = document.querySelector('[aria-label="I1.1 acceptance criteria"]');
+		const amend = document.querySelector('[aria-label="I1.3 acceptance criteria"]');
+		const dialog = document.querySelector('[role="dialog"]');
+		return item.textContent.includes('revision 1') && item.textContent.includes('Revised by pat: Clarify verification') &&
+			item.querySelector('[data-current-criteria]').textContent.includes('Current item criterion') &&
+			slice.querySelector('[data-current-criteria]').textContent.includes('Returns CSV\nwith headers') &&
+			amend.querySelector('[data-current-criteria]').textContent.includes('No acceptance criteria') &&
+			amend.children[1].textContent.includes('Plan amend by lee') && !amend.children[1].textContent.includes('Revised by') &&
+			dialog.querySelectorAll('[data-criteria-ask]').length === 2 && dialog.querySelectorAll('[data-criteria-sync]').length === 1 &&
+			dialog.querySelector('[data-history]').textContent.includes('pat revised criteria for I1 to revision 1: Clarify verification') &&
+			dialog.querySelector('[data-history]').textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output');
+	})()`)
+	page.click(`[aria-label="I1 acceptance criteria"] summary`)
+	page.check(`document.querySelector('[aria-label="I1 acceptance criteria"]').innerText.includes('Old item criterion')`)
+	page.click(`[aria-label="I1.1 acceptance criteria"] summary`)
+	page.check(`document.querySelector('[aria-label="I1.1 acceptance criteria"]').innerText.includes('Old slice criterion')`)
+
+	// Comment-only acknowledgement empties the queue but cannot prove the PR body is current.
+	lock.Lock()
+	snapshot.Slices[0].PendingCriteriaSync = nil
+	lock.Unlock()
+	page.click(`[data-key="detail:close"]`)
+	page.open("/items/I1?workstream=example")
+	page.waitFor(`document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+	lock.Lock()
+	snapshot.Slices[0].CriteriaPRBodySyncedRev = 1
+	snapshot.Slices[0].MergeHold = &flow.MergeHold{WaitsOnPR: 10, Reason: "older_pr"}
+	lock.Unlock()
+	boardRefresh(page)
+	page.waitFor(`document.querySelector('[role="dialog"]') && !document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+	page.check(`document.querySelector('[role="dialog"] [data-criteria-ask]').textContent.includes('raised revision 0 · current revision 1')`)
+	page.click(`[data-key="detail:close"]`)
+	boardSetView(page, "/?workstream=example&item=I2")
+	page.waitFor(`document.querySelector('[aria-label="I2 acceptance criteria"]')`)
+	page.check(`!document.querySelector('[data-history]') && document.querySelector('[aria-label="I2 acceptance criteria"]').textContent.includes('revision 0')`)
+
+	page.click(`[data-key="detail:close"]`)
+	page.eval(`localStorage.setItem('metronome.me', 'pat'); window.dispatchEvent(new Event('storage')); true`)
+	boardSetView(page, "/?filter=mine")
+	page.waitFor(`document.querySelector('[data-kind="item"][data-id="I1"]')`)
+	page.check(`document.querySelector('[data-kind="item"][data-id="I1"]').closest('article').textContent.includes('raised revision 0 · current revision 1')`)
+}
+
+func TestBoardPageCriteriaSyncStates(t *testing.T) {
+	boardBrowserPath(t)
+	for _, test := range []struct {
+		name          string
+		itemStatus    flow.ItemStatus
+		sliceStatus   flow.SliceStatus
+		revision      int64
+		bodyRevision  int64
+		pending, noPR bool
+		want          bool
+	}{
+		{name: "queued notice with current body", pending: true, revision: 1, bodyRevision: 1, want: true},
+		{name: "comment only or read only poller", revision: 1, want: true},
+		{name: "body synchronized", revision: 1, bodyRevision: 1},
+		{name: "initial revision"},
+		{name: "no PR", revision: 1, pending: true, noPR: true},
+		{name: "merged", revision: 1, pending: true, sliceStatus: flow.SliceMerged},
+		{name: "done", revision: 1, pending: true, itemStatus: flow.ItemDone},
+		{name: "dropped", revision: 1, pending: true, itemStatus: flow.ItemDropped},
+		{name: "dropped slice", revision: 1, sliceStatus: flow.SliceStatus("dropped")},
+		{name: "rework PR", revision: 1, sliceStatus: flow.SliceStalled, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			itemStatus, sliceStatus := test.itemStatus, test.sliceStatus
+			if itemStatus == "" {
+				itemStatus = flow.ItemExecuting
+			}
+			if sliceStatus == "" {
+				sliceStatus = flow.SliceApproved
+			}
+			slice := flow.Slice{ID: "I1.1", ItemID: "I1", Title: "Example slice", Status: sliceStatus,
+				CriteriaMetadata: flow.CriteriaMetadata{CriteriaRevision: test.revision}, CriteriaPRBodySyncedRev: test.bodyRevision}
+			if test.revision > 0 {
+				slice.CriteriaHistory = []flow.CriteriaChange{{Revision: test.revision, Origin: flow.EvCriteriaRevised, Actor: "pat", Reason: "Clarify output"}}
+			}
+			if !test.noPR {
+				slice.PR = &flow.PR{Repo: "acme/app", Number: 12, ChecksRecorded: true, ChecksGreen: true}
+			}
+			if test.pending {
+				slice.PendingCriteriaSync = []flow.PendingCriteriaSync{{Repo: "acme/app", Number: 12}}
+			}
+			snapshot := api.Board{
+				Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+				Items:       []flow.Item{{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example work", Status: itemStatus}},
+				Slices:      []flow.Slice{slice, {ID: "I1.2", ItemID: "I1", Title: "Active sibling", Status: flow.SliceRunning}},
+			}
+			page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+			page.open("/items/I1?workstream=example")
+			page.waitFor(`document.querySelector('[aria-label="I1.1 acceptance criteria"]')`)
+			page.check(fmt.Sprintf(`Boolean(document.querySelector('[data-criteria-sync]')) === %t`, test.want))
+		})
+	}
+}
+
+func TestBoardPageCriteriaEventPendingPlacement(t *testing.T) {
+	boardBrowserPath(t)
+	snapshot := api.Board{
+		Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+		Items:       []flow.Item{{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example work", Status: flow.ItemExecuting}},
+	}
+	base := boardSnapshotServer(t, nil, snapshot)
+	var lock sync.Mutex
+	available := false
+	event := map[string]any{"id": "criteria-late", "seq": 1, "at": time.Now().UTC(), "type": flow.EvCriteriaRevised,
+		"data": flow.CriteriaChange{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Actor: "pat", Revision: 1, Reason: "Clarify output"}}
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/board":
+			lock.Lock()
+			ready := available
+			lock.Unlock()
+			current := snapshot
+			if ready {
+				current.Slices = []flow.Slice{{ID: "I1.1", ItemID: "I1", Status: flow.SliceQueued, Title: "Newly visible slice"}}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(current); err != nil {
+				t.Error(err)
+			}
+		case "/v1/events":
+			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			events := []map[string]any{}
+			if after < 1 {
+				events = append(events, event)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(events); err != nil {
+				t.Error(err)
+			}
+		default:
+			base.ServeHTTP(w, r)
+		}
+	}))
+	page.open("/?workstream=example")
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelector('#events-list')?.textContent.includes('1 recent events could not be placed')`)
+	lock.Lock()
+	available = true
+	lock.Unlock()
+	boardRefresh(page)
+	// Last activity is populated from the pending queue, without fetching a new event.
+	page.waitFor(`document.querySelector('.last-activity')?.textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output')`)
+	page.check(`document.querySelector('#events-list').textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output') &&
+		!document.querySelector('#events-list').textContent.includes('could not be placed')`)
+	boardSetView(page, "/items/I1?workstream=example")
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output')`)
+}
+
+// Unrelated targets must not evict criteria events waiting for their slice to appear.
+func TestBoardPageCriteriaPendingSurvivesUnrelatedTargets(t *testing.T) {
+	boardBrowserPath(t)
+	// Match events.ts's eventLimit so the criteria event leaves the recent window.
+	const unrelatedCount = 300
+	snapshot := api.Board{
+		Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+		Items:       []flow.Item{{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example work", Status: flow.ItemExecuting}},
+	}
+	base := boardSnapshotServer(t, nil, snapshot)
+	var lock sync.Mutex
+	available := false
+	now := time.Now().UTC()
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/board":
+			lock.Lock()
+			ready := available
+			lock.Unlock()
+			current := snapshot
+			if ready {
+				current.Slices = []flow.Slice{{ID: "I1.1", ItemID: "I1", Status: flow.SliceQueued, Title: "Newly visible slice"}}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(current); err != nil {
+				t.Error(err)
+			}
+		case "/v1/events":
+			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			events := []map[string]any{}
+			// Respect limit even for the one-event anchor read on refresh.
+			for seq := max(after+1, 1); seq <= unrelatedCount+1 && len(events) < limit; seq++ {
+				event := map[string]any{"id": fmt.Sprintf("unrelated-target-%d", seq), "seq": seq, "at": now, "type": "unrelated",
+					"data": map[string]any{"target": flow.Subject{Kind: flow.SubjectSlice, ID: "I9.1"}}}
+				if seq == 1 {
+					event["id"], event["type"] = "criteria-late", flow.EvCriteriaRevised
+					event["data"] = flow.CriteriaChange{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"},
+						Actor: "pat", Revision: 1, Reason: "Clarify output"}
+				}
+				events = append(events, event)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(events); err != nil {
+				t.Error(err)
+			}
+		default:
+			base.ServeHTTP(w, r)
+		}
+	}))
+	page.open("/?workstream=example")
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelector('#events-list')?.textContent.includes('300 recent events could not be placed')`)
+	page.check(`![...document.querySelectorAll('.last-activity')].some(node => node.textContent.includes('pat revised criteria'))`)
+	lock.Lock()
+	available = true
+	lock.Unlock()
+	boardRefresh(page)
+	// Only the pending queue still holds seq 1; all recent events are unrelated.
+	page.waitFor(`document.querySelector('.last-activity')?.textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output')`)
+	page.check(`document.querySelector('#events-list').textContent.includes('300 recent events could not be placed')`)
+}
+
+func TestBoardPageCriteriaOriginAttribution(t *testing.T) {
+	boardBrowserPath(t)
+	for _, test := range []struct{ origin, label string }{
+		{flow.EvCriteriaRevised, "Revised by"},
+		{"amend_approved", "Plan amend by"},
+		{"plan_approved", "Plan approved by"},
+		{"plan_restored", "plan restored by"},
+	} {
+		t.Run(test.origin, func(t *testing.T) {
+			change := flow.CriteriaChange{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"},
+				PreviousRevision: 3, Revision: 4, PreviousCriteria: []string{"Retired criterion"}, Criteria: []string{"Replacement criterion"},
+				Actor: "pat", Origin: test.origin, At: time.Now().UTC()}
+			meta := flow.CriteriaMetadata{CriteriaRevision: 4, CriteriaHistory: []flow.CriteriaChange{change}}
+			if test.origin == flow.EvCriteriaRevised {
+				meta.CriteriaRevisedBy = "pat"
+			}
+			snapshot := api.Board{
+				Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+				Items:       []flow.Item{{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example work", Status: flow.ItemExecuting}},
+				Slices: []flow.Slice{{ID: "I1.1", ItemID: "I1", Title: "Replacement slice", Status: flow.SliceQueued,
+					Criteria: change.Criteria, CriteriaMetadata: meta}},
+			}
+			page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+			page.open("/items/I1?workstream=example")
+			page.waitFor(`document.querySelector('[aria-label="I1.1 acceptance criteria"]')`)
+			page.check(`(() => {
+				const current = document.querySelector('[aria-label="I1.1 acceptance criteria"]').children[1].textContent;
+				return current.startsWith(` + strconv.Quote(test.label+" pat") + `) && !current.includes(':') &&
+					(` + strconv.Quote(test.origin) + ` === 'criteria_revised' || !current.includes('Revised by'));
+			})()`)
+			page.click(`[aria-label="I1.1 acceptance criteria"] summary`)
+			page.check(`(() => {
+				const history = document.querySelector('[aria-label="I1.1 acceptance criteria"] details').innerText;
+				return history.includes(` + strconv.Quote("Revision 4 · "+test.label+" pat") + `) && history.includes('Revision 3') &&
+					history.includes('Retired criterion') && history.includes('Replacement criterion') &&
+					(` + strconv.Quote(test.origin) + ` === 'criteria_revised' || !history.includes('Revised by'));
+			})()`)
+		})
+	}
+}
+
+func TestBoardPageCriteriaEventActorFallback(t *testing.T) {
+	boardBrowserPath(t)
+	snapshot := api.Board{Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}}}
+	base := boardSnapshotServer(t, nil, snapshot)
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/events" {
+			base.ServeHTTP(w, r)
+			return
+		}
+		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		events := []map[string]any{}
+		for i, kind := range []string{flow.EvMemberAdded, flow.EvMemberRemoved} {
+			if i+1 > after && len(events) < limit {
+				events = append(events, map[string]any{"id": fmt.Sprintf("member-%d", i), "seq": i + 1, "at": time.Now().UTC(), "type": kind,
+					"data": map[string]string{"workstream": "example", "actor": "target-member"}})
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(events); err != nil {
+			t.Error(err)
+		}
+	}))
+	page.open("/?workstream=example")
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelector('#events-list')?.textContent.includes('Metronome recorded workstream member removed')`)
+	page.check(`document.querySelector('#events-list').textContent.includes('Metronome recorded workstream member added') &&
+		!document.querySelector('#events-list').textContent.includes('target-member recorded')`)
+}
+
+// Build criteria generations through commands so browser fixtures use the same
+// history boundaries and freshness projections as a running service.
+func boardCriteriaEngine(t *testing.T, generation string, priorOwnerEdit bool) *flow.Engine {
+	t.Helper()
+	eng, _ := boardEngine(t)
+	ok, ctx := boardRequireResult(t), t.Context()
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Criteria generations", Owner: "pat"}}))
+	ok(eng.StartPlan(ctx, "planner", "", "default", "I1"))
+	specs := []flow.SliceSpec{
+		{Title: "Export", Repo: "acme/app", Criteria: []string{"Baseline export"}, Approvers: []string{"sam"}},
+		{Title: "Guide", Repo: "acme/app", Criteria: []string{"Baseline guide"}},
+	}
+	ok(eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", specs,
+		[]flow.PlanDecision{{Question: "Which format?", Assumed: "CSV", Affects: []int{1}}}, ""))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	if priorOwnerEdit {
+		revision := int64(0)
+		ok(eng.ReviseCriteria(ctx, "pat", "", flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"},
+			Revision: &revision, Criteria: []string{"Earlier owner criterion"}, Reason: "Earlier correction"}))
+	}
+	specs[0].Criteria = []string{"Replacement export"}
+	switch generation {
+	case "amend":
+		var revision int64
+		eng.View(func(s *flow.State) { revision = s.Items["I1"].DecisionRevision })
+		ok(eng.DecidePlan(ctx, "pat", "", "I1", &revision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
+		result, err := eng.ClaimPlan(ctx, "planner", "", "planner", "default", "I1")
+		ok(result, err)
+		claim, found := flow.PlanClaimFrom(result)
+		if !found {
+			t.Fatal("missing amend claim")
+		}
+		patch := specs[0]
+		patch.Replaces = 1
+		ok(eng.ProposePlanForRun(ctx, "planner", "", claim.RunID, "I1", []flow.SliceSpec{patch}))
+		eng.View(func(s *flow.State) { revision = s.Items["I1"].Amend.Revision })
+		ok(eng.ApprovePlanAtRevision(ctx, "pat", "", "I1", nil, &revision))
+	case "restored":
+		ok(eng.SendBackPlan(ctx, "pat", "", "I1", "Replace the plan"))
+		ok(eng.ProposePlan(ctx, "planner", "", "I1", specs, ""))
+		ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	default:
+		t.Fatalf("unknown generation %q", generation)
+	}
+	result, err := eng.Claim(ctx, "runner", "", "runner", "default", "I1.1")
+	ok(result, err)
+	claim, found := flow.ClaimFrom(result)
+	if !found {
+		t.Fatal("missing execution claim")
+	}
+	ok(eng.Submit(ctx, "runner", "", claim.RunID, "export"))
+	ok(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 12, "head"))
+	return eng
+}
+
+func boardCriteriaSnapshot(t *testing.T, eng *flow.Engine) api.Board {
+	t.Helper()
+	response := httptest.NewRecorder()
+	api.Handler(eng).ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/board", nil))
+	var board api.Board
+	if err := json.Unmarshal(response.Body.Bytes(), &board); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("board: %d %s: %v", response.Code, response.Body.String(), err)
+	}
+	return board
+}
+
+func boardCriteriaMergeAsk(t *testing.T, eng *flow.Engine) {
+	t.Helper()
+	ok, ctx := boardRequireResult(t), t.Context()
+	result, err := eng.Claim(ctx, "runner", "", "runner", "default", "I1.2")
+	ok(result, err)
+	claim, found := flow.ClaimFrom(result)
+	if !found {
+		t.Fatal("missing sibling claim")
+	}
+	ok(eng.Submit(ctx, "runner", "", claim.RunID, "guide"))
+	ok(eng.PROpened(ctx, "github", "", "I1.2", "acme/app", 13, "guide-head"))
+	ok(eng.ChecksCompleted(ctx, "github", "", "I1.2", "guide-head", true))
+	ok(eng.ReadyForReview(ctx, "github", "", "I1.2"))
+	ok(eng.PRApproved(ctx, "github", "", "I1.2", "guide-head", "sam"))
+	ok(eng.ChecksCompleted(ctx, "github", "", "I1.1", "head", true))
+	ok(eng.ReadyForReview(ctx, "github", "", "I1.1"))
+	ok(eng.PRApproved(ctx, "github", "", "I1.1", "head", "sam"))
+	ok(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 12, "head", "", true, ""))
+}
+
+func boardCriteriaOwnerEdit(t *testing.T, eng *flow.Engine, reason string) int64 {
+	t.Helper()
+	var revision int64
+	eng.View(func(s *flow.State) { revision = s.SliceView("I1.1").CriteriaRevision })
+	boardRequireResult(t)(eng.ReviseCriteria(t.Context(), "pat", "", flow.ReviseCriteriaRequest{
+		Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Revision: &revision, Criteria: []string{reason}, Reason: reason}))
+	return revision + 1
+}
+
+// This projection regression also runs on hosts without Chromium.
+func TestBoardCriteriaGenerationProjection(t *testing.T) {
+	for _, test := range []struct {
+		generation string
+		prior      bool
+	}{{"amend", false}, {"amend", true}, {"restored", true}} {
+		t.Run(fmt.Sprintf("%s/prior=%t", test.generation, test.prior), func(t *testing.T) {
+			eng := boardCriteriaEngine(t, test.generation, test.prior)
+			snapshot := boardCriteriaSnapshot(t, eng)
+			slice := snapshot.Slices[0]
+			want := int64(1)
+			if test.prior {
+				want++
+			}
+			if slice.CriteriaRevision != want || slice.CriteriaPRBodySyncedRev != 0 || len(slice.PendingCriteriaSync) != 0 ||
+				slice.CriteriaHistory[len(slice.CriteriaHistory)-1].Origin == flow.EvCriteriaRevised {
+				t.Fatalf("plan generation: %+v", slice)
+			}
+			boardCriteriaMergeAsk(t, eng)
+			current := boardCriteriaOwnerEdit(t, eng, "Review the new format")
+			snapshot = boardCriteriaSnapshot(t, eng)
+			slice = snapshot.Slices[0]
+			if slice.MergeAsk == nil || !slice.MergeAsk.CriteriaOutOfDate || slice.MergeAsk.CriteriaRevision != want ||
+				slice.MergeAsk.CurrentCriteriaRevision != current || len(slice.PendingCriteriaSync) != 1 {
+				t.Fatalf("stale slice projection: %+v", slice)
+			}
+			found := false
+			for _, flag := range snapshot.Flags {
+				if flag.ID == slice.MergeAsk.ID {
+					found = true
+					if !flag.CriteriaOutOfDate || flag.CriteriaRevision != want || flag.CurrentCriteriaRevision != current {
+						t.Fatalf("stale flag projection: %+v", flag)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("merge ask missing from board flags")
+			}
+		})
+	}
+}
+
+func TestBoardPageCriteriaEngineGenerations(t *testing.T) {
+	boardBrowserPath(t)
+	for _, test := range []struct {
+		generation string
+		prior      bool
+	}{{"amend", false}, {"amend", true}, {"restored", true}} {
+		t.Run(fmt.Sprintf("%s/prior=%t", test.generation, test.prior), func(t *testing.T) {
+			eng := boardCriteriaEngine(t, test.generation, test.prior)
+			page := openBoardBrowser(t, api.Handler(eng))
+			page.open("/items/I1?workstream=default")
+			page.waitFor(`document.querySelector('[aria-label="I1.1 acceptance criteria"]')`)
+			page.check(`!document.querySelector('[data-criteria-sync]') && document.querySelector('[aria-label="I1.1 acceptance criteria"]').textContent.includes('Replacement export')`)
+			if test.generation == "amend" {
+				page.check(`document.querySelector('[aria-label="I1.1 acceptance criteria"]').textContent.includes('Plan amend by pat')`)
+			}
+			if test.prior {
+				page.click(`[aria-label="I1.1 acceptance criteria"] summary`)
+				page.check(`document.querySelector('[aria-label="I1.1 acceptance criteria"]').innerText.includes('Earlier owner criterion')`)
+			}
+			boardCriteriaMergeAsk(t, eng)
+			boardRefresh(page)
+			page.waitFor(`document.querySelector('[role="dialog"]').textContent.includes('ready since')`)
+			revision := boardCriteriaOwnerEdit(t, eng, "Review the new format")
+			boardRefresh(page)
+			page.waitFor(`document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+			page.check(`(() => {
+                const dialog = document.querySelector('[role="dialog"]');
+                return dialog.textContent.includes('Merge ask out of date') && dialog.textContent.includes('Review current criteria for acme/app#12; pat is responsible.') &&
+                    !dialog.textContent.includes('ready since') && !dialog.textContent.includes('Ready to merge') &&
+                    dialog.querySelector('[data-history]').textContent.includes('pat revised criteria for I1.1 to revision') &&
+                    document.querySelector('#attention').textContent.includes('Merge ask out of date') && !document.querySelector('#attention').textContent.includes('ready to merge');
+            })()`)
+			page.click(`[data-key="detail:close"]`)
+			page.check(`(() => {
+                const card = document.querySelector('[data-id="I1.1"]').closest('article');
+                return card.textContent.split('Merge ask out of date').length === 2 && card.textContent.includes('current revision ` + strconv.FormatInt(revision, 10) + `');
+            })()`)
+			boardSetView(page, "/items/I1?workstream=default")
+			page.waitFor(`document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+			ok := boardRequireResult(t)
+			ok(eng.CriteriaPRSynced(t.Context(), "operator", "", flow.CriteriaPRSyncedRequest{
+				SliceID: "I1.1", Repo: "acme/app", Number: 12, Revision: revision, CommentID: "comment-only"}))
+			// Reload after the acknowledgement so this assertion observes the drained queue.
+			page.open("/items/I1?workstream=default")
+			page.waitFor(`document.querySelector('[role="dialog"] [data-criteria-sync]')`)
+			page.check(`document.querySelector('[role="dialog"] [data-criteria-sync]').textContent.includes('body revision 0')`)
+			revision = boardCriteriaOwnerEdit(t, eng, "Final output requirement")
+			ok(eng.CriteriaPRSynced(t.Context(), "operator", "", flow.CriteriaPRSyncedRequest{
+				SliceID: "I1.1", Repo: "acme/app", Number: 12, Revision: revision, CommentID: "body-current", BodySynced: true}))
+			boardRefresh(page)
+			page.waitFor(`!document.querySelector('[role="dialog"] [data-criteria-sync]') && document.querySelector('[aria-label="I1.1 acceptance criteria"]').textContent.includes('Final output requirement')`)
+		})
+	}
+}
+
+func TestBoardPageDroppedSlice(t *testing.T) {
+	boardBrowserPath(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	snapshot := boardReleaseWaitBoard()
+	snapshot.Workstreams[0].Usage.Execute = 1
+	snapshot.Workstreams[0].Usage.Review = 1
+	for i := 1; i <= 8; i++ {
+		id := fmt.Sprintf("I%d", i)
+		reason := "Refile <scope> & criteria"
+		if i == 8 {
+			reason = ""
+		}
+		snapshot.Slices = append(snapshot.Slices, flow.Slice{ID: id + ".2", ItemID: id, Workstream: "example",
+			Title: "Discarded work", Status: flow.SliceDropped, DroppedBy: "pat", DroppedAt: now,
+			DroppedReason: reason, HoldsExecute: true, HoldsReview: true, Rework: true,
+			PR: &flow.PR{Repo: "acme/app", Number: 99, ChecksRecorded: true}})
+	}
+	snapshot.Slices = append(snapshot.Slices, flow.Slice{ID: "I6.3", ItemID: "I6", Workstream: "example",
+		Title: "Dependent sibling", Status: flow.SliceQueued, HoldsExecute: true, HoldsReview: true, WaitsOn: []string{"I6.2"}})
+	for i := range snapshot.Slices {
+		if snapshot.Slices[i].ID == "I6.1" {
+			snapshot.Slices[i].Status = flow.SliceMerged
+		}
+	}
+	snapshot.Items = append(snapshot.Items,
+		flow.Item{ID: "I7", Workstream: "example", Ref: "EX-7", Title: "Done with omitted work", Status: flow.ItemDone, DroppedSlices: []string{"I7.2", "I7.9"}},
+		flow.Item{ID: "I8", Workstream: "example", Ref: "EX-8", Title: "All dropped", Status: flow.ItemDropped})
+	snapshot.Flags = append(snapshot.Flags, flow.Flag{ID: "F99", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I6.2"}, Ask: flow.AskAnswer, Owner: "pat"})
+	snapshot.Runs = append(snapshot.Runs, flow.Run{ID: "R99", SliceID: "I6.2", RunnerID: "old-runner", LeaseUntil: now.Add(-time.Minute)})
+	base := boardSnapshotServer(t, nil, snapshot)
+	type audit struct {
+		kind string
+		data map[string]any
+		text string
+	}
+	audits := []audit{
+		{"slice_claimed", map[string]any{"slice_id": "I6.2", "run_id": "R99", "runner_id": "old-runner"}, "old-runner claimed I6.2 as run R99"},
+		{"run_closed", map[string]any{"run_id": "R99", "reason": "slice_dropped"}, "R99 stopped because its slice was dropped"},
+		{"slice_dropped", map[string]any{"slice_id": "I6.2", "reason": "Refile <scope> & criteria"}, "pat dropped I6.2: Refile <scope> & criteria"},
+		{"slice_dropped", map[string]any{"slice_id": "I6.2"}, "pat dropped I6.2"},
+		{"item_dropped", map[string]any{"item_id": "I8", "dropped_slices": []string{"I8.2"}}, "pat dropped EX-8 “All dropped”; dropped slices: I8.2"},
+		{"item_done", map[string]any{"item_id": "I7", "dropped_slices": []string{"I7.2", "I7.9"}}, "EX-7 “Done with omitted work” is done; dropped slices: I7.2, I7.9"},
+		{"release_done", map[string]any{"item_id": "I7", "dropped_slices": []string{"I7.2", "I7.9"}}, "pat completed release for EX-7 “Done with omitted work”; dropped slices: I7.2, I7.9"},
+		{"item_done", map[string]any{"item_id": "I7"}, "EX-7 “Done with omitted work” is done"},
+		{"release_done", map[string]any{"item_id": "I7"}, "pat completed release for EX-7 “Done with omitted work”"},
+	}
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/events" {
+			base.ServeHTTP(w, r)
+			return
+		}
+		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		events := []map[string]any{}
+		for i, audit := range audits {
+			if i+1 > after && len(events) < limit {
+				events = append(events, map[string]any{"id": fmt.Sprintf("drop-%d", i), "seq": i + 1, "at": now, "actor": "pat", "type": audit.kind, "data": audit.data})
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(events); err != nil {
+			t.Error(err)
+		}
+	}))
+	page.open("/?workstream=example")
+	page.click(`[data-key="attention:toggle"]`)
+	page.waitFor(`document.querySelector('#attention-list')`)
+	page.check(`(() => {
+		const list = document.querySelector('#attention-list');
+		const rows = Array.from(list.querySelectorAll('li'));
+		return rows.length === 3 && rows.map(row => row.querySelector('a').dataset.key).join(',') ===
+			'attention:flag:F7,attention:flag:F8,attention:flag:F9' &&
+			!list.textContent.includes('.2') && !list.textContent.includes('F99') && !list.textContent.includes('R99');
+	})()`)
+	page.check(`!document.querySelector('#columns [data-id$=".2"]') &&
+		!document.querySelector('#columns').textContent.includes('#99') &&
+		Array.from(document.querySelectorAll('[data-slot-holders]')).length === 2 &&
+		Array.from(document.querySelectorAll('[data-slot-holders]')).every(holders => holders.textContent.includes('I6.3') && !holders.textContent.includes('.2')) &&
+		document.querySelector('[data-id="I6.3"]') && document.body.textContent.includes('8 dropped slices not shown') &&
+		document.querySelector('[data-id="I1"]').textContent.includes('1/1 slices merged') &&
+		document.querySelector('[data-id="I1"]').textContent.includes('1 slice dropped')`)
+	const section = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(s => s.querySelector('h3')?.textContent === `
+	for _, step := range []struct{ id, text string }{
+		{"I1", "metronome release-done I1"},
+		{"I3", `metronome answer F8 "Signed off"`},
+		{"I5", "metronome next --stage release --runner NAME --item I5"},
+		{"I6", "I6.3 waits on I6.2 (dropped); a person must decide how to change the plan."},
+		{"I8", "This item is dropped."},
+	} {
+		page.open("/items/" + step.id + "?workstream=example")
+		page.waitFor(`document.querySelector('[data-slice-dropped]')`)
+		page.check(`(` + section + `'Next step')).textContent.includes(` + strconv.Quote(step.text) + `)`)
+		page.check(`(() => {
+			const drop = document.querySelector('[data-slice-dropped]');
+			return drop.textContent.includes('dropped by pat') && drop.querySelector('time').dateTime === ` + strconv.Quote(now.Format(time.RFC3339)) + ` &&
+				!drop.textContent.includes('undefined');
+		})()`)
+		if step.id != "I8" {
+			page.check(`document.querySelector('[data-slice-dropped]').textContent.includes('Refile <scope> & criteria')`)
+		} else {
+			page.check(`!document.querySelector('[data-slice-dropped]').textContent.includes('Refile')`)
+		}
+		if step.id == "I6" {
+			page.check(`document.querySelector('[data-history]').textContent.includes('R99 stopped because its slice was dropped') &&
+				document.querySelector('[data-history]').textContent.includes('pat dropped I6.2: Refile <scope> & criteria')`)
+			page.check(`(` + section + `'Slices')).textContent.includes('waits on I6.2 (dropped); a person must decide how to change the plan.')`)
+		}
+	}
+	page.open("/items/I7?workstream=example")
+	page.waitFor(`document.querySelector('[data-history]')`)
+	page.check(`(` + section + `'Dropped slices')).querySelector('p').textContent === 'I7.2, I7.9'`)
+	page.check(`document.querySelector('[data-history]').textContent.includes('is done; dropped slices: I7.2, I7.9') &&
+		document.querySelector('[data-history]').textContent.includes('completed release for EX-7 “Done with omitted work”; dropped slices: I7.2, I7.9')`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelector('#events-list')`)
+	for _, audit := range audits {
+		page.check(`Array.from(document.querySelectorAll('#events-list li')).some(row => row.textContent.endsWith(` + strconv.Quote(audit.text) + `))`)
+	}
+}
+
+func TestBoardPageArchivedItem(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, false, true)
+	eng := fixture.eng
+	require := boardRequireResult(t)
+	ctx := t.Context()
+	require(eng.CreateWorkstream(ctx, "operator", "", "retired", flow.PartialLimits{}))
+	a := flow.Adoption{Workstream: "retired", Repo: "acme/app", HeadRepo: "acme/app", Number: 12, Branch: "historical", HeadSHA: "abc", Author: "pat", Title: "Archived example", Intent: "Preserved intent", Tier: new(0)}
+	require(eng.AdoptPR(ctx, "github", "", a))
+	require(eng.ChecksCompleted(ctx, "github", "", "I8.1", "abc", true))
+	require(eng.ReadyForReview(ctx, "github", "", "I8.1"))
+	require(eng.PRApproved(ctx, "github", "", "I8.1", "abc", "rev"))
+	require(eng.PRMerged(ctx, "github", "", "I8.1", "rev"))
+	require(eng.ArchiveWorkstream(ctx, "operator", "", "retired"))
+	require(eng.SetWorkstreamLimits(ctx, "operator", "", "default", flow.PartialLimits{Ready: new(20)}))
+	require(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "acme/app#12", Title: "New identity", Owner: "pat"}}))
+	page := fixture.page
+	page.navigate("/")
+	fixture.signIn()
+	page.check(`!document.querySelector('[data-workstream="retired"]') && !document.querySelector('[data-key="ws:retired"]')`)
+	page.open("/items/I8")
+	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Archived example')`)
+	page.check(`document.querySelector('[role="dialog"]').textContent.includes('Archived workstream · read-only')`)
+	page.check(`document.querySelector('[role="dialog"]').textContent.includes('Preserved intent') && document.querySelector('[role="dialog"]').textContent.includes('I8.1')`)
+	page.waitFor(`document.querySelector('[role="dialog"] [data-history]')?.textContent.includes('I8.1 was merged')`)
+	page.check(`!document.querySelector('[role="dialog"] [data-action]')`)
+	page.check(`!document.querySelector('[data-workstream="retired"]') && !document.querySelector('[data-key="ws:retired"]')`)
+	page.open("/items/I8")
+	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Archived example')`)
+	page.click(`[data-key="detail:close"]`)
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+	page.open("/items/missing")
+	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('No item missing')`)
+	page.check(`!document.querySelector('[role="dialog"]').textContent.includes('Archived example')`)
+}
+
+func TestBoardPageDroppedSliceEngine(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	ok, ctx := boardRequireResult(t), t.Context()
+	tier := 1
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Drop audit", Owner: "pat", PredictedTier: &tier}}))
+	ok(eng.StartPlan(ctx, "planner", "", "default", "I1"))
+	ok(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Discarded work", Repo: "acme/app"}, {Title: "Surviving work", Repo: "acme/app", Approvers: []string{"sam"}}}, ""))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	ok(eng.Claim(ctx, "runner", "", "runner", "default", "I1.1"))
+	ok(eng.DropSlice(ctx, "pat", "", "I1.1", "Refile <scope> & criteria"))
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/items/I1?workstream=default")
+	page.waitFor(`document.querySelector('[data-slice-dropped]')`)
+	page.check(`document.querySelector('[data-slice-dropped]').textContent.includes('dropped by pat') && document.querySelector('[data-slice-dropped]').textContent.includes('Refile <scope> & criteria') && !document.querySelector('[data-slice-dropped] scope')`)
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('pat dropped I1.1: Refile <scope> & criteria')`)
+	page.check(`document.querySelector('[data-history]')?.textContent.includes('R1 stopped because its slice was dropped') && !document.querySelector('#columns [data-id="I1.1"]') && !document.querySelector('#attention').textContent.includes('I1.1') && Array.from(document.querySelectorAll('[data-slot-holders]')).every(h => !h.textContent.includes('I1.1'))`)
+	result, err := eng.Claim(ctx, "runner", "", "runner", "default", "I1.2")
+	ok(result, err)
+	claim, found := flow.ClaimFrom(result)
+	if !found {
+		t.Fatal(result)
+	}
+	ok(eng.Submit(ctx, "runner", "", claim.RunID, "survivor"))
+	ok(eng.PROpened(ctx, "github", "", "I1.2", "acme/app", 58, "abc"))
+	ok(eng.ChecksCompleted(ctx, "github", "", "I1.2", "abc", true))
+	ok(eng.ReadyForReview(ctx, "github", "", "I1.2"))
+	ok(eng.PRApproved(ctx, "github", "", "I1.2", "abc", "sam"))
+	ok(eng.PRMerged(ctx, "github", "", "I1.2", "sam"))
+	page.open("/items/I1?workstream=default")
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('is done; dropped slices: I1.1')`)
+	page.check(`Array.from(document.querySelectorAll('[role="dialog"] section')).some(s => s.querySelector('h3')?.textContent === 'Dropped slices' && s.textContent.includes('I1.1'))`)
+}

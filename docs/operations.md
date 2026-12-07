@@ -28,11 +28,39 @@ and confirming the old binary rejects a disposable copy of the newer log. Stop t
 restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.
 Verify readiness and board state before reopening traffic. Never point both versions at the same live log.
 
-The `waits_notified`, `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded` and `pr_reopened`
-events are also forward-only, including the staged fields on `pr_ended`. To roll back
-after a notify loop has recorded delivery or a team notice loop has ended a PR or recorded delivery,
-stop the upgraded service and restore a pre-upgrade backup before starting the older binary. Removing
+The `waits_notified`, `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened` and
+`team_notice_state_updated` events are also forward-only, including the staged fields on `pr_ended`.
+Older binaries cannot replay these events, including once changed team notice state has committed.
+To roll back after a notify loop has recorded delivery or a team notice loop has ended a PR, recorded
+delivery or committed changed state, stop the upgraded service and restore a pre-event backup (such as
+the pre-upgrade backup) before starting the older binary. Removing
 the loop from configuration does not remove events already written.
+
+`slack_ask_message` approval receipts are also forward-only. Actionable posts add
+`recipient_id`, `action`, `plan_revision` or `amend_revision`, and a presence-aware `tier`
+(including explicit zero). Button removal from an open but ineligible ask records `op: disable`.
+Binaries that predate these fields or operations cannot replay the newer receipts; the previous
+strict field decoder fails startup with `invalid Slack receipt payload fields` after the first
+unsupported actionable post.
+
+Answer receipts extend this forward-only boundary: an actionable `slack_ask_message` post with
+`action: "answer"` and `recipient_id` has zero/omitted plan and amend revisions and no `tier` field.
+The I144.1 binary rejects this post during replay with `invalid Slack ask action receipt`.
+The boundary is crossed when the Answer button is posted, before anyone submits an answer.
+An `op: "disable"` receipt for an answer-owner span is also forward-only: I144.1 does not
+support disabling that span. Disable records carry no action metadata and follow ownership-span
+validation, rather than producing the action-validation error themselves.
+Disabling Slack, removing buttons or replacing the executable does not make an existing log compatible.
+
+Back up before upgrading and before the first actionable receipt. Rehearse the new receipt and
+rollback boundary on a disposable database copy using the actual older binary. To roll back,
+stop the upgraded service and all writers, restore a compatible backup from before the unsupported
+receipts, then start the older binary. This loses all writes after the backup. Verify readiness and board
+state before reopening traffic. Never rewrite receipt events or run both versions against the
+same live log. See [Slack decision recovery](slack.md#decisions-in-slack) for a temporary write
+pause following an uncertain approval or answer. The next write automatically reconciles the stored batch
+and resumes once history can be read and validated; no Slack re-click or restart is required.
+Failed reads or unexpected history keep writes fenced.
 
 An older binary that predates `remote_task_recorded` cannot replay that event, written by resumable
 hosted remote execute, planning, and release dispatchers. To roll back across that event boundary, restore a
@@ -49,6 +77,40 @@ error once any workstream has groups set or cleared. To roll back across that ev
 upgraded service and restore a pre-upgrade backup before starting the older binary. Workstream groups are
 returned on `GET /v1/workstreams` and `GET /v1/board`, so when `anonymous_reads` is enabled, group names
 and memberships are visible to unauthenticated readers alongside workstream names.
+
+Dropping a slice records `slice_dropped` and, when no non-dropped slices remain, `item_dropped`.
+An active slice lease is closed first in the same transaction. These events are forward-only: an
+older standby reader that does not recognize either event cannot take over a log containing it.
+Rollback requires restoring a pre-upgrade backup, not just starting an older binary.
+Dropped slices retain their PR identity and block dependent siblings until a person changes the plan;
+done item records include the dropped slice IDs rather than implying that their work merged.
+The slice transition is `slice_dropped`; only an item drop publishes `dropped`.
+Retained dropped PRs do not participate in older-first merge holds. The drop route is live on the default
+service. Take a backup, upgrade standby readers to a build that replays both new events, and upgrade all
+runner/dispatcher binaries first. Upgrade the active service **last**: there is no switch, and it starts
+accepting authorized slice drops immediately on startup. Do not let
+an older standby take over after the first drop; rollback across this boundary needs the pre-upgrade backup.
+Older runners without `slice_dropped` stop recognition may keep local commands running and count the close
+as a failure, though the tracker refuses late submits, heartbeats and other mutations. Updated local runners
+stop the command on confirmed closure. Remote polling stops without guaranteeing platform-task cancellation;
+remote drops count toward dispatcher `--max-failures`. Operators must inspect and cancel uncollected tasks separately.
+Dropping neither closes nor merges the retained external PR, nor changes its comments, labels or approvals.
+CLI/API results and MCP confirmation name its recorded open state and warn that it can still be merged;
+the drop operation does not check live GitHub state. Close the PR on GitHub if it should not ship.
+The poller reads that exact retained repository/number even after the item is done or all-dropped. A
+confirmed merge raises one persistent item decide flag naming the slice and PR. The owner must reconcile
+shipped code and any replacement work. The slice view retains `dropped_pr_merged` from event replay.
+Once that merge is recorded, polling stops GitHub reads and observation POSTs for the PR; duplicate
+acknowledgements emit no additional poll note. Authorized operators and the configured poller can replay
+the same observation across observer changes. Retries and restarts do not recreate an answered flag.
+Open and closed-unmerged PRs raise no merge flag; failed, missing or mismatched reads and ownerless work
+produce diagnostics and retry later. This observation never undoes the drop, satisfies prerequisites,
+changes completion accounting or resumes review/rework. Archived workstream write restrictions still apply.
+
+Use `metronome slice drop ID [--reason TEXT]` or confirmed person-only MCP `drop_slice` to drop a slice.
+The board provides read-only audit visibility in the item dialog (actor, timestamp, optional reason and
+dropped IDs on done items) and history/activity. It removes dropped slices from active work and attention,
+but preserves dropped-prerequisite warnings on dependent siblings.
 
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.
@@ -99,8 +161,10 @@ presence is checked; App keys must still be valid and files-only delivery must o
 Continue with normal deployment validation. The offline check validates file members but cannot
 detect clashes involving stored or runtime identities. It doesn't open a DB, replay events or
 acquire a lock, or check post-replay `applyInstance` limits or release settings, stored
-`adopt_label` collisions, owner seeding, stored-loop clashes or target drift, the under-eight-byte
-Notion token runtime disable, or live provider access (`metronome slack check`, for example).
+`adopt_label` collisions, owner seeding, stored-loop clashes or target drift, or live provider access
+(`metronome slack check`, for example).
+The check rejects configured Notion bearers shorter than eight bytes, with a fixed diagnostic
+that stays readable even when the bearer overlaps its words.
 See [instance configuration](configuration.md#check-an-instance-before-startup) for examples.
 
 ## Startup secret handling
@@ -293,6 +357,16 @@ the server version as `unknown`.
 
 ## SQLite backup
 
+Team notice adapters may persist `METRONOME_NOTICE_STATE`: private UTF-8 text up to 256 KiB with no NUL,
+supporting atomic regular-file replacement and truncate-to-clear. State commits only on successful rounds;
+refused writes retain old state and valid receipts while loop health fails. State can lag deliveries after
+refusal or transient record failure (pending receipts retry without state), so adapters must deduplicate by ID.
+A lost commit acknowledgment may still replay committed state and receipts. HTTP event/record responses redact
+state, but the local-only state endpoint, raw event store, backups and migrations retain it. Do not store
+credentials. Once an adapter writes changed state and `team_notice_state_updated` commits, older binaries
+cannot replay the forward-only event; rollback requires restoring a compatible pre-event backup, losing
+subsequent events. See [team notices](team-notify.md).
+
 Run the backup command where the database is mounted, even while `serve` runs:
 
 ```sh
@@ -329,7 +403,7 @@ loops after verifying the restore.
 For a configuration-managed instance, verify the restore without `--config` first, then stop and restart
 with `--config` to resume the loops.
 
-### ADO child publisher permission holds
+## ADO child publisher permission holds
 
 A 403 on one child's area path holds all child operations for that publish round, including later
 pages. It can repeat every round and fill the durable queue (`queue_full`), holding the cursor and
@@ -352,3 +426,51 @@ For non-destructive recovery, drain `queue_full` after fixing access; for `state
 items through AdoptedAway housekeeping before replay. The irreducible active-state ceiling is 240 KiB.
 Removing slice type is a destructive escape hatch: it discards local mirroring work on the blocked
 page and leaves existing remote children open with active markers. Inspect those children separately.
+
+## Retiring a workstream and rollback
+
+Leave a workstream idle when you expect to resume its existing queue. Archive it when it is retired:
+`metronome workstream archive example --json` drops Ready/shelved work, releases its refs permanently,
+and hides it from default reads. Only an instance operator without a run token can archive/unarchive;
+board-session writes are forbidden. Open work (including Review and Release), asks, pending proposals,
+stored sources/dispatchers and instance declarations block archive. Remove the declaration and restart
+before archiving; remove stored loops too. The implicit `default` cannot be archived.
+
+Complete publisher handoff before another workstream imports the released refs. First finish open work
+and drain paired publication, including claim releases, while the stored source is still present. Remove
+the source/dispatcher and instance declaration, then archive. Use the old standalone publisher's
+batch/advance cursor to drain remaining terminal publication work, and stop the old publisher before
+reimporting. Standalone cursors are separate from paired source cursors; preserve their existing identities
+and tolerate replayed delivery using the publisher's normal deduplication. Archive itself emits no dropped-item transitions. Standalone publisher batch/advance
+remain available after archive. There is no external-write fence between two publishers sharing a ref;
+archive is not a substitute for draining and stopping the old publisher.
+
+Take and verify a **pre-upgrade backup** before deploying this version if rollback may be needed.
+Collaborators introduce three forward-only events: `workstream_collaborator_added`,
+`workstream_collaborator_removed` and `workstream_collaborators_seeded`. Seeding can append the last
+event at startup, including an explicit empty seed. Older binaries cannot replay these events.
+Removing collaborators or deleting the config field does not restore compatibility: stop the service
+and restore a compatible pre-event backup before running an older binary, losing subsequent writes.
+Collaborator write and driver powers are inactive until Slice 2. Default configuration changes no
+existing command permissions; explicitly setting `workstream_creation: operators` restricts creation.
+
+`workstream_archived` and `workstream_unarchived` are forward-only events: a pre-change binary fails
+replay with `unknown event type "workstream_archived"` after an archive. Unarchive leaves the archive
+event in the log and does not restore compatibility. To roll back, stop the new service and restore a
+compatible pre-event backup with the previous binary and config, losing subsequent writes. Rehearse
+on disposable database copies; never open the same SQLite store with both binaries concurrently.
+
+`metronome workstream unarchive example` restores default visibility and writability, but neither
+revives dropped items nor reclaims released refs. If another active workstream took its adopt label,
+resolve that collision first. A fresh repeat archive/unarchive returns 409; an exact Idempotency-Key
+retry returns `duplicate=true` and the original `dropped_items`.
+
+Use `board --archived`, `workstream list --archived`, `GET /v1/board?archived=true` or
+`GET /v1/workstreams?archived=true` to include archived entries alongside active ones. MCP `list_work`
+accepts `archived: true`; `get_item` reads old IDs. `/items/ID` opens preserved details, slices and recent
+history read-only, while the overview and rail remain filtered. Full retained events and authorized
+run/release history remain on their existing API routes. When `anonymous_reads` is enabled, archive
+metadata and history are visible to unauthenticated readers too. With board sign-in, an actor whose
+only entitlement was ownership of the archived stream loses session eligibility; an operator or owner
+of another active stream remains eligible. Archiving grants no extra cookie permissions on run/release
+history routes and is not an access-control boundary.

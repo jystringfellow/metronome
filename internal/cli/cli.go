@@ -56,7 +56,7 @@ Service:
         including referenced branding, WIQL, key and secret files. --db/--db-env conflict: 3 here, 2 in serve.
         Reports one decode error or all post-decode errors, by path. Missing/blank connector tokens
         (stricter than serve), the Slack bot token when configured, declared mounts and --db-env fail.
-        Checks file members, not clashes involving stored members or runtime state.
+        Checks file members and collaborators, including configured collaborator collisions; not stored/runtime clashes.
         Uses this machine's flags/env, not the pod's: --as, METRONOME_ACTOR, then $USER when actor is omitted;
         also METRONOME_GITHUB_APP_* (when activated), Slack and connector envs, and --secret-files-only.
         CI may have $USER where a container does not. Use pod flags/env/mounts, or --as and nonblank
@@ -75,9 +75,12 @@ Sign-in:
 
 Looking:
   version [--json]                show this CLI and the server's /healthz build without sending credentials
-  board [--workstream NAME] [--group NAME] [--label L] [--json]  limits, usage, items, slices, open runs, asks and loop health
+  board [--workstream NAME] [--group NAME] [--label L] [--archived] [--json]  limits, usage, items, slices, open runs, asks and loop health
         [--all-unroutable]  list all active unroutable PRs
   inbox OWNER                     open asks for one person, oldest first
+  status ITEM|SLICE [--json]      current criteria, revision history and pending PR sync
+  criteria revise ITEM|SLICE --revision N --reason TEXT [--criterion TEXT | --file FILE]
+                                owner-only acceptance criteria revision
   events [--after SEQ]            the event log
 
 Workstreams:
@@ -101,9 +104,19 @@ Workstreams:
   workstream set NAME --auto-tiers 0,1 --merge-approvers LOGIN,... --auto-merge-delay DURATION
   workstream set NAME --land-older-first on|off --hold-timeout DURATION
   merge-hold release SLICE_ID  release the merge hold for the current PR head
-  workstream list [--group NAME] [--json]  limits and usage per workstream
-  workstream show NAME [--json]  details, owners and members
+  workstream archive|unarchive NAME [--json]  operator-only; archive drops Ready/shelved items and releases refs
+        Idle keeps the queue. Archive retires it; --archived includes active and archived streams.
+        Open work/asks/proposals, stored loops, file declarations and default block archive.
+        Unarchive restores writes, never dropped items or refs; declaring an archived stream fails startup.
+        Both events are forward-only: back up before upgrade. Drain/stop publishers before ref reuse.
+        Old item IDs keep history (MCP get_item and read-only /items/ID); exact request-ID retries are duplicates.
+  workstream list [--group NAME] [--archived] [--json]  limits and usage per workstream
+  workstream show NAME [--json]  details, owners, members and collaborators
   workstream owners list|add|remove WORKSTREAM [ACTOR]
+  workstream collaborators list|add|remove WORKSTREAM [ACTOR]
+        Collaborator write and driver powers are inactive until Slice 2.
+        No existing command's permissions change under the default configuration;
+        explicit workstream_creation: operators restricts runtime workstream creation.
   workstream members list|add|remove WORKSTREAM [ACTOR]
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
   source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
@@ -160,6 +173,7 @@ Runners (the connector operations):
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
   submit RUN --branch BRANCH [--replies FILE]  submit work and review replies
       use each brief comment ID at most once; invalid IDs leave the claim open for correction
+  slice drop SLICE_ID [--reason TEXT]  drop a slice and close its active run
   drop RUN                        give the run up; the slice keeps its slots
 
 People:
@@ -184,9 +198,9 @@ GitHub:
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
-  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]] [--plan]
+  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]] [--plan] [--claim-comments] [--claim-login LOGIN]
                          print backlog JSON from open labelled issues, for intake; see docs/intake.md
-  github publish --project OWNER/N --instance NAME [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
+  github publish [--project OWNER/N] --instance NAME [--claim label|comment] [--claim-login LOGIN] [--label metronome] [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
                          read transitions and update project Status, PR links and issue claims
   github follow-ups --repo OWNER/NAME --project OWNER/N --assignee LOGIN [--rank-field Rank] [--path DECISIONS.md]
                          file marked Open bullets as issues under a backlog manager; see docs/manager.md
@@ -483,6 +497,10 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.backup(ctx, args)
 	case "migrate-store":
 		return a.migrateStore(ctx, args)
+	case "criteria":
+		return a.criteria(ctx, args)
+	case "status":
+		return a.status(ctx, args)
 	case "board":
 		return a.board(ctx, args)
 	case "merge-hold":
@@ -530,6 +548,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.ask(ctx, args)
 	case "submit":
 		return a.submit(ctx, args)
+	case "slice":
+		return a.slice(ctx, args)
 	case "drop":
 		return a.runOnly(ctx, args, "drop", "release")
 	case "answer":
@@ -595,7 +615,7 @@ func (a *app) serve(parent context.Context) (result error) {
 		return usagef("standby hold and drain delay must be nonnegative")
 	}
 	slackToken, slackAppToken, connectorSecrets := prepared.slackToken, prepared.slackAppToken, prepared.connectorSecrets
-	health := supervise.NewHealth(a.now, a.redact)
+	health := supervise.NewHealth(a.now, a.healthRedactor(connectorSecrets))
 	notionTokens := prepared.notionTokens
 	if len(connectorSecrets) != 0 {
 		a.intakeStderrSecrets = slices.Concat(a.environmentSecrets(), connectorSecrets)
@@ -743,25 +763,24 @@ func (a *app) serve(parent context.Context) (result error) {
 	engineConfig := flow.DefaultConfig()
 	engineConfig.Forks = cfg.Forks
 	engineConfig.WorkstreamDefaults = defaults
+	engineConfig.WorkstreamCreation = cfg.WorkstreamCreation
 	engineConfig.SignIn = cfg.Auth != nil
 	engineConfig.Operators, engineConfig.Loops = cfg.Operators, registry
 	engineConfig.SafeIdentity = prepared.safeIdentity
+	engineConfig.DeclaredWorkstreams = map[string]bool{}
 	engineConfig.Members = make(map[string][]string, len(cfg.Workstreams))
-	engineConfig.ServiceActors = map[string]bool{}
+	engineConfig.ServiceActors = cfg.ServiceActors()
+	if cfg.GitHubPoll != nil {
+		engineConfig.CriteriaSyncActor = cfg.GitHubPoll.Actor
+	}
 	for _, actor := range append([]string{cfg.Actor}, cfg.IntakeActors()...) {
 		if actor != "" && !slices.Contains(engineConfig.IntakeActors, actor) {
 			engineConfig.IntakeActors = append(engineConfig.IntakeActors, actor)
-			engineConfig.ServiceActors[actor] = true
 		}
-	}
-	for _, command := range cfg.Commands {
-		engineConfig.ServiceActors[command.Actor] = true
 	}
 	for _, ws := range cfg.Workstreams {
+		engineConfig.DeclaredWorkstreams[ws.Name] = true
 		engineConfig.Members[ws.Name] = ws.Members
-		for _, dispatcher := range ws.Dispatch {
-			engineConfig.ServiceActors[dispatcher.Actor] = true
-		}
 	}
 	if a.auth != nil {
 		engineConfig.GitHubWebURL = a.auth.source.WebURL()
@@ -818,6 +837,16 @@ func (a *app) serve(parent context.Context) (result error) {
 		if _, err := serveSeedOwners(eng, ctx, cfg.Actor, seeds); err != nil {
 			return fmt.Errorf("seed owners: %w", err)
 		}
+		collaborators := map[string][]string{}
+		for _, ws := range cfg.Workstreams {
+			if ws.Collaborators != nil {
+				collaborators[ws.Name] = ws.Collaborators
+			}
+		}
+		if _, err := eng.SeedCollaborators(ctx, cfg.Actor, collaborators); err != nil {
+			return fmt.Errorf("seed collaborators: %w", err)
+		}
+
 	}
 	finishStartup()
 	if sigCtx.Err() != nil {
@@ -1002,6 +1031,7 @@ func (a *app) backup(ctx context.Context, args []string) error {
 
 func (a *app) board(ctx context.Context, args []string) error {
 	fs := newFlags("board")
+	archived := fs.Bool("archived", false, "include archived workstreams")
 	ws := fs.String("workstream", "", "")
 	group := fs.String("group", "", "")
 	label := fs.String("label", "", "")
@@ -1012,6 +1042,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 	}
 	var b api.Board
 	query := url.Values{"workstream": {*ws}}
+	if *archived {
+		query.Set("archived", "true")
+	}
 	fs.Visit(func(option *flag.Flag) {
 		if option.Name == "group" {
 			query.Set("group", *group)
@@ -1073,6 +1106,9 @@ func (a *app) board(ctx context.Context, args []string) error {
 	}
 	for _, ws := range b.Workstreams {
 		l, u := ws.Limits, ws.Usage
+		if ws.Archived {
+			fmt.Fprintf(a.out, "archived %s\n", ws.Name)
+		}
 		fmt.Fprintf(a.out, "workstream %s  ready %d/%d  plan %d/%d  execute %d/%d  review %d/%d  release %d/%d  plan gate %s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, ws.PlanGate)
 		for _, loop := range b.Loops {
 			if loop.Workstream == ws.Name {
@@ -1107,7 +1143,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 			if sl.Workstream != ws.Name {
 				continue
 			}
-			if sl.Status == flow.SliceMerged {
+			if sl.Status == flow.SliceMerged || sl.Status == flow.SliceDropped {
 				continue
 			}
 			pr := "-"
@@ -1627,6 +1663,7 @@ func (b brief) writeText(w io.Writer) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "run %s claimed slice %s; lease until %s\n", b.Claim.RunID, b.Claim.SliceID, b.Claim.LeaseUntil.Local().Format(time.Kitchen))
 	fmt.Fprintf(&text, "workstream: %s\n", b.Claim.Workstream)
+	writeCriteriaMetadata(&text, b.Slice.CriteriaMetadata)
 	if b.Claim.RunAs != "" {
 		fmt.Fprintf(&text, "run as:    %s\n", b.Claim.RunAs)
 	}
@@ -2000,7 +2037,7 @@ func withReviewBudget[T any](source T, budget int) T {
 
 func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands) github.Poller {
 	source := withReviewBudget(a.prs, budget)
-	return github.Poller{Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
+	return github.Poller{BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
 		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped}
 }
 
@@ -2129,11 +2166,14 @@ func mergeFilesSource(source github.Source, adopt github.PRSource) github.MergeC
 
 func (a *app) workstream(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: workstream create|set|list|show|owners|members")
+		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators")
 	}
 	sub := args[0]
 	if sub == "owners" {
 		return a.workstreamOwners(ctx, args[1:])
+	}
+	if sub == "collaborators" {
+		return a.workstreamCollaborators(ctx, args[1:])
 	}
 	if sub == "members" {
 		return a.workstreamMembers(ctx, args[1:])
@@ -2142,18 +2182,50 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return a.workstreamShow(ctx, args[1:])
 	}
 	fs := newFlags("workstream " + sub)
+	if sub == "archive" || sub == "unarchive" {
+		asJSON := fs.Bool("json", false, "")
+		if err := parse(fs, args[1:], 1); err != nil {
+			return err
+		}
+		var res flow.Result
+		err := a.client.Post(ctx, workstreamPath(fs.Arg(0))+"/"+sub, a.requestID, struct{}{}, &res)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(a.out, res)
+		}
+		if sub == "archive" {
+			dropped := "none"
+			if len(res.DroppedItems) > 0 {
+				dropped = strings.Join(res.DroppedItems, ", ")
+			}
+			fmt.Fprintf(a.out, "archive %s; dropped items: %s\n", fs.Arg(0), dropped)
+		} else {
+			fmt.Fprintf(a.out, "unarchive %s\n", fs.Arg(0))
+		}
+		return nil
+	}
 	if sub == "list" {
+		archived := fs.Bool("archived", false, "include archived workstreams")
 		group := fs.String("group", "", "")
 		asJSON := fs.Bool("json", false, "")
 		if err := parse(fs, args[1:], 0); err != nil {
 			return err
 		}
-		path := "/v1/workstreams"
+		query := url.Values{}
 		fs.Visit(func(option *flag.Flag) {
 			if option.Name == "group" {
-				path = "/v1/workstreams?group=" + url.QueryEscape(*group)
+				query.Set("group", *group)
 			}
 		})
+		if *archived {
+			query.Set("archived", "true")
+		}
+		path := "/v1/workstreams"
+		if len(query) > 0 {
+			path += "?" + query.Encode()
+		}
 		var views []flow.WorkstreamView
 		if err := a.client.Get(ctx, path, &views); err != nil {
 			return err
@@ -2165,6 +2237,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		fmt.Fprintln(tw, "WORKSTREAM\tREADY\tPLAN\tEXECUTE\tREVIEW\tRELEASE\tADOPT LABEL\tRUN AS\tREVIEW TRIGGERS\tMERGE\tPLAN GATE")
 		for _, ws := range views {
 			l, u := ws.Limits, ws.Usage
+			if ws.Archived {
+				ws.Name += " (archived)"
+			}
 			merge := ws.Merge
 			mergeText := strings.Join([]string{merge.OnConflict, merge.OnBehind, merge.OnRedAfterApproval, merge.UpdateBehind, fmt.Sprintf("land_older_first=%t", merge.LandOlderFirst), "hold_timeout=" + merge.HoldTimeout, fmt.Sprintf("auto_tiers=%v", merge.AutoTiers), "approvers=" + strings.Join(merge.Approvers, ";"), "auto_merge_delay=" + merge.AutoMergeDelay}, ",")
 			fmt.Fprintf(tw, "%s\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\t%s\n", ws.Name, u.Ready, l.Ready, u.Plan, l.Plan, u.Execute, l.Execute, u.Review, l.Review, u.Release, l.Release, dash(ws.AdoptLabel), dash(ws.RunAs), reviewSettingsText(ws.Review), mergeText, ws.PlanGate)
@@ -2197,7 +2272,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return nil
 	}
 	if sub != "create" && sub != "set" {
-		return usagef("usage: workstream create|set|list|show|owners|members")
+		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators")
 	}
 	var p flow.PartialLimits
 	var adoptLabel, runAs, repos, groups, ownerOnClaim *string
@@ -2519,4 +2594,16 @@ func writeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+func (a *app) slice(ctx context.Context, args []string) error {
+	if len(args) == 0 || args[0] != "drop" {
+		return usagef("usage: slice drop SLICE_ID [--reason TEXT]")
+	}
+	fs := newFlags("slice drop")
+	reason := fs.String("reason", "", "")
+	if err := parse(fs, args[1:], 1); err != nil {
+		return err
+	}
+	return a.post(ctx, "/v1/slices/"+url.PathEscape(fs.Arg(0))+"/drop", api.SliceDropRequest{Reason: *reason})
 }

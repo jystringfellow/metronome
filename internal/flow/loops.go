@@ -226,7 +226,7 @@ func ruleCommandEvent(ev Event) bool {
 
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
-	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
+	case EvWorkstreamArchived, EvWorkstreamUnarchived, EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamPlanGateSet,
 		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamOwnerOnClaimSet, EvWorkstreamMergeSet, EvWorkstreamReposSet, EvWorkstreamGroupsSet,
 		EvWorkstreamReleaseSet, EvWorkstreamReviewSet, EvWorkstreamSettingsInherited, EvItemSourceAdopted:
@@ -249,6 +249,22 @@ func (s *State) applyManagement(ev Event) error {
 		return errUnknown("workstream", ref.Workstream)
 	}
 	switch ev.Type {
+	case EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded:
+		var change collaboratorChange
+		if err := json.Unmarshal(ev.Data, &change); err != nil {
+			return err
+		}
+		switch ev.Type {
+		case EvCollaboratorAdded:
+			ws.Collaborators = append(slices.Clone(ws.Collaborators), change.Actor)
+		case EvCollaboratorRemoved:
+			ws.Collaborators = without(ws.Collaborators, change.Actor)
+		case EvCollaboratorsSeeded:
+			ws.Collaborators = append(slices.Clone(ws.Collaborators), change.Collaborators...)
+			ws.CollaboratorsSeeded = true
+		}
+		slices.Sort(ws.Collaborators)
+		ws.Collaborators = slices.Compact(ws.Collaborators)
 	case EvMemberAdded, EvMemberRemoved:
 		var change memberChange
 		if err := json.Unmarshal(ev.Data, &change); err != nil {
@@ -336,11 +352,15 @@ func (e *Engine) canManage(ws *Workstream, actor string) bool {
 func (e *Engine) BoardActor(actor string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.boardActorLocked(actor)
+}
+
+func (e *Engine) boardActorLocked(actor string) bool {
 	if slices.Contains(e.cfg.Operators, actor) {
 		return true
 	}
 	for _, ws := range e.state.Workstreams {
-		if slices.Contains(ws.Owners, actor) {
+		if !ws.Archived && slices.Contains(ws.Owners, actor) {
 			return true
 		}
 	}
@@ -378,6 +398,9 @@ func (e *Engine) manageChecked(ctx context.Context, actor, requestID, name strin
 		}
 		return Result{}, fail(CodeForbidden, "workstream management requires an owner or operator")
 	}
+	if err := archivedConflict(ws); err != nil {
+		return Result{}, err
+	}
 	if check != nil {
 		if err := check(); err != nil {
 			return Result{}, err
@@ -400,6 +423,9 @@ func (e *Engine) SeedOwners(ctx context.Context, actor string, seeds map[string]
 		ws := d.s.Workstreams[name]
 		if ws == nil {
 			return Result{}, errUnknown("workstream", name)
+		}
+		if err := archivedConflict(ws); err != nil {
+			return Result{}, err
 		}
 		if ws.OwnersSeeded {
 			continue

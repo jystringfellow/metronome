@@ -358,8 +358,8 @@ func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, bra
 	if err := a.client.Get(ctx, "/v1/runs/"+b.Claim.RunID, &run); err != nil {
 		return err
 	}
-	if run.ClosedReason == flow.CloseSuperseded && ref != "" {
-		return a.remoteUncollected(ref)
+	if run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) && ref != "" {
+		return a.remoteUncollected(ref, run.ClosedReason)
 	}
 	if run.ClosedReason == flow.CloseFlagged {
 		return nil
@@ -379,7 +379,7 @@ func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, bra
 	return fallback
 }
 
-func (a *app) remoteUncollected(ref string) error {
-	fmt.Fprintf(a.errOut, "metronome run: result from remote task %q was not collected: run superseded\n", a.redact(ref))
+func (a *app) remoteUncollected(ref, reason string) error {
+	fmt.Fprintf(a.errOut, "metronome run: result from remote task %q was not collected: run %s\n", a.redact(ref), a.redact(reason))
 	return exitStatus(1)
 }

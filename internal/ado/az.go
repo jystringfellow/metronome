@@ -13,17 +13,21 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type AZ struct {
+	artifactTimeout time.Duration
 	// Run may return explicit HTTP outcomes via an HTTPStatusCode() int error.
 	// Process stderr never establishes an HTTP outcome.
 	Run func(ctx context.Context, args ...string) ([]byte, error)
 }
 
 type Target struct {
+	ArtifactRepos               []string
+	ArtifactPolicyInvalid       bool
 	Org, Project, WIQL, QueryID string
 }
 
@@ -42,6 +46,7 @@ type Relation struct {
 }
 
 type WorkItem struct {
+	ArtifactPRs                                               *ArtifactResolution
 	Parent                                                    int
 	Children                                                  []int
 	Relations                                                 []Relation

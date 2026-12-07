@@ -199,6 +199,182 @@ func TestTeamNotifyPathEvidencePaging(t *testing.T) {
 	}
 }
 
+func TestTeamNoticeState(t *testing.T) {
+	ctx := t.Context()
+	storage := &holdTestStore{}
+	eng, err := NewEngine(ctx, DefaultConfig(), storage, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo, key, head = "acme/app", "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if _, err := eng.AdoptPR(ctx, "instance", "", Adoption{Repo: repo, HeadRepo: repo, Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	notices := []TeamNotice{{PR: key, Team: "example"}}
+	stages := []TeamStageNotice{{TeamNotice: notices[0], TeamStageAck: TeamStageAck{Stage: "ready", Head: head}}}
+	before := eng.LastSeq()
+	count := len(storage.events)
+	for _, invalid := range []string{strings.Repeat("a", MaxTeamNoticeState+1), "\x00", "\xff"} {
+		if _, err := eng.RecordTeamNotices(ctx, "instance", notices, &invalid); CodeOf(err) != CodeInvalid {
+			t.Fatalf("expected invalid state error: %v", err)
+		}
+		if _, err := eng.RecordStageNotices(ctx, "instance", stages, &invalid); CodeOf(err) != CodeInvalid {
+			t.Fatalf("expected invalid staged state error: %v", err)
+		}
+		if eng.LastSeq() != before || len(storage.events) != count {
+			t.Fatal("invalid state appended events")
+		}
+	}
+	for _, step := range []struct {
+		state  string
+		events []string
+	}{
+		{"", []string{EvPRNoticesRecorded}},
+		{"line\n\t界", []string{EvTeamNoticeStateUpdated}},
+		{"line\n\t界", nil},
+		{"", []string{EvTeamNoticeStateUpdated}},
+	} {
+		result, err := eng.RecordTeamNotices(ctx, "instance", notices, &step.state)
+		var types []string
+		for _, event := range result.Events {
+			types = append(types, event.Type)
+		}
+		if err != nil || !slices.Equal(types, step.events) || eng.TeamNoticeState() != step.state {
+			t.Fatalf("state update: events %v, error %v", types, err)
+		}
+		eng, err = NewEngine(ctx, DefaultConfig(), storage, time.Now)
+		if err != nil || eng.TeamNoticeState() != step.state {
+			t.Fatalf("replay did not restore state: %v", err)
+		}
+	}
+	for _, raw := range []string{`null`, `"\ud800"`, `"\udc00"`, `"\u0000"`} {
+		if _, ok := DecodeTeamNoticeState(json.RawMessage(raw)); ok {
+			t.Errorf("accepted invalid state: %s", raw)
+		}
+	}
+	for _, step := range []struct {
+		state  string
+		events []string
+	}{
+		{"", []string{EvPRStageNoticesRecorded}},
+		{strings.Repeat("a", MaxTeamNoticeState), []string{EvTeamNoticeStateUpdated}},
+		{strings.Repeat("a", MaxTeamNoticeState), nil},
+		{"", []string{EvTeamNoticeStateUpdated}},
+	} {
+		result, err := eng.RecordStageNotices(ctx, "instance", stages, &step.state)
+		var types []string
+		for _, event := range result.Events {
+			types = append(types, event.Type)
+		}
+		if err != nil || !slices.Equal(types, step.events) || eng.TeamNoticeState() != step.state {
+			t.Fatalf("staged update: %v (%v)", types, err)
+		}
+		eng, err = NewEngine(ctx, DefaultConfig(), storage, time.Now)
+		if err != nil || eng.TeamNoticeState() != step.state {
+			t.Fatalf("staged replay: %v", err)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"state":null}`, `{"state":"ok","unknown":true}`, `{"state":"\ud800"}`, `{"state":"\u0000"}`, `{"state":"` + strings.Repeat("a", MaxTeamNoticeState+1) + `"}`} {
+		if err := eng.state.applyTeamNoticeStateUpdated(Event{Data: json.RawMessage(raw)}); err == nil {
+			t.Fatal("invalid event accepted")
+		}
+	}
+	for raw, want := range map[string]string{`"�"`: "�", `"\ufffd"`: "�", `"\ud83d\ude00"`: "😀"} {
+		if got, ok := DecodeTeamNoticeState(json.RawMessage(raw)); !ok || got != want {
+			t.Fatalf("valid state rejected: %s", raw)
+		}
+	}
+	eng.state.teamNoticeState = "example-private-state"
+	encoded, err := json.Marshal(eng.state)
+	if err != nil || strings.Contains(string(encoded), "example-private-state") {
+		t.Fatal("state exposed in generic JSON")
+	}
+}
+
+func TestStateSizeLimits(t *testing.T) {
+	const limit = 256 * 1024
+	if MaxTeamNoticeState != limit {
+		t.Errorf("MaxTeamNoticeState = %d, want %d", MaxTeamNoticeState, limit)
+	}
+	if MaxPublisherState != limit {
+		t.Errorf("MaxPublisherState = %d, want %d", MaxPublisherState, limit)
+	}
+	accepted := strings.Repeat("a", limit)
+	rejected := accepted + "a"
+	if !ValidTeamNoticeState(accepted) || ValidTeamNoticeState(rejected) {
+		t.Fatal("team notice validator did not enforce the exact byte limit")
+	}
+	const repo, key, head = "acme/app", "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, stage := range []bool{false, true} {
+		name := "RecordTeamNotices"
+		if stage {
+			name = "RecordStageNotices"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			storage := &holdTestStore{}
+			eng, err := NewEngine(ctx, DefaultConfig(), storage, time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.AdoptPR(ctx, "instance", "", Adoption{Repo: repo, HeadRepo: repo, Number: 1, Branch: "example", HeadSHA: head, Author: "pat", Title: "Example"}); err != nil {
+				t.Fatal(err)
+			}
+			notice := TeamNotice{PR: key, Team: "example"}
+			record := func(state *string) (Result, error) {
+				if stage {
+					return eng.RecordStageNotices(ctx, "instance", []TeamStageNotice{{TeamNotice: notice, TeamStageAck: TeamStageAck{Stage: "ready", Head: head}}}, state)
+				}
+				return eng.RecordTeamNotices(ctx, "instance", []TeamNotice{notice}, state)
+			}
+			before, count := eng.LastSeq(), len(storage.events)
+			if _, err := record(&rejected); CodeOf(err) != CodeInvalid {
+				t.Fatalf("oversized state: code %v, want %v", CodeOf(err), CodeInvalid)
+			}
+			if eng.LastSeq() != before || len(storage.events) != count || eng.TeamNoticeState() != "" {
+				t.Fatal("oversized state changed stored data")
+			}
+			if _, err := record(&accepted); err != nil {
+				t.Fatalf("exact-cap state rejected: code %v", CodeOf(err))
+			}
+			if got := eng.TeamNoticeState(); got != accepted {
+				t.Fatalf("stored state mismatch: %d bytes", len(got))
+			}
+			if !slices.ContainsFunc(storage.events[count:], func(event Event) bool { return event.Type == EvTeamNoticeStateUpdated }) {
+				t.Fatal("missing team notice state event")
+			}
+		})
+	}
+	t.Run("AdvancePublisher", func(t *testing.T) {
+		ctx := t.Context()
+		storage := &holdTestStore{}
+		eng, err := NewEngine(ctx, DefaultConfig(), storage, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted := json.RawMessage(`"` + strings.Repeat("a", limit-2) + `"`)
+		rejected := json.RawMessage(`"` + strings.Repeat("a", limit-1) + `"`)
+		before, count := eng.LastSeq(), len(storage.events)
+		if _, err := eng.AdvancePublisher(ctx, "instance", DefaultWorkstream, "board", 0, 0, rejected); CodeOf(err) != CodeInvalid {
+			t.Fatalf("oversized publisher state: code %v, want %v", CodeOf(err), CodeInvalid)
+		}
+		cursor, state := eng.Publisher(DefaultWorkstream, "board")
+		if eng.LastSeq() != before || len(storage.events) != count || cursor != 0 || len(state) != 0 {
+			t.Fatal("oversized publisher state changed stored data")
+		}
+		if _, err := eng.AdvancePublisher(ctx, "instance", DefaultWorkstream, "board", 0, 0, accepted); err != nil {
+			t.Fatalf("exact-cap publisher state rejected: code %v", CodeOf(err))
+		}
+		cursor, state = eng.Publisher(DefaultWorkstream, "board")
+		if cursor != 0 || !slices.Equal(state, accepted) {
+			t.Fatalf("stored publisher state mismatch: cursor %d, %d bytes", cursor, len(state))
+		}
+		if !slices.ContainsFunc(storage.events[count:], func(event Event) bool { return event.Type == EvPublisherAdvanced }) {
+			t.Fatal("missing publisher state event")
+		}
+	})
+}
+
 func TestTeamNotifyFirstThreadWins(t *testing.T) {
 	ctx := t.Context()
 	first := time.Now().UTC()
@@ -216,14 +392,14 @@ func TestTeamNotifyFirstThreadWins(t *testing.T) {
 	}
 	record := func(notices ...TeamStageNotice) []TeamStageNotice {
 		t.Helper()
-		result, err := eng.RecordStageNotices(ctx, "instance", notices)
+		result, err := eng.RecordStageNotices(ctx, "instance", notices, nil)
 		var event prStageNoticesRecorded
 		if err != nil || len(result.Events) != 1 || json.Unmarshal(result.Events[0].Data, &event) != nil {
 			t.Fatalf("bad stage record: %+v (%v)", result, err)
 		}
 		return event.Notices
 	}
-	if _, err := eng.RecordStageNotices(ctx, "instance", []TeamStageNotice{notice("example", "ready", "invalid\n")}); CodeOf(err) != CodeInvalid {
+	if _, err := eng.RecordStageNotices(ctx, "instance", []TeamStageNotice{notice("example", "ready", "invalid\n")}, nil); CodeOf(err) != CodeInvalid {
 		t.Fatalf("invalid thread returned %v", err)
 	}
 	if got := record(notice("example", "ready", "first")); got[0].Thread != "first" {
@@ -256,6 +432,31 @@ func TestTeamNotifyFirstThreadWins(t *testing.T) {
 	page, err := replay.TeamNotifyCandidates([]TeamRoute{{Repo: repo, Since: first}}, nil, nil, nil, 1, TeamStagesPolicy{})
 	if err != nil || len(page.Candidates) != 0 {
 		t.Fatalf("legacy mode reissued a staged PR: %+v (%v)", page, err)
+	}
+}
+
+func TestTeamNotifyInReviewEvidence(t *testing.T) {
+	const key, head = "acme/app#1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	state := NewState()
+	now := time.Now().UTC()
+	applyNotifyEvent(t, state, EvPRAdopted, now, prAdopted{ItemID: "I1", Workstream: "default", SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: head})
+	evidence := func(want string) {
+		t.Helper()
+		got := state.teamStageEvidence(state.prRegistry[key])
+		if got.InReviewSHA != want || (want != "" && !got.InReviewAt.Equal(now)) {
+			t.Fatalf("unexpected admission evidence: %+v", got)
+		}
+	}
+	applyNotifyEvent(t, state, EvPRReadyForReview, now, sliceRef{SliceID: "I1.1"})
+	evidence("")
+	applyNotifyEvent(t, state, EvPRReadyForReview, now, prReadyForReview{SliceID: "I1.1", AfterHold: true})
+	evidence(head)
+	applyNotifyEvent(t, state, EvPRApproved, now.Add(time.Minute), prApproved{SliceID: "I1.1", HeadSHA: head})
+	evidence(head)
+	applyNotifyEvent(t, state, EvPROpened, now.Add(time.Minute), prOpened{SliceID: "I1.1", Repo: "acme/app", Number: 1, HeadSHA: strings.Repeat("b", 40)})
+	evidence("")
+	if !TeamStagePerHead(TeamStageInReview) {
+		t.Fatal("in_review must be per-head eligible")
 	}
 }
 

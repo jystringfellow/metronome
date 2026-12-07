@@ -210,12 +210,16 @@ func (cfg Config) TeamRouteFloor() time.Time {
 	return floor
 }
 
+// RoutedTeam is either a destination or an explicit Gap/Retry reason. Outcome
+// entries have no destination fields; parsers enforce this exclusive choice.
 type RoutedTeam struct {
 	Repo, Team, Channel, Mention string
+	Gap, Retry                   string
 	Since                        time.Time
 }
 
 type PRRoute struct {
+	Gap, Retry string
 	Teams      []RoutedTeam
 	Unroutable *flow.PRUnroutable
 }
@@ -248,9 +252,17 @@ func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, ma
 		return nil, nil, invalid
 	}
 	routes := make([]RoutedTeam, 0, len(entries))
-	seen := make(map[string]bool, len(asked))
+	seen := map[string]bool{}
 	for _, entry := range entries {
 		route, ok := parseRoutedTeam(entry, true)
+		if !ok {
+			var fields map[string]json.RawMessage
+			var repo string
+			if decodeTeamObject(entry, &fields) == nil && json.Unmarshal(fields["repo"], &repo) == nil && github.ValidRepo(repo) {
+				route.Repo = strings.ToLower(repo)
+				route.Gap, route.Retry, ok = DecodeTeamOutcome(entry, "repo")
+			}
+		}
 		if !ok || !asked[route.Repo] || seen[route.Repo] {
 			return nil, nil, invalid
 		}
@@ -276,6 +288,10 @@ func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, ma
 			repo, number, err := github.ParsePRRef(pr)
 			if err != nil || github.FormatPRRef(repo, number) != pr {
 				return nil, nil, invalid
+			}
+			if gap, retry, ok := DecodeTeamOutcome(entry, "pr"); ok {
+				prRoutes[pr] = PRRoute{Gap: gap, Retry: retry}
+				continue
 			}
 			if raw := fields["unroutable"]; raw != nil {
 				var reason map[string]json.RawMessage
@@ -306,6 +322,51 @@ func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, ma
 		}
 	}
 	return routes, prRoutes, nil
+}
+
+// DecodeTeamOutcome accepts exactly an identity and one explicit team-report outcome.
+// The identity itself is validated by the caller against its issued input.
+func DecodeTeamOutcome(data []byte, identity string) (gap, retry string, ok bool) {
+	var fields map[string]json.RawMessage
+	if !utf8.Valid(data) || !json.Valid(data) || decodeTeamObject(data, &fields) != nil || len(fields) != 2 || fields[identity] == nil {
+		return
+	}
+	var raw json.RawMessage
+	isGap := fields["gap"] != nil
+	if isGap {
+		raw = fields["gap"]
+	} else {
+		raw = fields["retry"]
+	}
+	var reasonFields map[string]json.RawMessage
+	if decodeTeamObject(raw, &reasonFields) != nil || len(reasonFields) != 1 || reasonFields["reason"] == nil {
+		return
+	}
+	var reason string
+	if json.Unmarshal(reasonFields["reason"], &reason) != nil || !validTeamDestination(reason) {
+		return
+	}
+	// encoding/json replaces malformed surrogate escapes. Only explicitly supplied
+	// replacement characters may survive decoding (as with flow.DecodeTeamThread).
+	raw = reasonFields["reason"]
+	if replacements := strings.Count(reason, "\uFFFD"); replacements > 0 {
+		explicit := bytes.Count(raw, []byte("\uFFFD"))
+		for offset := 0; offset < len(raw); offset++ {
+			if raw[offset] == '\\' {
+				offset++
+				if offset+5 <= len(raw) && bytes.EqualFold(raw[offset:offset+5], []byte("ufffd")) {
+					explicit++
+				}
+			}
+		}
+		if replacements != explicit {
+			return
+		}
+	}
+	if isGap {
+		return reason, "", true
+	}
+	return "", reason, true
 }
 
 func parseRoutedTeam(data []byte, repoEntry bool) (RoutedTeam, bool) {

@@ -3,9 +3,12 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +22,7 @@ import (
 )
 
 type recordingPR struct {
+	beforeCreate             func()
 	pr                       github.NewPR
 	repo                     string
 	state                    github.PRState
@@ -98,6 +102,15 @@ func TestRunForkPR(t *testing.T) {
 
 }
 
+type recordingForkPR struct{ *recordingPR }
+
+func (source recordingForkPR) ForkPR(_ context.Context, repo, pushRepo, branch string, includeClosed bool) (*github.PullRequest, error) {
+	if repo != "acme/app" || !strings.EqualFold(pushRepo, "example/app") || branch != "example" || !includeClosed {
+		return nil, fmt.Errorf("unexpected fork lookup: %s %s %s %t", repo, pushRepo, branch, includeClosed)
+	}
+	return nil, nil
+}
+
 func (source *recordingPR) PRForBranch(context.Context, string, string) (*github.Snapshot, error) {
 	source.reads++
 	if source.state == "" {
@@ -110,6 +123,9 @@ func (source *recordingPR) DefaultBranch(context.Context, string) (string, error
 	return "trunk", nil
 }
 func (source *recordingPR) CreatePR(_ context.Context, repo string, pr github.NewPR) (int, string, error) {
+	if source.beforeCreate != nil {
+		source.beforeCreate()
+	}
 	source.repo, source.pr = repo, pr
 	source.creates++
 	source.state = github.PROpen
@@ -258,5 +274,155 @@ func TestRemotePRUsesStatusSummary(t *testing.T) {
 	code := cli.RunWithDeps(t.Context(), as("laptop", "run", "--runner", "example", "--open-pr", "--remote", "--poll", "1ms", "--", "cat", task), &output, &output, deps)
 	if code != 0 || source.creates != 1 || !strings.Contains(source.pr.Body, "remote-summary") {
 		t.Fatal(code, source.pr, output.String())
+	}
+}
+
+func TestRunPRUsesFreshCriteriaWithoutChangingIssuedBrief(t *testing.T) {
+	for _, mode := range []string{"upstream", "fork", "failed live brief", "failed fork live brief", "fork mismatched push repo", "fork omitted push repo", "fork case push repo", "upstream omitted push repo"} {
+		t.Run(mode, func(t *testing.T) {
+			failBrief := strings.Contains(mode, "failed")
+			fork := strings.Contains(mode, "fork")
+			identityMismatch := mode == "fork mismatched push repo" || mode == "fork omitted push repo"
+			cfg := operatedConfig()
+			if fork {
+				cfg.Forks = map[string]string{"acme/app": "example/app"}
+			}
+			e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+			e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "Example", Repo: "acme/app", Criteria: []string{"GET /export returns CSV"}}})
+			source := new(recordingPR)
+			deps := e.deps()
+			deps.PROpener, deps.GitHub = source, source
+			if fork {
+				deps.GitHub = recordingForkPR{source}
+			}
+			briefLocation := filepath.Join(t.TempDir(), "brief-location")
+			var issuedPath string
+			var issuedBytes []byte
+			checkIssued := func() {
+				data, err := os.ReadFile(issuedPath)
+				if err != nil || string(data) != string(issuedBytes) {
+					t.Errorf("issued brief changed before PR creation: %v", err)
+				}
+			}
+			source.beforeCreate = checkIssued
+			transport := e.http.Transport
+			freshReads := 0
+			deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/submit") {
+					location, err := os.ReadFile(briefLocation)
+					if err != nil {
+						return nil, err
+					}
+					issuedPath = string(location)
+					issuedBytes, err = os.ReadFile(issuedPath)
+					if err != nil {
+						return nil, err
+					}
+					e.ok("pat", "criteria", "revise", "I1.1", "--revision", "0", "--reason", "learned during execution", "--criterion", "current requirement")
+				}
+				if req.Method == http.MethodGet && req.URL.Path == "/v1/runs/R1/brief" {
+					freshReads++
+					checkIssued()
+					if strings.HasPrefix(req.Header.Get("Authorization"), "Bearer mrt_") {
+						t.Error("fresh PR brief used closed run credential")
+					}
+					if failBrief {
+						return nil, errors.New("brief unavailable")
+					}
+				}
+				response, err := transport.RoundTrip(req)
+				if err != nil || req.Method != http.MethodGet || req.URL.Path != "/v1/runs/R1/brief" || !strings.Contains(mode, "push repo") {
+					return response, err
+				}
+				defer response.Body.Close()
+				var live map[string]any
+				if err := json.NewDecoder(response.Body).Decode(&live); err != nil {
+					return nil, err
+				}
+				slice := live["slice"].(map[string]any)
+				switch mode {
+				case "fork mismatched push repo":
+					slice["push_repo"] = "other/app"
+				case "fork omitted push repo", "upstream omitted push repo":
+					delete(slice, "push_repo")
+				case "fork case push repo":
+					slice["push_repo"] = "Example/App"
+				}
+				data, err := json.Marshal(live)
+				if err != nil {
+					return nil, err
+				}
+				response.Body = io.NopCloser(bytes.NewReader(data))
+				response.ContentLength = int64(len(data))
+				return response, nil
+			})}
+			snapshot := filepath.Join(t.TempDir(), "issued.json")
+			script := `printf %s "$METRONOME_BRIEF" > "` + briefLocation + `"; cp "$METRONOME_BRIEF" '` + snapshot + `'; printf example > "$METRONOME_BRANCH_FILE"`
+			var output bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), as("laptop", "run", "--runner", "example", "--open-pr", "--", "sh", "-ec", script), &output, &output, deps)
+			if freshReads != 1 {
+				t.Fatal(freshReads, output.String())
+			}
+			if failBrief || identityMismatch {
+				if code == 0 || source.creates != 0 {
+					t.Fatal(code, source, output.String())
+				}
+				if identityMismatch && (!strings.Contains(output.String(), "live brief identity changed") || source.reads != 0 || source.defaults != 0) {
+					t.Fatal("changed identity reached GitHub", source, output.String())
+				}
+			} else if code != 0 || source.creates != 1 || !strings.Contains(source.pr.Body, "current requirement") || !strings.Contains(source.pr.Body, "revision 1") {
+				t.Fatal(code, source, output.String())
+			}
+			if !failBrief && !identityMismatch {
+				wantHead, wantHeadRepo := "example", ""
+				if fork {
+					wantHead, wantHeadRepo = "example:example", "example/app"
+				}
+				if source.repo != "acme/app" || !strings.EqualFold(source.pr.Head, wantHead) || !strings.EqualFold(source.pr.HeadRepo, wantHeadRepo) {
+					t.Fatal(source.repo, source.pr)
+				}
+			}
+			data, err := os.ReadFile(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(data, issuedBytes) || strings.Contains(string(data), "current requirement") || !strings.Contains(string(data), "GET /export returns CSV") || !strings.Contains(output.String(), "criteria changed since claim") {
+				t.Fatal(string(data), output.String())
+			}
+		})
+	}
+}
+
+func TestRunPRRefusesSubmitThenDrop(t *testing.T) {
+	for _, fork := range []bool{false, true} {
+		t.Run(fmt.Sprint(fork), func(t *testing.T) {
+			cfg := operatedConfig()
+			if fork {
+				cfg.Forks = map[string]string{"acme/app": "example/app"}
+			}
+			e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+			e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Example", Owner: "pat", PredictedTier: intp(1)}, []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}})
+			source := new(recordingPR)
+			deps := e.deps()
+			deps.PROpener, deps.GitHub = source, source
+			if fork {
+				deps.GitHub = recordingForkPR{source}
+			}
+			transport := e.http.Transport
+			dropped := false
+			deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				response, err := transport.RoundTrip(req)
+				if err == nil && req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/submit") && response.StatusCode == 200 {
+					e.ok("pat", "slice", "drop", "I1.1", "--reason", "Refile")
+					dropped = true
+				}
+				return response, err
+			})}
+			var output bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), as("laptop", "run", "--runner", "example", "--open-pr", "--", "sh", "-ec", `echo topic > "$METRONOME_BRANCH_FILE"`), &output, &output, deps)
+			if !dropped || code != 1 || !strings.Contains(output.String(), "slice I1.1 is dropped") || source.reads != 0 || source.creates != 0 || source.defaults != 0 {
+				t.Fatal(code, source, output.String())
+			}
+		})
 	}
 }

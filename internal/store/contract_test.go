@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +74,9 @@ func TestContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Run("append", func(t *testing.T) { contractAppend(t, factory) })
 			t.Run("replay", func(t *testing.T) { contractReplay(t, factory) })
+			t.Run("collaborator-replay", func(t *testing.T) { contractCollaboratorReplay(t, factory) })
 			t.Run("loop-replay", func(t *testing.T) { contractLoopReplay(t, factory) })
+			t.Run("criteria-replay", func(t *testing.T) { contractCriteriaReplay(t, factory) })
 			t.Run("rule-replay", func(t *testing.T) { contractRuleReplay(t, factory) })
 		})
 	}
@@ -412,4 +415,280 @@ func contractReplay(t *testing.T, factory storeFactory) {
 	if !duplicate.Duplicate || !reflect.DeepEqual(first.Events, duplicate.Events) || eng.LastSeq() != replayed.LastSeq() {
 		t.Fatalf("idempotency after replay: %+v", duplicate)
 	}
+}
+
+func contractCriteriaReplay(t *testing.T, factory storeFactory) {
+	ctx := t.Context()
+	storage, reopen := factory(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	open := func() *flow.Engine {
+		cfg := flow.DefaultConfig()
+		cfg.Forks = map[string]string{"acme/app": "example/app"}
+		cfg.CriteriaSyncActor = "github"
+		e, err := flow.NewEngine(ctx, cfg, storage, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	eng := open()
+	must := func(r flow.Result, err error) flow.Result {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// Compare public projections as well as stored state, including derived ask drift.
+	snapshot := func() []byte {
+		t.Helper()
+		var out []byte
+		eng.View(func(s *flow.State) {
+			items := map[string]flow.Item{}
+			slices := map[string]flow.Slice{}
+			flags := map[string]flow.Flag{}
+			for id := range s.Items {
+				items[id] = s.ItemView(id)
+			}
+			for id := range s.Slices {
+				slices[id] = s.SliceView(id)
+			}
+			for id, flag := range s.Flags {
+				flags[id] = s.FlagView(flag)
+			}
+			var err error
+			out, err = json.Marshal(struct {
+				State  *flow.State
+				Items  map[string]flow.Item
+				Slices map[string]flow.Slice
+				Flags  map[string]flow.Flag
+			}{s, items, slices, flags})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+		return out
+	}
+	checkpoint := func() {
+		t.Helper()
+		before := snapshot()
+		if reopen != nil {
+			storage = reopen()
+		}
+		eng = open()
+		if after := snapshot(); string(before) != string(after) {
+			t.Fatalf("criteria replay differs:\nbefore %s\nafter %s", before, after)
+		}
+	}
+
+	revise := func(id string, revision int64, text string) {
+		t.Helper()
+		kind := flow.SubjectSlice
+		if id == "I1" {
+			kind = flow.SubjectItem
+		}
+		must(eng.ReviseCriteria(ctx, "pat", "", flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: kind, ID: id}, Revision: &revision, Criteria: []string{text}, Reason: "correct"}))
+	}
+	tier := 2
+	must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "acme#1", Title: "Example", Owner: "pat", PredictedTier: &tier}}))
+	must(eng.StartPlan(ctx, "planner", "", "", "I1"))
+	specs := []flow.SliceSpec{{Title: "Slice", Repo: "acme/app", Criteria: []string{"initial"}}}
+	must(eng.ProposePlan(ctx, "planner", "", "I1", specs, ""))
+	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	revise("I1.1", 0, "before withdrawal")
+	initialRevision := int64(0)
+	itemEdit := flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, Revision: &initialRevision, Criteria: []string{"release criterion"}, Reason: "correct"}
+	itemResult := must(eng.ReviseCriteria(ctx, "pat", "criteria-item-edit", itemEdit))
+	checkpoint()
+	if retry := must(eng.ReviseCriteria(ctx, "pat", "criteria-item-edit", itemEdit)); !retry.Duplicate || !reflect.DeepEqual(retry.Events, itemResult.Events) {
+		t.Fatal("revision retry changed after replay", retry)
+	}
+	changedEdit := itemEdit
+	changedEdit.Reason = "different reason"
+	if _, err := eng.ReviseCriteria(ctx, "pat", "criteria-item-edit", changedEdit); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatal("changed retry did not conflict after replay", err)
+	}
+	must(eng.SendBackPlan(ctx, "pat", "", "I1", "replace baseline"))
+	source := []flow.BacklogItem{{Ref: "acme#1", Title: "Updated example", Owner: "pat", Criteria: []string{"source disagrees"}, PredictedTier: &tier}}
+	refresh := must(eng.IntakeBacklog(ctx, "pat", "", "default", source))
+	if len(refresh.Events) != 1 || len(refresh.Notes) == 0 {
+		t.Fatal("expected source refresh with divergence notice", refresh)
+	}
+	eng.View(func(s *flow.State) {
+		it := s.ItemView("I1")
+		if it.Status != flow.ItemPlanning || it.PlanConfirmedTier || it.SendBackReasonStale || it.CriteriaRevision != 1 || it.CriteriaRevisedBy != "pat" || it.CriteriaRevisedReason != "correct" || len(it.CriteriaHistory) != 1 || !reflect.DeepEqual(it.Criteria, []string{"release criterion"}) {
+			t.Fatal("source refresh lost owner revision or changed confirmation", it)
+		}
+	})
+	checkpoint()
+	source[0].Intent = "Updated intent"
+	must(eng.IntakeBacklog(ctx, "pat", "", "default", source))
+	eng.View(func(s *flow.State) {
+		if it := s.ItemView("I1"); !it.SendBackReasonStale || it.SendBackReason != "replace baseline" || it.PlanConfirmedTier {
+			t.Fatal(it)
+		}
+	})
+	checkpoint()
+	must(eng.ProposePlanWithDecisions(ctx, "planner", "", "I1", specs, []flow.PlanDecision{{Question: "Format?", Assumed: "text", Affects: []int{1}}}, ""))
+	must(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	var revision int64
+	eng.View(func(s *flow.State) { revision = s.Items["I1"].DecisionRevision })
+	must(eng.DecidePlan(ctx, "pat", "", "I1", &revision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
+	claim := must(eng.ClaimPlan(ctx, "planner", "", "planner", "", "I1"))
+	c, _ := flow.PlanClaimFrom(claim)
+	patch := []flow.SliceSpec{{Replaces: 1, Title: "JSON", Repo: "acme/app", Criteria: []string{"amended"}}}
+	must(eng.ProposePlanForRun(ctx, "planner", "", c.RunID, "I1", patch))
+	checkpoint()
+	eng.View(func(s *flow.State) { revision = s.Items["I1"].Amend.Revision })
+	must(eng.ApprovePlanAtRevision(ctx, "pat", "", "I1", nil, &revision))
+	checkpoint()
+	must(eng.Claim(ctx, "runner", "", "runner", "", "I1.1"))
+	eng.View(func(s *flow.State) {
+		if s.SliceView("I1.1").PushRepo != "example/app" || s.Runs["R2"].CriteriaRevision != 3 {
+			t.Fatal("fork claim lost criteria snapshot", s.SliceView("I1.1"), s.Runs["R2"])
+		}
+	})
+	revise("I1.1", 3, "in flight")
+	heartbeat := must(eng.Heartbeat(ctx, "runner", "", "R2", "progress"))
+	if heartbeat.CriteriaRevision == nil || *heartbeat.CriteriaRevision != 4 {
+		t.Fatal(heartbeat)
+	}
+	checkpoint()
+	if drift := must(eng.Heartbeat(ctx, "runner", "", "R2", "after restart")); drift.CriteriaRevision == nil || *drift.CriteriaRevision != 4 || len(drift.Notes) != 1 {
+		t.Fatal("replay lost claim-time criteria drift", drift)
+	}
+	stale := int64(3)
+	if _, err := eng.ReviseCriteria(ctx, "pat", "", flow.ReviseCriteriaRequest{Target: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, Revision: &stale, Criteria: []string{"stale"}, Reason: "correct"}); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatal("stale revision did not conflict after replay", err)
+	}
+	submit := must(eng.Submit(ctx, "runner", "", "R2", "example"))
+	if submit.CriteriaRevision == nil {
+		t.Fatal(submit)
+	}
+	must(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 7, "abc"))
+	checkpoint()
+	must(eng.CriteriaPRSynced(ctx, "github", "", flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 4, CommentID: "Q0", BodySynced: true}))
+	must(eng.ChecksCompleted(ctx, "github", "", "I1.1", "abc", true))
+	must(eng.ReadyForReview(ctx, "github", "", "I1.1"))
+	must(eng.PRApproved(ctx, "github", "", "I1.1", "abc", "reviewer"))
+	must(eng.MergeReadiness(ctx, "github", "", "I1.1", "acme/app", 7, "abc", "", true, ""))
+	revise("I1.1", 4, "review revision")
+	revise("I1.1", 5, "newest revision")
+	checkpoint()
+	eng.View(func(s *flow.State) {
+		sl := s.SliceView("I1.1")
+		if sl.MergeAsk == nil || !sl.MergeAsk.CriteriaOutOfDate || len(sl.PendingCriteriaSync) != 2 {
+			t.Fatal(sl)
+		}
+	})
+	ack := flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 5, CommentID: "Q1"}
+	ackResult := must(eng.CriteriaPRSynced(ctx, "github", "criteria-ack", ack))
+	checkpoint()
+	if retry := must(eng.CriteriaPRSynced(ctx, "github", "criteria-ack", ack)); !retry.Duplicate || !reflect.DeepEqual(retry.Events, ackResult.Events) {
+		t.Fatal("sync retry changed after replay", retry)
+	}
+	changedAck := ack
+	changedAck.BodySynced = true
+	if _, err := eng.CriteriaPRSynced(ctx, "github", "criteria-ack", changedAck); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatal("changed sync acknowledgement did not conflict after replay", err)
+	}
+	must(eng.CriteriaPRSynced(ctx, "github", "", flow.CriteriaPRSyncedRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, Revision: 6, CommentID: "Q2", BodySynced: true}))
+	checkpoint()
+	must(eng.PRMerged(ctx, "github", "", "I1.1", "reviewer"))
+	must(eng.ClaimRelease(ctx, "release", "", flow.ReleaseClaimRequest{Runner: "release", Item: "I1"}))
+	must(eng.ReportRelease(ctx, "release", "", "R3", flow.ReleaseReport{Outcome: "released", Summary: "checked", Evidence: "https://example.com/release"}))
+	checkpoint()
+	eng.View(func(s *flow.State) {
+		it := s.ItemView("I1")
+		flag := s.FlagView(s.Flags[it.ReleaseSignoff])
+		if it.CriteriaRevision != 1 || flag.CriteriaRevision != 1 {
+			t.Fatal(it, flag)
+		}
+	})
+
+	// Owner edits preceding an amend proposal must remain visible to its approver,
+	// including after reopening each backend.
+	must(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{{Ref: "acme#2", Title: "Example amend", Owner: "pat", PredictedTier: &tier}}))
+	must(eng.StartPlan(ctx, "planner", "", "", "I2"))
+	must(eng.ProposePlanWithDecisions(ctx, "planner", "", "I2", specs, []flow.PlanDecision{{Question: "Format?", Assumed: "text", Affects: []int{1}}}, ""))
+	must(eng.ApprovePlan(ctx, "pat", "", "I2", nil))
+	revise("I2.1", 0, "owner criterion")
+	eng.View(func(s *flow.State) { revision = s.Items["I2"].DecisionRevision })
+	must(eng.DecidePlan(ctx, "pat", "", "I2", &revision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
+	amendClaim := must(eng.ClaimPlan(ctx, "planner", "", "planner", "", "I2"))
+	amendRun, _ := flow.PlanClaimFrom(amendClaim)
+	must(eng.ProposePlanForRun(ctx, "planner", "", amendRun.RunID, "I2", patch))
+	checkpoint()
+	eng.View(func(s *flow.State) {
+		found := false
+		for _, f := range s.Flags {
+			if !f.Closed && f.Subject.ID == "I2" && f.Ask == flow.AskApprove {
+				found = true
+				for _, text := range []string{"Warning:", "I2.1 criteria revision 1", "pat", "owner criterion", "amended"} {
+					if !strings.Contains(f.Question, text) {
+						t.Fatalf("replayed amend warning missing %q: %s", text, f.Question)
+					}
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing replayed amend approval ask")
+		}
+	})
+}
+
+func contractCollaboratorReplay(t *testing.T, factory storeFactory) {
+	storage, reopen := factory(t)
+	cfg := flow.DefaultConfig()
+	open := func() *flow.Engine {
+		t.Helper()
+		eng, err := flow.NewEngine(t.Context(), cfg, storage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return eng
+	}
+	must := func(result flow.Result, err error) flow.Result {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	eng := open()
+	must(eng.CreateWorkstream(t.Context(), "pat", "", "team", flow.PartialLimits{}))
+	must(eng.SeedCollaborators(t.Context(), "instance", map[string][]string{"team": {"sam", "lee", "sam"}}))
+	must(eng.AddCollaborator(t.Context(), "pat", "add", "team", "pat"))
+	must(eng.RemoveCollaborator(t.Context(), "pat", "remove", "team", "lee"))
+	if reopen != nil {
+		storage = reopen()
+	}
+	eng = open()
+	eng.View(func(st *flow.State) {
+		if !st.Workstreams["team"].CollaboratorsSeeded || !reflect.DeepEqual(st.Workstreams["team"].Collaborators, []string{"pat", "sam"}) || !reflect.DeepEqual(st.ActiveCollaborators(cfg, "team"), []string{"pat", "sam"}) {
+			t.Fatal("collaborators lost on reopen")
+		}
+	})
+	before := eng.LastSeq()
+	must(eng.SeedCollaborators(t.Context(), "instance", map[string][]string{"team": {"lee"}}))
+	if !must(eng.AddCollaborator(t.Context(), "pat", "add", "team", "pat")).Duplicate || !must(eng.RemoveCollaborator(t.Context(), "pat", "remove", "team", "lee")).Duplicate || eng.LastSeq() != before {
+		t.Fatal("seed or retry appended events")
+	}
+	cfg.ServiceActors = map[string]bool{"sam": true}
+	eng = open()
+	eng.View(func(st *flow.State) {
+		if !reflect.DeepEqual(st.ActiveCollaborators(cfg, "team"), []string{"pat"}) {
+			t.Fatal("restart collision not projected")
+		}
+	})
+	must(eng.RemoveCollaborator(t.Context(), "pat", "collided", "team", "sam"))
+	if reopen != nil {
+		storage = reopen()
+	}
+	eng = open()
+	eng.View(func(st *flow.State) {
+		if !reflect.DeepEqual(st.Workstreams["team"].Collaborators, []string{"pat"}) {
+			t.Fatal("removal lost")
+		}
+	})
 }

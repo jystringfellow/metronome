@@ -8,8 +8,17 @@ metadata:
     {{- include "metronome.labels" . | nindent 4 }}
 spec:
   replicas: 1
+  {{- if .Values.standby.enabled }}
+  minReadySeconds: {{ .Values.standby.minReadySeconds }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  {{- else }}
   strategy:
     type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "metronome.selectorLabels" . | nindent 6 }}
@@ -53,6 +62,11 @@ spec:
             - --secret-file
             - {{ .name | quote }}
             {{- end }}
+            {{- end }}
+            {{- if .Values.standby.enabled }}
+            - --standby
+            - --standby-hold
+            - {{ .Values.standby.hold | quote }}
             {{- end }}
           ports:
             - name: http

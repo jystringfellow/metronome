@@ -21,6 +21,14 @@ func (err *memberDecodeError) Error() string {
 	return fmt.Sprintf("workstream %s members: %s", err.workstream, err.message)
 }
 
+type collaboratorDecodeError struct {
+	workstream, message string
+}
+
+func (err *collaboratorDecodeError) Error() string {
+	return fmt.Sprintf("workstream %s collaborators: %s", err.workstream, err.message)
+}
+
 func DecodeIssue(data []byte, err error) (string, string) {
 	var syntax *json.SyntaxError
 	if errors.As(err, &syntax) {
@@ -28,6 +36,10 @@ func DecodeIssue(data []byte, err error) (string, string) {
 	}
 	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
 		return "<root>", fmt.Sprintf("incomplete JSON at byte %d", len(data)+1)
+	}
+	var collaborators *collaboratorDecodeError
+	if errors.As(err, &collaborators) {
+		return decodePath(data, reflect.TypeFor[Config](), "", err), "invalid configuration: " + collaborators.message
 	}
 	var members *memberDecodeError
 	if errors.As(err, &members) {
@@ -99,6 +111,8 @@ func decodePath(data []byte, target reflect.Type, path string, err error) string
 	}
 	var members *memberDecodeError
 	memberFailure := target == reflect.TypeFor[Workstream]() && errors.As(err, &members)
+	var collaborators *collaboratorDecodeError
+	collaboratorFailure := target == reflect.TypeFor[Workstream]() && errors.As(err, &collaborators)
 	result := path
 	_ = readObject(data, func(key string, raw json.RawMessage) error {
 		if result != path {
@@ -108,6 +122,10 @@ func decodePath(data []byte, target reflect.Type, path string, err error) string
 			if probe(raw, target.Elem()) {
 				result = decodePath(raw, target.Elem(), childPath(key), err)
 			}
+			return nil
+		}
+		if collaboratorFailure && strings.EqualFold(key, "collaborators") {
+			result = childPath("collaborators")
 			return nil
 		}
 		if memberFailure && strings.EqualFold(key, "members") {

@@ -1,6 +1,7 @@
 import { Accordion, AccordionDetails, AccordionSummary, Card, CardActionArea, CardContent, Chip, Link, Paper, Stack, Typography } from '@mui/material';
 import { useContext } from 'react';
 import { stages, type Ask, type Board, type HeldThread, type Item, type PR, type ReviewRead, type Run, type Slice, type Workstream } from './api';
+import { criteriaAskRevisions } from './criteria';
 import { useNow } from './clock';
 import { capacity, capacityState, duration, leaseState, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
@@ -79,6 +80,10 @@ export function threadLocation(thread: HeldThread) {
 }
 
 export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; lookup: Lookup; claimed?: boolean; dialog?: boolean }) {
+  if (slice.status === 'dropped') return <Typography variant="body2" color="text.secondary" data-slice-dropped>
+    dropped{slice.dropped_by && ` by ${slice.dropped_by}`}{slice.dropped_at && <> · <RelativeTime at={slice.dropped_at} /></>}
+    {slice.dropped_reason && <> · {slice.dropped_reason}</>}
+  </Typography>;
   const reviewRead = lookup.reviewReads.get(slice.id);
   const hold = slice.review_hold;
   const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
@@ -94,6 +99,7 @@ export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; l
     {slice.amend_hold && <Typography variant="body2" color="text.secondary">Held for a plan amend</Typography>}
     {!!slice.waits_on?.length && <Typography variant="body2" color="text.secondary">
       waits on {slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}
+      {slice.waits_on.some(id => lookup.slices.get(id)?.status === 'dropped') && '; a person must decide how to change the plan.'}
     </Typography>}
     {!!slice.hold_asks?.length && <Typography variant="body2" color="text.secondary">
       held: {slice.hold_asks.map(ask => ask.owner ? `${ask.id} waiting on ${ask.owner}` : ask.id).join(', ')}
@@ -113,14 +119,18 @@ function prChips(pr: PR, slice: Slice) {
   const chips: { label: string; tone: Tone }[] = [!pr.checks_recorded ? { label: 'Checks not recorded', tone: 'info' } :
     pr.checks_green ? { label: 'Checks passed', tone: 'ok' } : { label: 'Checks failed', tone: 'danger' }];
   if (slice.merge_hold) chips.push({ label: mergeHoldText(slice.merge_hold), tone: 'warn' });
-  else if (slice.merge_ask) chips.push({ label: 'Ready to merge', tone: 'ok' });
+  else if (slice.merge_ask && !slice.merge_ask.criteria_out_of_date) chips.push({ label: 'Ready to merge', tone: 'ok' });
+  if (slice.merge_ask?.criteria_out_of_date) chips.push({ label: 'Merge ask out of date', tone: 'warn' });
   return chips;
 }
 
 function badges(slices: Slice[], askCount: number, now: number, slice?: Slice) {
   const chips: { label: string; tone: Tone }[] = [];
   const add = (label: string, tone: Tone) => chips.push({ label, tone });
-  if (slices.length) add(`${slices.filter(part => part.status === 'merged').length}/${slices.length} slices merged`, 'info');
+  const remaining = slices.filter(part => part.status !== 'dropped');
+  const dropped = slices.length - remaining.length;
+  if (remaining.length) add(`${remaining.filter(part => part.status === 'merged').length}/${remaining.length} slices merged`, 'info');
+  if (dropped) add(`${dropped} ${dropped === 1 ? 'slice' : 'slices'} dropped`, 'info');
   if (askCount) add(`${askCount} ${askCount === 1 ? 'ask' : 'asks'}`, 'warn');
   if (slice?.status === 'stalled') {
     add(slice.stalled_at ? `Stalled ${duration((now - Date.parse(slice.stalled_at)) / 1000)} ago` : 'Stalled', 'warn');
@@ -143,14 +153,14 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
     const tier = ['ready', 'shelved', 'planning'].includes(item.status) ? item.predicted_tier : item.confirmed_tier;
     const plan = !slice && item.status === 'planning' ? lookup.openPlans.get(item.id) : undefined;
     const release = !slice ? lookup.openReleases.get(item.id) : undefined;
-    const runs = (slice ? [slice] : parts).flatMap(part => {
+    const runs = (slice ? [slice] : parts).filter(part => part.status !== 'dropped').flatMap(part => {
       const run = lookup.openRuns.get(part.id);
       return run ? [{ run, state: statusText(part.status) }] : [];
     });
     if (release) runs.unshift({ run: release, state: 'release' });
     if (plan) runs.unshift({ run: plan, state: 'planning' });
-    const chips = badges(parts, lookup.itemFlags.get(item.id)?.length ?? 0, now, slice);
-    const prParts = (slice ? [slice] : parts).filter(part => part.pr);
+    const chips = badges(parts, (lookup.itemFlags.get(item.id) ?? []).filter(ask => lookup.slices.get(ask.subject.id)?.status !== 'dropped').length, now, slice);
+    const prParts = (slice ? [slice] : parts).filter(part => part.status !== 'dropped' && part.pr);
     const changed = changes?.has(`item:${item.id}`) || slice && changes?.has(`slice:${slice.id}`) || runs.some(({ run }) => changes?.has(`run:${run.id}`));
     const classes = new Set(runs.map(({ run }) => leaseState(run, now, lookup.leaseSeconds).state).filter(Boolean));
     return <Card component="article" variant="outlined" className={[changed ? 'changed' : '', ...classes].filter(Boolean).join(' ')}
@@ -194,6 +204,7 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
       {!!prParts.length && <Stack px={2} pb={1} gap={0.5}>
         {prParts.map(part => <Stack key={part.id} direction="row" gap={0.75} alignItems="center" flexWrap="wrap">
           <PRLink pr={part.pr!} ask={part.merge_hold ? undefined : part.merge_ask} />
+          {part.merge_ask?.criteria_out_of_date && <Typography variant="body2" component="span" data-criteria-ask>{criteriaAskRevisions(part.merge_ask)}</Typography>}
           {!slice && prChips(part.pr!, part).map(({ label, tone }) => <Chip key={label} label={label} size="small" data-tone={tone} />)}
           {!slice && part.merge_ask && !part.merge_hold && <Typography variant="body2" component="span">for @{part.merge_ask.owner}</Typography>}
         </Stack>)}

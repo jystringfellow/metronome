@@ -58,8 +58,14 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot create a workstream")
 	}
+	if e.cfg.WorkstreamCreation == "operators" && !e.cfg.isOperator(actor) && ctx.Value(instanceConfigKey{}) != true {
+		return Result{}, fail(CodeForbidden, "workstream creation requires an operator")
+	}
 	if !ValidActor(actor) {
 		return Result{}, fail(CodeInvalid, "invalid owner actor")
+	}
+	if err := archivedConflict(e.state.Workstreams[name]); err != nil {
+		return Result{}, err
 	}
 	scope := name
 	if !e.canManage(e.state.Workstreams[name], actor) {
@@ -115,9 +121,14 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 		if ws == nil {
 			return errUnknown("workstream", workstream)
 		}
+		if err := archivedConflict(ws); err != nil {
+			return err
+		}
 		byRef := map[string]*Item{}
 		for _, it := range d.s.Items {
-			byRef[it.Ref] = it
+			if d.s.itemByRef(it.Ref) == it {
+				byRef[it.Ref] = it
+			}
 		}
 		items, err := normaliseBacklog(items)
 		if err != nil {
@@ -296,6 +307,9 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}
+	if err := archivedConflict(e.state.Workstreams[workstream]); err != nil {
+		return Result{}, err
+	}
 	if source != "" {
 		ws := e.state.Workstreams[workstream]
 		if rev, ok := ctx.Value(loopRevisionKey{}).(loopRevision); ok &&
@@ -337,6 +351,9 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 		target := d.s.sourceTarget(workstream, source)
 		var existing []*Item
 		for _, it := range d.s.Items {
+			if d.s.itemByRef(it.Ref) != it {
+				continue
+			}
 			known[it.Ref] = it
 			if it.Workstream == workstream && it.Source == source && it.SourceTarget == target {
 				existing = append(existing, it)
@@ -352,6 +369,10 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 			var bi BacklogItem
 			if rank != 0 {
 				bi = items[rank-1]
+				if it.CriteriaRevision > 0 && !slices.Equal(it.Criteria, bi.Criteria) {
+					d.note("%s (%s): source criteria diverge from owner revision %d; kept revised criteria", it.Ref, it.ID, it.CriteriaRevision)
+					bi.Criteria = slices.Clone(it.Criteria)
+				}
 				d.notePRDifferences(it, bi)
 				if it.Status != ItemDone && it.Status != ItemDropped && !bi.OwnerDefaulted && bi.Owner != it.SourceOwner {
 					switch {
@@ -962,6 +983,10 @@ func (e *Engine) DropPlanExpected(ctx context.Context, actor, requestID, itemID 
 
 func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject Subject, ask AskType, question, owner string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		stream, _ := d.s.waitSubject(subject)
+		if err := archivedConflict(d.s.Workstreams[stream]); err != nil {
+			return err
+		}
 		if !ask.Valid() {
 			return fail(CodeInvalid, "unknown ask type %q", ask)
 		}
@@ -983,6 +1008,9 @@ func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject
 			sl := d.s.Slices[subject.ID]
 			if sl == nil {
 				return errUnknown("slice", subject.ID)
+			}
+			if sl.Status == SliceDropped {
+				return fail(CodeConflict, "slice %s was dropped", sl.ID)
 			}
 			if sl.Status == SliceRunning {
 				return fail(CodeConflict, "slice %s has a run; flag it through run %s", sl.ID, sl.RunID)
@@ -1221,22 +1249,25 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 }
 
 func (e *Engine) Heartbeat(ctx context.Context, actor, requestID, runID, note string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
 		}
+		d.noteCriteriaDrift(r)
 		d.emit(EvHeartbeat, heartbeat{RunID: r.ID, LeaseUntil: d.now.Add(d.cfg.Lease), Note: note})
 		return nil
 	})
+	return e.criteriaDriftResult(res, err, runID)
 }
 
 func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, ask AskType, question, owner string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
 		}
+		d.noteCriteriaDrift(r)
 		if !ask.Valid() {
 			return fail(CodeInvalid, "unknown ask type %q", ask)
 		}
@@ -1261,6 +1292,7 @@ func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, as
 		d.raiseFlag(Subject{Kind: SubjectSlice, ID: sl.ID}, ask, owner, question)
 		return nil
 	})
+	return e.criteriaDriftResult(res, err, runID)
 }
 
 func (s *State) runAskOwner(run *Run, itemID, owner string) string {
@@ -1282,7 +1314,7 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 }
 
 func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch string, replies []ReviewReply, live LiveReplies) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
@@ -1293,6 +1325,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		if r.Stage == "release" {
 			return fail(CodeConflict, "release runs report with release report")
 		}
+		d.noteCriteriaDrift(r)
 		if branch == "" {
 			return fail(CodeInvalid, "submit needs the branch the work will be shipped to")
 		}
@@ -1364,6 +1397,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		}
 		return nil
 	})
+	return e.criteriaDriftResult(res, err, runID)
 }
 
 func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string) (Result, error) {
@@ -1389,6 +1423,9 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		}
 		if sl.Status == SliceMerged {
 			return fail(CodeConflict, "slice %s has already merged", sl.ID)
+		}
+		if sl.Status == SliceDropped {
+			return fail(CodeConflict, "slice %s was dropped", sl.ID)
 		}
 		if repo == "" || number <= 0 || headSHA == "" {
 			return fail(CodeInvalid, "a PR needs a repo, a number and a head SHA")
@@ -1560,7 +1597,7 @@ func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sli
 			reason = noUnansweredReviewThread
 		}
 		d.closeReplyAsks(sl.ID, reason)
-		d.emit(EvPRReadyForReview, sliceRef{SliceID: sl.ID})
+		d.emit(EvPRReadyForReview, prReadyForReview{SliceID: sl.ID, AfterHold: gen != nil})
 		return nil
 	})
 }
@@ -1679,7 +1716,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 				return fail(CodeInvalid, "slice %s merged before approval; the merge needs the user who merged, who approves it", sl.ID)
 			}
 			if sl.Status == SlicePROpen {
-				d.emit(EvPRReadyForReview, sliceRef{SliceID: sl.ID})
+				d.emit(EvPRReadyForReview, prReadyForReview{SliceID: sl.ID})
 			}
 			entersRelease = d.approve(sl, sl.PR.HeadSHA, by)
 		case SliceQueued, SliceStalled, SliceRunning:
@@ -1721,11 +1758,11 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 		}
 		if finishesWithoutRelease {
 			for _, sib := range d.s.itemSlices(it.ID) {
-				if sib.ID != sl.ID && sib.Status != SliceMerged {
+				if sib.ID != sl.ID && sib.Status != SliceMerged && sib.Status != SliceDropped {
 					return nil
 				}
 			}
-			d.emit(EvItemDone, itemRef{ItemID: it.ID})
+			d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
 		}
 		return nil
 	})
@@ -1783,7 +1820,7 @@ func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID str
 			return fail(CodeConflict, "item %s is %s, not releasing", it.ID, it.Status)
 		}
 		for _, sl := range d.s.itemSlices(it.ID) {
-			if sl.Status != SliceMerged {
+			if sl.Status != SliceMerged && sl.Status != SliceDropped {
 				return fail(CodeConflict, "slice %s of item %s has not merged", sl.ID, it.ID)
 			}
 		}
@@ -1840,7 +1877,7 @@ func (d *decider) approve(sl *Slice, headSHA, by string, kinds ...string) bool {
 	d.closeReviewAsks(sl.ID, "PR approved")
 	allApproved := true
 	for _, sib := range d.s.itemSlices(sl.ItemID) {
-		if sib.ID != sl.ID && sib.Status != SliceApproved && sib.Status != SliceMerged {
+		if sib.ID != sl.ID && sib.Status != SliceApproved && sib.Status != SliceMerged && sib.Status != SliceDropped {
 			allApproved = false
 		}
 	}
@@ -1864,7 +1901,7 @@ func (d *decider) approve(sl *Slice, headSHA, by string, kinds ...string) bool {
 func (d *decider) tick() {
 	for _, sl := range sortedSlices(d.s) {
 		if sl.MergeHold != nil || sl.mergeHoldHandoff != nil {
-			if item := d.s.Items[sl.ItemID]; sl.Status == SliceMerged || item.Status == ItemDone || item.Status == ItemDropped {
+			if item := d.s.Items[sl.ItemID]; sl.Status == SliceMerged || sl.Status == SliceDropped || item.Status == ItemDone || item.Status == ItemDropped {
 				d.liftMergeHold(sl, false, "held PR is terminal")
 				continue
 			}
@@ -2008,7 +2045,14 @@ func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string
 	if ask != AskReview && ask != AskReply {
 		timeout = d.now.Add(d.cfg.AskTimeout)
 	}
-	d.emit(EvFlagRaised, flagRaised{
+	var revision int64
+	if ask == AskMerge || ask == AskVerify {
+		_, _, meta, err := d.s.criteriaTarget(subject)
+		if err == nil {
+			revision = meta.CriteriaRevision
+		}
+	}
+	d.emit(EvFlagRaised, flagRaised{CriteriaRevision: revision,
 		FlagID: d.nextFlagID(), Subject: subject, Ask: ask, Question: question,
 		Owner: owner, TimeoutAt: timeout,
 	})
@@ -2060,6 +2104,9 @@ func (d *decider) sliceWithPR(sliceID string) (*Slice, error) {
 	sl := d.s.Slices[sliceID]
 	if sl == nil {
 		return nil, errUnknown("slice", sliceID)
+	}
+	if sl.Status == SliceDropped {
+		return nil, fail(CodeConflict, "slice %s was dropped", sl.ID)
 	}
 	if sl.PR == nil {
 		return nil, fail(CodeConflict, "slice %s has no PR", sl.ID)

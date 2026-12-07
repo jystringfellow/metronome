@@ -112,7 +112,7 @@ func (store *reviewReadStore) apply(req ReviewReadRequest, gen reviewReadGen) {
 }
 
 func (store *reviewReadStore) view(sl *flow.Slice, item *flow.Item) (BoardReviewRead, bool) {
-	if sl.Status == flow.SliceMerged || item.Status == flow.ItemDone {
+	if sl.Status == flow.SliceMerged || sl.Status == flow.SliceDropped || item.Status == flow.ItemDone || item.Status == flow.ItemDropped {
 		return BoardReviewRead{}, false
 	}
 	store.mu.Lock()
@@ -141,7 +141,7 @@ func (s *server) reviewRead(_ *http.Request, _ call, req ReviewReadRequest) (flo
 		switch {
 		case sl == nil:
 			err = &flow.Error{Code: flow.CodeNotFound, Message: "unknown slice " + req.SliceID}
-		case !gen.matches(sl.PR) || sl.Status == flow.SliceMerged || st.Items[sl.ItemID].Status == flow.ItemDone:
+		case !gen.matches(sl.PR) || sl.Status == flow.SliceMerged || sl.Status == flow.SliceDropped || st.Items[sl.ItemID].Status == flow.ItemDone || st.Items[sl.ItemID].Status == flow.ItemDropped:
 			err = &flow.Error{Code: flow.CodeConflict, Message: "review-read generation does not match the slice's current PR"}
 		default:
 			s.reviewReads.apply(req, gen)

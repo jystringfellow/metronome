@@ -1480,8 +1480,14 @@ Agent decisions (2026-11-28):
 - Engine PR uniqueness plus request IDs make retrying safe. Reuse issue body parsing for PR criteria.
 - Add an `adopted` publisher transition, mapped to In progress; set the claim marker without assigning the issue.
   Since adoption immediately tracks a PR, do not raise an extra untracked ask as described in SPEC section 8.
-- Azure DevOps GitHub ArtifactLink connection-to-repository resolution is Unverified. Report the link and
-  ask for a `PR:` line rather than guessing its repository.
+- Azure DevOps GitHub ArtifactLink repository resolution: **Verified 2026-12-06** by the owner's
+  sanitized live recording of the Development-panel request and response (not a live lookup by this run).
+  The board UI POSTs `_apis/Contribution/HierarchyQuery/project/{projectId}?api-version=7.1-preview.1`
+  with `ms.vss-work-web.github-link-data-provider`, identifiers and `workItemId`, reproduced through
+  `az rest` with resource `499b84ac-1321-427f-aa17-267ca6975798`. The GUID is a repository internal ID;
+  results match by type, repository ID and PR number, with null-state or missing results unresolved.
+  See `internal/ado/testdata/github_artifact_*` and its provenance README. Preview lookup failures retain
+  the hold and guidance to add a `PR:` line rather than guessing a repository.
 - Agent decision (2026-11-28 review): keep unresolved linked-PR items out of fresh planning by marking them
   claimed when no explicit PR reference exists. Skip direct PR references in the issue publisher (including
   later item transitions); intake does not report direct adoptions missing from its source or newly named PRs

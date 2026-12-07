@@ -543,3 +543,44 @@ func TestMirrorDropRetainsBoundFinalizationEffects(t *testing.T) {
 		})
 	}
 }
+
+// Retirement must retain Development-panel relations introduced by artifact intake.
+func TestMirrorRetirementPreservesArtifactRelations(t *testing.T) {
+	m, o := newMirrorServer(t), mirrorOptions(t)
+	create := mirrorRecord(1, 1, "slice_created")
+	s := runMirror(t, m, o, create)
+	id := s.Slices[workFor(create).key()].ID
+	artifact := map[string]any{
+		"rel":        "ArtifactLink",
+		"url":        "vstfs:///GitHub/PullRequest/example/42",
+		"attributes": map[string]any{"name": "GitHub Pull Request"},
+	}
+	child := m.items[id]
+	child["relations"] = append([]any{artifact}, child["relations"].([]any)...)
+	beforeRelations, err := json.Marshal(child["relations"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := m.az().WorkItems(t.Context(), o.Org, o.Project, []int{id})
+	if err != nil || len(items) != 1 {
+		t.Fatal(items, err)
+	}
+	if items[0].Parent != 12 || items[0].LinkedPRs != 1 || len(items[0].Relations) != 2 || items[0].Relations[1].Index != 1 {
+		t.Fatal("artifact parsing lost hierarchy or relation positions", items[0])
+	}
+	s = runMirror(t, m, o, mirrorRecord(2, 1, "slice_superseded"))
+	if len(s.Slices)+len(s.Pending)+len(s.Ambiguous) != 0 || m.posts != 1 {
+		t.Fatal(s, m.posts)
+	}
+	afterRelations, err := json.Marshal(child["relations"])
+	if err != nil || string(beforeRelations) != string(afterRelations) {
+		t.Fatal("retirement changed relations", string(afterRelations), err)
+	}
+	fields := child["fields"].(map[string]any)
+	if fields["System.Tags"] != "metronome:slice-retired:laptop-a:I3.1:g1" || fields["System.State"] != "Done" {
+		t.Fatal(fields)
+	}
+	if len(m.patches[12]) != 0 {
+		t.Fatal("retirement wrote to parent", m.patches[12])
+	}
+}

@@ -95,6 +95,7 @@ func discoveryEngineWithConfig(t *testing.T, cfg flow.Config, now func() time.Ti
 func discoveryEngineWithStore(t *testing.T, cfg flow.Config, storage *store.Memory, now func() time.Time, specs ...flow.SliceSpec) *flow.Engine {
 	t.Helper()
 	ctx := t.Context()
+	cfg.CriteriaSyncActor = "github"
 	eng, err := flow.NewEngine(ctx, cfg, storage, now)
 	if err != nil {
 		t.Fatal(err)
@@ -2679,5 +2680,97 @@ func TestPollForkRecordedMergeAfterBranchChange(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestPollDroppedRetainedPRMerge(t *testing.T) {
+	for _, parent := range []string{"executing", "dropped", "done"} {
+		t.Run(parent, func(t *testing.T) {
+			specs := []flow.SliceSpec{{Title: "Dropped", Repo: "acme/app"}}
+			if parent != "dropped" {
+				specs = append(specs, flow.SliceSpec{Title: "Survivor", Repo: "acme/app", Approvers: []string{"sam"}})
+			}
+			eng := discoveryEngine(t, specs...)
+			r, err := eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 57, "abc")
+			must(t, r, err)
+			transport := &countingTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
+			client := &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: &http.Client{Transport: transport}}
+			var dropped flow.Result
+			if err := client.Post(t.Context(), "/v1/slices/I1.1/drop", "drop", api.SliceDropRequest{Reason: "Refile"}, &dropped); err != nil {
+				t.Fatal(err)
+			}
+			if len(dropped.Notes) != 1 || !strings.Contains(dropped.Notes[0], "acme/app#57") {
+				t.Fatal(dropped)
+			}
+			if parent == "done" {
+				r, err = eng.PROpened(t.Context(), "github", "", "I1.2", "acme/app", 58, "abc")
+				must(t, r, err)
+				r, err = eng.ChecksCompleted(t.Context(), "github", "", "I1.2", "abc", true)
+				must(t, r, err)
+				r, err = eng.ReadyForReview(t.Context(), "github", "", "I1.2")
+				must(t, r, err)
+				r, err = eng.PRApproved(t.Context(), "github", "", "I1.2", "abc", "sam")
+				must(t, r, err)
+				r, err = eng.PRMerged(t.Context(), "github", "", "I1.2", "sam")
+				must(t, r, err)
+			}
+			var before flow.Item
+			eng.View(func(s *flow.State) {
+				before = *s.Items["I1"]
+				before.DroppedSlices = slices.Clone(before.DroppedSlices)
+				if string(before.Status) != parent {
+					t.Fatal(before)
+				}
+			})
+			source := &adoptionSource{prs: map[int]*github.PullRequest{57: {Snapshot: github.Snapshot{Repo: "acme/app", Number: 57, State: github.PROpen}}}, reads: map[int]int{}}
+			client.Actor = "github"
+			poller := github.Poller{Client: client, Adopt: source, Source: fakeGitHub{}}
+			for index, state := range []github.PRState{github.PROpen, github.PRClosed, github.PRMerged, github.PRMerged} {
+				source.prs[57].State = state
+				seq := eng.LastSeq()
+				reads, posts := source.reads[57], transport.posts
+				res, err := poller.Follow(t.Context(), "I1.1")
+				if err != nil || len(res.Errors) > 0 || len(res.Recorded) > 0 {
+					t.Fatal(res, err)
+				}
+				if index == 2 && (len(res.Notes) != 1 || source.reads[57] != reads+1) {
+					t.Fatal(res, source.reads)
+				}
+				if index == 3 && (len(res.Notes) != 0 || source.reads[57] != reads || transport.posts != posts || eng.LastSeq() != seq) {
+					t.Fatal(res, source.reads)
+				}
+				if state != github.PRMerged && eng.LastSeq() != seq {
+					t.Fatal("unmerged PR wrote events")
+				}
+			}
+			var flag flow.Flag
+			eng.View(func(s *flow.State) {
+				for _, f := range s.Flags {
+					if !f.Closed && f.Subject.Kind == flow.SubjectItem {
+						flag = *f
+					}
+				}
+				if s.Items["I1"].Status != before.Status || !reflect.DeepEqual(s.Items["I1"].DroppedSlices, before.DroppedSlices) {
+					t.Fatal(s.Items["I1"])
+				}
+				if s.Slices["I1.1"].DroppedPRMerged == nil {
+					t.Fatal("missing merge observation")
+				}
+				if s.Slices["I1.1"].Status != flow.SliceDropped || s.Slices["I1.1"].PR.Number != 57 {
+					t.Fatal(s.Slices["I1.1"])
+				}
+			})
+			if !strings.Contains(flag.Question, "I1.1") || !strings.Contains(flag.Question, "acme/app#57") {
+				t.Fatal(flag)
+			}
+			r, err = eng.ResolveFlag(t.Context(), "pat", "", flag.ID, "Reconciled")
+			must(t, r, err)
+			seq := eng.LastSeq()
+			reads, posts := source.reads[57], transport.posts
+			res, err := poller.Once(t.Context())
+			if err != nil || len(res.Errors) > 0 || eng.LastSeq() != seq || len(res.Notes) != 0 || source.reads[57] != reads || transport.posts != posts {
+				t.Fatal(res, err)
+			}
+		})
 	}
 }

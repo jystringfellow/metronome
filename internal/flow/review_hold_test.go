@@ -465,3 +465,52 @@ func TestReviewCommandSharedOwnership(t *testing.T) {
 		t.Fatal(after.PendingReplies, after.ReviewCommands)
 	}
 }
+
+func TestTeamNotifyInReviewCommandAdmissionMarker(t *testing.T) {
+	for _, mode := range []string{"fenced zero", "fenced hold", "stale fence", "operator", "merge catchup"} {
+		t.Run(mode, func(t *testing.T) {
+			h, req := recordedHoldFixture(t)
+			var result flow.Result
+			switch mode {
+			case "fenced zero":
+				result = h.ok(h.eng.ReadyForReviewFenced(ctx(), "github", "", req.SliceID, req.Repo, req.Number, req.Head, new(0)))
+			case "fenced hold":
+				h.ok(h.eng.RecordReviewHold(ctx(), "github", "", req))
+				gen := h.slice(req.SliceID).ReviewHoldGen
+				result = h.ok(h.eng.ReadyForReviewFenced(ctx(), "github", "", req.SliceID, req.Repo, req.Number, req.Head, &gen))
+			case "stale fence":
+				h.ok(h.eng.RecordReviewHold(ctx(), "github", "", req))
+				before := h.eng.LastSeq()
+				_, err := h.eng.ReadyForReviewFenced(ctx(), "github", "", req.SliceID, req.Repo, req.Number, req.Head, new(0))
+				wantCode(t, err, flow.CodeConflict)
+				if h.eng.LastSeq() != before {
+					t.Fatal("stale admission recorded an event")
+				}
+				return
+			case "operator":
+				result = h.ok(h.eng.ReadyForReview(ctx(), "operator", "", req.SliceID))
+			case "merge catchup":
+				result = h.ok(h.eng.PRMerged(ctx(), "github", "", req.SliceID, "reviewer"))
+			}
+			found := false
+			for _, event := range result.Events {
+				if event.Type == flow.EvPRReadyForReview {
+					found = true
+					var p struct {
+						AfterHold bool `json:"after_hold"`
+					}
+					if err := json.Unmarshal(event.Data, &p); err != nil {
+						t.Fatal(err)
+					}
+					want := strings.HasPrefix(mode, "fenced")
+					if p.AfterHold != want || (!want && bytes.Contains(event.Data, []byte("after_hold"))) {
+						t.Fatalf("marker: %s", event.Data)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("no ready event")
+			}
+		})
+	}
+}

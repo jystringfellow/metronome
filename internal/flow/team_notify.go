@@ -44,6 +44,7 @@ type RegisteredPR struct {
 const (
 	TeamStageReady       = "ready"
 	TeamStageChecksGreen = "checks_green"
+	TeamStageInReview    = "in_review"
 	TeamStageReviewReady = "review_ready"
 	TeamStageApproved    = "approved"
 	TeamStageMergeReady  = "merge_ready"
@@ -57,12 +58,14 @@ func TeamStageRank(stage string) int {
 		return 1
 	case TeamStageChecksGreen:
 		return 2
-	case TeamStageReviewReady:
+	case TeamStageInReview:
 		return 3
-	case TeamStageApproved:
+	case TeamStageReviewReady:
 		return 4
-	case TeamStageMergeReady:
+	case TeamStageApproved:
 		return 5
+	case TeamStageMergeReady:
+		return 6
 	case TeamStageMerged, TeamStageClosed:
 		return 0
 	default:
@@ -71,7 +74,7 @@ func TeamStageRank(stage string) int {
 }
 
 func TeamStagePerHead(stage string) bool {
-	return stage == TeamStageChecksGreen || stage == TeamStageReviewReady
+	return stage == TeamStageChecksGreen || stage == TeamStageInReview || stage == TeamStageReviewReady
 }
 
 func ValidTeamStages(stages []string) bool {
@@ -239,6 +242,8 @@ type TeamCandidate struct {
 	SliceTitle    string                    `json:"slice_title"`
 	ApprovedSHA   string                    `json:"approved_sha,omitempty"`
 	ApprovedAt    time.Time                 `json:"approved_at,omitzero"`
+	InReviewSHA   string                    `json:"in_review_sha,omitempty"`
+	InReviewAt    time.Time                 `json:"in_review_at,omitzero"`
 	MergeAsk      *TeamMergeAsk             `json:"merge_ask,omitempty"`
 	Current       bool                      `json:"current,omitempty"`
 	SliceMerged   bool                      `json:"slice_merged,omitempty"`
@@ -284,9 +289,12 @@ func (s *State) teamStageEvidence(pr RegisteredPR) TeamCandidate {
 	var evidence TeamCandidate
 	if sl := s.Slices[pr.SliceID]; sl != nil {
 		evidence.SliceMerged = sl.Status == SliceMerged
-		evidence.Current = sl.PR != nil && prKey(sl.PR.Repo, sl.PR.Number) == prKey(pr.Repo, pr.Number)
+		evidence.Current = sl.Status != SliceDropped && sl.PR != nil && prKey(sl.PR.Repo, sl.PR.Number) == prKey(pr.Repo, pr.Number)
 		if evidence.Current && sl.Status == SliceApproved {
 			evidence.ApprovedSHA, evidence.ApprovedAt = sl.PR.ApprovedSHA, sl.PR.approvedAt
+		}
+		if evidence.Current && sl.Status != SliceMerged && sl.Status != SlicePROpen && sl.PR.inReviewSHA != "" && sl.PR.inReviewSHA == sl.PR.HeadSHA {
+			evidence.InReviewSHA, evidence.InReviewAt = sl.PR.inReviewSHA, sl.PR.inReviewAt
 		}
 	}
 	if item := s.Items[pr.ItemID]; item != nil {
@@ -344,6 +352,9 @@ func (s *State) owesTeamAck(pr RegisteredPR, route TeamRoute, policy TeamStagesP
 		known := stage == TeamStageReady || !reach.IsZero() || (stage == pr.EndState && pr.endRead)
 		if stage == TeamStageApproved && !evidence.ApprovedAt.IsZero() {
 			reach, known = evidence.ApprovedAt, true
+		}
+		if stage == TeamStageInReview && !evidence.InReviewAt.IsZero() {
+			reach, known = evidence.InReviewAt, true
 		}
 		if known && TeamStagePassed(pr.FirstSeenAt, reach, policy.StagesSince) {
 			continue
@@ -821,8 +832,24 @@ func ValidTeamThread(thread string) bool {
 }
 
 func DecodeTeamThread(raw json.RawMessage) (string, bool) {
+	thread, ok := decodeTeamText(raw)
+	return thread, ok && ValidTeamThread(thread)
+}
+
+const MaxTeamNoticeState = 256 * 1024
+
+func ValidTeamNoticeState(state string) bool {
+	return len(state) <= MaxTeamNoticeState && utf8.ValidString(state) && !strings.ContainsRune(state, 0)
+}
+
+func DecodeTeamNoticeState(raw json.RawMessage) (string, bool) {
+	state, ok := decodeTeamText(raw)
+	return state, ok && ValidTeamNoticeState(state)
+}
+
+func decodeTeamText(raw json.RawMessage) (string, bool) {
 	var thread string
-	if !utf8.Valid(raw) || json.Unmarshal(raw, &thread) != nil || !ValidTeamThread(thread) {
+	if !utf8.Valid(raw) || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &thread) != nil {
 		return "", false
 	}
 	if replacements := strings.Count(thread, "\uFFFD"); replacements > 0 {
@@ -878,8 +905,11 @@ func (e *Engine) RecordPREnded(ctx context.Context, actor, key, state string, st
 	})
 }
 
-func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []TeamNotice) (Result, error) {
+func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []TeamNotice, state *string) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		if state != nil && !ValidTeamNoticeState(*state) {
+			return fail(CodeInvalid, "invalid team notice state")
+		}
 		if len(notices) < 1 || len(notices) > 100 {
 			return fail(CodeInvalid, "record requires 1 to 100 PR notices")
 		}
@@ -898,6 +928,7 @@ func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []
 		if len(event.Notices) > 0 {
 			d.emit(EvPRNoticesRecorded, event)
 		}
+		d.updateTeamNoticeState(state)
 		return nil
 	})
 }
@@ -924,8 +955,11 @@ func (s *State) validStageNotice(notice TeamStageNotice) bool {
 
 func ValidTeamNoticeHead(head string) bool { return mergeCommitSHA.MatchString(head) }
 
-func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices []TeamStageNotice) (Result, error) {
+func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices []TeamStageNotice, state *string) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		if state != nil && !ValidTeamNoticeState(*state) {
+			return fail(CodeInvalid, "invalid team notice state")
+		}
 		if len(notices) < 1 || len(notices) > 100 {
 			return fail(CodeInvalid, "record requires 1 to 100 PR stage notices")
 		}
@@ -955,8 +989,40 @@ func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices [
 		if len(event.Notices) > 0 {
 			d.emit(EvPRStageNoticesRecorded, event)
 		}
+		d.updateTeamNoticeState(state)
 		return nil
 	})
+}
+
+type teamNoticeStateUpdated struct {
+	State string `json:"state"`
+}
+
+func (e *Engine) TeamNoticeState() string {
+	var state string
+	e.View(func(s *State) { state = s.teamNoticeState })
+	return state
+}
+
+func (d *decider) updateTeamNoticeState(state *string) {
+	if state != nil && *state != d.s.teamNoticeState {
+		d.emit(EvTeamNoticeStateUpdated, teamNoticeStateUpdated{State: *state})
+	}
+}
+
+func (s *State) applyTeamNoticeStateUpdated(event Event) error {
+	var payload struct {
+		State json.RawMessage `json:"state"`
+	}
+	if err := decodeTeamEvent(event.Data, &payload); err != nil {
+		return err
+	}
+	state, ok := DecodeTeamNoticeState(payload.State)
+	if !ok {
+		return fmt.Errorf("invalid team notice state")
+	}
+	s.teamNoticeState = state
+	return nil
 }
 
 func (e *Engine) RecordPRReopened(ctx context.Context, actor, key string) (Result, error) {

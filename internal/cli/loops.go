@@ -40,6 +40,23 @@ func (a *app) workstreamOwners(ctx context.Context, args []string) error {
 	return usagef("usage: workstream owners list|add|remove WORKSTREAM [ACTOR]")
 }
 
+func (a *app) workstreamCollaborators(ctx context.Context, args []string) error {
+	if len(args) == 2 && args[0] == "list" {
+		var result api.CollaboratorsResponse
+		if err := a.client.Get(ctx, workstreamPath(args[1])+"/collaborators", &result); err != nil {
+			return err
+		}
+		for _, owner := range result.Collaborators {
+			fmt.Fprintln(a.out, owner)
+		}
+		return nil
+	}
+	if len(args) == 3 && (args[0] == "add" || args[0] == "remove") {
+		return a.post(ctx, workstreamPath(args[1])+"/collaborators/"+args[0], api.OwnerRequest{Actor: args[2]})
+	}
+	return usagef("usage: workstream collaborators list|add|remove WORKSTREAM [ACTOR]")
+}
+
 func (a *app) workstreamMembers(ctx context.Context, args []string) error {
 	if len(args) == 2 && args[0] == "list" {
 		var result api.MembersResponse
@@ -71,7 +88,7 @@ func (a *app) workstreamShow(ctx context.Context, args []string) error {
 		return err
 	}
 	var views []flow.WorkstreamView
-	if err := a.client.Get(ctx, "/v1/workstreams", &views); err != nil {
+	if err := a.client.Get(ctx, "/v1/workstreams?archived=true", &views); err != nil {
 		return err
 	}
 	for _, view := range views {
@@ -81,11 +98,15 @@ func (a *app) workstreamShow(ctx context.Context, args []string) error {
 		if *asJSON {
 			return writeJSON(a.out, view)
 		}
+		if view.Archived {
+			fmt.Fprintln(a.out, "Archived (read-only)")
+		}
 		fmt.Fprintf(a.out, "Workstream: %s\nOwners: %s\n", view.Name, dash(strings.Join(view.Owners, ", ")))
 		members := make([]string, 0, len(view.Members))
 		for _, member := range view.Members {
 			members = append(members, memberText(member))
 		}
+		fmt.Fprintf(a.out, "Collaborators: %s\n", dash(strings.Join(view.Collaborators, ", ")))
 		fmt.Fprintf(a.out, "Members: %s\n", dash(strings.Join(members, ", ")))
 		return nil
 	}

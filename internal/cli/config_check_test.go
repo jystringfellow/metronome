@@ -101,6 +101,7 @@ func TestConfigCheckParity(t *testing.T) {
 		setup                               func(*testing.T)
 		checkCode, storeCalls               int
 		hidden                              string
+		configPrefix                        bool
 	}{
 		{name: "db conflict", body: checkBase, flags: []string{"--db", "example.db", "--db-env", "METRONOME_DB"}, serveMessage: "mutually exclusive", checkPath: "--db-env"},
 		{name: "db unset", body: checkBase, flags: []string{"--db-env", "METRONOME_DB"}, serveMessage: "unset or empty", checkPath: "--db-env"},
@@ -119,6 +120,11 @@ func TestConfigCheckParity(t *testing.T) {
 		{name: "defaults", body: checkFixture(`"workstream_defaults":{"review":{"fix_command":"invalid"}}`), serveMessage: "workstream_defaults: invalid", checkPath: "workstream_defaults.review.fix_command"},
 		{name: "folded workstreams", body: checkFixture(`"workſtreams":[{"name":"example","review":{"quiet_period":"bad"}}]`), serveMessage: "invalid review quiet_period", checkPath: "workstreams.0.review.quiet_period"},
 		{name: "folded defaults", body: checkFixture(`"workſtream_defaults":{"review":{"trust":[]}}`), serveMessage: "empty review trust list", checkPath: "workstream_defaults.review.trust"},
+		{name: "creation policy", body: checkFixture(`"workstream_creation":"unknown"`), serveMessage: "workstream_creation must be anyone or operators", checkPath: "workstream_creation"},
+		{name: "invalid collaborator", body: checkFixture(`"workstreams":[{"name":"default","collaborators":[" bad "]}]`), serveMessage: "invalid, duplicate or reserved collaborator identity", checkPath: "workstreams.0.collaborators.0", hidden: " bad "},
+		{name: "fallback actor collaborator collision", body: `{"version":1,"workstreams":[{"name":"default","collaborators":["fallback-person"]}]}`, setup: func(t *testing.T) { t.Setenv("METRONOME_ACTOR", "fallback-person") }, serveMessage: "invalid, duplicate or reserved collaborator identity", checkPath: "workstreams.0.collaborators.0", hidden: "fallback-person", configPrefix: true},
+		{name: "duplicate collaborator", body: checkFixture(`"workstreams":[{"name":"default","collaborators":["sam","sam"]}]`), serveMessage: "invalid, duplicate or reserved collaborator identity", checkPath: "workstreams.0.collaborators.1"},
+		{name: "collaborator with HTTP token", body: checkFixture(`"workstreams":[{"name":"default","collaborators":["person-opaque-example"]}],"connectors":[{"name":"http","kind":"http","allowed_prefixes":["https://example.com/"],"token_envs":["EXAMPLE_VALUE"]}]`), setup: func(t *testing.T) { t.Setenv("EXAMPLE_VALUE", "opaque-example") }, serveMessage: "collaborators: invalid collaborator identity", checkPath: "workstreams.0.collaborators.0", hidden: "opaque-example"},
 		{name: "invalid member", body: checkFixture(`"workstreams":[{"name":"default","members":[" example-member "]}]`), serveMessage: "workstream 1 members: invalid or duplicate member identity", checkPath: "workstreams.0.members.0", hidden: "example-member"},
 		{name: "duplicate member", body: checkFixture(`"workstreams":[{"name":"default","members":["example-member","example-member"]}]`), serveMessage: "workstream 1 members: invalid or duplicate member identity", checkPath: "workstreams.0.members.1", hidden: "example-member"},
 		{name: "member with HTTP token", body: checkFixture(`"workstreams":[{"name":"default","members":["person-opaque-example"]}],"connectors":[{"name":"http","kind":"http","allowed_prefixes":["https://example.com/"],"token_envs":["EXAMPLE_VALUE"]}]`), setup: func(t *testing.T) { t.Setenv("EXAMPLE_VALUE", "opaque-example") }, serveMessage: "workstream 1 members: invalid member identity", checkPath: "workstreams.0.members.0", hidden: "opaque-example"},
@@ -149,7 +155,7 @@ func TestConfigCheckParity(t *testing.T) {
 			outer, inner = 0, 0
 			var out, stderr bytes.Buffer
 			args := append([]string{"serve", "--config", path}, test.flags...)
-			if code := Run(t.Context(), args, &out, &stderr); code != 2 || !strings.Contains(stderr.String(), test.serveMessage) || outer != test.storeCalls || inner != 0 {
+			if code := Run(t.Context(), args, &out, &stderr); code != 2 || !strings.Contains(stderr.String(), test.serveMessage) || (test.configPrefix && !strings.Contains(stderr.String(), "config "+path+":")) || outer != test.storeCalls || inner != 0 {
 				t.Fatalf("serve exit=%d, store=%d, sqlite=%d, stderr=%s", code, outer, inner, stderr.String())
 			}
 			outer, inner = 0, 0
@@ -185,6 +191,8 @@ func TestConfigCheckDecodeBoundary(t *testing.T) {
 		{"WIQL map type", `{"version":9,"connectors":[{"kind":"ado","wiql":{"ready":5}}]}`, "connectors.0.wiql.ready: incorrect JSON type"},
 		{"Notion map type", `{"version":9,"connectors":[{"kind":"notion","status_map":{"claimed":5}}]}`, "connectors.0.status_map.claimed: incorrect JSON type"},
 		{"secret map key", fmt.Sprintf(`{"version":9,"connectors":[{"kind":"notion","token_env":"EXAMPLE_CREDENTIAL","status_map":{%s:5}}]}`, encodedSecret), "connectors.0.status_map.[redacted]: incorrect JSON type"},
+		{"collaborator type", `{"version":9,"workstreams":[{"Collaborators":[false]}]}`, "workstreams.0.collaborators: invalid configuration: expected a list of identities"},
+		{"collaborator UTF-8", "{\"version\":9,\"workstreams\":[{\"collaborators\":[\"\xff\"]}]}", "workstreams.0.collaborators: invalid configuration: identities must be valid UTF-8"},
 		{"member type", `{"version":9,"workstreams":[{"Members":[false]}]}`, "workstreams.0.members: invalid configuration: expected a list of identities"},
 		{"member UTF-8", "{\"version\":9,\"workstreams\":[{\"members\":[\"\xff\"]}]}", "workstreams.0.members: invalid configuration: identities must be valid UTF-8"},
 		{"trust type", `{"version":9,"workstream_defaults":{"review":{"trust":false}}}`, "workstream_defaults.review.trust: incorrect JSON type"},
@@ -409,8 +417,12 @@ func TestConfigCheckRuntimeLoopParameterNotionVeto(t *testing.T) {
 					t.Fatal(err)
 				}
 				prepared, err := a.validateBeforeDB(a.startup, &validation.Issues{All: mode.all})
-				if err != nil {
-					t.Fatalf("pre-DB validation: %v", err)
+				var wantErr error
+				if mode.all && len(test.token) < minSecretLength {
+					wantErr = errShortNotionBearer
+				}
+				if err != wantErr {
+					t.Fatalf("pre-DB validation: got %v, want %v", err, wantErr)
 				}
 				validate := func(value string) error {
 					return prepared.registry.ValidateLoop("default", "feed", "intake", "backlog", map[string]string{"project": value})
@@ -669,5 +681,25 @@ func TestConfigCheckSliceTypesAndPublisherDBEnv(t *testing.T) {
 				t.Fatalf("%s: %d %s %s", variant, code, out, diagnostic)
 			}
 		}
+	}
+}
+
+func TestConfigCheckShortConnectorBearerDiagnostic(t *testing.T) {
+	clearCheckApp(t)
+	for _, bearer := range []string{"xyz", "contain", "token", "con"} {
+		t.Run(bearer, func(t *testing.T) {
+			t.Setenv("EXAMPLE_NOTION", bearer)
+			path := writeCheckFile(t, checkFixture(checkNeutralNotion))
+			code, stdout, diagnostic := checkRun(t, path)
+			const want = "connectors.0.token_env: Notion token environment variable must contain at least 8 bytes\n"
+			// This is fixed diagnostic prose, never an interpolation of the bearer.
+			// Even bearers overlapping its words must leave the problem readable.
+			if code != 3 || stdout != "" || diagnostic != want {
+				t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, stdout, diagnostic)
+			}
+			if bearer == "xyz" && strings.Contains(diagnostic, bearer) {
+				t.Fatal("diagnostic exposed the bearer")
+			}
+		})
 	}
 }

@@ -126,7 +126,9 @@ and restores local Me wherever anonymous reads are allowed.
 Sessions can read `/v1/whoami`, `/v1/board`, `/v1/events`, `/v1/workstreams` and individual proposals at
 `/v1/proposals/{id}` subject to proposal visibility. Only the addressee can confirm or decline a pending
 proposal using a board session. Sessions can also approve or
-send back plans, assign or unassign items, and answer flags, subject to existing command permissions.
+send back plans, assign or unassign items, answer flags, and revise criteria as the item owner, subject to
+existing command permissions. Criteria revisions use `POST /v1/criteria/revise` with the same Origin,
+board marker and actor matching rules.
 Session POSTs and sign-in endpoints require `X-Metronome-Board: 1` and an `Origin` equal to
 `auth.board_origin`; don't send `Authorization` with them. A cookie alone does not authorize an
 unmarked POST. Approval takes the `proposal_revision` shown in the board's `proposals` object. An old
@@ -143,12 +145,10 @@ Roll out to staging first. To roll back, remove `auth.board_origin`, `auth.board
 `auth.trusted_proxies`, restart, and verify `/v1/session/*` returns `404` and the board and CLI still
 use the configured read mode, with no browser sign-in or actions.
 
-### Redirect sign-in (backend only)
+### Redirect sign-in
 
 `auth.board_client_id` and `auth.board_auto_sign_in` add a same-tab browser sign-in: an authorization code
-flow with PKCE (S256) for a public client. They are backend only until the board UI uses them, so
-setting them today switches the sign-in API without a board button that drives it. Both are
-instance-file only, with no serve flags.
+flow with PKCE (S256) for a public client. Both are instance-file only, with no serve flags.
 
 Register a separate public client at the issuer for the board, with PKCE S256, no client secret, the
 redirect URI `<board_origin>/v1/session/callback` exactly, and the `openid` scope. Set its ID as
@@ -186,6 +186,31 @@ Pending flows and sessions live in one replica's memory: run one replica, or rou
 and `/v1/session/callback` for a browser to the same replica. Forward `Cookie` unchanged on the
 callback and keep its query string intact.
 
+On the board, Sign in then takes the browser to the issuer in the same tab and brings it back to the page
+and query it started from, signed in. The button stays disabled as "Signing in…" while the browser leaves,
+and no device code is shown. Until the board has read `/v1/auth/config` it does not know the sign-in mode:
+Sign in waits for that read, retries it if it failed, and shows a retryable error rather than guessing.
+If the browser blocks or cancels the navigation to the issuer, the button stays "Signing in…" until the
+page is reloaded; a reload recovers.
+
+With `board_auto_sign_in: true`, opening the board signed out tries a silent sign-in once. If the issuer
+session is live and the person is an operator or workstream owner, the board signs in without a click;
+otherwise it quietly shows the read-only board (or the sign-in-required view when anonymous reads are off)
+with a Sign in button. Each browser tab remembers in `sessionStorage` that it tried, and also that its user
+signed out or that its session expired or was revoked, so that tab does not try again, even after a
+reload. A new tab starts fresh. If the browser refuses `sessionStorage`, on a read or a write, the tab
+never tries. The tab notes an expiry or revocation only when an open board page notices it: a tab that was
+closed or discarded and is reopened or reloaded after its session expired has no note, so it tries once and,
+while the issuer session lasts, signs in again. If the browser blocks the navigation of a silent attempt, the
+board stays without sign-in controls until the page is reloaded; the reload does not try again.
+
+With `cli_token: id_token`, a board session ends when the ID token expires, so an issuer with short-lived
+ID tokens gives short board sessions.
+
+> **Warning:** board Sign out ends the Metronome session only. The issuer session stays alive, so with
+> `board_auto_sign_in` a new tab signs the same person in again without asking. Do not enable
+> `board_auto_sign_in` where people share a device or browser profile.
+
 To roll back to device sign-in, remove `auth.board_auto_sign_in` and `auth.board_client_id`, keep or add
 `auth.client_id`, restart, and check that `/v1/auth/config` reports `"board_sign_in": "device"` and that
 `POST /v1/session/start` returns a device `user_code`. Without a `client_id`, remove `auth.board_origin`
@@ -193,7 +218,22 @@ as well and verify `/v1/session/*` returns `404`.
 
 ## Workstream management
 
-Only owners and configured operators can change owners, runtime members, stored intake sources or stored dispatchers.
+Only owners and configured operators can change owners, collaborators, runtime members, stored intake sources or stored dispatchers.
+Collaborator writes keep that role check with auth off. Collaborator write and driver powers are inactive
+until Slice 2; adding a collaborator grants no permissions in this slice. Existing members keep their driver
+behavior and no existing command's permissions change under the default configuration.
+`workstream_creation: anyone` is the default and preserves creation by any caller without a run token.
+Explicit `workstream_creation: operators` restricts creation to operators, with startup configuration
+exempt. It remains enforced with auth off, but is not a security control there because
+`X-Metronome-Actor` is self-asserted.
+
+`GET /v1/workstreams/{name}/collaborators` exposes active collaborators with owners' read visibility
+and no owner check. Board and workstream aggregate reads also include them, including anonymous reads
+when enabled. Dedicated GET requires sign-in in OIDC mode, as owners do. POST `/collaborators/add` and
+`/collaborators/remove` under that path accept `{"actor":"sam"}` and require an owner or operator.
+Add refuses service actors, any workstream's run_as and unsafe identities. Remove validates format and
+redaction safety but permits collided recorded identities. Active eligibility is recomputed against
+current config and run_as state; removal is durable even for a one-time file seed.
 Run tokens cannot manage them, even for an owning claimant. OIDC attributes writes to the verified actor
 and rejects a conflicting `X-Metronome-Actor` header. Listing managed definitions requires sign-in in OIDC
 mode, even with anonymous board reads enabled.

@@ -1,0 +1,205 @@
+---
+# Source: metronome/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: test-metronome
+  labels:
+    helm.sh/chart: metronome-0.1.0
+    app.kubernetes.io/name: metronome
+    app.kubernetes.io/instance: test
+    app.kubernetes.io/version: "1.4.2"
+    app.kubernetes.io/managed-by: Helm
+automountServiceAccountToken: false
+
+---
+# Source: metronome/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: test-metronome-config
+  labels:
+    helm.sh/chart: metronome-0.1.0
+    app.kubernetes.io/name: metronome
+    app.kubernetes.io/instance: test
+    app.kubernetes.io/version: "1.4.2"
+    app.kubernetes.io/managed-by: Helm
+data:
+  instance.json: |
+    {
+      "version": 1,
+      "workstreams": [
+        {
+          "intake": {
+            "command": [
+              "metronome",
+              "github",
+              "issues",
+              "--repo",
+              "acme/app",
+              "--owner",
+              "pat"
+            ],
+            "every": "10m"
+          },
+          "name": "example"
+        }
+      ]
+    }
+
+---
+# Source: metronome/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: test-metronome
+  labels:
+    helm.sh/chart: metronome-0.1.0
+    app.kubernetes.io/name: metronome
+    app.kubernetes.io/instance: test
+    app.kubernetes.io/version: "1.4.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: metronome
+    app.kubernetes.io/instance: test
+  ports:
+    - name: http
+      port: 7340
+      targetPort: http
+
+---
+# Source: metronome/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test-metronome
+  labels:
+    helm.sh/chart: metronome-0.1.0
+    app.kubernetes.io/name: metronome
+    app.kubernetes.io/instance: test
+    app.kubernetes.io/version: "1.4.2"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: metronome
+      app.kubernetes.io/instance: test
+  template:
+    metadata:
+      annotations:
+        checksum/config: a827e633e1c321b44f11c7ba33503f6919931db11fd6a7b7f7afc44924e034b8
+      labels:
+        app.kubernetes.io/instance: test
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: metronome
+        app.kubernetes.io/version: 1.4.2
+        helm.sh/chart: metronome-0.1.0
+    spec:
+      serviceAccountName: test-metronome
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: metronome
+          image: "ghcr.io/jystringfellow/metronome:1.4.2"
+          imagePullPolicy: IfNotPresent
+          args:
+            - serve
+            - --addr
+            - 0.0.0.0:7340
+            - --config
+            - /etc/metronome/instance.json
+            - --db-env
+            - METRONOME_DB
+            - --secret-files-only
+            - --secret-file
+            - "GH_TOKEN"
+            - --secret-file
+            - "METRONOME_DB"
+          ports:
+            - name: http
+              containerPort: 7340
+          env:
+            - name: METRONOME_ACTOR
+              value: "metronome"
+            - name: "GH_TOKEN_FILE"
+              value: "/run/metronome/secrets/GH_TOKEN"
+            - name: "METRONOME_DB_FILE"
+              value: "/run/metronome/secrets/METRONOME_DB"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          startupProbe:
+            failureThreshold: 30
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: secret-files
+              mountPath: /run/metronome/secrets
+              readOnly: true
+            - name: config
+              mountPath: /etc/metronome
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: home
+              mountPath: /home/metronome
+      volumes:
+        - name: secret-files
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: "metronome-github"
+                  items:
+                    - key: "token"
+                      path: "GH_TOKEN"
+              - secret:
+                  name: "metronome-db"
+                  items:
+                    - key: "url"
+                      path: "METRONOME_DB"
+        - name: config
+          configMap:
+            name: test-metronome-config
+        - name: tmp
+          emptyDir: {}
+        - name: home
+          emptyDir: {}

@@ -84,6 +84,8 @@ type approvalPin struct {
 }
 
 func (s *mcpSession) registerInboxWrites(server *mcp.Server) {
+	mcp.AddTool(server, confirmedWriteTool("drop_slice", "Drop a slice and close its active run after the person confirms."),
+		confirmedTool(s, "drop_slice", prepareDropSlice, commitDropSlice))
 	destructive := true
 	annotations := &mcp.ToolAnnotations{DestructiveHint: &destructive}
 	mcp.AddTool(server, &mcp.Tool{Name: "answer_ask", Description: "Answer an open ask in my_inbox after the person confirms.", Annotations: annotations},
@@ -218,7 +220,7 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 }
 
 func prepareApproval(ctx context.Context, client api.Client, actor string, input approvePlanInput) (confirmation[approvalPin], error) {
-	_, item, err := boardAndPlan(ctx, client, input.ItemID, input.Revision)
+	board, item, err := boardAndPlan(ctx, client, input.ItemID, input.Revision)
 	if err != nil {
 		return confirmation[approvalPin]{}, err
 	}
@@ -231,6 +233,15 @@ func prepareApproval(ctx context.Context, client api.Client, actor string, input
 		}
 		var message strings.Builder
 		writeAmend(&message, item, "Approve")
+		for _, spec := range item.Amend.Patch {
+			if spec.Replaces > 0 && spec.Replaces <= len(item.Slices) {
+				for _, sl := range board.Slices {
+					if sl.ID == item.Slices[spec.Replaces-1] {
+						message.WriteString(sl.CriteriaReplacementWarning(spec.Criteria))
+					}
+				}
+			}
+		}
 		return confirmation[approvalPin]{pin: approvalPin{ItemID: item.ID, Revision: item.Amend.Revision, Amend: true}, message: message.String()}, nil
 	}
 	if item.Status != flow.ItemPlanning || len(item.Proposal) == 0 || item.ProposalRevision <= 0 {
@@ -416,12 +427,19 @@ func prepareSignoff(ctx context.Context, client api.Client, actor string, input 
 		return confirmation[askPin]{}, err
 	}
 	item := boardItem(board, flag.Subject.ID)
-	if flag.Subject.Kind != flow.SubjectItem || item == nil || item.ReleaseSignoff != flag.ID || item.LastRelease == nil {
+	if flag.Subject.Kind != flow.SubjectItem || item == nil || item.ReleaseSignoff != flag.ID || item.LastRelease == nil || flag.Ask != flow.AskVerify {
 		return confirmation[askPin]{}, fmt.Errorf("ask %s is not the current release sign-off", flag.ID)
+	}
+	if flag.CriteriaOutOfDate || flag.CriteriaRevision != item.CriteriaRevision {
+		return confirmation[askPin]{}, &flow.Error{Code: flow.CodeConflict, Message: "release sign-off criteria are out of date"}
 	}
 	message := fmt.Sprintf("Sign off release for %q (%s), ask %s?\nOutcome: %q\nSummary: %q\nEvidence: %q",
 		item.Title, item.ID, flag.ID, item.LastRelease.Outcome, item.LastRelease.Summary, item.LastRelease.Evidence)
-	return confirmation[askPin]{pin: askPin{Flag: flag}, message: message}, nil
+	message += fmt.Sprintf("\nCriteria revision %d: %q", item.CriteriaRevision, item.Criteria)
+	if item.CriteriaRevisedBy != "" {
+		message += fmt.Sprintf("\nRevised by %s: %s", item.CriteriaRevisedBy, item.CriteriaRevisedReason)
+	}
+	return confirmation[askPin]{pin: askPin{Flag: flag, Revision: item.CriteriaRevision}, message: message}, nil
 }
 
 func postInboxAction(ctx context.Context, client api.Client, path, nonce string, payload any, status string) (any, error) {
@@ -454,7 +472,10 @@ func postMCPRecord(ctx context.Context, client api.Client, path, nonce string, p
 
 func mcpCommitResult(result flow.Result) map[string]any {
 	primary := map[string]string{
-		flow.EvPlanDeclined: "plan_declined", flow.EvPlanSentBack: "sent_back", flow.EvAmendDeclined: "amend_declined",
+		flow.EvCollaboratorAdded: "collaborator_added", flow.EvCollaboratorRemoved: "collaborator_removed",
+		flow.EvCriteriaRevised: "criteria_revised",
+		flow.EvSliceDropped:    "dropped",
+		flow.EvPlanDeclined:    "plan_declined", flow.EvPlanSentBack: "sent_back", flow.EvAmendDeclined: "amend_declined",
 		flow.EvPlanStarted: "planning_started", flow.EvPlanDropped: "dropped",
 		flow.EvItemHandedOff: "handed_off", flow.EvItemHandoffTakenBack: "taken_back",
 		flow.EvItemOwnerChanged: "owner_changed", flow.EvReleaseDone: "released",
@@ -516,6 +537,13 @@ func commitAnswer(ctx context.Context, client api.Client, actor string, pin askP
 }
 
 func commitSignoff(ctx context.Context, client api.Client, actor string, pin askPin, _, nonce string) (any, error) {
+	fresh, err := prepareSignoff(ctx, client, actor, inboxAskInput{AskID: pin.Flag.ID})
+	if err != nil {
+		return nil, err
+	}
+	if fresh.pin != pin {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: "confirmed release sign-off changed"}
+	}
 	return postInboxAction(ctx, client, "/v1/flags/"+url.PathEscape(pin.Flag.ID)+"/resolve", nonce, api.AnswerRequest{Answer: flow.SignoffAnswer, Owner: actor}, "signed_off")
 }
 

@@ -53,6 +53,24 @@ func prHead(b brief, branch string) string {
 }
 
 func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summary io.Reader, options runOptions) error {
+	var live brief
+	if err := a.client.Get(ctx, "/v1/runs/"+b.Claim.RunID+"/brief", &live); err != nil {
+		return fmt.Errorf("read current criteria before opening PR: %w", err)
+	}
+	claimedPush, livePush := b.Slice.PushRepo, live.Slice.PushRepo
+	if claimedPush == "" {
+		claimedPush = b.Slice.Repo
+	}
+	if livePush == "" {
+		livePush = live.Slice.Repo
+	}
+	if live.Claim.RunID != b.Claim.RunID || live.Slice.ID != b.Slice.ID || live.Slice.Repo != b.Slice.Repo || !strings.EqualFold(livePush, claimedPush) {
+		return fmt.Errorf("live brief identity changed")
+	}
+	if live.Slice.Status == flow.SliceDropped {
+		return fmt.Errorf("slice %s is dropped; refusing to open a PR", live.Slice.ID)
+	}
+	b = live
 	repo := b.Slice.Repo
 	if !github.ValidRepo(repo) {
 		return fmt.Errorf("invalid repository %q", repo)
@@ -107,4 +125,9 @@ func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summa
 	}
 	fmt.Fprintf(a.errOut, "metronome run: opened PR %s#%d for run %s on branch %s: %s\n", repo, number, b.Claim.RunID, branch, url)
 	return nil
+}
+
+func criteriaBodyEditor(source any) github.PRBodyEditor {
+	editor, _ := source.(github.PRBodyEditor)
+	return editor
 }

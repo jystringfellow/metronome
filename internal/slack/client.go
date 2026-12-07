@@ -23,6 +23,8 @@ type Client struct {
 	mu          sync.Mutex
 	retryUntil  map[string]time.Time
 	buttons     atomic.Bool
+	modalMu     sync.Mutex
+	modals      map[string]answerModal
 }
 
 func New(token string) *Client {
@@ -173,21 +175,34 @@ func (c *Client) openDM(ctx context.Context, recipient string) (string, error) {
 	return dm.Channel.ID, nil
 }
 
-func (c *Client) writeDM(ctx context.Context, channel, ts, text, buttonsFor string) (string, error) {
+type dmButtons struct {
+	value       string
+	askApproval bool
+	askAnswer   bool
+}
+
+func (c *Client) writeDM(ctx context.Context, channel, ts, text string, buttons dmButtons) (string, error) {
 	method := "chat.postMessage"
 	body := map[string]any{"channel": channel, "text": text, "unfurl_links": false, "unfurl_media": false}
 	if ts != "" {
 		method = "chat.update"
 		body["ts"] = ts
 		body["blocks"] = []any{}
-	} else if buttonsFor != "" {
+	} else if buttons.value != "" {
 		button := func(id, label string) map[string]any {
-			return map[string]any{"type": "button", "action_id": id, "value": buttonsFor,
+			return map[string]any{"type": "button", "action_id": id, "value": buttons.value,
 				"text": map[string]string{"type": "plain_text", "text": label}}
+		}
+		elements := []any{button(confirmButton, "Confirm"), button(declineButton, "Decline")}
+		if buttons.askApproval {
+			elements = []any{button(askApproveButton, "Approve")}
+		}
+		if buttons.askAnswer {
+			elements = []any{button(askAnswerButton, "Answer")}
 		}
 		body["blocks"] = []any{
 			map[string]any{"type": "section", "text": map[string]string{"type": "mrkdwn", "text": text}},
-			map[string]any{"type": "actions", "elements": []any{button(confirmButton, "Confirm"), button(declineButton, "Decline")}},
+			map[string]any{"type": "actions", "elements": elements},
 		}
 	}
 	var message struct {
@@ -208,10 +223,10 @@ func (c *Client) testDM(ctx context.Context, recipient string) error {
 	if err != nil {
 		return err
 	}
-	ts, err := c.writeDM(ctx, channel, "", "Metronome Slack test message.", "")
+	ts, err := c.writeDM(ctx, channel, "", "Metronome Slack test message.", dmButtons{})
 	if err != nil {
 		return err
 	}
-	_, err = c.writeDM(ctx, channel, ts, "Metronome Slack test message (updated).", "")
+	_, err = c.writeDM(ctx, channel, ts, "Metronome Slack test message (updated).", dmButtons{})
 	return err
 }

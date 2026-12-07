@@ -31,6 +31,7 @@ type intakeItem struct {
 }
 
 type intakeSnapshot struct {
+	Repos      []string     `json:"repos,omitempty"`
 	Workstream string       `json:"workstream"`
 	Items      []intakeItem `json:"items"`
 }
@@ -117,6 +118,12 @@ func (a *app) readIntake(ctx context.Context, ws, owner, permissions string, arg
 		return api.IntakeRequest{}, err
 	}
 	snapshot := intakeSnapshot{Workstream: ws, Items: make([]intakeItem, 0, len(board.Items))}
+	for _, stream := range board.Workstreams {
+		if stream.Name == ws {
+			snapshot.Repos = stream.Repos
+			break
+		}
+	}
 	targetID := flow.SourceTargetID(options.target)
 	for _, it := range board.Items {
 		if it.Source != options.source || it.SourceTargetID != targetID {

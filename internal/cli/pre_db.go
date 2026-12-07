@@ -168,6 +168,14 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 	if loopIssues.Stopped() {
 		return prepared, usagef("config %s: %v", *configPath, loopIssues.First())
 	}
+	collaboratorIssues := issues
+	if !issues.All {
+		collaboratorIssues = &validation.Issues{}
+	}
+	cfg.CheckCollaborators(collaboratorIssues)
+	if collaboratorIssues.Stopped() {
+		return prepared, usagef("config %s: %v", *configPath, collaboratorIssues.First())
+	}
 	identitySecrets := slices.Concat(a.environmentSecrets(), prepared.connectorSecrets)
 	prepared.safeIdentity = func(value string) bool {
 		return !slices.ContainsFunc(identitySecrets, func(secret string) bool {
@@ -178,6 +186,15 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 		for memberIndex, member := range ws.Members {
 			if flow.ValidMember(member) && !prepared.safeIdentity(member) {
 				if issues.Add(validation.Path("workstreams", index, "members", memberIndex), usagef("workstream %d members: invalid member identity", index+1), "invalid member identity") {
+					return prepared, issues.First()
+				}
+			}
+		}
+	}
+	for index, ws := range cfg.Workstreams {
+		for collaboratorIndex, collaborator := range ws.Collaborators {
+			if flow.ValidMember(collaborator) && !prepared.safeIdentity(collaborator) {
+				if issues.Add(validation.Path("workstreams", index, "collaborators", collaboratorIndex), usagef("workstream %d collaborators: invalid collaborator identity", index+1), "invalid collaborator identity") {
 					return prepared, issues.First()
 				}
 			}
@@ -226,8 +243,13 @@ func checkConnectorSecrets(cfg instance.Config, getenv func(string) string, issu
 				issues.Add(validation.Path(path, "token_envs", tokenIndex), fmt.Errorf("referenced environment variable is unset or blank"))
 			}
 		}
-		if profile.TokenEnv != "" && strings.TrimSpace(getenv(profile.TokenEnv)) == "" {
-			issues.Add(path+".token_env", fmt.Errorf("referenced environment variable is unset or blank"))
+		if profile.TokenEnv != "" {
+			value := getenv(profile.TokenEnv)
+			if strings.TrimSpace(value) == "" {
+				issues.Add(path+".token_env", fmt.Errorf("referenced environment variable is unset or blank"))
+			} else if profile.Kind == "notion" && len(value) < minSecretLength {
+				issues.Add(path+".token_env", errShortNotionBearer)
+			}
 		}
 	}
 }

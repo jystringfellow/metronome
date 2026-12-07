@@ -110,8 +110,7 @@ GitHub App still needs a valid local key and files-only mode still requires allo
 A pass says nothing about DB connection, replay or locks. It checks file member identities for
 invalid, repeated or credential-bearing values, but not clashes with stored or runtime identities.
 It cannot check `applyInstance` against stored state (limits, release settings, `adopt_label`
-collisions), owner seeding, stored-loop clashes or target drift, Notion's under-eight-byte runtime
-disable, or live provider checks such as
+collisions), owner seeding, stored-loop clashes or target drift, or live provider checks such as
 `metronome slack check`. See [Operations](operations.md#pre-checking-a-deployment).
 
 ## Serve credentials
@@ -184,9 +183,26 @@ for chart checks and image upgrades.
   failed reroutes retain it until a valid replacement or observed close/merge. Page overflow via
   `metronome board --all-unroutable`, `GET /v1/team-notify/unroutable`, or web **Show more**.
   See [path routing](team-notify.md#route-by-changed-paths). Optional `stages`
-  is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `review_ready`, `approved`,
+  is a nonempty ordered, duplicate-free subset of `ready`, `checks_green`, `in_review`, `review_ready`, `approved`,
   `merge_ready`, then `merged` and/or `closed`. It defaults to `["ready"]`. `per_head` is a boolean
-  (default false) for repeated `checks_green` and `review_ready` notices on new heads.
+  (default false) for repeated `checks_green`, `in_review` and `review_ready` notices on new heads.
+  `in_review` requires recorded poller admission after the ready-for-review hold and live green required
+  checks, not required AI reviewers. Unlike `ready`, it waits for that admission; unlike `review_ready`,
+  it does not require AI review readiness. The built-in poller supplies `review_hold_gen` after settled
+  activity; the API forwards this caller-supplied generation fence rather than independently checking
+  hold completion. A fenced `pr_ready_for_review` records optional `after_hold: true`; its event time
+  (`InReviewAt`) is the stage's reach time. Unfenced operator `ready-for-review`, synthetic merge catch-up,
+  unheld `rework-fixed`, direct pushes already in review and pre-upgrade events without the marker do not
+  qualify. Same-head approval, rework (even immediately after admission in the same poll) and red-then-green
+  reruns preserve admission, subject to live open, non-draft, matching-head checks. A cached `RequiredChecks`
+  read per snapshot, refreshed on confirmation and shared across path-routed teams, permits optional failures
+  when required checks pass; failed or unavailable reads fall back to the full rollup. `review_ready` keeps
+  its requirement for a green full rollup, and `review.ready_requires` is unchanged. New heads repeat only after
+  passing the hold again, through runner rework submission or approval withdrawal; higher-stage receipts
+  still block lower stages across heads. Closed current PRs remain watched for eligible reopen/per-head
+  notices. `pr_stage_notices_recorded` receipts for this stage are forward-only for older binaries;
+  replay of unmarked historical admission events does not trigger retrospective notices.
+  See [team notice stages](team-notify.md) for delivery, thread and replay rules.
   Nonzero RFC 3339 `stages_since` skips stages reached before the cutoff, falling back
   to first recording if the reach time is unknown (always the case for `ready`). Any stage setting
   opts into staged mode. Optional integer `report_version` is `1` (default, array of ID strings) or
@@ -196,6 +212,10 @@ for chart checks and image upgrades.
 - `actor`: defaults to the CLI's global `--as`, `METRONOME_ACTOR` or `$USER`. Each loop can override it.
   The resolved instance actor applies the file's workstream settings at startup. That does not make it
   an owner or operator for later changes.
+- `workstream_creation`: `anyone` (default) or `operators`; unknown values fail config check and serve.
+  `operators` explicitly restricts `POST /v1/workstreams` and CLI creation to instance operators, including
+  with auth off. Startup file declarations remain allowed. Auth-off actor headers are self-asserted, so
+  this policy is not a security control there. The default changes no existing command's permissions.
 - `operators`: optional list of distinct, nonempty, case-sensitive actor identities with no surrounding
   spaces. The file grants operator access, not the database. Operators can manage workstream owners,
   settings and stored loops in any workstream, including recovery when no owner remains, and change any
@@ -236,15 +256,18 @@ for chart checks and image upgrades.
   list of CIDR networks used only for client bucket selection on board sign-in. It defaults to no trusted
   peers. Use network addresses without host bits, no duplicates and no IPv4-mapped IPv6 prefixes. A
   supplied timeout or non-empty proxy list requires `board_origin`. All three settings are instance-file
-  only, with no serve flags. `board_client_id` (instance-file only, backend only until the board UI uses
-  it) switches board sign-in to an authorization code flow with PKCE for that public client. It requires
+  only, with no serve flags. `board_client_id` (instance-file only) switches board
+  sign-in to a same-tab authorization code flow with PKCE for that public client. It requires
   `board_origin` and `openid` in the effective `scopes`, must differ from `audience` and from a non-empty
   `client_id`, and lets `board_origin` work without `client_id`. It also makes API bearers whose `aud`
-  names the board client invalid. `board_auto_sign_in` (instance-file only, default `false`) allows silent
-  `prompt=none` starts and requires `board_client_id`. Redirect flows and sessions live on one replica,
+  names the board client invalid. `board_auto_sign_in` (instance-file only, default `false`) requires
+  `board_client_id` and makes the board try one silent `prompt=none` sign-in when a tab opens it signed
+  out; each tab stops trying after one attempt, a sign-out, an expiry or a revocation. Board Sign out
+  leaves the issuer session alive, so a new tab can sign in again silently: do not enable it on shared
+  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows and sessions live on one replica,
   so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
   (keeping `client_id`), or also remove `board_origin` if there is no `client_id`. See
-  [redirect sign-in](authentication.md#redirect-sign-in-backend-only). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
+  [redirect sign-in](authentication.md#redirect-sign-in). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
   Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
   in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).
@@ -259,7 +282,7 @@ for chart checks and image upgrades.
   `METRONOME_SLACK_APP_TOKEN` enables Socket Mode and buttons on eligible new DMs after the first `hello`.
 - `workstream_defaults`: optional object with `review`, `merge`, `release`, `plan_gate` and `limits`, using
   the same fields and validation as workstream entries. Unknown fields are refused, including inside
-  `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `members`, `run_as`,
+  `review` and other nested settings. Workstream-only fields such as `name`, `owners`, `members`, `collaborators`, `run_as`,
   `adopt_label`, `owner_on_claim`, `repos` and `groups` are not allowed. Each field resolves from the workstream's own
   value, then the instance default, then the built-in value. This applies to file-declared and runtime-created
   workstreams, including `default`. The service loads canonical values (for example, it lowercases,
@@ -271,6 +294,19 @@ for chart checks and image upgrades.
 
 - `workstreams`: defaults to an empty array. Each `name` is unique and follows the workstream naming rule
   (1–64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit).
+- `collaborators`: optional initial identities, applied once like owners. An explicit `[]` records the
+  empty seed; omitted or null leaves seeding available. Seeds merge with runtime records. Changing the
+  seed or restarting never restores removed entries or reapplies it. Invalid, duplicate, secret-bearing,
+  configured service-actor and any file `run_as` identities fail validation before the database opens.
+  Runtime adds also refuse current service-actor and any workstream `run_as` collisions. Active lists
+  dynamically filter recorded identities against current validation, redaction safety and collisions;
+  inactive records remain stored and become active again when a collision clears. Owners and operators
+  can remove a collided record. Use `metronome workstream collaborators list|add|remove NAME [ACTOR]`
+  or `workstream show NAME [--json]`. The API returns active collaborators on `/v1/workstreams`, `/v1/board`
+  and `GET /v1/workstreams/{name}/collaborators`, with owners' read visibility. POST `/collaborators/add`
+  and `/collaborators/remove` under that workstream path accept `{"actor":"sam"}`; only owners and
+  operators may write, never run tokens. Collaborator write and driver powers are inactive until Slice 2;
+  members retain their current driver behavior and the default changes no existing command's permissions.
 - `owners`: optional initial actors for a workstream, including `default`. Applied once, even if the
   list is empty; a later restart does not undo owner changes. A workstream creator becomes an owner.
 - `members`: optional per-workstream list of identities, for example `["pat@example.com"]`. Entries
@@ -569,8 +605,11 @@ connector actor counts as a configured intake actor for applying source owner ch
 - `github`: `instance` is the claim marker name. Allow at least one `repos` entry (`OWNER/NAME`), and
   list any allowed `projects` (`OWNER/NUMBER`). `assignee` is required for publishing with a GitHub
   App and should also be set for App intake, even without a project; otherwise claim-owner detection
-  can fall back to the authenticated login. `github_owner` optionally selects an App
-  installation owner; without it the owner is inferred as with other intake/publish commands.
+  can fall back to the authenticated login. Optional operator-bound `claim_login` identifies the
+  comment author and is required when an App-backed source selects either comment mode; use the
+  App's actual `SLUG[bot]` login, not its assignee. `github_owner` optionally selects an App
+  installation owner. Without it, paired comment publishers infer the owner from their scoped
+  repository, even when a selected project has another owner; label publishers retain project inference.
 - `ado`: bind the organization URL (`org`), the claim `instance`, an `assignee` and the allowed
   `projects`. `process` defaults to `scrum`; `agile`, `basic` and `cmmi` also work. `wiql` optionally
   maps names to readable nonempty **absolute** query files. Workstream owners can select a name, not
@@ -606,10 +645,32 @@ connector actor counts as a configured intake actor for applying source owner ch
   its value from runtime diagnostics. Both `serve` and `config check` reject loop policy values containing a
   configured nonblank Notion bearer, even if it is shorter than eight bytes. A token that is unset, blank, or
   shorter than eight bytes still disables the loop at runtime before any child starts or any Notion request is made.
+  `config check` also rejects a configured bearer shorter than eight bytes; its fixed length diagnostic
+  stays readable without interpolating the bearer.
   The profile is intake-only unless `publish` is `true`. A publishing profile uses the default
   status mapping when `status_map` is absent; an explicit object **replaces**, rather than overlays,
   the defaults. `{}` schedules no new status writes but still permits PR link appends. Use known transitions
   and existing status names; mapping `planning` requires mapping `ready`.
+
+GitHub source parameters include `repo`, `label`, `project`, `rank_field`, `status_field`, `owner`
+and optional `comment_claims=read|write`. Both comment modes enable intake's `--claim-comments`.
+`read` keeps the existing publisher choice (label publishing with a project, otherwise intake only).
+`write` requires an operator-owned GitHub profile with `publish: true` and creates exactly one
+`github publish --claim=comment` publisher, with or without a project. This permission cannot be
+selected through a source parameter. GitHub App profiles with either projects or `publish: true`
+require an explicit `assignee`, passed to both children; intake still receives read-only credentials
+and the publisher uses the write-token path. Both App comment modes also require the profile's
+`claim_login` to match the App's bot author. It is forwarded as `--claim-login` to comment intake
+and publishing, overriding the assignee for claim identity; source parameters cannot override it.
+Without comment mode the field has no effect on commands or targets. Repository and project allowlists
+still apply.
+
+In comment write mode a selected project/rank field still ranks intake, while publishing only
+coordinates comments and PR links. Its effective Status map is `{}`; a configured `status_field`
+is accepted with a project for compatibility and has no write effect. Intake identity is unchanged.
+The publishing target retains any project component and adds ` claims=comment` so it has its own
+cursor and state. Without `comment_claims`, existing commands, targets and maps are unchanged.
+See [claim comments](intake.md#github-claim-comments) for identity, trust, cleanup and race semantics.
 
 Use `metronome source list WS --json` to see effective maps for paired connectors. It shows the
 current profile's mapping only while both targets still match the stored pair.
@@ -684,6 +745,9 @@ pruning multiple items through AdoptedAway before replay. Removing slice type is
 hatch that discards mirroring for the blocked page, leaves remote children open and does not solve the
 single-sequence 240 KiB ceiling. Live POST/WIQL behavior and the crash-plus-WIQL-lag residual are
 **Unverified**. See [slice children](intake.md#opt-in-slice-children) for routing, retries and recovery details.
+
+Retirement changes the generation tag and mapped State while preserving existing hierarchy,
+Hyperlinks and Development-panel PR ArtifactLinks. Mirrored PR publication adds Hyperlinks.
 
 Child-create preflight lazily reads project/type and required-field metadata once per invocation,
 before an eligible POST. Missing types and discoverable required caller fields without defaults report
@@ -786,3 +850,24 @@ ref/adoption/code scopes. Individual resolution and retirement remove attributed
 or whole-code resolution clears aggregate scopes while other items remain tracked. Attribution yields
 byte space to durable work. Unattributed counts (including legacy aggregate-only overflow) remain
 conservative until their tracking envelope is cleaned up.
+
+## Archived workstreams
+
+Removing a workstream from the file leaves its stored work intact and idle. To retire it, remove its
+file declaration, restart, remove stored sources and dispatchers, finish open work and asks/proposals,
+and run `metronome workstream archive NAME` as an instance operator. The implicit `default` is protected.
+See [operations](operations.md#retiring-a-workstream-and-rollback) for publisher handoff and backups.
+
+Declaring an archived stream is a serve startup error naming the offending streams, even if the entry
+has no settings. Serve checks all declarations before applying any configuration writes. Offline
+`config check` does not open the database and cannot detect this conflict. Unarchive with
+`metronome workstream unarchive NAME` before declaring it again. An adopt-label collision with an active
+stream blocks unarchive. Archived streams accept no new items, sources, dispatchers, owners, members,
+groups, asks, unassignments, rules or settings (409 Conflict).
+
+`workstream list --archived` and `board --archived` include archived and active streams; the corresponding
+API reads use `?archived=true` and MCP `list_work` uses `archived: true`. Ordinary lists hide archived
+entries. `workstream show NAME` can inspect one regardless of archive state. JSON archive metadata is
+`archived`/`archived_at`; text lists mark archived entries. Archive and unarchive use empty-object POSTs
+to `/v1/workstreams/{name}/archive` and `/unarchive`, require an operator (403 otherwise), and accept
+Idempotency-Key. Fresh repeats conflict; matching retries retain original dropped IDs.

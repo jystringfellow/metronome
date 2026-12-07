@@ -1,26 +1,10 @@
 # Running Metronome on Kubernetes
 
 The chart at `deploy/helm/metronome` runs one `metronome serve` process with its configured intake,
-publish and GitHub polling loops. It uses a Recreate deployment strategy: the old writer must stop
-before a new one starts. PostgreSQL is the recommended hosted store and the chart default; SQLite
-on a persistent volume is also supported. Neither the database server nor an identity provider is
+publish and GitHub polling loops. By default it uses Recreate: the old writer stops before the new
+one starts. PostgreSQL is the recommended hosted store and the chart default, with opt-in standby
+rollouts described below. SQLite on a persistent volume is also supported. Neither the database server nor an identity provider is
 installed by the chart.
-
-The chart still uses Recreate in this slice. PostgreSQL supports opt-in standby handoff for a
-separately configured overlapping rollout: start the candidate with `--standby` behind a writer
-with positive `--drain-delay`. Route only after 200 readiness (`standby`, `taking_over` or `ready`),
-and remove a draining replica promptly. With probe measurement interval M, routing propagation P
-and overlap S, require `P <= M + S` and `S < drain` (default drain 3s). The default request hold is
-25s and the client latency budget is 27s. Allow termination grace greater than drain plus the 15s
-graceful shutdown budget. That budget closes queued-write admission; a previously admitted
-transaction may finish within its existing 30s bound, followed by bounded lock release/session
-close. Size termination grace for that exception too. The session must be preserved by the
-database connection path; transaction pooling cannot preserve the writer or marker locks.
-Use only compatible, handoff-capable binaries for overlap and rollback; otherwise use Recreate. Retain the previous
-image digest/config and follow the [version rollback procedure](operations.md#postgresql), including
-a persisted read/write check. Browser sessions and pending device flows do not move with the
-writer; overlap can require another board sign-in. Standby readiness permits bounded held requests
-through config/owner seeding; it does not imply a warm replayed engine or active loops.
 
 Use a published image version or digest. The examples use `1.4.2` as an illustrative version;
 replace it with a published version supporting the options you enable. By default the Service is private (ClusterIP), ingress is disabled,
@@ -125,8 +109,210 @@ kubectl port-forward svc/metronome 7340:7340
 ```
 
 From another terminal, request `http://localhost:7340/readyz` and open `http://localhost:7340/` for
-the board. Startup and liveness probes use `/healthz`; readiness uses `/readyz` to wait for replay
-and check store health. Probes directly address Metronome, not an authenticating proxy.
+the board. Startup and liveness probes use `/healthz`; readiness uses `/readyz` to check store health after replay, or to admit bounded waiting traffic
+in standby mode. Probes directly address Metronome, not an authenticating proxy.
+
+## Standby rollouts (PostgreSQL only)
+
+Standby is opt-in: the chart keeps one desired replica, with one surge candidate and exactly one
+writer. It requires PostgreSQL through a direct or session-preserving connection; transaction
+pooling cannot preserve writer and marker locks. SQLite is refused. `authProxy.enabled=true` is
+also refused: the Service targets the proxy container, whose shutdown this protocol does not drain.
+
+Enable in two steps. First pin a published handoff-capable image with standby still off, accepting
+one Recreate interruption. The illustrative `1.4.2` above does not establish standby support. Save
+the previous image digest and configuration for rollback. Clear a stale digest when switching tags
+(a digest takes precedence). Set `terminationGracePeriodSeconds` to at least 20 in this first step
+(30 below), even though standby is off. Kubernetes uses the terminating pod A's own grace period;
+setting the floor only on candidate B in step 2 does not protect the first handoff.
+With your chosen compatible tag in `STANDBY_VERSION`, run:
+
+```sh
+helm upgrade metronome deploy/helm/metronome -f values.yaml \
+  --set-string image.tag="$STANDBY_VERSION" --set-string image.digest= \
+  --set standby.enabled=false,terminationGracePeriodSeconds=30
+kubectl rollout status deployment/metronome
+kubectl exec deployment/metronome -c metronome -- metronome --server http://127.0.0.1:7340 version
+```
+
+Confirm `/readyz` reports `ready` and a safe application read works before the second upgrade:
+
+```sh
+helm upgrade metronome deploy/helm/metronome -f values.yaml \
+  --set-string image.tag="$STANDBY_VERSION" --set-string image.digest= \
+  --set standby.enabled=true,terminationGracePeriodSeconds=30
+kubectl rollout status deployment/metronome
+```
+
+Rollout success does not establish completed takeover: B may still report `standby` or
+`taking_over` when Kubernetes removes A. A failure during replay, configuration apply or owner
+seeding after A is removed is an outage, even after `kubectl rollout status` succeeds.
+`maxUnavailable: 0` protects against candidate failures before B reports Kubernetes Ready; it
+does not preserve A after B becomes available.
+
+After the second upgrade, identify B explicitly. Once rollout completes, require exactly one
+non-terminating pod owned by the Deployment's current ReplicaSet (adjust namespace/release names
+as needed):
+
+```sh
+set -eu
+REVISION=$(kubectl get deployment metronome -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
+RS=$(kubectl get replicasets -l app.kubernetes.io/instance=metronome -o json | \
+  jq -er --arg revision "$REVISION" '[.items[] | select(
+    any(.metadata.ownerReferences[]?; .kind == "Deployment" and .name == "metronome") and
+    .metadata.annotations["deployment.kubernetes.io/revision"] == $revision
+  )] | if length == 1 then .[0].metadata.name else error("expected current ReplicaSet") end')
+B=$(kubectl get pods -l app.kubernetes.io/instance=metronome -o json | \
+  jq -er --arg rs "$RS" '[.items[] | select(.metadata.deletionTimestamp == null and
+    any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .name == $rs)
+  )] | if length == 1 then .[0].metadata.name else error("expected one replacement pod") end')
+test -n "$B" && kubectl port-forward "pod/$B" 7340:7340
+```
+
+Keep that port-forward in the foreground. In another terminal, run this bounded check against B,
+requiring the JSON field `status` to equal `ready`, rather than only HTTP 200:
+
+```sh
+set -e
+python3 - <<'PYTHON'
+import json, time, urllib.error, urllib.request
+
+deadline = time.monotonic() + 120
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:7340/readyz', timeout=2) as response:
+            state = json.load(response)['status']
+        if state == 'ready':
+            print('Replacement takeover completed')
+            break
+        if state not in ('starting', 'standby', 'taking_over'):
+            raise SystemExit('Verification failed: unexpected readiness state ' + str(state))
+    except urllib.error.HTTPError as error:
+        raise SystemExit('Verification failed: readiness HTTP ' + str(error.code))
+    time.sleep(1)
+else:
+    raise SystemExit('Verification failed: replacement never reached ready')
+PYTHON
+metronome --server http://127.0.0.1:7340 board --json
+```
+
+Use your normal CLI sign-in for the safe application read and inspect its result. A timeout,
+unexpected state, failed read or startup failure means verification failed. Stop the port-forward
+when finished. Repeat this final ready-state and application check after a compatible rollback.
+
+This selects RollingUpdate with `maxSurge: 1`, `maxUnavailable: 0`, `minReadySeconds: 5`,
+`--standby` and `--standby-hold 25s`. The candidate cold-replays only after acquiring ownership;
+it does not preload an engine or run loops while waiting. Readiness is 503 while starting, 200
+in compatible `standby` and `taking_over`, 200 `ready` after replay/configuration/owner seeding,
+and 503 while draining or fenced. Application requests wait before authentication through standby
+and takeover with one arrival-based deadline, not a new timeout per state. Hold expiry or startup
+failure returns 503 with `Retry-After: 1`. Allow a client and ingress latency budget of at least
+27s for the default 25s hold, and measure replay/configuration time at your log size.
+
+Continuity is conditional: candidate B must be routable before old A's stale routes end, and A's
+stale routing must end before its default 3s drain ends. Measure from the observation of B's 200
+readiness: M is the interval until A receives SIGTERM, P is the delay until B is actually routable,
+and S is the post-signal overlap until A's stale routes end. Require `P <= M + S` and `S < drain`.
+Measure both route addition and removal through your actual data plane. `minReadySeconds` delays Deployment availability and old-pod removal; it does not
+delay Service eligibility after readiness. B can receive requests immediately, so this availability
+delay counts against each request's arrival-based `standby.hold`. Five seconds is not a universal
+routing guarantee.
+
+### Verify routing in staging
+
+Run these observations in separate foreground terminals while performing a compatible image
+upgrade. Watch EndpointSlices for the release's Service (adjust namespace and Service name if
+needed), recording timestamps, readiness and termination changes:
+
+```sh
+kubectl get endpointslices -l kubernetes.io/service-name=metronome \
+  --watch --output-watch-events -o json | jq --unbuffered -c \
+  '{observed_at: (now | todateiso8601), event: .type, endpoints: .object.endpoints}'
+kubectl get pods -l app.kubernetes.io/instance=metronome --watch \
+  --output-watch-events -o json | jq --unbuffered -c \
+  '{observed_at: (now | todateiso8601), event: .type, pod: .object.metadata.name, terminating: .object.metadata.deletionTimestamp, conditions: .object.status.conditions}'
+```
+
+An EndpointSlice update alone does not prove ingress or data-plane convergence. Correlate pod
+readiness/termination and endpoint changes with timestamped application requests through the real
+Service or ingress. For example, run this bounded parallel read loop with `READ_URL` set to a safe
+application read URL, such as the authenticated `/v1/board` route. Supply any required staging
+authentication through a protected `STAGING_BEARER_TOKEN` environment variable when needed; do not
+put tokens in the script. Each request uses a fresh connection, no retries or redirects, and reports
+status, transport errors and latency:
+
+```sh
+export READ_URL=https://metronome.example.com/v1/board
+python3 - <<'PYTHON'
+import concurrent.futures, datetime, os, time, urllib.error, urllib.request
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def read(_):
+    started = time.monotonic()
+    timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    headers = {'Connection': 'close'}
+    if os.environ.get('STAGING_BEARER_TOKEN'):
+        headers['Authorization'] = 'Bearer ' + os.environ['STAGING_BEARER_TOKEN']
+    request = urllib.request.Request(os.environ['READ_URL'], headers=headers)
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
+            response.read()
+            result = str(response.status)
+    except urllib.error.HTTPError as error:
+        result = str(error.code)
+    except Exception as error:
+        result = 'transport: ' + str(error)
+    print(timestamp, result, round(time.monotonic() - started, 3), flush=True)
+
+def observe(worker):
+    for _ in range(120):
+        read(worker)
+        time.sleep(0.25)
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    # Independent workers keep observing when one request is held.
+    list(pool.map(observe, range(8)))
+PYTHON
+```
+
+Also perform a controlled, uniquely identified staging write (for example, create a disposable item
+with the CLI), retain its acknowledged ID, and read it back after takeover and after rollback.
+Check application results as well as HTTP status. Record gaps, latency and which pod handled each
+request using ingress/access logs. Raise `standby.minReadySeconds` and repeat if B becomes routable
+too late, and raise `standby.hold` with it: for example, add
+`--set standby.minReadySeconds=12,standby.hold=40s` to the upgrade and raise client/ingress budgets
+to at least 42s (also raise the request loop's 30s timeout). The chart requires a Go duration string
+of at least 1s, and refuses unless the hold strictly exceeds `minReadySeconds + 18` seconds:
+3s drain plus the 15s release allowance. This is only a minimum configuration budget; allow extra
+headroom for measured replay/configuration/owner seeding, controller delays and admitted writes.
+The default 25s hold cannot cover a 12s availability delay plus that 18s allowance. A longer
+availability delay cannot fix stale routes lasting beyond A's drain or replay exceeding the hold.
+
+### Shutdown and rollback
+
+With standby enabled, `terminationGracePeriodSeconds` must be an integer at least 20; the default
+remains 30. The floor covers the default 3s drain plus the 15s graceful orchestration budget with
+a small margin, not an absolute exit bound. An already admitted write can take its existing 30s
+transaction bound plus cleanup; increase grace for that exception and measured workload needs.
+At grace expiry Kubernetes can SIGKILL the pod. Session loss releases ownership and B cold-replays
+durable events, but in-flight requests/responses can fail. This fallback is not seamless shutdown
+evidence. Do not add a preStop sleep in place of the server's sequenced drain and release.
+
+Rolling back to a standby-off chart revision uses Recreate and interrupts service. An image-only
+rollback below the standby-capable version while retaining standby flags exits on unknown flags
+and crash-loops; with `maxUnavailable: 0`, the incumbent writer keeps serving while the rollout
+stalls. A compatible standby rollback still requires schema/event compatibility and a persisted
+read/write check. An incompatible schema rollback requires all writers stopped and a pre-upgrade
+backup restored. Follow the [version rollback procedure](operations.md#postgresql). Same-binary
+restart tests are not historical-image rollback evidence; rehearse the designated earlier image
+in staging before release.
+
+Board sessions and pending device/redirect sign-in flows are replica-local. Overlap can require
+sign-in again and disrupt an in-progress sign-in; standby does not provide board authentication
+continuity. Keep these limits in staging and release evidence alongside routing and rollback checks.
 
 ## Configuration and values
 
@@ -146,6 +332,7 @@ See [startup secret handling](operations.md#startup-secret-handling) for the 64 
 | `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy`, `imagePullSecrets` | Image reference and pull settings; digest wins over tag. A tag or digest is required. |
 | `database.type`, `database.postgres.existingSecret`, `database.postgres.key`, `database.postgres.asFile` | Store choice and existing PostgreSQL Secret reference; opt into projecting the DSN as a file with `asFile`. |
 | `database.sqlite.persistence` | PVC size, storage class, access modes, annotations or existing claim. |
+| `standby.enabled`, `standby.hold`, `standby.minReadySeconds` | Opt-in PostgreSQL overlap (false), request hold (25s), and positive integer Deployment availability delay (5s). |
 | `actor`, `config` | Default actor (`METRONOME_ACTOR`) and versioned instance configuration. |
 | `branding.existingConfigMap`, `branding.files` | Existing ConfigMap and file keys for the board's branding assets. |
 | `secretFiles` | Project existing Secret keys as files; each entry has `name`, `secretName` and `key`. |
@@ -217,7 +404,7 @@ bearer command. Rehearse rollback by removing `config.auth.board_origin`, `confi
 and `config.auth.trusted_proxies` and redeploying: `/v1/session/*` must return `404` and the board and
 CLI must load as before. Enable production only after staging and review gates pass.
 
-For [redirect sign-in](authentication.md#redirect-sign-in-backend-only), also set
+For [redirect sign-in](authentication.md#redirect-sign-in), also set
 `config.auth.board_client_id` (and optionally `config.auth.board_auto_sign_in`), and register
 `<board_origin>/v1/session/callback` with the issuer. Route `GET /v1/session/callback` to Metronome
 with `Cookie` and the query string unchanged, and without a proxy sign-in redirect or an injected

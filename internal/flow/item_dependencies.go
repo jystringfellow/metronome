@@ -133,6 +133,10 @@ func SourceTargetID(target string) string {
 
 func (s *State) ItemView(id string) Item {
 	it := *s.Items[id]
+	it.DroppedSlices = s.droppedSlices(&it, "")
+	it.Criteria = slices.Clone(it.Criteria)
+	it.CriteriaMetadata = it.CriteriaMetadata.Clone()
+	it.RetiredCriteria = cloneRetiredCriteria(it.RetiredCriteria)
 	if it.Amend != nil {
 		amend := *it.Amend
 		it.Amend = &amend
@@ -149,6 +153,14 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	if sl.DroppedPRMerged != nil {
+		observed := *sl.DroppedPRMerged
+		sl.DroppedPRMerged = &observed
+	}
+	sl.Criteria = slices.Clone(sl.Criteria)
+	sl.CriteriaMetadata = sl.CriteriaMetadata.Clone()
+	sl.PendingCriteriaSync = clonePendingCriteria(sl.PendingCriteriaSync)
+	sl.CriteriaSyncComments = slices.Clone(sl.CriteriaSyncComments)
 	if sl.PR != nil {
 		pr := *sl.PR
 		sl.PR = &pr
@@ -179,7 +191,7 @@ func (s *State) SliceView(id string) Slice {
 	if f := s.lastAsk(id, AskMerge); f != nil {
 		sl.LastMergeAskID = f.ID
 		if !f.Closed {
-			copy := *f
+			copy := s.FlagView(f)
 			sl.MergeAsk = &copy
 		}
 	}
@@ -212,6 +224,10 @@ func (s *State) waitMessage(sl *Slice, detailed bool) string {
 	var parts, names []string
 	for _, dep := range s.Dependencies(sl.ID) {
 		if dep.Status == SliceMerged {
+			continue
+		}
+		if dep.Status == SliceDropped {
+			parts = append(parts, "on "+dep.SliceID+" (prerequisite was dropped; a person must decide)")
 			continue
 		}
 		name := dep.SliceID

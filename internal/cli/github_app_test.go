@@ -23,6 +23,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/instance"
 )
 
 func appFixture(t *testing.T) *atomic.Int32 {
@@ -524,4 +525,74 @@ func TestGitHubAppInvalidSettings(t *testing.T) {
 		t.Fatal("invalid key configuration leaked")
 	}
 	e.ok("pat", "board")
+}
+
+func TestGitHubAppProjectlessCommentPairDiscovery(t *testing.T) {
+	appFixture(t)
+	t.Setenv("METRONOME_GITHUB_APP_INSTALLATION_ID", "")
+	server, paths := discoveryServer(t)
+	t.Setenv("METRONOME_GITHUB_API_URL", server.URL)
+	dir := t.TempDir()
+	t.Setenv("METRONOME_TEST_HELPER", "1")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("EXAMPLE_COMMENT_CLAIM", filepath.Join(dir, "claim"))
+	script := `#!/bin/sh
+set -eu
+case "$2" in
+ --paginate)
+  case "$3" in
+   repos/acme/app/issues\?*)
+    test "$GH_TOKEN" = fixture-acme-read
+    printf '%s' '[{"number":1,"title":"Example","comments":0}]'
+    ;;
+   repos/acme/app/issues/1/comments\?*)
+    test "$GH_TOKEN" = fixture-acme-full
+    printf '%s' '[]'
+    ;;
+   *) exit 9;;
+  esac
+  ;;
+ graphql)
+  test "$GH_TOKEN" = fixture-acme-read
+  printf '%s' '{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}'
+  ;;
+ repos/acme/app/issues/1)
+  test "$GH_TOKEN" = fixture-acme-full
+  printf '%s' '{"number":1,"state":"open"}'
+  ;;
+ repos/acme/app/issues/1/comments)
+  test "$GH_TOKEN" = fixture-acme-full
+  test "$4" = 'body=/metronome claim team'
+  printf '%s' 'claimed' > "$EXAMPLE_COMMENT_CLAIM"
+  printf '%s' '{"user":{"login":"example-app[bot]"}}'
+  ;;
+ *) exit 9;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	profile := instance.Connector{Name: "issues", Kind: "github", Instance: "team", Assignee: "pat", ClaimLogin: "example-app[bot]", Publish: true, Repos: []string{"acme/app"}}
+	data := map[string]any{"version": 1, "actor": "operator", "connectors": []instance.Connector{profile}, "workstreams": []any{map[string]any{"name": "default", "owners": []string{"pat"}}}}
+	client, log, stop := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, cli.Deps{Self: []string{os.Args[0], "metronome"}})
+	defer stop()
+	client.Actor = "pat"
+	runLoopCLI(t, client, 0, "source", "add", "default", "incoming", "--command", "issues", "--every", "50ms", "--param", "repo=acme/app", "--param", "owner=pat", "--param", "comment_claims=write")
+	waitFor(t, func() bool {
+		var board api.Board
+		return client.Get(t.Context(), "/v1/board", &board) == nil && len(board.Items) == 1
+	})
+	runLoopCLI(t, client, 0, "plan", "start", "I1")
+	planner := client
+	planner.Actor = "planner"
+	if err := planner.Post(t.Context(), "/v1/items/I1/plan/propose", "", api.ProposeRequest{Slices: []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	runLoopCLI(t, client, 0, "plan", "approve", "I1", "--tier", "1")
+	runLoopCLI(t, client, 0, "next", "--runner", "team", "--slice", "I1.1")
+	waitFor(t, func() bool { return fileExists(filepath.Join(dir, "claim")) })
+	stop()
+	if !slices.Contains(paths(), "/orgs/acme/installation") || strings.Contains(log.String(), "fixture-acme-") {
+		t.Fatal("incorrect discovery or credential leak", paths(), log.String())
+	}
 }

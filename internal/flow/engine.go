@@ -53,11 +53,13 @@ func CodeOf(err error) ErrorCode {
 }
 
 type Result struct {
-	ProposalID string   `json:"proposal_id,omitempty"`
-	Events     []Event  `json:"events"`
-	Duplicate  bool     `json:"duplicate,omitempty"`
-	Notes      []string `json:"notes,omitempty"`
-	RunToken   string   `json:"run_token,omitempty"`
+	DroppedItems     []string `json:"dropped_items,omitempty"`
+	CriteriaRevision *int64   `json:"criteria_revision,omitempty"`
+	ProposalID       string   `json:"proposal_id,omitempty"`
+	Events           []Event  `json:"events"`
+	Duplicate        bool     `json:"duplicate,omitempty"`
+	Notes            []string `json:"notes,omitempty"`
+	RunToken         string   `json:"run_token,omitempty"`
 }
 
 var errWorkstreamReplay = fail(CodeForbidden, "request ID belongs to workstream management")
@@ -106,10 +108,14 @@ type Engine struct {
 	byID        map[string]int
 	changed     chan struct{}
 
-	uncertainSlackReceipt *Event
+	uncertainSlackReceipt   *Event
+	uncertainSlackApprovals map[string]bool
 }
 
 func NewEngine(ctx context.Context, cfg Config, store Store, clock func() time.Time) (*Engine, error) {
+	if cfg.WorkstreamCreation != "" && cfg.WorkstreamCreation != "anyone" && cfg.WorkstreamCreation != "operators" {
+		return nil, fail(CodeInvalid, "workstream_creation must be anyone or operators")
+	}
 	defaults, err := cfg.WorkstreamDefaults.checked()
 	if err != nil {
 		return nil, err
@@ -300,11 +306,17 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 		var prior []Event
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
 			ev := e.events[j]
+			if (ev.Type == EvWorkstreamArchived || ev.Type == EvWorkstreamUnarchived) && ctx.Value(archiveOperationKey{}) != ev.Type {
+				return Result{}, errWorkstreamReplay
+			}
 			if ws := managementWorkstream(ev); ws != "" &&
 				(ws != managementWS || creating != (e.events[i].Type == EvWorkstreamCreated)) {
 				return Result{}, errWorkstreamReplay
 			}
 			prior = append(prior, ev)
+		}
+		if !matchCollaboratorReplay(ctx, actor, e.events[i]) {
+			return Result{}, fail(CodeConflict, "request ID was already used by a different operation or actor")
 		}
 		if !matchMemberReplay(ctx, actor, e.events[i]) {
 			if ctx.Value(memberReplayKey{}) == nil {
@@ -412,7 +424,7 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 		return Result{}, fail(CodeConflict, "unresolved Slack receipt before commit")
 	}
 	if len(d.events) == 0 {
-		return Result{Events: []Event{}, Notes: d.notes}, nil
+		return Result{Events: []Event{}, Notes: d.notes, CriteriaRevision: d.criteriaRevision}, nil
 	}
 	if auth := AuthFrom(ctx); auth != nil {
 		for i := range d.events {
@@ -428,7 +440,7 @@ func (e *Engine) commit(ctx context.Context, d *decider) (Result, error) {
 	if err := e.projectAppend(stored); err != nil {
 		return Result{}, err
 	}
-	return Result{Events: stored, Notes: d.notes, RunToken: d.runToken, ProposalID: d.proposalID}, nil
+	return Result{Events: stored, Notes: d.notes, CriteriaRevision: d.criteriaRevision, RunToken: d.runToken, ProposalID: d.proposalID}, nil
 }
 
 func (e *Engine) projectAppend(stored []Event) error {
@@ -464,21 +476,22 @@ func randomID() string {
 }
 
 type decider struct {
-	slackDecision *SlackDecisionAudit
-	holdRelease   bool
-	s             *State
-	cfg           Config
-	now           time.Time
-	actor         string
-	requestID     string
-	events        []Event
-	notes         []string
-	newItems      int
-	newRuns       int
-	newFlags      int
-	runToken      string
-	runGrant      RunGrant
-	proposalID    string
+	criteriaRevision *int64
+	slackDecision    *SlackDecisionAudit
+	holdRelease      bool
+	s                *State
+	cfg              Config
+	now              time.Time
+	actor            string
+	requestID        string
+	events           []Event
+	notes            []string
+	newItems         int
+	newRuns          int
+	newFlags         int
+	runToken         string
+	runGrant         RunGrant
+	proposalID       string
 
 	closedFlags map[string]bool
 	gateEvents  map[int]bool

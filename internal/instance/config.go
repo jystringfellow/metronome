@@ -21,6 +21,7 @@ import (
 )
 
 type Config struct {
+	WorkstreamCreation string              `json:"workstream_creation,omitempty"`
 	Forks              map[string]string   `json:"forks,omitempty"`
 	Operators          []string            `json:"operators"`
 	Commands           []RegisteredCommand `json:"commands"`
@@ -89,24 +90,25 @@ func (defaults *WorkstreamDefaults) canonical() (*WorkstreamDefaults, error) {
 }
 
 type Workstream struct {
-	Owners       []string                   `json:"owners"`
-	Members      []string                   `json:"members"`
-	Release      *flow.ReleaseSettings      `json:"release"`
-	Repos        *[]string                  `json:"repos"`
-	Groups       *[]string                  `json:"groups"`
-	Merge        *flow.PartialMergeSettings `json:"merge"`
-	Review       *ReviewConfig              `json:"review"`
-	PlanGate     *flow.PlanGate             `json:"plan_gate"`
-	RunAs        *string                    `json:"run_as"`
-	OwnerOnClaim *string                    `json:"owner_on_claim"`
-	Name         string                     `json:"name"`
-	Limits       flow.PartialLimits         `json:"limits"`
-	AdoptLabel   *string                    `json:"adopt_label"`
-	Intake       *Command                   `json:"intake"`
-	Manager      *Manager                   `json:"manager"`
-	Notify       *Notify                    `json:"notify,omitempty"`
-	Publish      []Publisher                `json:"publish"`
-	Dispatch     []Dispatcher               `json:"dispatch"`
+	Collaborators []string                   `json:"collaborators"`
+	Owners        []string                   `json:"owners"`
+	Members       []string                   `json:"members"`
+	Release       *flow.ReleaseSettings      `json:"release"`
+	Repos         *[]string                  `json:"repos"`
+	Groups        *[]string                  `json:"groups"`
+	Merge         *flow.PartialMergeSettings `json:"merge"`
+	Review        *ReviewConfig              `json:"review"`
+	PlanGate      *flow.PlanGate             `json:"plan_gate"`
+	RunAs         *string                    `json:"run_as"`
+	OwnerOnClaim  *string                    `json:"owner_on_claim"`
+	Name          string                     `json:"name"`
+	Limits        flow.PartialLimits         `json:"limits"`
+	AdoptLabel    *string                    `json:"adopt_label"`
+	Intake        *Command                   `json:"intake"`
+	Manager       *Manager                   `json:"manager"`
+	Notify        *Notify                    `json:"notify,omitempty"`
+	Publish       []Publisher                `json:"publish"`
+	Dispatch      []Dispatcher               `json:"dispatch"`
 }
 
 func (ws *Workstream) UnmarshalJSON(data []byte) error {
@@ -114,9 +116,10 @@ func (ws *Workstream) UnmarshalJSON(data []byte) error {
 	// Decode the manager after the name is known, regardless of field order.
 	wire := struct {
 		*workstream
-		Manager  json.RawMessage `json:"manager"`
-		Members  json.RawMessage `json:"members"`
-		PlanGate json.RawMessage `json:"plan_gate"`
+		Manager       json.RawMessage `json:"manager"`
+		Members       json.RawMessage `json:"members"`
+		Collaborators json.RawMessage `json:"collaborators"`
+		PlanGate      json.RawMessage `json:"plan_gate"`
 	}{workstream: (*workstream)(ws)}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -153,6 +156,14 @@ func (ws *Workstream) UnmarshalJSON(data []byte) error {
 		}
 		if err := json.Unmarshal(wire.Members, &ws.Members); err != nil {
 			return &memberDecodeError{ws.Name, "expected a list of identities"}
+		}
+	}
+	if wire.Collaborators != nil {
+		if !utf8.Valid(wire.Collaborators) {
+			return &collaboratorDecodeError{ws.Name, "identities must be valid UTF-8"}
+		}
+		if err := json.Unmarshal(wire.Collaborators, &ws.Collaborators); err != nil {
+			return &collaboratorDecodeError{ws.Name, "expected a list of identities"}
 		}
 	}
 	if wire.PlanGate != nil {
@@ -495,6 +506,16 @@ func (defaults *WorkstreamDefaults) check(issues *validation.Issues) {
 }
 
 func (cfg Config) Check(data []byte, issues *validation.Issues) {
+	if cfg.WorkstreamCreation != "" && cfg.WorkstreamCreation != "anyone" && cfg.WorkstreamCreation != "operators" {
+		if issues.Add("workstream_creation", fmt.Errorf("workstream_creation must be anyone or operators")) {
+			return
+		}
+	}
+	cfg.CheckCollaborators(issues)
+	if issues.Stopped() {
+		return
+	}
+
 	if len(cfg.Forks) > 50 && issues.Add("forks", fmt.Errorf("forks: at most 50 entries are allowed")) {
 		return
 	}
@@ -827,5 +848,51 @@ func (cfg *Config) ResolveActorsWith(fallback string, issues *validation.Issues)
 	}
 	if cfg.TeamNotify != nil {
 		resolve(&cfg.TeamNotify.Schedule)
+	}
+}
+
+// ServiceActors matches the identities reserved by engine startup, including actor defaults.
+func (cfg Config) ServiceActors() map[string]bool {
+	actors := map[string]bool{}
+	reserve := func(actor string) {
+		if actor == "" {
+			actor = cfg.Actor
+		}
+		if actor != "" {
+			actors[actor] = true
+		}
+	}
+	reserve(cfg.Actor)
+	for _, actor := range cfg.IntakeActors() {
+		reserve(actor)
+	}
+	for _, command := range cfg.Commands {
+		reserve(command.Actor)
+	}
+	for _, ws := range cfg.Workstreams {
+		for _, dispatcher := range ws.Dispatch {
+			reserve(dispatcher.Actor)
+		}
+	}
+	return actors
+}
+
+func (cfg Config) CheckCollaborators(issues *validation.Issues) {
+	reserved := cfg.ServiceActors()
+	for _, ws := range cfg.Workstreams {
+		if ws.RunAs != nil && *ws.RunAs != "" {
+			reserved[*ws.RunAs] = true
+		}
+	}
+	for index, ws := range cfg.Workstreams {
+		seen := map[string]bool{}
+		for entry, actor := range ws.Collaborators {
+			if !flow.ValidMember(actor) || seen[actor] || reserved[actor] {
+				if issues.Add(validation.Path("workstreams", index, "collaborators", entry), fmt.Errorf("workstream %d collaborators: invalid, duplicate or reserved collaborator identity", index+1), "invalid, duplicate or reserved collaborator identity") {
+					return
+				}
+			}
+			seen[actor] = true
+		}
 	}
 }

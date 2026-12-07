@@ -583,3 +583,76 @@ func TestMergeReadinessConfirmsEvaluatedHoldBeforePosting(t *testing.T) {
 		}
 	}
 }
+
+func TestCriteriaSyncRoundBoardAcknowledgment(t *testing.T) {
+	for _, outcome := range []string{"events", "duplicate", "empty", "conflict", "error"} {
+		t.Run(outcome, func(t *testing.T) {
+			// The round began before revision 2. A fresh read must sync both
+			// revisions, then expose acknowledgments to later poll decisions.
+			pending := func(rev int64) flow.PendingCriteriaSync {
+				return flow.PendingCriteriaSync{CriteriaChange: flow.CriteriaChange{Revision: rev, Criteria: []string{"current"}}, Repo: "acme/app", Number: 1}
+			}
+			sl := flow.Slice{ID: "I1.1", Status: flow.SliceInReview, PR: &flow.PR{Repo: "acme/app", Number: 1}, Adopted: &flow.AdoptedPR{Repo: "acme/app", Number: 1}, CriteriaMetadata: flow.CriteriaMetadata{CriteriaRevision: 1}, PendingCriteriaSync: []flow.PendingCriteriaSync{pending(1)}}
+			current := sl
+			current.CriteriaRevision = 2
+			current.PendingCriteriaSync = []flow.PendingCriteriaSync{pending(1), pending(2)}
+			reviews := &cacheReviews{activity: Activity{Viewer: "bot"}}
+			for _, rev := range []int64{1, 2} {
+				reviews.activity.Conversation = append(reviews.activity.Conversation, Comment{ID: fmt.Sprint(rev), Author: Author{Login: "bot"}, Body: "\n\n" + criteriaRevisionMarker(sl.ID, rev)})
+			}
+			boards, posts := 0, 0
+			poller := Poller{Reviews: reviews, Client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: roundTransport(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				if r.Method == http.MethodGet {
+					boards++
+					_ = json.NewEncoder(rec).Encode(api.Board{Slices: []flow.Slice{current}})
+				} else {
+					if r.URL.Path != "/v1/github/criteria-synced" {
+						t.Fatalf("unexpected POST %s", r.URL.Path)
+					}
+					posts++
+					var req flow.CriteriaPRSyncedRequest
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Revision != int64(posts) {
+						t.Fatal("incorrect revision acknowledged", req, err)
+					}
+					result := flow.Result{}
+					switch outcome {
+					case "events":
+						result.Events = []flow.Event{{Type: flow.EvCriteriaPRSynced}}
+					case "duplicate":
+						result.Duplicate = true
+					case "conflict":
+						rec.WriteHeader(http.StatusConflict)
+					case "error":
+						rec.WriteHeader(http.StatusServiceUnavailable)
+					}
+					if outcome != "conflict" && outcome != "error" {
+						current.PendingCriteriaSync = current.PendingCriteriaSync[1:]
+					}
+					_ = json.NewEncoder(rec).Encode(result)
+				}
+				return rec.Result(), nil
+			})}}}
+			res := poller.newPollResult()
+			res.round = roundBoard{board: api.Board{Slices: []flow.Slice{sl}}}
+			synced := poller.syncCriteria(t.Context(), sl, &Snapshot{Repo: "acme/app", Number: 1, State: PROpen}, &ActivityRead{}, &res)
+			failed := outcome == "conflict" || outcome == "error"
+			if failed {
+				if !res.round.stale || posts != 1 || len(res.Errors) != 1 {
+					t.Fatal("uncertain acknowledgment left a usable cache", res, posts)
+				}
+			} else if res.round.stale || posts != 2 || len(synced.PendingCriteriaSync) != 0 || synced.CriteriaRevision != 2 {
+				t.Fatal("successful sync did not refresh criteria", synced, res, posts)
+			}
+			before := boards
+			cached, err := poller.cachedSlice(t.Context(), &res, sl.ID)
+			wantBoards := before
+			if failed {
+				wantBoards++
+			}
+			if err != nil || boards != wantBoards || cached.CriteriaRevision != 2 || len(cached.PendingCriteriaSync) != len(current.PendingCriteriaSync) || reviews.effects != 0 {
+				t.Fatal("later poll decision used stale criteria or reposted notice", cached, err, boards, wantBoards, reviews.effects)
+			}
+		})
+	}
+}

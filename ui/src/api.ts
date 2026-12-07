@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { boardChanges, type Stage } from './derive';
 import { emptyEvents, readEvents, type EventState } from './events';
+import { autoSignInSuppressed, boardPost, requestID, suppressAutoSignIn, verificationLink } from './session';
 
 export { stages } from './derive';
 type Counts = Record<Lowercase<Stage>, number>;
 export type Gate = { approval?: string; human_from_tier?: number };
 export type Member = { actor: string; file: boolean; runtime: boolean; active: boolean; reason: string };
-export type Workstream = { name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
+export type Workstream = { archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
 export type UnroutablePR = { pr: string; head: string; base: string; reason: string };
 export type TeamNotifyUnroutable = { count: number; prs: UnroutablePR[]; next?: { repo: string; number: number }; exhausted: boolean };
 export type Loop = { workstream?: string; kind: string; target?: string; stage?: string; state: string;
@@ -26,7 +27,16 @@ export type ReleaseWait = { kind: string; run_id?: string; runner?: string; flag
 type ProposedSlice = { title: string; repo?: string; notes?: string; criteria?: string[]; approvers?: string[]; after?: number[]; after_items?: string[]; replaces?: number };
 export type PlanDecision = { question: string; options?: string[]; assumed: string; affects?: number[] };
 export type DecisionAnswer = { question: string; assumed: string; answer: string; answered_by: string; answered_at: string; affects?: number[] };
-export type Item = {
+export type CriteriaChange = {
+  target: Subject; previous_criteria: string[] | null; criteria: string[] | null;
+  previous_revision: number; revision: number; actor: string; reason: string; origin: string;
+  event_id?: string; at: string;
+};
+export type CriteriaMetadata = {
+  criteria_revision?: number; criteria_revised_by?: string; criteria_revised_at?: string;
+  criteria_revised_reason?: string; criteria_history?: CriteriaChange[] | null;
+};
+export type Item = CriteriaMetadata & {
   id: string; workstream: string; ref: string; title: string; owner: string;
   status: string; intent?: string; details?: string; rank: number; front?: boolean; holds_release?: boolean;
   labels?: string[]; assignment?: { runner: string; by?: string; at?: string }; claimed_by?: string; approver?: string;
@@ -41,6 +51,7 @@ export type Item = {
   earlier_work?: boolean; prs_complete?: boolean; pr_check?: number;
   pr_observed?: { ref: string; state: string; updated_at: string }[];
   release_signoff?: string; criteria?: string[]; last_plan_run_id?: string; release_attempts?: number;
+  dropped_slices?: string[];
   release_wait?: ReleaseWait;
   last_release?: { outcome: string; reason?: string; summary?: string; evidence?: string };
 };
@@ -50,7 +61,9 @@ export type ReviewHold = {
   repo: string; number: number; head: string; kind: 'threads' | 'pending' | 'unknown'; reason: string;
   threads?: HeldThread[]; threads_current: boolean; since: string; threads_since?: string;
 };
-export type Slice = {
+export type Slice = CriteriaMetadata & {
+  criteria?: string[] | null; criteria_pr_body_synced_rev?: number;
+  pending_criteria_sync?: (CriteriaChange & { repo: string; number: number })[] | null;
   id: string; item_id: string; title: string; status: string; holds_execute?: boolean;
   rework?: boolean; rework_reason?: string; stalled_at?: string; merge_ask?: Ask; merge_hold?: MergeHold;
   last_review_ask_id?: string; review_asks?: Ask[]; review_ask_head?: string;
@@ -58,12 +71,13 @@ export type Slice = {
   pr?: PR; adopted?: { repo: string; number: number }; repo?: string; workstream?: string; approvers?: string[]; holds_review?: boolean;
   waits_on?: string[]; waits_on_items?: string[]; hold_asks?: Ask[]; last_run_id?: string;
   item_dependencies?: ItemDependency[]; amend_hold?: boolean;
+  dropped_by?: string; dropped_at?: string; dropped_reason?: string;
   review_hold?: ReviewHold;
 };
 export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;
   started_at?: string; last_note?: string };
 export type Subject = { kind: string; id: string };
-export type Ask = { id: string; owner: string; question: string; subject: Subject; ask?: string; raised_at?: string };
+export type Ask = { criteria_revision?: number; current_criteria_revision?: number; criteria_out_of_date?: boolean; id: string; owner: string; question: string; subject: Subject; ask?: string; raised_at?: string };
 export type Proposal = { source: string; hand_proposer?: string; revision: number };
 export type ReviewReadPart = {
   part: string; complete: boolean; read?: number; total?: number; threads?: number; reason?: string; observed_at: string;
@@ -86,8 +100,11 @@ export type PendingAction = {
   target?: { question: string; slices?: { title: string; repo: string; criteria?: string[]; notes?: string; approvers?: string[]; after?: number[]; after_items?: string[] }[]; decisions?: PlanDecision[] };
 };
 type SignInReason = 'expired' | 'revoked' | 'signed-out';
-type Auth = { state: 'none' } | { state: 'anonymous'; browserSessions: boolean } |
-  { state: 'sign-in-required'; browserSessions: boolean; reason?: SignInReason } |
+// BoardSignIn is how the Sign in button works; undefined means /v1/auth/config has not been read yet.
+export type BoardSignIn = 'device' | 'redirect';
+type SignInMode = { browserSessions: boolean; boardSignIn?: BoardSignIn; boardAutoSignIn: boolean };
+type Auth = { state: 'none' } | ({ state: 'anonymous' } & SignInMode) |
+  ({ state: 'sign-in-required'; reason?: SignInReason } & SignInMode) |
   { state: 'signed-in'; actor: string } | { state: 'session'; actor: string; expires: string };
 type Snapshot = { board: Board; updated: Date; now: number; events: EventState; changes: Set<string>; previous?: Date };
 type Controls = {
@@ -95,6 +112,7 @@ type Controls = {
   resume: (next: Session | 'signed-out') => void;
   requireSignIn: (reason?: SignInReason) => void;
   checkSession: () => Promise<void>;
+  ensureConfig: () => Promise<BoardSignIn | undefined>;
 };
 
 export function useBoard() {
@@ -114,20 +132,39 @@ export function useBoard() {
     let first = true;
     let signedOut = false;
     let configRead = false;
+    let configFlight: Promise<BoardSignIn | undefined> | undefined;
     let browserSessions = false;
+    let boardSignIn: BoardSignIn | undefined;
+    let boardAutoSignIn = false;
     let session: Session | undefined;
     let expiry: number | undefined;
     let skew = 0;
     const get = (path: string) => fetch(path, {
       cache: 'no-store', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15000)]),
     });
-    async function readConfig() {
-      if (browserSessions || configRead) return;
-      configRead = true;
-      try {
-        const config = await get('/v1/auth/config');
-        if (config.ok) browserSessions = (await config.json()).browser_sessions === true;
-      } catch {}
+    const mode = () => ({ browserSessions, boardSignIn, boardAutoSignIn });
+    // readConfig reads /v1/auth/config once it succeeds. Concurrent callers share one request, and a failed
+    // read leaves the mode unknown so the next caller retries. It runs whether or not polling is paused.
+    function readConfig(): Promise<BoardSignIn | undefined> {
+      if (configRead) return Promise.resolve(boardSignIn);
+      configFlight ??= (async () => {
+        try {
+          const config = await get('/v1/auth/config');
+          if (config.status !== 200) return undefined;
+          const body = await config.json();
+          browserSessions = body?.browser_sessions === true;
+          boardSignIn = body?.board_sign_in === 'redirect' ? 'redirect' : browserSessions ? 'device' : undefined;
+          boardAutoSignIn = boardSignIn === 'redirect' && body?.board_auto_sign_in === true;
+          configRead = true;
+          if (!stop.signal.aborted) setAuth(prev => prev.state === 'anonymous' || prev.state === 'sign-in-required' ? { ...prev, ...mode() } : prev);
+          return boardSignIn;
+        } catch {
+          return undefined;
+        } finally {
+          configFlight = undefined;
+        }
+      })();
+      return configFlight;
     }
     function requireSignIn(reason?: SignInReason) {
       if (stop.signal.aborted) return;
@@ -135,7 +172,33 @@ export function useBoard() {
       paused = true;
       session = undefined;
       window.clearTimeout(expiry);
-      setAuth({ state: 'sign-in-required', browserSessions, reason });
+      // Only the end of a session suppresses silent sign-in for the tab. A plain signed-out landing that reaches
+      // the sign-in-required view (reason undefined) leaves the flag alone, so a later load can still try. If the
+      // write does not stick, a later load's own write cannot stick either, and signInSilently then never posts.
+      if (reason) suppressAutoSignIn();
+      setAuth({ state: 'sign-in-required', ...mode(), reason });
+      void readConfig();
+    }
+    // signInSilently tries prompt=none sign-in once per page load. It writes the tab flag before posting and posts
+    // only when the flag reads back as set, so whatever happens next this tab never tries again and a tab that
+    // cannot store the flag never tries at all. It returns true only when the page is navigating away.
+    async function signInSilently(stale: () => boolean) {
+      if (!browserSessions || boardSignIn !== 'redirect' || !boardAutoSignIn || signedOut || autoSignInSuppressed()) return false;
+      if (!suppressAutoSignIn()) return false;
+      try {
+        const response = await boardPost('/v1/session/start',
+          JSON.stringify({ return_to: location.pathname + location.search, silent: true }), requestID(), stop.signal);
+        if (response.status !== 200 || stale()) return false;
+        const body = await response.json();
+        const target = verificationLink(typeof body?.authorization_url === 'string' ? body.authorization_url : undefined);
+        if (!target || stale()) return false;
+        generation++;
+        paused = true;
+        window.location.replace(target);
+        return true;
+      } catch {
+        return false;
+      }
     }
     function scheduleExpiry() {
       window.clearTimeout(expiry);
@@ -164,7 +227,9 @@ export function useBoard() {
       if (next === 'signed-out') {
         session = undefined;
         window.clearTimeout(expiry);
-        setAuth({ state: 'sign-in-required', browserSessions, reason: 'signed-out' });
+        suppressAutoSignIn();
+        setAuth({ state: 'sign-in-required', ...mode(), reason: 'signed-out' });
+        void readConfig();
       } else enterSession(next);
       void refresh(true);
     }
@@ -219,6 +284,7 @@ export function useBoard() {
               await readConfig();
               if (stale()) return;
               if (session) return requireSignIn('expired');
+              if (await signInSilently(stale) || stale()) return;
             } else if (response.status === 403) {
               if (session) return requireSignIn('revoked');
               const retry = await get('/v1/whoami');
@@ -246,7 +312,7 @@ export function useBoard() {
         board.slices ??= [];
         board.items ??= [];
         board.workstreams ??= [];
-        if (whoamiUnauthorized) setAuth({ state: 'anonymous', browserSessions });
+        if (whoamiUnauthorized) setAuth({ state: 'anonymous', ...mode() });
         const nextEvents = await readEvents(board, current?.events ?? emptyEvents(), async (after, limit) => {
           if (stale()) throw new Error('Board refresh superseded.');
           const feed = await get(`/v1/events?after=${after}&limit=${limit}`);
@@ -274,7 +340,7 @@ export function useBoard() {
       setHidden(document.hidden);
       void refresh();
     }
-    controls.current = { refresh, resume, requireSignIn, checkSession };
+    controls.current = { refresh, resume, requireSignIn, checkSession, ensureConfig: readConfig };
     const interval = window.setInterval(() => void refresh(), 5000);
     document.addEventListener('visibilitychange', onVisibility);
     void refresh();

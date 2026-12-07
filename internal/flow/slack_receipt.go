@@ -54,7 +54,7 @@ func decodeSlackReceipt[Payload SlackAskMessage | SlackDigestSent](data json.Raw
 func slackPayloadMatches[Payload SlackAskMessage | SlackDigestSent](actual, expected json.RawMessage) bool {
 	got, err := decodeSlackReceipt[Payload](actual)
 	want, expectedErr := decodeSlackReceipt[Payload](expected)
-	return err == nil && expectedErr == nil && got == want
+	return err == nil && expectedErr == nil && reflect.DeepEqual(got, want)
 }
 
 func sameSlackReceipt(actual, expected Event) bool {
@@ -80,6 +80,9 @@ func sameSlackAppend(actual, expected Event) bool {
 }
 
 func (e *Engine) reconcileSlackReceipt(ctx context.Context) error {
+	if err := e.reconcileSlackApprovals(ctx); err != nil {
+		return err
+	}
 	expected := e.uncertainSlackReceipt
 	if expected == nil {
 		return nil
