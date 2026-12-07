@@ -1,0 +1,185 @@
+package cli_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/cli"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/instance"
+)
+
+func TestRepoRenameStoredLoopsRestart(t *testing.T) {
+	for _, mode := range []string{"repo", "project", "comment", "project-comment"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("EXAMPLE_RENAME_FIXTURES", dir)
+			t.Setenv("EXAMPLE_FIXTURES", dir)
+			t.Setenv("METRONOME_TEST_HELPER", "1")
+			t.Setenv("GORACE", "atexit_sleep_ms=0")
+			write := func(name, body string, mode os.FileMode) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Real built-in provider children run against an isolated GitHub CLI fixture.
+			write("gh", `#!/bin/sh
+case "$*" in
+ *closedByPullRequestsReferences*) printf '%s' '{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}';;
+ *ProjectV2ItemFieldNumberValue*) cat "$EXAMPLE_RENAME_FIXTURES/ranks";;
+ *updateProjectV2ItemFieldValue*) printf '%s' '{"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"PV1"}}}}';;
+ *ProjectV2SingleSelectField*) cat "$EXAMPLE_RENAME_FIXTURES/project";;
+ *'/comments'*) printf '[]';;
+ *'issues?'*) cat "$EXAMPLE_RENAME_FIXTURES/issues";;
+ *) printf '{}';;
+esac
+`, 0700)
+			fixtures := func(repo string) {
+				write("issues", `[{"number":1,"title":"Example","body":"Example work","state":"open","labels":[{"name":"metronome"}],"comments":0}]`, 0600)
+				write("ranks", `{"data":{"repositoryOwner":{"projectV2":{"field":{"__typename":"ProjectV2Field","dataType":"NUMBER"},"items":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}`, 0600)
+				write("project", `{"data":{"repositoryOwner":{"projectV2":{"id":"P1","field":{"__typename":"ProjectV2SingleSelectField","id":"F1","options":[{"id":"r","name":"Ready"},{"id":"p","name":"In progress"},{"id":"v","name":"In review"},{"id":"d","name":"Done"}]},"items":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"PV1","content":{"__typename":"Issue","number":1,"state":"OPEN","repository":{"nameWithOwner":"`+repo+`"},"labels":{"nodes":[{"name":"metronome"}]},"assignees":{"nodes":[]}},"fieldValueByName":{"name":"Ready"}}]}}}}}`, 0600)
+			}
+			fixtures("acme/app")
+			profile := instance.Connector{Name: "issues", Kind: "github", Instance: "hosted", Assignee: "team", ClaimLogin: "team", Publish: true, Repos: []string{"acme/app"}, GitHubOwner: "acme", Projects: []string{"acme/3"}}
+			data := map[string]any{"version": 1, "actor": "operator", "operators": []string{"operator"}, "connectors": []instance.Connector{profile}, "workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}}}
+			db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+			deps := cli.Deps{Self: []string{os.Args[0], "paired-metronome"}}
+			client, log, stop := startStoredLoopService(t, db, config, data, deps)
+			client.Actor = "operator"
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Log(log.String())
+				}
+			})
+			args := []string{"source", "add", "default", "incoming", "--command", "issues", "--every", "1h", "--param", "repo=acme/app", "--param", "owner=owner"}
+			paired := mode != "repo"
+			if strings.Contains(mode, "project") {
+				args = append(args, "--param", "project=acme/3", "--param", "rank_field=Rank")
+			}
+			if strings.Contains(mode, "comment") {
+				args = append(args, "--param", "comment_claims=write")
+			}
+			runLoopCLI(t, client, 0, args...)
+			board := func() api.Board {
+				t.Helper()
+				var b api.Board
+				if err := client.Get(t.Context(), "/v1/board", &b); err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			wantLoops := 1
+			if paired {
+				wantLoops = 2
+			}
+			healthy := func() bool {
+				b := board()
+				if len(b.Loops) != wantLoops || len(b.Items) != 1 {
+					return false
+				}
+				for _, loop := range b.Loops {
+					if loop.State != "healthy" {
+						return false
+					}
+				}
+				return true
+			}
+			waitFor(t, healthy)
+			before := board()
+			// Leave a transition for the restarted paired publisher to process.
+			if err := client.Post(t.Context(), "/v1/plan/start", "", api.PlanStartRequest{Workstream: "default", ItemID: "I1"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := client.Post(t.Context(), "/v1/repos/rename", "transfer", api.RepoRenameRequest{From: "acme/app", To: "beta/newapp"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool {
+				b := board()
+				if len(b.Loops) != wantLoops {
+					return false
+				}
+				for _, loop := range b.Loops {
+					if loop.State != "stopped" || !strings.Contains(loop.LastError, "not allowed") {
+						return false
+					}
+				}
+				return true
+			})
+			disabled := board()
+			for _, loop := range disabled.Loops {
+				if loop.Revision <= before.Loops[0].Revision {
+					t.Fatal("rename did not replace revision", loop)
+				}
+			}
+			if disabled.Items[0].ID != before.Items[0].ID || disabled.Items[0].Ref != "beta/newapp#1" {
+				t.Fatal(disabled.Items)
+			}
+			stop()
+			priorRounds, err := os.ReadFile(filepath.Join(dir, "rounds"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Updating the operator's configuration requires a service restart.
+			profile.Repos = []string{"beta/newapp"}
+			profile.GitHubOwner = "beta"
+			data["connectors"] = []instance.Connector{profile}
+			fixtures("beta/newapp")
+			client, log, stop = startStoredLoopService(t, db, config, data, deps)
+			client.Actor = "operator"
+			waitFor(t, healthy)
+			after := board()
+			if after.Items[0].ID != before.Items[0].ID || after.Items[0].Ref != "beta/newapp#1" {
+				t.Fatal(after.Items, log.String())
+			}
+			var sources []api.SourceView
+			if err := client.Get(t.Context(), "/v1/workstreams/default/sources", &sources); err != nil || len(sources) != 1 || sources[0].Params["repo"] != "beta/newapp" || sources[0].Revision != disabled.Loops[0].Revision {
+				t.Fatal(sources, err)
+			}
+			var events []flow.Event
+			if err := client.Get(t.Context(), "/v1/events", &events); err != nil {
+				t.Fatal(err)
+			}
+			added := 0
+			for _, ev := range events {
+				if ev.Type == flow.EvItemAdded {
+					added++
+				}
+			}
+			if added != 1 {
+				b, _ := json.Marshal(events)
+				t.Fatal("duplicate intake after restart", string(b))
+			}
+			stop()
+			rounds, err := os.ReadFile(filepath.Join(dir, "rounds"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kinds := map[string]bool{}
+			for _, line := range bytes.Split(bytes.TrimSpace(rounds[len(priorRounds):]), []byte("\n")) {
+				var round connectorRound
+				if err := json.Unmarshal(line, &round); err != nil {
+					t.Fatal(err)
+				}
+				if round.Target != "beta/newapp" {
+					t.Fatal("child used old repository", round)
+				}
+				kinds[round.Kind] = true
+				for _, it := range round.Snapshot {
+					if it.Ref != "beta/newapp#1" {
+						t.Fatal("old snapshot ref", it)
+					}
+				}
+			}
+			if !kinds["issues"] || paired && !kinds["publish"] {
+				t.Fatal("destination child did not run", kinds, log.String())
+			}
+		})
+	}
+}
