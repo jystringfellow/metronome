@@ -173,7 +173,7 @@ func TestSlackAskOwnerSpansKeepFirstMoveAfterClose(t *testing.T) {
 	h.ok(h.eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Question", ""))
 	first := h.eng.SlackAsks()[0]
 	h.ok(h.eng.SetOwner(ctx, "pat", "", "I1", "pat"))
-	if spans := h.eng.SlackAsks(); len(spans) != 1 || spans[0] != first {
+	if spans := h.eng.SlackAsks(); len(spans) != 1 || !spans[0].Equal(first) {
 		t.Fatal("a no-op owner change started a new span")
 	}
 	move := h.ok(h.eng.SetOwner(ctx, "pat", "", "I1", "sam"))

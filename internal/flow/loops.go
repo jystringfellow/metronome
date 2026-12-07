@@ -336,6 +336,10 @@ func (e *Engine) canManage(ws *Workstream, actor string) bool {
 func (e *Engine) BoardActor(actor string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.boardActorLocked(actor)
+}
+
+func (e *Engine) boardActorLocked(actor string) bool {
 	if slices.Contains(e.cfg.Operators, actor) {
 		return true
 	}

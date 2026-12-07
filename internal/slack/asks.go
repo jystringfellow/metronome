@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/instance"
 )
 
@@ -55,6 +56,7 @@ func (counts AskCounts) String() string {
 var askEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "`", "｀", "*", "＊", "_", "＿", "~", "～")
 
 func askText(text string, limit int) string {
+	text = flow.RedactRunTokens(githubapp.Redact(text))
 	text = strings.Join(strings.Fields(strings.Map(func(char rune) rune {
 		if unicode.IsControl(char) || unicode.Is(unicode.Cf, char) {
 			return ' '
@@ -69,6 +71,9 @@ func askText(text string, limit int) string {
 }
 
 func askMessage(board *url.URL, ask flow.SlackAsk) string {
+	if ask.Action == "approve" && ask.Op == flow.SlackAskPost {
+		return approvalMessage(board, ask)
+	}
 	flag := askText(ask.FlagID, 80)
 	if ask.Op == flow.SlackAskMove {
 		if ask.NextOwner == "" {
@@ -160,21 +165,30 @@ func (sender *AskSender) awaitingPost(ask flow.SlackAsk) bool {
 	return !pending
 }
 
-func (sender *AskSender) write(ctx, phaseCtx context.Context, eng *flow.Engine, board *url.URL, ask flow.SlackAsk, coords flow.SlackAskCoordinates, counts *AskCounts) {
+func (sender *AskSender) write(ctx, phaseCtx context.Context, eng *flow.Engine, board *url.URL, ask flow.SlackAsk, coords flow.SlackAskCoordinates, recipient string, counts *AskCounts) {
 	key := askKey(ask)
 	if !sender.canWrite(key) {
 		return
 	}
-	if latest, ok := eng.SlackAsk(ask.SlackAskSpan); !ok || latest != ask || phaseCtx.Err() != nil {
+	if latest, ok := eng.SlackAsk(ask.SlackAskSpan); !ok || !latest.Equal(ask) || phaseCtx.Err() != nil {
 		return
 	}
-	ts, err := sender.client.writeDM(ctx, coords.Channel, coords.TS, askMessage(board, ask), "")
+	buttons := dmButtons{}
+	message := flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: ask.Op, SlackAskCoordinates: coords}
+	if ask.Op == flow.SlackAskPost && ask.Action == "approve" && sender.client.buttons.Load() {
+		buttons = dmButtons{value: fmt.Sprintf("%s:%d", ask.FlagID, ask.OwnedSeq), askApproval: true}
+		tier := ask.Tier
+		message.Tier = &tier
+		message.Recipient, message.Action, message.PlanRevision, message.AmendRevision = recipient, ask.Action, ask.PlanRevision, ask.AmendRevision
+	}
+	ts, err := sender.client.writeDM(ctx, coords.Channel, coords.TS, askMessage(board, ask), buttons)
 	if err != nil {
 		counts.Failed++
 		return
 	}
 	coords.TS = ts
-	sender.pending[key] = askReceipt{ask: flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: ask.Op, SlackAskCoordinates: coords}}
+	message.SlackAskCoordinates = coords
+	sender.pending[key] = askReceipt{ask: message}
 	if ask.Op == flow.SlackAskPost {
 		counts.Posted++
 	} else {
@@ -239,11 +253,11 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 	}
 	editCtx, endEdit := context.WithTimeout(roundCtx, askPhaseTime)
 	visitAsks(editCtx, edits, &sender.editAt, func(ask flow.SlackAsk) {
-		if latest, ok := eng.SlackAsk(ask.SlackAskSpan); !ok || latest != ask || !sender.canWrite(askKey(ask)) {
+		if latest, ok := eng.SlackAsk(ask.SlackAskSpan); !ok || !latest.Equal(ask) || !sender.canWrite(askKey(ask)) {
 			return
 		}
 		if workspace(editCtx) == ask.Post.Team {
-			sender.write(ctx, editCtx, eng, board, ask, ask.Post, &counts)
+			sender.write(ctx, editCtx, eng, board, ask, ask.Post, "", &counts)
 		}
 	})
 	endEdit()
@@ -253,7 +267,7 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 	checked := make(map[string]askMapping)
 	current := func(ctx context.Context, ask flow.SlackAsk) bool {
 		latest, ok := eng.SlackAsk(ask.SlackAskSpan)
-		return ok && latest == ask && ctx.Err() == nil
+		return ok && latest.Equal(ask) && ctx.Err() == nil
 	}
 	lookupPerson := func(ctx context.Context, person, email string) askMapping {
 		mapping, ok := checked[email]
@@ -308,7 +322,7 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 			counts.Failed++
 			return
 		}
-		sender.write(ctx, postCtx, eng, board, ask, flow.SlackAskCoordinates{Team: team, Channel: channel}, &counts)
+		sender.write(ctx, postCtx, eng, board, ask, flow.SlackAskCoordinates{Team: team, Channel: channel}, mapping.recipient, &counts)
 	})
 	endPost()
 	if team == "" {
@@ -338,4 +352,41 @@ func (sender *AskSender) Deliver(ctx context.Context, eng *flow.Engine, cfg inst
 	maps.DeleteFunc(sender.mapping, func(person string, _ askMapping) bool { return !active[person] })
 	counts.Pending = len(sender.pending)
 	return counts
+}
+
+// Approval disclosures include whole assumptions or an explicit count fallback.
+func approvalMessage(board *url.URL, ask flow.SlackAsk) string {
+	kind, revision := "plan", ask.PlanRevision
+	if ask.AmendRevision > 0 {
+		kind, revision = "amend", ask.AmendRevision
+	}
+	text := fmt.Sprintf("Metronome: %s — %s\nApprove %s revision %d, tier %d, %d slices.", askText(ask.Ref, 60), askText(ask.Title, 60), kind, revision, ask.Tier, ask.SliceCount)
+	if len(ask.Affected) > 0 {
+		text += fmt.Sprintf(" Affected positions: %v.", ask.Affected)
+	}
+	link := *board
+	link.Path = strings.TrimRight(link.Path, "/") + "/items/" + ask.ItemID
+	link.RawPath = strings.TrimRight(board.EscapedPath(), "/") + "/items/" + url.PathEscape(ask.ItemID)
+	suffix := "\nReview on the board."
+	escapedLink := strings.NewReplacer("&", "&amp;", "<", "%3C", ">", "%3E", "|", "%7C").Replace(link.String())
+	if len(escapedLink) < 500 {
+		suffix = "\n<" + escapedLink + "|Open on the board>"
+	}
+	decisions := ""
+	if ask.AmendRevision == 0 {
+		for _, decision := range ask.Decisions {
+			decisions += "\n" + askText(decision.Question, 10000) + ": " + askText(decision.Assumed, 10000)
+		}
+		if len(ask.Decisions) > 0 && len(text)+len(decisions)+len(suffix) > 2799 {
+			decisions = fmt.Sprintf("\nApproving accepts %d assumed decisions — review on the board", len(ask.Decisions))
+		}
+	}
+	// Affected positions are bounded by plan validation, but historical data may be larger.
+	if len(text)+len(decisions)+len(suffix) > 2799 {
+		text = fmt.Sprintf("Approve %s revision %d, tier %d, %d slices.", kind, revision, ask.Tier, ask.SliceCount)
+		if len(ask.Affected) > 0 {
+			text += " Review affected positions on the board."
+		}
+	}
+	return text + decisions + suffix
 }

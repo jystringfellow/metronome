@@ -27,6 +27,7 @@ type DecisionChange struct {
 }
 
 type PlanAmend struct {
+	Flag       string           `json:"-"`
 	Affected   []int            `json:"affected"`
 	Changes    []DecisionChange `json:"changes"`
 	Phase      string           `json:"phase"`
@@ -78,10 +79,11 @@ type amendQueued struct {
 }
 
 type amendConfirmation struct {
-	ItemID   string `json:"item_id"`
-	Revision int64  `json:"revision"`
-	Reason   string `json:"reason,omitempty"`
-	Tier     *int   `json:"tier,omitempty"`
+	*SlackDecisionAudit `json:",omitempty"`
+	ItemID              string `json:"item_id"`
+	Revision            int64  `json:"revision"`
+	Reason              string `json:"reason,omitempty"`
+	Tier                *int   `json:"tier,omitempty"`
 }
 
 type planDecided struct {
@@ -392,6 +394,7 @@ func (s *State) applyAmend(e Event) error {
 		if err := json.Unmarshal(e.Data, &payload); err != nil {
 			return err
 		}
+		it.Amend.Flag = ""
 		it.Amend.Phase, it.Amend.Revision, it.Amend.Patch = "proposed", e.Seq, payload.Slices
 		it.Amend.ProposedBy, it.Amend.Source, it.Amend.Approver, it.Amend.RunID = e.Actor, payload.Source, payload.Approver, payload.RunID
 	case EvAmendApproved:

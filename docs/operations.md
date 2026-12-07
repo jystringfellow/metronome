@@ -36,6 +36,23 @@ delivery or committed changed state, stop the upgraded service and restore a pre
 the pre-upgrade backup) before starting the older binary. Removing
 the loop from configuration does not remove events already written.
 
+`slack_ask_message` approval receipts are also forward-only. Actionable posts add
+`recipient_id`, `action`, `plan_revision` or `amend_revision`, and a presence-aware `tier`
+(including explicit zero). Button removal from an open but ineligible ask records `op: disable`.
+Binaries that predate these fields or operations cannot replay the newer receipts; the previous
+strict field decoder fails startup with `invalid Slack receipt payload fields` after the first
+unsupported actionable post. Disabling Slack does not remove receipts already in the log.
+
+Back up before upgrading and before the first actionable receipt. Rehearse the new receipt and
+rollback boundary on a disposable database copy using the actual older binary. To roll back,
+stop the upgraded service, restore a compatible backup from before the unsupported receipts,
+then start the older binary. This loses all writes after the backup. Verify readiness and board
+state before reopening traffic. Never rewrite receipt events or run both versions against the
+same live log. See [Slack approval recovery](slack.md#decisions-in-slack) for a temporary write
+pause following an uncertain approval. The next write automatically reconciles the stored batch
+and resumes once history can be read and validated; no Slack re-click or restart is required.
+Failed reads or unexpected history keep writes fenced.
+
 An older binary that predates `remote_task_recorded` cannot replay that event, written by resumable
 hosted remote execute, planning, and release dispatchers. To roll back across that event boundary, restore a
 pre-upgrade backup before starting the older binary. A binary that does not support recovery for a stage
