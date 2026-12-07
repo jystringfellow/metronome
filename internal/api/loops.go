@@ -129,6 +129,11 @@ func registerLoopRoutes[S, P any](mux *routeMux, kind string,
 
 func (s *server) registerManagement(mux *routeMux) {
 	eng := s.eng
+	for action, fn := range map[string]func(context.Context, string, string, string) (flow.Result, error){"archive": eng.ArchiveWorkstream, "unarchive": eng.UnarchiveWorkstream} {
+		mux.HandleFunc("POST /v1/workstreams/{name}/"+action, managementCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"))
+		}))
+	}
 	mux.HandleFunc("POST /v1/workstreams/{name}/sources/{loop}/adopt", s.adoptSource)
 	const owners = "/v1/workstreams/{name}/owners"
 	mux.HandleFunc("GET "+owners, managementRead(eng, func(ws *flow.Workstream) OwnersResponse {

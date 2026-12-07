@@ -703,8 +703,10 @@ func TestRestoreHumanApprovalRequiresFreshEvidence(t *testing.T) {
 			h.cfg.ApprovalVerifier = approvalVerifierFunc(func(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
 				calls++
 				switch mode {
-				case "permission error", "missing review":
+				case "permission error":
 					return flow.ApprovalEvidence{}, errors.New(mode)
+				case "missing review":
+					return flow.ApprovalEvidence{}, flow.ErrApprovalDenied
 				case "head race":
 					h.ok(h.eng.PROpened(ctx, "github", "", id, scope.Slice.PR.Repo, scope.Slice.PR.Number, "new-head"))
 				case "policy race":
@@ -728,6 +730,10 @@ func TestRestoreHumanApprovalRequiresFreshEvidence(t *testing.T) {
 			_, err := h.eng.ReworkFixed(ctx(), "github", "", id, pr.Repo, pr.Number, head, "")
 			if mode == "head race" || mode == "policy race" || mode == "rework race" {
 				wantCode(t, err, flow.CodeConflict)
+			} else if mode == "permission error" || mode == "no verifier" {
+				if err == nil {
+					t.Fatal("unavailable evidence must be retried")
+				}
 			} else if err != nil {
 				t.Fatal(err)
 			}
@@ -738,7 +744,7 @@ func TestRestoreHumanApprovalRequiresFreshEvidence(t *testing.T) {
 				}
 			} else if got.Status == flow.SliceApproved || got.PR.ApprovedKind == "human" || got.AutoMergeHold != nil {
 				t.Fatal("stale human approval restored", got)
-			} else if mode == "read only" || mode == "read only listed" || mode == "permission error" || mode == "missing review" || mode == "no verifier" {
+			} else if mode == "read only" || mode == "read only listed" || mode == "missing review" {
 				if got.Status != flow.SliceInReview || !got.PR.ChecksGreen {
 					t.Fatal("green rerun did not return to review", got)
 				}
@@ -904,6 +910,57 @@ func TestAutoMergeHoldRestoresOnlyCurrentReviewHolderAfterReapproval(t *testing.
 				t.Fatal("merge leaked Review", h.usage())
 			}
 			identicalReplay(h, first)
+		})
+	}
+}
+
+func TestDropSliceCancelsAutoMergeHoldsAndRechecksSurvivors(t *testing.T) {
+	for _, mode := range []string{"last slice", "sibling", "foreign sibling"} {
+		t.Run(mode, func(t *testing.T) {
+			var h *harness
+			var id string
+			if mode == "last slice" {
+				h, id = autoHoldHarness(t)
+			} else {
+				setup := "human"
+				if mode == "foreign sibling" {
+					setup = "multiple repos"
+				}
+				h, id = approvedHoldSiblings(t, setup, approvalVerifierFunc(verifiedApproval))
+			}
+			readyHold(h, id)
+			if mode == "sibling" {
+				readyHold(h, "I1.2")
+			}
+			if mode != "foreign sibling" && projected(h, id).AutoMergeHold == nil {
+				t.Fatal("missing initial hold")
+			}
+			drop := id
+			if mode != "last slice" {
+				drop = "I1.2"
+			}
+			h.ok(h.eng.DropSlice(ctx(), "pat", "drop", drop, "Refile remaining work"))
+			for _, sid := range h.item("I1").Slices {
+				sl := projected(h, sid)
+				if sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil {
+					t.Fatal("drop retained a hold", sl)
+				}
+			}
+			identicalReplay(h, id)
+			h.eng = h.reload()
+			readyHold(h, id)
+			if mode == "last slice" {
+				sl := projected(h, id)
+				if sl.Status != flow.SliceDropped || sl.AutoMergeHold != nil || sl.HoldsReview || h.item("I1").Status != flow.ItemDropped {
+					t.Fatal(sl)
+				}
+				return
+			}
+			sl := projected(h, id)
+			if sl.AutoMergeHold == nil || len(sl.AutoMergeHold.Approvals) != 1 || sl.AutoMergeHold.Approvals[0].SliceID != id {
+				t.Fatal("survivor did not re-enter hold independently", sl)
+			}
+			identicalReplay(h, id)
 		})
 	}
 }

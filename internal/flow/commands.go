@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -61,6 +62,9 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 	if !ValidActor(actor) {
 		return Result{}, fail(CodeInvalid, "invalid owner actor")
 	}
+	if err := archivedConflict(e.state.Workstreams[name]); err != nil {
+		return Result{}, err
+	}
 	scope := name
 	if !e.canManage(e.state.Workstreams[name], actor) {
 		scope = ""
@@ -115,15 +119,20 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 		if ws == nil {
 			return errUnknown("workstream", workstream)
 		}
+		if err := archivedConflict(ws); err != nil {
+			return err
+		}
 		byRef := map[string]*Item{}
 		for _, it := range d.s.Items {
-			byRef[it.Ref] = it
+			if d.s.itemByRef(it.Ref) == it {
+				byRef[it.Ref] = it
+			}
 		}
 		items, err := normaliseBacklog(items)
 		if err != nil {
 			return err
 		}
-		items, err = d.prepareDependencies(workstream, "", items, false)
+		items, err = d.prepareDependencies(workstream, "", items, false, nil)
 		if err != nil {
 			return err
 		}
@@ -286,9 +295,17 @@ func (e *Engine) IntakeBacklog(ctx context.Context, actor, requestID, workstream
 }
 
 func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream, source string, items []BacklogItem) (Result, error) {
+	return e.IntakeSourceWithIgnored(ctx, actor, requestID, workstream, source, items, nil)
+}
+
+// IntakeSourceWithIgnored reconciles a source while retaining deliberately excluded refs.
+func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, workstream, source string, items []BacklogItem, ignoredRefs []string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
+	if err := archivedConflict(e.state.Workstreams[workstream]); err != nil {
 		return Result{}, err
 	}
 	if source != "" {
@@ -317,7 +334,14 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 		if err != nil {
 			return err
 		}
-		items, err = d.prepareDependencies(workstream, source, items, true)
+		if err := ValidateIgnoredRefs(items, ignoredRefs); err != nil {
+			return err
+		}
+		ignored := map[string]bool{}
+		for _, ref := range ignoredRefs {
+			ignored[ref] = true
+		}
+		items, err = d.prepareDependencies(workstream, source, items, true, ignored)
 		if err != nil {
 			return err
 		}
@@ -325,6 +349,9 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 		target := d.s.sourceTarget(workstream, source)
 		var existing []*Item
 		for _, it := range d.s.Items {
+			if d.s.itemByRef(it.Ref) != it {
+				continue
+			}
 			known[it.Ref] = it
 			if it.Workstream == workstream && it.Source == source && it.SourceTarget == target {
 				existing = append(existing, it)
@@ -334,9 +361,16 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 		ready := d.s.StageUsage(workstream).Ready
 		for _, it := range existing {
 			rank := positions[it.Ref]
+			if rank == 0 && ignored[it.Ref] {
+				continue
+			}
 			var bi BacklogItem
 			if rank != 0 {
 				bi = items[rank-1]
+				if it.CriteriaRevision > 0 && !slices.Equal(it.Criteria, bi.Criteria) {
+					d.note("%s (%s): source criteria diverge from owner revision %d; kept revised criteria", it.Ref, it.ID, it.CriteriaRevision)
+					bi.Criteria = slices.Clone(it.Criteria)
+				}
 				d.notePRDifferences(it, bi)
 				if it.Status != ItemDone && it.Status != ItemDropped && !bi.OwnerDefaulted && bi.Owner != it.SourceOwner {
 					switch {
@@ -947,6 +981,10 @@ func (e *Engine) DropPlanExpected(ctx context.Context, actor, requestID, itemID 
 
 func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject Subject, ask AskType, question, owner string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		stream, _ := d.s.waitSubject(subject)
+		if err := archivedConflict(d.s.Workstreams[stream]); err != nil {
+			return err
+		}
 		if !ask.Valid() {
 			return fail(CodeInvalid, "unknown ask type %q", ask)
 		}
@@ -968,6 +1006,9 @@ func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject
 			sl := d.s.Slices[subject.ID]
 			if sl == nil {
 				return errUnknown("slice", subject.ID)
+			}
+			if sl.Status == SliceDropped {
+				return fail(CodeConflict, "slice %s was dropped", sl.ID)
 			}
 			if sl.Status == SliceRunning {
 				return fail(CodeConflict, "slice %s has a run; flag it through run %s", sl.ID, sl.RunID)
@@ -1180,6 +1221,11 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 		runID := d.nextRunID()
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(d.s.Items[chosen.ItemID])
 		d.closePlanGateNotice(d.s.Items[chosen.ItemID], "a slice was claimed; the plan can no longer be sent back")
+		var reviewSettings *ReviewSettings
+		if chosen.liveReviewEligible() {
+			settings := d.s.liveReviewSettings(chosen)
+			reviewSettings = &settings
+		}
 		pushRepo := chosen.PushRepo
 		if pushRepo == "" {
 			pushRepo = d.cfg.Forks[strings.ToLower(chosen.Repo)]
@@ -1188,14 +1234,15 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 			pushRepo = chosen.Repo
 		}
 		d.emit(EvSliceClaimed, sliceClaimed{
-			PushRepo:   pushRepo,
-			Dispatcher: DispatcherFrom(ctx),
-			TokenHash:  d.issueRunToken(runID),
-			RunAs:      runAs,
-			AssignedTo: assignedTo,
-			AssignedBy: assignedBy,
-			Workstream: chosen.Workstream,
-			RunID:      runID, SliceID: chosen.ID, RunnerID: runnerID,
+			ReviewSettings: reviewSettings,
+			PushRepo:       pushRepo,
+			Dispatcher:     DispatcherFrom(ctx),
+			TokenHash:      d.issueRunToken(runID),
+			RunAs:          runAs,
+			AssignedTo:     assignedTo,
+			AssignedBy:     assignedBy,
+			Workstream:     chosen.Workstream,
+			RunID:          runID, SliceID: chosen.ID, RunnerID: runnerID,
 			LeaseUntil: d.now.Add(d.cfg.Lease), TakesExecute: !chosen.HoldsExecute, TakesReview: !chosen.HoldsReview,
 		})
 		return nil
@@ -1203,22 +1250,25 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 }
 
 func (e *Engine) Heartbeat(ctx context.Context, actor, requestID, runID, note string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
 		}
+		d.noteCriteriaDrift(r)
 		d.emit(EvHeartbeat, heartbeat{RunID: r.ID, LeaseUntil: d.now.Add(d.cfg.Lease), Note: note})
 		return nil
 	})
+	return e.criteriaDriftResult(res, err, runID)
 }
 
 func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, ask AskType, question, owner string) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
 		}
+		d.noteCriteriaDrift(r)
 		if !ask.Valid() {
 			return fail(CodeInvalid, "unknown ask type %q", ask)
 		}
@@ -1243,6 +1293,7 @@ func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, as
 		d.raiseFlag(Subject{Kind: SubjectSlice, ID: sl.ID}, ask, owner, question)
 		return nil
 	})
+	return e.criteriaDriftResult(res, err, runID)
 }
 
 func (s *State) runAskOwner(run *Run, itemID, owner string) string {
@@ -1264,7 +1315,7 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 }
 
 func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch string, replies []ReviewReply, live LiveReplies) (Result, error) {
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
@@ -1275,6 +1326,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		if r.Stage == "release" {
 			return fail(CodeConflict, "release runs report with release report")
 		}
+		d.noteCriteriaDrift(r)
 		if branch == "" {
 			return fail(CodeInvalid, "submit needs the branch the work will be shipped to")
 		}
@@ -1346,6 +1398,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		}
 		return nil
 	})
+	return e.criteriaDriftResult(res, err, runID)
 }
 
 func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string) (Result, error) {
@@ -1371,6 +1424,9 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		}
 		if sl.Status == SliceMerged {
 			return fail(CodeConflict, "slice %s has already merged", sl.ID)
+		}
+		if sl.Status == SliceDropped {
+			return fail(CodeConflict, "slice %s was dropped", sl.ID)
 		}
 		if repo == "" || number <= 0 || headSHA == "" {
 			return fail(CodeInvalid, "a PR needs a repo, a number and a head SHA")
@@ -1434,14 +1490,17 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 	var kept keptApproval
 	var fence string
 	var evidence []ApprovalEvidence
+	var verificationErr error
+	var inputsValid bool
 	if !e.Seen(requestID) {
 		e.View(func(s *State) {
 			if sl := s.Slices[sliceID]; sl != nil && sl.PR != nil && sl.PR.Repo == repo && sl.PR.Number == number && sl.PR.HeadSHA == headSHA && sl.ReworkReason == ResumeChecksFailedAfterApproval && (sl.Status == SliceQueued || sl.Status == SliceStalled) {
 				kept = sl.keptApproval
+				inputsValid = validateApprovalRestore(sl, headSHA, by, reworkEvent) == nil
 			}
 		})
-		if kept.Kind == "human" {
-			fence, evidence = e.liveApprovals(ctx, sliceID, kept.By)
+		if kept.Kind == "human" && inputsValid {
+			fence, evidence, verificationErr = e.liveApprovals(ctx, sliceID, kept.By)
 		}
 	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
@@ -1471,11 +1530,11 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 			if headSHA != sl.PR.HeadSHA {
 				return fail(CodeConflict, "cannot restore approval at %s; the recorded PR head is %s", headSHA, sl.PR.HeadSHA)
 			}
-			return d.restoreApproval(sl, headSHA, by, reworkEvent, kept, evidence)
+			return d.restoreApproval(sl, headSHA, by, reworkEvent, kept, evidence, verificationErr)
 		}
 		if headSHA == sl.PR.HeadSHA {
 			if sl.ReworkReason == ResumeChecksFailedAfterApproval {
-				return d.restoreApproval(sl, headSHA, by, reworkEvent, kept, evidence)
+				return d.restoreApproval(sl, headSHA, by, reworkEvent, kept, evidence, verificationErr)
 			}
 			if sl.ReworkReason != ResumeChecksFailed || sl.FailedHead != headSHA {
 				return fail(CodeConflict, "the head %s is the one sent back for rework", headSHA)
@@ -1494,10 +1553,7 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 	})
 }
 
-func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string, kept keptApproval, evidence []ApprovalEvidence) error {
-	if sl.keptApproval.Kind == "human" && sl.keptApproval != kept {
-		return fail(CodeConflict, "approval evidence changed during verification")
-	}
+func validateApprovalRestore(sl *Slice, headSHA, by, reworkEvent string) error {
 	if sl.FailedHead != headSHA {
 		return fail(CodeConflict, "the head %s is not the one sent back for rework", headSHA)
 	}
@@ -1510,6 +1566,20 @@ func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string, ke
 	if reworkEvent != "" && reworkEvent != sl.ReworkEvent {
 		return fail(CodeConflict, "rework event %s is not the current rework of slice %s", reworkEvent, sl.ID)
 	}
+	return nil
+}
+
+func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string, kept keptApproval, evidence []ApprovalEvidence, verificationErr error) error {
+	if sl.keptApproval.Kind == "human" && sl.keptApproval != kept {
+		return fail(CodeConflict, "approval evidence changed during verification")
+	}
+	if err := validateApprovalRestore(sl, headSHA, by, reworkEvent); err != nil {
+		return err
+	}
+	if verificationErr != nil && !errors.Is(verificationErr, ErrApprovalDenied) {
+		return fmt.Errorf("verify kept approval (retry): %w", verificationErr)
+	}
+
 	d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
 	d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA})
 	var latest RecordedCommand
@@ -1578,7 +1648,7 @@ func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sli
 			reason = noUnansweredReviewThread
 		}
 		d.closeReplyAsks(sl.ID, reason)
-		d.emit(EvPRReadyForReview, sliceRef{SliceID: sl.ID})
+		d.emit(EvPRReadyForReview, prReadyForReview{SliceID: sl.ID, AfterHold: gen != nil})
 		return nil
 	})
 }
@@ -1597,7 +1667,7 @@ func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, 
 	var fence string
 	var evidence []ApprovalEvidence
 	if veto && !e.Seen(requestID) {
-		fence, evidence = e.liveApprovals(ctx, sliceID, by)
+		fence, evidence, _ = e.liveApprovals(ctx, sliceID, by)
 	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
@@ -1716,7 +1786,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 				return fail(CodeInvalid, "slice %s merged before approval; the merge needs the user who merged, who approves it", sl.ID)
 			}
 			if sl.Status == SlicePROpen {
-				d.emit(EvPRReadyForReview, sliceRef{SliceID: sl.ID})
+				d.emit(EvPRReadyForReview, prReadyForReview{SliceID: sl.ID})
 			}
 			entersRelease = d.approve(sl, sl.PR.HeadSHA, by)
 		case SliceQueued, SliceStalled, SliceRunning:
@@ -1758,11 +1828,11 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 		}
 		if finishesWithoutRelease {
 			for _, sib := range d.s.itemSlices(it.ID) {
-				if sib.ID != sl.ID && sib.Status != SliceMerged {
+				if sib.ID != sl.ID && sib.Status != SliceMerged && sib.Status != SliceDropped {
 					return nil
 				}
 			}
-			d.emit(EvItemDone, itemRef{ItemID: it.ID})
+			d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
 		}
 		return nil
 	})
@@ -1820,7 +1890,7 @@ func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID str
 			return fail(CodeConflict, "item %s is %s, not releasing", it.ID, it.Status)
 		}
 		for _, sl := range d.s.itemSlices(it.ID) {
-			if sl.Status != SliceMerged {
+			if sl.Status != SliceMerged && sl.Status != SliceDropped {
 				return fail(CodeConflict, "slice %s of item %s has not merged", sl.ID, it.ID)
 			}
 		}
@@ -1877,7 +1947,7 @@ func (d *decider) approve(sl *Slice, headSHA, by string, kinds ...string) bool {
 	d.closeReviewAsks(sl.ID, "PR approved")
 	allApproved := true
 	for _, sib := range d.s.itemSlices(sl.ItemID) {
-		if sib.ID != sl.ID && sib.Status != SliceApproved && sib.Status != SliceMerged {
+		if sib.ID != sl.ID && sib.Status != SliceApproved && sib.Status != SliceMerged && sib.Status != SliceDropped {
 			allApproved = false
 		}
 	}
@@ -1901,7 +1971,7 @@ func (d *decider) approve(sl *Slice, headSHA, by string, kinds ...string) bool {
 func (d *decider) tick() {
 	for _, sl := range sortedSlices(d.s) {
 		if sl.MergeHold != nil || sl.mergeHoldHandoff != nil {
-			if item := d.s.Items[sl.ItemID]; sl.Status == SliceMerged || item.Status == ItemDone || item.Status == ItemDropped {
+			if item := d.s.Items[sl.ItemID]; sl.Status == SliceMerged || sl.Status == SliceDropped || item.Status == ItemDone || item.Status == ItemDropped {
 				d.liftMergeHold(sl, false, "held PR is terminal")
 				continue
 			}
@@ -2046,7 +2116,14 @@ func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string
 	if ask != AskAutoMergeHold && ask != AskReview && ask != AskReply {
 		timeout = d.now.Add(d.cfg.AskTimeout)
 	}
-	d.emit(EvFlagRaised, flagRaised{
+	var revision int64
+	if ask == AskMerge || ask == AskVerify {
+		_, _, meta, err := d.s.criteriaTarget(subject)
+		if err == nil {
+			revision = meta.CriteriaRevision
+		}
+	}
+	d.emit(EvFlagRaised, flagRaised{CriteriaRevision: revision,
 		FlagID: d.nextFlagID(), Subject: subject, Ask: ask, Question: question,
 		Owner: owner, TimeoutAt: timeout,
 	})
@@ -2098,6 +2175,9 @@ func (d *decider) sliceWithPR(sliceID string) (*Slice, error) {
 	sl := d.s.Slices[sliceID]
 	if sl == nil {
 		return nil, errUnknown("slice", sliceID)
+	}
+	if sl.Status == SliceDropped {
+		return nil, fail(CodeConflict, "slice %s was dropped", sl.ID)
 	}
 	if sl.PR == nil {
 		return nil, fail(CodeConflict, "slice %s has no PR", sl.ID)

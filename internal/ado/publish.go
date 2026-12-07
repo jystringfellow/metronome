@@ -51,6 +51,31 @@ func (options PublishOptions) targetState(itemType, transition string) string {
 	return options.Mapping[transition]
 }
 
+// childTargetState uses the selected map as a full replacement, including empty maps.
+func (options PublishOptions) childTargetState(childType, transition string) string {
+	mapping := options.Mapping
+	for name, typed := range options.TypeMapping {
+		if strings.EqualFold(name, childType) {
+			mapping = typed
+			break
+		}
+	}
+	state, present := mapping[transition]
+	if transition == "merged" && !present {
+		return mapping["done"]
+	}
+	return state
+}
+
+var sliceIDPattern = regexp.MustCompile(`^I[1-9][0-9]*\.[1-9][0-9]*$`)
+
+func validSliceID(id string) bool { return sliceIDPattern.MatchString(id) }
+
+func childTitle(title string) string {
+	runes := []rune(title)
+	return string(runes[:min(len(runes), 255)])
+}
+
 type workItemTypeKey struct{ project, name string }
 
 type workItemTypes map[workItemTypeKey]workItemTypeInfo
@@ -221,6 +246,9 @@ func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reade
 			continue
 		}
 		records = append(records, record)
+		if github.SliceDropTransition(record) {
+			continue
+		}
 		if id := workItemID(record.Ref); id > 0 && !seen[id] {
 			ids = append(ids, id)
 			seen[id] = true
@@ -245,6 +273,7 @@ func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reade
 		id := workItemID(record.Ref)
 		item := byID[id]
 		switch {
+		case github.SliceDropTransition(record):
 		case id == 0:
 			fmt.Fprintf(notes, "%s: not an Azure Boards work item from ado items; skipped\n", record.Ref)
 		case !strings.EqualFold(item.Project, options.Project) || item.Project == "":
@@ -307,8 +336,31 @@ func (az AZ) patch(ctx context.Context, options PublishOptions, item WorkItem, o
 	}
 	if raw.Relations == nil {
 		updated.Links = slices.Clone(item.Links)
+		updated.Hyperlinks = slices.Clone(item.Hyperlinks)
+		updated.LinkedPRs = item.LinkedPRs
+		updated.Parent = item.Parent
+		updated.Children = slices.Clone(item.Children)
+		updated.Predecessors = slices.Clone(item.Predecessors)
+		updated.Relations = slices.Clone(item.Relations)
 		if addedLink != "" && !includesFold(updated.Links, addedLink) {
 			updated.Links = append(updated.Links, addedLink)
+			link := Hyperlink{URL: addedLink}
+			for _, op := range ops {
+				if op.Path == "/relations/-" {
+					// Decode the operation shape without requiring callers to share a concrete type.
+					data, err := json.Marshal(op.Value)
+					if err == nil {
+						var rel struct {
+							URL        string
+							Attributes struct{ Comment string }
+						}
+						if json.Unmarshal(data, &rel) == nil && rel.URL == addedLink {
+							link.Comment = rel.Attributes.Comment
+						}
+					}
+				}
+			}
+			updated.Hyperlinks = append(updated.Hyperlinks, link)
 		}
 	}
 	if updated.Type == "" {

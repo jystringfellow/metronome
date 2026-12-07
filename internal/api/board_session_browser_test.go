@@ -45,6 +45,8 @@ type boardSessionBrowser struct {
 	device   atomic.Pointer[browserDeviceFlow]
 	losePost atomic.Bool
 	complete bool
+	// configReads is how many times the board may read /v1/auth/config; 0 means the usual 1.
+	configReads int
 }
 
 func newBoardSessionBrowser(t *testing.T, anonymous, complete bool, tweaks ...func(*flow.Config)) *boardSessionBrowser {
@@ -164,8 +166,12 @@ func newBoardSessionBrowser(t *testing.T, anonymous, complete bool, tweaks ...fu
 				count++
 			}
 		}
-		if count != 1 {
-			t.Errorf("board read auth/config %d times, want 1", count)
+		want := fixture.configReads
+		if want == 0 {
+			want = 1
+		}
+		if count != want {
+			t.Errorf("board read auth/config %d times, want %d", count, want)
 		}
 	})
 	return fixture
@@ -488,6 +494,8 @@ func TestBoardPageSessionExpiry(t *testing.T) {
 func TestBoardPageSessionSignOut(t *testing.T) {
 	boardBrowserPath(t)
 	fixture := newBoardSessionBrowser(t, true, false)
+	// The second document lands signed in and reads auth/config again when it signs out.
+	fixture.configReads = 2
 	page := fixture.page
 	page.allowErrors(browserErrorEntry{"/v1/whoami", 401})
 	page.open("/?filter=mine")

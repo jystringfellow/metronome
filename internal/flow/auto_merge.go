@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,10 @@ const (
 	EvAutoMergeVetoCleared   = "auto_merge_veto_cleared"
 	ResumeAutoMergeVeto      = "auto_merge_veto"
 )
+
+// ErrApprovalDenied means a complete read disproved approval eligibility.
+// Other verifier errors leave eligibility unknown and may be retried.
+var ErrApprovalDenied = errors.New("approval denied")
 
 type ApprovalVerifier interface {
 	VerifyApproval(context.Context, ApprovalScope) (ApprovalEvidence, error)
@@ -93,7 +98,7 @@ func approvalSnapshotJSON(s *State, id string) []byte {
 	data, _ := json.Marshal(snap)
 	return data
 }
-func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []ApprovalEvidence) {
+func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []ApprovalEvidence, error) {
 	var data []byte
 	e.View(func(s *State) {
 		if by == "" {
@@ -104,27 +109,30 @@ func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []Ap
 		}
 		data = approvalSnapshotJSON(s, id)
 	})
-	if data == nil || e.cfg.ApprovalVerifier == nil {
-		return "", nil
+	if data == nil {
+		return "", nil, nil
+	}
+	if e.cfg.ApprovalVerifier == nil {
+		return string(data), nil, fmt.Errorf("GitHub approval verifier unavailable")
 	}
 	var snap approvalSnapshot
 	if json.Unmarshal(data, &snap) != nil {
-		return "", nil
+		return "", nil, nil
 	}
 	if by == "" && (!snap.Item.PlanConfirmedTier || !snap.Merge.AutoTierAllowed(snap.Item.ConfirmedTier)) {
-		return "", nil
+		return "", nil, nil
 	}
 	fence := ""
 	var evidence []ApprovalEvidence
 	for _, sl := range snap.Slices {
-		if sl.Status == SliceMerged {
+		if sl.Status == SliceMerged || sl.Status == SliceDropped {
 			continue
 		}
 		if by != "" && sl.ID != id {
 			continue
 		}
 		if sl.PR == nil {
-			return fence, nil
+			return fence, nil, ErrApprovalDenied
 		}
 		author := sl.PR.ApprovedBy
 		if by != "" {
@@ -132,16 +140,19 @@ func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []Ap
 		}
 		fence = string(data)
 		got, err := e.cfg.ApprovalVerifier.VerifyApproval(ctx, ApprovalScope{Item: snap.Item, Slice: sl, Merge: snap.Merge, Review: snap.Review, By: author, RequireSettled: by == ""})
-		if err != nil || got.ReviewID == "" || got.By != author || got.HeadSHA != sl.PR.HeadSHA || got.SliceID != sl.ID {
-			return fence, nil
+		if err != nil {
+			return fence, nil, err
+		}
+		if got.ReviewID == "" || got.By != author || got.HeadSHA != sl.PR.HeadSHA || got.SliceID != sl.ID {
+			return fence, nil, ErrApprovalDenied
 		}
 		kind, allowed := snap.Merge.ApprovalKind(snap.Item, snap.Review, sl.Approvers, got.By, got.AuthorType, got.CanWrite)
 		if !allowed || kind == "" || got.Kind != kind {
-			return fence, nil
+			return fence, nil, ErrApprovalDenied
 		}
 		evidence = append(evidence, got)
 	}
-	return fence, evidence
+	return fence, evidence, nil
 }
 func (d *decider) autoMergeStructurallyEligible(sl *Slice, it *Item) bool {
 	if sl.PR == nil || it.Status == ItemDropped || it.Status == ItemDone || d.mergeReadinessBlocker(sl, it, sl.PR.HeadSHA) != "" {
@@ -154,7 +165,7 @@ func (d *decider) autoMergeStructurallyEligible(sl *Slice, it *Item) bool {
 	count := 0
 	for _, id := range it.Slices {
 		sib := d.s.Slices[id]
-		if sib.Status == SliceMerged {
+		if sib.Status == SliceMerged || sib.Status == SliceDropped {
 			continue
 		}
 		if sib.Status != SliceApproved || sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != sl.PR.Repo || sib.AutoMergeVeto != nil || sib.PR.HeadSHA == "" || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
@@ -174,7 +185,7 @@ func (d *decider) autoMergeEligible(sl *Slice, it *Item, evidence []ApprovalEvid
 	}
 	for _, id := range it.Slices {
 		sib := d.s.Slices[id]
-		if sib.Status == SliceMerged {
+		if sib.Status == SliceMerged || sib.Status == SliceDropped {
 			continue
 		}
 		if !slices.ContainsFunc(evidence, func(ev ApprovalEvidence) bool {
@@ -238,7 +249,7 @@ func (d *decider) cancelIneligibleAutoHolds(ws string, settings MergeSettings) {
 		eligible := it.PlanConfirmedTier && settings.AutoTierAllowed(it.ConfirmedTier)
 		for _, id := range it.Slices {
 			sib := d.s.Slices[id]
-			if sib.Status != SliceMerged && sib.PR != nil && sib.PR.ApprovedKind == "delegate" && !settings.ApproverMatches(sib.PR.ApprovedBy) {
+			if sib.Status != SliceMerged && sib.Status != SliceDropped && sib.PR != nil && sib.PR.ApprovedKind == "delegate" && !settings.ApproverMatches(sib.PR.ApprovedBy) {
 				eligible = false
 			}
 		}

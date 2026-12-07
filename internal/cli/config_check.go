@@ -17,6 +17,8 @@ import (
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
+var errShortNotionBearer = fmt.Errorf("Notion token environment variable must contain at least %d bytes", minSecretLength)
+
 func (a *app) configCheck(args []string) error {
 	if len(args) == 0 || args[0] != "check" {
 		return usagef("want config check FILE; run metronome help")
@@ -61,6 +63,12 @@ func (a *app) configCheck(args []string) error {
 	if len(issues.List) != 0 {
 		redact := a.configDiagnosticRedactor(startup)
 		for _, issue := range issues.List {
+			if issue.Err == errShortNotionBearer {
+				// Both the indexed path and this diagnostic are authored text.
+				// Masking short bearers here can obscure the problem itself.
+				fmt.Fprintf(a.errOut, "%s: %s\n", issue.Path, errShortNotionBearer)
+				continue
+			}
 			message := issue.Safe
 			if message == "" {
 				message = issue.Err.Error()

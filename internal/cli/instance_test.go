@@ -344,3 +344,73 @@ func TestInstanceLiveApprovalUsesReviewPageBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestInstanceArchivedDeclarationPreflight(t *testing.T) {
+	for _, declarations := range []string{`[{"name":"old"}]`, `[{"name":"new"},{"name":"default","limits":{"ready":1}},{"name":"old"}]`} {
+		cfg, err := instance.Parse(strings.NewReader(`{"version":1,"workstreams":` + declarations + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := flow.DefaultConfig()
+		config.Operators = []string{"operator"}
+		engine, err := flow.NewEngine(t.Context(), config, store.NewMemory(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = engine.CreateWorkstream(t.Context(), "operator", "", "old", flow.PartialLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = engine.ArchiveWorkstream(t.Context(), "operator", "", "old"); err != nil {
+			t.Fatal(err)
+		}
+		service := app{client: &api.Client{BaseURL: "http://example.com", Actor: "operator", HTTP: api.LocalHTTP(api.Handler(engine))}, out: io.Discard}
+		before := engine.LastSeq()
+		err = service.applyInstance(t.Context(), cfg)
+		if err == nil || !strings.Contains(err.Error(), "old") || before != engine.LastSeq() {
+			t.Fatalf("preflight: %v seq %d -> %d", err, before, engine.LastSeq())
+		}
+	}
+}
+
+func TestServeArchivedDeclaration(t *testing.T) {
+	cleanStartupEnv(t)
+	path := filepath.Join(t.TempDir(), "events.db")
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	db, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := flow.NewEngine(t.Context(), cfg, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = engine.CreateWorkstream(t.Context(), "operator", "", "old", flow.PartialLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = engine.ArchiveWorkstream(t.Context(), "operator", "", "old"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := db.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config := startupConfig(t, `{"version":1,"actor":"operator","operators":["operator"],"workstreams":[{"name":"new"},{"name":"old"}]}`)
+	var output bytes.Buffer
+	code := Run(t.Context(), []string{"serve", "--config", config, "--db", path, "--addr", "127.0.0.1:0"}, &output, &output)
+	if code == 0 || !strings.Contains(output.String(), "archived workstreams: old") {
+		t.Fatal(code, output.String())
+	}
+	db, err = store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	after, err := db.Load(t.Context())
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("startup changed event log", err)
+	}
+}

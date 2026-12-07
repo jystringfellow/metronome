@@ -152,7 +152,7 @@ func (c *Client) deliverOne(ctx context.Context, eng *flow.Engine, proposal flow
 	if !eng.SlackProposalDeliveryCurrent(proposal) {
 		return "proposal-changed", nil
 	}
-	ts, err := c.writeDM(ctx, channel, ts, text, buttonsFor)
+	ts, err := c.writeDM(ctx, channel, ts, text, dmButtons{value: buttonsFor})
 	if err != nil {
 		return "", err
 	}

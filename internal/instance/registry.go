@@ -124,6 +124,7 @@ func (cfg Config) compileCommands(issues *validation.Issues) map[string]register
 }
 
 type LoopRegistry struct {
+	githubApp  bool
 	commands   map[string]registered
 	connectors map[string]Connector
 	file       map[string]string
@@ -163,7 +164,7 @@ func (cfg Config) CheckLoopPolicy(redact func(string) string, status AppStatus, 
 			file[ws.Name+"/"+d.Name] = "dispatch"
 		}
 	}
-	p := &LoopRegistry{commands: commands, file: file, redact: redact, connectors: map[string]Connector{}}
+	p := &LoopRegistry{githubApp: status == AppActive, commands: commands, file: file, redact: redact, connectors: map[string]Connector{}}
 	httpTokens := map[string]bool{}
 	for index, connector := range cfg.Connectors {
 		path := validation.Path("connectors", index)

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -17,10 +18,11 @@ var InstanceName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 const claimPrefix = "metronome:claimed:"
 
 type IssueOptions struct {
-	Instance string
-	Assignee string
-	Linked   map[int][]string
-	Plan     bool
+	Instance   string
+	ClaimLogin string
+	Assignee   string
+	Linked     map[int][]string
+	Plan       bool
 }
 
 func IssueBacklog(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, instance string, linked map[int][]string) ([]flow.BacklogItem, error) {
@@ -35,6 +37,9 @@ func (issue Issue) HasClaim(instance string) bool {
 }
 
 func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, options IssueOptions) ([]flow.BacklogItem, []string, error) {
+	if options.ClaimLogin == "" {
+		options.ClaimLogin = options.Assignee
+	}
 	issues = slices.Clone(issues)
 	slices.SortStableFunc(issues, func(left, right Issue) int {
 		leftRank, leftRanked := ranks[left.Number]
@@ -113,7 +118,23 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 				}
 			}
 		}
+		for _, claim := range issue.CommentClaims {
+			if claim.Instance != options.Instance {
+				claims = append(claims, claim.Instance)
+			} else if !strings.EqualFold(claim.Author, options.ClaimLogin) {
+				claims = append(claims, claim.Instance+"@"+claim.Author)
+			}
+		}
 		slices.Sort(claims)
+		if len(issue.CommentClaims) > 0 {
+			claims = slices.Compact(claims)
+		}
+		var claimedBy string
+		if len(issue.CommentClaims) > 0 {
+			claimedBy = commentClaimSummary(claims)
+		} else {
+			claimedBy = strings.Join(claims, ",")
+		}
 		prs, err := bodyPRs(body)
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
@@ -123,7 +144,7 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", id, err))
 		}
-		item := flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Details: bodyDetails(body), Owner: owner, OwnerDefaulted: defaulted, PredictedTier: tier, ClaimedBy: strings.Join(claims, ","), PRs: prs}
+		item := flow.BacklogItem{Ref: ref, Title: issue.Title, Intent: intent, Details: bodyDetails(body), Owner: owner, OwnerDefaulted: defaulted, PredictedTier: tier, ClaimedBy: claimedBy, PRs: prs}
 		criteria := bodyCriteria(body)
 		if options.Plan {
 			if len(criteria) > 50 {
@@ -203,4 +224,30 @@ func TierLabel(labels []string) (*int, error) {
 		tier = &number
 	}
 	return tier, nil
+}
+
+// commentClaimSummary bounds presentation only; callers evaluate every held claim first.
+func commentClaimSummary(claims []string) string {
+	const budget = 512
+	count := min(len(claims), 5)
+	names := make([]string, count)
+	suffix := ""
+	if len(claims) > count {
+		suffix = fmt.Sprintf(",+%d more", len(claims)-count)
+	}
+	if count == 0 {
+		return ""
+	}
+	perName := (budget - len(suffix) - (count - 1)) / count
+	for i, name := range claims[:count] {
+		if len(name) > perName {
+			end := perName - len("…")
+			for end > 0 && !utf8.RuneStart(name[end]) {
+				end--
+			}
+			name = name[:end] + "…"
+		}
+		names[i] = name
+	}
+	return strings.Join(names, ",") + suffix
 }

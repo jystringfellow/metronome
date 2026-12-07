@@ -27,6 +27,7 @@ type AuthConfig struct {
 }
 
 type AuthOptions struct {
+	AllowSliceDrop     bool
 	Authenticator      oidc.Authenticator
 	Config             AuthConfig
 	AnonymousReads     bool
@@ -126,7 +127,7 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow
 	}
 	if read && s.auth.AnonymousReads && len(auth) == 0 {
 		switch r.URL.Path {
-		case "/v1/board", "/v1/events", "/v1/workstreams":
+		case "/v1/board", "/v1/events", "/v1/workstreams", "/v1/team-notify/unroutable":
 			return r
 		}
 	}

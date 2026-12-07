@@ -31,6 +31,7 @@ type intakeItem struct {
 }
 
 type intakeSnapshot struct {
+	Repos      []string     `json:"repos,omitempty"`
 	Workstream string       `json:"workstream"`
 	Items      []intakeItem `json:"items"`
 }
@@ -117,6 +118,12 @@ func (a *app) readIntake(ctx context.Context, ws, owner, permissions string, arg
 		return api.IntakeRequest{}, err
 	}
 	snapshot := intakeSnapshot{Workstream: ws, Items: make([]intakeItem, 0, len(board.Items))}
+	for _, stream := range board.Workstreams {
+		if stream.Name == ws {
+			snapshot.Repos = stream.Repos
+			break
+		}
+	}
 	targetID := flow.SourceTargetID(options.target)
 	for _, it := range board.Items {
 		if it.Source != options.source || it.SourceTargetID != targetID {
@@ -175,7 +182,7 @@ func (a *app) readIntake(ctx context.Context, ws, owner, permissions string, arg
 	if err := ctx.Err(); err != nil {
 		return api.IntakeRequest{}, err
 	}
-	if options.redact != nil && !utf8.Valid(stdout.Bytes()) {
+	if !utf8.Valid(stdout.Bytes()) {
 		return api.IntakeRequest{}, fmt.Errorf("source output is not UTF-8")
 	}
 	req, err := decodeIntake(&stdout, ws)
@@ -250,6 +257,9 @@ func decodeIntake(reader io.Reader, ws string) (api.IntakeRequest, error) {
 	}
 	if req.Workstream != "" && req.Workstream != ws {
 		return req, fmt.Errorf("workstream flag and command output disagree")
+	}
+	if err := flow.ValidateIgnoredRefs(*req.Items, req.Ignored); err != nil {
+		return req, err
 	}
 	req.Workstream = ws
 	return req, nil

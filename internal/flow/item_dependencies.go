@@ -133,6 +133,10 @@ func SourceTargetID(target string) string {
 
 func (s *State) ItemView(id string) Item {
 	it := *s.Items[id]
+	it.DroppedSlices = s.droppedSlices(&it, "")
+	it.Criteria = slices.Clone(it.Criteria)
+	it.CriteriaMetadata = it.CriteriaMetadata.Clone()
+	it.RetiredCriteria = cloneRetiredCriteria(it.RetiredCriteria)
 	if it.Amend != nil {
 		amend := *it.Amend
 		it.Amend = &amend
@@ -163,6 +167,10 @@ func (s *State) SliceView(id string) Slice {
 		copy := *f
 		sl.AutoMergeHoldAsk = &copy
 	}
+	sl.Criteria = slices.Clone(sl.Criteria)
+	sl.CriteriaMetadata = sl.CriteriaMetadata.Clone()
+	sl.PendingCriteriaSync = clonePendingCriteria(sl.PendingCriteriaSync)
+	sl.CriteriaSyncComments = slices.Clone(sl.CriteriaSyncComments)
 	if sl.PR != nil {
 		pr := *sl.PR
 		sl.PR = &pr
@@ -193,7 +201,7 @@ func (s *State) SliceView(id string) Slice {
 	if f := s.lastAsk(id, AskMerge); f != nil {
 		sl.LastMergeAskID = f.ID
 		if !f.Closed {
-			copy := *f
+			copy := s.FlagView(f)
 			sl.MergeAsk = &copy
 		}
 	}
@@ -226,6 +234,10 @@ func (s *State) waitMessage(sl *Slice, detailed bool) string {
 	var parts, names []string
 	for _, dep := range s.Dependencies(sl.ID) {
 		if dep.Status == SliceMerged {
+			continue
+		}
+		if dep.Status == SliceDropped {
+			parts = append(parts, "on "+dep.SliceID+" (prerequisite was dropped; a person must decide)")
 			continue
 		}
 		name := dep.SliceID
@@ -354,7 +366,7 @@ func validateItemGraph(graph map[string][]string) error {
 	return nil
 }
 
-func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem, update bool) ([]BacklogItem, error) {
+func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem, update bool, ignored map[string]bool) ([]BacklogItem, error) {
 	target := d.s.sourceTarget(ws, sourceName)
 	graph := d.s.itemGraph(ws)
 	source := map[string]bool{}
@@ -365,7 +377,7 @@ func (d *decider) prepareDependencies(ws, sourceName string, items []BacklogItem
 	}
 	if update {
 		for _, it := range d.s.Items {
-			if it.Workstream == ws && it.Source == sourceName && it.SourceTarget == target && it.Status == ItemReady && (!source[it.Ref] || claimed[it.Ref]) {
+			if it.Workstream == ws && it.Source == sourceName && it.SourceTarget == target && it.Status == ItemReady && !ignored[it.Ref] && (!source[it.Ref] || claimed[it.Ref]) {
 				graph[it.Ref] = allItemRefs(BacklogItem{Slices: it.PlannedSlices})
 			}
 		}
@@ -551,6 +563,21 @@ func (d *decider) noteReleasedDependencies(ws string) error {
 				d.note("%s (%s) does not wait on %s: %s", it.Ref, it.ID, dep.Ref, dep.Reason)
 			}
 		}
+	}
+	return nil
+}
+
+// ValidateIgnoredRefs checks the request-scoped exclusions in a source snapshot.
+func ValidateIgnoredRefs(items []BacklogItem, refs []string) error {
+	seen := map[string]bool{}
+	for _, item := range items {
+		seen[strings.TrimSpace(item.Ref)] = true
+	}
+	for _, ref := range refs {
+		if !validAdoptionRef(ref) || seen[ref] {
+			return fail(CodeInvalid, "ignored refs must be valid, distinct and absent from items")
+		}
+		seen[ref] = true
 	}
 	return nil
 }

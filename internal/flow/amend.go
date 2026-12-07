@@ -27,6 +27,7 @@ type DecisionChange struct {
 }
 
 type PlanAmend struct {
+	Flag       string           `json:"-"`
 	Affected   []int            `json:"affected"`
 	Changes    []DecisionChange `json:"changes"`
 	Phase      string           `json:"phase"`
@@ -55,6 +56,12 @@ func (it *Item) ActionPlanRevision() int64 {
 
 func (s *State) FlagView(flag *Flag) Flag {
 	view := *flag
+	if flag.Ask == AskMerge || flag.Ask == AskVerify {
+		if _, _, meta, err := s.criteriaTarget(flag.Subject); err == nil {
+			view.CurrentCriteriaRevision = meta.CriteriaRevision
+		}
+	}
+	view.CriteriaOutOfDate = view.CurrentCriteriaRevision != view.CriteriaRevision
 	if flag.Subject.Kind == SubjectItem {
 		it := s.Items[flag.Subject.ID]
 		if it != nil && it.AmendPending() && it.AutoApproval != nil && it.AutoApproval.NoticeID == flag.ID {
@@ -72,10 +79,11 @@ type amendQueued struct {
 }
 
 type amendConfirmation struct {
-	ItemID   string `json:"item_id"`
-	Revision int64  `json:"revision"`
-	Reason   string `json:"reason,omitempty"`
-	Tier     *int   `json:"tier,omitempty"`
+	*SlackDecisionAudit `json:",omitempty"`
+	ItemID              string `json:"item_id"`
+	Revision            int64  `json:"revision"`
+	Reason              string `json:"reason,omitempty"`
+	Tier                *int   `json:"tier,omitempty"`
 }
 
 type planDecided struct {
@@ -276,6 +284,11 @@ func (d *decider) proposeAmend(it *Item, patch []SliceSpec, decisions []PlanDeci
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "superseded by an amend proposal")
 	d.emit(EvAmendProposed, planProposed{ItemID: it.ID, Slices: patch, Approver: approver, Source: source, RunID: runID})
 	question := fmt.Sprintf("Approve the amend for %s (affected positions %v)? Use the amend revision from the board or my_inbox to approve or decline.", it.Title, it.Amend.Affected)
+	for _, spec := range patch {
+		if spec.Replaces > 0 {
+			question += d.s.Slices[it.Slices[spec.Replaces-1]].CriteriaReplacementWarning(spec.Criteria)
+		}
+	}
 	if source == proposalClaimant && d.actor == it.Owner {
 		question += " The owner proposed without a run token and cannot approve or decline it. To name another approver, submit it with plan propose --approver."
 	}
@@ -387,10 +400,11 @@ func (s *State) applyAmend(e Event) error {
 		if err := json.Unmarshal(e.Data, &payload); err != nil {
 			return err
 		}
+		it.Amend.Flag = ""
 		it.Amend.Phase, it.Amend.Revision, it.Amend.Patch = "proposed", e.Seq, payload.Slices
 		it.Amend.ProposedBy, it.Amend.Source, it.Amend.Approver, it.Amend.RunID = e.Actor, payload.Source, payload.Approver, payload.RunID
 	case EvAmendApproved:
-		s.applyAmendPatch(it)
+		s.applyAmendPatch(it, e)
 		it.Amend, it.HoldsPlan = nil, false
 	case EvAmendCancelled:
 		it.withdrawnDecisions = it.Decisions
@@ -413,7 +427,7 @@ func (s *State) applyAmend(e Event) error {
 	return nil
 }
 
-func (s *State) applyAmendPatch(it *Item) {
+func (s *State) applyAmendPatch(it *Item, e Event) {
 	firstAppend := len(it.Slices) + 1
 	for _, spec := range it.Amend.Patch {
 		if spec.Replaces == 0 {
@@ -430,10 +444,14 @@ func (s *State) applyAmendPatch(it *Item) {
 		id := it.Slices[position-1]
 		slice := s.Slices[id]
 		if slice == nil {
-			slice = &Slice{ID: id, ItemID: it.ID, Workstream: it.Workstream, Seq: position, Status: SliceQueued}
+			slice = &Slice{ID: id, ItemID: it.ID, Workstream: it.Workstream, Seq: position, Status: SliceQueued, Criteria: slices.Clone(spec.Criteria), planGen: it.planGen, createdSeq: e.Seq}
+			s.restoreCriteriaGeneration(it, slice, e)
 			s.Slices[id] = slice
 		}
 		slice.Title, slice.Repo, slice.Notes = spec.Title, spec.Repo, spec.Notes
+		if spec.Replaces != 0 && !slices.Equal(slice.Criteria, spec.Criteria) {
+			slice.CriteriaMetadata.record(CriteriaChange{Target: Subject{Kind: SubjectSlice, ID: id}, PreviousCriteria: slices.Clone(slice.Criteria), Criteria: slices.Clone(spec.Criteria), PreviousRevision: slice.CriteriaRevision, Revision: slice.CriteriaRevision + 1, Origin: EvAmendApproved, Actor: e.Actor, EventID: e.ID, At: e.At})
+		}
 		slice.Criteria, slice.Approvers, slice.AfterItems = spec.Criteria, spec.Approvers, spec.AfterItems
 		slice.AmendHold, slice.After, slice.WaitsOn = false, nil, nil
 		for _, after := range spec.After {
@@ -444,4 +462,14 @@ func (s *State) applyAmendPatch(it *Item) {
 			}
 		}
 	}
+}
+
+// CriteriaReplacementWarning makes intentional replacement of owner edits visible
+// in both the persisted amend approval ask and interactive confirmations.
+func (sl *Slice) CriteriaReplacementWarning(criteria []string) string {
+	if sl.CriteriaRevisedBy == "" || slices.Equal(sl.Criteria, criteria) {
+		return ""
+	}
+	return fmt.Sprintf("\nWarning: amend replaces %s criteria revision %d, revised by %q (reason: %q). Current criteria: %q. Proposed criteria: %q.",
+		sl.ID, sl.CriteriaRevision, sl.CriteriaRevisedBy, sl.CriteriaRevisedReason, sl.Criteria, criteria)
 }

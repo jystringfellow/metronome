@@ -28,7 +28,7 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 	latest := latestVerdicts(reviews, sl.Approvers)
 	for _, review := range latest {
 		if review.State == ReviewChangesRequested {
-			return none, fmt.Errorf("changes requested")
+			return none, fmt.Errorf("%w: changes requested", flow.ErrApprovalDenied)
 		}
 	}
 	for _, review := range latest {
@@ -37,7 +37,7 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 		}
 		authorType := reviewAuthorType(review)
 		if authorType != "User" && authorType != "Bot" {
-			return none, fmt.Errorf("unknown review author type")
+			return none, fmt.Errorf("%w: unknown review author type", flow.ErrApprovalDenied)
 		}
 		write := false
 		if authorType == "User" {
@@ -48,7 +48,7 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 		}
 		kind, allowed := scope.Merge.ApprovalKind(scope.Item, scope.Review, sl.Approvers, review.Author, authorType, write)
 		if !allowed || kind == "" {
-			return none, fmt.Errorf("review author is not eligible")
+			return none, fmt.Errorf("%w: review author is not eligible", flow.ErrApprovalDenied)
 		}
 		snap := &Snapshot{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, State: PROpen, HeadChecks: ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: reviews}
 		read := &ActivityRead{Activity: activity, stage: readFull}
@@ -58,17 +58,23 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 			if err != nil {
 				return none, err
 			}
+			if settled.Readiness == ReadinessUnknown {
+				return none, ErrIncompleteActivity
+			}
 			if settled.Readiness != ReadinessReady {
-				return none, fmt.Errorf("review activity not settled")
+				return none, fmt.Errorf("%w: review activity not settled", flow.ErrApprovalDenied)
 			}
 		}
 		if (scope.RequireSettled || kind == "delegate") && len(scope.Review.RequiredAIReviewers) > 0 {
 			ready := HumanReviewReadiness(scope.Review, scope.Merge, snap, read)
+			if ready.Readiness == ReadinessUnknown {
+				return none, ErrIncompleteActivity
+			}
 			if ready.Readiness != ReadinessReady {
-				return none, fmt.Errorf("required reviews not ready")
+				return none, fmt.Errorf("%w: required reviews not ready", flow.ErrApprovalDenied)
 			}
 		}
 		return flow.ApprovalEvidence{SliceID: sl.ID, ReviewID: review.ID, HeadSHA: pr.HeadSHA, By: review.Author, AuthorType: authorType, CanWrite: write, Kind: kind}, nil
 	}
-	return none, fmt.Errorf("no matching GitHub approval")
+	return none, fmt.Errorf("%w: no matching GitHub approval", flow.ErrApprovalDenied)
 }

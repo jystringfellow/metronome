@@ -1,0 +1,135 @@
+package flow
+
+import (
+	"context"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+type SliceDropPreconditions struct {
+	ExpectedStatus *SliceStatus `json:"expected_status,omitempty"`
+	ExpectedRun    *string      `json:"expected_run,omitempty"`
+}
+
+type sliceDropped struct {
+	SliceID string `json:"slice_id"`
+	Reason  string `json:"reason,omitempty"`
+	SliceDropPreconditions
+}
+
+type itemDone struct {
+	ItemID        string   `json:"item_id"`
+	DroppedSlices []string `json:"dropped_slices,omitempty"`
+}
+
+func (s *State) droppedSlices(it *Item, dropping string) []string {
+	var ids []string
+	for _, sl := range s.itemSlices(it.ID) {
+		if sl.Status == SliceDropped || sl.ID == dropping {
+			ids = append(ids, sl.ID)
+		}
+	}
+	return ids
+}
+
+func (e *Engine) DropSlice(ctx context.Context, actor, requestID, sliceID, reason string) (Result, error) {
+	return e.DropSliceExpected(ctx, actor, requestID, sliceID, reason, SliceDropPreconditions{})
+}
+
+func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceID, reason string, pre SliceDropPreconditions) (Result, error) {
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		return Result{}, fail(CodeForbidden, "run tokens cannot drop slices")
+	}
+	check := commandCheck{
+		precheck: func(s *State, actor string) error {
+			if HoldsRunToken(actor) {
+				return fail(CodeForbidden, "run tokens cannot drop slices")
+			}
+			if actor == "" || !ValidIdentity(actor) || strings.ContainsAny(actor, "\u2028\u2029") {
+				return fail(CodeInvalid, "invalid drop actor")
+			}
+			sl := s.Slices[sliceID]
+			if sl == nil {
+				return errUnknown("slice", sliceID)
+			}
+			if !e.canAssign(s, s.Items[sl.ItemID], actor) {
+				return fail(CodeForbidden, "only an item owner, workstream owner or operator can drop a slice")
+			}
+			if len(reason) > 500 || !utf8.ValidString(reason) || HoldsRunToken(reason) || strings.ContainsFunc(reason, func(char rune) bool { return unicode.IsControl(char) || char == '\u2028' || char == '\u2029' }) {
+				return fail(CodeInvalid, "invalid drop reason")
+			}
+			return nil
+		},
+		matchRetry: func(events []Event, actor string) bool {
+			return matchesCommandEvent(events, actor, []string{EvSliceDropped}, func(p sliceDropped) bool {
+				return p.SliceID == sliceID && p.Reason == reason && equalOptional(pre.ExpectedStatus, p.ExpectedStatus) && equalOptional(pre.ExpectedRun, p.ExpectedRun)
+			})
+		},
+	}
+	return e.executeChecked(ctx, actor, requestID, check, func(d *decider) error {
+		sl := d.s.Slices[sliceID]
+		if sl.Status == SliceMerged || sl.Status == SliceDropped || sl.AmendHold {
+			return fail(CodeConflict, "slice %s is terminal or held for amendment", sliceID)
+		}
+		if pre.ExpectedStatus != nil && *pre.ExpectedStatus != sl.Status || pre.ExpectedRun != nil && *pre.ExpectedRun != sl.RunID {
+			return fail(CodeConflict, "slice %s changed", sliceID)
+		}
+		it := d.s.Items[sl.ItemID]
+		for _, id := range it.Slices {
+			d.cancelAutoMergeHold(d.s.Slices[id], "slice dropped")
+		}
+		if sl.RunID != "" {
+			d.emit(EvRunClosed, runClosed{RunID: sl.RunID, Reason: CloseSliceDropped})
+		}
+		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sliceID}, "", "slice dropped")
+		for _, waiting := range sortedSlices(d.s) {
+			hold := waiting.MergeHold
+			if hold == nil {
+				hold = waiting.mergeHoldHandoff
+			}
+			if hold != nil && (waiting.ID == sliceID || hold.WaitsOnSlice == sliceID) {
+				d.liftMergeHold(waiting, false, "slice dropped")
+			}
+		}
+		d.emit(EvSliceDropped, sliceDropped{SliceID: sliceID, Reason: reason, SliceDropPreconditions: pre})
+		dropped := d.s.droppedSlices(it, sliceID)
+		if len(dropped) == len(it.Slices) {
+			for _, run := range []string{it.PlanRunID, it.ReleaseRunID} {
+				if run != "" {
+					d.emit(EvRunClosed, runClosed{RunID: run, Reason: CloseSuperseded})
+				}
+			}
+			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "item dropped")
+			d.emit(EvItemDropped, itemDone{ItemID: it.ID, DroppedSlices: dropped})
+			if it.HoldsRelease {
+				d.fillReleaseSlot(it.Workstream)
+			}
+			return nil
+		}
+		allApproved, allMerged := true, true
+		for _, sib := range d.s.itemSlices(it.ID) {
+			if sib.ID == sliceID || sib.Status == SliceDropped {
+				continue
+			}
+			if sib.Status != SliceMerged {
+				allMerged = false
+				if sib.Status != SliceApproved {
+					allApproved = false
+				}
+			}
+		}
+		if it.Status == ItemExecuting {
+			if d.releaseRequired(it) && allApproved {
+				if d.s.StageUsage(it.Workstream).Release < d.s.Workstreams[it.Workstream].Limits().Release {
+					d.emit(EvReleaseSlotTaken, itemRef{ItemID: it.ID})
+				} else {
+					d.emit(EvItemAwaitsRelease, itemRef{ItemID: it.ID})
+				}
+			} else if !d.releaseRequired(it) && allMerged {
+				d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: dropped})
+			}
+		}
+		return nil
+	})
+}

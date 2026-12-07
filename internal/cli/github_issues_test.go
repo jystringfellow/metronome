@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -42,6 +43,9 @@ func runGitHubIssues(t *testing.T, issues []map[string]any, links string, flags 
 		case "graphql":
 			return []byte(links), nil
 		case "--paginate":
+			if strings.Contains(args[len(args)-1], "/comments") {
+				t.Fatalf("default intake requested comments: %q", args)
+			}
 			return data, nil
 		default:
 			t.Fatalf("unexpected gh args: %q", args)
@@ -56,7 +60,7 @@ func runGitHubIssues(t *testing.T, issues []map[string]any, links string, flags 
 
 func goldenGitHubIssues() []map[string]any {
 	return []map[string]any{
-		{"number": 1, "title": "Import"},
+		{"number": 1, "title": "Import", "comments": 2},
 		{"number": 2, "title": "Export", "body": "Metronome: ACME-2\nPR: acme/app#13\n\n" + planIssueBody,
 			"assignees": []map[string]string{{"login": "rev"}}, "labels": []map[string]string{{"name": "tier:0"}, {"name": "metronome:claimed:example"}}},
 		{"number": 3, "title": "Report", "body": "After: #2\n\nSummarize exports."},
@@ -417,5 +421,137 @@ func TestGitHubIssuesRunsGHFromPath(t *testing.T) {
 	stderr.Reset()
 	if code := cli.Run(context.Background(), []string{"github", "issues", "--repo", "acme/app", "--owner", "pat"}, &out, &stderr); code != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), "permission denied") {
 		t.Fatal(code, out.String(), stderr.String())
+	}
+}
+
+func TestGitHubIssuesCommentIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		flags                  []string
+		author, instance, want string
+		users                  int
+		fail                   bool
+	}{
+		{"default ignores comments", nil, "other", "a", "", 0, false},
+		{"foreign", []string{"--claim-comments", "--instance=b"}, "pat", "a", "a", 0, false},
+		{"assignee", []string{"--claim-comments", "--instance=a", "--assignee=PAT"}, "pat", "a", "", 0, false},
+		{"explicit login wins", []string{"--claim-comments", "--instance=a", "--assignee=other", "--claim-login=PAT"}, "pat", "a", "", 0, false},
+		{"explicit login only", []string{"--claim-comments", "--instance=a", "--claim-login=PAT"}, "pat", "a", "", 0, false},
+		{"different author", []string{"--claim-comments", "--instance=a", "--assignee=other"}, "pat", "a", "a@pat", 0, false},
+		{"automatic login", []string{"--claim-comments", "--instance=a"}, "PAT", "a", "", 1, false},
+		{"login failure", []string{"--claim-comments", "--instance=a"}, "PAT", "a", "", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			users, reads := 0, 0
+			gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				switch {
+				case args[1] == "user":
+					users++
+					if tc.users == 0 {
+						t.Fatal("unexpected api user")
+					}
+					if tc.fail {
+						return nil, errors.New("no user")
+					}
+					return []byte("pat"), nil
+				case args[1] == "graphql":
+					return []byte(noLinkedIssues), nil
+				case strings.Contains(args[len(args)-1], "/comments?"):
+					reads++
+					return []byte(fmt.Sprintf(`[{"body":"/metronome claim %s","user":{"login":%q}}]`, tc.instance, tc.author)), nil
+				default:
+					return []byte(`[{"number":1,"title":"Example","comments":1},{"number":2,"title":"Another example","comments":1}]`), nil
+				}
+			}}
+			var out, notes bytes.Buffer
+			args := append([]string{"github", "issues", "--repo=acme/app", "--owner=pat"}, tc.flags...)
+			code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Issues: gh})
+			wantReads := 0
+			if len(tc.flags) > 0 {
+				wantReads = 2
+				if tc.fail {
+					wantReads = 1
+				}
+			}
+			if users != tc.users || reads != wantReads {
+				t.Fatal(users, reads)
+			}
+			if tc.fail {
+				if code != 1 || out.Len() != 0 {
+					t.Fatal(code, out.String(), notes.String())
+				}
+				return
+			}
+			var req api.BacklogRequest
+			if err := json.Unmarshal(out.Bytes(), &req); code != 0 || err != nil || len(req.Items) != 2 {
+				t.Fatal(code, out.String(), notes.String(), err)
+			}
+			for _, item := range req.Items {
+				if item.ClaimedBy != tc.want {
+					t.Fatal(item)
+				}
+			}
+		})
+	}
+}
+
+func TestGitHubCommentReadFailureAndCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		count      int
+		fail       bool
+	}{
+		{"no comments", "", 0, false},
+		{"released claim", `[{"body":"/metronome unclaim a","user":{"login":"pat"}}]`, 1, false},
+		{"missing author", `[{"body":"/metronome claim a"}]`, 1, true},
+		{"null later page", `[]null`, 1, true},
+		{"failed read", "", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				if args[1] == "user" {
+					t.Fatal("released claims must not resolve login")
+				}
+				if args[1] == "graphql" {
+					return []byte(noLinkedIssues), nil
+				}
+				if strings.Contains(args[len(args)-1], "/comments?") {
+					reads++
+					if tc.data == "" {
+						return nil, errors.New("comments unavailable")
+					}
+					return []byte(tc.data), nil
+				}
+				return []byte(fmt.Sprintf(`[{"number":1,"title":"Example","comments":%d}]`, tc.count)), nil
+			}}
+			var out, notes bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), []string{"github", "issues", "--repo=acme/app", "--owner=pat", "--instance=a", "--claim-comments"}, &out, &notes, cli.Deps{Issues: gh})
+			if tc.fail && (code != 1 || out.Len() != 0) || !tc.fail && code != 0 || reads != tc.count {
+				t.Fatal(code, reads, out.String(), notes.String())
+			}
+		})
+	}
+}
+
+func TestGitHubIssuesCombinesLabelAndCommentClaims(t *testing.T) {
+	gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		switch {
+		case args[1] == "graphql":
+			return []byte(noLinkedIssues), nil
+		case strings.Contains(args[len(args)-1], "/comments?"):
+			return []byte(`[{"body":"/metronome claim b","user":{"login":"other"}},{"body":"/metronome claim a","user":{"login":"PAT"}},{"body":"/metronome claim a","user":{"login":"Other"}}]`), nil
+		case args[1] == "--paginate":
+			return []byte(`[{"number":1,"title":"Example","comments":3,"labels":[{"name":"metronome:claimed:b"}],"assignees":[{"login":"human"}]}]`), nil
+		default:
+			t.Fatalf("unexpected gh request: %q", args)
+			return nil, nil
+		}
+	}}
+	var out, notes bytes.Buffer
+	code := cli.RunWithDeps(t.Context(), []string{"github", "issues", "--repo=acme/app", "--owner=pat", "--instance=a", "--assignee=pat", "--claim-comments"}, &out, &notes, cli.Deps{Issues: gh})
+	var req api.BacklogRequest
+	if err := json.Unmarshal(out.Bytes(), &req); code != 0 || err != nil || len(req.Items) != 1 || req.Items[0].ClaimedBy != "a@Other,b" || req.Items[0].Owner != "human" || req.Items[0].OwnerDefaulted {
+		t.Fatal(code, out.String(), notes.String(), err)
 	}
 }

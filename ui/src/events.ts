@@ -1,9 +1,9 @@
-import type { Board, Gate, Subject } from './api';
+import type { Board, CriteriaChange, Gate, Subject } from './api';
 import { lookupBoard, planGateText, stages, subjectItem, type Lookup } from './derive';
 
-type EventData = {
+type EventData = Partial<CriteriaChange> & {
+  dropped_items?: string[]; handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
  hold?: import('./api').AutoMergeHold; veto?: import('./api').AutoMergeVeto; approved_by?: string; approved_kind?: string;
-  handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
   restored?: { runner: string; by: string } | null;
   answer?: string; approver?: string; ask?: string; branch?: string; by?: string; claimed_by?: string;
   flag_id?: string; head_sha?: string; item_id?: string; note?: string; notice_id?: string; outcome?: string;
@@ -29,7 +29,7 @@ export function emptyEvents(): EventState {
 
 export function eventPlacement(event: BoardEvent, lookup: Lookup) {
   const data = event.data || {};
-  const subject = data.subject || lookup.flags.get(data.flag_id)?.subject;
+  const subject = (event.type === 'criteria_revised' ? data.target : undefined) || data.subject || lookup.flags.get(data.flag_id)?.subject;
   const sliceID = data.slice_id || lookup.runs.get(data.run_id) || (subject?.kind === 'slice' ? subject.id : undefined);
   const item = lookup.items.get(data.item_id) || lookup.items.get(lookup.planRuns.get(data.run_id)) || lookup.items.get(lookup.releaseRuns.get(data.run_id)) || lookup.items.get(lookup.slices.get(sliceID)?.item_id) || subjectItem(subject, lookup);
   return {workstream: data.workstream || item?.workstream || lookup.slices.get(sliceID)?.workstream, item};
@@ -37,7 +37,7 @@ export function eventPlacement(event: BoardEvent, lookup: Lookup) {
 
 export function eventSentence(event: BoardEvent, lookup: Lookup) {
   const data = event.data || {};
-  const actor = event.actor || 'Metronome';
+  const actor = event.actor || (event.type === 'criteria_revised' ? data.actor : undefined) || 'Metronome';
   const item = lookup.items.get(data.item_id);
   const name = item ? `${item.ref} “${item.title}”` : data.item_id;
   const slice = data.slice_id;
@@ -117,6 +117,9 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
     }
   }
   switch (event.type) {
+    case 'criteria_revised': if (data.target?.id && data.revision !== undefined) text = `${actor} revised criteria for ${data.target.id} to revision ${data.revision}${data.reason ? `: ${data.reason}` : ''}`; break;
+    case 'workstream_archived': text = `${actor} archived workstream ${data.workstream}; dropped items: ${data.dropped_items?.join(', ') || 'none'}`; break;
+    case 'workstream_unarchived': text = `${actor} unarchived workstream ${data.workstream}`; break;
     case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
     case 'workstream_groups_set': if (ws) text = data.groups?.length ? `${actor} set groups for ${ws}: ${data.groups.join(', ')}` : `${actor} cleared groups for ${ws}`; break;
     case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
@@ -175,7 +178,7 @@ export async function readEvents(board: Board, previous: EventState, eventPage: 
       const {workstream} = eventPlacement(event, lookup);
       if (workstream) {
         if (!activity.has(workstream) || event.seq > (activity.get(workstream)?.seq ?? 0)) activity.set(workstream, event);
-      } else if (data.item_id || data.slice_id || data.run_id || data.subject || data.flag_id) pending.push(event);
+      } else if (data.item_id || data.slice_id || data.run_id || data.subject || (event.type === 'criteria_revised' && data.target) || data.flag_id) pending.push(event);
     }
     pending = pending.slice(-eventLimit);
   }

@@ -84,6 +84,36 @@ const prRecord = `{"seq":2,"item_id":"I1","slice_id":"I1.1","ref":"MET-18","tran
 const reviewRecord = `{"seq":3,"item_id":"I1","slice_id":"I1.1","ref":"acme/app#7","transition":"in_review"}` + "\n"
 const doneRecord = `{"seq":4,"item_id":"I1","ref":"acme/app#7","transition":"done"}` + "\n"
 
+func TestPublisherSliceDropPreservesClaim(t *testing.T) {
+	for _, mode := range []string{"label", "comment"} {
+		options := publisherOptions(t)
+		options.Claim = mode
+		options.Mapping["dropped"] = "Done"
+		options.Mapping["slice_dropped"] = "Done"
+		state := publishState{Issues: map[string]*publishedIssue{"acme/app#7": {Status: "In progress", Assigned: "pat", Linked: []string{"acme/app#12"}, AdoptedSeq: 1}}}
+		if err := savePublishState(options.StateFile, state); err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []string{"dropped", "slice_dropped"} {
+			var calls []ghExchange
+			if mode == "label" {
+				calls = append(calls, projectCall(publishPage("In progress", "OPEN", "[]", "[]")))
+			}
+			gh, check := exchanges(t, calls)
+			input := strings.ReplaceAll(strings.ReplaceAll(prRecord, "MET-18", "acme/app#7"), "pr_open", kind)
+			input = strings.Replace(input, `"seq":2`, `"seq":2,"adopted_seq":5`, 1)
+			if err := gh.Publish(t.Context(), options, strings.NewReader(input+input), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+			check()
+		}
+		got, err := loadPublishState(options.StateFile)
+		if err != nil || got.Seq != 2 || len(got.Completed) != 2 || !reflect.DeepEqual(got.Issues, state.Issues) {
+			t.Fatal(got, err)
+		}
+	}
+}
+
 func TestPublisherAdoptedRefUsesFreshStatusOnce(t *testing.T) {
 	options := publisherOptions(t)
 	if err := os.WriteFile(options.StateFile, []byte(`{"issues":{"acme/app#7":{"status":"In progress","adopted_seq":1},"acme/app#9":{"status":"Done"}}}`), 0600); err != nil {
@@ -381,12 +411,12 @@ func TestPublisherDroppedClearsClaimWithoutClosing(t *testing.T) {
 		apiCall("-X", "DELETE", endpoint+"/assignees", "-f", "assignees[]=pat"),
 	})
 	dropped := strings.ReplaceAll(doneRecord, `"done"`, `"dropped"`)
-	if err := gh.Publish(t.Context(), options, strings.NewReader(dropped), &out, &notes); err != nil {
+	if err := gh.Publish(t.Context(), options, strings.NewReader(strings.Replace(dropped, `"item_id"`, `"slice_id":"I1.1","item_id"`, 1)+dropped), &out, &notes); err != nil {
 		t.Fatal(err)
 	}
 	check()
 	state, err := loadPublishState(options.StateFile)
-	if err != nil || state.Seq != 4 || len(state.Issues) != 0 {
+	if err != nil || state.Seq != 4 || len(state.Completed) != 2 || len(state.Issues) != 0 {
 		t.Fatal(state, err)
 	}
 	if notes.Len() != 0 || strings.Contains(out.String(), "closed") {

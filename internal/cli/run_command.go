@@ -235,7 +235,7 @@ func (a *app) waitLocalCommand(ctx context.Context, cmd *exec.Cmd, signals <-cha
 }
 
 func serverStopReason(reason string) bool {
-	return reason == flow.CloseSuperseded || reason == flow.CloseReleased || reason == flow.CloseLeaseExpired
+	return neutralServerCloseReason(reason) || reason == flow.CloseReleased || reason == flow.CloseLeaseExpired
 }
 
 func heartbeatCloseReason(err error, runID string) string {
@@ -260,7 +260,7 @@ func (a *app) confirmSuperseded(ctx context.Context, id string, result *runResul
 	var run flow.Run
 	if err := a.client.Get(read, "/v1/runs/"+id, &run); err != nil {
 		result.wrapperErr = errors.Join(result.wrapperErr, err)
-	} else if run.ID == id && run.Closed && run.ClosedReason == flow.CloseSuperseded {
+	} else if run.ID == id && run.Closed && neutralServerCloseReason(run.ClosedReason) {
 		result.supersededClose, result.closedReason = true, run.ClosedReason
 	}
 }
@@ -293,4 +293,9 @@ func validateRunArtifacts(b brief, path, replies string, a *app) error {
 		return errors.Join(err, flow.ValidateReplyShape(values), flow.ValidateReplyNotes(values))
 	}
 	return nil
+}
+
+// Only these server decisions can be neutral for a confirmed local completion.
+func neutralServerCloseReason(reason string) bool {
+	return reason == flow.CloseSuperseded || reason == flow.CloseSliceDropped
 }

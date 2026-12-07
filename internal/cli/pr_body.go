@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"github.com/jystringfellow/metronome/internal/github"
 	"strings"
 	"unicode/utf8"
 )
@@ -55,26 +56,13 @@ func prBody(b brief, branch, summary, footer string) string {
 	body.WriteString(quotePRText(capPRText(cleanPRText(b.Item.Ref), 500, "\n[truncated]") + "\n" + capPRText(cleanPRText(b.Item.Title), 500, "\n[truncated]")))
 	body.WriteString("Slice (quoted from the backlog source):\n")
 	body.WriteString(quote(b.Slice.Title, 500))
-	body.WriteString("Acceptance criteria (quoted from the backlog source):\n")
 	tail := "Branch:\n" + quote(branch, 256) + "Summary (written by the runner, quoted):\n"
 	if strings.TrimSpace(summary) == "" {
 		tail += "The run wrote no summary.\n\n"
 	} else {
 		tail += quote(summary, maxPRSummary)
 	}
-	criteria := ""
-	if len(b.Slice.Criteria) == 0 {
-		criteria = "none given"
-	}
-	for index, criterion := range b.Slice.Criteria {
-		next := criteria + "- " + capPRText(cleanPRText(criterion), 1000, "\n[truncated]") + "\n"
-		if index >= 50 || body.Len()+len(quotePRText(next))+len(tail)+100 > 60000 {
-			criteria += fmt.Sprintf("[%d more criteria not shown]", len(b.Slice.Criteria)-index)
-			break
-		}
-		criteria = next
-	}
-	body.WriteString(quotePRText(criteria))
+	body.WriteString(github.CriteriaSection(b.Slice.Criteria, b.Slice.CriteriaRevision))
 	body.WriteString(tail)
 	return body.String() + footer
 }

@@ -34,6 +34,7 @@ func newHarness(t *testing.T, tweak func(*flow.Config)) *harness {
 	t.Helper()
 	cfg := flow.DefaultConfig()
 	cfg.Operators = []string{"operator"}
+	cfg.CriteriaSyncActor = "github"
 	if tweak != nil {
 		tweak(&cfg)
 	}

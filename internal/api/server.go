@@ -66,6 +66,7 @@ type BacklogRequest struct {
 }
 
 type IntakeRequest struct {
+	Ignored    []string            `json:"ignored,omitempty"`
 	Source     string              `json:"source,omitempty"`
 	Workstream string              `json:"workstream"`
 	Items      *[]flow.BacklogItem `json:"items"`
@@ -108,6 +109,18 @@ func (req *releaseReportRequest) UnmarshalJSON(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	return dec.Decode((*flow.ReleaseReport)(req))
+}
+
+// Check the original JSON bytes before encoding/json can replace malformed UTF-8.
+type reviseCriteriaRequest flow.ReviseCriteriaRequest
+
+func (req *reviseCriteriaRequest) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("criteria revision must be valid UTF-8")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*flow.ReviseCriteriaRequest)(req))
 }
 
 type RunProposeRequest struct {
@@ -321,6 +334,11 @@ type OwnerOnClaimRequest struct {
 	OwnerOnClaim string `json:"owner_on_claim"`
 }
 
+type SliceDropRequest struct {
+	Reason string `json:"reason,omitempty"`
+	flow.SliceDropPreconditions
+}
+
 type server struct {
 	eng         *flow.Engine
 	health      *supervise.Health
@@ -333,13 +351,23 @@ func Handler(eng *flow.Engine) http.Handler {
 	return handler(eng, nil, nil, nil, newReviewReadStore(), nil)
 }
 
-func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore, sources SourceReader) http.Handler {
+func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore, sources SourceReader, services ...*Service) http.Handler {
 	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads, sources: sources}
+	allowSliceDrop := len(services) > 0 && services[0] != nil && services[0].auth.AllowSliceDrop
 	mux := &routeMux{ServeMux: http.NewServeMux()}
 	registerBoard(mux, branding)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
 	mux.HandleFunc("GET /v1/whoami", whoami)
 	mux.HandleFunc("GET /v1/board", s.board)
+	mux.HandleFunc("POST /v1/slices/{id}/drop", command(func(r *http.Request, c call, req SliceDropRequest) (flow.Result, error) {
+		if !allowSliceDrop {
+			return flow.Result{}, &flow.Error{Code: "unavailable", Message: "slice drop is not enabled"}
+		}
+		if flow.HoldsRunToken(req.Reason) || githubapp.Redact(req.Reason) != req.Reason {
+			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "drop reason must not contain credentials"}
+		}
+		return eng.DropSliceExpected(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason, req.SliceDropPreconditions)
+	}))
 	mux.HandleFunc("POST /v1/release/claims", command(func(r *http.Request, c call, req ReleaseClaimRequest) (flow.Result, error) {
 		return eng.ClaimRelease(r.Context(), c.actor, c.requestID, req)
 	}))
@@ -364,13 +392,18 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("GET /v1/runs/{id}/plan-history", s.planHistory)
 	mux.HandleFunc("GET /v1/workstreams", func(w http.ResponseWriter, r *http.Request) {
+		archived, err := parseArchivedQuery(r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 		group, err := parseGroupQuery(r)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 		eng.View(func(st *flow.State) {
-			views := st.WorkstreamViews()
+			views := slices.DeleteFunc(st.WorkstreamViews(), func(ws flow.WorkstreamView) bool { return ws.Archived && !archived })
 			for index := range views {
 				views[index].Members = st.WorkstreamMembers(eng.Config(), views[index].Name)
 			}
@@ -406,10 +439,16 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			}
 			var batch flow.PublishBatch
 			var err error
+			lifecycle := r.URL.Query().Get("slice_lifecycle")
+			if lifecycle != "" && lifecycle != "1" {
+				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "invalid slice_lifecycle"})
+				return
+			}
+			options := flow.BatchOptions{SliceLifecycle: lifecycle == "1"}
 			if paired {
-				batch, err = eng.SourcePublisherBatch(r.Context(), r.PathValue("name"), r.PathValue("loop"), limit)
+				batch, err = eng.SourcePublisherBatchWithOptions(r.Context(), r.PathValue("name"), r.PathValue("loop"), limit, options)
 			} else {
-				batch, err = eng.PublisherBatch(r.PathValue("name"), r.PathValue("publisher"), limit)
+				batch, err = eng.PublisherBatchWithOptions(r.PathValue("name"), r.PathValue("publisher"), limit, options)
 			}
 			if err != nil {
 				writeError(w, err)
@@ -433,7 +472,14 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		}
 		advanceSource(w, r)
 	})
-	registerNotify(mux, eng)
+	var service *Service
+	if len(services) > 0 {
+		service = services[0]
+	} else {
+		service = NewService()
+		service.Health(health)
+	}
+	registerNotify(mux, eng, service)
 	mux.HandleFunc("POST /v1/workstreams", command(func(r *http.Request, c call, req WorkstreamCreateRequest) (flow.Result, error) {
 		return eng.CreateWorkstream(r.Context(), c.actor, c.requestID, req.Name, req.PartialLimits)
 	}))
@@ -483,7 +529,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		if req.Items == nil {
 			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "intake needs an items array"}
 		}
-		return eng.IntakeSource(r.Context(), c.actor, c.requestID, req.Workstream, req.Source, *req.Items)
+		return eng.IntakeSourceWithIgnored(r.Context(), c.actor, c.requestID, req.Workstream, req.Source, *req.Items, req.Ignored)
 	}))
 	mux.HandleFunc("POST /v1/plan/start", command(func(r *http.Request, c call, req PlanStartRequest) (flow.Result, error) {
 		return eng.StartPlanExpected(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID, req.PlanPreconditions, req.ExpectedAuthored)
@@ -577,6 +623,12 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/github/observe-prs", command(func(r *http.Request, c call, req PRObservationRequest) (flow.Result, error) {
 		return eng.ObservePRs(r.Context(), c.actor, c.requestID, req)
+	}))
+	mux.HandleFunc("POST /v1/criteria/revise", command(func(r *http.Request, c call, req reviseCriteriaRequest) (flow.Result, error) {
+		return eng.ReviseCriteria(r.Context(), c.actor, c.requestID, flow.ReviseCriteriaRequest(req))
+	}))
+	mux.HandleFunc("POST /v1/github/criteria-synced", command(func(r *http.Request, c call, req flow.CriteriaPRSyncedRequest) (flow.Result, error) {
+		return eng.CriteriaPRSynced(r.Context(), c.actor, c.requestID, req)
 	}))
 	mux.HandleFunc("POST /v1/github/review-replies", command(func(r *http.Request, c call, req flow.ReviewRepliesRequest) (flow.Result, error) {
 		return eng.ReviewRepliesPosted(r.Context(), c.actor, c.requestID, req)
@@ -809,6 +861,11 @@ func parseGroupQuery(r *http.Request) (string, error) {
 }
 
 func (s *server) board(w http.ResponseWriter, r *http.Request) {
+	archived, err := parseArchivedQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	ws := r.URL.Query().Get("workstream")
 	group, err := parseGroupQuery(r)
 	if err != nil {
@@ -835,7 +892,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		}
 		found = true
 		for _, view := range st.WorkstreamViews() {
-			if (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
+			if (!view.Archived || archived) && (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
 				view.Members = st.WorkstreamMembers(s.eng.Config(), view.Name)
 				b.Workstreams = append(b.Workstreams, view)
 				keptWorkstreams[view.Name] = true
@@ -911,7 +968,7 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		report := s.health.Snapshot()
 		b.LoopsSince = &report.Since
 		for _, loop := range report.Loops {
-			if (ws == "" && group == "") || loop.Workstream == "" || keptWorkstreams[loop.Workstream] {
+			if loop.Workstream == "" || keptWorkstreams[loop.Workstream] {
 				b.Loops = append(b.Loops, loop)
 			}
 		}
@@ -1198,4 +1255,19 @@ func idLess(a, b string) bool {
 		return len(a) < len(b)
 	}
 	return a < b
+}
+
+func parseArchivedQuery(r *http.Request) (bool, error) {
+	values, ok := r.URL.Query()["archived"]
+	if !ok {
+		return false, nil
+	}
+	if len(values) != 1 {
+		return false, &flow.Error{Code: flow.CodeInvalid, Message: "archived may only be given once"}
+	}
+	value, err := strconv.ParseBool(values[0])
+	if err != nil {
+		return false, &flow.Error{Code: flow.CodeInvalid, Message: "archived must be a boolean"}
+	}
+	return value, nil
 }

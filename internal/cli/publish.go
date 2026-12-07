@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,14 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
+// claimAuthorExitCode is reserved for the built-in GitHub publisher's terminal
+// author verification failure, across the publisher subprocess boundary.
+const claimAuthorExitCode = 78
+
+type publisherStoppedError struct{ message string }
+
+func (e *publisherStoppedError) Error() string { return e.message }
+
 func (a *app) publish(ctx context.Context, args []string) error {
 	separator := slices.Index(args, "--")
 	if separator < 0 || separator == len(args)-1 {
@@ -36,6 +45,7 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	name := fs.String("name", "", "")
 	every := fs.Duration("every", 0, "")
 	limit := fs.Int("batch", 100, "")
+	lifecycle := fs.Bool("slice-lifecycle", false, "")
 	if err := parse(fs, args[:separator], 0); err != nil {
 		return err
 	}
@@ -53,7 +63,8 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	}
 	notice := &publishNotice{}
 	round := func(ctx context.Context) error {
-		return a.publishOnce(ctx, *ws, *name, *owner, *permissions, *limit, args[separator+1:], notice)
+		path := "/v1/workstreams/" + url.PathEscape(*ws) + "/publishers/" + url.PathEscape(*name)
+		return a.publishRoute(ctx, path, *owner, *permissions, *limit, args[separator+1:], publishOptions{notice: notice, sliceLifecycle: *lifecycle})
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -64,6 +75,10 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		if err := round(ctx); err != nil && ctx.Err() == nil {
+			var stopped *publisherStoppedError
+			if errors.As(err, &stopped) {
+				return err
+			}
 			fmt.Fprintf(a.errOut, "publish: %s\n", a.redact(err.Error()))
 		}
 		select {
@@ -81,14 +96,54 @@ func (a *app) publishOnce(ctx context.Context, ws, name, owner, permissions stri
 }
 
 type publishOptions struct {
-	repo     string
-	provider string
-	env      []string
-	bearer   string
-	notice   *publishNotice
+	repo              string
+	provider          string
+	env               []string
+	bearer            string
+	notice            *publishNotice
+	sliceLifecycle    bool
+	checkHealthConfig bool
+	healthConfig      string
+	round             string
+	resultState       *json.RawMessage
 }
 
 var invalidStateNotice = regexp.MustCompile(`^AB#[1-9][0-9]*: invalid State `)
+var sliceNotice = regexp.MustCompile(`^(?:AB#[1-9][0-9]*: )?slice [^:]+:`)
+
+type publisherHealth struct {
+	HasPending  bool             `json:"has_pending"`
+	Config      string           `json:"config"`
+	TrackedRefs map[string]int64 `json:"tracked_refs"`
+	Issues      []struct {
+		Key     string `json:"key"`
+		Code    string `json:"code"`
+		Summary string `json:"summary"`
+	} `json:"issues"`
+	IssuesOverflow int `json:"issues_overflow"`
+}
+
+func readPublisherHealth(state json.RawMessage) publisherHealth {
+	var envelope struct {
+		Health publisherHealth `json:"metronome_health"`
+	}
+	if json.Unmarshal(state, &envelope) != nil {
+		return publisherHealth{}
+	}
+	return envelope.Health
+}
+
+func (health publisherHealth) needsHousekeeping(options publishOptions, departed map[string]int64) bool {
+	if health.HasPending || (options.checkHealthConfig && health.Config != "" && health.Config != options.healthConfig) {
+		return true
+	}
+	for ref, seq := range departed {
+		if tracked, ok := health.TrackedRefs[ref]; ok && seq > tracked {
+			return true
+		}
+	}
+	return false
+}
 
 type publishNotice struct {
 	first    string
@@ -113,18 +168,28 @@ func (notice *publishNotice) add(lines []string) {
 
 func (a *app) publishRoute(ctx context.Context, path, owner, permissions string, limit int, args []string, options publishOptions) error {
 	published := 0
+	options.round = rand.Text()
+	var state json.RawMessage
+	options.resultState = &state
+	first := true
 	notice := options.notice
 	if notice == nil {
 		notice = &publishNotice{}
 	}
 	for {
 		var batch api.PublishBatch
-		if err := a.client.Get(ctx, fmt.Sprintf("%s/batch?limit=%d", path, limit), &batch); err != nil {
+		batchPath := fmt.Sprintf("%s/batch?limit=%d", path, limit)
+		if options.sliceLifecycle {
+			batchPath += "&slice_lifecycle=1"
+		}
+		if err := a.client.Get(ctx, batchPath, &batch); err != nil {
 			return err
 		}
-		if len(batch.Transitions) == 0 {
+		state = batch.State
+		if len(batch.Transitions) == 0 && (!first || !readPublisherHealth(state).needsHousekeeping(options, batch.AdoptedAway)) {
 			break
 		}
+		first = false
 		lines, committed, err := a.publishBatch(ctx, path, batch, owner, permissions, args, options)
 		if committed && len(lines) != 0 {
 			notice.add(lines)
@@ -133,7 +198,7 @@ func (a *app) publishRoute(ctx context.Context, path, owner, permissions string,
 			return err
 		}
 		published += len(batch.Transitions)
-		if !batch.More {
+		if !batch.More || len(batch.Transitions) == 0 {
 			break
 		}
 	}
@@ -152,6 +217,28 @@ func (a *app) publishRoute(ctx context.Context, path, owner, permissions string,
 		notice.surfaced = true
 	} else if published > 0 {
 		*notice = publishNotice{}
+	}
+	health := readPublisherHealth(state)
+	if len(health.Issues) > 0 || health.IssuesOverflow > 0 {
+		text := "publisher issues"
+		if len(health.Issues) > 0 {
+			issue := health.Issues[0]
+			parts := []string{strings.TrimSpace(issue.Code), strings.TrimSpace(issue.Summary)}
+			parts = slices.DeleteFunc(parts, func(part string) bool { return part == "" })
+			if len(parts) != 0 {
+				text = a.redact(strings.Join(parts, ": "))
+			}
+			if options.bearer != "" {
+				text = strings.ReplaceAll(text, options.bearer, "[redacted]")
+			}
+			if runes := []rune(text); len(runes) > 210 {
+				text = string(runes[:210]) + "…"
+			}
+		}
+		if more := max(0, len(health.Issues)-1) + max(0, health.IssuesOverflow); more > 0 {
+			text += fmt.Sprintf(" (+%d more)", more)
+		}
+		summary = text + "; " + summary
 	}
 	supervise.ReporterFrom(ctx).Summarize(summary)
 	return nil
@@ -190,7 +277,7 @@ func (a *app) builtinPublisher(args []string, options publishOptions) bool {
 	return len(rest) >= 2 && rest[0] == "github" && rest[1] == "publish"
 }
 
-func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner, permissions string, args []string, options publishOptions) ([]string, bool, error) {
+func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner, permissions string, args []string, options publishOptions) (resultNotices []string, resultCommitted bool, resultErr error) {
 	dir, err := os.MkdirTemp("", "metronome-publisher-*")
 	if err != nil {
 		return nil, false, err
@@ -223,11 +310,17 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 		}
 	}
 	cmd := loopCommand(ctx, args, options.provider)
-	stdout := &redactingOutput{writer: a.out, redact: a.redact}
-	stderr := &redactingOutput{writer: a.errOut, redact: a.redact}
+	redact := func(value string) string {
+		if options.bearer != "" {
+			value = strings.ReplaceAll(value, options.bearer, "[redacted]")
+		}
+		return a.redact(value)
+	}
+	stdout := &redactingOutput{writer: a.out, redact: redact}
+	stderr := &redactingOutput{writer: a.errOut, redact: redact}
 	var notices []string
 	stderr.onLine = func(line string) {
-		if invalidStateNotice.MatchString(line) {
+		if invalidStateNotice.MatchString(line) || sliceNotice.MatchString(line) {
 			notices = append(notices, line)
 		}
 	}
@@ -236,14 +329,34 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	if permissions == "" && a.builtinPublisher(args, options) {
 		kind = githubapp.Full
 	}
+	// Comment publishers scoped by the stored pair call only its repository API,
+	// even when intake ranks work using a project owned by someone else.
+	if options.provider == "github" && owner == "" && options.repo != "" &&
+		(len(commandOwners(args)) == 0 || slices.Contains(args, "--claim=comment")) {
+		owner, _, _ = strings.Cut(options.repo, "/")
+	}
 	cmd.Env, err = a.providerChildEnv(ctx, owner, kind, args, options.provider, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file, "METRONOME_PUBLISHER_REPO="+options.repo)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}
 	cmd.Env = append(cmd.Env, options.env...)
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+		return strings.HasPrefix(entry, "METRONOME_PUBLISHER_CONFIG=") || strings.HasPrefix(entry, "METRONOME_PUBLISH_ROUND=")
+	})
 	cmd.Env = append(cmd.Env, "METRONOME_PUBLISHER_ADOPTED_AWAY="+departedPath)
+	cmd.Env = append(cmd.Env, "METRONOME_PUBLISH_ROUND="+options.round)
+	if options.checkHealthConfig {
+		cmd.Env = append(cmd.Env, "METRONOME_PUBLISHER_CONFIG="+options.healthConfig)
+	}
 	cmd.WaitDelay = 5 * time.Second
 	runErr := cmd.Run()
+	var exit *exec.ExitError
+	terminal := errors.As(runErr, &exit) && exit.ExitCode() == claimAuthorExitCode && a.builtinPublisher(args, options)
+	if terminal {
+		// Persist any valid earlier state before reporting the stop, even if saving
+		// that state fails. No local bookkeeping error should retry a remote POST.
+		defer func() { resultErr = errors.Join(stopClaimPublisher(ctx, batch.Cursor), resultErr) }()
+	}
 	flushOut, flushErr := stdout.flush(), stderr.flush()
 	if runErr == nil {
 		runErr = errors.Join(flushOut, flushErr)
@@ -263,7 +376,7 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	if err == nil && !bytes.Equal(compact.Bytes(), initial) {
 		req.State = compact.Bytes()
 	}
-	if runErr == nil && err == nil {
+	if runErr == nil && err == nil && len(batch.Transitions) > 0 {
 		req.Seq = batch.Transitions[len(batch.Transitions)-1].Seq
 	}
 	committed := false
@@ -274,6 +387,12 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 			return notices, false, advanceErr
 		}
 		committed = true
+		if req.State != nil && options.resultState != nil {
+			*options.resultState = bytes.Clone(req.State)
+		}
+	}
+	if terminal {
+		return notices, committed, err
 	}
 	if runErr != nil {
 		var exit *exec.ExitError
@@ -285,8 +404,16 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	if err != nil {
 		return notices, committed, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}
-	fmt.Fprintf(a.out, "published %d transition(s) through seq %d\n", len(batch.Transitions), req.Seq)
+	if len(batch.Transitions) != 0 {
+		fmt.Fprintf(a.out, "published %d transition(s) through seq %d\n", len(batch.Transitions), req.Seq)
+	}
 	return notices, committed, nil
+}
+
+func stopClaimPublisher(ctx context.Context, cursor int64) error {
+	err := &publisherStoppedError{message: fmt.Sprintf("GitHub claim comment author verification failed; publisher stopped; cursor stays at %d; correct credentials/claim identity and clean up any wrongly authored held claim before deliberately restarting", cursor)}
+	supervise.ReporterFrom(ctx).Stopped(err)
+	return err
 }
 
 func stateContainsBearer(state []byte, bearer string) bool {

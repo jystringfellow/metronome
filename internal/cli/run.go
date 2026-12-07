@@ -419,7 +419,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	if result.childExitedZero {
 		result.wrapperErr = errors.Join(result.wrapperErr, validateRunArtifacts(b, branchPath, filepath.Join(files.dir, "replies.json"), a))
 	}
-	if lease.closed && lease.reason == flow.CloseSuperseded && result.wrapperErr == nil {
+	if lease.closed && neutralServerCloseReason(lease.reason) && result.wrapperErr == nil {
 		result.supersededClose = true
 	}
 	if !lease.closed {
@@ -574,6 +574,7 @@ func heartbeatDeadline(result flow.Result, previous time.Time) time.Time {
 }
 
 func (a *app) renew(ctx context.Context, runID string, every time.Duration, leaseUntil time.Time, remote bool) renewal {
+	var lastCriteriaRevision int64
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	var expiry <-chan time.Time
@@ -612,6 +613,12 @@ func (a *app) renew(ctx context.Context, runID string, every time.Duration, leas
 				fmt.Fprintf(a.errOut, "metronome run: renew %s: %v\n", runID, err)
 			}
 			if err == nil {
+				if result.CriteriaRevision != nil && *result.CriteriaRevision > lastCriteriaRevision {
+					for _, note := range result.Notes {
+						fmt.Fprintln(a.errOut, "metronome run: "+note)
+					}
+					lastCriteriaRevision = *result.CriteriaRevision
+				}
 				leaseUntil = heartbeatDeadline(result, leaseUntil)
 				if remote {
 					deadline.Reset(leaseUntil.Add(closeLeaseGrace).Sub(a.now()))
@@ -670,11 +677,16 @@ func (a *app) closeAttempt(ctx context.Context, close runClose, requestID string
 	defer cancel()
 	var result flow.Result
 	var response any
-	if close.action == "propose" {
+	if close.action == "propose" || close.action == "submit" {
 		response = &result
 	}
 	err := a.client.Post(ctx, "/v1/runs/"+close.runID+"/"+close.action, requestID, close.body, response)
 	if err == nil {
+		if close.action == "submit" {
+			for _, note := range result.Notes {
+				fmt.Fprintln(a.errOut, "metronome run: "+note)
+			}
+		}
 		message := close.message
 		if planApprovedAutomatically(result) {
 			message += " (approved automatically by the workstream's plan gate)"
@@ -866,7 +878,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 				var run flow.Run
 				readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run)
 				stopRead()
-				if readErr == nil && run.ID == b.Claim.RunID && run.Closed && run.ClosedReason == flow.CloseSuperseded && replyErr == nil {
+				if readErr == nil && run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) && replyErr == nil {
 					result.supersededClose = true
 					result.closedReason = run.ClosedReason
 				}
@@ -875,8 +887,8 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 				}
 				if readErr == nil && remoteRef != "" {
 					switch run.ClosedReason {
-					case flow.CloseSuperseded:
-						return a.remoteUncollected(remoteRef)
+					case flow.CloseSuperseded, flow.CloseSliceDropped:
+						return a.remoteUncollected(remoteRef, run.ClosedReason)
 					case flow.CloseFlagged:
 						return nil
 					}
@@ -943,7 +955,7 @@ func (a *app) reconcileProposal(ctx context.Context, b brief, runner, path strin
 	defer cancel()
 	var run flow.Run
 	if readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run); readErr == nil {
-		if usedRunToken && run.ID == b.Claim.RunID && run.Closed && run.ClosedReason == flow.CloseSuperseded {
+		if usedRunToken && run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) {
 			result.supersededClose = true
 			result.closedReason = run.ClosedReason
 		}

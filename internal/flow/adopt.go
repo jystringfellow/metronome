@@ -79,6 +79,16 @@ func NormalisePRs(refs []string) ([]string, error) {
 
 func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoption) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		name := a.Workstream
+		if it := d.s.Items[a.ItemID]; it != nil {
+			name = it.Workstream
+		}
+		if name == "" {
+			name = DefaultWorkstream
+		}
+		if err := archivedConflict(d.s.Workstreams[name]); err != nil {
+			return err
+		}
 		ref := fmt.Sprintf("%s#%d", strings.ToLower(a.Repo), a.Number)
 		if _, err := NormalisePRs([]string{ref}); err != nil {
 			return err
@@ -109,7 +119,7 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 			if pushRepo == "" {
 				pushRepo = sl.Repo
 			}
-			if sl.Status != SliceMerged && strings.EqualFold(sl.Repo, a.Repo) && strings.EqualFold(pushRepo, a.HeadRepo) && sl.Branch == a.Branch {
+			if sl.Status != SliceMerged && sl.Status != SliceDropped && strings.EqualFold(sl.Repo, a.Repo) && strings.EqualFold(pushRepo, a.HeadRepo) && sl.Branch == a.Branch {
 				return fail(CodeConflict, "branch %s of %s is already followed by slice %s", a.Branch, a.Repo, sl.ID)
 			}
 		}
@@ -130,10 +140,12 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 			if p.ConfirmedTier < 0 || p.ConfirmedTier > 3 {
 				return fail(CodeInvalid, "tier must be 0 to 3")
 			}
-			for _, it := range d.s.Items {
-				if strings.EqualFold(it.Ref, ref) {
-					return fail(CodeConflict, "item %s already has ref %s", it.ID, ref)
+			for ownedRef, id := range d.s.byRef {
+				if strings.EqualFold(ownedRef, ref) {
+					return fail(CodeConflict, "item %s already has ref %s", id, ref)
 				}
+			}
+			for _, it := range d.s.Items {
 				if it.Workstream == p.Workstream && it.Rank > p.Rank {
 					p.Rank = it.Rank
 				}
@@ -196,7 +208,7 @@ func (e *Engine) SetAdoptLabel(ctx context.Context, actor, requestID, ws, label 
 			return fail(CodeInvalid, "adoption label must have at most 50 characters and no comma")
 		}
 		for name, other := range d.s.Workstreams {
-			if name != ws && label != "" && strings.EqualFold(other.AdoptLabel, label) {
+			if name != ws && !other.Archived && label != "" && strings.EqualFold(other.AdoptLabel, label) {
 				return fail(CodeConflict, "adoption label %q already used by %s", label, name)
 			}
 		}

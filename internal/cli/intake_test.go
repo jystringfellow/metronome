@@ -24,6 +24,7 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
 	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	e.ok("pat", "workstream", "create", "example")
+	e.ok("pat", "workstream", "set", "example", "--repos", "acme/app")
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "first", Owner: "pat"}, {Ref: "ACME-2", Title: "second", Owner: "pat"}, {Ref: "ACME-3", Title: "third", Owner: "pat"}}
 	items[0].Labels = []string{" Slow ", "business"}
 	source := e.file("source.json", api.BacklogRequest{Items: items})
@@ -36,7 +37,7 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 		t.Fatal(labels)
 	}
 	data, err := os.ReadFile(copyPath)
-	if err != nil || !strings.Contains(string(data), `"workstream":"example"`) {
+	if err != nil || (!strings.Contains(string(data), `"workstream":"example"`) || !strings.Contains(string(data), `"repos":["acme/app"]`)) {
 		t.Fatal(string(data), err)
 	}
 	if out := e.ok("pat", args...); !strings.Contains(out, "no change") {
@@ -96,6 +97,8 @@ func TestIntakeFailuresSyncNothing(t *testing.T) {
 		{"unknown field", "unknown field", []string{"echo", `{"items":[],"extra":true}`}},
 		{"multiple values", "exactly one JSON value", []string{"echo", `{"items":[]} {}`}},
 		{"wrong workstream", "disagree", []string{"echo", `{"workstream":"example","items":[]}`}},
+		{"invalid ignored", "ignored refs", []string{"echo", `{"items":[],"ignored":["ACME-1","ACME-1"]}`}},
+		{"invalid ignored UTF-8", "not UTF-8", []string{"sh", "-c", `printf '{"items":[],"ignored":["\377"]}'`}},
 		{"invalid item", "invalid", []string{"echo", `{"items":[{"ref":"ACME-2"}]}`}},
 		{"missing command", "command failed", []string{filepath.Join(e.dir, "missing-command")}},
 	} {

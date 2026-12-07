@@ -81,6 +81,10 @@ func TestLiveAutoMergeApprovalRequiresMatchingGitHubReview(t *testing.T) {
 			if (err == nil) != valid || (got.ReviewID != "") != valid {
 				t.Fatal(got, err)
 			}
+			denied := !valid && mode != "incomplete" && mode != "permission error"
+			if errors.Is(err, flow.ErrApprovalDenied) != denied {
+				t.Fatal("incorrect evidence error classification", err)
+			}
 		})
 	}
 }
@@ -466,6 +470,50 @@ func TestPollRestoresHumanApprovalOnlyWithLivePermission(t *testing.T) {
 				}
 			} else if sl.Status == flow.SliceApproved || sl.PR.ApprovedKind == "human" || sl.AutoMergeHold != nil {
 				t.Fatal("restored unverified human", sl, result)
+			}
+		})
+	}
+}
+
+func TestLiveHumanApprovalRecoveryRetriesUnavailableEvidence(t *testing.T) {
+	for _, mode := range []string{"activity error", "permission error", "incomplete"} {
+		t.Run(mode, func(t *testing.T) {
+			unavailable := errors.New("GitHub temporarily unavailable")
+			reviews := &approvalReviews{fakeReviews: &fakeReviews{activity: github.Activity{HeadSHA: "abc", ReviewBodies: []github.ReviewBody{{Comment: github.Comment{ID: "review-1", Author: github.Author{Login: "pat", Person: true}}, State: github.ReviewApproved, CommitSHA: "abc"}}}}, write: true}
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+			eng := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			ok := func(r flow.Result, err error) { must(t, r, err) }
+			ok(eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc"))
+			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", true))
+			ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
+			ok(eng.PRApprovedWith(t.Context(), "github", "", "I1.1", "abc", "pat", "User", true))
+			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", false))
+			ok(eng.PRRework(t.Context(), "github", "", "I1.1", "abc", flow.ResumeChecksFailedAfterApproval, "red", flow.ReworkOutcome{}))
+			switch mode {
+			case "activity error":
+				reviews.activityErr = unavailable
+			case "permission error":
+				reviews.err = unavailable
+			case "incomplete":
+				reviews.activity.Truncated = true
+			}
+			seq := eng.LastSeq()
+			result, err := eng.ReworkFixed(t.Context(), "github", "recover", "I1.1", "acme/app", 7, "abc", "")
+			if err == nil || errors.Is(err, flow.ErrApprovalDenied) || eng.LastSeq() != seq || len(result.Events) != 0 || eng.Seen("recover") || slice(t, eng).Status != flow.SliceQueued {
+				t.Fatal("unavailable read consumed recovery", result, err, slice(t, eng))
+			}
+			reviews.activityErr, reviews.err, reviews.activity.Truncated = nil, nil, false
+			ok(eng.ReworkFixed(t.Context(), "github", "recover", "I1.1", "acme/app", 7, "abc", ""))
+			sl := slice(t, eng)
+			if sl.Status != flow.SliceApproved || sl.PR.ApprovedKind != "human" || sl.PR.ApprovedBy != "pat" {
+				t.Fatal(sl)
+			}
+			calls := reviews.activityCalls
+			result, err = eng.ReworkFixed(t.Context(), "github", "recover", "I1.1", "acme/app", 7, "abc", "")
+			ok(result, err)
+			if !result.Duplicate || reviews.activityCalls != calls {
+				t.Fatal("duplicate re-read GitHub", result)
 			}
 		})
 	}

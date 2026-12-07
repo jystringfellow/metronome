@@ -3,6 +3,7 @@ package instance
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -17,6 +18,12 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/validation"
 )
+
+func TestNoticeStateReservedDBEnv(t *testing.T) {
+	if ValidDBEnv("METRONOME_NOTICE_STATE") || ValidDBEnv("metronome_notice_state") {
+		t.Fatal("notice state environment is not reserved")
+	}
+}
 
 func TestForksConfig(t *testing.T) {
 	for _, example := range []struct {
@@ -374,6 +381,12 @@ func TestTeamNotifyStageConfig(t *testing.T) {
 		{"checks_failed", repo, `,"stages":["checks_failed"]`, "team_notify: stages"},
 		{"review_ready order", strings.ReplaceAll(repo, `"approved"`, `"review_ready","checks_green"`), "", "teams: stages"},
 		{"review_ready duplicate", repo, `,"stages":["review_ready","review_ready"]`, "team_notify: stages"},
+		{"in_review before checks", repo, `,"stages":["in_review","checks_green"]`, "team_notify: stages"},
+		{"in_review after review", repo, `,"stages":["review_ready","in_review"]`, "team_notify: stages"},
+		{"team in_review duplicate", strings.ReplaceAll(repo, `"approved"`, `"in_review","in_review"`), "", "teams: stages"},
+		{"team in_review before checks", strings.ReplaceAll(repo, `"approved"`, `"in_review","checks_green"`), "", "teams: stages"},
+		{"in_review duplicate", repo, `,"stages":["in_review","in_review"]`, "team_notify: stages"},
+		{"in_review order", strings.ReplaceAll(repo, `"approved"`, `"review_ready","in_review"`), "", "teams: stages"},
 		{"not bool", repo, `,"per_head":"true"`, "per_head"},
 		{"null bool", repo, `,"per_head":null`, "per_head"},
 		{"zero cutoff", repo, `,"stages_since":"0001-01-01T00:00:00Z"`, "stages_since"},
@@ -390,7 +403,7 @@ func TestTeamNotifyStageConfig(t *testing.T) {
 			}
 		})
 	}
-	if _, err := parse(strings.ReplaceAll(repo, `"approved"`, `"review_ready"`), `,"stages":["checks_green","review_ready","approved"],"per_head":true`); err != nil {
+	if _, err := parse(strings.ReplaceAll(repo, `"approved"`, `"checks_green","in_review","review_ready"`), `,"stages":["checks_green","in_review","review_ready","approved"],"per_head":true`); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct{ suffix, fallback string }{
@@ -541,7 +554,7 @@ func TestParsePathRouteReport(t *testing.T) {
 	good := entry(`"acme/app#1"`, `[`+team+`,`+other+`]`)
 	for _, suffix := range []string{"", `,"pr_routes":[]`, `,"pr_routes":[` + good + `]`} {
 		routes, byPR, err := ParsePathRouteReport([]byte(`{"routes":[`+route+`]`+suffix+`}`), repos, prs)
-		if err != nil || len(routes) != 1 || strings.Contains(suffix, good) && (len(byPR["acme/app#1"]) != 2 || byPR["acme/app#1"][1].Since.IsZero()) {
+		if err != nil || len(routes) != 1 || strings.Contains(suffix, good) && (len(byPR["acme/app#1"].Teams) != 2 || byPR["acme/app#1"].Teams[1].Since.IsZero()) {
 			t.Fatalf("%s: %v %v %v", suffix, routes, byPR, err)
 		}
 	}
@@ -552,7 +565,7 @@ func TestParsePathRouteReport(t *testing.T) {
 	}
 	teamList := func(count int) string { return `[` + strings.Join(teams[:count], ",") + `]` }
 	_, byPR, err := ParsePathRouteReport([]byte(`{"routes":[],"pr_routes":[`+second(teamList(10))+`]}`), repos, prs)
-	if err != nil || len(byPR["acme/app#2"]) != 10 {
+	if err != nil || len(byPR["acme/app#2"].Teams) != 10 {
 		t.Fatalf("ten distinct teams: %v (%v)", byPR, err)
 	}
 	for _, list := range []string{
@@ -572,6 +585,49 @@ func TestParsePathRouteReport(t *testing.T) {
 	} {
 		if routes, byPR, err := ParsePathRouteReport([]byte(`{"routes":[`+route+`],"pr_routes":`+list+`}`), repos, prs); err == nil || routes != nil || byPR != nil {
 			t.Fatalf("accepted %s: %v %v %v", list, routes, byPR, err)
+		}
+	}
+}
+
+func TestParsePathRouteUnroutable(t *testing.T) {
+	prs := map[string]bool{"acme/app#1": true, "acme/app#2": true}
+	report := func(entry string) []byte {
+		return []byte(`{"routes":[],"pr_routes":[{"pr":"acme/app#1",` + entry + `}]}`)
+	}
+	_, routes, err := ParsePathRouteReport(report(`"unroutable":{"reason":"No owner"}`), nil, prs)
+	if err != nil || routes["acme/app#1"].Unroutable == nil || routes["acme/app#1"].Unroutable.Reason != "No owner" || len(routes) != 1 {
+		t.Fatalf("explicit unroutable: %v (%v)", routes, err)
+	}
+	for _, entry := range []string{
+		`"unroutable":{"reason":""}`, `"unroutable":{"reason":" padded"}`,
+		`"unroutable":{"reason":"line\n break"}`, `"unroutable":{"reason":"line\u2028break"}`,
+		`"unroutable":{"reason":"line\u2029break"}`, `"unroutable":{"reason":"one","reason":"two"}`,
+		`"unroutable":{"reason":"No owner","extra":true}`, `"unroutable":null`,
+		`"unroutable":{"reason":"No owner"},"teams":[]`,
+		`"unroutable":{"reason":"\ud800"}`, `"unroutable":{"reason":"\udc00"}`,
+		`"unroutable":{"reason":"trailing "}`, `"unroutable":{"reason":null}`, `"unroutable":{"reason":123}`,
+		`"unroutable":{"reason":"` + "\xff" + `"}`,
+		`"unroutable":{"reason":"mrt_example_` + strings.Repeat("a", 43) + `"}`,
+		`"unroutable":{"reason":"No owner"},"teams":[{"team":"example","channel":"room","mention":"team"}]`,
+		`"unknown":true`,
+		`"unroutable":{"reason":"` + strings.Repeat("x", 257) + `"}`,
+	} {
+		if _, _, err := ParsePathRouteReport(report(entry), nil, prs); err == nil || err.Error() != "invalid team route report" {
+			t.Fatalf("accepted invalid entry: %s", entry)
+		}
+	}
+	for _, raw := range []string{
+		`{"pr_routes":[{"pr":"acme/app#1","unroutable":{"reason":"No owner"}}]}`,
+		`{"routes":[],"pr_routes":[{"pr":"acme/app#1"}]}`,
+		`{"routes":[],"pr_routes":[{"pr":"acme/app#1","unroutable":{"reason":"No owner"}},{"pr":"acme/app#1","unroutable":{"reason":"No owner"}}]}`,
+	} {
+		if _, _, err := ParsePathRouteReport([]byte(raw), nil, prs); err == nil || err.Error() != "invalid team route report" {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+	for _, reason := range []string{strings.Repeat("x", 256), strings.Repeat("é", 128)} {
+		if _, _, err := ParsePathRouteReport(report(`"unroutable":{"reason":"`+reason+`"}`), nil, prs); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -1692,5 +1748,205 @@ func TestBoardClientIDConfig(t *testing.T) {
 				t.Fatalf("unexpected auth config: %+v, %v", cfg.Auth, err)
 			}
 		})
+	}
+}
+
+func TestGitHubCommentClaimConnector(t *testing.T) {
+	for _, project := range []string{"", "acme/3"} {
+		for _, mode := range []string{"", "read", "write", "invalid"} {
+			for _, authorized := range []bool{false, true} {
+				profile := Connector{Name: "issues", Kind: "github", Instance: "team", Assignee: "pat", Repos: []string{"acme/app"}, Projects: []string{"acme/3"}, Publish: authorized}
+				encoded, err := json.Marshal(profile)
+				var restored Connector
+				if err != nil || json.Unmarshal(encoded, &restored) != nil || restored.Publish != authorized {
+					t.Fatal(string(encoded), err)
+				}
+				policy, err := (Config{Connectors: []Connector{restored}}).LoopPolicy(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				params := map[string]string{"repo": "acme/app"}
+				if project != "" {
+					params["project"] = project
+					params["rank_field"] = "Priority"
+					params["status_field"] = "State"
+				}
+				if mode != "" {
+					params["comment_claims"] = mode
+				}
+				resolved, err := policy.ResolveSource("default", "app", "issues", params)
+				if mode == "invalid" || mode == "write" && !authorized {
+					if err == nil {
+						t.Fatal("unauthorized mode", project, mode, authorized)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				intake := []string{"github", "issues", "--repo=acme/app", "--label=metronome", "--instance=team", "--assignee=pat"}
+				var publish []string
+				target := "github acme/app instance=team"
+				publishTarget := ""
+				if project != "" {
+					intake = append(intake, "--project=acme/3", "--rank-field=Priority")
+					publish = []string{"github", "publish", "--project=acme/3", "--instance=team", "--status-field=State", "--assignee=pat"}
+					publishTarget = target + " project=acme/3"
+				}
+				if mode != "" {
+					intake = append(intake, "--claim-comments")
+				}
+				if mode == "write" {
+					publish = []string{"github", "publish", "--claim=comment", "--instance=team", "--label=metronome"}
+					if project != "" {
+						publish = append(publish, "--project=acme/3")
+					}
+					publish = append(publish, "--assignee=pat")
+					if publishTarget == "" {
+						publishTarget = target
+					}
+					publishTarget += " claims=comment"
+					if resolved.StateMap == nil || len(resolved.StateMap) != 0 {
+						t.Fatal(resolved.StateMap)
+					}
+				}
+				if !slices.Equal(resolved.Intake.Command, intake) || !slices.Equal(resolved.Publish, publish) || resolved.Target != target || resolved.PublishTarget != publishTarget || len(publish) > 0 && resolved.PublishRepo != "acme/app" || len(publish) == 0 && resolved.PublishRepo != "" {
+					t.Fatal(project, mode, resolved)
+				}
+				for key, value := range map[string]string{"repo": "other/app", "project": "other/3", "assignee": "other", "publish": "true"} {
+					altered := maps.Clone(params)
+					altered[key] = value
+					if _, err := policy.ResolveSource("default", "app", "issues", altered); err == nil {
+						t.Fatal("allowlist or operator field bypass", key)
+					}
+				}
+			}
+		}
+	}
+	cfg := Config{Connectors: []Connector{{Name: "issues", Kind: "github", Instance: "team", Repos: []string{"acme/app"}, Publish: true}}}
+	if _, err := cfg.LoopPolicy(nil, true); err == nil {
+		t.Fatal("App comment publisher accepted without assignee")
+	}
+	cfg.Connectors[0].Publish = false
+	if _, err := cfg.LoopPolicy(nil, true); err != nil {
+		t.Fatal("read-only App profile rejected", err)
+	}
+}
+
+func TestGitHubAppCommentClaimIdentity(t *testing.T) {
+	for _, appActive := range []bool{false, true} {
+		for _, login := range []string{"", "example-app[bot]"} {
+			for _, mode := range []string{"", "read", "write"} {
+				t.Run(fmt.Sprintf("app=%v/login=%s/mode=%s", appActive, login, mode), func(t *testing.T) {
+					profile := Connector{Name: "issues", Kind: "github", Instance: "team", Assignee: "pat", ClaimLogin: login, Repos: []string{"acme/app"}, Publish: true}
+					encoded, err := json.Marshal(profile)
+					var restored Connector
+					if err != nil || json.Unmarshal(encoded, &restored) != nil || restored.ClaimLogin != login {
+						t.Fatal(string(encoded), err)
+					}
+					policy, err := (Config{Connectors: []Connector{restored}}).LoopPolicy(nil, appActive)
+					if err != nil {
+						t.Fatal(err)
+					}
+					params := map[string]string{"repo": "acme/app"}
+					if mode != "" {
+						params["comment_claims"] = mode
+					}
+					resolved, err := policy.ResolveSource("default", "app", "issues", params)
+					if appActive && mode != "" && login == "" {
+						if err == nil || !strings.Contains(err.Error(), "claim_login") {
+							t.Fatal("App comment mode accepted without author identity", err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					wantFlag := mode != "" && login != ""
+					if slices.Contains(resolved.Intake.Command, "--claim-login="+login) != wantFlag {
+						t.Fatal(resolved.Intake.Command)
+					}
+					if slices.Contains(resolved.Publish, "--claim-login="+login) != (wantFlag && mode == "write") {
+						t.Fatal(resolved.Publish)
+					}
+					params["claim_login"] = "another-app[bot]"
+					if _, err := policy.ResolveSource("default", "app", "issues", params); err == nil {
+						t.Fatal("source could override claim identity")
+					}
+				})
+			}
+		}
+	}
+	for _, login := range []string{" ", "bad\nlogin", "-argument"} {
+		cfg := Config{Connectors: []Connector{{Name: "issues", Kind: "github", Instance: "team", Repos: []string{"acme/app"}, ClaimLogin: login}}}
+		if _, err := cfg.LoopPolicy(nil); err == nil {
+			t.Fatal("invalid operator identity accepted", login)
+		}
+	}
+	for _, kind := range []string{"notion", "ado", "http"} {
+		var profile Connector
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"name":"example","kind":%q,"claim_login":"example-app[bot]"}`, kind)), &profile); err == nil {
+			t.Fatal("claim_login accepted for", kind)
+		}
+	}
+}
+
+func TestConnectorProviderFieldBoundaries(t *testing.T) {
+	ado := Connector{Name: "boards", Kind: "ado", Instance: "team", Org: "https://dev.azure.com/example", Assignee: "team@example.com", Projects: []string{"Team"}, SliceTypes: []string{"Task"}}
+	github := Connector{Name: "issues", Kind: "github", Instance: "team", Assignee: "pat", Repos: []string{"acme/app"}, Publish: true, ClaimLogin: "example-app[bot]"}
+	for _, test := range []struct {
+		name    string
+		profile Connector
+		change  func(*Connector)
+		paths   []string
+	}{
+		{"valid ADO", ado, func(*Connector) {}, nil},
+		{"valid GitHub", github, func(*Connector) {}, nil},
+		{"ADO publish", ado, func(c *Connector) { c.Publish = true }, []string{"publish"}},
+		{"ADO claim identity", ado, func(c *Connector) { c.ClaimLogin = "pat" }, []string{"claim_login"}},
+		{"GitHub slice types", github, func(c *Connector) { c.SliceTypes = []string{"Task"} }, []string{"slice_types"}},
+		{"independent errors", ado, func(c *Connector) {
+			c.Publish = true
+			c.ClaimLogin = "pat"
+			c.SliceTypes = []string{"Task", "TASK"}
+		}, []string{"publish", "claim_login", "slice_types.1"}},
+	} {
+		for _, all := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/all=%v", test.name, all), func(t *testing.T) {
+				profile := test.profile
+				test.change(&profile)
+				issues := &validation.Issues{All: all}
+				policy := (Config{Connectors: []Connector{profile}}).CheckLoopPolicy(nil, AppInactive, issues)
+				want := test.paths
+				if !all && len(want) > 1 {
+					want = want[:1]
+				}
+				if issues.Count() != len(want) || (policy != nil) != (len(want) == 0) {
+					t.Fatalf("policy=%v issues=%v; want paths %v", policy, issues.List, want)
+				}
+				for index, path := range want {
+					if issues.List[index].Path != "connectors.0."+path {
+						t.Fatalf("issue=%v; want %s", issues.List[index], path)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCommentPublisherCustomIntakeLabel(t *testing.T) {
+	policy, err := (Config{Connectors: []Connector{{Name: "issues", Kind: "github", Instance: "a", Publish: true, Repos: []string{"acme/app"}, Projects: []string{"acme/3"}}}}).LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"", "acme/3"} {
+		params := map[string]string{"repo": "acme/app", "comment_claims": "write", "label": "work: ready & next"}
+		if project != "" {
+			params["project"] = project
+		}
+		resolved, err := policy.ResolveSource("default", "incoming", "issues", params)
+		if err != nil || !slices.Contains(resolved.Intake.Command, "--label=work: ready & next") || !slices.Contains(resolved.Publish, "--label=work: ready & next") {
+			t.Fatal(resolved, err)
+		}
 	}
 }

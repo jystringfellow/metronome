@@ -21,6 +21,8 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 	owner := fs.String("owner", "", "")
 	instance := fs.String("instance", "", "")
 	assignee := fs.String("assignee", "", "")
+	claimComments := fs.Bool("claim-comments", false, "")
+	claimLogin := fs.String("claim-login", "", "")
 	plan := fs.Bool("plan", false, "")
 	if err := parse(fs, args, 0); err != nil {
 		return err
@@ -34,8 +36,9 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 	if *instance != "" && !github.InstanceName.MatchString(*instance) {
 		return usagef("invalid --instance")
 	}
-	var projectSet, fieldSet, assigneeSet bool
+	var projectSet, fieldSet, assigneeSet, claimLoginSet bool
 	fs.Visit(func(f *flag.Flag) {
+		claimLoginSet = claimLoginSet || f.Name == "claim-login"
 		projectSet = projectSet || f.Name == "project"
 		fieldSet = fieldSet || f.Name == "rank-field"
 		assigneeSet = assigneeSet || f.Name == "assignee"
@@ -47,6 +50,9 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 		if strings.TrimSpace(*assignee) == "" || strings.ContainsFunc(*assignee, unicode.IsControl) {
 			return usagef("--assignee must be nonempty and contain no control characters")
 		}
+	}
+	if claimLoginSet && (strings.TrimSpace(*claimLogin) == "" || strings.ContainsFunc(*claimLogin, unicode.IsControl)) {
+		return usagef("--claim-login must be nonempty and contain no control characters")
 	}
 	var selected github.Project
 	if projectSet {
@@ -75,6 +81,28 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 			return fmt.Errorf("could not read the signed-in login (give --assignee LOGIN; required with a GitHub App): %w", err)
 		}
 	}
+	identity := strings.TrimSpace(*claimLogin)
+	if identity == "" {
+		identity = login
+	}
+	if *claimComments {
+		for i := range issues {
+			if issues[i].Comments == 0 {
+				continue
+			}
+			issues[i].CommentClaims, err = a.issues.CommentClaims(ctx, *repo, issues[i].Number)
+			if err != nil {
+				return err
+			}
+			if identity == "" && slices.ContainsFunc(issues[i].CommentClaims, func(claim github.CommentClaim) bool { return claim.Instance == *instance }) {
+				repoOwner, _, _ := strings.Cut(*repo, "/")
+				identity, err = a.issues.Login(ctx, repoOwner)
+				if err != nil {
+					return fmt.Errorf("could not read claim login (give --claim-login LOGIN): %w", err)
+				}
+			}
+		}
+	}
 	linked, err := a.issues.LinkedPRs(ctx, *repo, *label)
 	if err != nil {
 		return err
@@ -87,7 +115,7 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 		}
 	}
 	items, notes, err := github.IssueBacklogWithNotes(*repo, strings.TrimSpace(*owner), issues, ranks, github.IssueOptions{
-		Instance: *instance, Assignee: login, Linked: linked, Plan: *plan,
+		Instance: *instance, ClaimLogin: identity, Assignee: login, Linked: linked, Plan: *plan,
 	})
 	if err != nil {
 		return err

@@ -39,6 +39,18 @@ func (s *State) slackTier(p *Proposal) (int, bool) {
 	default:
 		return 0, false
 	}
+	return s.slackItemTier(itemID, proposed)
+}
+
+func (s *State) slackFlagTier(f *Flag) (int, bool) {
+	_, item := s.waitSubject(f.Subject)
+	if item == nil {
+		return 0, false
+	}
+	return s.slackItemTier(item.ID, 0)
+}
+
+func (s *State) slackItemTier(itemID string, proposed int) (int, bool) {
 	item := s.Items[itemID]
 	if item == nil || (item.TierDefaulted && !item.tierConfirmed) {
 		return 0, false

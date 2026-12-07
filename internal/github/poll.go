@@ -19,6 +19,7 @@ import (
 )
 
 type Poller struct {
+	BodyEditor PRBodyEditor
 	MergeFiles MergeChangedFilesSource
 	Merges     MergeSource
 	Reviews    ReviewSource
@@ -53,7 +54,13 @@ func (s *SkippedCommands) first(sliceID, commentID string) bool {
 	return true
 }
 
+type roundBoard struct {
+	board api.Board
+	stale bool
+}
+
 type PollResult struct {
+	round                     roundBoard
 	MergeHolds                int
 	MergeOrdering             bool
 	mergeObservations         map[string]mergeObservation
@@ -119,6 +126,7 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 		return res, err
 	}
 	res.reviewSettings(b)
+	res.round = roundBoard{board: b}
 	if p.Adopt != nil {
 		p.adoptAll(ctx, b, &res)
 		if len(res.Recorded) > 0 {
@@ -129,12 +137,18 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 			res.readItemOwners(b)
 		}
 	}
+	res.round = roundBoard{board: b}
 	waiters := map[string][]dependencyWaiter{}
 	byRef := map[string]flow.Item{}
+	byID := map[string]flow.Item{}
 	for _, it := range b.Items {
 		byRef[it.Ref] = it
+		byID[it.ID] = it
 	}
 	for _, sl := range b.Slices {
+		if sl.Status == flow.SliceDropped {
+			continue
+		}
 		for _, id := range sl.WaitsOn {
 			waiters[id] = append(waiters[id], dependencyWaiter{sliceID: sl.ID})
 		}
@@ -142,7 +156,14 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 			continue
 		}
 		for _, ref := range sl.WaitsOnItems {
-			for _, id := range byRef[ref].Slices {
+			target := byRef[ref]
+			for _, dep := range sl.ItemDependencies {
+				if dep.Ref == ref && dep.Waiting && dep.ItemID != "" {
+					target = byID[dep.ItemID]
+					break
+				}
+			}
+			for _, id := range target.Slices {
 				waiters[id] = append(waiters[id], dependencyWaiter{sliceID: sl.ID, itemRef: ref})
 			}
 		}
@@ -164,6 +185,7 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 		return res, err
 	}
 	res.reviewSettings(b)
+	res.round = roundBoard{board: b}
 	for _, sl := range b.Slices {
 		if sl.ID == sliceID && Tracked(sl) {
 			p.follow(ctx, sl, nil, &res)
@@ -207,6 +229,12 @@ func checkRecordedForkHead(sl flow.Slice, pr *PullRequest, repo string, number i
 }
 
 func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]dependencyWaiter, res *PollResult) {
+	current, err := p.cachedSlice(ctx, res, sl.ID)
+	if err != nil {
+		res.Errors = append(res.Errors, err.Error())
+		return
+	}
+	sl = current
 	res.reviewHeld(sl)
 	defer func() {
 		hold, held := res.Held[sl.ID]
@@ -226,7 +254,6 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 	}
 	var snap *Snapshot
-	var err error
 	var reconciled bool
 	deferred := res.mergeSettings[sl.Workstream].LandOlderFirst || sl.MergeHold != nil || sl.MergeHoldRecheck
 	if deferred {
@@ -383,6 +410,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if len(target.AskIDs) > 0 {
 		defer p.withdrawHumanReview(ctx, target, snap, review, settings, &read, res)
 	}
+	sl = p.syncCriteria(ctx, sl, snap, &read, res)
 	actions, notes := reconcileInPhase(sl, snap, settings, review, discovered, phaseLifecycle)
 	res.Notes = append(res.Notes, notes...)
 	open := snap != nil && snap.State == PROpen
@@ -402,7 +430,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 	}
 	refresh := func() bool {
-		current, err := p.currentSlice(ctx, sl.ID)
+		current, err := p.cachedSlice(ctx, res, sl.ID)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			return false
@@ -440,12 +468,11 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		capture(readFull)
 		if p.Reviews != nil && len(sl.PendingReplies) > 0 && (read.capturedStage == readNone || read.captured) {
-			before := len(res.Recorded)
 			if p.postReplies(ctx, sl, snap, &read, res) {
 				wroteReplies = true
 				read = ActivityRead{coverage: &coverage, reported: read.reported}
 			}
-			if len(res.Recorded) > before && !refresh() {
+			if !refresh() {
 				return
 			}
 		}
@@ -498,7 +525,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 	}
 	if ok && snap != nil && snap.State == PROpen && !snap.Draft && !snap.unknown() && (snap.behind() || snap.HeadChecks == ChecksFailure) {
-		current, err := p.currentSlice(ctx, sl.ID)
+		current, err := p.cachedSlice(ctx, res, sl.ID)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			return
@@ -506,8 +533,8 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		p.mergeEffects(ctx, current, snap, settings, res)
 	}
 	reconciled = ok && !merged && !replacement
-	if !deferred && !merged && ((sl.MergeAsk != nil || sl.AutoMergeHold != nil) || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
-		p.recordMergeReadiness(ctx, sl.ID, snap, review, &read, res)
+	if !deferred && !merged && (sl.MergeAsk != nil || sl.AutoMergeHold != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
+		p.recordMergeReadiness(ctx, sl.ID, snap, review, &read, false, res)
 	}
 }
 
@@ -516,8 +543,10 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 		res.Notes = append(res.Notes, sl.ID+": ready for review held: "+reason)
 	}
 	var owner string
+	fetched := false
 	refresh := func() bool {
-		current, board, err := p.currentSliceBoard(ctx, sl.ID)
+		fetched = res.round.stale
+		current, board, err := p.cachedSliceBoard(ctx, res, sl.ID)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			note("slice unavailable")
@@ -537,6 +566,19 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 		return sl, false
 	}
 	if tracking := sl.CommandTracking; !sl.ReworkCycle && !(sl.TracksReviewCommands(snap.Repo, snap.Number) && tracking != nil && !tracking.Since.IsZero()) {
+		before := sl
+		current, ok := sl, true
+		if !fetched {
+			current, ok = p.preflight(ctx, sl, res)
+		}
+		if !ok || current.Version != before.Version || current.CommandTrackGen != before.CommandTrackGen {
+			return current, false
+		}
+		if !current.ReworkCycle && current.TracksReviewCommands(snap.Repo, snap.Number) && current.CommandTracking != nil && !current.CommandTracking.Since.IsZero() {
+			note("command tracking changed before setup")
+			return current, false
+		}
+		sl = current
 		req := held.Request
 		if !sl.Rework && sl.PR.ReadySince.IsZero() {
 			floor := req
@@ -546,6 +588,11 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 				note("could not record the ready time")
 				return sl, false
 			}
+			current, ok = p.preflight(ctx, sl, res)
+			if !ok || current.CommandTrackGen != sl.CommandTrackGen {
+				return current, false
+			}
+			sl = current
 		}
 		req.Held = true
 		id := fmt.Sprintf("github:%s:%s#%d:commands-held", sl.ID, snap.Repo, snap.Number)
@@ -597,6 +644,17 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 		p.recordReviewBlocker(ctx, sl, owner, snap, settings, read, settled, res)
 		return sl, false
 	}
+	current, ok := p.preflight(ctx, sl, res)
+	if !ok || !matchesReviewHoldPR(current, snap) {
+		return current, false
+	}
+	settled, err = ReviewSettled(settings, current, res.round.board.ItemOwner(current.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
+	p.reportHoldScanError(current, snap, read, err, res)
+	if settled.Readiness != ReadinessReady {
+		note(settled.Reason)
+		return current, false
+	}
+	sl = current
 	held.Request.ReviewHoldGen = &read.holdGen
 	if _, ok := p.recordActions(ctx, []Action{held}, res); !ok {
 		note("could not record review entry")
@@ -631,7 +689,7 @@ func CachedReviewPermission(ctx context.Context, source ReviewSource, repo strin
 
 func (p Poller) postCaptureAction(ctx context.Context, action Action, res *PollResult) bool {
 	var out flow.Result
-	if err := p.Client.Post(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out); err != nil {
+	if err := p.trackerPost(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out, res); err != nil {
 		var status *api.StatusError
 		if errors.As(err, &status) && status.Code == http.StatusConflict {
 			res.Notes = append(res.Notes, action.Request.SliceID+": "+err.Error())
@@ -658,7 +716,7 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 			read.captureWriteFailed = true
 			return sl
 		}
-		current, err := p.currentSlice(ctx, sl.ID)
+		current, err := p.cachedSlice(ctx, res, sl.ID)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			read.captureWriteFailed = true
@@ -694,7 +752,7 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 		}
 	}
 	if len(commands) > 0 {
-		current, err := p.currentSlice(ctx, sl.ID)
+		current, err := p.cachedSlice(ctx, res, sl.ID)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 			read.captureWriteFailed = true
@@ -707,108 +765,151 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 	return sl
 }
 
-func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) {
-	sl, board, err := p.currentSliceBoard(ctx, sliceID)
+func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, holdEvaluated bool, res *PollResult) {
+	sl, board, err := p.cachedSliceBoard(ctx, res, sliceID)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
 		return
 	}
-	if sl.PR == nil {
-		return
-	}
-	_, gated := res.mergeObservations[sliceID]
-	if gated && (sl.MergeHold != nil || sl.MergeHoldRecheck || !matchesMergeHead(sl, snap)) {
-		return
-	}
-	if !gated || !res.mergeSettings[sl.Workstream].LandOlderFirst {
+	candidate := func(sl flow.Slice, board api.Board, holdEvaluated bool) *Action {
+		if sl.PR == nil {
+			return nil
+		}
+		var item flow.Item
+		var policy flow.MergeSettings
+		review := settings
+		for _, it := range board.Items {
+			if it.ID == sl.ItemID {
+				item = it
+			}
+		}
 		for _, ws := range board.Workstreams {
-			if ws.Name == sl.Workstream && ws.Merge.LandOlderFirst {
-				p.withdrawMergeAsk(ctx, sl, "merge hold evaluation deferred after settings change", res)
-				return
+			if ws.Name == sl.Workstream {
+				policy, review = ws.Merge, ws.Review
 			}
 		}
-	}
-	req := api.GitHubRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}
-	if snap == nil || snap.Repo != req.Repo || snap.Number != req.Number {
-		req.Reason = "PR not found"
-	} else {
-		readiness := snap.mergeReadiness(sl.Approvers)
-		req.HeadSHA, req.URL = snap.HeadSHA, snap.WebURL
-		if readiness.Readiness == ReadinessNotReady {
-			req.Reason = readiness.Reason
-		} else {
-			known := readiness.Readiness == ReadinessReady
-			if p.Reviews == nil || ((sl.MergeAsk == nil && sl.AutoMergeHold == nil) && (!known || sl.Status != flow.SliceApproved)) {
-				return
-			}
-			p.readActivity(ctx, snap, read, readFull)
-			settled, err := ReviewSettled(settings, sl, board.ItemOwner(sl.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
-			if err != nil {
-				if read.Err == nil && !read.reported {
-					res.repoError(snap.Repo, sl.ID, err)
-					read.reported = true
+		_, gated := res.mergeObservations[sliceID]
+		if gated && ((!holdEvaluated && (sl.MergeHold != nil || sl.MergeHoldRecheck)) || !matchesMergeHead(sl, snap)) {
+			return nil
+		}
+		if !gated || !res.mergeSettings[sl.Workstream].LandOlderFirst {
+			for _, ws := range board.Workstreams {
+				if ws.Name == sl.Workstream && ws.Merge.LandOlderFirst {
+					return mergeAskWithdrawal(sl, "merge hold evaluation deferred after settings change")
 				}
-				return
-			}
-			switch {
-			case settled.Readiness == ReadinessNotReady:
-				req.Reason = "no longer ready: " + settled.Reason
-			case settled.Readiness == ReadinessReady && known:
-				req.Success = true
-			default:
-				return
 			}
 		}
-	}
-	if req.Success && sl.AutoMergeHold != nil {
-		hold := sl.AutoMergeHold
-		if !p.now().Before(hold.ExpiresAt) {
-			req.AutoMergeHoldGen = hold.Generation
-			p.recordActions(ctx, []Action{{Event: "auto-merge-hold-expire", RequestID: fmt.Sprintf("github:%s:hold-expire:%d", sl.ID, hold.Generation), Request: req}}, res)
-		}
-		return
-	}
-	prefix := fmt.Sprintf("github:%s:%s#%d:", req.SliceID, req.Repo, req.Number)
-	var fact string
-	switch {
-	case req.Success && (sl.MergeAsk == nil && sl.AutoMergeHold == nil) && sl.Status == flow.SliceApproved:
-		after := sl.LastMergeAskID
-		if after == "" {
-			after = "none"
-		}
-		fact = fmt.Sprintf("merge-ready:%s:after:%s:hold-gen:%d", req.HeadSHA, after, sl.AutoMergeHoldGen)
-	case req.Success && sl.MergeAsk != nil && sl.Status == flow.SliceApproved:
-		item, policy := res.items[sl.ItemID], res.mergeSettings[sl.Workstream]
-		if !item.PlanConfirmedTier || !policy.AutoTierAllowed(item.ConfirmedTier) || sl.Adopted != nil || sl.AutoMergeVeto != nil || sl.AutoMergeManualHead == req.HeadSHA {
-			return
-		}
-		fact = fmt.Sprintf("merge-ready:%s:ask:%s:hold-gen:%d:poll:%s", req.HeadSHA, sl.MergeAsk.ID, sl.AutoMergeHoldGen, res.pollID)
-	case !req.Success && (sl.MergeAsk != nil || sl.AutoMergeHold != nil):
-		if sl.MergeAsk != nil {
-			fact = "merge-unready:" + sl.MergeAsk.ID
+		req := api.GitHubRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}
+		if snap == nil || snap.Repo != req.Repo || snap.Number != req.Number {
+			req.Reason = "PR not found"
 		} else {
-			if sl.AutoMergeHoldAsk != nil {
-				req.AfterAskID = sl.AutoMergeHoldAsk.ID
-				req.HeadSHA = sl.PR.HeadSHA
+			readiness := snap.mergeReadiness(sl.Approvers)
+			req.HeadSHA, req.URL = snap.HeadSHA, snap.WebURL
+			if readiness.Readiness == ReadinessNotReady {
+				req.Reason = readiness.Reason
+			} else {
+				known := readiness.Readiness == ReadinessReady
+				if p.Reviews == nil || (sl.MergeAsk == nil && sl.AutoMergeHold == nil && (!known || sl.Status != flow.SliceApproved)) {
+					return nil
+				}
+				p.readActivity(ctx, snap, read, readFull)
+				settled, err := ReviewSettled(review, sl, board.ItemOwner(sl.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
+				if err != nil {
+					if read.Err == nil && !read.reported {
+						res.repoError(snap.Repo, sl.ID, err)
+						read.reported = true
+					}
+					return nil
+				}
+				switch {
+				case settled.Readiness == ReadinessNotReady:
+					req.Reason = "no longer ready: " + settled.Reason
+				case settled.Readiness == ReadinessReady && known:
+					req.Success = true
+				default:
+					return nil
+				}
 			}
-			fact = fmt.Sprintf("merge-unready:%s:hold-gen:%d", req.HeadSHA, sl.AutoMergeHoldGen)
 		}
-	default:
+		if req.Success && sl.AutoMergeHold != nil {
+			hold := sl.AutoMergeHold
+			if sl.Status != flow.SliceApproved || !matchesMergeHead(sl, snap) || hold.HeadSHA != req.HeadSHA || hold.Generation != sl.AutoMergeHoldGen || sl.AutoMergeVeto != nil || sl.AutoMergeManualHead == req.HeadSHA || !item.PlanConfirmedTier || !policy.AutoTierAllowed(item.ConfirmedTier) || item.Status == flow.ItemDropped || item.Status == flow.ItemDone {
+				return nil
+			}
+			if !p.now().Before(hold.ExpiresAt) {
+				req.AutoMergeHoldGen = hold.Generation
+				return &Action{Event: "auto-merge-hold-expire", RequestID: fmt.Sprintf("github:%s:hold-expire:%d", sl.ID, hold.Generation), Request: req}
+			}
+			return nil
+		}
+		prefix := fmt.Sprintf("github:%s:%s#%d:", req.SliceID, req.Repo, req.Number)
+		var fact string
+		switch {
+		case req.Success && (sl.MergeAsk == nil && sl.AutoMergeHold == nil) && sl.Status == flow.SliceApproved:
+			after := sl.LastMergeAskID
+			if after == "" {
+				after = "none"
+			}
+			fact = fmt.Sprintf("merge-ready:%s:after:%s:hold-gen:%d", req.HeadSHA, after, sl.AutoMergeHoldGen)
+		case req.Success && sl.MergeAsk != nil && sl.Status == flow.SliceApproved:
+			if !item.PlanConfirmedTier || !policy.AutoTierAllowed(item.ConfirmedTier) || sl.Adopted != nil || sl.AutoMergeVeto != nil || sl.AutoMergeManualHead == req.HeadSHA {
+				return nil
+			}
+			fact = fmt.Sprintf("merge-ready:%s:ask:%s:hold-gen:%d:poll:%s", req.HeadSHA, sl.MergeAsk.ID, sl.AutoMergeHoldGen, res.pollID)
+		case !req.Success && (sl.MergeAsk != nil || sl.AutoMergeHold != nil):
+			if sl.MergeAsk != nil {
+				fact = "merge-unready:" + sl.MergeAsk.ID
+			} else {
+				if sl.AutoMergeHoldAsk != nil {
+					req.AfterAskID = sl.AutoMergeHoldAsk.ID
+					req.HeadSHA = sl.PR.HeadSHA
+				}
+				fact = fmt.Sprintf("merge-unready:%s:hold-gen:%d", req.HeadSHA, sl.AutoMergeHoldGen)
+			}
+		default:
+			return nil
+		}
+		return &Action{Event: "merge-ready", RequestID: prefix + fact, Request: req}
+	}
+	// A successful hold evaluation can return no events when housekeeping
+	// already expired it. Consider readiness for preflight without changing the
+	// cached board; the fresh candidate must independently confirm no hold.
+	action := candidate(sl, board, holdEvaluated)
+	if action == nil {
 		return
 	}
-	p.recordActions(ctx, []Action{{Event: "merge-ready", RequestID: prefix + fact, Request: req}}, res)
+	current, ok := p.preflight(ctx, sl, res)
+	if !ok {
+		return
+	}
+	next := candidate(current, res.round.board, false)
+	if next == nil || next.Event != action.Event || next.RequestID != action.RequestID {
+		return
+	}
+	if sl.MergeAsk != nil && (current.MergeAsk == nil || sl.MergeAsk.ID != current.MergeAsk.ID) {
+		return
+	}
+	if sl.AutoMergeHoldAsk != nil && (current.AutoMergeHoldAsk == nil || sl.AutoMergeHoldAsk.ID != current.AutoMergeHoldAsk.ID) {
+		return
+	}
+	p.recordActions(ctx, []Action{*next}, res)
 }
 
-func (p Poller) currentSlice(ctx context.Context, id string) (flow.Slice, error) {
-	sl, _, err := p.currentSliceBoard(ctx, id)
+// Cached reads share the round's board; writes invalidate it only on uncertain or
+// eventful outcomes. Preflight reads remain explicit at guarded action boundaries.
+func (p Poller) cachedSlice(ctx context.Context, res *PollResult, id string) (flow.Slice, error) {
+	sl, _, err := p.cachedSliceBoard(ctx, res, id)
 	return sl, err
 }
 
-func (p Poller) currentSliceBoard(ctx context.Context, id string) (flow.Slice, api.Board, error) {
-	var board api.Board
-	if err := p.Client.Get(ctx, "/v1/board", &board); err != nil {
-		return flow.Slice{}, board, err
+func (p Poller) cachedSliceBoard(ctx context.Context, res *PollResult, id string) (flow.Slice, api.Board, error) {
+	if res.round.stale {
+		return p.freshSlice(ctx, res, id)
 	}
+	return boardSlice(res.round.board, id)
+}
+
+func boardSlice(board api.Board, id string) (flow.Slice, api.Board, error) {
 	for _, sl := range board.Slices {
 		if sl.ID == id {
 			return sl, board, nil
@@ -817,10 +918,49 @@ func (p Poller) currentSliceBoard(ctx context.Context, id string) (flow.Slice, a
 	return flow.Slice{}, board, fmt.Errorf("slice %s no longer available", id)
 }
 
+func (p Poller) freshSlice(ctx context.Context, res *PollResult, id string) (flow.Slice, api.Board, error) {
+	var board api.Board
+	if err := p.Client.Get(ctx, "/v1/board", &board); err != nil {
+		res.round.stale = true
+		return flow.Slice{}, board, err
+	}
+	res.round = roundBoard{board: board}
+	return boardSlice(board, id)
+}
+
+func sameRecordedPR(a, b flow.Slice) bool {
+	if a.PR == nil || b.PR == nil {
+		return a.PR == nil && b.PR == nil
+	}
+	return a.PR.Repo == b.PR.Repo && a.PR.Number == b.PR.Number && a.PR.HeadSHA == b.PR.HeadSHA && a.PR.HeadSeenAt.Equal(b.PR.HeadSeenAt)
+}
+
+// preflight preserves the existing read-to-write window; it is not an atomic fence.
+func (p Poller) preflight(ctx context.Context, sl flow.Slice, res *PollResult) (flow.Slice, bool) {
+	current, _, err := p.freshSlice(ctx, res, sl.ID)
+	if err != nil {
+		res.Errors = append(res.Errors, err.Error())
+		return sl, false
+	}
+	if !sameRecordedPR(sl, current) || sl.Status != current.Status {
+		res.Notes = append(res.Notes, sl.ID+": slice changed before action; deferred")
+		return current, false
+	}
+	return current, true
+}
+
+func (p Poller) trackerPost(ctx context.Context, path, id string, req any, out *flow.Result, res *PollResult) error {
+	err := p.Client.Post(ctx, path, id, req, out)
+	if err != nil || (!out.Duplicate && len(out.Events) > 0) {
+		res.round.stale = true
+	}
+	return err
+}
+
 func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollResult) (merged, ok bool) {
 	for _, action := range actions {
 		var out flow.Result
-		if err := p.Client.Post(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out); err != nil {
+		if err := p.trackerPost(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out, res); err != nil {
 			var status *api.StatusError
 			var conflict *flow.Error
 			if action.Event == "ready-for-review" && action.Request.ReviewHoldGen != nil && errors.As(err, &conflict) &&
@@ -1119,4 +1259,15 @@ func (p Poller) AdoptOne(ctx context.Context, req api.AdoptRequest, requestID st
 		return &Action{Event: "adopted", Request: api.GitHubRequest{SliceID: data.Slice, Repo: req.Repo, Number: req.Number, By: req.Author}, AdoptionText: fmt.Sprintf("%s adopted as %s (slice %s) in workstream %s, owned by %s", FormatPRRef(req.Repo, req.Number), data.Item, data.Slice, data.Workstream, data.Owner)}, out.Notes, nil
 	}
 	return nil, out.Notes, nil
+}
+
+func (p Poller) roundBoard(ctx context.Context, res *PollResult) (api.Board, error) {
+	if res.round.stale {
+		var board api.Board
+		if err := p.Client.Get(ctx, "/v1/board", &board); err != nil {
+			return board, err
+		}
+		res.round = roundBoard{board: board}
+	}
+	return res.round.board, nil
 }

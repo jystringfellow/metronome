@@ -2,7 +2,8 @@
 
 Metronome can DM the named recipient of a pending proposal a link to review it on the board, with optional
 Confirm and Decline buttons. Slack gets generic status and the link, not the proposal's contents. The same
-app sends buttonless DMs to the current owner of an open ask. With no Slack block, neither the sender nor
+app sends DMs to the current owner of an open ask, with Approve buttons for eligible item-level plan
+and amend asks, and Answer modals for eligible free-text asks. With no Slack block, neither the sender nor
 the Socket Mode receiver runs.
 With authentication disabled, Metronome rejects a Slack block and sends no Slack notices.
 
@@ -18,6 +19,7 @@ Check the app's granted scopes before running the test:
 | [`users.lookupByEmail`](https://docs.slack.dev/reference/methods/users.lookupByEmail/), [`users.info`](https://docs.slack.dev/reference/methods/users.info/) | [`users:read.email`](https://docs.slack.dev/reference/scopes/users.read.email/) together with `users:read` |
 | [`conversations.open`](https://docs.slack.dev/reference/methods/conversations.open/) | `im:write` for a one-person DM |
 | [`chat.postMessage`](https://docs.slack.dev/reference/methods/chat.postMessage/), [`chat.update`](https://docs.slack.dev/reference/methods/chat.update/), [`chat.postEphemeral`](https://docs.slack.dev/reference/methods/chat.postEphemeral/) | `chat:write` |
+| [`views.open`](https://docs.slack.dev/reference/methods/views.open/) | Bot token for the installed app; Interactivity enabled |
 | [`apps.connections.open`](https://docs.slack.dev/reference/methods/apps.connections.open/) | App-level token with `connections:write` |
 
 Put the bot token in `METRONOME_SLACK_BOT_TOKEN` and the app token in `METRONOME_SLACK_APP_TOKEN` through
@@ -185,3 +187,117 @@ write controls. A verified human override clears the veto but keeps that head ma
 tiers remain enabled. Settled activity still gates merge readiness.
 Interim expiry closes the hold into a manual merge ask; no GitHub merge write
 occurs until Slice 3.
+## Direct plan and amend approval asks
+
+An eligible item-level plan or amend approval DM posted after Socket Mode `hello` has one **Approve**
+button. The DM discloses its pinned plan or amend revision, live tier, slice count (patch count for
+an amend), affected amend positions and, for plans only, every assumed decision. Amend approvals
+do not accept new assumptions and omit the baseline answered decisions, which may change independently
+of the amend revision. If the complete escaped plan decisions
+would exceed the message limit, it says `Approving accepts N assumed decisions — review on the board`.
+The approval section stays below 2,800 characters. These disclosures send plan assumptions to Slack;
+run-token and GitHub credential patterns are redacted before normalization, truncation and Slack
+escaping, including in decisions already in history. Keep secrets out of plans and decisions as well
+as questions; pattern redaction cannot recognize every secret.
+
+Approval requires a known tier below 3: **tier-3 plans cannot be approved from Slack**. Unknown,
+out-of-range and defaulted unconfirmed tiers have no approval button. A recorded confirmation of
+zero counts. The maximum predicted and confirmed tier is stored as the displayed tier and checked
+again at the click. Any difference, even between two eligible tiers, refuses with no events.
+The recipient must be a board actor and the ask's current owner. Existing board plan and amend
+rules still apply, including the separate approver for a hand or tokenless claimant proposal.
+Slack cannot approve a self-proposed hand or claimant plan or amend. This action accepts existing
+assumptions; it provides no tier or decision overrides.
+
+The stored post receipt pins the owner span, Slack recipient, displayed tier and exactly one plan or
+amend revision. Older actionable receipts lacking a displayed tier remain replayable but cannot
+authorize a fresh approval; use the board. An exact verified replay of an approval already committed
+with such a receipt can still report its recorded result.
+A fresh `auth.test` and `users.info` must verify the clicker against that owner before every attempt,
+including a redelivery. A moved, closed, replaced or tick-invalidated ask cannot authorize a fresh
+approval. Moving away and back does not revive an old button. Approval uses the same command events
+and authorization as the board, adds `via: slack` and Slack identity audit to the direct approval event,
+and triggers an edit removing the buttons. If an open ask loses eligibility or its revision or tier
+changes, the sender permanently disables that message’s buttons and records a separate `disable`
+receipt. It neither reposts the DM nor re-enables buttons if eligibility returns; later move and close
+edits still update that message. Receipt coordinates remain redacted from event readers;
+unverified event readers also lose the Slack team and user IDs, while retaining actor, item and `via`.
+
+A ten-second worker deadline covers admission, identity calls and waiting for the engine lock. Once
+admitted to commit, the append runs without that cancellation. A commit error can follow a durable
+write, so the reply is neutral and asks the person to check the board. The deterministic ownership-span
+request ID prevents a second approval batch. An exact, freshly verified redelivery returns
+`Metronome already recorded this decision.` with no new events; mismatched replays are refused.
+While an approval is uncertain, all event appends pause, including board approvals, tick writes and
+delivery receipts. The next write automatically reconciles the deterministic batch from stored
+history: a committed batch is projected without another append; a proven absent batch clears the
+fence so the pending command can proceed under its usual authorization. Failed recovery reads or
+unexpected history leave the fence in place. No Slack re-click or restart is needed for recovery.
+A later verified Slack retry returns the recorded result if Slack committed, or is refused without
+writing if the board approved instead.
+
+## Answering ask DMs
+
+Eligible decide, answer and verify asks, and slice-level approve asks, posted after Socket Mode `hello`
+have an **Answer** button. Clicking opens a modal with `views.open`, an escaped question preview, and a
+multiline `plain_text_input` with min_length 1 and max_length 3000 characters. Choice buttons await
+structured options in the flag model. An item-level approve ask cannot be answered as free text;
+eligible plan and amend approvals retain their separate Approve button. An auto-approval verify notice
+can be answered without approving a plan. Parked/about-to-park amend asks remain answerable when tick
+would not close them.
+
+Opening and submitting both perform fresh `auth.test` and `users.info`/`checkUser` checks against the
+receipt owner's mapped email. `view_submission` rechecks the durable receipt, current owner span,
+board actor membership, live known tier below 3 and tick invalidations. Switching delivery preferences
+to digest does not revoke an already-delivered Answer button; the opening precheck returns the question
+in the same engine snapshot without applying delivery filters. Closed, moved (even away and
+back), timed-out or otherwise invalidated asks refuse with zero events and no housekeeping writes.
+Tier 3, unknown/out-of-range/defaulted-unconfirmed tiers and non-board actors get no Answer button;
+forged interactions refuse as well.
+
+The tracker requires valid UTF-8, at most 8192 bytes, no control characters except newline/tab, and a
+nonblank answer after trimming. Slack's 3000-character input limit does not replace this byte limit.
+Valid answers are stored exactly as entered, including surrounding whitespace and literal mention/link
+syntax such as `<!channel>`. Submitted answers never appear in DM close edits, ephemeral replies or
+logs. Closing edits remove buttons and show only status and attribution.
+
+The modal's `private_metadata` is an opaque random handle, bound to owner span, team, user and DM
+coordinates in memory. The mutex-guarded table holds at most 128 handles total and four per
+Slack team/user pair, for 15 minutes each. Expired entries are reclaimed; reaching either limit
+refuses new opens without evicting existing handles, and a failed `views.open` releases its handle.
+Handles are never persisted. Unknown, expired and post-restart submissions refuse with zero events;
+use the original eligible button to open a fresh modal. Submitted handles remain until expiry so
+redelivery can reach the engine's exact replay check; they count toward both limits.
+
+Success records the board's `flag_resolved` command with owner and direct `via: slack`, `slack_team_id`
+and `slack_user_id` audit. Ordinary board/CLI answers and proposal-confirmation effects keep their
+existing payloads. Verified authorized history retains the audit; unverified readers retain actor,
+flag ID and `via` while losing Slack identity IDs. Routing receipts remain fully redacted.
+The deterministic request ID is `slack-ask:answer:<flagID>:<ownedSeq>`. An exact freshly verified replay
+with matching actor, answer and audit returns `Metronome already recorded this decision.` and writes
+nothing; mismatched replay refuses. The ten-second deadline covers admission, identity calls and
+engine lock waiting, and commit uses `context.WithoutCancel`. An uncertain append gets the same neutral
+reply and reconciliation fence as direct approvals, so a lost acknowledgement cannot append twice.
+Both answer phases share the bounded Socket Mode workers and early ACK/busy behavior. Generic refusal
+replies use only the handle's bound DM destination; unknown handles provide no trusted reply destination.
+
+Release sign-off needs deployment evidence and remains board/CLI-only. Merge asks stay on
+the board/GitHub and review asks on GitHub, despite the broader issue's intent. Plan/amend declines,
+tier overrides and decision overrides also require the board/CLI. Manual approval flags and automatic
+approval notices confer no direct approval action. Bot-only and pre-hello DMs and digests remain
+buttonless; existing DMs never gain buttons later.
+
+A custom notifier may share this Slack app only as a **poster**. Metronome owns interactivity and
+events through its Socket Mode receiver; do not install another interaction receiver for the shared app.
+
+Before enabling Answer buttons, take a compatible backup and review the
+[forward-only answer receipt and rollback boundary](operations.md#staging-and-rolling-back-runtime-loop-management).
+Posting the first actionable Answer DM crosses that boundary even without a submission.
+
+Before rollout, perform a manual real-workspace check: record sanitized `slack check` diagnostics,
+verify eligible plan and amend disclosures and buttons, approve each and confirm its durable result and
+button-removing close edit. Open a real Answer modal, submit and verify the durable answer and its
+button-removing edit without echoed answer text; verify exact redelivery, stale/expired refusal, and
+tier-3 asks remaining buttonless. Verify that Slack supplies all required identity fields. Record sanitized evidence in the review/release gates;
+mocked tests do not establish field availability in a real workspace. Do not record tokens, addresses,
+receipt coordinates or raw Slack responses.

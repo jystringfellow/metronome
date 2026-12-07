@@ -98,6 +98,9 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Purpose: UAT and go-to-market.
 - Skills: /uat drafts scripts and collects sign-off. /gtm drafts notes, docs, and enablement. /rollout manages flags and stages. /cleanup removes flags and rollout scaffolding once the release is stable.
 - Context: acceptance criteria, audience and launch calendar, flag configuration.
+  Owner revisions made while Executing carry into the release brief and verify ask with their revision,
+  actor and reason. MCP sign-off displays and pins this criteria context; source intake cannot overwrite it.
+  Items already awaiting release or releasing cannot receive an item criteria revision.
 - Exit gate: UAT signed off at tiers 2 and 3, the rollout approved per tier (a human for tiers 2 and 3, notify and veto for tiers 0 and 1), and cleanup scheduled.
 - Current implementation: final PR approval decides the release path. The default `2_and_3` policy
   reserves Release capacity for tiers 2 and 3, `all` covers all tiers, and `none` skips Release so every
@@ -157,7 +160,10 @@ workstream's own value wins, then any instance-wide default for that field, then
 This includes runtime-created workstreams and the implicit `default`. Setting a field pins it even if it
 already has that effective value; `workstream set NAME --inherit FIELD,...` clears the named overrides.
 Instance defaults come from the instance file's `workstream_defaults`, apply on restart, and have no
-runtime API or event. File declarations reapply their overrides at restart. Startup application holds
+runtime API or dedicated event. Live-eligible `slice_claimed` events snapshot effective review settings at
+claim time, so changed defaults on restart do not alter an already-claimed run's live review scope.
+Legacy claims without the snapshot retain replay-time inheritance. File declarations reapply their overrides
+at restart. Startup application holds
 Release admission until the first tick after startup completes, whether scheduled, explicit, or implicit
 before a command.
 The `sources` object on `/v1/workstreams` and `/v1/board` reports `workstream`, `defaults`, or `built_in`
@@ -187,7 +193,8 @@ locations and item links. Filters do not change reservation totals: a hidden car
 slot in their column, qualifying that count if some are filtered out. At zero usage this note is a plain line with
 no holders list.
 Item-card PR rows show whether checks are unrecorded (info), passed (ok) or failed (danger), plus Ready to merge (ok)
-when a merge ask is open.
+when a fresh merge ask is open. Out-of-date merge asks show a warning with their raised and current
+criteria revisions on both slice and item cards, even when a merge-order hold is present.
 The web and CLI boards also show a recorded review-entry hold on a `pr_open` slice. It retains its
 Execute slot and does not put the slice in the Held lane or the `hold_asks` field. An eligible thread hold
 can raise a separate reply ask for the item owner.
@@ -228,6 +235,30 @@ pills and slices and asks as inset bordered list cards.
 
 ## 4. Work model and backward transitions
 
+An item owner, workstream owner or instance operator may drop a non-merged executing slice, with an
+optional single-line reason (at most 500 bytes). Run tokens cannot drop slices. A merged, already dropped
+or amend-held slice cannot be dropped; resolve the amendment first. Conditional drops check the expected
+slice status and run, and request IDs replay only the same actor and arguments. An open execution run
+is closed with `slice_dropped` before the slice drop in the same transaction. The dropped slice records
+actor, time and reason, frees execution and review reservations (including per-approver usage), closes
+its asks and lifts merge holds on it or waiting for it. Its PR identity remains recorded; the drop neither
+closes the external PR nor permits further slice PR mutations or re-adoption of that PR.
+The retained PR is terminal for older-first merge ordering. Slice drops publish `slice_dropped` transitions;
+`dropped` transitions are reserved for items, so a partial drop does not release the item claim.
+The HTTP drop route is disabled by default until runner stopping and the audit UI are ready.
+Publishers acknowledge slice drops without changing external item status, claims, PR links or baseline;
+they also ignore slice-scoped `dropped` records in the same way.
+
+If every slice is dropped, the item becomes dropped: its open plan and release runs and asks close, its
+Plan and Release reservations are freed, and a waiting Release slot is filled only if one was freed.
+Item-level `After:` dependencies no longer wait on it. Otherwise only the remaining slices count toward
+approval and merge completion: release-required items enter Release when all remaining slices are approved
+or merged, and finish only after all remaining slices merge and release is complete. Without Release, all
+remaining slices must merge before the item is done. This is an audited departure from §1's incomplete-is-never-clean
+principle: done can include explicitly dropped work, not implicitly merged or completed work. Completion
+events, the item view and the done transition list the dropped slice IDs. A sibling's `waits_on` entry for
+a dropped prerequisite is preserved; it cannot be claimed until a person decides how to change the plan.
+
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
   Optional authored details carry longer context (at most 4000 runes, with no control characters except newline
   and tab). Ready intake mirrors details like intent; idle Planning intake also refreshes title, intent,
@@ -238,6 +269,28 @@ pills and slices and asks as inset bordered list cards.
   Azure Boards takes details from description headings, paragraphs and list items, in order, after removing
   `Repo:` and `PR:` directives. It separates blocks with blank lines, prefixes list items with `- `, and ends
   details with an ellipsis when capped.
+- ADO item intake is work-item-type agnostic. Every source excludes work items tagged with an active
+  `metronome:slice:` or retired `metronome:slice-retired:` prefix and a nonempty suffix, case-insensitively,
+  from any instance, even without slice configuration or `--instance`. Exclusions are noted on stderr,
+  reported as `ignored` refs, and removed before predecessor mapping so offered items never depend on them.
+- Intake command stdout must be valid UTF-8 for every source, including commands run without redaction.
+  Invalid byte sequences fail the round before JSON decoding, without backlog changes, rather than being
+  replaced with U+FFFD.
+- Intake optionally accepts `ignored` refs: nonempty, trimmed, valid UTF-8 strings without controls,
+  duplicates or overlap with items. These request-scoped observations preserve matching tracked items,
+  including Ready capacity and item-level and planned-slice dependency edges; they neither import unknown
+  refs nor shelve, unlist or report missing-source notes for tracked exclusions. Ordinary source and target
+  ownership still applies. Later snapshots without an exclusion reconcile missing refs normally.
+- ADO profiles may declare allowed child types in `slice_types`; other connector kinds reject it.
+  Entries follow work-item-type validation and are case-insensitively unique. This declaration prepares
+  mirroring only: source `slice_type` parameters and child writes remain disabled.
+- ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
+  omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
+  clear them. Failed `az` calls classify HTTP 403/429 with fixed codes and bounded stderr capture without
+  exposing stdout, stderr or credentials in errors. Child-only State lookup uses the selected map as a full
+  replacement and falls back from `merged` to `done` only when `merged` is absent. Explicit empty mappings
+  disable writes. Parent State lookup is unchanged. These helpers do not enable child writes; live ADO
+  behavior remains Unverified.
 - Item ownership on leaving Ready: each workstream defaults to `owner_on_claim: keep`. With `driver`, a
   planning claim uses the assigner, or the signed-in claimant if there is no assignment. `plan start`
   uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
@@ -276,6 +329,28 @@ pills and slices and asks as inset bordered list cards.
   across a return to the same source. Notion uses the page identity and departure sequence to retire an
   older pending status write before other records run. Adoption does not cancel in-flight writes or
   filter standalone publish streams. See [migration steps](docs/intake.md#migrate-open-items-to-a-stored-source).
+- Stored source replay records `slice_mirror_since` at the source event enabling a nonempty `slice_type`
+  or changing that type or either target. Unrelated edits retain the sequence; removing the type clears it.
+- Publisher batches may opt into slice lifecycle records with `slice_lifecycle=1` (standalone CLI:
+  `--slice-lifecycle`). The original feed and pagination remain the default. Slice identity consists
+  of a plan generation and creation sequence; amendments preserve identity of replacements. New slices
+  carry title and predecessor identities. Creations precede execution (and adoption); amendments emit
+  appended creations before changed replacements, and withdrawal supersedes slices before item status.
+  Legacy filtering happens before pagination, omitting all new metadata. Opted-in batches mark missing
+  or older-generation slices superseded. Paired cutover is the maximum of a positive stored source
+  cutover and item adoption; standalone cutover stays zero. Creation must strictly follow cutover to
+  qualify for future child mirroring. See
+  [the publisher contract](docs/intake.md) for lifecycle ordering and cutover annotations.
+- Publisher health may request empty-input housekeeping once per idle round with no cursor advance.
+  The generic `metronome_health` envelope requests work through `has_pending`, a checked nonempty
+  changed `config`, or `tracked_refs` older than a matching `adopted_away` departure. Ordinary empty
+  publishers run no subprocess, and nonempty rounds add no idle drain. Every page receives the same fresh
+  `METRONOME_PUBLISH_ROUND`; config-aware invocations also receive `METRONOME_PUBLISHER_CONFIG`.
+  Successfully committed issues and overflow appear immediately and persist across clean rounds until
+  cleared. Fixed-format per-slice and invalid-State stderr warnings are redacted before bounded summaries.
+  See [the publisher contract](docs/intake.md) for fields, cleanup and existing failure semantics.
+  These hooks do not enable ADO slice configuration or child writes; publisher state limits and completed
+  bookkeeping remain unchanged.
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
@@ -294,6 +369,53 @@ pills and slices and asks as inset bordered list cards.
 - Stored source listing resolves the current effective `state_map` and optional `type_state_maps` for valid
   paired Azure Boards, Notion and GitHub sources after taking the source snapshot. Map-only configuration
   changes do not change source identity; sources without a pair or with changed targets omit both maps.
+- GitHub external claims may opt into issue comments: `github issues --claim-comments` reads the
+  first nonblank command line, `/metronome claim INSTANCE` or `/metronome unclaim INSTANCE`.
+  Keywords ignore case; instance names retain their validation. Latest creation-order command per
+  author and instance wins. Only that author can release the claim. Own means the same instance
+  and login (`--claim-login`, then `--assignee`, then signed-in login); foreign claims report the
+  instance, or `INSTANCE@AUTHOR` for another author's same-instance claim, merged with label claims.
+  Comment-derived summaries are sorted and de-duplicated, display at most five names plus `,+N more`,
+  and fit within 512 bytes using UTF-8-safe name truncation; all claims still decide foreign ownership.
+  Label-only output is unchanged.
+  Comment-only ownership never hides a human assignee. Reads paginate and fail closed on incomplete
+  snapshots. Anyone able to comment can advertise a claim; this grants no permission and can suppress
+  intake abusively. Original authors unclaim, or maintainers delete offending held commands and re-intake.
+  Hiding/minimizing a comment does not release it: the API still returns hidden comments.
+- `github publish --claim=comment` permits no project and writes only claim/unclaim and PR-link
+  comments, never labels, assignments, Status or issue closure. Live comments govern repeat safety
+  across invocations, including resumed claims. Failed reads or writes do not acknowledge the failed
+  transition; retries consult live history, including comments posted before a later failure.
+  Direct refs resolve in the configured repository; paired sources also resolve unique legacy body
+  refs across open and closed repository issues carrying the intake label (`--label`, default `metronome`,
+  forwarded by stored comment pairs). Legacy lookup snapshots are lazy and local to each invocation.
+  Acquisition and release both prefer a unique open match over closed duplicates, falling back
+  to all matches if none is known open. Multiple open matches remain ambiguous.
+  Missing or ambiguous legacy refs are noted, skipped and acknowledged; unresolved releases may need
+  manual external-claim cleanup. Actual read/write failures, malformed lookup data and cross-repository
+  direct refs fail the round. A supplied project is read-only ref context, without Status option validation.
+  Standalone legacy refs need project or repository context. Explicit `--map` and `--status-field` are refused
+  in comment mode; explicit `--label` is refused in default or explicit label mode.
+  Claim/unclaim POST responses must identify the resolved expected author in `user.login`, ignoring case;
+  a missing, malformed or mismatched author fails without acknowledging the transition. The remote write
+  may already have happened. Automatic publishers, including standalone `publish --every`, stop after
+  this failure, retaining earlier completed state and the pending transition. After an unverifiable POST, no further POST occurs
+  in that publisher loop lifetime. Correct credentials/identity, clean up wrongly authored held claims and
+  deliberately restart the publisher; restarting without correction may post once more. Ordinary
+  read/write failures retain existing retry behavior.
+  Directly adopted PR refs without a backing issue are skipped with a note and advance the cursor.
+- GitHub connector `comment_claims=read|write` enables reading; `write` pairs a comment publisher
+  even without a project and requires operator-bound `publish: true`. App profiles capable of publishing
+  require `assignee`, including projectless comment writers. App-backed read and write comment modes
+  additionally require operator-bound `claim_login` matching the App's actual `SLUG[bot]` author,
+  forwarded as `--claim-login` to both comment children; the assignee is not the App comment author.
+  Without an explicit `github_owner`, paired comment publishers mint the repository owner's token,
+  including when intake selects a project owned elsewhere; label-mode inference remains unchanged.
+  Source parameters cannot grant write capability or change identity/credentials. With a project, intake
+  ranking remains and the sole publisher is comment-only with an empty effective Status map. Its target adds ` claims=comment`; defaults
+  and intake targets remain unchanged. Paired explicit last-holder drops deliver `claim_released`;
+  legacy drops and lease expiry remain `stalled`. Removing sources needs external cleanup. The
+  snapshot race between instances remains unchanged. See [claim comments](docs/intake.md#github-claim-comments).
 - GitHub issue planning intake (2026-12-03): `github issues --plan` opts into item-level acceptance criteria
   and omits pre-planned slices. More than 50 criteria on any issue fails the command without backlog JSON.
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
@@ -331,7 +453,8 @@ pills and slices and asks as inset bordered list cards.
   just its selected bearer. HTTP masks any nonempty bearer at the connector and loop levels, including stderr
   from unrelated intake commands hosted by `serve`. In both `serve` and `config check`, loop policy refuses
   values containing a configured nonblank Notion bearer of any length. At runtime, Notion loops require a
-  nonblank bearer of at least eight bytes.
+  nonblank bearer of at least eight bytes. `config check` rejects shorter configured bearers with a
+  fixed readable diagnostic, independent of short-bearer masking in runtime health.
   Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
   restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
   from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
@@ -342,10 +465,26 @@ pills and slices and asks as inset bordered list cards.
   update that supplies them. Later updates cannot replace or clear the snapshot. Restoring a shelved item takes
   a new snapshot or clears it if the source supplies none. Each transition carries the snapshot at that event.
 - Azure Boards takeovers (2026-12-03): intake can offer work assigned to listed people without changing its
-  owner. Taken items can adopt GitHub PRs from Hyperlinks. If intake marks the PR list complete, a Ready
-  item is offered for planning once the poller records every PR as merged or closed. A linked PR that
-  GitHub cannot resolve blocks the offer and is named in a note, but does not prevent adoption of a
-  single open sibling under the usual rules. The brief includes
+  owner. Taken items can adopt GitHub PRs from Hyperlinks and resolved Development-panel ArtifactLinks.
+  Taken-only resolution uses the owner-recorded `ms.vss-work-web.github-link-data-provider` contribution,
+  POST `_apis/Contribution/HierarchyQuery/project/{projectId}?api-version=7.1-preview.1`, through `az rest`
+  with the Azure DevOps resource audience and work-item context. Identifiers match by type, internal
+  repository ID and PR number; only non-null-state results with valid repository/number refs, provider
+  `github.com` and a matching canonical GitHub PR URL are added. Nonempty workstream `repos` restricts
+  artifact refs to those repositories; absent policy trusts connected repositories. Malformed supplied
+  policy discards optional additions. People able to link PRs in admitted repositories are trusted.
+  Optional lookups are bounded and non-fatal: failures or unresolved identifiers retain coverage holds,
+  never remove an item or its authored refs. At most ten optional az calls run per round, including
+  project resolution, with ten-second deadlines and eleven unique identifiers per item. Any process
+  failure stops optional calls for that round. Destinations require validated Azure HTTPS organisation
+  URLs. Authored PRs and Hyperlinks take precedence: artifacts can only duplicate a usable baseline.
+  Without a baseline, artifact sets exceeding ten refs or naming multiple preview-open PRs are discarded
+  as unresolved. These rules prevent optional links from adding an adoption hold or ambiguity.
+  Completeness requires every PR artifact resolved and no unreadable PR-shaped Hyperlink or overflow.
+  Preview data is not gate evidence; GitHub remains authoritative.
+  If intake marks the PR list complete, a Ready item is offered for planning once the poller records
+  every PR as merged or closed. A linked PR that GitHub cannot resolve blocks the offer and is named in a
+  note, but does not prevent adoption of a single open sibling under the usual rules. The brief includes
   `earlier_prs` and any authored slices as quoted input, not an automatic proposal. A reopen observed while
   Ready blocks the offer; observations do not unwind a started plan. Approval follows the usual gate rules,
   and send-back stays refused when an item without `started` has authored slices. If nothing remains, the planner asks;
@@ -369,6 +508,10 @@ pills and slices and asks as inset bordered list cards.
   read fails, it matches by PR head alone rather than using the PR's reported base SHA. GitHub's request
   guards the PR head, not the observed base. An in-flight, unrefused attempt recorded without a base
   matches any base at the same PR head until rework or refusal resolves the wait, or the PR head moves.
+  Before recording an update or rerun intent, a failed board read prevents the action. After the intent
+  is acknowledged, a failed board read is reported but the GitHub action and any resulting rework
+  proceed; a successful read proving changed state still prevents them. Fail-safe merge-ask withdrawals
+  need no further board read: the tracker conditions them on the recorded PR head and ask ID.
   A 422 queues rework; accepted or unknown results wait for the head to move, then normally rework after
   15 minutes using the attempt's recorded base and ordinal without assuming acceptance. After terminal
   rework, a same-head resubmission does not retry or queue another timeout while the base is unreadable
@@ -462,6 +605,69 @@ the answer without amending those slices. Replacement requires a queued slice th
 execution claims see the new answer; issued briefs are immutable. Another affecting edit while an amend
 exists conflicts atomically. Exact request-ID retries use the original item, actor, revision and answers.
 
+Criteria revision (Decided). The current item owner can change acceptance criteria independently of the
+plan with `criteria revise ITEM|SLICE --revision N --reason TEXT`, `POST /v1/criteria/revise`, or confirmed
+person-only MCP `revise_criteria`. Operators acting under their own identity and run tokens cannot revise;
+existing verified act-as rules still apply. Owner board sessions may use the HTTP revision route with
+the configured Origin and board marker and a matching actor header when supplied. Item edits require Executing. Slice edits allow queued, running,
+flagged, stalled, submitted, pr_open, in_review and approved, on nonterminal items, without an amend hold.
+Merged slices and done/dropped items refuse. Notes, dependencies, approval and status do not change.
+
+Revision 0 is initial. Supply the exact current nonnegative revision and a nonblank reason. At most 50
+nonblank UTF-8 criteria of at most 1,000 Unicode code points each are allowed; reasons have at most
+2,000 Unicode code points. Text permits newline/tab but no other controls or run credentials. Empty lists
+are allowed. The HTTP endpoint and CLI criteria files reject malformed UTF-8 bytes before JSON decoding
+can replace them, without recording a revision. A stale revision conflicts even for identical text; identical current text writes no event.
+A real edit writes one `criteria_revised` with target, old/new text, actor, reason and incremented revision.
+Event-backed request-ID retries must match the original actor and arguments. A no-op binds no durable key.
+Current attribution and ordered history are replayed and visible in briefs, board JSON, status and events.
+A criteria-changing approved amend advances the same revision and records amend history, clearing current
+owner-edit attribution without a `criteria_revised` event. The amend approval ask and MCP approval
+confirmation warn when a replacement changes owner-revised criteria, showing current revision, attribution
+and the proposed replacement. Baseline withdrawal retains retired slice history;
+a replacement plan reusing a slice ID starts above its retired revision, even with identical text. Item
+revision history survives send-back, replanning and source refresh.
+
+Issued brief files remain immutable. Claims snapshot their criteria revision; renewal, progress, submit and
+run asks report drift with the current revision on each response, so one caller cannot silence another.
+The runner renewal loop prints each observed revision once. Live briefs and subsequent claims use current criteria.
+New PR creation reads the live brief with the parent CLI credentials after submission, including for
+configured-fork execution: current criteria go to the upstream PR while the claimed push repository stays
+pinned. Existing PR sync is eventual: owner revisions queue immutable per-revision work pinned to the recorded repository/PR number.
+First PR observation, or replacement with a different PR identity, queues owner edits in the active plan generation.
+Replacement clears pending acknowledgements, synced-body revision and comment IDs from the previous PR.
+Observing a PR does not prove which criteria revision its creator used. `github poll` requires complete
+activity reads and a known viewer. Recorded fork PRs must pass pinned upstream, number and head validation
+before criteria synchronization. It updates only an intact generated criteria block, preserving adopted and
+hand-edited bodies, and posts one viewer-marker-idempotent revision comment per revision. Notices escape user markers and never count as rework activity. The poller acknowledges
+only completed revisions with `POST /v1/github/criteria-synced`; a failed acknowledgement reuses the posted
+comment on retry. Acknowledgements require an instance operator or the resolved configured GitHub poller
+actor, checked before replay; unrelated service identities and run credentials are refused. Standalone
+pollers without a configured poller actor must use an operator identity. Revision notices quote actor
+and reason, escape markers and bound rendered source text below GitHub's comment limit, including legacy
+oversized events. Failed or unavailable PR body operations still deliver comments, but leave revisions
+pending with diagnostics until the body operation succeeds; retries reuse the comments. Deliberate skips
+for adopted or successfully read hand-edited bodies can acknowledge comment-only synchronization.
+Generated-section matching is byte-exact: CRLF introduced by GitHub web edits can leave a body untouched.
+Newer revisions remain pending. Merge and item drop clear pending work.
+
+The React board displays item and slice criteria with revision, owner-edit actor/reason or plan approval/amend
+origin, and expandable earlier criteria history independent of the recent event window. Criteria editing
+remains in the CLI, API and MCP. For a tracked PR on a nonterminal item, the dialog shows pending criteria
+sync when queued revisions exist or the recorded body revision trails the newest owner revision after the last plan-origin history entry.
+Plan-only revisions do not require synchronization. Comment-only synchronization and read-only pollers
+can leave owner edits unsynced; green checks do not clear this warning. Merged and dropped slices suppress it.
+Cards, dialogs, attention and next steps show out-of-date merge asks with raised/current revisions instead of readiness.
+
+Merge asks retain their raised revision and project the current revision and out-of-date state. Revising
+criteria does not withdraw approval or automatically demand rework. A prepared MCP merge confirmation
+becomes stale when criteria change. Human-confirmed MCP `merge_pr` is the manual merge path; prepare
+again to review current criteria and obtain fresh confirmation. Revised item criteria flow into release
+briefs and the verify ask; MCP sign-off displays and pins the current criteria and revision. Intake
+reports source divergence and preserves owner revisions, including after send-back into Ready or idle
+Planning and after restoration. Permitted source updates
+continue to apply without changing revision attribution or history.
+
 An amend keeps the item Executing. `next --stage plan` prefers eligible work already holding Plan slots, then
 queued amends before Ready items; a slotless amend needs capacity. Held slices cannot be claimed explicitly
 or automatically. An amend claim has an ordinary planning lease and a frozen `history` with `reason: amend`,
@@ -506,7 +712,8 @@ for replanning, not active answers on the board or in MCP; this history retires 
   For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
   cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
   block send-back on started items. The next planner receives the reason, with `send_back_reason_stale`
-  when intake has changed intent or criteria on a Ready, restored or idle Planning item since send-back.
+  when intake has changed intent or unprotected criteria on a Ready, restored or idle Planning item since send-back.
+  A source criteria difference rejected in favor of an owner revision does not mark the reason stale.
   The marker persists until a new send-back; other text changes do not set it. Later run proposals require
   human approval. Dropping the plan frees its slot and clears pending proposal decisions.
   The board's item dialog lists the decline or withdrawal command for eligible plans without replacing
@@ -587,6 +794,9 @@ for replanning, not active answers on the board or in MCP; this history retires 
   by the cap separately. The rework event keeps a second bounded page for the same PR. Runners can reply
   using IDs from either stored page; only explicitly reported entries receive a reply on page two. If the
   submitted head is unchanged, pending replies are posted as unaddressed and no threads are resolved.
+  Claims eligible for live feedback persist their effective review settings; legacy claims without the snapshot
+  retain replay-time resolution of inherited defaults. Unknown reply IDs reject submission without recording replies,
+  listing at most 20 unknown IDs in submission order with quoted tokens capped at 100 bytes and a remaining count.
 - Replies clear only their run's commands, even for a shared thread. Submit clears carried commands without an
   entry; other run closes release ownership. Approval and merge clear uncarried commands. A fix outside a run
   clears only uncarried commands present when a command-triggered rework started. Other rework preserves them.
@@ -610,7 +820,14 @@ for replanning, not active answers on the board or in MCP; this history retires 
   incomplete parts. The poller does not post this note for a merged slice or a done item. Reports apply only to the
   current PR generation (repo, number, head SHA and when the head was first seen). Each part is ordered by its
   own observation time: a complete read clears that part, and a part not attempted leaves its previous
-  observation alone. The note raises or withdraws no ask, adds no event, and does not change slice status or
+  observation alone. The poller sends a review-read request only when any attempted part has new or
+  changed incomplete counts (read, total or threads) or reason, or when a visible incomplete part clears.
+  That request includes all attempted parts, including unchanged and complete parts; observation
+  timestamps alone do not cause a post.
+  With concurrent pollers, an older delayed incomplete observation can become visible after another
+  poller observed completion while no note was present. It remains until the first later eligible round
+  that both observes that part complete and sees the note; unattempted parts are left alone.
+  The note raises or withdraws no ask, adds no event, and does not change slice status or
   the poller's existing error reporting. It is lost on server restart until the next poll reports incomplete
   data again.
 
@@ -645,10 +862,22 @@ Humans are a flag and an inbox, not a stage.
   Omitted repos fall back to the file; a failed lookup stops the round without fallback or cursor progress.
   The registry follows PR identities, so replaced-but-open PRs still qualify. Legacy mode tells an open
   non-draft PR once and ends are final. Configuring `stages`, `per_head`, `stages_since`, or per-team stages
-  opts into staged notices: `ready < checks_green < review_ready < approved < merge_ready`, plus the independent terminal
+  opts into staged notices: `ready < checks_green < in_review < review_ready < approved < merge_ready`, plus the independent terminal
   stages `merged` and `closed`. Teams can override stages by name, including stage-only entries for command
   routes. Only the highest configured non-terminal stage reached is considered. `per_head` permits
-  repeating `checks_green` and `review_ready` on a new head without lowering the team's told floor across heads.
+  repeating `checks_green`, `in_review` and `review_ready` on a new head without lowering the team's told floor across heads.
+  `in_review` requires current-head admission after the ready-for-review hold. The built-in poller supplies
+  the `review_hold_gen` fence after settled activity; this is a caller contract, not authentication.
+  Fenced `pr_ready_for_review` records `after_hold: true`, whose event time is `InReviewAt` for the inclusive
+  cutoff. Missing markers on replay, unfenced operator entry, synthetic merge catch-up, unheld `rework-fixed`
+  and direct pushes already in review do not qualify. Same-head approval, rework and red-then-green reruns
+  preserve admission, including admission immediately followed by review rework in the same poll;
+  notices still require live open non-draft and matching green head evidence.
+  Live `RequiredChecks` reads are cached per snapshot and shared across path-routed teams, renewed on
+  confirmation and fall back to the full rollup on failure or unavailability. New heads repeat only after passing the hold (runner rework or
+  approval withdrawal). Closed current PRs remain watched for eligible reopen notices. No AI reviewers
+  are required for `in_review`; the default activity policy adds no notifier board or activity reads.
+  Receipts for the new stage are forward-only in `pr_stage_notices_recorded`.
   `review_ready` requires a green live rollup and shares the poller's current-head human-review readiness
   decision, not its ask delivery conditions. An empty required AI reviewer list or unknown evidence never
   reaches it. Its cutoff evidence is the latest check completion, qualifying current-head required review,
@@ -665,16 +894,34 @@ Humans are a flag and an inbox, not a stage.
   not prove the stage was reached after the cutoff. The staged loop revisits PRs while a receipt
   can be owed and retries undurable receipts before issuing new ones.
   `route_paths: true` requires `route_command` and also opts into staged mode. The private router input
-  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON). A capped list is
+  can include the PR's changed path prefix (300 paths, at most 64 KiB as JSON),
+  accompanied by the base branch name, registered workstream, linked item ID, ref, effective owner
+  and source owner (empty when defaulted), as `base_ref`, `workstream`, `item`, `ref`, `owner`,
+  and `source_owner`, always present. Unlinked PRs have empty `ref`, `owner` and `source_owner`. A missing
+  or changed base branch name on confirmation skips the PR; matching durable markers remain keyed
+  by the revision SHA pair, so retargeting to another branch at the same SHA may not trigger routing.
+  A capped list is
   marked truncated only when filenames remain. A short final page below `changedFiles` is incomplete
   even if it fits the byte cap exactly. An incomplete uncapped read, a failed or malformed
   page (including a duplicated filename), or a change to either head or base on the recheck skips
   the PR without carry.
   A valid `pr_routes` entry names a PR in the confirmed input and replaces the repo/file fallback
-  with up to ten distinct teams, each with its own identity cutoff and configured stages. A report
-  that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
-  marker or cursor state. The durable `pr_routed` fact stores only the PR, revision pair and eligible
-  team names; a matching marker without an owed reached stage avoids the files read and lookup.
+  with one to ten distinct teams, each with its own identity cutoff and configured stages, or an
+  explicit unroutable reason, or a temporary gap/retry outcome described below. Durable unroutable
+  reasons must be 1–256 UTF-8 bytes without surrounding whitespace, control characters,
+  Unicode line separators or run tokens. `routes` remains required even when empty. An explicit
+  unroutable outcome records zero teams. A report that routes an unconfirmed PR is invalid. Invalid reports do not mutate end, reopen, receipt,
+  marker or cursor state. The durable `pr_routed` fact stores the PR, revision pair and eligible
+  team names or an optional unroutable reason; a matching marker without an owed reached stage avoids the files read and lookup.
+  Loop health exposes up to 20 active unroutable PRs, with the last routed revision pair and reason.
+  A failed reroute retains the previous marker and shows its provenance while the loop is failing.
+  Observed close or merge removes the PR from the active preview. The board, CLI and
+  `GET /v1/team-notify/unroutable` page through overflow from durable state, within the discovery scope.
+  The endpoint uses board authentication, including board sessions and configured anonymous reads,
+  and refuses run tokens.
+  Reasons are persisted verbatim in `pr_routed`, readable through `/v1/events` without board
+  redaction. Board/health displays sanitize each reason and allow anonymous readers when configured;
+  routers must never include secrets, file paths or private destinations in reasons.
   Routing adds at most three file pages and one confirmation PR read per PR, with one shared router
   invocation per round that needs a lookup.
   Path discovery takes repo allowlists, not repo routes. Carry outside the fresh page is explicitly
@@ -682,7 +929,7 @@ Humans are a flag and an inbox, not a stage.
   need a live observation of their routed revision plus a told,
   passed or unconfigured matching terminal stage for every marked team; the cutoff uses live reach
   time or first registration, not observation time. A current closed PR is watched when a marked
-  team can still resume a stage above its told floor, repeat `checks_green` or `review_ready` under `per_head`, or
+  team can still resume a stage above its told floor, repeat `checks_green`, `in_review` or `review_ready` under `per_head`, or
   receive `merged`. Unrelated teams don't keep it in the scan. A settled merge is not revisited.
   Deliveries are bounded by `(PR, team, stage)` tuples; fan-out spill is carried first without
   counting as a failure retry. Candidate paging retains unvisited carry but drops skipped entries
@@ -692,8 +939,55 @@ Humans are a flag and an inbox, not a stage.
   repo/number cursor, with bounded retries, and passes `METRONOME_TEAM_NOTICES` to the command. The
   command reports `{"delivered":[...]}` covering every issued ID and deduplicates by that ID, including
   when an undurable receipt causes the same ID to be reissued after restart.
+  Revision to #203's fail-closed rule: team route and delivery reports may explicitly mark individual
+  entries as `gap: {reason}` or `retry: {reason}` after the entire report validates. Other entries
+  continue; malformed or incomplete unmarked reports still fail closed atomically. Route omissions
+  request fallback; delivery reports must cover every issued ID exactly once. Outcomes cannot mix
+  with destination or thread fields, or with durable `unroutable`. Different PR entries may mix
+  teams, durable unroutable, temporary gap and retry outcomes in one report; only durable outcomes
+  write routing markers. The durable unroutable preview remains independent of gap expiry.
+  Reasons are strict safe-to-display, trimmed UTF-8 strings of
+  1–256 bytes without controls. Adapters must not include secrets, paths, destinations or raw output.
+  Repo gaps suppress fallback for 24 hours (TTL only). PR route and notice-scoped delivery gaps
+  expire after 24 hours or a valid live read proving a different nonempty valid head. A notice gap
+  does not suppress another eligible stage/team. In path mode explicit PR entries precede fresh
+  repo entries, stored repo gaps, then file fallback; a later omission does not erase a repo gap.
+  Explicit retries receive three further opportunities before promotion to a gap with the last
+  reason. Resolved repo retries drain independently of fresh paging; delivery retries retain their
+  counters through temporary route loss, retiring on eligibility loss or the 24-hour retention cap.
+  Retained carry is validated in bounded requests and filtered by routing before candidate caps.
+  Ordinary failure carry retains per-PR attempts across other repos' drains; unvisited keys spend
+  no retry. Intentional route omissions resolve retry state, and transient read skips retain
+  explicit PR-route retries.
+  Only delivered receipts are recorded, and pending recovery retains exact delivered receipts
+  separately from retries. An all-gap/retry page advances fresh progress without failing the round.
+  Gaps and retry state are in memory, cleared on restart, without new flow events. Structured
+  `LoopStatus.Gaps` on `GET /v1/board` is authoritative across loop states, with live-clock snapshot
+  expiry even when stopped. Healthy summaries add only a bounded sanitized preview; the structured
+  list is sorted and capped at 100 without discarding suppression state. Both gap reasons and
+  summaries mask captured configured connector secrets, including short and file-supplied bearers.
+  Full secrets and token patterns are masked before short bearers, preserving existing redaction markers.
+  Both legacy and staged notices include `title`, `author`, `author_is_bot`, `item_owner`, `source_owner`,
+  and `head_sha`, empty or false when unknown. The title and author describe the PR; real `gh` bot logins
+  such as `app/example-bot` are preserved, the bot flag also recognizes `[bot]` suffixes, and the missing-author
+  sentinel `app/` maps to empty/false. Owners are the current tracker owner and last source-reported owner,
+  carried within the existing candidate budget (oversized candidates are skipped). Legacy heads pass through;
+  staged heads are validated. `stage` and `thread` remain staged-only.
   `report_version: 2` opts into staged notices and accepts receipt objects with optional thread handles;
   the first recorded handle per PR and team is passed to later staged notices and redacted from public events.
+  The notice command alone receives `METRONOME_NOTICE_STATE`, a private file containing instance-local
+  durable text (initially empty). Valid UTF-8 without NUL, at most 256 KiB, is preserved byte for byte;
+  atomic regular-file replacement is supported, and truncation clears state. Reads stay bound to the
+  original input directory if its pathname is replaced: valid unchanged original state succeeds, and
+  missing or invalid original state is refused regardless of replacement-directory contents. Changed state
+  commits with successful delivered receipts only after a successful round; valid gap/retry entries
+  do not produce receipts, and zero delivered entries commit neither receipts nor state. Invalid reports
+  retain prior state and apply no explicit delivery outcomes. Refusal preserves old state and valid receipts, reports failing
+  health without contents, and does not charge delivery retries. Known pre-commit failures discard new
+  state; pending staged receipts retry without state and are not durable until committed. Lost commit
+  acknowledgments may replay both receipts and state. Adapters must deduplicate by ID despite stale state.
+  HTTP event and record responses redact state; the local-only GET, raw store, backups and migrations retain
+  it. Never store credentials. `team_notice_state_updated` is forward-only once changed state commits.
   `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened`, and `pr_routed` are forward-only events.
   See [team notices](docs/team-notify.md).
 - Personal notify rules (2026-12-03): verified actors may add and list their own rules, and list
@@ -757,12 +1051,85 @@ automatic decision retry. The durable action-and-verb key makes redelivery safe;
 decision can be reported as already recorded. Other refusals get generic best-effort replies. Request keys
 starting with `slack:`, `slack-ask:`, or `slack-digest:` are reserved at the HTTP and MCP boundaries.
 
-By default the same [Slack app](docs/slack.md) sends one buttonless DM per ownership span of an open ask flag, not for
+By default the same [Slack app](docs/slack.md) sends one DM per ownership span of an open ask flag, not for
 generic review waits. A DM includes the item and slice context, a bounded question preview, an item link,
 and a next-step hint. On a move it names the next owner; a close updates the last sent span with the
 resolution and resolver, if any, but never the answer. A move takes precedence over later closure for the
 former owner. The sender records receipts separately from proposal delivery and reports counts of skipped
 open asks by reason, excluding digest-mode owners and spans with posted messages or pending post receipts.
+Eligible item-level plan and amend approval asks posted after Socket Mode `hello` offer an Approve
+button. The DM discloses its pinned plan or amend revision, tier, slice/patch count, affected amend
+positions and, for plans only, all assumed decisions, or `Approving accepts N assumed decisions — review on the board`
+when the complete escaped decisions do not fit. Amend approvals omit baseline answered decisions,
+which can change independently of the amend revision. Run-token and GitHub credential patterns are
+redacted before normalization, truncation and Slack escaping, including for historical decision text.
+The approval section stays below 2,800 characters.
+Only known tiers below 3 qualify: tier-3 plans cannot be approved from Slack. Defaulted unconfirmed,
+unknown and out-of-range tiers, non-board actors and self-proposed hand/claimant plans or amends do
+not qualify. Manual approval asks and auto-approval notices offer no direct approval action.
+
+A durable ask post receipt pins its ownership span, recipient, displayed tier (including explicit
+zero) and exactly one revision. The displayed maximum predicted/confirmed tier must still match at
+the click, even when both tiers are below 3. Older receipts lacking a tier can replay an existing
+verified result but cannot authorize a fresh approval; use the board. Fresh
+`auth.test` and `users.info` verify the owner on every click, including replays. Under the engine lock,
+approval rechecks board actor membership, current ownership, proposal association, revision, live tier,
+board refusal rules and read-only tick invalidations. It refuses stale, closed, moved or superseded
+work without housekeeping writes. Success emits the same board command events, with `via: slack`,
+`slack_team_id` and `slack_user_id` on the direct plan/amend approval event only. Verified authorized
+history retains that audit; unverified readers retain actor, item and `via` but lose Slack identity IDs.
+All delivery receipts and their coordinate-bearing event IDs remain redacted.
+
+The ask worker's ten-second deadline covers admission, identity calls and lock waiting. Commit uses
+`context.WithoutCancel`; an append error gets neutral ambiguous-result text, since the write may have
+committed. The deterministic `slack-ask:approve:<flagID>:<ownedSeq>` key prevents a second batch.
+Exact freshly verified redelivery returns the existing replay reply with zero new events, including
+after restart; mismatched replay is refused. All event appends pause while an approval is uncertain,
+including board, tick and receipt writes. The next write automatically reconciles stored history
+before proceeding: it projects a committed batch or clears uncertainty for a proven absent batch,
+then lifts the fence. Failed recovery reads or unexpected history keep writes fenced. Recovery
+requires no Slack interaction; new actions still require their usual authorization. Close/move
+edits remove buttons. Open asks whose eligibility, tier or revision changes get a durable `disable` edit removing buttons permanently, without reposting or suppressing later
+move/close edits. Pre-hello and bot-only
+messages remain buttonless and never acquire buttons later.
+
+Eligible decide/answer/verify and slice-level approve DMs posted after Socket Mode `hello` offer an
+Answer button. `views.open` opens a modal with an escaped, bounded question preview and a multiline
+`plain_text_input` (1–3000 characters). Both opening and `view_submission` require fresh `auth.test`
+and `users.info`/`checkUser` verification against the receipt owner's email. Submission rechecks the
+current ownership span, board membership, known tier below 3 and read-only tick invalidations under
+the engine lock; it never ticks. Opening returns the question atomically with its eligibility check;
+switching to digest delivery does not revoke an already-delivered Answer button. Tier 3, unknown/out-of-range/defaulted-unconfirmed tiers and non-board
+actors get no Answer button, and forged interactions write nothing. An auto-approval verify notice or
+slice ask on a parked/about-to-park amend remains answerable when tick would not close it.
+
+Answers must be nonblank after trimming, valid UTF-8, at most 8192 bytes, and free of control characters
+except newline and tab. Accepted text is stored as entered, including whitespace and literal Slack
+mention/link syntax. Answers are never echoed in DM edits, ephemeral replies or logs. Success emits the
+ordinary `flag_resolved` event with owner and direct Slack audit (`via: slack`, `slack_team_id`,
+`slack_user_id`); proposal-confirmation effect payloads are unchanged. Verified history retains the audit;
+unverified readers retain actor, flag ID and `via` but lose Slack identity IDs. Delivery receipts stay
+fully redacted. The deterministic `slack-ask:answer:<flagID>:<ownedSeq>` key permits only exact freshly
+verified answer/actor/audit redelivery with zero new events; mismatched replays refuse. Answers use the
+same worker deadline, uncancelled commit, neutral uncertain reply and reconciliation fence as approvals.
+
+Modal metadata is a cryptographically random handle bound to span, team, user and DM coordinates in a
+mutex-guarded in-memory table, limited to 128 entries total and four per Slack team/user pair,
+with a 15-minute lifetime. Handles are never event store data. Expired, unknown and post-restart
+handles refuse with zero events; submitted handles remain until expiry to support verified redelivery
+and count toward both limits. Failed modal opens release their handles. At either limit, opening
+refuses without evicting existing handles. Item-level approve asks cannot be answered as free text:
+eligible pinned plan/amend asks use Approve. Reply asks also remain outside this flow.
+Release sign-off stays board/CLI-only; merge asks stay board/GitHub-only and review asks stay on GitHub.
+Plan/amend declines and tier/decision overrides require the board/CLI. A notifier sharing the Slack
+app may act only as a poster: Metronome owns interactivity and events on its Socket Mode receiver.
+Before rollout, manually verify sanitized `slack check` diagnostics, real-workspace plan and amend
+buttons/disclosures, successful approvals and button-removing edits, a stale/refused click, tier-3
+buttonless behavior and required identity fields. Also open a real answer modal, submit and verify its
+durable answer and button-removing close edit, and verify exact redelivery and stale/expired refusal.
+Review/release gates collect sanitized evidence;
+mocked tests are not proof of real-workspace identity field availability.
+
 Verified people can set their own native Slack ask preference to `off`, `each` (default), or `digest`
 via `metronome settings slack digest --every 1h|4h|24h` or `POST /v1/me/settings/notify-slack` with
 `{"mode":"digest","every":"4h"}` (also `1h` or `24h`). `every` is required only for digest and refused
@@ -803,8 +1170,8 @@ configured Origin and the board marker, never forwarded identity, and reject mix
 credentials. Unmarked bearers keep their usual behavior; a cookie without a bearer is checked on
 protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
 Operators and current workstream owners can use sessions to read whoami, board, events and workstreams,
-and to approve or send back plans, assign or unassign items, and answer flags across workstreams under
-the existing command rules. Sessions can also read individual proposals subject to proposal visibility;
+and to approve or send back plans, assign or unassign items, answer flags, and revise criteria as the item
+owner across workstreams under the existing command rules. Sessions can also read individual proposals subject to proposal visibility;
 only the addressee can confirm or decline a pending proposal from the board. Plan approval requires the
 displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
@@ -839,7 +1206,7 @@ hop encountered during the walk or a chain with no untrusted IP falls back to th
 headers are untrusted everywhere else, including for identity, authorization and origin checks.
 Both settings are instance-file only; a supplied timeout or non-empty proxy list requires `board_origin`.
 
-Board redirect sign-in (backend only until the board UI uses it). Setting the instance-file-only
+Board redirect sign-in. Setting the instance-file-only
 `auth.board_client_id` alongside `board_origin` switches board sign-in from the device flow to an
 authorization code flow with PKCE (S256) for that public client. `board_client_id` requires `board_origin`
 and `openid` in the effective `scopes`, and must differ from `audience` and from a non-empty `client_id`;
@@ -882,8 +1249,9 @@ bootstrapping and not yet ready) returns `503` with `Retry-After: 1`; a method o
 client key (the sign-in client, so `trusted_proxies` applies), bounded to 4,096 keys, separate from the
 in-progress caps and not tied to the starting client. Clients behind one NAT or proxy share its budget,
 and a flood of callbacks from one key can delay that key's legitimate callbacks. These early refusals
-are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP, `no-store`,
-`no-referrer`) with an escaped link back to `/`. Trusted-local callbacks, callbacks outside redirect
+are a minimal HTML page (`text/html`, `nosniff`, a `default-src 'none'` CSP that allows only
+same-origin images, `no-store`, `no-referrer`) with an escaped link back to `/` and the board's `/favicon.svg` as
+its icon, so browsers make no default `/favicon.ico` request. Trusted-local callbacks, callbacks outside redirect
 mode and every other route keep the JSON `503` while starting.
 
 Callback contract. Every response is `no-store` and `no-referrer`. The callback matches exactly one
@@ -914,6 +1282,35 @@ escaped link back to it. Refusals leave existing sessions intact.
 
 Redirect pending flows and sessions live in one replica's memory, so a multi-replica deployment needs
 one replica or sticky routing for both `/v1/session/start` and `/v1/session/callback`.
+
+Board UI in redirect mode. The board reads `/v1/auth/config` and treats the sign-in mode as unknown until
+a read returns `200`; concurrent reads share one request, a failed read is retried by the next caller
+whether or not polling is paused, and sign-out, expiry and revocation each start a read. While the mode is
+unknown, Sign in stays enabled but never posts `/v1/session/start` or shows a device code: a click waits
+for the config read (retrying it if the last one failed) and shows a retryable error, without posting, if
+the mode is still unknown. In redirect mode Sign in posts `{"return_to": location.pathname +
+location.search}`, accepts only an absolute `http(s)` `authorization_url`, calls `location.assign` in
+the same tab and keeps the button disabled as "Signing in…" while the browser leaves; a `user_code`
+response falls back to the device flow. Without `board_client_id` the device flow is unchanged. A
+navigation the browser blocks or cancels leaves the button busy until a reload (a known limit).
+
+Silent sign-in. With `board_auto_sign_in`, a page load whose first `whoami` is `401` tries
+`{"return_to", "silent": true}` at most once, only after `/v1/auth/config` reported redirect mode with
+auto sign-in, and never after an in-page sign-out or from the `403` path. A per-tab `sessionStorage` flag
+(`metronome.auto_sign_in`) is written before every silent start, on Sign out, on session expiry and on
+revocation, and nothing clears it, so a tab that tried once, or whose user signed out or lost the session,
+never tries again, including across reloads; a new tab starts without it. A storage error, on read or
+write, counts as the flag being set: a silent start is posted only after the flag is written and read back,
+so silent sign-in fails closed. The flag is written on expiry or revocation only when an open page notices
+it; a tab that reloads after its cookie expired while the page was closed or discarded tries once. If the
+browser blocks a silent attempt's navigation, the page stays paused with no sign-in controls until a reload,
+which does not try again (a known limit). A failed silent start (non-`200`, malformed body or an
+invalid URL) falls through to the read-only board, or the sign-in-required view when anonymous reads are
+off, with Sign in available; a failed silent callback returns there through its quiet `303`.
+With `cli_token: id_token` a board session ends when its ID token expires, so a short-lived ID token means
+a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
+sign in again silently while the issuer session lasts, so leave `board_auto_sign_in` off on shared
+devices.
 The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
@@ -992,14 +1389,17 @@ held and further allocations wait for capacity. Cancelled holds advance a genera
 can enter a fresh hold.
 Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, drop/park,
 merge and review or eligibility-changing merge settings cancel unattempted holds.
+Dropping a slice cancels its item's holds; surviving slices re-evaluate readiness without the dropped sibling.
 On opted-in confirmed tiers, ready polling reconsiders an existing manual merge ask against fresh
 live approval evidence after structural rejection checks. It can become a hold when missing sibling
 reviews arrive or the last unmerged foreign-repository sibling merges. An active hold keeps its original deadline; a head pinned to manual
 merge by expiry or human veto override remains manual.
 
 Same-head green recovery re-evaluates a kept approval against current policy. A kept human approval
-requires a fresh matching current-head APPROVED GitHub review by a User with current write access;
-missing, incomplete or denied evidence leaves the slice in review without restoring approval.
+requires a fresh matching current-head APPROVED GitHub review by a User with current write access.
+A complete read denying eligibility returns the slice to review without restoring approval.
+Unavailable or incomplete GitHub reads return a retryable error without recording events or consuming
+the kept approval; a retry verifies it again. An unconfigured verifier counts as unavailable evidence.
 Verification runs outside the writer lock and is fenced against changed PR, rework and policy state.
 Uncarried review commands retain precedence over restoring approval.
 
@@ -1116,8 +1516,8 @@ Local vs cloud:
 - Liveness: the platform tracks cloud jobs. Local relies on heartbeats and is lost when the laptop sleeps.
 - Evidence trust: cloud runs in a controlled environment. Local evidence is a claim until CI confirms it.
 
-Local runner closure (2026-12-05): a heartbeat conflict identifying the held run as `superseded`, `released`
-or `lease_expired` stops its command once: SIGTERM followed by SIGKILL after 30 seconds if needed, with
+Local runner closure (2026-12-05): a heartbeat conflict identifying the held run as `superseded`, `slice_dropped`,
+`released` or `lease_expired` stops its command once: SIGTERM followed by SIGKILL after 30 seconds if needed, with
 no new CLI flag. Standalone `run` keeps the shared terminal process group and signals only the child PID;
 orphaned descendants can survive. `dispatch` owns a separate group and escalates against surviving group
 members even after leader exit. Local inherited-output draining is bounded to five seconds after teardown,
@@ -1131,9 +1531,10 @@ without stopping the child. Other heartbeat errors retain retries. Remote submit
 failure accounting are unchanged.
 
 Dispatch reuses a server-stopped local slot after bounded teardown without a post-exit run GET. A local
-superseded stop logs `run RN closed by the server (superseded); stopped its command` and is neutral:
+`superseded` or `slice_dropped` stop logs `run RN closed by the server (REASON); stopped its command`
+(with the actual reason) and is neutral:
 it neither increments nor resets consecutive failures, adds no failure backoff and introduces no drain
-failure. An unstopped zero child exit with an independently confirmed rejected superseded close is also
+failure. An unstopped zero child exit with an independently confirmed rejected `superseded` or `slice_dropped` close is also
 neutral, including execute conflict and planning/release run-token 401; its log omits the stopped suffix.
 This excludes dispatch cancellation and ordinary wrapper-credential refusals and requires no unrelated
 artifact, output, flush, wrapper or run-read error. Nonzero exits before stop delivery remain failures;
@@ -1141,6 +1542,11 @@ a nonzero cleanup exit after delivery does not defeat neutrality. Released and l
 failures. Service shutdown, caller cancellation, dispatch drain and stored
 dispatcher changes alone retain SIGTERM-only behavior, without force-killing. An independently observed
 qualifying server closure still starts the server-stop deadline. See docs/runners.md for the full contract.
+
+Older runners that do not recognize `slice_dropped` may continue the local command and count the closure
+as failure. The tracker still closes the run and refuses late mutations. Upgrade runners before enabling
+the drop route; production `serve` leaves it disabled pending the audit UI. Remote `slice_dropped` runs
+report the uncollected task and fail dispatch; stopping polling does not cancel the platform task.
 
 ## 9. Context bundle and resolution
 
@@ -1152,9 +1558,12 @@ Bundle layers (kind, resolver rank in parentheses):
 - Review feedback: page one stores up to 100 entries at 8 KiB of text each; page two stores up to 100 more
   at 1,000 runes each, including the truncation suffix. The rework event stores both pages and counts the
   remainder. When there is unstored feedback, brief pages 3 and up read it live from GitHub using claim-time
-  eligibility and the rework-time cutoff. Unresolved threads can predate the PR's first observation;
+  eligibility, review settings persisted at claim, and the rework-time cutoff. Legacy claims without settings
+  retain the fallback to replay-time settings, including inherited defaults. Activity and permissions remain live.
+  Unresolved threads can predate the PR's first observation;
   live conversation comments and review bodies cannot. Submit verifies replies to live entries with
-  a fresh GitHub read and records only the entry metadata needed to post them.
+  a fresh GitHub read and records only the entry metadata needed to post them. Unknown-ID errors display at most
+  20 quoted IDs, each at most 100 bytes including escapes, and the count of further unknown IDs.
 - Plan and slice: approved plan, this slice's scope, acceptance criteria, out of scope. Authored (rank 3). Owned by the plan approver.
 - Repo guidance: AGENTS.md, repo skills, conventions files, code owners. Authored (rank 2). Read at the default branch tip. Owned by the repo team.
 - Related work: dependency map, linked PRs, prior decisions, past review findings. Generated (rank 5).
@@ -1205,8 +1614,8 @@ policy and actor fallback (`--as`, `METRONOME_ACTOR`, `$USER` when `actor` is om
 nonblank placeholders for presence-only checks. It changes no environment, opens no DB, starts no
 loops and makes no network calls. It validates file members without checking stored or runtime
 member clashes. It cannot check replay or locks, post-replay `applyInstance` limits,
-release settings or `adopt_label` collisions, owner seeding, stored-loop clashes/target drift, the
-Notion under-eight-byte token runtime disable or live-provider checks such as `metronome slack check`.
+release settings or `adopt_label` collisions, owner seeding, stored-loop clashes/target drift, or
+live-provider checks such as `metronome slack check`.
 See [checking an instance](docs/configuration.md#check-an-instance-before-startup).
 
 **Serve secret files.** `serve --secret-file NAME` reads a declared `NAME_FILE` path once at startup,
@@ -1244,7 +1653,7 @@ Behavior:
 `get_item` reads one item by ID with its slices, their open asks, and any pending or recorded decisions.
 It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lists human review and reply asks without an action
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
-expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `sign_off_release`,
+expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `drop_slice`, `sign_off_release`,
 `merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner`, `ask_question`,
 `hand_off` and `take_back_handoff`.
 A session with a runner, a run token, or a held run cannot use these writes. The MCP client
@@ -1260,6 +1669,15 @@ The tool does not withdraw human-approved plans. Direct `approve_plan` shows ass
 requested overrides at the pinned revision. The tracker's optional baseline send-back revision applies to declines,
 withdrawals and automatic-approval send-backs alike. Amend approval and decline always require the exact amend
 revision, as described in §4.
+
+`metronome slice drop SLICE_ID [--reason TEXT]` posts to `/v1/slices/{id}/drop`; it differs from
+`drop RUN`, which abandons only the run. Person-only confirmed MCP `drop_slice` takes `slice_id` and an
+optional editable `reason`. Its form shows the slice ID/title, parent item, status, open execution run
+(or none), and open slice asks that will close. It re-reads the board before posting `expected_status`
+and `expected_run` (including an explicit empty run). Merged, dropped, amend-held and stale slices are
+refused. Permission remains the tracker's decision. Dropping does not close an external PR.
+The CLI board's active table and MCP `list_work` omit dropped slices; `get_item` retains slice history,
+including `dropped_by`, `dropped_at`, `dropped_reason` and item `dropped_slices`.
 
 `start_plan` names a ready item explicitly and never claims a run;
 omitted, empty and whitespace-only IDs are refused, not treated as the next ready item. It refuses before
@@ -1408,6 +1826,90 @@ Unverified (check):
   never name the board client in `aud`.
 - Whether the issuer sends the RFC 9207 `iss` response parameter and honours `response_mode=query`.
 
+### PostgreSQL writer handoff
+
+Several replicas are no longer out of scope for PostgreSQL handoff, but exactly one writer owns the
+instance. A standby does not preload state or run loops: it waits for the main session advisory lock,
+then cold-replays the log, applies configuration and seeds owners before admitting external traffic.
+SQLite and ordinary PostgreSQL opens retain their existing single-writer startup rules.
+
+The Helm chart keeps Recreate and unchanged probes by default. Opt-in `standby.enabled` requires
+PostgreSQL without the auth-proxy sidecar (its Service target is not drained), an integer termination
+grace of at least 20s, and positive integer `standby.minReadySeconds` (default 5). It keeps one desired
+replica with RollingUpdate maxSurge 1/maxUnavailable 0 and passes `--standby --standby-hold` (25s).
+The chart requires `standby.hold` to be a Go duration string of at least 1s within Go's duration
+range, strictly exceeding `standby.minReadySeconds + 18` seconds (3s drain + 15s release allowance).
+This minimum budget needs extra measured startup/replay, controller and admitted-write headroom.
+First upgrade to a compatible image with standby off (a Recreate interruption), setting termination
+grace to at least 20s on that first pod, then enable standby. The terminating pod uses its own grace.
+Deployment rollout completion can precede completed takeover: verify the replacement pod directly
+for `/readyz` JSON `status: ready` and a safe application read, including after compatible rollback.
+A replay/configuration/owner-seeding failure after the incumbent is removed is an outage;
+maxUnavailable 0 protects against candidate failures before Kubernetes Ready, not afterward.
+Minimum readiness delays old-pod removal, not Service eligibility, and consumes the request hold;
+raise hold with it (for example 12s readiness/40s hold with at least 42s client/ingress budgets).
+Continuity requires measured B routability before A's stale routes end, and removal before A's drain
+ends. Increase minimum readiness if addition propagation needs more overlap; it cannot fix excessive
+removal or replay latency.
+The 30s default grace is unchanged; SIGKILL at expiry releases the session but may lose in-flight
+responses. Increase grace for admitted-write bounds and cleanup. A standby-off chart rollback is a
+Recreate interruption; an image-only rollback to a binary rejecting standby flags stalls while the
+incumbent serves. Compatible historical rollback still needs stored-format and persisted-read/write
+evidence. Board sessions and pending device/redirect flows remain replica-local. The executable
+staging procedure and routing/latency limits are in [Kubernetes](docs/kubernetes.md#standby-rollouts-postgresql-only).
+
+Keys are FNV-1a hashes of `metronome:<schema>` (main), `metronome-handoff-v1:<schema>` (shared session
+marker), and `metronome-gate-v1:<schema>` (gate). A writer with positive drain takes the marker before
+main; append and schema setup take the exclusive transaction gate. A candidate takes the shared gate
+before establishing its read-only repeatable-read snapshot, checks the target schema and known event
+types, and verifies any main holder has the marker on the same PID before trying main. It releases the
+gate between attempts and repeats compatibility checks in a fresh exclusive-gated transaction under
+main before create-only setup. Resolve the target schema once; qualify catalog lookups and DDL so
+later search-path schemas cannot supply the target tables. Check the complete stored type set on
+every attempt and again under main, rather than trusting an unchanged sequence watermark: old rows
+can change without advancing max(seq). Each attempt holds the shared gate during the full scan, so
+cooperating appends wait for it. Attempts retry after 100ms plus check time; scan cost grows with the
+log and may delay incumbent writes throughout a long standby wait. The 2,000-event rehearsal provides
+evidence at that scale, not a general throughput bound. Recognized event types come from the replay
+dispatcher, so supported additions cannot be omitted from a separate compatibility list. Retain
+relation locks through validation/setup; no DDL precedes the successful
+under-main check. The unsigned high/low halves of bigint keys match `pg_locks` with `objsubid=1`;
+marker detection uses the actual main holder PID and requires no monitoring or superuser role.
+Advisory locks protect cooperating writers, not arbitrary ungated DDL. Future format changes require
+a durable gated compatibility barrier rejected by older candidates, including under main; a future
+`event_format_raised` event must reach the ordinary `matchRules` path in `events.go`, before any
+writer uses the new format. Do not copy a switch arm that returns early. A marker advertises the
+handoff protocol, not schema or payload compatibility; cold replay can still refuse invalid data.
+The fresh check catches ungated changes committed before it; arbitrary concurrent SQL outside
+the protocol after validation is outside this guarantee.
+
+Readiness is 503 starting, 200 standby after compatibility, 200 taking_over after acquisition, 200
+ready after startup, and 503 draining or fenced. After configuration and owner seeding, startup
+reconciles stored loops (registering them in health and starting their supervision) and registers the
+stored source reader before publishing the complete handler in one Ready transition. Configured
+loops start after Ready. Bootstrap keeps the source reader unavailable to local management calls.
+External requests wait through standby and takeover for up to `--standby-hold` (25s), before
+authentication; timeout or failed startup returns 503 with `Retry-After: 1`. The rollout client latency
+budget is 27s. From observed candidate 200 readiness, measure M until incumbent SIGTERM and P until
+candidate routability; S is the post-signal stale-route overlap. The supported routing condition is
+`P <= M + S` and `S < drain`.
+The default `--drain-delay` is 3s; a signal marks readiness draining immediately but serves ordinary
+requests during that interval. Parent cancellation does not add a drain. The shutdown budget is 15s
+after drain: stop HTTP admission, shut down HTTP (up to 5s), finish admitted handlers, cancel and join
+loops, close store admission, release main then marker, and close the session. Already admitted
+appends must finish, while queued appends after admission closes fail with `ErrReleased`. Deadline
+expiry closes store admission atomically, without waiting for its mutex; it does not close the
+connection beneath a transaction. The 15s budget is a graceful orchestration budget, not an absolute
+exit limit: a previously admitted append may finish within its existing 30s cancellation-independent
+transaction bound, followed by bounded release/close. Loop joins end at the graceful deadline,
+reporting overdue loops and continuing to release. Release takes the store mutex, so admitted
+appends finish before unlock without an unbounded wait for unrelated loop work. Stop/join the
+watchdog before explicit main unlock (which must return true), then shared marker unlock, then
+session close. A 2s watchdog
+detects idle session loss; if safe reconnect cannot recover exclusive ownership and the same log,
+fencing preempts drain, cancels loops and exits nonzero with an error wrapping `store.ErrFenced`.
+Board sign-in sessions and pending device flows are replica-local and do not transfer.
+
 ## 13. Build order and how to work
 
 Build order:
@@ -1425,3 +1927,41 @@ How to work:
 - Verify the unverified. Where you can check a claim on this machine, such as a tool's MCP or hook support, check it and record the result.
 - Keep the principles intact: agents propose and the tracker decides, rules decide approvals, authored beats generated, and incomplete is never clean.
 - Record decisions as you go: in this spec when they change behaviour, otherwise in the PR description. Ask the human when this spec does not answer something.
+
+## Workstream retirement (Decided, 2026-12-07)
+
+An instance operator may archive a named workstream with `POST /v1/workstreams/{name}/archive`
+and unarchive it with `POST /v1/workstreams/{name}/unarchive` (empty JSON objects). Owners alone,
+run tokens and board-session writes are refused with 403. The implicit `default` cannot be archived.
+Archive conflicts while there is open work (Plan, Execute including Review, awaiting or active Release),
+an open ask, a pending action proposal, any stored source or dispatcher (including paused ones), or an
+instance-file declaration. All blockers are reported together; refusal records nothing.
+
+One atomic `workstream_archived` event drops Ready and shelved items, returning sorted `dropped_items`,
+and releases the workstream's current ref ownership, including done and already-dropped items. It emits
+no item drop publication transitions. Item IDs, stored history, slices, runs and releases remain readable.
+Intake, backlog sync and ref-only adoption can import a released ref as a new ID; followed PR identity
+and branch checks still apply. Dependencies resolve against the current ref owner and are a live view.
+Unarchive records `workstream_unarchived`; it restores visibility and writes, never old items or refs.
+Re-archiving releases only refs still owned by that workstream. Active adopt labels remain unique;
+archived labels are available for reuse, and a collision blocks unarchive.
+
+Default board/workstream lists hide archived streams. `archived=true` includes both active and archived
+streams, intersecting other filters; selecting a known archived stream without it returns an empty 200.
+Archived JSON entries add `archived` and `archived_at`; active entries keep their existing shape.
+Fresh repeated archive/unarchive requests conflict; exact Idempotency-Key retries return the original
+result with `duplicate=true`, including dropped IDs, bound to actor, target and operation.
+Archived streams reject creation, intake, adoption, asks, assignments, owners, members, groups, settings
+and rule writes with 409. Standalone publisher batch/advance remain available to drain old transitions.
+Serve preflights every instance declaration against inclusive stored state before applying any writes;
+an archived declaration fails startup naming the workstream.
+
+CLI equivalents are `workstream archive NAME`, `workstream unarchive NAME`, `workstream list --archived`
+and `board --archived`. MCP `list_work` accepts `archived: true`; `get_item` and browser `/items/ID`
+fall back to an inclusive board only after a successful primary miss. The browser keeps the overview
+and rail filtered and renders historical details read-only. Existing authentication and recent-history
+bounds apply: archived ownership alone no longer grants BoardActor access; operators and owners of
+other active streams remain eligible. Anonymous reads expose archive metadata and history. Archiving
+is not a confidentiality boundary and adds no board-cookie access to run/release history endpoints.
+Both archive events are forward-only; unarchive cannot restore compatibility with older binaries.
+See operations for pre-upgrade backups, rollback and publisher handoff before ref reuse.

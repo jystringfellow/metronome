@@ -68,16 +68,18 @@ func NewBriefClaim(c flow.Claim) BriefClaim {
 }
 
 type BriefSlice struct {
-	PushRepo         string                `json:"push_repo"`
-	After            []flow.Dependency     `json:"after"`
-	Notes            string                `json:"notes"`
-	ItemDependencies []BriefItemDependency `json:"item_dependencies"`
-	Adopted          *flow.AdoptedPR       `json:"adopted"`
-	ID               string                `json:"id"`
-	Repo             string                `json:"repo"`
-	Title            string                `json:"title"`
-	Criteria         []string              `json:"criteria"`
-	Approvers        []string              `json:"approvers"`
+	PushRepo string `json:"push_repo"`
+	flow.CriteriaMetadata
+	PendingCriteriaSync []flow.PendingCriteriaSync `json:"pending_criteria_sync,omitempty"`
+	After               []flow.Dependency          `json:"after"`
+	Notes               string                     `json:"notes"`
+	ItemDependencies    []BriefItemDependency      `json:"item_dependencies"`
+	Adopted             *flow.AdoptedPR            `json:"adopted"`
+	ID                  string                     `json:"id"`
+	Repo                string                     `json:"repo"`
+	Title               string                     `json:"title"`
+	Criteria            []string                   `json:"criteria"`
+	Approvers           []string                   `json:"approvers"`
 }
 
 type BriefItemDependency struct {
@@ -96,6 +98,7 @@ func briefDependencies(deps []flow.ItemDependency) []BriefItemDependency {
 }
 
 type BriefItem struct {
+	flow.CriteriaMetadata
 	Criteria []string `json:"criteria"`
 	Owner    string   `json:"owner"`
 	Notice   string   `json:"notice"`
@@ -109,7 +112,7 @@ type BriefItem struct {
 }
 
 func makeBriefItem(it flow.Item) BriefItem {
-	return BriefItem{ID: it.ID, Ref: it.Ref, Title: it.Title, Intent: it.Intent, Details: it.Details, Labels: append([]string{}, it.Labels...), Criteria: append([]string{}, it.Criteria...), Owner: it.Owner, Notice: ItemNotice, Started: it.Started}
+	return BriefItem{CriteriaMetadata: it.CriteriaMetadata.Clone(), ID: it.ID, Ref: it.Ref, Title: it.Title, Intent: it.Intent, Details: it.Details, Labels: append([]string{}, it.Labels...), Criteria: append([]string{}, it.Criteria...), Owner: it.Owner, Notice: ItemNotice, Started: it.Started}
 }
 
 type BriefHistory struct {
@@ -209,7 +212,7 @@ func ExecutionBrief(c flow.Claim, sl flow.Slice, slices []flow.Slice, it flow.It
 	}
 	return Brief{
 		Claim: NewBriefClaim(c),
-		Slice: BriefSlice{PushRepo: sl.PushRepo, After: slicePrerequisites(sl, slices), Notes: sl.Notes, ID: sl.ID, Repo: sl.Repo, Title: sl.Title, Adopted: sl.Adopted, ItemDependencies: briefDependencies(sl.ItemDependencies),
+		Slice: BriefSlice{PushRepo: sl.PushRepo, CriteriaMetadata: sl.CriteriaMetadata.Clone(), PendingCriteriaSync: sl.PendingCriteriaSync, After: slicePrerequisites(sl, slices), Notes: sl.Notes, ID: sl.ID, Repo: sl.Repo, Title: sl.Title, Adopted: sl.Adopted, ItemDependencies: briefDependencies(sl.ItemDependencies),
 			Criteria: append([]string{}, sl.Criteria...), Approvers: append([]string{}, sl.Approvers...)},
 		Item:      makeBriefItem(it),
 		History:   newBriefHistory(history),

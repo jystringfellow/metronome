@@ -390,6 +390,7 @@ cannot override a veto. Signed-in board sessions can submit a Veto reason, with 
 Interim expiry is manual: the poller observes `expires_at`, closes the hold into a merge ask and pins
 that head to manual merge. No GitHub merge write occurs until Slice 3. Repeated head observations do
 not reset this fallback. Holds cancelled by failed gates or changed policy may restart on the same head.
+Dropping a slice cancels the item's holds; surviving slices recheck readiness without the dropped sibling.
 A manual ask without this fallback is reconsidered on ready polls of an opted-in confirmed tier. Once
 missing sibling review evidence arrives, or a foreign-repository sibling merges leaving one repository,
 it can become a hold on the same head. Polling does not extend an active hold's deadline.
@@ -504,6 +505,12 @@ without changing status. Later polls show the note without queuing rework. After
 reading a known base or observing a new PR head permits a fresh attempt. Otherwise, check the installation's
 permissions and wait for the base to move, update the branch manually, or use `--on-behind rework`.
 
+A failed board read before recording an update or rerun intent prevents the action. Once the intent is
+acknowledged, a failed board read is reported but the GitHub action and any resulting rework proceed;
+a successful read proving changed state still prevents them. Fail-safe merge-ask withdrawals need no
+further board read: the tracker conditions them on the recorded PR head and ask ID. These checks preserve a read-to-action window;
+they do not make the action atomic with tracker changes.
+
 If recording an attempt fails, the poller does not call GitHub. It retries an unrecorded attempt with the same
 request ID if the head and base are unchanged. If the tracker recorded the attempt but its acknowledgment was
 lost, the poller will not resend the GitHub update and uses the same 15-minute recovery. If the outcome write
@@ -515,8 +522,10 @@ change a superseding attempt.
 
 A green rerun keeps approval or, if rework for failed checks after approval was queued, restores the recorded
 approval with the original approver while the slice is still waiting. A kept human approval needs a
-fresh current-head APPROVED GitHub review by a User who still has write access. Without complete,
-valid evidence, the green rerun returns the slice to review without restoring approval. Current merge
+fresh current-head APPROVED GitHub review by a User who still has write access. A complete read
+denying eligibility returns the slice to review without restoring approval. Unavailable or incomplete
+GitHub reads return a retryable error without recording events, preserving the kept approval for a
+fresh verification on retry. An unconfigured verifier also preserves the kept approval for retry. Current merge
 and review policy also applies to kept delegates. If recorded commands for the current PR
 are waiting for a brief, the green rerun queues command rework instead and leaves approval withdrawn. Unknown mergeability, or a conflict or
 behind policy of `rework` that applies, defers restoration. An incomplete review list or incomplete activity
@@ -691,6 +700,12 @@ same-head approval recovery while review data is incomplete, but still records v
 Unknown readiness neither raises a new ask nor withdraws an existing one; definite blockers still withdraw asks.
 The CLI and web board show one "review data incomplete" note on the affected slice with the PR, parts, counts
 and reasons. The note raises no ask and changes no status; the CLI can show it alongside "ready to merge".
+The poller sends a review-read request only when any attempted part has new or changed incomplete counts
+(read, total or threads) or reason, or when a visible gap clears. That request includes all attempted parts,
+including unchanged and complete parts; timestamps alone do not cause posts. With concurrent pollers an older
+delayed incomplete observation can appear after another poller observes completion while no note is present.
+It remains until the first later eligible round that observes that part complete and sees the note;
+unattempted parts are left alone. A single poller reports or clears a gap within its eligible round.
 It clears as the missing parts are read or the PR generation changes, stops appearing once the slice is merged
 or its item is done, and is lost on server restart until the next poll reports it again.
 
@@ -726,7 +741,9 @@ and the text brief never show page-two text.
 When `history.review_pages_live` is true, start at `review_page=3` using the same endpoint or MCP tool.
 Each live page reads the run's PR from GitHub, returns up to 100 entries with at most 8 KiB of text each,
 and reports `history.review_pages` from that read. Entries already on the stored pages do not repeat.
-Live feedback uses the claim's review settings and rework-time cutoff. An unresolved thread's first
+Live feedback uses the review settings in force at claim, persisted on the claim event, and the rework-time cutoff.
+Legacy claims without recorded settings retain the previous replay behavior: inherited fields may resolve from
+current startup defaults. An unresolved thread's first
 counted comment must be at or before the rework event; it can predate the time the PR was first seen.
 Conversation comments and review bodies must also be after the PR was first seen. Comments added after
 rework do not affect live entries' text or ranking. Commands recorded between rework and claim can
@@ -766,8 +783,10 @@ Unreported page-one entries receive a note that the run did not report on them; 
 entries get no reply. If the submitted head is unchanged, the poller posts pending replies as unaddressed with the
 reason that the run pushed no new commit, and resolves no threads.
 Deleted threads are recorded as unavailable without blocking replies to remaining comments.
-Missing, duplicate, or out-of-brief comment IDs leave the claim open and record no replies. Correct the
-IDs and retry `metronome submit RUN --branch BRANCH --replies FILE` before the lease expires.
+Missing, duplicate, or out-of-brief comment IDs leave the claim open and record no replies.
+Unknown-ID errors list the first 20 unknown IDs in submission order, with each rendered quoted token capped
+at 100 bytes including escaping and quotes, followed by the remaining count if any.
+Correct the IDs and retry `metronome submit RUN --branch BRANCH --replies FILE` before the lease expires.
 For `metronome submit` and `metronome run`, malformed JSON or an invalid note or reason still submits the
 branch without replies and exits 1. MCP `submit_work` fails and leaves the run open on an invalid note or reason.
 The remote status script can write the same file before returning success.
@@ -848,12 +867,30 @@ slots without an answer. Other ask types stay open past their timeout. A timeout
 
 ### Drop
 
+See [GitHub claim comments](intake.md#github-claim-comments) for external claim release, sibling
+suppression and the distinction between paired `claim_released` and legacy `stalled` publishing.
+
 ```sh
 metronome drop R1
 ```
 
 Drop a run you cannot finish and do not need to ask about. It closes the run and leaves the slice stalled,
 holding its slots. Another claim can resume it. Do not keep working under the old run ID.
+
+An item owner, workstream owner or operator can instead permanently drop a slice:
+
+```sh
+metronome slice drop I1.1 --reason "Refile with corrected criteria"
+```
+
+The reason is optional. This closes an active execution run as `slice_dropped` before dropping the slice
+in the same transaction, releases its slots and closes its asks. It leaves the external PR alone.
+Merged, already dropped and amend-held slices are refused; resolve the active amend first. The CLI board
+and MCP `list_work` omit dropped slices from active work. `get_item` keeps their status, `dropped_by`,
+`dropped_at`, `dropped_reason` and the item's terminal `dropped_slices` history.
+The route is currently disabled in production `serve` pending the audit UI. Upgrade older runners before
+enabling it: binaries without `slice_dropped` stop recognition may keep their command running and count
+the close as a failure, while the tracker still refuses every late mutation.
 
 ### Submit
 
@@ -969,7 +1006,7 @@ The environment contract is additive only. Both files live in a private temporar
 actor against the same service.
 
 The wrapper renews every `--every` interval. A conflict stops renewal. For a local command, a conflict
-identifying this run as `superseded`, `released` or `lease_expired` also triggers a one-shot stop: SIGTERM,
+identifying this run as `superseded`, `slice_dropped`, `released` or `lease_expired` also triggers a one-shot stop: SIGTERM,
 then SIGKILL after a 30-second cleanup grace period if the target is still running. There is no grace-period
 flag. Command-initiated closures (`submitted`, `flagged`, `proposed`, `reported`) and unknown or malformed
 close reasons stop renewal without signalling the command. Other renewal errors are reported and retried.
@@ -1184,6 +1221,7 @@ specific item before managing its plan:
 | `approve_plan` | The proposed slices and assumed answers at the shown revision and tier. Optional `decisions` entries of `{"decision": K, "answer": "TEXT"}` override baseline answers and are pinned with the revision after display. Changed answers that affect slices queue an amend and hold those slices. If a patch is pending, this tool instead approves the displayed patch at its exact amend revision and accepts no overrides. |
 | `send_back_plan` | The proposed or materialised slices, or the amend patch, at the shown revision, plus an editable reason. The owner or named approver can decline an eligible pending plan they did not propose, except a backlog-authored plan. Declining a patch requires its exact amend revision and requeues the amend. Baseline withdrawal is only for the owner of a non-backlog auto-approved plan before any slice is claimed or has a PR, and only while no patch is pending. The baseline verify notice is acknowledgement-only while a patch is pending; the amend approval ask is separate. |
 | `start_plan` | The explicitly specified ready item, its predicted tier, Plan usage and limit, and any backlog-authored slices that will be proposed. Refuses before confirmation at Plan capacity (including 0/0) or for a PR-backed item without earlier work. Rechecks eligibility, PR references and backlog scope before writing. Refuses omitted, empty and whitespace-only item IDs without selecting the next ready item. Does not claim a run. |
+| `drop_slice` | Slice ID/title, parent item, status, open execution run (or none), and open slice asks that will close, with an editable optional reason. Re-reads the board and posts `expected_status` and `expected_run` (explicitly empty if no run); merged, dropped, amend-held and stale targets are refused. |
 | `drop_plan` | The planning item, any pending proposal revision or open planning run, and the asks that will close. Re-reads these before writing and sends the confirmed status, revision and run to the tracker. |
 | `hand_off` | The explicit source and destination, each move and run release, skips and the note. A note requires a new move. The handoff sends no local signal; a later renewal observing released closure stops a local wrapper's command. A release-only result has no new handoff ID. |
 | `take_back_handoff` | The specified handoff, each item to restore and its prior assignment (or unassigned), and skips. Does not close destination claims. |
@@ -1319,16 +1357,18 @@ confirmed, its slot remains reserved until the tracker confirms closure. Only a 
 whose tracker run was submitted, proposed, flagged (asked), or closed with a valid release report resets the
 failure count. Both `released` and `failed` release reports count as success for dispatch. Drops, including
 exit zero without a branch for execute work or without a valid report for release work, count as failures.
-A local run stopped by a confirmed `superseded` heartbeat is neutral: dispatch logs
-`run RN closed by the server (superseded); stopped its command`, frees the slot after bounded teardown,
+A local run stopped by a confirmed `superseded` or `slice_dropped` heartbeat is neutral: dispatch logs
+`run RN closed by the server (REASON); stopped its command` with the actual reason, frees the slot after bounded teardown,
 and does not read the run record before reusing the slot. It neither increments nor resets consecutive
 failures, adds no failure backoff and does not turn a clean drain into a failure. A local command that exits
-zero before stop delivery can also be neutral when a rejected close is independently confirmed superseded
+zero before stop delivery can also be neutral when a rejected close is independently confirmed as `superseded` or `slice_dropped`
 (including a planning or release run-token 401). Its log omits `; stopped its command`. That exception requires
 a zero child exit without dispatch cancellation and no unrelated artifact, output, flush, wrapper or run-read
-error. An ordinary refusal of wrapper credentials remains a failure, even if a later read confirms superseded
+error. An ordinary refusal of wrapper credentials remains a failure, even if a later read confirms `superseded` or `slice_dropped`
 closure. A nonzero exit that precedes stop delivery remains a failure; a nonzero cleanup-trap exit after delivery remains neutral.
 Server-stopped `released` and `lease_expired` runs and all remote runs retain failure accounting.
+Remote `slice_dropped` runs name the uncollected task and fail without submitting or opening a PR;
+stopping polling does not cancel the platform task.
 After `--max-failures` consecutive failures (default 3), stop taking
 work, drain outstanding runs and exit 1. Fix the command before restarting. Under [serve](configuration.md),
 that dispatcher stays stopped until service restart; other loops continue.
@@ -1599,7 +1639,7 @@ For each status call, exit zero and write one line:
 | Submit exits nonzero or prints invalid output | Drop without polling. | Submit exit code, or 1 for invalid output, even if the run closed meanwhile |
 | Status exits nonzero, times out or prints invalid output | Retry after the next interval. After five consecutive errors, report and drop. A valid poll resets the count. | 1 on giving up |
 | Run closed elsewhere (e.g. an ask) | Stop polling; leave the closed run alone. | 0 |
-| Run superseded | Leave the run alone and name the uncollected remote task. Dispatch counts it as a failure. | 1 |
+| Run superseded or slice dropped | Leave the run alone and name the uncollected remote task. Dispatch counts it as a failure. | 1 |
 | Service expires the lease, or renewal cannot be confirmed by the last known deadline plus one minute | Stop polling and print the reference. The service stalls the slice on expiry. | 1 |
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
 | Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |
@@ -1939,6 +1979,83 @@ unknown version (including a status-only body), empty commit, dirty or unknown m
   tracker decides. Rules decide approvals. Authored instructions take precedence over generated material.
   Incomplete work is never clean.
 
+## Criteria revisions
+
+Only the current item owner may revise criteria. The HTTP route accepts an owner board session with
+the correct Origin and board marker; an actor header, when supplied, must match the session. Operators
+under their own identity and run tokens are refused; verified sign-in and board-session act-as rules still apply. Item edits require `executing`.
+Slices may be `queued`, `running`, `flagged`, `stalled`, `submitted`, `pr_open`, `in_review` or `approved`,
+with a nonterminal parent and no `amend_hold`. An amend changes the plan; a criteria revision changes
+only acceptance criteria, preserving notes, dependencies, status and approval.
+
+```sh
+metronome status I1.1 --json
+metronome criteria revise I1.1 --revision 0 --reason 'Correct the requirement' --criterion 'Returns CSV'
+metronome criteria revise I1 --revision 0 --reason 'Clarify verification' --file criteria.json
+```
+
+`--revision` is mandatory, initially 0. Repeat `--criterion`, or use the mutually exclusive `--file`.
+Files accept a JSON string array when starting with `[`, otherwise nonempty lines with optional `- `
+bullet prefixes. Invalid JSON or malformed UTF-8 in either file format fails before sending the edit.
+Empty criteria lists are permitted. There are at most 50 nonblank criteria, with valid UTF-8, no controls except newline/tab, and no run credentials. Reasons are nonblank
+and valid UTF-8. Each criterion is limited to 1,000 Unicode code points and the reason to 2,000.
+Malformed UTF-8 in the HTTP request is rejected with 400 before decoding; it never
+gets replaced with different text or recorded as a revision.
+Stale revisions return 409; non-owners return 403. Identical current criteria write nothing. Real edits
+write `criteria_revised`, increment the revision and retain prior criteria, actor, time and reason.
+Event-backed retries with the same request ID must match; a no-op consumes no durable key.
+
+The matching API is `POST /v1/criteria/revise`:
+
+```json
+{"target":{"kind":"slice","id":"I1.1"},"revision":0,"criteria":["Returns CSV"],"reason":"Correct the requirement"}
+```
+
+Person-only `metronome mcp --write` exposes confirmed `revise_criteria` with `target` as the item/slice ID,
+`revision`, `criteria` and `reason`. It displays the old and proposed criteria and rechecks owner, status,
+hold and revision before writing. Changed details require a new confirmation. Runner sessions cannot use it.
+
+Issued `$METRONOME_BRIEF` files are never rewritten. Renewal/progress (`report`, runner renewal, MCP
+`renew`/`report`) and immediate submit or run ask return a drift notice and `criteria_revision` when newer
+criteria exist, even without an intervening heartbeat. Every response retains this warning so another
+caller cannot consume it. Runner renewal prints each observed revision once.
+Read MCP `get_brief` or `GET /v1/runs/{id}/brief` for current criteria and attribution. New rework claims
+use that context. `run --open-pr` fetches the live brief through its parent credentials before creating
+the PR, so post-claim revisions appear in its body. For configured forks, the PR still targets upstream
+using the claim's pinned fork head; refreshing criteria does not change the push repository.
+
+For existing PRs, `github poll` asynchronously syncs each pending revision against the exact recorded PR.
+Replacing the recorded PR resets sync state and queues the active generation's owner edits for the new PR.
+Only intact generated criteria sections are rewritten. Adopted or hand-edited bodies stay untouched;
+revision comments include criteria, actor and reason. Complete activity reads and viewer-authored markers
+make retries idempotent, including after a failed tracker acknowledgement. These notices never start
+rework. Actor and reason are fenced and rendered notices are bounded, including for historical oversized
+revisions. Failed body reads/writes or a missing editor still permit comments; pending state and diagnostics
+remain until body synchronization succeeds. Recovery reuses existing comments. Adopted or successfully
+read hand-edited bodies can acknowledge comments alone. Matching preserves exact bytes; GitHub web edits
+introducing CRLF can leave the body untouched with comment-only synchronization.
+Acknowledgements require an operator or the configured `github_poll` actor. Standalone pollers without
+that configured actor must use an operator identity.
+`status`, board JSON, events, MCP `get_item` and `get_brief` show revision/history and pending sync.
+The React board shows current item and slice criteria, revision and owner-edit attribution or plan approval/amend
+origin, with expandable criteria revision history. It provides read-only criteria visibility; use the CLI,
+API or MCP to edit. A slice's PR shows pending criteria sync while revisions are queued or its recorded
+body revision trails the newest owner revision after the last plan-origin history entry, even with green
+checks or comment-only acknowledgement. Plan-only revisions do not require synchronization. The warning
+clears once both conditions clear, and is suppressed for merged/dropped slices and terminal items.
+Merge asks on cards, in dialogs, attention and next steps show raised/current revisions and whether they
+are out of date; stale asks are not presented as ready. Human-confirmed MCP
+`merge_pr` is the manual merge path. A criteria edit invalidates its prepared confirmation; prepare
+again to review current criteria and obtain fresh confirmation. Owners request rework through the
+normal review flow when needed.
+
+Revised item criteria carry into release briefs, verify asks and confirmed MCP `sign_off_release`.
+Source intake reports disagreement without overwriting owner revisions. Approved criteria-changing
+amends advance revisions and record amend history, clearing current owner-edit attribution. The approval
+ask and MCP amend confirmation warn when a replacement changes owner-revised criteria, displaying the
+current revision, owner/reason and proposed criteria. Send-back
+retains item and withdrawn slice history; reused slice IDs receive newer revisions on replacement approval.
+
 ## See also
 
 - `metronome help` for commands and flags.
@@ -1946,3 +2063,28 @@ unknown version (including a status-only body), empty commit, dirty or unknown m
 - [README.md](../README.md) for building and starting the service.
 - [DECISIONS.md](../DECISIONS.md) for current choices and open questions.
 - [SPEC.md](../SPEC.md) for the design and principles.
+
+## Archived workstreams
+
+Use `metronome workstream archive NAME [--json]` to retire a stream, and
+`metronome workstream unarchive NAME [--json]` to resume writes. Both require an instance operator;
+workstream ownership, run tokens and board-session writes do not suffice (403). Archive conflicts on
+open Plan/Execute/Review/Release work, asks, pending proposals, stored sources/dispatchers or an instance
+file declaration; `default` cannot be archived. It drops Ready/shelved items and returns `dropped_items`.
+An idle stream keeps its queue and ref ownership; an archived stream releases refs and rejects writes
+with 409. Unarchive restores visibility and writes, never dropped items or old ref ownership. Fresh
+repeats conflict; retries with the same request ID return the original duplicate result.
+
+Use `board --archived` or `workstream list --archived` to include archived streams alongside active ones.
+API equivalents are `GET /v1/board?archived=true`, `GET /v1/workstreams?archived=true` and empty-object
+POSTs to `/v1/workstreams/NAME/archive` or `/unarchive`. MCP `list_work` accepts `archived: true`;
+`get_item` can read a historical ID. Browser `/items/ID` renders archived details, slices and recent
+history read-only, subject to current sign-in eligibility. Old events and authorized run/release
+history stay readable by ID, even after the ref is imported as a new item elsewhere. The overview
+and rail remain filtered. Archival does not extend board-cookie permissions or guarantee session
+eligibility for an owner whose only stream is archived.
+
+These events are forward-only: unarchive does not make an older binary safe. Before archiving, remove
+instance declarations and stored loops and finish work/asks. Drain and stop the old publisher before
+ref reuse. See [operations](operations.md#retiring-a-workstream-and-rollback) for backup, rollback and
+handoff requirements; declaring an archived stream makes serve fail startup before configuration writes.

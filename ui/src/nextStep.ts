@@ -1,3 +1,4 @@
+import { criteriaAskText } from './criteria';
 import type { Ask, Item, MergeHold, PR, Slice } from './api';
 import { active, canAnswerAsk, capacity, duration, leaseState, stageFull, validRepo, type Lookup, type Stage } from './derive';
 
@@ -56,6 +57,8 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
   const ready = slices.find(slice => !slice.merge_hold && slice.merge_ask && slice.pr);
   if (ready?.merge_ask && ready.pr) {
     const ask = ready.merge_ask;
+    if (ask.criteria_out_of_date) return ['', `${criteriaAskText(ask)} · Review current criteria for ${ready.pr.repo}#${ready.pr.number}; ${ask.owner} is responsible.`,
+      '', ready.pr, ask];
     return ['', `Merge ${ready.pr.repo}#${ready.pr.number}; ready since ${new Date(ask.raised_at ?? 0).toLocaleString()}; ${ask.owner} is responsible.`,
       '', ready.pr, ask];
   }

@@ -1,6 +1,7 @@
 import { Accordion, AccordionDetails, AccordionSummary, Card, CardActionArea, CardContent, Chip, Link, Paper, Stack, Typography } from '@mui/material';
 import { useContext } from 'react';
 import { stages, type Ask, type Board, type HeldThread, type Item, type PR, type ReviewRead, type Run, type Slice, type Workstream } from './api';
+import { criteriaAskRevisions } from './criteria';
 import { useNow } from './clock';
 import { capacity, capacityState, duration, leaseState, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
@@ -116,7 +117,8 @@ function prChips(pr: PR, slice: Slice) {
   const chips: { label: string; tone: Tone }[] = [!pr.checks_recorded ? { label: 'Checks not recorded', tone: 'info' } :
     pr.checks_green ? { label: 'Checks passed', tone: 'ok' } : { label: 'Checks failed', tone: 'danger' }];
   if (slice.merge_hold) chips.push({ label: mergeHoldText(slice.merge_hold), tone: 'warn' });
-  else if (slice.merge_ask) chips.push({ label: 'Ready to merge', tone: 'ok' });
+  else if (slice.merge_ask && !slice.merge_ask.criteria_out_of_date) chips.push({ label: 'Ready to merge', tone: 'ok' });
+  if (slice.merge_ask?.criteria_out_of_date) chips.push({ label: 'Merge ask out of date', tone: 'warn' });
   return chips;
 }
 
@@ -197,6 +199,7 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
       {!!prParts.length && <Stack px={2} pb={1} gap={0.5}>
         {prParts.map(part => <Stack key={part.id} direction="row" gap={0.75} alignItems="center" flexWrap="wrap">
           <PRLink pr={part.pr!} ask={part.merge_hold ? undefined : part.merge_ask} />
+          {part.merge_ask?.criteria_out_of_date && <Typography variant="body2" component="span" data-criteria-ask>{criteriaAskRevisions(part.merge_ask)}</Typography>}
           {!slice && prChips(part.pr!, part).map(({ label, tone }) => <Chip key={label} label={label} size="small" data-tone={tone} />)}
           {!slice && part.merge_ask && !part.merge_hold && <Typography variant="body2" component="span">for @{part.merge_ask.owner}</Typography>}
         </Stack>)}
