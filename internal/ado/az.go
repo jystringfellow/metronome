@@ -13,11 +13,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type AZ struct {
+	now func() time.Time // Internal clock for deterministic retry tests.
 	Run func(ctx context.Context, args ...string) ([]byte, error)
 }
 
@@ -82,10 +84,16 @@ func (b *azStderr) Write(p []byte) (int, error) {
 }
 
 // Match HTTP diagnostics, never arbitrary exit codes or unrelated digit strings.
-var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+(403|429|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
-var azCreateHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+(4[0-9]{2}|bad request|unauthorized|not found|conflict|precondition failed|proxy authentication required|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
+var azCreateHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+([45][0-9]{2}|bad request|unauthorized|not found|conflict|precondition failed|proxy authentication required|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
 
-func classifyAZStatus(data []byte) int { return classifyHTTPStatus(data, azHTTPStatus) }
+func classifyAZStatus(data []byte) int {
+	status := classifyHTTPStatus(data, azCreateHTTPStatus)
+	switch status {
+	case 401, 403, 407, 429:
+		return status
+	}
+	return 0
+}
 
 // Child reads and metadata need definite absence; create needs rejection codes.
 func classifyAZInvocationStatus(data []byte, args []string) int {
@@ -99,10 +107,12 @@ func classifyAZInvocationStatus(data []byte, args []string) int {
 		}
 	}
 	if resource == "workitems" && method == "PATCH" {
-		if classifyHTTPStatus(data, azCreateHTTPStatus) == 404 {
-			return 404
+		status := classifyHTTPStatus(data, azCreateHTTPStatus)
+		switch status {
+		case 401, 403, 404, 407, 429:
+			return status
 		}
-		return classifyAZStatus(data)
+		return 0
 	}
 	if resource == "workitems" || resource == "workitemtypes" || resource == "workitemtypefields" {
 		return classifyHTTPStatus(data, azCreateHTTPStatus)

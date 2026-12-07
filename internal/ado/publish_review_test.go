@@ -351,6 +351,7 @@ func TestMirrorQueueFullHeadroomCanDrainNearByteBudget(t *testing.T) {
 	for i := 1; i <= mirrorOperationCap; i++ {
 		w := workFor(mirrorRecord(int64(i), i, "slice_created"))
 		w.Failures = 1 // Include persisted retry metadata in the near-budget fixture.
+		w.FirstFailed = 1790000000
 		w.FailedRound = issueDigest("previous")
 		w.Title = strings.Repeat("界", 255)
 		if i == 1 {
@@ -385,8 +386,8 @@ func TestMirrorQueueFullHeadroomCanDrainNearByteBudget(t *testing.T) {
 
 func TestAZBroaderStatusClassificationOnlyOnCreate(t *testing.T) {
 	data := []byte("HTTP 403 and HTTP 400")
-	if classifyAZStatus(data) != 403 || classifyAZInvocationStatus(data, []string{"--resource", "workitems", "--http-method", "PATCH"}) != 403 {
-		t.Fatal("parent classification changed")
+	if classifyAZStatus(data) != 0 || classifyAZInvocationStatus(data, []string{"--resource", "workitems", "--http-method", "PATCH"}) != 0 {
+		t.Fatal("conflicting diagnostics must remain unknown")
 	}
 	if classifyAZInvocationStatus(data, []string{"--resource", "workitems", "--http-method", "POST"}) != 0 {
 		t.Fatal("conflicting create diagnostics must be uncertain")

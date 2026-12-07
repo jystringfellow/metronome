@@ -420,15 +420,18 @@ func TestMirrorRepairedDuplicateBindsOnExplicitTransition(t *testing.T) {
 		t.Fatal(s, m.posts)
 	}
 }
-func TestMirrorHoldIssueSurvivesTerminalCreateRejection(t *testing.T) {
+func TestMirrorResolvedHoldClearsOnTerminalCreateRejection(t *testing.T) {
 	m := newMirrorServer(t)
 	o := mirrorOptions(t)
 	a := mirrorRecord(1, 1, "slice_created")
 	m.hold = 403
-	runMirror(t, m, o, a)
+	held := runMirror(t, m, o, a)
+	if !hasMirrorIssue(held, workFor(a).key(), "create_forbidden") {
+		t.Fatal(held)
+	}
 	m.hold = 400
 	s := runMirror(t, m, o)
-	if len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(a).key(), "create_failed") || !hasMirrorIssue(s, workFor(a).key(), "create_forbidden") {
+	if len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(a).key(), "create_failed") || hasMirrorIssue(s, workFor(a).key(), "create_forbidden") {
 		t.Fatal(s)
 	}
 	before := m.calls

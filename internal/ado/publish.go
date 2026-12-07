@@ -96,6 +96,11 @@ type workItemTypeKey struct{ project, name string }
 type workItemTypes map[workItemTypeKey]workItemTypeInfo
 
 func (az AZ) invalidState(ctx context.Context, options PublishOptions, types workItemTypes, item WorkItem, target string, stateOnly bool) bool {
+	invalid, _ := az.checkInvalidState(ctx, options, types, item, target, stateOnly)
+	return invalid
+}
+
+func (az AZ) checkInvalidState(ctx context.Context, options PublishOptions, types workItemTypes, item WorkItem, target string, stateOnly bool) (bool, error) {
 	var info workItemTypeInfo
 	for key, cached := range types {
 		if strings.EqualFold(key.project, item.Project) && strings.EqualFold(key.name, item.Type) {
@@ -107,12 +112,12 @@ func (az AZ) invalidState(ctx context.Context, options PublishOptions, types wor
 		var err error
 		info, err = az.workItemType(ctx, options.Org, item.Project, item.Type)
 		if err != nil || ctx.Err() != nil {
-			return false
+			return false, err
 		}
 		types[workItemTypeKey{item.Project, item.Type}] = info
 	}
 	if !slices.ContainsFunc(info.States, func(state struct{ Name string }) bool { return strings.EqualFold(state.Name, target) }) {
-		return true
+		return true, nil
 	}
 	for from, transitions := range info.Transitions {
 		if from == "" || !strings.EqualFold(from, item.State) {
@@ -120,17 +125,17 @@ func (az AZ) invalidState(ctx context.Context, options PublishOptions, types wor
 		}
 		for _, transition := range transitions {
 			if strings.EqualFold(transition.To, target) {
-				return false
+				return false, nil
 			}
 		}
 		if !stateOnly {
-			return true
+			return true, nil
 		}
 		fresh, err := az.WorkItems(ctx, options.Org, item.Project, []int{item.ID})
 		return err == nil && ctx.Err() == nil && len(fresh) == 1 && fresh[0].ID == item.ID && fresh[0].Rev == item.Rev &&
-			strings.EqualFold(fresh[0].Project, item.Project) && strings.EqualFold(fresh[0].State, item.State)
+			strings.EqualFold(fresh[0].Project, item.Project) && strings.EqualFold(fresh[0].State, item.State), err
 	}
-	return false
+	return false, nil
 }
 
 type Publisher interface {
@@ -493,6 +498,9 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, types wo
 	if len(ops) != 0 {
 		updated, err := az.patch(ctx, options, item, ops, addedLink)
 		if err != nil {
+			if options.SliceType != "" && roundHoldCode(err) != "" {
+				return item, entry, err
+			}
 			var exit *azExitError
 			if stateOp < 0 || item.Type == "" || ctx.Err() != nil || !errors.As(err, &exit) ||
 				!az.invalidState(ctx, options, types, item, target, len(ops) == 1) || ctx.Err() != nil {

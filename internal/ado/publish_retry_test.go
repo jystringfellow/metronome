@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -145,12 +146,15 @@ func TestMirrorUnresolvedFailuresExhaust(t *testing.T) {
 			if mode == "done" || mode == "dropped" {
 				event = flow.Transition{Seq: 2, ItemID: r.ItemID, Ref: r.Ref, Transition: mode}
 			}
+			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			az.now = func() time.Time { return clock }
 			var allNotes string
 			for round := 1; round <= 8; round++ {
 				input := ""
 				if round == 1 {
 					input = mirrorInput(event)
 				}
+				clock = clock.Add(6 * time.Hour)
 				_, notes, err := publishRound(t, az, o, input)
 				allNotes += notes
 				if err != nil {
@@ -349,6 +353,8 @@ func TestMirrorExhaustedIssuesCannotFillQueue(t *testing.T) {
 		}
 		return m.run(ctx, args...)
 	}}
+	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	az.now = func() time.Time { return clock }
 	for batch := 0; batch < 6; batch++ {
 		var records []flow.Transition
 		for i := 1; i <= 20; i++ {
@@ -356,6 +362,7 @@ func TestMirrorExhaustedIssuesCannotFillQueue(t *testing.T) {
 			records = append(records, mirrorRecord(int64(n), n, "slice_created"))
 		}
 		for round := 0; round < 7; round++ {
+			clock = clock.Add(6 * time.Hour)
 			input := ""
 			if round == 0 {
 				input = mirrorInput(records...)
@@ -371,7 +378,7 @@ func TestMirrorExhaustedIssuesCannotFillQueue(t *testing.T) {
 	}
 }
 
-func TestMirrorCompletionSaturationRecoversByExhaustion(t *testing.T) {
+func TestMirrorCompletionSaturationRecoversWithoutLosingBindings(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
 	o.MaxChildrenPerItem = 200
 	o.TypeMapping["Task"]["done"] = "Done"
@@ -382,18 +389,25 @@ func TestMirrorCompletionSaturationRecoversByExhaustion(t *testing.T) {
 	runMirror(t, m, o, records...)
 	m.failChildPatch = true
 	done := flow.Transition{Seq: 111, ItemID: "I3", Ref: "AB#12", Transition: "done"}
-	for round := 0; round < 12; round++ {
+	for round := 0; round < 7; round++ {
 		_, _, err := publishRound(t, m.az(), o, mirrorInput(done))
-		if err != nil && !strings.Contains(err.Error(), "queue_full") {
+		if err == nil || !strings.Contains(err.Error(), "queue_full") {
 			t.Fatal(err)
 		}
 	}
 	s := mirrorState(t, o)
+	if len(s.Pending) != 100 || len(s.Slices) != 10 || s.completed(done) {
+		t.Fatal(s)
+	}
+	m.failChildPatch = false
+	s = runMirror(t, m, o, done)
 	if len(s.Pending)+len(s.Ambiguous)+len(s.Slices) != 0 || s.Failure != "" || !s.completed(done) || m.posts != 110 {
 		t.Fatal(s, m.posts)
 	}
-	if s.MetronomeHealth == nil || len(s.MetronomeHealth.Issues) == 0 || s.MetronomeHealth.Issues[0].Code != "retry_exhausted" {
-		t.Fatal(s)
+	for id, item := range m.items {
+		if id >= 100 && item["fields"].(map[string]any)["System.State"] != "Done" {
+			t.Fatal(id, item)
+		}
 	}
 }
 
@@ -470,7 +484,7 @@ func TestMirrorSuccessfulCreateResetsFailureAllowance(t *testing.T) {
 		return m.run(ctx, args...)
 	}}
 	r := mirrorRecord(1, 1, "slice_created")
-	for round := 1; round <= 4; round++ {
+	for round := 1; round <= 5; round++ {
 		o.RoundID = fmt.Sprint(round)
 		input := ""
 		if round == 1 {

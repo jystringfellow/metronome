@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
@@ -366,7 +367,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 					}
 				} else {
 					child, retired, code, err := az.findSlice(ctx, o, w)
-					if p.rateLimit(err) {
+					if p.roundHold(w, err) {
 						w.LookupOnly = true
 						if err := p.deferWork(w); err != nil {
 							return err
@@ -411,6 +412,8 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 }
 
 func (p *slicePublisher) coalesce(w sliceWork, r flow.Transition) sliceWork {
+	before := w
+	w.Links = slices.Clone(w.Links)
 	if r.Transition == flow.TransitionSliceCreated || r.Transition == flow.TransitionSliceUpdated {
 		w.Title = childTitle(r.SliceTitle)
 	}
@@ -425,6 +428,9 @@ func (p *slicePublisher) coalesce(w sliceWork, r flow.Transition) sliceWork {
 				w.Links = append(w.Links, link)
 			}
 		}
+	}
+	if !samePayload(before, w) {
+		w = p.resetFailures(w)
 	}
 	return w
 }
@@ -488,7 +494,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 				p.terminal(w, "child_missing")
 				return nil
 			}
-			if p.rateLimit(err) {
+			if p.roundHold(w, err) {
 				return p.deferWork(w)
 			}
 			code := "child_update_failed"
@@ -507,7 +513,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	}
 	child, retired, code, err := p.az.findSlice(p.ctx, p.o, w)
 	if err != nil {
-		if p.rateLimit(err) {
+		if p.roundHold(w, err) {
 			return p.deferWork(w)
 		}
 		return p.failedWork(w, "lookup_failed")
@@ -517,6 +523,9 @@ func (p *slicePublisher) apply(w sliceWork) error {
 		return nil
 	}
 
+	p.state.clearIssue(key, "create_auth_required")
+	p.state.clearIssue(key, "create_forbidden")
+	p.state.clearIssue(key, "create_rate_limited")
 	p.state.clearIssue(key, "lookup_failed")
 	p.state.clearIssue(key, "ambiguous_marker")
 	p.state.clearIssue(key, "marker_elsewhere")
@@ -528,7 +537,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 		return nil
 	}
 	if child.ID > 0 {
-		w.Failures, w.FailedRound = 0, ""
+		w = p.resetFailures(w)
 		w.ID = child.ID
 		delete(p.state.Ambiguous, key)
 		p.state.clearIssue(key, "create_ambiguous")
@@ -560,7 +569,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	}
 	if code := p.createPreflight(); code != "" {
 		if code == "create_auth_required" || code == "create_forbidden" || code == "create_rate_limited" {
-			p.createHold(code)
+			p.holdRound()
 			p.state.issue(w, code, p.notes)
 			return p.deferWork(w)
 		}
@@ -573,7 +582,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	// Persist a lookup-only fence before POST. Both success and uncertainty must fit.
 	candidate := clonePublishState(p.state)
 	delete(candidate.Pending, key)
-	reserved := p.withFailure(w)
+	reserved := p.withFailure(p.resetFailures(w))
 	reserved.Attempted, reserved.LookupOnly = true, true
 	candidate.Ambiguous[key] = reserved
 	candidate.issue(w, "create_ambiguous", nil)
@@ -591,7 +600,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	bound.ID = int(^uint(0) >> 1)
 	success.Slices[key] = bound
 	// A following child update must also fit as durable retry work.
-	retry := p.withFailure(w)
+	retry := p.withFailure(resetRetry(w))
 	retry.ID = bound.ID
 	success.Pending[key] = retry
 	if code := success.check(); code != "" {
@@ -643,7 +652,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 				code = "create_rate_limited"
 			}
 			if code != "create_failed" {
-				p.createHold(code)
+				p.holdRound()
 			}
 			if code == "create_failed" {
 				p.terminal(w, code)
@@ -656,7 +665,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 		return p.failedWork(reserved, "create_ambiguous")
 	}
 	w.ID = child.ID
-	w.Failures, w.FailedRound = 0, ""
+	w = p.resetFailures(w)
 	w.Attempted, w.LookupOnly = false, false
 
 	delete(p.state.Ambiguous, key)
@@ -684,7 +693,7 @@ func (p *slicePublisher) update(w sliceWork) error {
 			p.terminal(w, "child_missing")
 			return nil
 		}
-		if p.rateLimit(err) {
+		if p.roundHold(w, err) {
 			return p.deferWork(w)
 		}
 		return p.failedWork(w, "child_update_failed")
@@ -734,11 +743,11 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 			p.terminal(w, "child_missing")
 			return nil
 		}
-		if p.rateLimit(err) {
+		if p.roundHold(w, err) {
 			return p.deferWork(w)
 		}
 		var exit *azExitError
-		if err != nil && errors.As(err, &exit) && stateIndex >= 0 && p.az.invalidState(p.ctx, p.o, p.types, item, w.State, len(ops) == 1) {
+		if err != nil && errors.As(err, &exit) && stateIndex >= 0 && p.invalidState(w, item, w.State, len(ops) == 1) {
 			p.state.issue(w, "invalid_state", p.notes)
 			ops = slices.Delete(ops, stateIndex, stateIndex+1)
 			err = nil
@@ -749,12 +758,15 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 		} else if err == nil && stateIndex >= 0 {
 			p.state.clearIssue(w.key(), "invalid_state")
 		}
+		if p.state.Round.RateLimited {
+			return p.deferWork(w)
+		}
 		if err != nil {
 			if missingChild(err) {
 				p.terminal(w, "child_missing")
 				return nil
 			}
-			if p.rateLimit(err) {
+			if p.roundHold(w, err) {
 				return p.deferWork(w)
 			}
 			return p.failedWork(w, "child_update_failed")
@@ -773,6 +785,8 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 	p.state.clearIssue(w.key(), "create_ambiguous")
 	p.state.clearIssue(w.key(), "retry_exhausted")
 	p.state.clearIssue(w.key(), "create_auth_required")
+	p.state.clearIssue(w.key(), "create_forbidden")
+	p.state.clearIssue(w.key(), "create_rate_limited")
 	if w.Finalize {
 		delete(p.state.Slices, w.key())
 		p.state.clearIssue(w.key(), "")
@@ -785,7 +799,7 @@ func sliceBinding(w sliceWork) sliceWork {
 	w.Title, w.State = "", ""
 	w.Links = nil
 	w.Attempted, w.LookupOnly = false, false
-	w.Failures, w.FailedRound = 0, ""
+	w = resetRetry(w)
 	return w
 }
 func (p *slicePublisher) supersede(w sliceWork) error {
@@ -807,6 +821,9 @@ func (p *slicePublisher) supersede(w sliceWork) error {
 		p.state.clearIssue(key, "child_missing")
 		return nil
 	}
+	if !w.Retire {
+		w = p.resetFailures(w)
+	}
 	w.Retire = true
 	if p.state.Round.RateLimited {
 		return p.deferWork(w)
@@ -818,7 +835,7 @@ func (p *slicePublisher) supersede(w sliceWork) error {
 				p.terminal(w, "child_missing")
 				return nil
 			}
-			if p.rateLimit(err) {
+			if p.roundHold(w, err) {
 				return p.deferWork(w)
 			}
 			return p.failedWork(w, "retire_failed")
@@ -857,22 +874,25 @@ func (p *slicePublisher) retire(w sliceWork, item WorkItem) error {
 		p.terminal(w, "child_missing")
 		return nil
 	}
-	if p.rateLimit(err) {
+	if p.roundHold(w, err) {
 		return p.deferWork(w)
 	}
 	var exit *azExitError
 	invalidRetirementState := false
-	if err != nil && errors.As(err, &exit) && len(ops) > 1 && p.az.invalidState(p.ctx, p.o, p.types, item, target, false) {
+	if err != nil && errors.As(err, &exit) && len(ops) > 1 && p.invalidState(w, item, target, false) {
 		invalidRetirementState = true
 		p.state.issue(w, "invalid_state", p.notes)
 		_, err = p.az.patch(p.ctx, p.o, item, ops[:1], "")
+	}
+	if p.state.Round.RateLimited {
+		return p.deferWork(w)
 	}
 	if err != nil {
 		if missingChild(err) {
 			p.terminal(w, "child_missing")
 			return nil
 		}
-		if p.rateLimit(err) {
+		if p.roundHold(w, err) {
 			return p.deferWork(w)
 		}
 		return p.failedWork(w, "retire_failed")
@@ -896,14 +916,42 @@ func hasMirrorIssue(s publishState, key, code string) bool {
 func (p *slicePublisher) terminal(w sliceWork, code string) {
 	delete(p.state.Pending, w.key())
 	delete(p.state.Ambiguous, w.key())
-	delete(p.state.Slices, w.key())
-	for _, retryCode := range []string{"lookup_failed", "child_update_failed", "retire_failed", "create_ambiguous", "preflight_failed"} {
+	if code == "retry_exhausted" && w.ID > 0 {
+		bound := sliceBinding(w)
+		if w.Finalize || w.Retire {
+			// Keep terminal intent to avoid resetting identical finalization on replay.
+			bound.Failures, bound.FailedRound, bound.FirstFailed = w.Failures, w.FailedRound, w.FirstFailed
+			bound.State = w.State
+		}
+		p.state.Slices[w.key()] = bound
+	} else {
+		delete(p.state.Slices, w.key())
+	}
+	for _, retryCode := range []string{"lookup_failed", "child_update_failed", "retire_failed", "create_ambiguous", "preflight_failed", "create_auth_required", "create_forbidden", "create_rate_limited"} {
 		p.state.clearIssue(w.key(), retryCode)
 	}
 	p.state.issue(w, code, p.notes)
 }
 
 func (p *slicePublisher) finishItem(r flow.Transition) error {
+	for key, w := range p.state.Pending {
+		if w.Ref == r.Ref && w.ID == 0 {
+			if !w.LookupOnly && !w.Retire {
+				p.state.clearIssue(key, "")
+				delete(p.state.Pending, key)
+			}
+		}
+	}
+	p.state.clearFinishedIssues(r.Ref, r.AdoptedSeq)
+	// Persist the pre-completion contribution so deferred drains can prune it too.
+	if h := p.state.MetronomeHealth; h != nil {
+		for key, issue := range h.Omitted {
+			if strings.HasPrefix(key, "scope:") && issue.Ref == r.Ref && issue.Adopted <= r.AdoptedSeq && issue.Completing == 0 {
+				issue.Completing = max(issue.Count, 1)
+				h.Omitted[key] = issue
+			}
+		}
+	}
 	work := map[string]sliceWork{}
 	for key, w := range p.state.Slices {
 		if w.Ref == r.Ref {
@@ -921,14 +969,6 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 	if parentTracked {
 		p.state.Items[r.Ref] = parentEntry
 	}
-	for key, w := range p.state.Pending {
-		if w.Ref == r.Ref && w.ID == 0 {
-			if !w.LookupOnly && !w.Retire {
-				p.state.clearIssue(key, "")
-				delete(p.state.Pending, key)
-			}
-		}
-	}
 	for key, w := range p.state.Ambiguous {
 		if w.Ref == r.Ref {
 			w.LookupOnly = true
@@ -937,6 +977,7 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 	}
 	keys := make([]string, 0, len(work))
 	for key, w := range work {
+		before := w
 		if !w.Retire {
 			if target := p.o.childTargetState(p.o.SliceType, r.Transition); target != "" {
 				w.State = target
@@ -949,6 +990,12 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 			continue
 		}
 		w.Finalize = true
+		if !samePayload(before, w) {
+			w = p.resetFailures(w)
+		}
+		if p.exhausted(w) {
+			continue
+		}
 		work[key] = w
 		keys = append(keys, key)
 	}
@@ -975,6 +1022,7 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 			return err
 		}
 	}
+	p.state.clearFinishedScopes()
 	// Successful finalization removes its own tracking. Preserve unresolved lookup-only
 	// work and terminal diagnostics; departure/config housekeeping can still prune them.
 	delete(p.state.Items, r.Ref)
@@ -986,12 +1034,15 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 
 // withFailure reserves the serialized retry metadata before external effects.
 func (p *slicePublisher) withFailure(w sliceWork) sliceWork {
+	if w.FirstFailed == 0 {
+		w.FirstFailed = p.now().Unix()
+	}
 	round := ""
 	if p.o.RoundID != "" {
 		round = issueDigest(p.o.RoundID)
 	}
 	if w.Failures == 0 || (!p.failed[w.key()] && (round == "" || w.FailedRound != round)) {
-		w.Failures++
+		w.Failures = min(w.Failures+1, mirrorRetryLimit)
 		w.FailedRound = round
 	}
 	return w
@@ -1000,8 +1051,8 @@ func (p *slicePublisher) withFailure(w sliceWork) sliceWork {
 func (p *slicePublisher) failedWork(w sliceWork, code string) error {
 	// Coalesced records can carry a binding older than the queued failure.
 	for _, entries := range []map[string]sliceWork{p.state.Pending, p.state.Ambiguous} {
-		if prior, ok := entries[w.key()]; ok && prior.Failures > w.Failures {
-			w.Failures, w.FailedRound = prior.Failures, prior.FailedRound
+		if prior, ok := entries[w.key()]; ok && samePayload(prior, w) && prior.Failures > w.Failures {
+			w.Failures, w.FailedRound, w.FirstFailed = prior.Failures, prior.FailedRound, prior.FirstFailed
 		}
 	}
 	w = p.withFailure(w)
@@ -1009,7 +1060,7 @@ func (p *slicePublisher) failedWork(w sliceWork, code string) error {
 		p.failed = map[string]bool{}
 	}
 	p.failed[w.key()] = true
-	if w.Failures >= mirrorRetryLimit {
+	if p.exhausted(w) {
 		p.terminal(w, "retry_exhausted")
 		for i := range p.state.MetronomeHealth.Issues {
 			issue := &p.state.MetronomeHealth.Issues[i]
@@ -1024,18 +1075,42 @@ func (p *slicePublisher) failedWork(w sliceWork, code string) error {
 	return p.deferWork(w)
 }
 
-func (p *slicePublisher) createHold(code string) {
-	p.hold = true
-	p.state.Round.Hold = true
-	if code == "create_rate_limited" {
-		p.state.Round.RateLimited = true
-	}
+func resetRetry(w sliceWork) sliceWork {
+	w.Failures, w.FailedRound, w.FirstFailed = 0, "", 0
+	return w
 }
-func (p *slicePublisher) rateLimit(err error) bool {
-	var exit *azExitError
-	if errors.As(err, &exit) && exit.StatusCode == 429 {
-		p.createHold("create_rate_limited")
+func (p *slicePublisher) resetFailures(w sliceWork) sliceWork {
+	delete(p.failed, w.key())
+	return resetRetry(w)
+}
+func samePayload(a, b sliceWork) bool {
+	return a.Title == b.Title && a.State == b.State && slices.Equal(a.Links, b.Links) && a.Retire == b.Retire && a.Finalize == b.Finalize
+}
+func (p *slicePublisher) now() time.Time {
+	if p.az.now != nil {
+		return p.az.now()
+	}
+	return time.Now()
+}
+func (p *slicePublisher) exhausted(w sliceWork) bool {
+	return w.Failures >= mirrorRetryLimit && w.FirstFailed != 0 && p.now().Sub(time.Unix(w.FirstFailed, 0)) >= mirrorRetryMinAge
+}
+func (p *slicePublisher) holdRound() {
+	p.hold = true
+	p.state.Round.Hold, p.state.Round.RateLimited = true, true
+}
+func (p *slicePublisher) roundHold(w sliceWork, err error) bool {
+	if code := roundHoldCode(err); code != "" {
+		p.holdRound()
+		p.state.issue(w, code, p.notes)
 		return true
 	}
 	return false
+}
+
+// Observe subsidiary metadata/revision-read holds before any fallback PATCH.
+func (p *slicePublisher) invalidState(w sliceWork, item WorkItem, target string, stateOnly bool) bool {
+	invalid, err := p.az.checkInvalidState(p.ctx, p.o, p.types, item, target, stateOnly)
+	p.roundHold(w, err)
+	return invalid
 }

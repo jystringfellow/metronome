@@ -696,33 +696,52 @@ A later explicit transition can safely look up a repaired marker. Incomplete rea
 invisible uncertain POSTs remain lookup-only and never authorize another POST.
 Children require a matching per-type State map; without one only titles and links are updated.
 
-Unresolved work persists a failed-round count (legacy state starts at zero). At five failed
-rounds it leaves Pending/Ambiguous with a terminal `retry_exhausted` issue in health and stderr,
-including the last fixed failure code. This covers opaque TF/VS errors, malformed metadata,
-missing markers after uncertain POSTs, and persistent read/PATCH rule rejections, including retirement
-and item finalization. Coalesced records and pages charge at most once per publish round (once per
-invocation when no round ID is supplied); successful completion clears the counter. Exhaustion never
-permits another POST for an uncertain generation. A later explicit transition may reconcile its marker;
-a child still invisible at exhaustion can remain open remotely and needs operator attention.
+Unresolved work persists a failed-round count and UTC first-failure timestamp. It leaves
+Pending/Ambiguous with a terminal `retry_exhausted` issue only after both five failed rounds and
+at least 24 hours since the first counted failure, including the last fixed failure code in health
+and stderr. Legacy entries without a timestamp start that clock on their next counted failure;
+a backward clock cannot exhaust work early. This covers opaque TF/VS errors, malformed metadata,
+invisible uncertain POSTs, and persistent read/PATCH rejections, including retirement and finalization.
+Pages charge at most once per publish round (per invocation without a round ID).
+Successful reconciliation, a changed effective title/State/PR payload, or new retirement/finalization
+intent resets the allowance; identical content does not. Reserving an uncertain POST starts a fresh
+lookup-only allowance independent of earlier preflight failures. Exhaustion never permits another POST
+for an uncertain generation. A later explicit transition may reconcile its marker; a child still
+invisible at exhaustion can remain open remotely and needs operator attention.
+Exhausted known children retain their IDs in Slices so later item done/dropped can finalize them.
+Ordinary exhausted updates retain only the binding, discarding stale State and retry history so
+unmapped transitions and completion cannot replay the failed State.
+An exhausted finalization retains its binding and intent; repeating the same completion does not grant
+another allowance. Departure/config cleanup can still prune retained bindings.
 
-Caps and held work do not age failures. HTTP 401/407 create or metadata rejections report
-`create_auth_required` and hold eligible creates until a later round after credentials recover;
-they do not become `create_config`, discard creates, or become uncertain POST fences.
-Persistent 403/429 and credential holds intentionally remain lossless and can reach `queue_full`;
-drain after fixing the hold. Recognized az status reason phrases classify definite rejections sooner.
+Caps and held work do not increment failures or start the first-failure clock. HTTP 401/407
+(`create_auth_required`), 403 (`create_forbidden`) and 429 (`create_rate_limited`) from any child
+call hold the round losslessly: WIQL, marker batch reads, GET, PATCH, create POST, metadata, and
+subsidiary State-validation reads. No fallback PATCH follows a credential hold. Holds persist through
+named-round pages (one invocation without a round ID). Parent read/PATCH failures leave current-page
+records unacknowledged while preserving checkpointed child progress.
+Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
+Persistent holds can reach `queue_full`; drain after fixing the hold. Recognized contextual numeric
+statuses and az reason phrases are classified without exposing raw diagnostics.
 
 Item completion retains uncertain creates as lookup-only finalization (or retirement if superseded),
 without POSTing. Once visible, they receive the mapped terminal State or retired marker. Their retry
-work and terminal issues survive parent release; departure/config cleanup still removes them.
-A 429 hold prevents further child reads, marker lookups, finalization PATCHes and fallback PATCHes
-across the round's pages (for one invocation when the round ID is unset); read/lookup rate limits
-hold work without consuming failed rounds.
+work and unresolved diagnostics survive parent release; departure/config cleanup still removes them.
+Credential, permission and rate-limit holds prevent further child calls across the round's pages
+(one invocation without a round ID), without consuming failed rounds.
 A successful create starts a fresh failure allowance for follow-up child updates. Successful
 reconciliation clears resolved `retry_exhausted` and `create_auth_required` issues; clean item
-finalization clears the completed slice's issues even when no PATCH is needed.
+finalization clears the completed slice's issues even when no PATCH is needed. Item completion also
+prunes stale terminal-only issues and attributable overflow for its ref/adoption scope, preserving
+other items and unresolved finalization/retirement diagnostics. Aggregate scopes are pruned after
+discarding unattempted creates and after successful finalization, preserving newly recorded diagnostics.
+Each aggregate persists its pre-completion count until the last deferred operation in that ref/adoption
+scope finishes, including after restart and empty-input drains. Cleanup subtracts that count, preserving
+new retirement diagnostics; resolved aggregate holds clear once the scope has no active work.
+A successful lookup or terminal outcome clears that slice's resolved credential/permission/rate-limit issues.
 
 Pending drains once per `METRONOME_PUBLISH_ROUND` (per invocation when unset), in creation-sequence
-then natural numeric slice order. A 403/429 hold lasts through the round's later pages; held ordinary
+then natural numeric slice order. A 401/403/407/429 hold lasts through the round's later pages; held ordinary
 creates defer before WIQL/batch reads. Supersession cancellation still runs on every page.
 Item done/dropped finishes known children's mapped terminal State and coalesced title/PR effects before
 pruning. It creates no new children and leaves active markers intact. Transient final updates remain

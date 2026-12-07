@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -16,8 +17,10 @@ const mirrorStateBudget = 240 * 1024
 const mirrorOperationCap = 100
 const mirrorIssueCap = 20
 const mirrorRetryLimit = 5
+const mirrorRetryMinAge = 24 * time.Hour
 
 type sliceWork struct {
+	FirstFailed int64    `json:"first_failed,omitempty"`
 	Failures    int      `json:"failures,omitempty"`
 	FailedRound string   `json:"failed_round,omitempty"`
 	Ref         string   `json:"ref"`
@@ -50,10 +53,11 @@ type mirrorIssue struct {
 	Adopted int64  `json:"adopted,omitempty"`
 }
 type omittedIssue struct {
-	Count   int    `json:"count,omitempty"`
-	Ref     string `json:"ref"`
-	Adopted int64  `json:"adopted,omitempty"`
-	Code    string `json:"code"`
+	Completing int    `json:"completing,omitempty"`
+	Count      int    `json:"count,omitempty"`
+	Ref        string `json:"ref"`
+	Adopted    int64  `json:"adopted,omitempty"`
+	Code       string `json:"code"`
 }
 
 func issueDigest(key string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(key)))[:16] }
@@ -127,6 +131,7 @@ func (s *publishState) health() {
 	if s.MetronomeHealth == nil {
 		return
 	}
+	s.clearFinishedScopes()
 	h := s.MetronomeHealth
 	h.Config = s.Config
 	h.HasPending = len(s.Pending)+len(s.Ambiguous) > 0
@@ -323,6 +328,7 @@ func (s *publishState) omit(i mirrorIssue) {
 			return
 		}
 		entry.Count = prior.Count + 1
+		entry.Completing = prior.Completing
 	}
 	h.Omitted[digest] = entry
 	data, _ := json.Marshal(s)
@@ -357,4 +363,82 @@ func (s *publishState) clearReservation(w sliceWork) {
 		}
 	}
 	s.clearIssue(key, "create_ambiguous")
+}
+
+// Completion removes old diagnostics only for generations without queued work.
+func (s *publishState) clearFinishedIssues(ref string, adopted int64) {
+	if s.MetronomeHealth == nil {
+		return
+	}
+	h := s.MetronomeHealth
+	h.Issues = slices.DeleteFunc(h.Issues, func(i mirrorIssue) bool {
+		return i.Ref == ref && i.Adopted <= adopted && !s.activeMirrorWork(i.Key)
+	})
+	for digest, i := range h.Omitted {
+		if i.Ref != ref || i.Adopted > adopted {
+			continue
+		}
+		retained := false
+		for _, entries := range []map[string]sliceWork{s.Slices, s.Pending, s.Ambiguous} {
+			for key, w := range entries {
+				if s.activeMirrorWork(key) && w.Ref == ref && w.Adopted == i.Adopted && (strings.HasPrefix(digest, "scope:") || strings.HasPrefix(digest, issueDigest(key)+"/")) {
+					retained = true
+				}
+			}
+		}
+		if !retained {
+			delete(h.Omitted, digest)
+			h.IssuesOverflow = max(0, h.IssuesOverflow-max(i.Count, 1))
+		}
+	}
+}
+
+func (s *publishState) activeMirrorWork(key string) bool {
+	_, pending := s.Pending[key]
+	_, ambiguous := s.Ambiguous[key]
+	bound := s.Slices[key]
+	return pending || ambiguous || (bound.ID > 0 && bound.Failures >= mirrorRetryLimit && (bound.Finalize || bound.Retire))
+}
+
+// Subtract the persisted pre-completion contribution after the last active work
+// leaves its scope. New retirement diagnostics remain independently visible.
+func (s *publishState) clearFinishedScopes() {
+	h := s.MetronomeHealth
+	if h == nil {
+		return
+	}
+	for digest, current := range h.Omitted {
+		if !strings.HasPrefix(digest, "scope:") {
+			continue
+		}
+		hold := current.Code == "create_auth_required" || current.Code == "create_forbidden" || current.Code == "create_rate_limited"
+		if current.Completing == 0 && !hold {
+			continue
+		}
+		active := false
+		for _, entries := range []map[string]sliceWork{s.Slices, s.Pending, s.Ambiguous} {
+			for key, w := range entries {
+				if w.Ref == current.Ref && w.Adopted == current.Adopted && s.activeMirrorWork(key) {
+					active = true
+				}
+			}
+		}
+		if active {
+			continue
+		}
+		removed := min(current.Completing, max(current.Count, 1))
+		// Repeated holds can add aggregate reports after completion was requested.
+		// All are resolved once this scope has no active work left.
+		if hold {
+			removed = max(current.Count, 1)
+		}
+		current.Completing = 0
+		if current.Count <= removed {
+			delete(h.Omitted, digest)
+		} else {
+			current.Count -= removed
+			h.Omitted[digest] = current
+		}
+		h.IssuesOverflow = max(0, h.IssuesOverflow-removed)
+	}
 }

@@ -188,3 +188,20 @@ func preflightFailureCode(err error) string {
 	}
 	return "preflight_failed"
 }
+
+// Round holds apply to all provider resources, before State rejection isolation.
+func roundHoldCode(err error) string {
+	var exit *azExitError
+	if !errors.As(err, &exit) {
+		return ""
+	}
+	switch exit.StatusCode {
+	case 401, 407:
+		return "create_auth_required"
+	case 403:
+		return "create_forbidden"
+	case 429:
+		return "create_rate_limited"
+	}
+	return ""
+}
