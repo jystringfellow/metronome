@@ -204,6 +204,7 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 				backlog.Owner = ""
 			}
 		}
+		backlog.Owner = flow.NormaliseEmailOwner(backlog.Owner)
 		if backlog.Owner == "" {
 			backlog.Owner, backlog.OwnerDefaulted = owner, true
 		}

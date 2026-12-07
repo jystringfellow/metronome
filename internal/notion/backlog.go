@@ -507,7 +507,7 @@ func (c Client) personEmail(ctx context.Context, values []json.RawMessage) (stri
 			continue
 		case "person":
 			if email := strings.TrimSpace(person.Person.Email); email != "" {
-				return email, nil
+				return flow.NormaliseEmailOwner(email), nil
 			}
 			return "", fmt.Errorf("Notion user has no email; give the integration the read user information including email addresses capability")
 		default:

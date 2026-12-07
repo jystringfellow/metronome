@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/store"
@@ -60,7 +61,12 @@ func (fake *askSlack) client() *Client {
 			text = `{"ok":false,"error":"users_not_found"}`
 			if person != "missing" {
 				text = fmt.Sprintf(`{"ok":true,"user":{"id":%q,"team_id":%q,"profile":{"email":%q},"is_email_confirmed":%t,"deleted":false,"is_bot":false,"is_restricted":false,"is_ultra_restricted":false}}`,
-					"U"+strings.ToUpper(person), fake.team, email, person != "denied")
+					"U"+strings.Map(func(c rune) rune {
+						if c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+							return c
+						}
+						return -1
+					}, strings.ToUpper(person)), fake.team, email, person != "denied")
 			}
 		case "conversations.open":
 			var body map[string]string
@@ -582,5 +588,46 @@ func TestSlackAskItemLinkEscapesPathSegment(t *testing.T) {
 	text := askMessage(board, flow.SlackAsk{Op: flow.SlackAskPost, ItemID: "I /?", Ask: flow.AskAnswer})
 	if !strings.Contains(text, "<https://board.example.com/a%2Fb/items/I%20%2F%3F|") {
 		t.Fatal(text)
+	}
+}
+
+func TestADOEmailOwnerAskDelivery(t *testing.T) {
+	for _, raw := range []bool{false, true} {
+		t.Run(fmt.Sprintf("raw=%t", raw), func(t *testing.T) {
+			ctx := t.Context()
+			eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			work, err := ado.ParseWorkItems([]byte(`{"count":1,"value":[{"id":12,"fields":{"System.Title":"Export","System.State":"New","System.AssignedTo":{"uniqueName":"Pat.Lee@example.com"}}}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			backlog, err := ado.Backlog(work, "", []string{"New"}, "", "", "pat.lee@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.IntakeSource(ctx, "intake", "", "default", "", backlog.Items); err != nil {
+				t.Fatal(err)
+			}
+			owner := ""
+			if raw {
+				owner = "Pat.Lee@example.com"
+			}
+			if _, err := eng.RaiseFlag(ctx, "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", owner); err != nil {
+				t.Fatal(err)
+			}
+			fake := &askSlack{}
+			sender := NewAskSender(fake.client())
+			cfg := instance.Config{BoardURL: "https://board.example.com/", Slack: &instance.Slack{EmailDomains: []string{"example.com"}}, Auth: &instance.Auth{ActorClaim: "email", RequireEmailVerified: true}}
+			counts := sender.Deliver(ctx, eng, cfg)
+			if raw {
+				if counts.Skipped["invalid-actor"] != 1 || counts.Posted != 0 || fake.calls["chat.postMessage"] != 0 || len(fake.writes) != 0 {
+					t.Fatal(counts, fake.writes)
+				}
+			} else if counts.Posted != 1 || counts.Failed != 0 || counts.Skipped["invalid-actor"] != 0 || fake.calls["chat.postMessage"] != 1 || len(fake.writes) != 1 || fake.writes[0].method != "chat.postMessage" || fake.writes[0].channel != "DPATLEE" {
+				t.Fatal(counts, fake.calls, fake.writes)
+			}
+		})
 	}
 }

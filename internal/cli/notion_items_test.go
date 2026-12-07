@@ -126,7 +126,7 @@ func TestNotionIntakeCommandOwnerAndEmptyMirror(t *testing.T) {
 		case "/pages/" + notionPage + "/properties/title":
 			fmt.Fprint(w, notionList(`{"object":"property_item","type":"title","title":{"plain_text":"Assigned page"}}`))
 		case "/pages/" + notionPage + "/properties/people_id":
-			fmt.Fprint(w, notionList(`{"object":"property_item","type":"people","people":{"object":"user","type":"person","person":{"email":"owner@example.com"}}}`))
+			fmt.Fprint(w, notionList(`{"object":"property_item","type":"people","people":{"object":"user","type":"person","person":{"email":"Owner@EXAMPLE.COM"}}}`))
 		case "/blocks/" + notionPage + "/children":
 			fmt.Fprint(w, notionList(""))
 		default:
@@ -143,6 +143,14 @@ func TestNotionIntakeCommandOwnerAndEmptyMirror(t *testing.T) {
 	items := e.board().Items
 	if len(items) != 1 || items[0].Ref != "notion:"+notionPage || items[0].Title != "Assigned page" || items[0].Owner != "owner@example.com" || items[0].Status != flow.ItemReady {
 		t.Fatal(items)
+	}
+	// An explicit --owner remains unchanged when no people property is requested.
+	var fallbackOut, fallbackNotes bytes.Buffer
+	fallbackArgs := []string{"notion", "items", "--database", notionSource, "--ready-statuses", "Ready", "--owner", "Pat.Lee@example.com", "--token-env", "NOTION_TOKEN"}
+	fallbackCode := cli.RunWithDeps(t.Context(), fallbackArgs, &fallbackOut, &fallbackNotes, cli.Deps{NotionBaseURL: url})
+	var fallback struct{ Items []flow.BacklogItem }
+	if err := json.Unmarshal(fallbackOut.Bytes(), &fallback); err != nil || fallbackCode != 0 || len(fallback.Items) != 1 || fallback.Items[0].Owner != "Pat.Lee@example.com" || !fallback.Items[0].OwnerDefaulted {
+		t.Fatal(fallbackCode, fallbackOut.String(), fallbackNotes.String(), err)
 	}
 	empty.Store(true)
 	var out, notes bytes.Buffer

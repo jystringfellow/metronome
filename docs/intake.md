@@ -337,6 +337,23 @@ A new explicit source owner still wins; it does not reset the one-time driver tr
 notes a difference from the last source owner once,
 when changing the owner, not on each poll. An owner change moves open asks and plan approvals addressed
 to the old owner without resetting ask timeouts or interrupting claims.
+
+Azure Boards and Notion normalize only provider-derived owners. A bare email-shaped value has exactly
+one `@`, no double quote or backslash, and parses with `mail.ParseAddress` without a display name or
+any change to the address. Only ASCII `A`–`Z` become `a`–`z`; non-ASCII characters such as `K` (U+212A)
+are preserved. Explicit `--owner` values and non-email identities remain unchanged. OIDC actor case
+mapping and exact tracker comparisons are unchanged; domains are never stripped by intake.
+
+There is no blanket migration of existing mixed-case owners, including for Notion. Authorized intake
+updates a changed explicit source owner on any listed open item: Ready, Shelved, Planning, Executing,
+AwaitingRelease or Releasing. It moves the approver and eligible open asks addressed to the old owner
+under the existing owner-change rules. Incoming still-defaulted reports and unlisted items do not
+migrate ownership; unauthorized intake keeps the existing owner. A previously defaulted item can
+still acquire a later explicit source owner. Historical logs replay unchanged. A lowercase signed-in
+caller who does not exactly match a stored mixed-case owner cannot self-transfer by case similarity;
+an instance operator must run `metronome owner ITEM WHO`, or authorized intake must report the changed
+explicit source owner. See [authentication](authentication.md) for actor format requirements.
+
 Changes to value, tier or slices on existing Ready or restored items are reported rather than applied.
 Shelved items retain the reason and claimant recorded when shelved,
 unless `item_unlisted` changes a claim to missing and clears the claimant;
@@ -461,7 +478,7 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | `title` | `System.Title`. |
 | `intent` | First prose paragraph of `System.Description`, converted from HTML to plain text and capped at 500 runes. |
 | `details` | `System.Description` without `Repo:` and `PR:` directives. Headings, paragraphs and list items (prefixed with `- `) stay in order, separated by blank lines. Control characters other than newlines and tabs are dropped. Capped at 4000 runes, ending in `…` when truncated. |
-| `owner` | `System.AssignedTo.uniqueName`, then `displayName`, unless it is this instance's publisher assignment. Taken items keep their assignee as owner, even if it equals `--assignee`. When unassigned, use `--owner` with `owner_defaulted: true`. |
+| `owner` | `System.AssignedTo.uniqueName`, then `displayName`, unless it is this instance's publisher assignment. Bare email-shaped values have ASCII letters lowercased; non-email identities pass through. Taken items keep this normalized assignee as owner, even if it equals `--assignee`. When unassigned, use `--owner` unchanged with `owner_defaulted: true`. |
 | rank | `Microsoft.VSTS.Common.BacklogPriority`, falling back to `Microsoft.VSTS.Common.StackRank`. |
 | `predicted_tier`, `labels` | Semicolon-separated `System.Tags`: `tier:N` (0–3) sets tier, other distinct tags are labels. |
 | `slices` | One slice if a repository is named by `Repo: OWNER/NAME` in Description or Acceptance Criteria, or inferred from `prs`; otherwise no pre-planned slices. |
@@ -495,9 +512,11 @@ claim tags never become backlog labels.
 
 Use `--take-assigned pat@example.com,lee@example.com` to offer unfinished work assigned to named people,
 including work already in progress. Use sign-in emails: entries match `Assigned To` exactly, ignoring case,
-against `uniqueName` (or `displayName` when `uniqueName` is absent). A taken item keeps its assignee as owner
-without defaulting, even with this instance's claim tag and no `--assignee`. Foreign tags still hold the item.
-The reader records `takeover` with the assignee and State; it also records `started` with the cleaned State
+against `uniqueName` (or `displayName` when `uniqueName` is absent). A taken item keeps its assignee
+as owner, with email-shaped owners lowercased as above, without defaulting, even with this instance's
+claim tag and no `--assignee`. Foreign tags still hold the item.
+The reader records `takeover` with the original assignee and State; owner lowercasing does not change
+`claimed_by` or `takeover.assignee`. It also records `started` with the cleaned State
 only when the item is outside the ready states, unclaimed, and has no PR. If no unfinished item matches,
 stderr reports `take_assigned matches no Assigned To in the query result`. Finished items are noted separately
 and do not count as matches.
@@ -635,10 +654,11 @@ bound cuts it short. Setting `--intent-property` skips block reads and leaves de
 `--labels-property` reads multi-select labels. `tier:N` supplies the predicted tier; other labels are
 normalised, deduplicated, and limited to 20.
 
-`--owner-property` reads the email of the first person, skipping bots. The integration needs the
-**Read user information including email addresses** capability. With no person, `--owner` supplies
-the fallback; without a people property it is required. The owner is not a claim: a page in a Ready
-status stays Ready even if it has a person assigned. An unset status, or another open status that
+`--owner-property` reads and trims the email of the first person, skipping bots, then lowercases
+ASCII letters in bare email-shaped values. Non-email identities pass through unchanged. The integration
+needs the **Read user information including email addresses** capability. With no person, `--owner` supplies
+the fallback unchanged, including mixed-case emails; without a people property it is required. The owner
+is not a claim: a page in a Ready status stays Ready even if it has a person assigned. An unset status, or another open status that
 does not correspond to an active local item, is emitted as a foreign claim. Notion refs are
 `notion:<lowercase dashed page ID>`.
 

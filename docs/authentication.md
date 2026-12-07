@@ -28,6 +28,25 @@ CLI bearer verification and board sign-in and does not lowercase or otherwise ch
 Verify that the provider includes the claim in the JWT Metronome actually verifies. [Slack delivery,
 decisions and diagnostics](slack.md) require this setting and `actor_claim: "email"`, and separately
 check Slack's own confirmation field. An auth-off instance cannot send notices or accept Slack decisions.
+
+Actor storage and authorization matching are exact, including case; OIDC claim case mapping remains
+unchanged. Azure Boards and Notion intake lowercase ASCII letters in provider-derived bare email owners
+(for Azure Boards, `uniqueName` or its `displayName` fallback; for Notion, `--owner-property`). Non-ASCII
+characters are preserved, and non-email identities and explicit `--owner` values pass through unchanged.
+With `actor_claim: email`, `require_email_verified: true` and empty `actor_domain`, a provider assignment
+`Pat.Lee@example.com` becomes owner `pat.lee@example.com`, matching that exact lowercase verified claim.
+This grants no additional approval authority. A nonempty `actor_domain` strips the suffix from the
+OIDC actor while intake keeps the full email: configure matching identity formats explicitly.
+Raw mixed-case actors still fail Slack validation as `invalid-actor`.
+
+Existing mixed-case items have no blanket migration. For Azure Boards and Notion, authorized intake
+updates changed explicit source owners on listed open items (Ready, Shelved, Planning, Executing,
+AwaitingRelease and Releasing), moving the approver and eligible open asks addressed to the old owner.
+Incoming still-defaulted reports and unlisted items do not migrate ownership; unauthorized intake keeps
+the existing owner. Replay does not rewrite old logs. A lowercase caller who does not exactly match a
+stored mixed-case owner cannot transfer it based on case similarity: an instance operator must run
+`metronome owner ITEM WHO`, or authorized intake must report the changed explicit source owner.
+
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.
 The event feed records the verified issuer and subject alongside the actor for authenticated writes.
 Assigning an item records the signed-in actor as the assigner, with their verified issuer and subject.

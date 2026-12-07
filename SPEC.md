@@ -331,6 +331,25 @@ a dropped prerequisite is preserved; it cannot be claimed until a person decides
 - Intake owner changes: a report of the same source owner or a fallback owner leaves the current owner
   alone, after either a manual or driver change. A new explicit owner reported by an authorized intake actor
   or operator wins. A past driver transfer stays recorded across source changes, parking and replay.
+- Provider-derived email owners: Azure Boards intake lowercases ASCII `A`–`Z` in the resolved
+  `AssignedTo` (`uniqueName`, then `displayName` fallback); Notion does the same for the trimmed first
+  person email from `--owner-property`. Only bare email-shaped strings qualify: exactly one `@`, no
+  double quote or backslash, and `mail.ParseAddress` succeeds with empty Name and Address equal to the
+  input. Non-ASCII characters (including U+212A), non-email identities and explicit `--owner` fallbacks
+  pass through unchanged. Claim and takeover metadata retain their original identity. No intake domain
+  stripping, global actor normalization or OIDC claim case mapping change occurs; authorization and
+  actor matching remain exact. A lowercase verified full-email claim matches the normalized owner
+  when `actor_domain` is empty. A configured actor domain strips the OIDC suffix while intake retains
+  it, so instances must arrange matching formats. Raw mixed-case actors remain invalid for Slack.
+- Existing mixed-case owners, including Notion owners, have no blanket migration. Authorized intake
+  updates a changed explicit source owner on any listed open item: Ready, Shelved, Planning, Executing,
+  AwaitingRelease or Releasing. The existing owner-change rules move its approver and eligible open
+  asks addressed to the old owner without interrupting claims. Incoming still-defaulted reports and
+  unlisted items do not migrate ownership; unauthorized intake keeps the existing owner. A previously
+  defaulted item may acquire a later explicit source owner. Historical logs replay unchanged. A lowercase
+  caller who does not exactly match a stored mixed-case owner needs an instance operator running
+  `metronome owner ITEM WHO`, or authorized intake reporting a changed explicit source owner; case
+  similarity gives no self-transfer permission.
 - An instance operator can adopt listed open refs into a named stored source. Ordinary intake never takes
   over another source's refs. Adoption checks all refs locally, reads the live source once and validates the
   full query response, then rechecks the source revision and ref eligibility. The whole request fails if a
