@@ -10,8 +10,8 @@ type DeviceCode = {
 
 type Mode = 'device' | 'redirect' | undefined;
 
-export function SignIn({ complete, disabled, mode, ensureConfig }: {
-  complete: (session: Session) => void; disabled?: boolean; mode: Mode; ensureConfig: () => Promise<Mode>;
+export function SignIn({ complete, disabled, mode, ensureConfig, start: onStart }: {
+  start: () => void; complete: (session: Session) => void; disabled?: boolean; mode: Mode; ensureConfig: () => Promise<Mode>;
 }) {
   const flow = useRef<AbortController>(null);
   const navigating = useRef(false);
@@ -65,6 +65,7 @@ export function SignIn({ complete, disabled, mode, ensureConfig }: {
   }
   async function start() {
     if (flow.current || navigating.current) return;
+    onStart();
     const controller = new AbortController();
     flow.current = controller;
     const { signal } = controller;

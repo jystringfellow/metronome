@@ -1,6 +1,8 @@
 package api_test
 
 import (
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -187,5 +189,64 @@ func TestAuthConfigBoardSignIn(t *testing.T) {
 				t.Fatalf("auth config %d: %s, want suffix %s", rec.Code, rec.Body, test.want)
 			}
 		})
+	}
+}
+
+// Reusing options must never reuse an instance's public process identity.
+func TestAuthConfigInstanceID(t *testing.T) {
+	eng, storage := boardEngine(t)
+	for _, board := range []string{"", "device", "redirect"} {
+		t.Run(board, func(t *testing.T) {
+			options := api.AuthOptions{Authenticator: oidc.Issuers{}, Config: api.AuthConfig{InstanceID: "supplied"}}
+			if board != "" {
+				options.BoardOrigin = "https://board.example.com"
+			}
+			if board == "redirect" {
+				options.BoardClientID = "board-web"
+			}
+			ids := map[string]bool{}
+			for range 3 {
+				service := api.NewService(options)
+				read := func() string {
+					t.Helper()
+					rec := httptest.NewRecorder()
+					service.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/auth/config", nil))
+					var config api.AuthConfig
+					if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &config) != nil || rec.Header().Get("Cache-Control") != "no-store" {
+						t.Fatalf("config: %d %s", rec.Code, rec.Body)
+					}
+					raw, err := hex.DecodeString(config.InstanceID)
+					if err != nil || len(raw) != 16 {
+						t.Fatalf("instance ID %q is not 128 bits", config.InstanceID)
+					}
+					return config.InstanceID
+				}
+				id := read()
+				service.Bootstrap(eng, storage)
+				if read() != id {
+					t.Fatal("ID changed during bootstrap")
+				}
+				service.Ready(eng, storage)
+				if read() != id || read() != id {
+					t.Fatal("ID changed on ready service")
+				}
+				if ids[id] {
+					t.Fatal("new Service reused instance ID")
+				}
+				ids[id] = true
+			}
+		})
+	}
+	off := api.NewService(api.AuthOptions{Config: api.AuthConfig{InstanceID: "supplied"}})
+	off.Ready(eng, storage)
+	for _, test := range []struct {
+		path   string
+		status int
+	}{{"/v1/auth/config", 404}, {"/v1/whoami", 200}} {
+		rec := httptest.NewRecorder()
+		off.ServeHTTP(rec, httptest.NewRequest("GET", test.path, nil))
+		if rec.Code != test.status || strings.Contains(rec.Body.String(), "instance_id") {
+			t.Fatalf("auth off: %d %s", rec.Code, rec.Body)
+		}
 	}
 }
