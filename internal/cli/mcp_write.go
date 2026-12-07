@@ -475,6 +475,7 @@ func postMCPRecord(ctx context.Context, client api.Client, path, nonce string, p
 
 func mcpCommitResult(result flow.Result) map[string]any {
 	primary := map[string]string{
+		flow.EvCollaboratorAdded: "collaborator_added", flow.EvCollaboratorRemoved: "collaborator_removed",
 		flow.EvCriteriaRevised: "criteria_revised",
 		flow.EvSliceDropped:    "dropped",
 		flow.EvPlanDeclined:    "plan_declined", flow.EvPlanSentBack: "sent_back", flow.EvAmendDeclined: "amend_declined",

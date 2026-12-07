@@ -235,6 +235,23 @@ pills and slices and asks as inset bordered list cards.
 
 ## 4. Work model and backward transitions
 
+Workstreams record sorted, deduplicated collaborators through `workstream_collaborator_added`,
+`workstream_collaborator_removed` and `workstream_collaborators_seeded` events. Instance
+`workstreams[].collaborators` is a one-time seed like owners, including an explicit empty seed;
+restarting or changing that file does not restore removed entries. Active collaborators are recomputed
+from recorded identities using identity validation, redaction safety, current service actors and every
+workstream's current `run_as`. A collision excludes an identity immediately without deleting its record;
+clearing it restores eligibility. An owner or operator may still remove a collided record. Adds refuse
+collisions. Both mutations require an owner or operator even with auth off, and refuse run tokens.
+Active lists have the same read visibility as owners, including aggregate anonymous reads when enabled.
+Collaborator write and driver powers are inactive until Slice 2; existing members and board sign-in
+retain their current behavior. No existing command's permissions change under the default configuration.
+
+Instance `workstream_creation` accepts `anyone` (default) or `operators`. Explicit `operators` requires
+an operator to create workstreams, even with auth off; startup instance declarations remain allowed.
+Run tokens cannot create workstreams. With auth off actor headers are self-asserted, so this setting
+is not a security control. A creator remains the first owner.
+
 An item owner, workstream owner or instance operator may drop a non-merged executing slice, with an
 optional single-line reason (at most 500 bytes). Run tokens cannot drop slices. A merged, already dropped
 or amend-held slice cannot be dropped; resolve the amendment first. Conditional drops check the expected
@@ -1638,6 +1655,22 @@ mixed env and file secret settings but does not inspect external injection, refe
 Upgrade to a supporting image before enabling it, accounting for `image.digest` overriding `image.tag`.
 
 ## 10. Local connector and tool adapters
+
+`metronome workstream collaborators list|add|remove WS [ACTOR]` manages collaborator records;
+`workstream show WS [--json]` includes active collaborators. HTTP exposes
+`GET /v1/workstreams/{name}/collaborators` with `{"collaborators":["sam"]}`, and POSTs to
+`/v1/workstreams/{name}/collaborators/add` and `/remove` with `{"actor":"sam"}`. GET has no
+owner check; POST requires a workstream owner or operator. Exact event-backed Idempotency-Key retries
+bind caller, action, workstream and target. No-op writes consume no durable key. Aggregate workstream
+and board views also expose active collaborators; they do not expose inactive stored entries.
+
+Read-only MCP `list_collaborators` takes `workstream`. Person-only `--write` tools
+`add_collaborator` and `remove_collaborator` take `workstream` and `actor`, require form elicitation,
+and use InputRequests with a single-use ten-minute RequestState nonce binding tool, arguments,
+actor, displayed message and pinned state. They re-read active collaborators, owners and archive
+status before posting; drift returns 409. Decline, cancellation or invalid consent writes nothing.
+The re-read and POST are not atomic; the API rechecks authority and target eligibility. Removal may
+name an inactive recorded identity. Collaborator write and driver powers remain inactive until Slice 2.
 
 Connector operations: next_work (maps to claim), get_bundle (get_context), report (heartbeat, sent automatically on an interval), ask_human (flag), submit_work (submit), drop_work (release), my_inbox (items flagged for this engineer).
 

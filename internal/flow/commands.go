@@ -59,6 +59,9 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot create a workstream")
 	}
+	if e.cfg.WorkstreamCreation == "operators" && !e.cfg.isOperator(actor) && ctx.Value(instanceConfigKey{}) != true {
+		return Result{}, fail(CodeForbidden, "workstream creation requires an operator")
+	}
 	if !ValidActor(actor) {
 		return Result{}, fail(CodeInvalid, "invalid owner actor")
 	}

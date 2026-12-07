@@ -40,6 +40,15 @@ against the upstream repository. See [instance configuration](docs/configuration
 
 ## What runs today
 
+Use `metronome workstream collaborators list|add|remove WS [ACTOR]` to manage persistent per-workstream
+collaborators as an owner or operator, and `workstream show WS [--json]` to see active collaborators.
+API reads `/v1/workstreams`, `/v1/board` and `/v1/workstreams/{name}/collaborators` show active identities
+with owners' visibility. POST `/v1/workstreams/{name}/collaborators/add` or `/remove` takes `{"actor":"sam"}`.
+MCP `list_collaborators` reads them; person-only `mcp --write` adds form-confirmed `add_collaborator` and
+`remove_collaborator`. Collaborator write and driver powers are inactive until Slice 2. No existing
+command's permissions change under the default configuration. Instance `workstream_creation` defaults
+to `anyone`; explicitly setting `operators` restricts runtime creation. See [configuration](docs/configuration.md#file-contract).
+
 Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
 and propose slices from a plan file. By default the item owner approves separately; workstreams can opt in to
 [automatic plan approval](docs/runners.md#plan-gate). Implementers receive item criteria,

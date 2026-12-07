@@ -74,6 +74,7 @@ func TestContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Run("append", func(t *testing.T) { contractAppend(t, factory) })
 			t.Run("replay", func(t *testing.T) { contractReplay(t, factory) })
+			t.Run("collaborator-replay", func(t *testing.T) { contractCollaboratorReplay(t, factory) })
 			t.Run("loop-replay", func(t *testing.T) { contractLoopReplay(t, factory) })
 			t.Run("criteria-replay", func(t *testing.T) { contractCriteriaReplay(t, factory) })
 			t.Run("rule-replay", func(t *testing.T) { contractRuleReplay(t, factory) })
@@ -632,6 +633,62 @@ func contractCriteriaReplay(t *testing.T, factory storeFactory) {
 		}
 		if !found {
 			t.Fatal("missing replayed amend approval ask")
+		}
+	})
+}
+
+func contractCollaboratorReplay(t *testing.T, factory storeFactory) {
+	storage, reopen := factory(t)
+	cfg := flow.DefaultConfig()
+	open := func() *flow.Engine {
+		t.Helper()
+		eng, err := flow.NewEngine(t.Context(), cfg, storage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return eng
+	}
+	must := func(result flow.Result, err error) flow.Result {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	eng := open()
+	must(eng.CreateWorkstream(t.Context(), "pat", "", "team", flow.PartialLimits{}))
+	must(eng.SeedCollaborators(t.Context(), "instance", map[string][]string{"team": {"sam", "lee", "sam"}}))
+	must(eng.AddCollaborator(t.Context(), "pat", "add", "team", "pat"))
+	must(eng.RemoveCollaborator(t.Context(), "pat", "remove", "team", "lee"))
+	if reopen != nil {
+		storage = reopen()
+	}
+	eng = open()
+	eng.View(func(st *flow.State) {
+		if !st.Workstreams["team"].CollaboratorsSeeded || !reflect.DeepEqual(st.Workstreams["team"].Collaborators, []string{"pat", "sam"}) || !reflect.DeepEqual(st.ActiveCollaborators(cfg, "team"), []string{"pat", "sam"}) {
+			t.Fatal("collaborators lost on reopen")
+		}
+	})
+	before := eng.LastSeq()
+	must(eng.SeedCollaborators(t.Context(), "instance", map[string][]string{"team": {"lee"}}))
+	if !must(eng.AddCollaborator(t.Context(), "pat", "add", "team", "pat")).Duplicate || !must(eng.RemoveCollaborator(t.Context(), "pat", "remove", "team", "lee")).Duplicate || eng.LastSeq() != before {
+		t.Fatal("seed or retry appended events")
+	}
+	cfg.ServiceActors = map[string]bool{"sam": true}
+	eng = open()
+	eng.View(func(st *flow.State) {
+		if !reflect.DeepEqual(st.ActiveCollaborators(cfg, "team"), []string{"pat"}) {
+			t.Fatal("restart collision not projected")
+		}
+	})
+	must(eng.RemoveCollaborator(t.Context(), "pat", "collided", "team", "sam"))
+	if reopen != nil {
+		storage = reopen()
+	}
+	eng = open()
+	eng.View(func(st *flow.State) {
+		if !reflect.DeepEqual(st.Workstreams["team"].Collaborators, []string{"pat"}) {
+			t.Fatal("removal lost")
 		}
 	})
 }

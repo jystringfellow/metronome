@@ -14,6 +14,10 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+type CollaboratorsResponse struct {
+	Collaborators []string `json:"collaborators"`
+}
+
 type OwnersResponse struct {
 	Owners []string `json:"owners"`
 }
@@ -161,6 +165,24 @@ func (s *server) registerManagement(mux *routeMux) {
 		"add": eng.AddMember, "remove": eng.RemoveMember,
 	} {
 		mux.HandleFunc("POST "+members+"/"+action, managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
+		}))
+	}
+	const collaborators = "/v1/workstreams/{name}/collaborators"
+	mux.HandleFunc("GET "+collaborators, func(w http.ResponseWriter, r *http.Request) {
+		eng.View(func(st *flow.State) {
+			name := r.PathValue("name")
+			if st.Workstreams[name] == nil {
+				writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"})
+				return
+			}
+			writeJSON(w, http.StatusOK, CollaboratorsResponse{Collaborators: st.ActiveCollaborators(eng.Config(), name)})
+		})
+	})
+	for action, fn := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
+		"add": eng.AddCollaborator, "remove": eng.RemoveCollaborator,
+	} {
+		mux.HandleFunc("POST "+collaborators+"/"+action, managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
 		}))
 	}

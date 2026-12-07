@@ -398,6 +398,14 @@ remain available after archive. There is no external-write fence between two pub
 archive is not a substitute for draining and stopping the old publisher.
 
 Take and verify a **pre-upgrade backup** before deploying this version if rollback may be needed.
+Collaborators introduce three forward-only events: `workstream_collaborator_added`,
+`workstream_collaborator_removed` and `workstream_collaborators_seeded`. Seeding can append the last
+event at startup, including an explicit empty seed. Older binaries cannot replay these events.
+Removing collaborators or deleting the config field does not restore compatibility: stop the service
+and restore a compatible pre-event backup before running an older binary, losing subsequent writes.
+Collaborator write and driver powers are inactive until Slice 2. Default configuration changes no
+existing command permissions; explicitly setting `workstream_creation: operators` restricts creation.
+
 `workstream_archived` and `workstream_unarchived` are forward-only events: a pre-change binary fails
 replay with `unknown event type "workstream_archived"` after an archive. Unarchive leaves the archive
 event in the log and does not restore compatibility. To roll back, stop the new service and restore a
