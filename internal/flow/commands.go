@@ -1041,6 +1041,9 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 			return Result{}, err
 		}
 		if flag := e.state.Flags[flagID]; flag != nil && flag.Subject.Kind == SubjectItem {
+			if flag.DroppedPR != nil {
+				return Result{}, fail(CodeForbidden, "a run token cannot resolve dropped PR merge flags")
+			}
 			if item := e.state.Items[flag.Subject.ID]; item != nil && item.ReleaseSignoff == flagID {
 				return Result{}, fail(CodeForbidden, "a run token cannot sign off releases")
 			}
@@ -2062,7 +2065,7 @@ func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string
 
 func (d *decider) closeOpenFlags(subject Subject, ask AskType, answer string) {
 	for _, f := range d.s.openFlagsFor(subject) {
-		if d.closedFlags[f.ID] || (ask != "" && f.Ask != ask) {
+		if f.DroppedPR != nil || d.closedFlags[f.ID] || (ask != "" && f.Ask != ask) {
 			continue
 		}
 		d.markClosed(f.ID)

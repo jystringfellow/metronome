@@ -97,9 +97,14 @@ remote drops count toward dispatcher `--max-failures`. Operators must inspect an
 Dropping neither closes nor merges the retained external PR, nor changes its comments, labels or approvals.
 CLI/API results and MCP confirmation name its recorded open state and warn that it can still be merged;
 the drop operation does not check live GitHub state. Close the PR on GitHub if it should not ship.
+If a submitted slice has no recorded PR, CLI/API drop results and exact retries name its branch and warn
+that any PR opened from it is not tracked. Inspect GitHub and close any such PR if it should not ship.
 The poller reads that exact retained repository/number even after the item is done or all-dropped. A
 confirmed merge raises one persistent item decide flag naming the slice and PR. The owner must reconcile
 shipped code and any replacement work. The slice view retains `dropped_pr_merged` from event replay.
+The flag holds both automatic and explicit-item Release claims and queued amend claims until a person
+answers it. Run tokens cannot answer it. Release completion, amend parking, plan withdrawal and other
+bulk cleanup close ordinary asks but leave this reconciliation flag open, including on terminal items.
 Once that merge is recorded, polling stops GitHub reads and observation POSTs for the PR; duplicate
 acknowledgements emit no additional poll note. Authorized operators and the configured poller can replay
 the same observation across observer changes. Retries and restarts do not recreate an answered flag.

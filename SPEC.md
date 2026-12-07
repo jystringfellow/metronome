@@ -263,10 +263,16 @@ closes the external PR nor permits further slice PR mutations or re-adoption of 
 CLI/API drop results (including exact retries) and MCP confirmation name the retained PR as recorded open,
 warn that it can still be merged, and qualify that the operation does not check live GitHub state.
 The external PR, labels, approval and comments are untouched; a person must close it if it should not ship.
+When a submitted slice has no recorded PR, CLI/API drop results (including exact retries) name its
+recorded branch and warn that any PR opened from it is not tracked. A person must inspect GitHub separately.
 The GitHub poller reads the exact retained repository/number, including for done or all-dropped items,
 without branch discovery, review, rework or check reconciliation. A confirmed merge raises one persistent
 item-scoped decide flag naming the item, slice and PR for its owner to reconcile shipped code and replacement
-work. Replay exposes the matching observation as `slice.dropped_pr_merged`; once recorded, polling
+work. This flag holds both automatic-selection and explicit-item Release claims and queued amendment
+claims until explicitly answered by a person; run tokens cannot resolve it. Release completion, amend
+parking, plan withdrawal and other bulk ask closure leave it open, even on terminal items.
+Replay exposes the observation as optional `flag.dropped_pr` metadata and the matching observation as
+`slice.dropped_pr_merged`; once recorded, polling
 stops reading that PR or posting merge observations, including after the flag is answered. Duplicate
 acknowledgements emit no poll note. Retries accept any currently authorized operator or configured poller,
 so changing the observer does not conflict. Repeated observations, restarts and retries do not recreate an answered flag. Missing/failed or
@@ -276,13 +282,16 @@ the current dropped slice and retained identity. The slice stays dropped; comple
 merge accounting are unchanged. Archived workstream write restrictions still apply.
 The retained PR is terminal for older-first merge ordering. Slice drops publish `slice_dropped` transitions;
 `dropped` transitions are reserved for items, so a partial drop does not release the item claim.
+The payload fields `slice_dropped.retained_pr`, `slice_dropped.submitted_branch` and `flag_raised.dropped_pr`
+are forward-only. Older payloads replay without these fields; older builds may ignore them and lose
+protective behaviour, so successful decoding does not establish safe downgrade compatibility.
 The default HTTP service exposes `POST /v1/slices/{id}/drop` with the same person authorization.
 Unauthenticated requests with sign-in configured require authentication; run tokens and marked browser
 board-action POSTs are refused. There is no browser drop action.
 Publishers acknowledge slice drops without changing external item status, claims, PR links or baseline;
 they also ignore slice-scoped `dropped` records in the same way.
 
-If every slice is dropped, the item becomes dropped: its open plan and release runs and asks close, its
+If every slice is dropped, the item becomes dropped: its open plan and release runs and ordinary asks close, its
 Plan and Release reservations are freed, and a waiting Release slot is filled only if one was freed.
 Item-level `After:` dependencies no longer wait on it. Otherwise only the remaining slices count toward
 approval and merge completion: release-required items enter Release when all remaining slices are approved
