@@ -15,22 +15,25 @@ import (
 const mirrorStateBudget = 240 * 1024
 const mirrorOperationCap = 100
 const mirrorIssueCap = 20
+const mirrorRetryLimit = 5
 
 type sliceWork struct {
-	Ref        string   `json:"ref"`
-	ItemID     string   `json:"item"`
-	SliceID    string   `json:"slice"`
-	Gen        int      `json:"gen"`
-	Created    int64    `json:"created"`
-	Adopted    int64    `json:"adopted,omitempty"`
-	ID         int      `json:"id,omitempty"`
-	Title      string   `json:"title,omitempty"`
-	State      string   `json:"state,omitempty"`
-	Links      []string `json:"links,omitempty"`
-	Retire     bool     `json:"retire,omitempty"`
-	Attempted  bool     `json:"attempted,omitempty"`
-	Finalize   bool     `json:"finalize,omitempty"`
-	LookupOnly bool     `json:"lookup_only,omitempty"`
+	Failures    int      `json:"failures,omitempty"`
+	FailedRound string   `json:"failed_round,omitempty"`
+	Ref         string   `json:"ref"`
+	ItemID      string   `json:"item"`
+	SliceID     string   `json:"slice"`
+	Gen         int      `json:"gen"`
+	Created     int64    `json:"created"`
+	Adopted     int64    `json:"adopted,omitempty"`
+	ID          int      `json:"id,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	State       string   `json:"state,omitempty"`
+	Links       []string `json:"links,omitempty"`
+	Retire      bool     `json:"retire,omitempty"`
+	Attempted   bool     `json:"attempted,omitempty"`
+	Finalize    bool     `json:"finalize,omitempty"`
+	LookupOnly  bool     `json:"lookup_only,omitempty"`
 }
 
 func (w sliceWork) key() string { return w.Ref + "/" + w.SliceID + "/g" + strconv.Itoa(w.Gen) }
@@ -65,10 +68,11 @@ type mirrorHealth struct {
 	IssuesOverflow int              `json:"issues_overflow,omitempty"`
 }
 type sliceRound struct {
-	ID      string         `json:"id"`
-	Drained bool           `json:"drained,omitempty"`
-	Hold    bool           `json:"hold,omitempty"`
-	Counts  map[string]int `json:"counts,omitempty"`
+	RateLimited bool           `json:"rate_limited,omitempty"`
+	ID          string         `json:"id"`
+	Drained     bool           `json:"drained,omitempty"`
+	Hold        bool           `json:"hold,omitempty"`
+	Counts      map[string]int `json:"counts,omitempty"`
 }
 
 func (s *publishState) resetMirror() {
@@ -112,7 +116,7 @@ func (s *publishState) initMirror(o PublishOptions) {
 	if s.MetronomeHealth == nil {
 		s.MetronomeHealth = &mirrorHealth{}
 	}
-	if s.Round == nil || o.RoundID == "" || s.Round.ID != o.RoundID {
+	if s.Round == nil || s.Round.ID != o.RoundID {
 		s.Round = &sliceRound{ID: o.RoundID, Counts: map[string]int{}}
 	}
 	if s.Round.Counts == nil {
@@ -210,7 +214,7 @@ func (s *publishState) clearRetiredIssues(key string) {
 	if s.MetronomeHealth == nil {
 		return
 	}
-	for _, code := range []string{"create_failed", "create_ambiguous", "child_missing", "lookup_failed", "marker_elsewhere", "ambiguous_marker", "retire_failed", "child_update_failed", "preflight_failed", "create_config", "create_forbidden", "create_rate_limited"} {
+	for _, code := range []string{"create_failed", "create_ambiguous", "child_missing", "lookup_failed", "marker_elsewhere", "ambiguous_marker", "retire_failed", "child_update_failed", "preflight_failed", "create_config", "create_forbidden", "create_rate_limited", "retry_exhausted", "create_auth_required"} {
 		s.clearIssue(key, code)
 	}
 }

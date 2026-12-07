@@ -41,7 +41,7 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 			if mode == "create_config" {
 				return nil, &exec.ExitError{Stderr: []byte("HTTP 404")}
 			}
-			if mode == "preflight_failed" {
+			if mode == "preflight_failed" || mode == "retry_exhausted" {
 				return nil, errors.New("metadata unavailable")
 			}
 			return []byte(`{"value":[]}`), nil
@@ -50,6 +50,9 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 		case "workitems":
 			if slices.Contains(args, "PATCH") {
 				return nil, &exec.ExitError{Stderr: []byte("HTTP 400")}
+			}
+			if mode == "create_auth_required" {
+				return nil, &exec.ExitError{Stderr: []byte("Operation returned an invalid status code 'Unauthorized'")}
 			}
 			if mode == "create_failed" {
 				return nil, &exec.ExitError{Stderr: []byte("HTTP 400")}
@@ -75,7 +78,7 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 	os.Exit(0)
 }
 func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
-	for _, code := range []string{"create_failed", "create_forbidden", "create_rate_limited", "invalid_state", "create_config", "preflight_failed"} {
+	for _, code := range []string{"create_failed", "create_forbidden", "create_rate_limited", "invalid_state", "create_config", "preflight_failed", "retry_exhausted", "create_auth_required"} {
 		t.Run(code, func(t *testing.T) {
 			var state json.RawMessage
 			var cursor int64
@@ -114,11 +117,19 @@ func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
 				return a.publishRoute(ctx, "/publisher", "", "", 1, []string{os.Args[0], "-test.run=^TestADOMirrorHealthProcess$"}, publishOptions{sliceLifecycle: true, env: []string{"METRONOME_TEST_ADO_HEALTH=" + code}})
 			}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
 				status := health.Snapshot().Loops[0]
-				if status.State != "healthy" || !strings.Contains(status.Summary, code) || !strings.Contains(status.Summary, "I3.1") {
+				expected := code
+				if code == "retry_exhausted" && round < 4 {
+					expected = "preflight_failed"
+				}
+				if status.State != "healthy" || !strings.Contains(status.Summary, expected) || !strings.Contains(status.Summary, "I3.1") {
 					t.Fatal(status, notes.String(), string(state))
 				}
 				round++
-				if round == 3 {
+				limit := 3
+				if code == "retry_exhausted" {
+					limit = 7
+				}
+				if round == limit {
 					return errors.New("done")
 				}
 				return nil

@@ -50,7 +50,7 @@ func TestMirrorPermanentCreateFailuresNeverQueue(t *testing.T) {
 }
 
 func TestMirrorCreateMetadataPreflight(t *testing.T) {
-	for _, mode := range []string{"valid", "unknown", "required", "default", "malformed", "unavailable", "blank"} {
+	for _, mode := range []string{"valid", "system", "unknown", "required", "default", "malformed", "unavailable", "blank"} {
 		t.Run(mode, func(t *testing.T) {
 			m := newMirrorServer(t)
 			o := mirrorOptions(t)
@@ -65,6 +65,8 @@ func TestMirrorCreateMetadataPreflight(t *testing.T) {
 						t.Fatal(args)
 					}
 					switch mode {
+					case "system":
+						return []byte(`{"value":[{"referenceName":"System.NewServerField","alwaysRequired":true}]}`), nil
 					case "required":
 						return []byte(`{"value":[{"referenceName":"Custom.Required","alwaysRequired":true}]}`), nil
 					case "default":
@@ -88,7 +90,7 @@ func TestMirrorCreateMetadataPreflight(t *testing.T) {
 			}
 			s := mirrorState(t, o)
 			switch mode {
-			case "valid", "default":
+			case "valid", "system", "default":
 				if m.posts != 2 || reads != 1 || len(s.Slices) != 2 {
 					t.Fatal(s, m.posts, reads)
 				}

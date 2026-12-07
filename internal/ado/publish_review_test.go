@@ -230,7 +230,7 @@ func TestMirrorNeverAttemptedLookupRetirementFinishesWhenAbsent(t *testing.T) {
 	}
 }
 
-func TestMirrorCompletionPrunesAllTracking(t *testing.T) {
+func TestMirrorCompletionPrunesKnownTrackingAndRetainsUncertain(t *testing.T) {
 	for _, transition := range []string{"done", "dropped"} {
 		t.Run(transition, func(t *testing.T) {
 			m := newMirrorServer(t)
@@ -250,7 +250,7 @@ func TestMirrorCompletionPrunesAllTracking(t *testing.T) {
 			s.issue(w, "create_ambiguous", nil)
 			storeMirrorState(t, o, s)
 			s = runMirror(t, m, o, flow.Transition{Seq: 2, ItemID: "I3", Ref: r.Ref, Transition: transition})
-			if len(s.Items)+len(s.Slices)+len(s.Pending)+len(s.Ambiguous) != 0 || s.MetronomeHealth != nil {
+			if len(s.Items)+len(s.Slices)+len(s.Pending) != 0 || len(s.Ambiguous) != 1 || !s.Ambiguous[w.key()].Finalize || !s.MetronomeHealth.HasPending {
 				t.Fatal(s)
 			}
 		})
@@ -350,6 +350,8 @@ func TestMirrorQueueFullHeadroomCanDrainNearByteBudget(t *testing.T) {
 	s.initMirror(o)
 	for i := 1; i <= mirrorOperationCap; i++ {
 		w := workFor(mirrorRecord(int64(i), i, "slice_created"))
+		w.Failures = 1 // Include persisted retry metadata in the near-budget fixture.
+		w.FailedRound = issueDigest("previous")
 		w.Title = strings.Repeat("界", 255)
 		if i == 1 {
 			w.ID = s.Slices[w.key()].ID

@@ -121,19 +121,13 @@ func (p *slicePublisher) createPreflight() string {
 	p.preflightDone = true
 	info, err := p.az.workItemType(p.ctx, p.o.Org, p.o.Project, p.o.SliceType)
 	if err != nil {
-		p.preflightCode = "preflight_failed"
-		if rejectedMetadata(err) {
-			p.preflightCode = "create_config"
-		}
+		p.preflightCode = preflightFailureCode(err)
 		return p.preflightCode
 	}
 	p.types[workItemTypeKey{p.o.Project, p.o.SliceType}] = info
 	data, err := p.az.invoke(p.ctx, p.o.Org, p.o.Project, "workitemtypefields", []string{"type=" + p.o.SliceType}, []string{"$expand=all"}, "GET", "", nil)
 	if err != nil {
-		p.preflightCode = "preflight_failed"
-		if rejectedMetadata(err) {
-			p.preflightCode = "create_config"
-		}
+		p.preflightCode = preflightFailureCode(err)
 		return p.preflightCode
 	}
 	var fields struct {
@@ -159,9 +153,7 @@ func (p *slicePublisher) createPreflight() string {
 		if !f.AlwaysRequired || defaulted {
 			continue
 		}
-		switch f.ReferenceName {
-		case "System.Title", "System.Tags", "System.Id", "System.Rev", "System.TeamProject", "System.WorkItemType", "System.State", "System.Reason", "System.CreatedBy", "System.CreatedDate", "System.ChangedBy", "System.ChangedDate", "System.AreaId", "System.AreaPath", "System.IterationId", "System.IterationPath", "System.NodeName", "System.Watermark", "System.AuthorizedAs", "System.AuthorizedDate":
-		default:
+		if !strings.HasPrefix(f.ReferenceName, "System.") {
 			p.preflightCode = "create_config"
 		}
 	}
@@ -170,5 +162,29 @@ func (p *slicePublisher) createPreflight() string {
 
 func rejectedMetadata(err error) bool {
 	var exit *azExitError
-	return errors.As(err, &exit) && exit.StatusCode >= 400 && exit.StatusCode < 500 && exit.StatusCode != 403 && exit.StatusCode != 429 && exit.StatusCode != 408
+	return errors.As(err, &exit) && exit.StatusCode >= 400 && exit.StatusCode < 500 && exit.StatusCode != 401 && exit.StatusCode != 407 && exit.StatusCode != 403 && exit.StatusCode != 429 && exit.StatusCode != 408
+}
+
+func authRequired(err error) bool {
+	var exit *azExitError
+	return errors.As(err, &exit) && (exit.StatusCode == 401 || exit.StatusCode == 407)
+}
+
+func preflightFailureCode(err error) string {
+	if authRequired(err) {
+		return "create_auth_required"
+	}
+	var exit *azExitError
+	if errors.As(err, &exit) {
+		if exit.StatusCode == 403 {
+			return "create_forbidden"
+		}
+		if exit.StatusCode == 429 {
+			return "create_rate_limited"
+		}
+	}
+	if rejectedMetadata(err) {
+		return "create_config"
+	}
+	return "preflight_failed"
 }

@@ -83,7 +83,7 @@ func (b *azStderr) Write(p []byte) (int, error) {
 
 // Match HTTP diagnostics, never arbitrary exit codes or unrelated digit strings.
 var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+(403|429|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
-var azCreateHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+(4[0-9]{2}|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
+var azCreateHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+(4[0-9]{2}|bad request|unauthorized|not found|conflict|precondition failed|proxy authentication required|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
 
 func classifyAZStatus(data []byte) int { return classifyHTTPStatus(data, azHTTPStatus) }
 
@@ -120,6 +120,18 @@ func classifyHTTPStatus(data []byte, pattern *regexp.Regexp) int {
 			}
 			code, _ := strconv.Atoi(string(group))
 			switch strings.ToLower(string(group)) {
+			case "bad request":
+				code = 400
+			case "unauthorized":
+				code = 401
+			case "not found":
+				code = 404
+			case "conflict":
+				code = 409
+			case "precondition failed":
+				code = 412
+			case "proxy authentication required":
+				code = 407
 			case "forbidden":
 				code = 403
 			case "toomanyrequests", "too many requests":

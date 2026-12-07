@@ -684,17 +684,42 @@ single-sequence 240 KiB ceiling. Live POST/WIQL behavior and the crash-plus-WIQL
 
 Child-create preflight lazily reads project/type and required-field metadata once per invocation,
 before an eligible POST. Missing types and discoverable required caller fields without defaults report
-`create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. System-populated
-fields need no invented caller values. Metadata cannot prove all process rules; live POST, WIQL and
-metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
+`create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. All `System.*`
+fields are exempt from caller-required preflight checks; the server supplies them. Metadata cannot
+prove all process rules; live POST, WIQL and metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
 Titles preserve whole Unicode runes and fit both 255 runes and a conservative 255 UTF-16 units.
 
-Definite create HTTP 4xx other than 403/429/408, marker conflicts (`marker_elsewhere`,
+Definite create HTTP 4xx other than 401/403/407/408/429, marker conflicts (`marker_elsewhere`,
 `ambiguous_marker`), and confirmed deleted children (`child_missing`) are terminal per-slice issues.
 They remain in health and stderr notes, leave Pending/Ambiguous, and do not request idle retries.
 A later explicit transition can safely look up a repaired marker. Incomplete reads remain retryable;
 invisible uncertain POSTs remain lookup-only and never authorize another POST.
 Children require a matching per-type State map; without one only titles and links are updated.
+
+Unresolved work persists a failed-round count (legacy state starts at zero). At five failed
+rounds it leaves Pending/Ambiguous with a terminal `retry_exhausted` issue in health and stderr,
+including the last fixed failure code. This covers opaque TF/VS errors, malformed metadata,
+missing markers after uncertain POSTs, and persistent read/PATCH rule rejections, including retirement
+and item finalization. Coalesced records and pages charge at most once per publish round (once per
+invocation when no round ID is supplied); successful completion clears the counter. Exhaustion never
+permits another POST for an uncertain generation. A later explicit transition may reconcile its marker;
+a child still invisible at exhaustion can remain open remotely and needs operator attention.
+
+Caps and held work do not age failures. HTTP 401/407 create or metadata rejections report
+`create_auth_required` and hold eligible creates until a later round after credentials recover;
+they do not become `create_config`, discard creates, or become uncertain POST fences.
+Persistent 403/429 and credential holds intentionally remain lossless and can reach `queue_full`;
+drain after fixing the hold. Recognized az status reason phrases classify definite rejections sooner.
+
+Item completion retains uncertain creates as lookup-only finalization (or retirement if superseded),
+without POSTing. Once visible, they receive the mapped terminal State or retired marker. Their retry
+work and terminal issues survive parent release; departure/config cleanup still removes them.
+A 429 hold prevents further child reads, marker lookups, finalization PATCHes and fallback PATCHes
+across the round's pages (for one invocation when the round ID is unset); read/lookup rate limits
+hold work without consuming failed rounds.
+A successful create starts a fresh failure allowance for follow-up child updates. Successful
+reconciliation clears resolved `retry_exhausted` and `create_auth_required` issues; clean item
+finalization clears the completed slice's issues even when no PATCH is needed.
 
 Pending drains once per `METRONOME_PUBLISH_ROUND` (per invocation when unset), in creation-sequence
 then natural numeric slice order. A 403/429 hold lasts through the round's later pages; held ordinary
