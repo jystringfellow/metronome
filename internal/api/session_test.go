@@ -534,10 +534,10 @@ func TestMergeHoldReleaseIsNotABoardAction(t *testing.T) {
 }
 
 func TestSliceDropAuthRefusals(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
+	for _, anonymous := range []bool{false, true} {
 		fixture := newBoardFixture(t, false)
 		options := fixture.options
-		options.AllowSliceDrop = enabled
+		options.AnonymousReads = anonymous
 		fixture.use(options, false)
 		session := fixture.signIn("operator", "operator-sub", time.Hour)
 		ok := boardRequireResult(t)
@@ -548,6 +548,7 @@ func TestSliceDropAuthRefusals(t *testing.T) {
 		}
 		before := fixture.eng.LastSeq()
 		const path = "/v1/slices/I1.1/drop"
+		fixture.request(boardRequest{method: http.MethodPost, path: path, body: `{}`}).check(t, http.StatusUnauthorized)
 		request := fixture.marked(path, session)
 		request.body = `{}`
 		fixture.request(request).check(t, http.StatusForbidden)
@@ -562,7 +563,6 @@ func TestSliceDropOIDC(t *testing.T) {
 	fixture := newBoardFixture(t, false)
 	fixture.eng, _ = humanReviewFixture(t)
 	options := fixture.options
-	options.AllowSliceDrop = true
 	fixture.use(options, false)
 	const path = "/v1/slices/I1.1/drop"
 	before := fixture.eng.LastSeq()

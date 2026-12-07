@@ -279,6 +279,87 @@ func TestAutoMergeHoldCancellations(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoMergeHoldWaitsForSiblingChecksRerun(t *testing.T) {
+	calls := 0
+	verifier := approvalVerifierFunc(func(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+		calls++
+		return verifiedApproval(ctx, scope)
+	})
+	h, id := approvedHoldSiblings(t, "siblings", verifier)
+	for _, sibling := range []string{id, "I1.2"} {
+		readyHold(h, sibling)
+	}
+	sibling := projected(h, "I1.2")
+	h.ok(h.eng.ChecksCompletedWith(ctx(), "github", "", sibling.ID, sibling.PR.HeadSHA, false, false))
+	for _, siblingID := range []string{id, sibling.ID} {
+		if sl := projected(h, siblingID); sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.AutoMergeHoldGen != 2 {
+			t.Fatal("failed sibling checks retained a hold", sl)
+		}
+	}
+	if projected(h, sibling.ID).Status != flow.SliceApproved {
+		t.Fatal("checks rerun must preserve approval")
+	}
+	calls = 0
+	readyHold(h, id)
+	if sl := projected(h, id); sl.AutoMergeHold != nil || sl.MergeAsk == nil || calls != 0 {
+		t.Fatal("red sibling checks admitted a hold or live verification", sl, calls)
+	}
+	identicalReplay(h, id)
+	h.eng = h.reload()
+	h.ok(h.eng.ChecksCompletedWith(ctx(), "github", "", sibling.ID, sibling.PR.HeadSHA, true, false))
+	readyHold(h, id)
+	if sl := projected(h, id); sl.AutoMergeHold == nil || sl.AutoMergeHoldGen != 3 || sl.MergeAsk != nil || calls != 2 {
+		t.Fatal("green sibling rerun did not restore hold eligibility", sl, calls)
+	}
+	identicalReplay(h, id)
+}
+
+func TestAutoMergeChangeRequestCancelsSiblingHolds(t *testing.T) {
+	h, id := approvedHoldSiblings(t, "siblings", approvalVerifierFunc(verifiedApproval))
+	for _, sibling := range []string{id, "I1.2"} {
+		readyHold(h, sibling)
+	}
+	before := projected(h, "I1.2")
+	_, err := h.eng.PRChangesRequested(ctx(), "github", "invalid-changes", "I1.2", "rev", []flow.ReviewComment{{Kind: "review"}})
+	wantCode(t, err, flow.CodeInvalid)
+	if !reflect.DeepEqual(before, projected(h, "I1.2")) || projected(h, id).AutoMergeHold == nil {
+		t.Fatal("invalid feedback cancelled holds or withdrew approval")
+	}
+	comments := []flow.ReviewComment{{Kind: "review", ID: "changes", Author: "rev", Text: "Please handle the error", CreatedAt: h.clock.now}}
+	result := h.ok(h.eng.PRChangesRequested(ctx(), "github", "change-request", "I1.2", "rev", comments))
+	cancelled, withdrawn := 0, false
+	for _, event := range result.Events {
+		if event.Type == flow.EvAutoMergeHoldCancelled {
+			cancelled++
+		}
+		withdrawn = withdrawn || event.Type == flow.EvApprovalWithdrawn
+	}
+	if cancelled != 2 || !withdrawn {
+		t.Fatal("change request did not withdraw approval and cancel both holds", result)
+	}
+	for _, sibling := range []string{id, "I1.2"} {
+		sl := projected(h, sibling)
+		if sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.MergeAsk != nil || sl.AutoMergeHoldGen != 2 {
+			t.Fatal("change request retained sibling readiness", sl)
+		}
+		identicalReplay(h, sibling)
+	}
+	sl := projected(h, "I1.2")
+	if sl.Status != flow.SliceQueued || !sl.Rework || sl.Resume != flow.ResumeChangesRequested || sl.ChangesRequestedBy != "rev" || sl.PR.ApprovedSHA != "" || sl.PR.ApprovedBy != "" || sl.PR.ApprovedKind != "" || !reflect.DeepEqual(sl.ReviewComments, comments) {
+		t.Fatal("change request did not queue rework with withdrawn approval and feedback", sl)
+	}
+	seq := h.eng.LastSeq()
+	result = h.ok(h.eng.PRChangesRequested(ctx(), "github", "change-request", "I1.2", "rev", comments))
+	if !result.Duplicate || h.eng.LastSeq() != seq {
+		t.Fatal("repeated change request wrote events", result)
+	}
+	readyHold(h, id)
+	if sl := projected(h, id); sl.AutoMergeHold != nil || sl.MergeAsk != nil {
+		t.Fatal("sibling rework allowed readiness to restart", sl)
+	}
+}
+
 func TestAutoMergeVetoPersistenceAuthorityAndHumanClear(t *testing.T) {
 	h, id := autoHoldHarness(t)
 	readyHold(h, id)

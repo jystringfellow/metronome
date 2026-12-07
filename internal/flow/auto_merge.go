@@ -171,6 +171,9 @@ func (d *decider) autoMergeStructurallyEligible(sl *Slice, it *Item) bool {
 		if sib.Status != SliceApproved || sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != sl.PR.Repo || sib.AutoMergeVeto != nil || sib.PR.HeadSHA == "" || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
 			return false
 		}
+		if !sib.PR.ChecksRecorded || !sib.PR.ChecksGreen {
+			return false
+		}
 		kind := sib.PR.ApprovedKind
 		if kind != "human" && (kind != "delegate" || !settings.ApproverMatches(sib.PR.ApprovedBy)) {
 			return false

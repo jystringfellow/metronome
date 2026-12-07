@@ -169,6 +169,10 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 		}
 	}
 	for _, sl := range b.Slices {
+		if sl.Status == flow.SliceDropped {
+			p.followDroppedPR(ctx, sl, &res)
+			continue
+		}
 		if !Tracked(sl) {
 			continue
 		}
@@ -187,6 +191,10 @@ func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) 
 	res.reviewSettings(b)
 	res.round = roundBoard{board: b}
 	for _, sl := range b.Slices {
+		if sl.ID == sliceID && sl.Status == flow.SliceDropped {
+			p.followDroppedPR(ctx, sl, &res)
+			break
+		}
 		if sl.ID == sliceID && Tracked(sl) {
 			p.follow(ctx, sl, nil, &res)
 			break
@@ -483,6 +491,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		sameHead := sl.MatchesPR(snap.Repo, snap.Number) && sl.PR.HeadSHA == snap.HeadSHA
 		inReview := (held == nil || admitted) && sameHead && sl.Status == flow.SliceInReview
+		approved := sameHead && sl.Status == flow.SliceApproved
 		recovering := sameHead && sameHeadRecovery(sl, snap)
 		usesReviews := sameHead && (inReview || recovering || sl.Status == flow.SliceApproved || (sl.MergeAsk != nil || sl.AutoMergeHold != nil) || len(target.AskIDs) != 0)
 		if p.Reviews != nil && (inReview || (recovering && sl.TracksReviewCommands(snap.Repo, snap.Number)) || (wroteReplies && usesReviews)) {
@@ -492,8 +501,15 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		if usesReviews {
 			p.completeReviews(ctx, snap, &read, &coverage)
 		}
-		if p.Reviews != nil && inReview {
-			if read.captured {
+		approvedChangeRequest := approved && review.ChangesRequested && slices.ContainsFunc(latestVerdicts(snap.Reviews, sl.Approvers), func(verdict Review) bool {
+			return verdict.State == ReviewChangesRequested && verdict.CommitSHA == snap.HeadSHA
+		})
+		if p.Reviews != nil && approvedChangeRequest {
+			p.readActivity(ctx, snap, &read, readFull)
+			p.completeReviews(ctx, snap, &read, &coverage)
+		}
+		if p.Reviews != nil && (inReview || approvedChangeRequest) {
+			if read.captured || approvedChangeRequest {
 				decision := EvaluateHumanReview(sl, review, settings, snap, &read, p.now(), p.canWrite(ctx, snap.Repo, res), res.items[sl.ItemID])
 				p.reportHumanReview(sl, snap, &read, decision, res)
 				if decision.Verdict != nil {

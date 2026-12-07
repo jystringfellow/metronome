@@ -1715,14 +1715,17 @@ func (e *Engine) PRChangesRequestedWith(ctx context.Context, actor, requestID, s
 		if err != nil {
 			return err
 		}
-		if sl.Status != SliceInReview {
-			return fail(CodeConflict, "slice %s is %s, not in review", sl.ID, sl.Status)
+		if sl.Status != SliceInReview && sl.Status != SliceApproved {
+			return fail(CodeConflict, "slice %s is %s, not in review or approved", sl.ID, sl.Status)
 		}
 		if err := validateComments(comments); err != nil {
 			return err
 		}
 		if err := validateOverflow(comments, overflow.Entries, overflow.Omitted); err != nil {
 			return err
+		}
+		if sl.Status == SliceApproved {
+			d.withdrawApproval(sl, sl.PR.HeadSHA)
 		}
 		d.closeReviewAsks(sl.ID, "PR changes requested")
 		d.emit(EvPRChangesRequested, prChangesRequested{SliceID: sl.ID, By: by, Comments: comments,

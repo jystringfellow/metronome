@@ -94,7 +94,8 @@ function Details({ item, lookup, events, selection, actions }: {
 }) {
   const now = useNow();
   const slices = lookup.itemSlices.get(item.id) ?? [];
-  const asks = lookup.itemFlags.get(item.id) ?? [];
+  const asks = (lookup.itemFlags.get(item.id) ?? []).filter(ask => lookup.slices.get(ask.subject.id)?.status !== 'dropped');
+  const droppedIDs = [...new Set([...(item.dropped_slices ?? []), ...slices.filter(slice => slice.status === 'dropped').map(slice => slice.id)])];
   const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id || event.data?.dropped_items?.includes(item.id)).slice(0, 50);
   const [command, explanation, alternative, pr, prAsk] = nextStep(item, slices, asks, lookup, now, actions?.actor);
   const planRun = lookup.openPlans.get(item.id);
@@ -212,15 +213,16 @@ function Details({ item, lookup, events, selection, actions }: {
       {releaseRun && <RunView run={releaseRun} state="release" now={now} leaseSeconds={lookup.leaseSeconds} full />}
       <ReleaseReport item={item} />
     </Section>}
+    {!!droppedIDs.length && <Section title="Dropped slices"><Typography>{droppedIDs.join(', ')}</Typography></Section>}
     <Section title="Slices">{slices.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{slices.map(slice => {
-      const run = lookup.openRuns.get(slice.id);
+      const run = slice.status !== 'dropped' ? lookup.openRuns.get(slice.id) : undefined;
       return <Box component="li" key={slice.id} sx={{ p: 1.5, border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
         <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{slice.id} · {slice.title}</Typography>
         <SliceState {...{ slice, lookup }} dialog />
         {actions && slice.auto_merge_hold && <ActionForm name="veto" path={`/v1/slices/${encodeURIComponent(slice.id)}/auto-merge/veto`} field="reason" label="Veto" />}
         {slice.pr?.approved_by && <Typography variant="body2">Approved by {slice.pr.approved_by}{slice.pr.approved_kind && ` (${slice.pr.approved_kind})`}</Typography>}
         <Criteria target={slice} />
-        {!!slice.review_hold?.threads?.length && <Box component="ul" sx={{ my: 0.5, pl: 2.5 }} aria-label="Review threads">
+        {slice.status !== 'dropped' && !!slice.review_hold?.threads?.length && <Box component="ul" sx={{ my: 0.5, pl: 2.5 }} aria-label="Review threads">
           {slice.review_hold.threads.map(thread => {
             const label = threadLocation(thread);
             const href = /^https?:\/\//i.test(thread.url) && URL.canParse(thread.url) ? new URL(thread.url).href : undefined;
@@ -231,10 +233,11 @@ function Details({ item, lookup, events, selection, actions }: {
           })}
         </Box>}
         {slice.repo && <Typography variant="body2" color="text.secondary" className="mono">{slice.repo}</Typography>}
-        {slice.pr && <Typography variant="body2"><PRLink pr={slice.pr} ask={slice.merge_hold ? undefined : slice.merge_ask} /> · {slice.pr.checks_recorded ?
+        {slice.pr && slice.status === 'dropped' && <Typography variant="body2">Historical PR: <PRLink pr={slice.pr} /> · excluded from review/rework; still watched for a merge</Typography>}
+        {slice.pr && slice.status !== 'dropped' && <Typography variant="body2"><PRLink pr={slice.pr} ask={slice.merge_hold ? undefined : slice.merge_ask} /> · {slice.pr.checks_recorded ?
           slice.pr.checks_green ? 'Checks passed' : 'Checks failed' : 'Checks not recorded'}
           {slice.merge_hold ? ` · ${mergeHoldText(slice.merge_hold)}` : slice.merge_ask && ` · ${slice.merge_ask.criteria_out_of_date ? 'Merge ask' : 'Ready to merge'} · for @${slice.merge_ask.owner}`}</Typography>}
-        {slice.merge_ask?.criteria_out_of_date && <Typography data-criteria-ask sx={{ color: 'var(--warn)' }}>{criteriaAskText(slice.merge_ask)}</Typography>}
+        {slice.status !== 'dropped' && slice.merge_ask?.criteria_out_of_date && <Typography data-criteria-ask sx={{ color: 'var(--warn)' }}>{criteriaAskText(slice.merge_ask)}</Typography>}
         {criteriaSyncPending(item, slice) &&
           <Typography data-criteria-sync sx={{ color: 'var(--warn)' }}>PR criteria sync pending · body revision {slice.criteria_pr_body_synced_rev ?? 0} · required owner revision {criteriaBodyRevision(slice)} · current revision {slice.criteria_revision ?? 0}</Typography>}
         {run ? <RunView run={run} state={statusText(slice.status)} now={now} leaseSeconds={lookup.leaseSeconds} full /> : slice.last_run_id && <Typography variant="body2" color="text.secondary">Last run: {slice.last_run_id}</Typography>}

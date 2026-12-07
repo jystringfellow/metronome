@@ -454,8 +454,9 @@ for chart checks and image upgrades.
   and cannot be answered. Cancellation or expiry restores the slice's pre-hold Review reservation,
   never Execute. Releasing items and siblings without a pre-hold reservation do not reclaim Review.
   Usage can exceed the Review limit when another claim used the freed capacity; further allocations wait for capacity without revoking existing holders.
-  Structural eligibility for all unmerged siblings is checked before live GitHub reads. Same-head
-  green recovery re-evaluates kept approvals under current policy and requires fresh review and
+  Structural eligibility for all unmerged siblings is checked before live GitHub reads. Failed checks
+  on any sibling prevent a new hold until its rerun is green, even if approval is preserved.
+  Same-head green recovery re-evaluates kept approvals under current policy and requires fresh review and
   write-access evidence before restoring a kept human approval.
   Review settings changes cancel holds; losing effective auto-tier/delegate eligibility cancels them too,
   including through inheritance. A cancelled hold can restart on the same head with a fresh delay.

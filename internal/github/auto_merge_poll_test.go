@@ -295,11 +295,106 @@ func (r mergeEligibilityReviews) Activity(_ context.Context, repo string, number
 	activity := &github.Activity{HeadSHA: pr.HeadSHA, Visibility: "PRIVATE", Viewer: "poller", Author: github.Author{Login: "runner", Person: true}}
 	for _, review := range pr.Reviews {
 		activity.ReviewBodies = append(activity.ReviewBodies, github.ReviewBody{
-			Comment: github.Comment{ID: review.ID, Author: github.Author{Login: review.Author, Person: review.AuthorPerson}, CreatedAt: review.SubmittedAt},
+			Comment: github.Comment{ID: review.ID, Author: github.Author{Login: review.Author, Person: review.AuthorPerson, Bot: review.AuthorBot}, CreatedAt: review.SubmittedAt},
 			State:   review.State, CommitSHA: review.CommitSHA,
 		})
 	}
 	return activity, nil
+}
+
+type changeRequestReviews struct{ mergeEligibilityReviews }
+
+func (r changeRequestReviews) Activity(ctx context.Context, repo string, number int) (*github.Activity, error) {
+	activity, err := r.mergeEligibilityReviews.Activity(ctx, repo, number)
+	if err == nil {
+		for i := range activity.ReviewBodies {
+			if activity.ReviewBodies[i].State == github.ReviewChangesRequested {
+				activity.ReviewBodies[i].Body = "Please handle the error"
+			}
+		}
+	}
+	return activity, err
+}
+
+func TestPollAutoMergeChangeRequestCancelsSiblingHolds(t *testing.T) {
+	for _, kind := range []string{"human", "delegate"} {
+		for _, method := range []string{"once", "follow"} {
+			t.Run(kind+"/"+method, func(t *testing.T) {
+				now := time.Now()
+				reviews := changeRequestReviews{mergeEligibilityReviews{approvalReviews: &approvalReviews{fakeReviews: &fakeReviews{}, write: true}, prs: map[string]*github.Snapshot{}}}
+				cfg := operatedConfig()
+				cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+				eng := discoveryEngineWithConfig(t, cfg, func() time.Time { return now }, flow.SliceSpec{Title: "First", Repo: "acme/app"}, flow.SliceSpec{Title: "Second", Repo: "acme/app"})
+				settings := flow.PartialMergeSettings{AutoTiers: new([]int{1})}
+				login := "sam"
+				if kind == "delegate" {
+					login = "example[bot]"
+					settings.Approvers = new([]string{"example"})
+				}
+				result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", settings)
+				must(t, result, err)
+				writes := 0
+				handler := api.Handler(eng)
+				client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPut {
+						writes++
+					}
+					handler.ServeHTTP(w, r)
+				})}}}
+				source := fakeGitHub{}
+				for i := range 2 {
+					id := fmt.Sprintf("I1.%d", i+1)
+					pr := &github.Snapshot{Repo: "acme/app", Number: 51 + i, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", ReviewDecision: "APPROVED",
+						Reviews: []github.Review{{ID: fmt.Sprintf("approval-%d", i), Author: login, AuthorPerson: kind == "human", AuthorBot: kind == "delegate", State: github.ReviewApproved, CommitSHA: "abc", SubmittedAt: now.Add(-time.Minute)}}}
+					source["acme/app metronome/"+id] = pr
+					reviews.prs[fmt.Sprintf("acme/app#%d", pr.Number)] = pr
+				}
+				poller := github.Poller{Client: client, Source: source, Reviews: reviews, Now: func() time.Time { return now }}
+				for range 3 {
+					pollMerge(t, poller)
+				}
+				view := func(id string) flow.Slice {
+					var sl flow.Slice
+					eng.View(func(s *flow.State) { sl = s.SliceView(id) })
+					return sl
+				}
+				for _, id := range []string{"I1.1", "I1.2"} {
+					if sl := view(id); sl.AutoMergeHold == nil || sl.PR.ApprovedKind != kind {
+						t.Fatal("fixture did not enter sibling holds", sl)
+					}
+				}
+				now = now.Add(time.Minute)
+				pr := source["acme/app metronome/I1.2"]
+				pr.Reviews = append(pr.Reviews, github.Review{ID: "changes", Author: "sam", AuthorPerson: true, State: github.ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: now})
+				pr.UpdatedAt, pr.ReviewDecision = now, "CHANGES_REQUESTED"
+				for range 2 {
+					if method == "once" {
+						pollMerge(t, poller)
+					} else if res, err := poller.Follow(t.Context(), "I1.2"); err != nil || len(res.Errors) > 0 {
+						t.Fatal(res, err)
+					}
+				}
+				for _, id := range []string{"I1.1", "I1.2"} {
+					if sl := view(id); sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.MergeAsk != nil || sl.AutoMergeHoldGen != 2 {
+						t.Fatal("change request retained sibling readiness", sl)
+					}
+				}
+				changeRequests := 0
+				for _, event := range eng.EventsAfter(0, 0) {
+					if event.Type == flow.EvPRChangesRequested {
+						changeRequests++
+					}
+				}
+				if changeRequests != 1 {
+					t.Fatal("repeated polling duplicated the change request", changeRequests)
+				}
+				sl := view("I1.2")
+				if sl.Status != flow.SliceQueued || !sl.Rework || sl.Resume != flow.ResumeChangesRequested || sl.ChangesRequestedBy != "sam" || sl.PR.ApprovedSHA != "" || sl.PR.ApprovedKind != "" || len(sl.ReviewComments) != 1 || sl.ReviewComments[0].Text != "Please handle the error" || writes != 0 {
+					t.Fatal("trusted change request did not queue rework and withdraw approval", sl, writes)
+				}
+			})
+		}
+	}
 }
 
 func TestPollAutoMergeEligibilityWithLiveVerifier(t *testing.T) {
@@ -467,6 +562,28 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 					t.Fatal("foreign sibling was not observed merged", other)
 				}
 			})
+			if mode == "sibling review becomes available" {
+				// A rerun preserves the sibling's approval but must keep the
+				// item's holds cancelled, including on subsequent ready polls.
+				sibling.HeadChecks = github.ChecksFailure
+				result, err := eng.ChecksCompletedWith(t.Context(), "github", "", "I1.2", "abc", false, false)
+				must(t, result, err)
+				for range 3 {
+					pollMerge(t, poller)
+					if got := view(); got.AutoMergeHold != nil || got.AutoMergeHoldAsk != nil {
+						t.Fatal("ready polls restarted a hold during sibling rerun", got)
+					}
+				}
+				sibling.HeadChecks = github.ChecksSuccess
+				for range 3 {
+					pollMerge(t, poller)
+				}
+				recovered := view()
+				if recovered.AutoMergeHold == nil || recovered.AutoMergeHoldGen <= after.AutoMergeHoldGen {
+					t.Fatal("green sibling rerun did not restart a hold", recovered)
+				}
+				after = recovered
+			}
 			hold := *after.AutoMergeHold
 			seq := eng.LastSeq()
 			now = now.Add(time.Minute)

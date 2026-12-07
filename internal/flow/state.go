@@ -203,15 +203,16 @@ type keptApproval struct {
 }
 
 type Slice struct {
-	AutoMergeHold       *AutoMergeHold `json:"auto_merge_hold,omitempty"`
-	AutoMergeHoldGen    int            `json:"auto_merge_hold_gen,omitempty"`
-	AutoMergeHoldAsk    *Flag          `json:"auto_merge_hold_ask,omitempty"`
-	AutoMergeVeto       *AutoMergeVeto `json:"auto_merge_veto,omitempty"`
-	AutoMergeManualHead string         `json:"auto_merge_manual_head,omitempty"`
-	DroppedBy           string         `json:"dropped_by,omitempty"`
-	DroppedAt           time.Time      `json:"dropped_at,omitzero"`
-	DroppedReason       string         `json:"dropped_reason,omitempty"`
-	PushRepo            string         `json:"push_repo,omitempty"`
+	AutoMergeHold       *AutoMergeHold        `json:"auto_merge_hold,omitempty"`
+	AutoMergeHoldGen    int                   `json:"auto_merge_hold_gen,omitempty"`
+	AutoMergeHoldAsk    *Flag                 `json:"auto_merge_hold_ask,omitempty"`
+	AutoMergeVeto       *AutoMergeVeto        `json:"auto_merge_veto,omitempty"`
+	AutoMergeManualHead string                `json:"auto_merge_manual_head,omitempty"`
+	DroppedPRMerged     *DroppedPRObservation `json:"dropped_pr_merged,omitempty"`
+	DroppedBy           string                `json:"dropped_by,omitempty"`
+	DroppedAt           time.Time             `json:"dropped_at,omitzero"`
+	DroppedReason       string                `json:"dropped_reason,omitempty"`
+	PushRepo            string                `json:"push_repo,omitempty"`
 	CriteriaMetadata
 	CriteriaPRBodySyncedRev int64                 `json:"criteria_pr_body_synced_rev"`
 	PendingCriteriaSync     []PendingCriteriaSync `json:"pending_criteria_sync,omitempty"`

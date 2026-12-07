@@ -135,6 +135,7 @@ export function slotHolders(full: Board, board: Board, stage: 'execute' | 'revie
   let uncounted = 0;
   let hiddenUncounted = false;
   for (const slice of full.slices) {
+    if (slice.status === 'dropped') continue;
     const column = sliceColumn(slice);
     const hidden = !shown.has(slice.id);
     if (stage === 'execute' ? slice.holds_execute : slice.holds_review) {

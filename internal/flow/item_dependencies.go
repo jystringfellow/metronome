@@ -167,6 +167,10 @@ func (s *State) SliceView(id string) Slice {
 		copy := *f
 		sl.AutoMergeHoldAsk = &copy
 	}
+	if sl.DroppedPRMerged != nil {
+		observed := *sl.DroppedPRMerged
+		sl.DroppedPRMerged = &observed
+	}
 	sl.Criteria = slices.Clone(sl.Criteria)
 	sl.CriteriaMetadata = sl.CriteriaMetadata.Clone()
 	sl.PendingCriteriaSync = clonePendingCriteria(sl.PendingCriteriaSync)

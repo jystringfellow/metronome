@@ -12,7 +12,7 @@ type EventData = Partial<CriteriaChange> & {
   summary?: string; trigger?: string; workstream?: string;
   subject?: Subject; flags?: string[]; groups?: string[]; slices?: unknown[]; slice_ids?: string[];
   gate?: Gate; limits?: Record<string, number>; success?: boolean; number?: number;
-  tier?: number; confirmed_tier?: number;
+  tier?: number; confirmed_tier?: number; dropped_slices?: string[];
 };
 export type BoardEvent = { id: string; seq: number; at: string; actor?: string; type: string; data?: EventData };
 export type EventState = {
@@ -86,6 +86,7 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
       case 'release_slot_taken': text = `${name} took a Release slot`; break;
       case 'release_claimed': text = `${data.runner_id} claimed ${name} for release as run ${run}`; break;
       case 'release_reported': text = data.outcome === 'failed' ? `Release of ${name} failed: ${data.reason}` : `${actor} reported release of ${name}: ${data.summary}`; break;
+      case 'item_dropped': text = `${actor} dropped ${name}${data.dropped_slices?.length ? `; dropped slices: ${data.dropped_slices.join(', ')}` : ''}`; break;
       case 'item_done': text = `${name} is done`; break;
       case 'release_done': text = `${actor} ${data.signoff ? 'signed off on' : 'completed'} release for ${name}`; break;
     }
@@ -100,6 +101,7 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
       case 'auto_merge_attempted': text = `${slice} attempted auto-merge${data.approved_by ? ` approved by ${data.approved_by} (${data.approved_kind})` : ''}`; break;
       case 'auto_merge_merged':
       case 'auto_merge_completed': text = `${slice} merged automatically${data.approved_by ? ` approved by ${data.approved_by} (${data.approved_kind})` : ''}`; break;
+      case 'slice_dropped': text = `${actor} dropped ${slice}${data.reason ? `: ${data.reason}` : ''}`; break;
       case 'slice_claimed': if (run && data.runner_id) text = `${data.runner_id} claimed ${slice} as run ${run}`; break;
       case 'slice_parked': text = `${slice} was parked`; break;
       case 'pr_opened': if (data.repo && data.number) text = `${actor} recorded PR ${data.repo}#${data.number} for ${slice}`; break;
@@ -135,12 +137,13 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
     case 'flag_timed_out': if (flag) text = `${flag} timed out`; break;
     case 'heartbeat': if (run) text = data.note ? `${run} checked in: ${data.note}` : `${run} renewed its lease`; break;
     case 'run_closed': if (run) {
-      const reasons = {flagged: 'paused for an ask', submitted: `was submitted${data.branch ? ` on branch ${data.branch}` : ''}`, released: 'was dropped', lease_expired: 'lease expired', proposed: 'proposed a plan', reported: 'reported a release outcome', superseded: 'was superseded'};
+      const reasons = {flagged: 'paused for an ask', submitted: `was submitted${data.branch ? ` on branch ${data.branch}` : ''}`, released: 'was dropped', lease_expired: 'lease expired', proposed: 'proposed a plan', reported: 'reported a release outcome', superseded: 'was superseded', slice_dropped: 'stopped because its slice was dropped'};
       const reason = reasons[data.reason as keyof typeof reasons];
       if (reason) text = `${run} ${reason}`;
     } break;
     case 'publisher_advanced': if (ws && data.publisher) text = `${actor} advanced publisher ${data.publisher} in ${ws}`; break;
   }
+  if (text && ['item_done', 'release_done'].includes(event.type) && data.dropped_slices?.length) text += `; dropped slices: ${data.dropped_slices.join(', ')}`;
   text = text || `${actor} recorded ${event.type.replaceAll('_', ' ')}`;
   return text.length > 140 ? `${text.slice(0, 139)}…` : text;
 }

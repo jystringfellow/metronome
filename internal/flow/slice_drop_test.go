@@ -516,3 +516,170 @@ func TestDropSliceAdoptedPR(t *testing.T) {
 	_, err := h.eng.DropSlice(ctx(), "pat", "", "I2.1", "")
 	wantCode(t, err, flow.CodeConflict)
 }
+
+func TestDropSliceRetainedPRResultAndMergeObservation(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.claim("runner")
+	h.toReview(claim.SliceID)
+	sl := h.slice(claim.SliceID)
+	result := h.ok(h.eng.DropSlice(ctx(), "pat", "drop-with-pr", sl.ID, "Refile"))
+	if len(result.Notes) != 1 || !strings.Contains(result.Notes[0], sl.PR.Repo+"#") || !strings.Contains(result.Notes[0], "recorded as open") || !strings.Contains(result.Notes[0], "can still be merged") {
+		t.Fatal(result)
+	}
+	h.eng = h.reload()
+	retry := h.ok(h.eng.DropSlice(ctx(), "pat", "drop-with-pr", sl.ID, "Refile"))
+	if !retry.Duplicate || !reflect.DeepEqual(result.Notes, retry.Notes) {
+		t.Fatal(retry)
+	}
+	req := flow.DroppedPRObservation{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number}
+	seq := h.eng.LastSeq()
+	for _, actor := range []string{"pat", "outsider", ""} {
+		_, err := h.eng.DroppedPRMerged(ctx(), actor, flow.DroppedPRMergedID(req), req)
+		wantCode(t, err, flow.CodeForbidden)
+	}
+	wrong := req
+	wrong.Number++
+	_, err := h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(wrong), wrong)
+	wantCode(t, err, flow.CodeConflict)
+	if h.eng.LastSeq() != seq {
+		t.Fatal("refused observation wrote events")
+	}
+	observed := h.ok(h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req))
+	wantEventTypes(t, observed, flow.EvFlagRaised)
+	var flag flow.Flag
+	h.eng.View(func(s *flow.State) {
+		for _, f := range s.Flags {
+			if !f.Closed {
+				flag = *f
+			}
+		}
+	})
+	if flag.Subject != (flow.Subject{Kind: flow.SubjectItem, ID: "I1"}) || !strings.Contains(flag.Question, sl.ID) || !strings.Contains(flag.Question, sl.PR.Repo+"#") || flag.Owner != "pat" {
+		t.Fatal(flag)
+	}
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", flag.ID, "Reconciled"))
+	h.eng = h.reload()
+	seq = h.eng.LastSeq()
+	retry = h.ok(h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req))
+	if !retry.Duplicate || h.eng.LastSeq() != seq || h.slice(sl.ID).Status != flow.SliceDropped || h.item("I1").Status != flow.ItemDropped {
+		t.Fatal(retry, h.item("I1"))
+	}
+}
+
+func TestDroppedPRObservationRefusesActiveArchivedAndRunToken(t *testing.T) {
+	h := newHarness(t, nil)
+	h.workstream("example", flow.PartialLimits{})
+	h.backlogIn("example", "EX-1")
+	h.approvedItem("I1", 1)
+	claim := h.claimIn("example")
+	h.toReview(claim.SliceID)
+	sl := h.slice(claim.SliceID)
+	req := flow.DroppedPRObservation{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number}
+	seq := h.eng.LastSeq()
+	_, err := h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req)
+	wantCode(t, err, flow.CodeConflict)
+	_, err = h.eng.DroppedPRMerged(flow.WithRunGrant(ctx(), flow.RunGrant{}), "github", flow.DroppedPRMergedID(req), req)
+	wantCode(t, err, flow.CodeForbidden)
+	if h.eng.LastSeq() != seq {
+		t.Fatal("refusal wrote events")
+	}
+	h.ok(h.eng.DropSlice(ctx(), "pat", "", sl.ID, ""))
+	h.ok(h.eng.ArchiveWorkstream(ctx(), "operator", "", "example"))
+	seq = h.eng.LastSeq()
+	_, err = h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req)
+	wantCode(t, err, flow.CodeConflict)
+	if h.eng.LastSeq() != seq {
+		t.Fatal("archived observation wrote events")
+	}
+}
+
+func TestDroppedPRMergeCrossActorReplay(t *testing.T) {
+	for _, first := range []string{"github", "operator"} {
+		t.Run(first, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			claim := h.claim("runner")
+			h.toReview(claim.SliceID)
+			sl := h.slice(claim.SliceID)
+			h.ok(h.eng.DropSlice(ctx(), "pat", "", sl.ID, ""))
+			req := flow.DroppedPRObservation{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number}
+			key := flow.DroppedPRMergedID(req)
+			original := h.ok(h.eng.DroppedPRMerged(ctx(), first, key, req))
+			h.eng = h.reload()
+			seq := h.eng.LastSeq()
+			for _, actor := range []string{"github", "operator"} {
+				result := h.ok(h.eng.DroppedPRMerged(ctx(), actor, key, req))
+				if !result.Duplicate || !reflect.DeepEqual(result.Events, original.Events) || h.eng.LastSeq() != seq {
+					t.Fatal(result)
+				}
+			}
+			for _, actor := range []string{"pat", "outsider", ""} {
+				_, err := h.eng.DroppedPRMerged(ctx(), actor, key, req)
+				wantCode(t, err, flow.CodeForbidden)
+			}
+			wrong := req
+			wrong.Number++
+			_, err := h.eng.DroppedPRMerged(ctx(), "operator", key, wrong)
+			wantCode(t, err, flow.CodeConflict)
+			if h.eng.LastSeq() != seq {
+				t.Fatal("replay wrote events")
+			}
+			h.eng.View(func(s *flow.State) {
+				if observed := s.Slices[sl.ID].DroppedPRMerged; observed == nil || *observed != req {
+					t.Fatal(observed)
+				}
+			})
+			var view flow.Slice
+			h.eng.View(func(s *flow.State) { view = s.SliceView(sl.ID) })
+			view.DroppedPRMerged.Number++
+			if current := h.slice(sl.ID); *current.DroppedPRMerged != req {
+				t.Fatal("slice view mutated stored observation", current)
+			}
+			h.cfg.CriteriaSyncActor = "poller"
+			h.eng = h.reload()
+			changed := h.ok(h.eng.DroppedPRMerged(ctx(), "poller", key, req))
+			if !changed.Duplicate || h.eng.LastSeq() != seq {
+				t.Fatal(changed)
+			}
+			_, err = h.eng.DroppedPRMerged(ctx(), "github", key, req)
+			wantCode(t, err, flow.CodeForbidden)
+
+		})
+	}
+}
+
+func TestDroppedPRMergeOwnerlessRecovery(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 2)
+	claim := h.claim("runner")
+	h.toReview(claim.SliceID)
+	sl := h.slice(claim.SliceID)
+	h.ok(h.eng.DropSlice(ctx(), "pat", "", sl.ID, ""))
+	h.eng.View(func(s *flow.State) { s.Items["I1"].Owner = "" })
+	req := flow.DroppedPRObservation{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number}
+	seq := h.eng.LastSeq()
+	result, err := h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req)
+	wantCode(t, err, flow.CodeConflict)
+	if len(result.Events) != 0 || h.eng.LastSeq() != seq || !strings.Contains(err.Error(), "item I1 has no owner") || !strings.Contains(err.Error(), sl.PR.Repo+"#") {
+		t.Fatal(result, err)
+	}
+	h.eng.View(func(s *flow.State) {
+		if s.Slices[sl.ID].DroppedPRMerged != nil {
+			t.Fatal("failed observation marked merged")
+		}
+	})
+	h.ok(h.eng.SetOwner(ctx(), "operator", "", "I1", "sam"))
+	result = h.ok(h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req))
+	wantEventTypes(t, result, flow.EvFlagRaised)
+	h.eng.View(func(s *flow.State) {
+		for _, f := range s.Flags {
+			if !f.Closed && f.Subject == (flow.Subject{Kind: flow.SubjectItem, ID: "I1"}) && f.Owner != "sam" {
+				t.Fatal(f)
+			}
+		}
+	})
+}

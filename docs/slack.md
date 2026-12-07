@@ -178,6 +178,8 @@ Other refused clicks get a generic best-effort reply. Health reports `busy` and 
 ### Auto-merge hold notices
 
 `auto_merge_hold` asks are delivered with the PR, hold deadline and board link. Holds require
+recorded green checks on every unmerged sibling; preserved approval during a failed-check rerun cannot
+start a new hold. Holds also require
 current-head required AI reviews, whether approved by a human or delegate. Notices include
 `metronome merge veto I1.1 --reason TEXT` instead of an answer hint; these system asks cannot be
 answered. Authorized signed-in board users can enter a Veto reason in the item dialog. The veto

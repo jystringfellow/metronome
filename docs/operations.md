@@ -85,8 +85,32 @@ Rollback requires restoring a pre-upgrade backup, not just starting an older bin
 Dropped slices retain their PR identity and block dependent siblings until a person changes the plan;
 done item records include the dropped slice IDs rather than implying that their work merged.
 The slice transition is `slice_dropped`; only an item drop publishes `dropped`.
-Retained dropped PRs do not participate in older-first merge holds. Before exposing slice drop,
-runner cancellation and the disposition of retained open PRs must be addressed.
+Retained dropped PRs do not participate in older-first merge holds. The drop route is live on the default
+service. Take a backup, upgrade standby readers to a build that replays both new events, and upgrade all
+runner/dispatcher binaries first. Upgrade the active service **last**: there is no switch, and it starts
+accepting authorized slice drops immediately on startup. Do not let
+an older standby take over after the first drop; rollback across this boundary needs the pre-upgrade backup.
+Older runners without `slice_dropped` stop recognition may keep local commands running and count the close
+as a failure, though the tracker refuses late submits, heartbeats and other mutations. Updated local runners
+stop the command on confirmed closure. Remote polling stops without guaranteeing platform-task cancellation;
+remote drops count toward dispatcher `--max-failures`. Operators must inspect and cancel uncollected tasks separately.
+Dropping neither closes nor merges the retained external PR, nor changes its comments, labels or approvals.
+CLI/API results and MCP confirmation name its recorded open state and warn that it can still be merged;
+the drop operation does not check live GitHub state. Close the PR on GitHub if it should not ship.
+The poller reads that exact retained repository/number even after the item is done or all-dropped. A
+confirmed merge raises one persistent item decide flag naming the slice and PR. The owner must reconcile
+shipped code and any replacement work. The slice view retains `dropped_pr_merged` from event replay.
+Once that merge is recorded, polling stops GitHub reads and observation POSTs for the PR; duplicate
+acknowledgements emit no additional poll note. Authorized operators and the configured poller can replay
+the same observation across observer changes. Retries and restarts do not recreate an answered flag.
+Open and closed-unmerged PRs raise no merge flag; failed, missing or mismatched reads and ownerless work
+produce diagnostics and retry later. This observation never undoes the drop, satisfies prerequisites,
+changes completion accounting or resumes review/rework. Archived workstream write restrictions still apply.
+
+Use `metronome slice drop ID [--reason TEXT]` or confirmed person-only MCP `drop_slice` to drop a slice.
+The board provides read-only audit visibility in the item dialog (actor, timestamp, optional reason and
+dropped IDs on done items) and history/activity. It removes dropped slices from active work and attention,
+but preserves dropped-prerequisite warnings on dependent siblings.
 
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.

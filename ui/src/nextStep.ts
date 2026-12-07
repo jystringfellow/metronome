@@ -34,11 +34,13 @@ export function amendActions(item: Item, actor?: string) {
 }
 
 export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Lookup, now: number, actor?: string): [string, string, (string | false)?, PR?, Ask?] {
+  slices = slices.filter(slice => slice.status !== 'dropped');
+  flags = flags.filter(flag => lookup.slices.get(flag.subject.id)?.status !== 'dropped');
   const id = shellArg(item.id), ws = shellArg(item.workstream), runner = shellArg(item.assignment?.runner || 'NAME');
   const workstream = lookup.workstreams.get(item.workstream);
   const planRun = lookup.openPlans.get(item.id);
   const answerable = flags.find(flag => flag.id !== item.auto_approval?.notice_id && canAnswerAsk(flag));
-  if (item.holds_release && slices.every(slice => slice.status === 'merged')) {
+  if (item.holds_release && slices.length > 0 && slices.every(slice => slice.status === 'merged')) {
     const manual = `metronome release-done ${id}`;
     const wait = item.release_wait;
     const run = lookup.openReleases.get(item.id);
@@ -127,6 +129,8 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
     return [`metronome board --workstream ${ws}`, left <= 0 ? `${run.runner_id}'s lease has expired.` :
       `${run.runner_id} is working on it (lease: ${duration(Math.ceil(left))} left).`];
   }
+  const droppedWait = slices.find(slice => slice.waits_on?.some(id => lookup.slices.get(id)?.status === 'dropped'));
+  if (droppedWait) return ['', `${droppedWait.id} waits on ${droppedWait.waits_on?.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}; a person must decide how to change the plan.`];
   if (!active(item) || item.status === 'shelved') return ['', `This item is ${item.status}.`];
   return ['', 'Waiting for the remaining dependencies or stage capacity.'];
 }

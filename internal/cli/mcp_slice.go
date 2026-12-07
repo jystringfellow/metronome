@@ -16,10 +16,12 @@ type dropSliceInput struct {
 }
 
 type dropSlicePin struct {
-	SliceID string
-	Status  flow.SliceStatus
-	RunID   string
-	Asks    []askWork
+	SliceID  string
+	Status   flow.SliceStatus
+	RunID    string
+	PRRepo   string
+	PRNumber int
+	Asks     []askWork
 }
 
 func prepareDropSlice(ctx context.Context, client api.Client, _ string, input dropSliceInput) (confirmation[dropSlicePin], error) {
@@ -42,12 +44,18 @@ func prepareDropSlice(ctx context.Context, client api.Client, _ string, input dr
 		return confirmation[dropSlicePin]{}, fmt.Errorf("unknown item %s", sl.ItemID)
 	}
 	pin := dropSlicePin{SliceID: sl.ID, Status: sl.Status, RunID: sl.RunID}
+	if sl.PR != nil {
+		pin.PRRepo, pin.PRNumber = sl.PR.Repo, sl.PR.Number
+	}
 	var message strings.Builder
 	fmt.Fprintf(&message, "Drop slice %s: %q?\nItem: %s: %q\nStatus: %s\n", sl.ID, sl.Title, item.ID, item.Title, sl.Status)
 	if pin.RunID == "" {
 		message.WriteString("No open execution run.")
 	} else {
 		fmt.Fprintf(&message, "Execution run to close: %s", pin.RunID)
+	}
+	if note := flow.RetainedPRWarning(sl.ID, sl.PR); note != "" {
+		fmt.Fprintf(&message, "\n%s", note)
 	}
 	for _, flag := range board.Flags {
 		if flag.Closed || flag.Subject != (flow.Subject{Kind: flow.SubjectSlice, ID: sl.ID}) {
@@ -60,7 +68,15 @@ func prepareDropSlice(ctx context.Context, client api.Client, _ string, input dr
 }
 
 func commitDropSlice(ctx context.Context, client api.Client, _ string, pin dropSlicePin, reason, nonce string) (any, error) {
-	return postInboxAction(ctx, client, "/v1/slices/"+url.PathEscape(pin.SliceID)+"/drop", nonce, api.SliceDropRequest{
+	var result flow.Result
+	if err := client.Post(ctx, "/v1/slices/"+url.PathEscape(pin.SliceID)+"/drop", "mcp-confirm:"+nonce, api.SliceDropRequest{
 		Reason: reason, SliceDropPreconditions: flow.SliceDropPreconditions{ExpectedStatus: &pin.Status, ExpectedRun: &pin.RunID},
-	}, "")
+	}, &result); err != nil {
+		return nil, err
+	}
+	output := mcpCommitResult(result)
+	if len(result.Notes) > 0 {
+		output["notes"] = result.Notes
+	}
+	return output, nil
 }
