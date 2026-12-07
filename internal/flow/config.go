@@ -25,6 +25,7 @@ func (l Limits) readyRefillBelow(readyLimit int) int {
 }
 
 type Config struct {
+	WorkstreamCreation  string          `json:"-"`
 	DeclaredWorkstreams map[string]bool `json:"-"`
 	// CriteriaSyncActor is the resolved configured GitHub poller identity only.
 	CriteriaSyncActor  string              `json:"-"`

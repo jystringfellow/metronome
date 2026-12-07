@@ -269,7 +269,7 @@ func TestMCPToolSurface(t *testing.T) {
 				}
 			}
 			slices.Sort(names)
-			want := []string{"ask_human", "drop_work", "get_brief", "get_item", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}
+			want := []string{"ask_human", "drop_work", "get_brief", "get_item", "list_collaborators", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}
 			if !slices.Equal(names, want) {
 				t.Fatalf("tools %v, want %v", names, want)
 			}

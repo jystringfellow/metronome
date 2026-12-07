@@ -113,6 +113,9 @@ type Engine struct {
 }
 
 func NewEngine(ctx context.Context, cfg Config, store Store, clock func() time.Time) (*Engine, error) {
+	if cfg.WorkstreamCreation != "" && cfg.WorkstreamCreation != "anyone" && cfg.WorkstreamCreation != "operators" {
+		return nil, fail(CodeInvalid, "workstream_creation must be anyone or operators")
+	}
 	defaults, err := cfg.WorkstreamDefaults.checked()
 	if err != nil {
 		return nil, err
@@ -311,6 +314,9 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 				return Result{}, errWorkstreamReplay
 			}
 			prior = append(prior, ev)
+		}
+		if !matchCollaboratorReplay(ctx, actor, e.events[i]) {
+			return Result{}, fail(CodeConflict, "request ID was already used by a different operation or actor")
 		}
 		if !matchMemberReplay(ctx, actor, e.events[i]) {
 			if ctx.Value(memberReplayKey{}) == nil {
