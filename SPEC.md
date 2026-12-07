@@ -1219,7 +1219,8 @@ can claim the flow; invalid/missing state leaves it pending. A unique code and o
 RFC 9207 issuer are required. The first valid-state callback gets static HTML with no tokens or codes,
 no-store, no-referrer, nosniff and restrictive CSP; the listener closes before exchange. ID tokens
 are required and nonce-verified even when the API bearer is an access token. Tokens use the existing
-0600 cache and refresh with the active flow's client ID; whoami confirmation precedes saving.
+0600 cache and refresh silently with the cached client ID while it still matches either configured
+CLI client, regardless of the selected fresh-login flow; whoami confirmation precedes saving.
 Configured `offline_access` is preserved on CLI code requests, while board redirects omit it.
 The issuer's public code client needs standard flow, mandatory PKCE S256 and loopback redirect URIs
 on any port. `auth.client_id` must enable the device authorization grant for fallback and manual use.
@@ -1234,12 +1235,17 @@ Callback denial, verification failure, parent cancellation, Ctrl-C or the defaul
 end sign-in and close the listener. Codes, verifier, state, tokens and launcher diagnostics never
 appear in output, errors or browser HTML. Cached refresh is silent and launches nothing.
 
+Invalid server-advertised hint settings also trigger device fallback with a validation reason.
+The device page can still open because no authorization launch was attempted; unsafe authorization
+URLs suppress browser launch. A sign-in deadline reports that sign-in timed out.
+
 Optional instance-file-only `auth.idp_hint` is forwarded by CLI code and board redirect sign-in,
 including silent redirects. Keycloak issuer paths ending `/realms/<realm>` default to `kc_idp_hint`;
 other issuers require `auth.idp_hint_param` (for example `domain_hint`). Hints cannot be blank or
 contain controls; parameter names must be valid query names, require a hint and cannot be OAuth-owned
 (`response_type`, `response_mode`, `client_id`, `redirect_uri`, `scope`, `state`, `nonce`,
-`code_challenge`, `code_challenge_method`, `prompt`, `code_verifier`, `client_secret`). No hint is sent
+`code_challenge`, `code_challenge_method`, `prompt`, `code_verifier`, `client_secret`,
+`request`, `request_uri`, `id_token_hint`, `login_hint`, `claims`). No hint is sent
 when unset; configured hints and resolved names are advertised publicly in `/v1/auth/config`.
 
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file

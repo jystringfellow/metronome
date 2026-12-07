@@ -47,8 +47,6 @@ func testLoginLauncher(t *testing.T, mode string) {
 	issuer := oidctest.New(t)
 	cfg := api.AuthConfig{Issuer: issuer.URL, ClientID: "device-cli", CLISignIn: "code", CLICodeClientID: "code-cli", CLIToken: "access_token", Scopes: []string{"openid"}}
 	if mode == "unsafe URL" {
-		// SecureURL permits loopback HTTP; opensInBrowser additionally refuses it for an HTTPS issuer.
-		// A discovery fixture cannot change issuer identity, so use a malformed endpoint query instead.
 		issuer.Discovery = func(m map[string]any) { m["authorization_endpoint"] = issuer.URL + "/authorize?bad=%zz" }
 	}
 	issuer.Token = func(form url.Values) map[string]any {
@@ -99,7 +97,6 @@ exit 19
 			target = uri
 			err := opener(uri)
 			if mode == "interrupt" && err == nil {
-				// Wait for the fixture's nonzero launcher to run, then send a real Ctrl-C only to this subprocess.
 				browserResult(t, marker)
 				process, e := os.FindProcess(os.Getpid())
 				if e != nil {
@@ -118,6 +115,13 @@ exit 19
 	if async {
 		if code != 1 || !strings.Contains(errOut.String(), "Waiting for browser sign-in") || !strings.Contains(errOut.String(), "--no-browser") || strings.Contains(errOut.String(), "Using device sign-in") {
 			t.Fatalf("async exit contract: %d %s", code, errOut.String())
+		}
+		if mode == "async exit" && !strings.Contains(errOut.String(), "sign-in timed out") {
+			t.Fatal(errOut.String())
+		}
+		files, err := filepath.Glob(filepath.Join(deps.ConfigDir, "metronome", "credentials", "*.json"))
+		if err != nil || len(files) != 0 {
+			t.Fatal("asynchronous launch failure cached credentials")
 		}
 		if got := browserResult(t, marker); got != "done" {
 			t.Fatal("launcher fixture did not run")
@@ -145,13 +149,18 @@ exit 19
 }
 
 func TestLoginHelp(t *testing.T) {
-	var out bytes.Buffer
-	if code := RunWithDeps(t.Context(), []string{"login", "--help"}, &out, &out, Deps{}); code != 0 {
-		t.Fatalf("help: %d %s", code, out.String())
-	}
-	for _, phrase := range []string{"--no-browser", "PKCE S256", "cli_code_client_id", "idp_hint", "five-minute", "nonzero exit", "device authorization"} {
-		if !strings.Contains(out.String(), phrase) {
-			t.Errorf("missing help: %s", phrase)
-		}
+	for _, flag := range []string{"--help", "-h", "-help"} {
+		t.Run(flag, func(t *testing.T) {
+			var out bytes.Buffer
+			deps := Deps{OpenBrowser: func(string) error { t.Error("help opened browser"); return nil }, ListenLoopback: func() (net.Listener, error) { t.Error("help bound listener"); return nil, nil }}
+			if code := RunWithDeps(t.Context(), []string{"login", flag}, &out, &out, deps); code != 0 || out.String() != loginHelp {
+				t.Fatalf("help: %d %s", code, out.String())
+			}
+			for _, phrase := range []string{"--no-browser", "PKCE S256", "cli_code_client_id", "idp_hint", "five-minute", "nonzero exit", "device authorization"} {
+				if !strings.Contains(out.String(), phrase) {
+					t.Errorf("missing help: %s", phrase)
+				}
+			}
+		})
 	}
 }

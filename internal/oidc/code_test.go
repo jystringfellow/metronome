@@ -3,6 +3,7 @@ package oidc_test
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"maps"
 	"net/url"
 	"slices"
@@ -209,7 +210,7 @@ func TestAuthorizeURLCLIAndHints(t *testing.T) {
 			}
 		}
 	}
-	for _, param := range []string{"response_type", "response_mode", "client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "prompt", "code_verifier", "client_secret", "STATE", "bad&name"} {
+	for _, param := range []string{"response_type", "response_mode", "client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "prompt", "code_verifier", "client_secret", "STATE", "bad&name", "request", "REQUEST", "request_uri", "REQUEST_URI", "id_token_hint", "ID_TOKEN_HINT", "login_hint", "LOGIN_HINT", "claims", "CLAIMS"} {
 		if _, err := oidc.ResolveIDPHintParam("https://issuer.example.com", "example", param); err == nil {
 			t.Errorf("accepted reserved or invalid param %s", param)
 		}
@@ -221,5 +222,16 @@ func TestAuthorizeURLCLIAndHints(t *testing.T) {
 		if oidc.IsKeycloakIssuer(issuer) {
 			t.Errorf("misidentified Keycloak issuer %s", issuer)
 		}
+	}
+}
+
+func TestAuthorizeURLEndpointErrors(t *testing.T) {
+	for _, endpoint := range []string{"", "https://issuer.example.com/authorize?bad=%zz", "https://issuer.example.com/authorize?bad=one;two", "ftp://issuer.example.com/authorize"} {
+		if _, err := oidc.AuthorizeURL(oidc.Discovery{Authorization: endpoint}, oidc.AuthorizeRequest{}); !errors.Is(err, oidc.ErrAuthorizationEndpoint) {
+			t.Fatalf("endpoint error = %v", err)
+		}
+	}
+	if _, err := oidc.AuthorizeURL(oidc.Discovery{Issuer: "https://issuer.example.com", Authorization: "https://issuer.example.com/authorize"}, oidc.AuthorizeRequest{IDPHint: "example", IDPHintParam: "state"}); err == nil || errors.Is(err, oidc.ErrAuthorizationEndpoint) {
+		t.Fatalf("hint error = %v", err)
 	}
 }

@@ -254,7 +254,7 @@ func (c *credentials) token(ctx context.Context, server string) (string, error) 
 func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 	ctx, stop := loginSignalContext(ctx)
 	defer stop()
-	if !logout && (slices.Contains(args, "--help") || slices.Contains(args, "-h")) {
+	if !logout && (slices.Contains(args, "--help") || slices.Contains(args, "-h") || slices.Contains(args, "-help")) {
 		fmt.Fprint(a.out, loginHelp)
 		return nil
 	}
@@ -338,9 +338,10 @@ func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 		activeClient = cfg.CLICodeClientID
 	}
 	token := cachedToken{Server: serverKey(*server), Issuer: cfg.Issuer, Client: activeClient, Endpoint: d.Token, Kind: cfg.CLIToken}
-	if err == nil && existing.Issuer == token.Issuer && existing.Client == token.Client && existing.Refresh != "" && d.Token != "" {
-		token.Refresh = existing.Refresh
-		refreshed, refreshErr := c.refresh(ctx, token)
+	if err == nil && existing.Issuer == token.Issuer && (existing.Client == cfg.ClientID || cfg.CLICodeClientID != "" && existing.Client == cfg.CLICodeClientID) && existing.Refresh != "" && d.Token != "" {
+		candidate := token
+		candidate.Client, candidate.Refresh = existing.Client, existing.Refresh
+		refreshed, refreshErr := c.refresh(ctx, candidate)
 		if refreshErr == nil {
 			token = refreshed
 		} else {

@@ -7,7 +7,6 @@ import (
 	"unicode"
 )
 
-// IsKeycloakIssuer recognizes the realm suffix used by Keycloak issuer URLs.
 func IsKeycloakIssuer(issuer string) bool {
 	u, err := url.Parse(issuer)
 	if err != nil || !ValidIssuer(issuer) {
@@ -17,8 +16,6 @@ func IsKeycloakIssuer(issuer string) bool {
 	return len(parts) >= 3 && parts[len(parts)-2] == "realms" && parts[len(parts)-1] != ""
 }
 
-// ResolveIDPHintParam validates optional hint configuration and resolves the issuer default.
-// Diagnostics deliberately omit configuration values.
 func ResolveIDPHintParam(issuer, hint, param string) (string, error) {
 	if hint == "" {
 		if param != "" {
@@ -41,7 +38,7 @@ func ResolveIDPHintParam(issuer, hint, param string) (string, error) {
 		return "", errors.New("auth idp_hint_param must be a query parameter name")
 	}
 	switch strings.ToLower(param) {
-	case "response_type", "response_mode", "client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "prompt", "code_verifier", "client_secret":
+	case "response_type", "response_mode", "client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "prompt", "code_verifier", "client_secret", "request", "request_uri", "id_token_hint", "login_hint", "claims":
 		return "", errors.New("auth idp_hint_param must not be a reserved OAuth parameter")
 	}
 	return param, nil

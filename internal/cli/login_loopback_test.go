@@ -44,12 +44,30 @@ func loginServer(t *testing.T, cfg api.AuthConfig) string {
 }
 
 func TestLoginLoopback(t *testing.T) {
-	for _, mode := range []string{"success", "ignored requests", "duplicate callbacks", "wrong nonce", "missing nonce", "missing ID token", "denied", "unknown error", "issuer mismatch", "duplicate issuer", "duplicate code", "code and error", "missing code", "timeout", "cancellation"} {
+	for _, mode := range []string{"success", "default listener", "no hint", "missing issuer", "Keycloak hint", "ignored requests", "duplicate callbacks", "wrong nonce", "missing nonce", "missing ID token", "denied", "unknown error", "issuer mismatch", "duplicate issuer", "duplicate code", "code and error", "missing code", "timeout", "cancellation"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			issuer := oidctest.New(t)
+			if mode == "Keycloak hint" {
+				upstream := issuer.URL
+				adapter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/realms/acme/.well-known/openid-configuration" {
+						_ = json.NewEncoder(w).Encode(map[string]any{"issuer": issuer.URL, "authorization_endpoint": upstream + "/authorize", "token_endpoint": upstream + "/token", "jwks_uri": upstream + "/keys"})
+						return
+					}
+					w.WriteHeader(404)
+				}))
+				t.Cleanup(adapter.Close)
+				issuer.URL = adapter.URL + "/realms/acme"
+			}
 			cfg := api.AuthConfig{Issuer: issuer.URL, ClientID: "device-cli", CLICodeClientID: "code-cli", CLISignIn: "code", CLIToken: "access_token", Scopes: []string{"openid", "offline_access"}, IDPHint: "example", IDPHintParam: "domain_hint"}
+			if mode == "Keycloak hint" {
+				cfg.IDPHintParam = ""
+			}
+			if mode == "no hint" {
+				cfg.IDPHint, cfg.IDPHintParam = "", ""
+			}
 			server := loginServer(t, cfg)
 			authorization := make(chan url.Values, 1)
 			var exchanges, refreshes atomic.Int32
@@ -98,11 +116,25 @@ func TestLoginLoopback(t *testing.T) {
 						return err
 					}
 					q := u.Query()
-					if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || q.Get("client_id") != "code-cli" || q.Get("scope") != "openid offline_access" || q.Get("domain_hint") != "example" || len(q.Get("state")) != 43 || len(q.Get("nonce")) != 43 {
+					if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || q.Get("client_id") != "code-cli" || q.Get("scope") != "openid offline_access" || len(q.Get("state")) != 43 || len(q.Get("nonce")) != 43 {
 						t.Error("invalid authorization request")
+					}
+					hintParam := "domain_hint"
+					if mode == "Keycloak hint" {
+						hintParam = "kc_idp_hint"
+					}
+					if q.Get(hintParam) != cfg.IDPHint || mode == "no hint" && (q.Has("domain_hint") || q.Has("kc_idp_hint")) {
+						t.Error("hint not forwarded")
 					}
 					secrets = append(secrets, target, q.Get("state"), q.Get("nonce"), q.Get("code_challenge"))
 					redirect := q.Get("redirect_uri")
+					if mode == "default listener" {
+						u, e := url.Parse(redirect)
+						if e != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Port() == "0" || u.Path != "/callback" {
+							t.Fatal("invalid default listener")
+						}
+						address = u.Host
+					}
 					if redirect != "http://"+address+"/callback" {
 						t.Error("incorrect loopback redirect")
 					}
@@ -155,6 +187,8 @@ func TestLoginLoopback(t *testing.T) {
 					authorization <- q
 					callback := url.Values{"state": {q.Get("state")}, "code": {"code-sentinel"}, "iss": {issuer.URL}}
 					switch mode {
+					case "missing issuer":
+						delete(callback, "iss")
 					case "denied":
 						delete(callback, "code")
 						callback.Set("error", "access_denied")
@@ -182,14 +216,19 @@ func TestLoginLoopback(t *testing.T) {
 					return nil
 				},
 			}
-			// Success uses a longer deadline so race instrumentation cannot consume the timeout.
+			if mode == "default listener" {
+				deps.ListenLoopback = nil
+			}
 			if mode != "timeout" {
 				deps.LoginTimeout = 5 * time.Second
 			}
 			code := cli.RunWithDeps(ctx, []string{"login", "--server", server}, &out, &errOut, deps)
-			success := mode == "success" || mode == "ignored requests" || mode == "duplicate callbacks"
+			success := mode == "success" || mode == "default listener" || mode == "no hint" || mode == "missing issuer" || mode == "Keycloak hint" || mode == "ignored requests" || mode == "duplicate callbacks"
 			if (code == 0) != success {
 				t.Fatalf("exit=%d stderr=%s", code, errOut.String())
+			}
+			if mode == "timeout" && !strings.Contains(errOut.String(), "sign-in timed out") {
+				t.Fatal(errOut.String())
 			}
 			if launches != 1 || !strings.Contains(errOut.String(), "Ctrl-C") || strings.Contains(errOut.String(), "Using device") {
 				t.Fatal("incorrect launch/wait behavior")
@@ -233,7 +272,11 @@ func TestLoginLoopback(t *testing.T) {
 			}
 			out.Reset()
 			errOut.Reset()
-			if code := cli.RunWithDeps(ctx, []string{"login", "--server", server}, &out, &errOut, deps); code != 0 || launches != 1 || refreshes.Load() != 1 || errOut.Len() != 0 {
+			refreshArgs := []string{"login", "--server", server}
+			if mode == "success" {
+				refreshArgs = append(refreshArgs, "--no-browser")
+			}
+			if code := cli.RunWithDeps(ctx, refreshArgs, &out, &errOut, deps); code != 0 || launches != 1 || refreshes.Load() != 1 || errOut.Len() != 0 {
 				t.Fatalf("cached refresh failed: %s", errOut.String())
 			}
 		})
@@ -241,11 +284,15 @@ func TestLoginLoopback(t *testing.T) {
 }
 
 func TestLoginDeviceFallback(t *testing.T) {
-	for _, mode := range []string{"older server", "device server", "missing code client", "missing authorization endpoint", "listener failure", "launch failure", "no browser"} {
+	for _, mode := range []string{"older server", "device server", "missing code client", "missing authorization endpoint", "listener failure", "launch failure", "reserved hint", "missing hint parameter", "wildcard listener", "no browser"} {
 		t.Run(mode, func(t *testing.T) {
 			issuer := oidctest.New(t)
 			cfg := api.AuthConfig{Issuer: issuer.URL, ClientID: "device-cli", CLICodeClientID: "code-cli", CLISignIn: "code", CLIToken: "access_token", Scopes: []string{"openid"}}
 			switch mode {
+			case "reserved hint":
+				cfg.IDPHint, cfg.IDPHintParam = "hint-secret", "request_uri"
+			case "missing hint parameter":
+				cfg.IDPHint = "hint-secret"
 			case "older server":
 				cfg.CLISignIn = ""
 				cfg.CLICodeClientID = ""
@@ -261,19 +308,31 @@ func TestLoginDeviceFallback(t *testing.T) {
 				if form.Get("client_id") != "device-cli" || form.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" {
 					t.Error("fallback used wrong flow/client")
 				}
-				return map[string]any{"access_token": "access-sentinel", "expires_in": 3600}
+				return map[string]any{"access_token": "access-sentinel", "refresh_token": "refresh-sentinel", "expires_in": 3600}
 			}
 			server := loginServer(t, cfg)
 			launches, listens := 0, 0
+			var address string
 			deps := cli.Deps{Getenv: func(string) string { return "" }, ConfigDir: t.TempDir(), Wait: func(context.Context, time.Duration) error { return nil },
 				ListenLoopback: func() (net.Listener, error) {
 					listens++
 					if mode == "listener failure" {
 						return nil, errors.New("listener-secret")
 					}
-					return net.Listen("tcp4", "127.0.0.1:0")
+					bind := "127.0.0.1:0"
+					if mode == "wildcard listener" {
+						bind = "0.0.0.0:0"
+					}
+					l, err := net.Listen("tcp4", bind)
+					if err == nil {
+						address = l.Addr().String()
+					}
+					return l, err
 				},
-				OpenBrowser: func(string) error {
+				OpenBrowser: func(target string) error {
+					if (mode == "reserved hint" || mode == "missing hint parameter") && target != issuer.URL+"/verify" {
+						t.Error("expected only device page launch")
+					}
 					launches++
 					if mode == "launch failure" {
 						return errors.New("launcher-secret")
@@ -303,6 +362,19 @@ func TestLoginDeviceFallback(t *testing.T) {
 			} else if strings.Count(errOut.String(), "Using device sign-in:") != 1 {
 				t.Fatal("missing one-line fallback reason")
 			}
+			if mode == "reserved hint" && !strings.Contains(errOut.String(), "reserved OAuth parameter") {
+				t.Fatal(errOut.String())
+			}
+			if mode == "missing hint parameter" && !strings.Contains(errOut.String(), "requires idp_hint_param") {
+				t.Fatal(errOut.String())
+			}
+			if address != "" {
+				conn, err := net.DialTimeout("tcp4", address, time.Second)
+				if err == nil {
+					conn.Close()
+					t.Fatal("fallback listener survived")
+				}
+			}
 			if strings.Contains(out.String()+errOut.String(), "secret") {
 				t.Fatal("leaked fallback diagnostics")
 			}
@@ -317,6 +389,23 @@ func TestLoginDeviceFallback(t *testing.T) {
 			_ = json.Unmarshal(data, &cached)
 			if cached.Client != "device-cli" {
 				t.Fatal("cache did not reset to device client")
+			}
+			out.Reset()
+			errOut.Reset()
+			deps.ListenLoopback = func() (net.Listener, error) {
+				t.Error("refresh bound listener")
+				return nil, errors.New("unexpected listener")
+			}
+			deps.OpenBrowser = func(string) error { t.Error("refresh launched browser"); return nil }
+			issuer.Device = func(url.Values) map[string]any { t.Error("refresh started device grant"); return nil }
+			issuer.Token = func(form url.Values) map[string]any {
+				if form.Get("grant_type") != "refresh_token" || form.Get("client_id") != "device-cli" {
+					t.Error("wrong cached refresh client/flow")
+				}
+				return map[string]any{"access_token": "refreshed-sentinel", "expires_in": 3600}
+			}
+			if code := cli.RunWithDeps(t.Context(), []string{"login", "--server", server}, &out, &errOut, deps); code != 0 || errOut.Len() != 0 {
+				t.Fatalf("device cache refresh: %d %s", code, errOut.String())
 			}
 		})
 	}

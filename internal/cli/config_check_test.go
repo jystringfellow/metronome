@@ -721,9 +721,13 @@ func TestConfigCheckCLISignInParity(t *testing.T) {
 		{`"idp_hint_param":"domain_hint"`, "idp_hint_param"},
 		{`"idp_hint":"example","idp_hint_param":"state"`, "idp_hint_param"},
 		{`"idp_hint":"example"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"request"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"request_uri"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"id_token_hint"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"login_hint"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"claims"`, "idp_hint_param"},
 	} {
 		t.Run(tc.fields, func(t *testing.T) {
-			// Later fields override client_id in this JSON fixture, as encoding/json specifies.
 			path := writeCheckFile(t, checkFixture(`"auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email","client_id":"device-cli",`+tc.fields+`}`))
 			if code, out, diag := checkRun(t, path); code == 0 || !strings.Contains(out+diag, "auth."+tc.field) {
 				t.Fatalf("check=%d %s %s", code, out, diag)

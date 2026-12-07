@@ -257,10 +257,13 @@ for chart checks and image upgrades.
   Use a public standard-flow client with PKCE S256 required and loopback redirects on any port;
   enable the device authorization grant on `client_id` for fallback and `--no-browser`.
   `idp_hint` and `idp_hint_param` are also instance-file only. Hints cannot be blank or contain
-  controls; parameter names must be non-reserved query names and require a hint. Keycloak issuer
-  paths ending `/realms/<realm>` default to `kc_idp_hint`; other issuers require an explicit name
+  controls; parameter names must be non-reserved query names and require a hint. Reserved names
+  include OAuth/OIDC controls such as `request`, `request_uri`, `id_token_hint`, `login_hint` and `claims`.
+  Keycloak issuer paths ending `/realms/<realm>` default to `kc_idp_hint`; other issuers require an explicit name
   such as `domain_hint`. Both CLI code flow and board redirects forward the hint when set.
   `/v1/auth/config` exposes CLI flow, effective code client and resolved hints, but no board client.
+  Cached login refresh uses either configured CLI client regardless of the fresh-login flow.
+  Invalid server hint settings permit device-page launch on fallback; unsafe authorization URLs do not.
   See [CLI sign-in](authentication.md) for fallback triggers, launch boundaries and client setup.
   `board_origin` enables board sign-in and
   requires `client_id` unless `board_client_id` is set. It must be the exact external HTTPS origin (HTTP only on loopback), with a

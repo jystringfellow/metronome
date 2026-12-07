@@ -32,13 +32,13 @@ flow enabled, PKCE S256 required, and http://127.0.0.1:<any-port>/callback redir
 Keep device authorization enabled on auth.client_id for --no-browser and fallback.
 Existing servers default to device flow. Fallback prints one reason when the server
 omits code settings, selects device flow, lacks a usable authorization endpoint,
-cannot bind loopback, or browser launch fails synchronously (unsupported OS, Linux
+cannot bind loopback, has invalid hint settings, or browser launch fails synchronously (unsupported OS, Linux
 without a graphical display, missing launcher, unsafe URL, or launcher start error).
 A failed launch is not retried during fallback. Once macOS open / Linux xdg-open
 starts, a later nonzero exit cannot trigger fallback: sign-in waits for the callback,
 Ctrl-C or a five-minute timeout. The waiting hint withholds the authorization URL.
 Callbacks require state and an ID token with the expected nonce; tokens use the
-existing private cache and refresh with the active flow's client ID.
+existing private cache and refresh with the cached client while it remains configured.
 auth.idp_hint forwards kc_idp_hint for Keycloak /realms/<realm> issuers; other issuers
 require auth.idp_hint_param (for example domain_hint). No hint is sent when unset.
 Configured offline_access is preserved for CLI code flow, omitted for board requests.
@@ -48,8 +48,6 @@ func loginSignalContext(parent context.Context) (context.Context, context.Cancel
 	return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 }
 
-// loopbackLogin returns a safe fallback reason only before browser launch succeeds.
-// Once launched, denial, cancellation and verification failures end this sign-in.
 func (a *app) loopbackLogin(parent context.Context, cfg api.AuthConfig, d oidc.Discovery) (oidc.Tokens, string, bool, error) {
 	var empty oidc.Tokens
 	ctx, cancel := context.WithTimeout(parent, a.loginTimeout)
@@ -74,7 +72,14 @@ func (a *app) loopbackLogin(parent context.Context, cfg api.AuthConfig, d oidc.D
 		Challenge: oidc.PKCEChallenge(verifier), Scopes: cfg.Scopes, AllowOfflineAccess: true,
 		IDPHint: cfg.IDPHint, IDPHintParam: cfg.IDPHintParam,
 	})
-	if err != nil || !opensInBrowser(target, cfg.Issuer) {
+	if err != nil {
+		listener.Close()
+		if errors.Is(err, oidc.ErrAuthorizationEndpoint) {
+			return empty, "issuer has no safe browser authorization URL", true, nil
+		}
+		return empty, "could not construct browser authorization request: " + err.Error(), false, nil
+	}
+	if !opensInBrowser(target, cfg.Issuer) {
 		listener.Close()
 		return empty, "issuer has no safe browser authorization URL", true, nil
 	}
@@ -153,11 +158,10 @@ func (a *app) loopbackLogin(parent context.Context, cfg api.AuthConfig, d oidc.D
 	select {
 	case cb = <-result:
 	case <-ctx.Done():
-		return empty, "", false, ctx.Err()
+		return empty, "", false, loginContextError(ctx.Err())
 	case <-done:
 		return empty, "", false, errors.New("sign-in listener stopped")
 	}
-	// Stop accepting requests before redeeming the single claimed callback.
 	shutdown()
 	if cb.err != nil {
 		return empty, "", false, cb.err
@@ -165,7 +169,7 @@ func (a *app) loopbackLogin(parent context.Context, cfg api.AuthConfig, d oidc.D
 	tokens, err := oidc.ExchangeAuthCode(ctx, d.Token, cfg.CLICodeClientID, cb.code, redirect, verifier)
 	a.credentials.rememberTokens(tokens)
 	if err != nil {
-		return empty, "", false, err
+		return empty, "", false, loginContextError(err)
 	}
 	if tokens.ID == "" {
 		return empty, "", false, errors.New("issuer returned no ID token")
@@ -175,4 +179,11 @@ func (a *app) loopbackLogin(parent context.Context, cfg api.AuthConfig, d oidc.D
 		return empty, "", false, errors.New("sign-in ID token verification failed")
 	}
 	return tokens, "", false, nil
+}
+
+func loginContextError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("sign-in timed out: %w", err)
+	}
+	return err
 }

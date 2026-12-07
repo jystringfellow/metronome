@@ -56,14 +56,18 @@ cannot trigger fallback: the CLI prints a secret-free waiting hint mentioning Ct
 `--no-browser`, **without the authorization URL**, then waits for the callback, cancellation or
 timeout. Consent denial and ID-token verification errors end sign-in rather than falling back.
 
+Invalid server-advertised hint settings also trigger device fallback with a validation reason.
+The device page can still open because no authorization launch was attempted; unsafe authorization
+URLs suppress browser launch. A sign-in deadline reports that sign-in timed out.
+
 Optionally set instance-file `auth.idp_hint` to select an upstream identity provider for both
 CLI code sign-in and board redirect sign-in (interactive and silent). Issuer paths ending in
 `/realms/<realm>` (including `/auth/realms/<realm>`) default to `kc_idp_hint`. Other issuers
 require `auth.idp_hint_param`, such as `domain_hint`; Keycloak can also override the name.
 Hints must not be blank or contain controls. A parameter without a hint, an invalid query parameter
 name, or an OAuth-owned name (`response_type`, `response_mode`, `client_id`, `redirect_uri`, `scope`,
-`state`, `nonce`, `code_challenge`, `code_challenge_method`, `prompt`, `code_verifier`, `client_secret`)
-is rejected. With no hint, nothing is sent. Configured hints and their resolved parameter name
+`state`, `nonce`, `code_challenge`, `code_challenge_method`, `prompt`, `code_verifier`, `client_secret`,
+`request`, `request_uri`, `id_token_hint`, `login_hint`, `claims`) is rejected. With no hint, nothing is sent. Configured hints and their resolved parameter name
 are public in `/v1/auth/config`; do not put secrets in them.
 
 An optional actor domain strips a matching `@domain` suffix (case-insensitive), refusing other domains.
@@ -105,8 +109,9 @@ result data. Actor, issuer and subject remain visible to readers of the feed. Se
 [proposal audit visibility](proposals.md#audit-events) for where confirmed answers can still appear.
 
 The CLI stores tokens per server in `metronome/credentials` under the user's configuration directory,
-with mode 0600. It refreshes them near expiry; if refresh fails, run `login` again. `logout` deletes the
-local cache but does not revoke tokens at the provider. For CI, supply a bearer in `METRONOME_TOKEN`
+with mode 0600. Login silently refreshes with the cached client ID while it still matches either
+configured CLI client, even after device fallback or when selecting `--no-browser`. Other CLI commands
+refresh near expiry; if refresh fails, run `login` again. `logout` deletes the local cache but does not revoke tokens at the provider. For CI, supply a bearer in `METRONOME_TOKEN`
 instead; it takes precedence over the cache. Use HTTPS (HTTP is only accepted on loopback).
 
 Behind an ingress that already signs users in, let bearer requests through to Metronome unchanged, or
