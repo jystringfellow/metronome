@@ -79,6 +79,9 @@ func NormalisePRs(refs []string) ([]string, error) {
 
 func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoption) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		a.Repo = d.s.CanonicalRepo(a.Repo)
+		a.HeadRepo = d.s.CanonicalRepo(a.HeadRepo)
+
 		name := a.Workstream
 		if it := d.s.Items[a.ItemID]; it != nil {
 			name = it.Workstream
@@ -100,7 +103,7 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 			return fail(CodeInvalid, "%s has missing or invalid head repository", ref)
 		}
 		if !strings.EqualFold(a.HeadRepo, a.Repo) {
-			fork := d.cfg.Forks[strings.ToLower(a.Repo)]
+			fork := d.s.CanonicalRepo(d.cfg.Forks[strings.ToLower(a.Repo)])
 			if fork == "" {
 				return fail(CodeInvalid, "%s comes from a fork (%s); runners cannot push to it, so Metronome does not adopt it", ref, a.HeadRepo)
 			}
@@ -123,13 +126,13 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 				return fail(CodeConflict, "branch %s of %s is already followed by slice %s", a.Branch, a.Repo, sl.ID)
 			}
 		}
-		p := prAdopted{Workstream: a.Workstream, ItemID: a.ItemID, Repo: strings.ToLower(a.Repo), Number: a.Number, Branch: a.Branch, HeadSHA: a.HeadSHA, Author: a.Author, Criteria: []string{}, Approvers: []string{}}
-		p.HeadRepo = strings.ToLower(a.HeadRepo)
+		p := prAdopted{Workstream: a.Workstream, ItemID: a.ItemID, Repo: d.s.CanonicalRepo(strings.ToLower(a.Repo)), Number: a.Number, Branch: a.Branch, HeadSHA: a.HeadSHA, Author: a.Author, Criteria: []string{}, Approvers: []string{}}
+		p.HeadRepo = d.s.CanonicalRepo(strings.ToLower(a.HeadRepo))
 		if a.ItemID == "" {
 			if p.Workstream == "" {
 				p.Workstream = DefaultWorkstream
 			}
-			p.Ref, p.Title, p.Intent, p.Owner, p.SliceTitle = ref, a.Title, a.Intent, a.Author, a.Title
+			p.Ref, p.Title, p.Intent, p.Owner, p.SliceTitle = d.s.canonicalRef(ref), a.Title, a.Intent, a.Author, a.Title
 			if a.Criteria != nil {
 				p.Criteria = a.Criteria
 			}

@@ -65,6 +65,16 @@ func (obs PRRouteObservation) end() prEnded {
 
 func (e *Engine) ObservePRRoutes(ctx context.Context, actor string, observations []PRRouteObservation) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		observations = slices.Clone(observations)
+		for i := range observations {
+			observations[i].PR = d.s.canonicalLowerRef(observations[i].PR)
+			if observations[i].Routed != nil {
+				route := *observations[i].Routed
+				route.PR = d.s.canonicalLowerRef(route.PR)
+				observations[i].Routed = &route
+			}
+		}
+
 		if len(observations) < 1 || len(observations) > 100 {
 			return fail(CodeInvalid, "record requires 1 to 100 PR route observations")
 		}

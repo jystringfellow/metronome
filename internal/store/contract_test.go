@@ -74,6 +74,7 @@ func TestContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Run("append", func(t *testing.T) { contractAppend(t, factory) })
 			t.Run("replay", func(t *testing.T) { contractReplay(t, factory) })
+			t.Run("repo-rename-replay", func(t *testing.T) { contractRepoRenameReplay(t, factory) })
 			t.Run("collaborator-replay", func(t *testing.T) { contractCollaboratorReplay(t, factory) })
 			t.Run("loop-replay", func(t *testing.T) { contractLoopReplay(t, factory) })
 			t.Run("criteria-replay", func(t *testing.T) { contractCriteriaReplay(t, factory) })
@@ -156,6 +157,10 @@ type loopPolicy struct{}
 func (loopPolicy) ValidateLoop(_, _, _, _ string, _ map[string]string) error { return nil }
 
 func (loopPolicy) SourceTarget(_, _, command string, params map[string]string) (string, string, error) {
+	if command == "rename-pair" {
+		target := "github " + params["repo"] + " instance=hosted"
+		return target, target + " project=acme/3", nil
+	}
 	if command == "pair" {
 		target := "github acme/" + params["project"] + " instance=hosted"
 		return target, target + " project=acme/3", nil
@@ -691,4 +696,92 @@ func contractCollaboratorReplay(t *testing.T, factory storeFactory) {
 			t.Fatal("removal lost")
 		}
 	})
+}
+
+func contractRepoRenameReplay(t *testing.T, factory storeFactory) {
+	ctx := t.Context()
+	storage, reopen := factory(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	cfg.Loops = loopPolicy{}
+	open := func() *flow.Engine {
+		t.Helper()
+		eng, err := flow.NewEngine(ctx, cfg, storage, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return eng
+	}
+	must := func(r flow.Result, err error) flow.Result {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	eng := open()
+	must(eng.AddSource(ctx, "operator", "", "default", flow.SourceSpec{Name: "issues", Command: "rename-pair", Every: "1m", Params: map[string]string{"repo": "old/app"}}))
+	must(eng.IntakeSource(ctx, "pat", "", "default", "issues", []flow.BacklogItem{
+		{Ref: "old/app#1", Title: "Export", Owner: "pat"},
+		{Ref: "old/app#2", Title: "Guide", Owner: "pat", After: []string{"old/app#1"}},
+	}))
+	adoption := flow.Adoption{Repo: "old/app", HeadRepo: "old/app", Number: 7, Branch: "feature", HeadSHA: "abc", Author: "pat", Title: "Existing PR"}
+	must(eng.AdoptPR(ctx, "github", "", adoption))
+	must(eng.ChecksCompleted(ctx, "github", "", "I3.1", "abc", true))
+	var gen int
+	eng.View(func(s *flow.State) { gen = s.Slices["I3.1"].ReviewHoldGen })
+	must(eng.RecordReviewHold(ctx, "github", "", flow.RecordReviewHoldRequest{ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: "I3.1", Repo: "old/app", Number: 7, Head: "abc", Gen: gen}, Kind: flow.ReviewHoldUnknown, Reason: "review activity incomplete"}))
+	must(eng.RenameRepo(ctx, "operator", "rename", "old/app", "Middle/App"))
+	must(eng.RenameRepo(ctx, "operator", "chain", "middle/app", "Acme/NewApp"))
+	checkpoint := func() {
+		t.Helper()
+		var before *flow.State
+		eng.View(func(s *flow.State) { before = s })
+		events := eng.EventsAfter(0, 10000)
+		if reopen != nil {
+			storage = reopen()
+		}
+		eng = open()
+		eng.View(func(after *flow.State) {
+			if !reflect.DeepEqual(before, after) {
+				t.Fatal("full State changed across replay")
+			}
+			for _, repo := range []string{"old/app", "MIDDLE/APP", "acme/newapp", "ACME/NewAPP"} {
+				if after.CanonicalRepo(repo) != "Acme/NewApp" {
+					t.Fatalf("alias %s lost after replay", repo)
+				}
+			}
+		})
+		if !reflect.DeepEqual(events, eng.EventsAfter(0, 10000)) {
+			t.Fatal("event history changed across replay")
+		}
+		if !must(eng.RenameRepo(ctx, "operator", "rename", "old/app", "Middle/App")).Duplicate {
+			t.Fatal("rename retry lost after restart")
+		}
+	}
+	checkpoint()
+	for _, repo := range []string{"old/app", "ACME/NEWAPP"} {
+		must(eng.IntakeSource(ctx, "pat", "", "default", "issues", []flow.BacklogItem{{Ref: repo + "#1", Title: "Export", Owner: "pat"}, {Ref: repo + "#2", Title: "Guide", Owner: "pat", After: []string{repo + "#1"}}}))
+		must(eng.PROpened(ctx, "github", "", "I3.1", repo, 7, "abc"))
+		must(eng.ChecksCompleted(ctx, "github", "", "I3.1", "abc", true))
+		adoption.Repo, adoption.HeadRepo = repo, repo
+		if res := must(eng.AdoptPR(ctx, "github", "", adoption)); len(res.Events) != 0 {
+			t.Fatal("duplicate adoption wrote events")
+		}
+		eng.View(func(s *flow.State) {
+			if len(s.Items) != 3 || s.Items["I1"].Ref != "Acme/NewApp#1" {
+				t.Fatal("post-restart intake duplicated identity")
+			}
+			sl := s.Slices["I3.1"]
+			if sl.PR.Repo != "Acme/NewApp" || sl.ReviewHold == nil || sl.ReviewHold.Repo != "Acme/NewApp" || !sl.PR.ChecksGreen {
+				t.Fatal("post-restart poll lost PR evidence")
+			}
+			deps := s.ItemDependenciesOf("I2")
+			if len(deps) != 1 || deps[0].ItemID != "I1" {
+				t.Fatal("dependency resolution changed", deps)
+			}
+		})
+	}
+	checkpoint()
 }

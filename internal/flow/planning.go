@@ -313,6 +313,11 @@ func NormaliseRepos(repos []string) ([]string, error) {
 
 func (e *Engine) SetWorkstreamRepos(ctx context.Context, actor, requestID, workstream string, repos []string) (Result, error) {
 	return e.manage(ctx, actor, requestID, workstream, func(d *decider, _ *Workstream) error {
+		repos = slices.Clone(repos)
+		for i := range repos {
+			repos[i] = d.s.CanonicalRepo(repos[i])
+		}
+
 		ws := d.s.Workstreams[workstream]
 		if ws == nil {
 			return errUnknown("workstream", workstream)
@@ -334,6 +339,8 @@ func (e *Engine) ProposePlanForRun(ctx context.Context, actor, requestID, runID,
 
 func (e *Engine) ProposeRunPlan(ctx context.Context, actor, requestID, runID, itemID string, specs []SliceSpec, decisions []PlanDecision) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		specs = d.s.canonicalSpecs(specs)
+
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
