@@ -2,7 +2,8 @@
 
 Metronome can DM the named recipient of a pending proposal a link to review it on the board, with optional
 Confirm and Decline buttons. Slack gets generic status and the link, not the proposal's contents. The same
-app sends buttonless DMs to the current owner of an open ask. With no Slack block, neither the sender nor
+app sends DMs to the current owner of an open ask, with Approve buttons for eligible item-level plan
+and amend asks. With no Slack block, neither the sender nor
 the Socket Mode receiver runs.
 With authentication disabled, Metronome rejects a Slack block and sends no Slack notices.
 
@@ -172,3 +173,51 @@ Metronome ACKs envelopes before checking identity or committing. An ACK is not p
 a crash or busy reply, click again if the proposal is still pending, or use the board. Slack redelivery cannot
 apply the same decision twice; Metronome only reports an earlier result for the same verified Slack decision.
 Other refused clicks get a generic best-effort reply. Health reports `busy` and `ephemeral_failed` counts.
+
+## Direct plan and amend approval asks
+
+An eligible item-level plan or amend approval DM posted after Socket Mode `hello` has one **Approve**
+button. The DM discloses its pinned plan or amend revision, live tier, slice count (patch count for
+an amend), affected amend positions and every assumed decision. If the complete escaped decisions
+would exceed the message limit, it says `Approving accepts N assumed decisions — review on the board`.
+The approval section stays below 2,800 characters. These disclosures send plan assumptions to Slack;
+keep secrets out of plans and decisions as well as questions.
+
+Approval requires a known tier below 3: **tier-3 plans cannot be approved from Slack**. Unknown,
+out-of-range and defaulted unconfirmed tiers have no approval button. A recorded confirmation of
+zero counts. The maximum predicted and confirmed tier is checked again at the click.
+The recipient must be a board actor and the ask's current owner. Existing board plan and amend
+rules still apply, including the separate approver for a hand or tokenless claimant proposal.
+Slack cannot approve a self-proposed hand or claimant plan or amend. This action accepts existing
+assumptions; it provides no tier or decision overrides.
+
+The stored post receipt pins the owner span, Slack recipient and exactly one plan or amend revision.
+A fresh `auth.test` and `users.info` must verify the clicker against that owner before every attempt,
+including a redelivery. A moved, closed, replaced or tick-invalidated ask cannot authorize a fresh
+approval. Moving away and back does not revive an old button. Approval uses the same command events
+and authorization as the board, adds `via: slack` and Slack identity audit to the direct approval event,
+and triggers an edit removing the buttons. Receipt coordinates remain redacted from event readers;
+unverified event readers also lose the Slack team and user IDs, while retaining actor, item and `via`.
+
+A ten-second worker deadline covers admission, identity calls and waiting for the engine lock. Once
+admitted to commit, the append runs without that cancellation. A commit error can follow a durable
+write, so the reply is neutral and asks the person to check the board. The deterministic ownership-span
+request ID prevents a second approval batch. An exact, freshly verified redelivery returns
+`Metronome already recorded this decision.` with no new events; mismatched replays are refused.
+
+Plain decide, answer and verify asks, and slice-level approve asks, remain board/CLI-only pending
+Slice 2. Release sign-off needs deployment evidence and remains board/CLI-only. Merge asks stay on
+the board/GitHub and review asks on GitHub, despite the broader issue's intent. Plan/amend declines,
+tier overrides and decision overrides also require the board/CLI. Manual approval flags and automatic
+approval notices confer no direct approval action. Bot-only and pre-hello DMs and digests remain
+buttonless; existing DMs never gain buttons later.
+
+A custom notifier may share this Slack app only as a **poster**. Metronome owns interactivity and
+events through its Socket Mode receiver; do not install another interaction receiver for the shared app.
+
+Before rollout, perform a manual real-workspace check: record sanitized `slack check` diagnostics,
+verify eligible plan and amend disclosures and buttons, approve each and confirm its durable result and
+button-removing close edit, try a stale/refused click, and confirm tier-3 plans stay buttonless. Verify
+that Slack supplies all required identity fields. Record sanitized evidence in the review/release gates;
+mocked tests do not establish field availability in a real workspace. Do not record tokens, addresses,
+receipt coordinates or raw Slack responses.

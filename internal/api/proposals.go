@@ -139,6 +139,20 @@ func (s *server) redactProposalEvents(r *http.Request, events []flow.Event) erro
 				continue
 			}
 			p := st.ProposalForEvent(ev.ID)
+			if p == nil && !verified && (ev.Type == flow.EvPlanApproved || ev.Type == flow.EvAmendApproved) {
+				var data map[string]json.RawMessage
+				if err = json.Unmarshal(ev.Data, &data); err != nil {
+					return
+				}
+				if string(data["via"]) == `"slack"` {
+					delete(data, "slack_team_id")
+					delete(data, "slack_user_id")
+					events[index].Data, err = json.Marshal(data)
+					if err != nil {
+						return
+					}
+				}
+			}
 			if p == nil || (verified && p.IsParty(actor)) {
 				continue
 			}

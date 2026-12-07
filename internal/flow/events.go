@@ -213,12 +213,13 @@ type planProposed struct {
 }
 
 type planApproved struct {
-	Revision      int64              `json:"revision,omitempty"`
-	ItemID        string             `json:"item_id"`
-	ConfirmedTier int                `json:"confirmed_tier"`
-	SliceIDs      []string           `json:"slice_ids"`
-	Overrides     []DecisionOverride `json:"overrides,omitempty"`
-	RequestedTier *int               `json:"requested_tier,omitempty"`
+	*SlackDecisionAudit `json:",omitempty"`
+	Revision            int64              `json:"revision,omitempty"`
+	ItemID              string             `json:"item_id"`
+	ConfirmedTier       int                `json:"confirmed_tier"`
+	SliceIDs            []string           `json:"slice_ids"`
+	Overrides           []DecisionOverride `json:"overrides,omitempty"`
+	RequestedTier       *int               `json:"requested_tier,omitempty"`
 }
 
 type flagRaised struct {
@@ -992,6 +993,15 @@ func (s *State) apply(e Event) error {
 			}
 			if plan.ItemID == p.Subject.ID {
 				s.Items[plan.ItemID].ProposalFlag = p.FlagID
+			}
+		}
+		if p.Subject.Kind == SubjectItem && p.Ask == AskApprove && s.lastEvent.Type == EvAmendProposed {
+			var plan planProposed
+			if err := json.Unmarshal(s.lastEvent.Data, &plan); err != nil {
+				return err
+			}
+			if plan.ItemID == p.Subject.ID {
+				s.Items[plan.ItemID].Amend.Flag = p.FlagID
 			}
 		}
 		if ws, _ := s.waitSubject(p.Subject); ws != "" {

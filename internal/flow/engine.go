@@ -107,7 +107,8 @@ type Engine struct {
 	byID        map[string]int
 	changed     chan struct{}
 
-	uncertainSlackReceipt *Event
+	uncertainSlackReceipt   *Event
+	uncertainSlackApprovals map[string]bool
 }
 
 func NewEngine(ctx context.Context, cfg Config, store Store, clock func() time.Time) (*Engine, error) {
