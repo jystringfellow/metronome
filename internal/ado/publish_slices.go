@@ -912,7 +912,8 @@ func hasMirrorIssue(s publishState, key, code string) bool {
 	return s.MetronomeHealth != nil && slices.ContainsFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool { return i.Key == key && i.Code == code })
 }
 
-// terminal acknowledges an isolated failure without scheduling idle retries.
+// terminal acknowledges an isolated failure. Active items retain an uncertain
+// POST fence even when marker conflicts prevent reconciliation.
 func (p *slicePublisher) terminal(w sliceWork, code string) {
 	delete(p.state.Pending, w.key())
 	delete(p.state.Ambiguous, w.key())
@@ -929,6 +930,14 @@ func (p *slicePublisher) terminal(w sliceWork, code string) {
 	}
 	for _, retryCode := range []string{"lookup_failed", "child_update_failed", "retire_failed", "create_ambiguous", "preflight_failed", "create_auth_required", "create_forbidden", "create_rate_limited"} {
 		p.state.clearIssue(w.key(), retryCode)
+	}
+	if w.ID == 0 && w.LookupOnly && w.Attempted && !w.Finalize {
+		if w.Retire {
+			p.state.Pending[w.key()] = w
+		} else {
+			p.state.Ambiguous[w.key()] = w
+		}
+		p.state.issue(w, "create_ambiguous", nil)
 	}
 	p.state.issue(w, code, p.notes)
 }
@@ -1050,8 +1059,10 @@ func (p *slicePublisher) withFailure(w sliceWork) sliceWork {
 
 func (p *slicePublisher) failedWork(w sliceWork, code string) error {
 	// Coalesced records can carry a binding older than the queued failure.
+	// Reconciliation from ID 0 to a child ID starts a fresh PATCH retry window;
+	// do not restore the failures from its lookup-only work.
 	for _, entries := range []map[string]sliceWork{p.state.Pending, p.state.Ambiguous} {
-		if prior, ok := entries[w.key()]; ok && samePayload(prior, w) && prior.Failures > w.Failures {
+		if prior, ok := entries[w.key()]; ok && prior.ID == w.ID && samePayload(prior, w) && prior.Failures > w.Failures {
 			w.Failures, w.FailedRound, w.FirstFailed = prior.Failures, prior.FailedRound, prior.FirstFailed
 		}
 	}
@@ -1093,6 +1104,11 @@ func (p *slicePublisher) now() time.Time {
 	return time.Now()
 }
 func (p *slicePublisher) exhausted(w sliceWork) bool {
+	// Neither retry age nor retry count proves that an uncertain POST failed.
+	// Active items keep reconciling after supersession; item completion bounds retries.
+	if w.ID == 0 && w.LookupOnly && w.Attempted && !w.Finalize {
+		return false
+	}
 	return w.Failures >= mirrorRetryLimit && w.FirstFailed != 0 && p.now().Sub(time.Unix(w.FirstFailed, 0)) >= mirrorRetryMinAge
 }
 func (p *slicePublisher) holdRound() {

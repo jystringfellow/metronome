@@ -968,7 +968,10 @@ Titles preserve whole Unicode runes and fit both 255 runes and a conservative 25
 
 Definite create HTTP 4xx other than 401/403/407/408/429, marker conflicts (`marker_elsewhere`,
 `ambiguous_marker`), and confirmed deleted children (`child_missing`) are terminal per-slice issues.
-They remain in health and stderr notes, leave Pending/Ambiguous, and do not request idle retries.
+They remain in health and stderr notes and normally leave Pending/Ambiguous without idle retries.
+An active item's uncertain POST with a marker conflict retains its lookup-only fence and
+requests reconciliation.
+After item `done`/`dropped`, a marker conflict ends lookup-only finalization with its diagnostic.
 A later explicit transition can safely look up a repaired marker. Incomplete reads remain retryable;
 invisible uncertain POSTs remain lookup-only and never authorize another POST.
 Children require a matching per-type State map; without one only titles and links are updated.
@@ -977,19 +980,27 @@ Unresolved work persists a failed-round count and UTC first-failure timestamp. I
 Pending/Ambiguous with a terminal `retry_exhausted` issue only after both five failed rounds and
 at least 24 hours since the first counted failure, including the last fixed failure code in health
 and stderr. Legacy entries without a timestamp start that clock on their next counted failure;
-a backward clock cannot exhaust work early. This covers opaque TF/VS errors, malformed metadata,
-invisible uncertain POSTs, and persistent read/PATCH rejections, including retirement and finalization.
+a backward clock cannot exhaust work early. This covers malformed metadata and persistent read/PATCH rejections,
+including retirement and finalization. On active items, uncertain POSTs (including opaque TF/VS
+create errors) retain lookup-only work regardless of retry count or age, including after
+supersession; marker conflicts also preserve this active-item fence. After item `done`/`dropped`,
+unresolved lookup-only finalization uses the normal five-failed-round and 24-hour retry window,
+then leaves Pending/Ambiguous with `retry_exhausted`. A child still invisible at exhaustion may
+remain open remotely and needs operator attention.
 Pages charge at most once per publish round (per invocation without a round ID).
 Successful reconciliation, a changed effective title/State/PR payload, or new retirement/finalization
-intent resets the allowance; identical content does not. Reserving an uncertain POST starts a fresh
-lookup-only allowance independent of earlier preflight failures. Exhaustion never permits another POST
-for an uncertain generation. A later explicit transition may reconcile its marker; a child still
-invisible at exhaustion can remain open remotely and needs operator attention.
+intent resets the allowance; identical content does not. Binding a child by marker lookup starts
+a fresh PATCH retry window, including retirement; prior lookup failures cannot exhaust it.
+Reserving an uncertain POST starts fresh lookup-only tracking independent of earlier preflight failures.
+Empty-input rounds continue marker lookup for active items until reconciliation, item completion or
+explicit departure/config cleanup; an invisible uncertain child never authorizes another POST.
+These durable fences count toward operation and byte caps; completed items release that capacity
+after bounded finalization.
 Exhausted known children retain their IDs in Slices so later item done/dropped can finalize them.
 Ordinary exhausted updates retain only the binding, discarding stale State and retry history so
 unmapped transitions and completion cannot replay the failed State.
-An exhausted finalization retains its binding and intent; repeating the same completion does not grant
-another allowance. Departure/config cleanup can still prune retained bindings.
+An exhausted known-child finalization retains its binding and intent; repeating the same completion
+does not grant another allowance. Departure/config cleanup can still prune retained bindings.
 
 Caps and held work do not increment failures or start the first-failure clock. HTTP 401/407
 (`create_auth_required`), 403 (`create_forbidden`) and 429 (`create_rate_limited`) from any child
@@ -1003,7 +1014,8 @@ statuses and az reason phrases are classified without exposing raw diagnostics.
 
 Item completion retains uncertain creates as lookup-only finalization (or retirement if superseded),
 without POSTing. Once visible, they receive the mapped terminal State or retired marker. Their retry
-work and unresolved diagnostics survive parent release; departure/config cleanup still removes them.
+work survives parent release until reconciliation or bounded finalization exhaustion; unresolved
+diagnostics remain visible. Departure/config cleanup still removes them.
 Credential, permission and rate-limit holds prevent further child calls across the round's pages
 (one invocation without a round ID), without consuming failed rounds.
 A successful create starts a fresh failure allowance for follow-up child updates. Successful

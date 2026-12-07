@@ -164,11 +164,18 @@ func TestMirrorUnresolvedFailuresExhaust(t *testing.T) {
 				if round < mirrorRetryLimit && len(s.Pending)+len(s.Ambiguous) != 1 {
 					t.Fatal(round, s)
 				}
-				if round >= mirrorRetryLimit && (len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") || s.MetronomeHealth.HasPending) {
+				uncertain := mode == "opaque create" || mode == "absent marker"
+				if uncertain {
+					w := s.Ambiguous[workFor(r).key()]
+					if !w.LookupOnly || !w.Attempted || !s.MetronomeHealth.HasPending || !hasMirrorIssue(s, w.key(), "create_ambiguous") {
+						t.Fatal(round, s)
+					}
+				}
+				if !uncertain && round >= mirrorRetryLimit && (len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") || s.MetronomeHealth.HasPending) {
 					t.Fatal(round, s)
 				}
 			}
-			if m.posts > 1 || !strings.Contains(allNotes, "retry_exhausted") || strings.Contains(allNotes, "queue_full") {
+			if m.posts > 1 || (mode != "opaque create" && mode != "absent marker" && !strings.Contains(allNotes, "retry_exhausted")) || strings.Contains(allNotes, "queue_full") {
 				t.Fatal(m.posts, allNotes)
 			}
 		})
@@ -347,9 +354,9 @@ func TestMirrorExhaustedIssuesCannotFillQueue(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
 	o.MaxChildrenPerItem = 1000
 	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
-		if slices.Contains(args, "workitems") && slices.Contains(args, "POST") {
-			m.posts++
-			return nil, azReason("TF123456 rule rejection")
+		// Preflight failures can exhaust; uncertain POSTs must keep their fences.
+		if slices.Contains(args, "workitemtypes") {
+			return []byte(`{`), nil
 		}
 		return m.run(ctx, args...)
 	}}
@@ -373,7 +380,7 @@ func TestMirrorExhaustedIssuesCannotFillQueue(t *testing.T) {
 		}
 	}
 	s := mirrorState(t, o)
-	if m.posts != 120 || len(s.Pending)+len(s.Ambiguous) != 0 || len(s.MetronomeHealth.Issues) > mirrorIssueCap || s.MetronomeHealth.IssuesOverflow < 100 || s.Failure != "" {
+	if m.posts != 0 || len(s.Pending)+len(s.Ambiguous) != 0 || len(s.MetronomeHealth.Issues) > mirrorIssueCap || s.MetronomeHealth.IssuesOverflow < 100 || s.Failure != "" {
 		t.Fatal(m.posts, s)
 	}
 }
