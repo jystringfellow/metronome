@@ -468,7 +468,8 @@ func TestCommentPublisherVerifiesPostedAuthor(t *testing.T) {
 					t.Fatal(err, state, stateErr, out.String())
 				}
 				if !valid {
-					if !strings.Contains(err.Error(), "publishing credentials must match --claim-login/--assignee") {
+					var author *ClaimAuthorError
+					if !errors.As(err, &author) || !strings.Contains(err.Error(), "publishing credentials must match --claim-login/--assignee") {
 						t.Fatal(err)
 					}
 					// After fixing credentials/identity and cleaning up the wrong author's command,
@@ -515,5 +516,126 @@ func TestCommentPublisherCachesProjectLegacyLookup(t *testing.T) {
 	input := `{"seq":1,"item_id":"I1","ref":"missing","transition":"claimed"}` + "\n" + `{"seq":2,"item_id":"I2","ref":"other","transition":"done"}`
 	if err := gh.Publish(t.Context(), options, strings.NewReader(input), io.Discard, io.Discard); err != nil || calls != 1 {
 		t.Fatal(err, calls)
+	}
+}
+
+func TestCommentLegacyOpenPreference(t *testing.T) {
+	for _, project := range []bool{false, true} {
+		for _, states := range [][]string{{"open", "closed"}, {"OPEN", "open"}, {"", "closed"}, {"closed"}} {
+			for _, transition := range []string{"claimed", "adopted", "done", "dropped", flow.TransitionClaimReleased} {
+				t.Run(fmt.Sprintf("project=%v/%v/%s", project, states, transition), func(t *testing.T) {
+					options := publisherOptions(t)
+					options.Claim = "comment"
+					if !project {
+						options.Repo = "acme/app"
+					}
+					var pages string
+					for i, state := range states {
+						entry := map[string]any{"number": i + 7, "state": state, "body": "Metronome: MET-1", "labels": []map[string]string{{"name": "metronome"}}}
+						var data []byte
+						if project {
+							entry["__typename"] = "Issue"
+							entry["repository"] = map[string]string{"nameWithOwner": "acme/app"}
+							data, _ = json.Marshal(map[string]any{"data": map[string]any{"repositoryOwner": map[string]any{"projectV2": map[string]any{"items": map[string]any{"pageInfo": map[string]any{"hasNextPage": i < len(states)-1, "endCursor": "next"}, "nodes": []any{map[string]any{"content": entry}}}}}}})
+						} else {
+							data, _ = json.Marshal([]any{entry})
+						}
+						pages += string(data)
+					}
+					acquire := transition == "claimed" || transition == "adopted"
+					want := len(states) == 1 || states[0] == "open" && states[1] == "closed"
+					scans, writes := 0, 0
+					gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+						if args[1] == "graphql" || strings.Contains(strings.Join(args, " "), "issues?state=all") {
+							scans++
+							return []byte(pages), nil
+						}
+						if !strings.Contains(strings.Join(args, " "), "issues/7/comments") {
+							t.Fatal(args)
+						}
+						if len(args) == 4 && args[2] == "-f" {
+							writes++
+							return []byte(`{"user":{"login":"pat"}}`), nil
+						}
+						if acquire {
+							return []byte(`[]`), nil
+						}
+						return []byte(`[{"id":1,"body":"/metronome claim laptop-a","user":{"login":"pat"}}]`), nil
+					}}
+					input := fmt.Sprintf(`{"seq":1,"item_id":"I1","ref":"MET-1","transition":%q}`, transition)
+					// Acquisition and release must select the same unique open issue.
+					if acquire {
+						input += "\n" + `{"seq":2,"item_id":"I1","ref":"MET-1","transition":"claim_released"}`
+					}
+					var notes bytes.Buffer
+					if err := gh.Publish(t.Context(), options, strings.NewReader(input), io.Discard, &notes); err != nil {
+						t.Fatal(err)
+					}
+					expectedWrites := 0
+					if want {
+						expectedWrites = 1
+					}
+					if want && acquire {
+						expectedWrites = 2
+					}
+					state, err := loadPublishState(options.StateFile)
+					seq := int64(1)
+					if acquire {
+						seq = 2
+					}
+					if err != nil || state.Seq != seq || scans != 1 || writes != expectedWrites {
+						t.Fatal(state, err, scans, writes, expectedWrites, notes.String())
+					}
+					if !want && !strings.Contains(notes.String(), "no unique source issue; skipped") {
+						t.Fatal(notes.String())
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCommentLegacyReleaseAcrossRoundsWithClosedDuplicate(t *testing.T) {
+	for _, acquire := range []string{"claimed", "adopted"} {
+		for _, release := range []string{"done", "dropped", flow.TransitionClaimReleased} {
+			t.Run(acquire+"/"+release, func(t *testing.T) {
+				options := publisherOptions(t)
+				options.Claim, options.Repo = "comment", "acme/app"
+				history := []map[string]any{}
+				var posted []string
+				scans := 0
+				gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+					switch {
+					case slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/issues?state=all&per_page=100&labels=metronome"}):
+						scans++
+						return []byte(`[{"number":7,"state":"open","body":"Metronome: MET-1","labels":[{"name":"metronome"}]}]
+[{"number":8,"state":"closed","body":"Metronome: MET-1","labels":[{"name":"metronome"}]}]`), nil
+					case slices.Equal(args, []string{"api", "--paginate", "repos/acme/app/issues/7/comments?per_page=100"}):
+						return json.Marshal(history)
+					case len(args) == 4 && args[0] == "api" && args[1] == "repos/acme/app/issues/7/comments" && args[2] == "-f":
+						body := strings.TrimPrefix(args[3], "body=")
+						posted = append(posted, body)
+						history = append(history, map[string]any{"id": len(history) + 1, "body": body, "user": map[string]string{"login": "pat"}})
+						return []byte(`{"user":{"login":"pat"}}`), nil
+					default:
+						t.Fatalf("unexpected gh operation: %q", args)
+						return nil, nil
+					}
+				}}
+				// Use distinct invocations and live comments, as the stored publisher does.
+				for i, transition := range []string{acquire, release} {
+					input := fmt.Sprintf(`{"seq":%d,"item_id":"I1","ref":"MET-1","transition":%q}`, i+1, transition)
+					var notes bytes.Buffer
+					if err := gh.Publish(t.Context(), options, strings.NewReader(input), io.Discard, &notes); err != nil || notes.Len() != 0 {
+						t.Fatal(err, notes.String())
+					}
+				}
+				claims, err := gh.CommentClaims(t.Context(), "acme/app", 7)
+				state, stateErr := loadPublishState(options.StateFile)
+				if err != nil || stateErr != nil || len(claims) != 0 || state.Seq != 2 || scans != 2 || !slices.Equal(posted, []string{"/metronome claim laptop-a", "/metronome unclaim laptop-a"}) {
+					t.Fatal(claims, err, state, stateErr, scans, posted)
+				}
+			})
+		}
 	}
 }

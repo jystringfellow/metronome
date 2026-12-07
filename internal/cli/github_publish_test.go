@@ -87,3 +87,28 @@ func TestGitHubCommentPublisherLabelAndProject(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubLabelPublisherRejectsExplicitLabel(t *testing.T) {
+	for _, claim := range []string{"", "--claim=label"} {
+		args := []string{"github", "publish", "--project=acme/3", "--instance=a", "--label=metronome"}
+		if claim != "" {
+			args = append(args, claim)
+		}
+		var notes bytes.Buffer
+		stub := publisherStub(func(github.PublishOptions, io.Reader) error { t.Fatal("publisher called"); return nil })
+		if code := cli.RunWithDeps(t.Context(), args, io.Discard, &notes, cli.Deps{Projects: stub}); code != 2 || !strings.Contains(notes.String(), "--label is not supported with --claim=label") {
+			t.Fatal(code, notes.String())
+		}
+	}
+}
+
+func TestGitHubPublisherAuthorFailureExit(t *testing.T) {
+	var notes bytes.Buffer
+	stub := publisherStub(func(github.PublishOptions, io.Reader) error {
+		return &github.ClaimAuthorError{Message: "author mismatch; correct credentials"}
+	})
+	code := cli.RunWithDeps(t.Context(), []string{"github", "publish", "--claim=comment", "--instance=a"}, io.Discard, &notes, cli.Deps{Projects: stub})
+	if code != 78 || !strings.Contains(notes.String(), "author mismatch; correct credentials") {
+		t.Fatal(code, notes.String())
+	}
+}

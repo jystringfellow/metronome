@@ -25,6 +25,14 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
+// claimAuthorExitCode is reserved for the built-in GitHub publisher's terminal
+// author verification failure, across the publisher subprocess boundary.
+const claimAuthorExitCode = 78
+
+type publisherStoppedError struct{ message string }
+
+func (e *publisherStoppedError) Error() string { return e.message }
+
 func (a *app) publish(ctx context.Context, args []string) error {
 	separator := slices.Index(args, "--")
 	if separator < 0 || separator == len(args)-1 {
@@ -67,6 +75,10 @@ func (a *app) publish(ctx context.Context, args []string) error {
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		if err := round(ctx); err != nil && ctx.Err() == nil {
+			var stopped *publisherStoppedError
+			if errors.As(err, &stopped) {
+				return err
+			}
 			fmt.Fprintf(a.errOut, "publish: %s\n", a.redact(err.Error()))
 		}
 		select {
@@ -265,7 +277,7 @@ func (a *app) builtinPublisher(args []string, options publishOptions) bool {
 	return len(rest) >= 2 && rest[0] == "github" && rest[1] == "publish"
 }
 
-func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner, permissions string, args []string, options publishOptions) ([]string, bool, error) {
+func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBatch, owner, permissions string, args []string, options publishOptions) (resultNotices []string, resultCommitted bool, resultErr error) {
 	dir, err := os.MkdirTemp("", "metronome-publisher-*")
 	if err != nil {
 		return nil, false, err
@@ -338,6 +350,13 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	}
 	cmd.WaitDelay = 5 * time.Second
 	runErr := cmd.Run()
+	var exit *exec.ExitError
+	terminal := errors.As(runErr, &exit) && exit.ExitCode() == claimAuthorExitCode && a.builtinPublisher(args, options)
+	if terminal {
+		// Persist any valid earlier state before reporting the stop, even if saving
+		// that state fails. No local bookkeeping error should retry a remote POST.
+		defer func() { resultErr = errors.Join(stopClaimPublisher(ctx, batch.Cursor), resultErr) }()
+	}
 	flushOut, flushErr := stdout.flush(), stderr.flush()
 	if runErr == nil {
 		runErr = errors.Join(flushOut, flushErr)
@@ -372,6 +391,9 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 			*options.resultState = bytes.Clone(req.State)
 		}
 	}
+	if terminal {
+		return notices, committed, err
+	}
 	if runErr != nil {
 		var exit *exec.ExitError
 		if errors.As(runErr, &exit) {
@@ -386,6 +408,12 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 		fmt.Fprintf(a.out, "published %d transition(s) through seq %d\n", len(batch.Transitions), req.Seq)
 	}
 	return notices, committed, nil
+}
+
+func stopClaimPublisher(ctx context.Context, cursor int64) error {
+	err := &publisherStoppedError{message: fmt.Sprintf("GitHub claim comment author verification failed; publisher stopped; cursor stays at %d; correct credentials/claim identity and clean up any wrongly authored held claim before deliberately restarting", cursor)}
+	supervise.ReporterFrom(ctx).Stopped(err)
+	return err
 }
 
 func stateContainsBearer(state []byte, bearer string) bool {

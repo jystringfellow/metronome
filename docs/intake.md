@@ -265,19 +265,26 @@ releases only its own author's claim on `done`, `dropped` or paired `claim_relea
 label, assignment, project Status or close calls, and preserves distinct PR-link comments. Failed
 reads or writes leave the transition pending. A claim/unclaim POST must return a nonempty `user.login`
 matching the resolved claim identity, ignoring case. An unexpected or unreadable author fails the
-transition before success is recorded. The comment may already exist: correct publishing credentials
-or `--claim-login`/`--assignee` and clear any wrongly authored held claim before retrying.
+transition before success is recorded and stops the automatic publisher, including standalone
+`publish --every`. The transition stays pending and earlier completed state is retained. This limits
+an author-verification failure to one POST per publisher loop lifetime. The comment may already exist:
+correct publishing credentials or `--claim-login`/`--assignee`, clear any wrongly authored held claim,
+and deliberately restart the stopped publisher. Restarting without correction may post once more.
+Ordinary read/write failures keep their existing retry behavior.
 If a comment was posted before a later failure, the retry reads live history and does not post that
 held claim again. Direct `OWNER/NAME#N` refs work
 without a project. Stored pairs also resolve legacy `Metronome: REF` lines only among issues carrying
 the intake label (`--label`, default `metronome`), including closed labelled issues for release. A stored
 comment pair forwards its configured label to the publisher. The paginated issue list is read once per
-invocation and reused for that round. Missing or ambiguous legacy refs are skipped with a note and
-acknowledged so later records continue; an unresolved release leaves its external claim held and may
+invocation and reused for that round. Acquisition and release use the same preference for a unique
+open match over closed duplicates; multiple open matches remain ambiguous. Without an open match,
+all open and closed matches count. Missing or ambiguous legacy refs are skipped
+with a note and acknowledged so later records continue; an unresolved release leaves its external claim held and may
 need manual cleanup by the author or a maintainer. Real lookup/read/write failures, malformed data and
 cross-repository direct refs still fail the round. Standalone opaque refs require a project or a
 repository-scoped stored pair; project-only lookup uses project issues, without requiring Status.
 Explicit `--map` and `--status-field` flags are refused in comment mode because it never writes Status.
+Explicit `--label` is refused in default or explicit `--claim=label` mode; it only scopes comment-mode lookup.
 Directly adopted PR refs without a backing issue are skipped with a note and do not block the cursor.
 
 An explicit `metronome drop RUN` produces `claim_released` only for the stored pair and only when
@@ -374,7 +381,7 @@ a person's login. Projects must be organisation-owned.
 | `intent` | First prose paragraph, condensed to one line and capped at 500 characters; empty for no body. |
 | `details` | Issue body without HTML comments, directives outside fences, or the Acceptance criteria section. Preserves headings, list markers, indentation, paragraph breaks (collapsing blank-line runs outside fences), and fenced blocks outside that section. Capped at 4000 runes, ending in `…` when truncated. Empty for unedited filed follow-up and flake issues. |
 | `owner` | First assignee's login after excluding this instance's publisher assignment, otherwise `--owner` with `owner_defaulted: true`. |
-| `claimed_by` | Sorted, comma-separated instance names from foreign `metronome:claimed:INSTANCE` labels. |
+| `claimed_by` | Sorted, de-duplicated foreign label and opt-in comment claims; another author using this instance is `INSTANCE@AUTHOR`. With comment claims, display at most five names plus `,+N more` (all claims still decide ownership); label-only output is unchanged. |
 | `predicted_tier` | A `tier:N` label (0–3), omitted when absent. |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines outside fences, plus open PRs linked to the issue through closing references. |
 | `after` | Repeatable standalone `After: TOKEN` lines outside fences (case-insensitive key); `#N`, `OWNER/NAME#N` in this repository or an item's ref in the result. Unresolved local issue numbers use `OWNER/NAME#N`; self-references are skipped. |

@@ -361,13 +361,20 @@ pills and slices and asks as inset bordered list cards.
   Direct refs resolve in the configured repository; paired sources also resolve unique legacy body
   refs across open and closed repository issues carrying the intake label (`--label`, default `metronome`,
   forwarded by stored comment pairs). Legacy lookup snapshots are lazy and local to each invocation.
+  Acquisition and release both prefer a unique open match over closed duplicates, falling back
+  to all matches if none is known open. Multiple open matches remain ambiguous.
   Missing or ambiguous legacy refs are noted, skipped and acknowledged; unresolved releases may need
   manual external-claim cleanup. Actual read/write failures, malformed lookup data and cross-repository
   direct refs fail the round. A supplied project is read-only ref context, without Status option validation.
-  Standalone legacy refs need project or repository context. Explicit `--map` and `--status-field` are refused.
+  Standalone legacy refs need project or repository context. Explicit `--map` and `--status-field` are refused
+  in comment mode; explicit `--label` is refused in default or explicit label mode.
   Claim/unclaim POST responses must identify the resolved expected author in `user.login`, ignoring case;
   a missing, malformed or mismatched author fails without acknowledging the transition. The remote write
-  may already have happened: correct credentials/identity and wrongly authored held claims before retry.
+  may already have happened. Automatic publishers, including standalone `publish --every`, stop after
+  this failure, retaining earlier completed state and the pending transition. After an unverifiable POST, no further POST occurs
+  in that publisher loop lifetime. Correct credentials/identity, clean up wrongly authored held claims and
+  deliberately restart the publisher; restarting without correction may post once more. Ordinary
+  read/write failures retain existing retry behavior.
   Directly adopted PR refs without a backing issue are skipped with a note and advance the cursor.
 - GitHub connector `comment_claims=read|write` enables reading; `write` pairs a comment publisher
   even without a project and requires operator-bound `publish: true`. App profiles capable of publishing

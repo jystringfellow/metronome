@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 	"unicode"
@@ -36,16 +38,21 @@ func (a *app) githubPublish(ctx context.Context, args []string) error {
 	}
 	var invalid string
 	var projectSet bool
+	var labelSet bool
 	var ineffective string
 	fs.Visit(func(f *flag.Flag) {
 		if *claim == "comment" && (f.Name == "map" || f.Name == "status-field") {
 			ineffective = f.Name
 		}
+		labelSet = labelSet || f.Name == "label"
 		projectSet = projectSet || f.Name == "project"
 		if (f.Name == "claim-login" || *claim == "comment" && f.Name == "assignee") && (strings.TrimSpace(f.Value.String()) == "" || strings.ContainsFunc(f.Value.String(), unicode.IsControl)) {
 			invalid = f.Name
 		}
 	})
+	if labelSet && *claim == "label" {
+		return usagef("--label is not supported with --claim=label")
+	}
 	if ineffective != "" {
 		return usagef("--%s is not supported with --claim=comment", ineffective)
 	}
@@ -69,5 +76,11 @@ func (a *app) githubPublish(ctx context.Context, args []string) error {
 	if strings.TrimSpace(*field) == "" {
 		return usagef("--status-field cannot be empty")
 	}
-	return a.projects.Publish(ctx, github.PublishOptions{Label: *label, Claim: *claim, ClaimLogin: strings.TrimSpace(*claimLogin), Project: selected, Repo: os.Getenv("METRONOME_PUBLISHER_REPO"), Field: *field, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping}, a.stdin, a.out, a.errOut)
+	err := a.projects.Publish(ctx, github.PublishOptions{Label: *label, Claim: *claim, ClaimLogin: strings.TrimSpace(*claimLogin), Project: selected, Repo: os.Getenv("METRONOME_PUBLISHER_REPO"), Field: *field, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping}, a.stdin, a.out, a.errOut)
+	var author *github.ClaimAuthorError
+	if errors.As(err, &author) {
+		fmt.Fprintf(a.errOut, "github publish: %s\n", a.redact(err.Error()))
+		return exitStatus(claimAuthorExitCode)
+	}
+	return err
 }

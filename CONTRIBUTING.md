@@ -75,6 +75,8 @@ writes. With your own `gh` token, `assignee: pat` also supplies your claim autho
 bot login as shown on its comments. App-backed comment sources require this explicit identity and
 pass it to both children as `--claim-login`; `assignee` remains a separate required profile setting.
 Use credentials belonging to the configured comment author for publishing and releasing claims.
+An unverifiable posted author stops the publisher; follow the [recovery steps](docs/intake.md#github-claim-comments)
+before deliberately restarting it.
 
 Start the service in a terminal, then add a stored source from another terminal:
 

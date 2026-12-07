@@ -12,6 +12,12 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+// ClaimAuthorError means a posted command could not be attributed to the expected
+// identity. Automatic publishers must stop: retrying may post the command again.
+type ClaimAuthorError struct{ Message string }
+
+func (e *ClaimAuthorError) Error() string { return e.Message }
+
 // commentIssueResolver holds one complete legacy-ref snapshot per publisher invocation.
 type commentIssueResolver struct {
 	loaded bool
@@ -56,7 +62,7 @@ func (g GH) resolveCommentIssueCached(ctx context.Context, options PublishOption
 				if entry.Number <= 0 {
 					return nil, fmt.Errorf("invalid source issue number")
 				}
-				issues = append(issues, &projectIssue{Repo: options.Repo, Number: entry.Number, Body: entry.Body})
+				issues = append(issues, &projectIssue{Repo: options.Repo, Number: entry.Number, Body: entry.Body, State: entry.State})
 			}
 		} else if options.Project.Owner != "" {
 			var err error
@@ -69,26 +75,32 @@ func (g GH) resolveCommentIssueCached(ctx context.Context, options PublishOption
 		}
 		cache.issues, cache.loaded = issues, true
 	}
-	var found *projectIssue
+	var matches, open []*projectIssue
 	for _, issue := range cache.issues {
 		if bodyRef(issue.Body) != ref {
 			continue
 		}
-		if found != nil {
-			return nil, nil
-		}
 		if issue.Number <= 0 {
 			return nil, fmt.Errorf("%s: invalid source issue number", ref)
 		}
-		found = issue
+		matches = append(matches, issue)
+		if strings.EqualFold(issue.State, "open") {
+			open = append(open, issue)
+		}
 	}
-	return found, nil
+	if len(open) > 0 {
+		matches = open
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	return nil, nil
 }
 
 const commentProjectQuery = `query($owner: String!, $number: Int!, $endCursor: String) {
  repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $number) {
  items(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor }
- nodes { content { __typename ... on Issue { number body repository { nameWithOwner } } } } }
+ nodes { content { __typename ... on Issue { number state body repository { nameWithOwner } } } } }
  } } }
 }`
 
@@ -115,6 +127,7 @@ func (g GH) commentProjectIssues(ctx context.Context, project Project) ([]*proje
 									Typename   string `json:"__typename"`
 									Number     int
 									Body       string
+									State      string
 									Repository struct{ NameWithOwner string }
 								}
 							}
@@ -147,7 +160,7 @@ func (g GH) commentProjectIssues(ctx context.Context, project Project) ([]*proje
 				if c.Number <= 0 || !ValidRepo(c.Repository.NameWithOwner) {
 					return nil, fmt.Errorf("invalid project issue")
 				}
-				issues = append(issues, &projectIssue{Repo: c.Repository.NameWithOwner, Number: c.Number, Body: c.Body})
+				issues = append(issues, &projectIssue{Repo: c.Repository.NameWithOwner, Number: c.Number, Body: c.Body, State: c.State})
 			}
 		}
 	}
@@ -211,10 +224,10 @@ func (g GH) publishClaimComment(ctx context.Context, options PublishOptions, iss
 	}
 	var posted struct{ User struct{ Login string } }
 	if err := json.Unmarshal(data, &posted); err != nil || strings.TrimSpace(posted.User.Login) == "" {
-		return fmt.Errorf("claim comment author could not be verified (expected %q); publishing credentials must match --claim-login/--assignee; correct credentials and any wrongly authored held claim before retry", login)
+		return &ClaimAuthorError{Message: fmt.Sprintf("claim comment author could not be verified (expected %q); publishing credentials must match --claim-login/--assignee; correct credentials and any wrongly authored held claim before restarting the publisher", login)}
 	}
 	if !strings.EqualFold(posted.User.Login, login) {
-		return fmt.Errorf("claim comment author %q differs from expected %q; publishing credentials must match --claim-login/--assignee; correct credentials and any wrongly authored held claim before retry", posted.User.Login, login)
+		return &ClaimAuthorError{Message: fmt.Sprintf("claim comment author %q differs from expected %q; publishing credentials must match --claim-login/--assignee; correct credentials and any wrongly authored held claim before restarting the publisher", posted.User.Login, login)}
 	}
 	updated := make([]CommentClaim, 0, len(claims)+1)
 	for _, claim := range claims {
