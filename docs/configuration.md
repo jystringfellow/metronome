@@ -679,3 +679,24 @@ items. Each publishing target has its own cursor and state. Changing the intake 
 Azure organization or project, or claim instance still shelves Ready items for the old target.
 Older paired GitHub logs are normalized on replay: existing items keep their intake provenance,
 and the original Project cursor and state are reused. No source re-save is needed.
+
+## Archived workstreams
+
+Removing a workstream from the file leaves its stored work intact and idle. To retire it, remove its
+file declaration, restart, remove stored sources and dispatchers, finish open work and asks/proposals,
+and run `metronome workstream archive NAME` as an instance operator. The implicit `default` is protected.
+See [operations](operations.md#retiring-a-workstream-and-rollback) for publisher handoff and backups.
+
+Declaring an archived stream is a serve startup error naming the offending streams, even if the entry
+has no settings. Serve checks all declarations before applying any configuration writes. Offline
+`config check` does not open the database and cannot detect this conflict. Unarchive with
+`metronome workstream unarchive NAME` before declaring it again. An adopt-label collision with an active
+stream blocks unarchive. Archived streams accept no new items, sources, dispatchers, owners, members,
+groups, asks, unassignments, rules or settings (409 Conflict).
+
+`workstream list --archived` and `board --archived` include archived and active streams; the corresponding
+API reads use `?archived=true` and MCP `list_work` uses `archived: true`. Ordinary lists hide archived
+entries. `workstream show NAME` can inspect one regardless of archive state. JSON archive metadata is
+`archived`/`archived_at`; text lists mark archived entries. Archive and unarchive use empty-object POSTs
+to `/v1/workstreams/{name}/archive` and `/unarchive`, require an operator (403 otherwise), and accept
+Idempotency-Key. Fresh repeats conflict; matching retries retain original dropped IDs.

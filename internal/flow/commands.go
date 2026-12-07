@@ -61,6 +61,9 @@ func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name st
 	if !ValidActor(actor) {
 		return Result{}, fail(CodeInvalid, "invalid owner actor")
 	}
+	if err := archivedConflict(e.state.Workstreams[name]); err != nil {
+		return Result{}, err
+	}
 	scope := name
 	if !e.canManage(e.state.Workstreams[name], actor) {
 		scope = ""
@@ -115,9 +118,14 @@ func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream s
 		if ws == nil {
 			return errUnknown("workstream", workstream)
 		}
+		if err := archivedConflict(ws); err != nil {
+			return err
+		}
 		byRef := map[string]*Item{}
 		for _, it := range d.s.Items {
-			byRef[it.Ref] = it
+			if d.s.itemByRef(it.Ref) == it {
+				byRef[it.Ref] = it
+			}
 		}
 		items, err := normaliseBacklog(items)
 		if err != nil {
@@ -296,6 +304,9 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}
+	if err := archivedConflict(e.state.Workstreams[workstream]); err != nil {
+		return Result{}, err
+	}
 	if source != "" {
 		ws := e.state.Workstreams[workstream]
 		if rev, ok := ctx.Value(loopRevisionKey{}).(loopRevision); ok &&
@@ -337,6 +348,9 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 		target := d.s.sourceTarget(workstream, source)
 		var existing []*Item
 		for _, it := range d.s.Items {
+			if d.s.itemByRef(it.Ref) != it {
+				continue
+			}
 			known[it.Ref] = it
 			if it.Workstream == workstream && it.Source == source && it.SourceTarget == target {
 				existing = append(existing, it)
@@ -966,6 +980,10 @@ func (e *Engine) DropPlanExpected(ctx context.Context, actor, requestID, itemID 
 
 func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject Subject, ask AskType, question, owner string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		stream, _ := d.s.waitSubject(subject)
+		if err := archivedConflict(d.s.Workstreams[stream]); err != nil {
+			return err
+		}
 		if !ask.Valid() {
 			return fail(CodeInvalid, "unknown ask type %q", ask)
 		}

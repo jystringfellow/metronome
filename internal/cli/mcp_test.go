@@ -301,15 +301,27 @@ func TestMCPGetItem(t *testing.T) {
 	}
 	var calls atomic.Int32
 	deps := cli.Deps{HTTP: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method != http.MethodGet || request.URL.RequestURI() != "/v1/board" || request.Header.Get("Authorization") != "Bearer "+token {
+		if request.Method != http.MethodGet || request.URL.Path != "/v1/board" || request.Header.Get("Authorization") != "Bearer "+token {
 			t.Errorf("unexpected board request: %s %s (credential matches: %v)", request.Method, request.URL, request.Header.Get("Authorization") == "Bearer "+token)
 		}
-		if calls.Add(1) == 3 {
+		call := calls.Add(1)
+		wantQuery := ""
+		if call == 3 || call == 5 || call == 8 {
+			wantQuery = "archived=true"
+		}
+		if request.URL.RawQuery != wantQuery {
+			t.Errorf("board call %d query = %q, want %q", call, request.URL.RawQuery, wantQuery)
+		}
+		if call == 6 || call == 8 {
 			w.WriteHeader(http.StatusForbidden)
 			io.WriteString(w, `{"code":"forbidden","message":"board denied"}`)
 			return
 		}
-		if err := json.NewEncoder(w).Encode(board); err != nil {
+		response := board
+		if call == 2 || call == 7 {
+			response.Items = nil
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
 			t.Error(err)
 		}
 	})}}}
@@ -335,10 +347,12 @@ func TestMCPGetItem(t *testing.T) {
 			t.Fatalf("get_item response: %s (%v)", data, err)
 		}
 	}
+	peer.ok("get_item", map[string]any{"item_id": "I1"}, nil)
 	peer.fails("get_item", map[string]any{"item_id": "unknown"}, "unknown item")
 	peer.fails("get_item", map[string]any{"item_id": "I1"}, "board denied")
-	if calls.Load() != 3 {
-		t.Fatalf("got %d requests, want one per tool call", calls.Load())
+	peer.fails("get_item", map[string]any{"item_id": "unknown"}, "board denied")
+	if calls.Load() != 8 {
+		t.Fatalf("got %d requests, want active hit=1, archived hit=2, true miss=2, primary error=1, fallback error=2", calls.Load())
 	}
 }
 

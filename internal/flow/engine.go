@@ -53,6 +53,7 @@ func CodeOf(err error) ErrorCode {
 }
 
 type Result struct {
+	DroppedItems     []string `json:"dropped_items,omitempty"`
 	CriteriaRevision *int64   `json:"criteria_revision,omitempty"`
 	ProposalID       string   `json:"proposal_id,omitempty"`
 	Events           []Event  `json:"events"`
@@ -302,6 +303,9 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 		var prior []Event
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
 			ev := e.events[j]
+			if (ev.Type == EvWorkstreamArchived || ev.Type == EvWorkstreamUnarchived) && ctx.Value(archiveOperationKey{}) != ev.Type {
+				return Result{}, errWorkstreamReplay
+			}
 			if ws := managementWorkstream(ev); ws != "" &&
 				(ws != managementWS || creating != (e.events[i].Type == EvWorkstreamCreated)) {
 				return Result{}, errWorkstreamReplay

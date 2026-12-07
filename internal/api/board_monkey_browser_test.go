@@ -196,7 +196,9 @@ func monkeyAllowedRequest(request *http.Request) bool {
 	switch request.URL.Path {
 	case "/", "/favicon.svg", "/ui-v2", "/ui-v2/":
 		return true
-	case "/v1/board", "/v1/whoami":
+	case "/v1/board":
+		return request.URL.RawQuery == "" || request.URL.RawQuery == "archived=true"
+	case "/v1/whoami":
 		return request.URL.RawQuery == ""
 	case "/v1/events":
 		values := request.URL.Query()

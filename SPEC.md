@@ -1857,3 +1857,41 @@ How to work:
 - Verify the unverified. Where you can check a claim on this machine, such as a tool's MCP or hook support, check it and record the result.
 - Keep the principles intact: agents propose and the tracker decides, rules decide approvals, authored beats generated, and incomplete is never clean.
 - Record decisions as you go: in this spec when they change behaviour, otherwise in the PR description. Ask the human when this spec does not answer something.
+
+## Workstream retirement (Decided, 2026-12-07)
+
+An instance operator may archive a named workstream with `POST /v1/workstreams/{name}/archive`
+and unarchive it with `POST /v1/workstreams/{name}/unarchive` (empty JSON objects). Owners alone,
+run tokens and board-session writes are refused with 403. The implicit `default` cannot be archived.
+Archive conflicts while there is open work (Plan, Execute including Review, awaiting or active Release),
+an open ask, a pending action proposal, any stored source or dispatcher (including paused ones), or an
+instance-file declaration. All blockers are reported together; refusal records nothing.
+
+One atomic `workstream_archived` event drops Ready and shelved items, returning sorted `dropped_items`,
+and releases the workstream's current ref ownership, including done and already-dropped items. It emits
+no item drop publication transitions. Item IDs, stored history, slices, runs and releases remain readable.
+Intake, backlog sync and ref-only adoption can import a released ref as a new ID; followed PR identity
+and branch checks still apply. Dependencies resolve against the current ref owner and are a live view.
+Unarchive records `workstream_unarchived`; it restores visibility and writes, never old items or refs.
+Re-archiving releases only refs still owned by that workstream. Active adopt labels remain unique;
+archived labels are available for reuse, and a collision blocks unarchive.
+
+Default board/workstream lists hide archived streams. `archived=true` includes both active and archived
+streams, intersecting other filters; selecting a known archived stream without it returns an empty 200.
+Archived JSON entries add `archived` and `archived_at`; active entries keep their existing shape.
+Fresh repeated archive/unarchive requests conflict; exact Idempotency-Key retries return the original
+result with `duplicate=true`, including dropped IDs, bound to actor, target and operation.
+Archived streams reject creation, intake, adoption, asks, assignments, owners, members, groups, settings
+and rule writes with 409. Standalone publisher batch/advance remain available to drain old transitions.
+Serve preflights every instance declaration against inclusive stored state before applying any writes;
+an archived declaration fails startup naming the workstream.
+
+CLI equivalents are `workstream archive NAME`, `workstream unarchive NAME`, `workstream list --archived`
+and `board --archived`. MCP `list_work` accepts `archived: true`; `get_item` and browser `/items/ID`
+fall back to an inclusive board only after a successful primary miss. The browser keeps the overview
+and rail filtered and renders historical details read-only. Existing authentication and recent-history
+bounds apply: archived ownership alone no longer grants BoardActor access; operators and owners of
+other active streams remain eligible. Anonymous reads expose archive metadata and history. Archiving
+is not a confidentiality boundary and adds no board-cookie access to run/release history endpoints.
+Both archive events are forward-only; unarchive cannot restore compatibility with older binaries.
+See operations for pre-upgrade backups, rollback and publisher handoff before ref reuse.
