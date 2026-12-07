@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
@@ -457,7 +456,7 @@ func (p *slicePublisher) coalesce(w sliceWork, r flow.Transition) sliceWork {
 			}
 		}
 	}
-	if !samePayload(before, w) {
+	if !samePayload(before, w) && !uncertainCreate(w) {
 		w = p.resetFailures(w)
 	}
 	return w
@@ -516,6 +515,10 @@ func (p *slicePublisher) apply(w sliceWork) error {
 		// Entries without lookup tracking start a conservative reconciliation allowance.
 		w = p.resetFailures(w)
 		w.LookupTracking = true
+	}
+	// A saturated page may drain again in the same round. Preserve its lookup allowance.
+	if uncertainCreate(w) && (p.failed[key] || p.o.RoundID != "" && w.FailedRound == issueDigest(p.o.RoundID)) {
+		return p.deferWork(w)
 	}
 	if p.state.Round.RateLimited {
 		return p.deferWork(w)
@@ -858,7 +861,7 @@ func (p *slicePublisher) supersede(w sliceWork) error {
 		p.state.clearIssue(key, "child_missing")
 		return nil
 	}
-	if !w.Retire {
+	if !w.Retire && !uncertainCreate(w) {
 		w = p.resetFailures(w)
 	}
 	w.Retire = true
@@ -957,7 +960,7 @@ func (p *slicePublisher) terminal(w sliceWork, code string) {
 		bound := sliceBinding(w)
 		if w.Finalize || w.Retire {
 			// Keep terminal intent to avoid resetting identical finalization on replay.
-			bound.Failures, bound.FailedRound, bound.FirstFailed = w.Failures, w.FailedRound, w.FirstFailed
+			bound.Failures, bound.FailedRound = w.Failures, w.FailedRound
 			bound.State = w.State
 		}
 		p.state.Slices[w.key()] = bound
@@ -1035,7 +1038,7 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 			continue
 		}
 		w.Finalize = true
-		if !samePayload(before, w) {
+		if !samePayload(before, w) && !uncertainCreate(w) {
 			w = p.resetFailures(w)
 		}
 		if p.exhausted(w) {
@@ -1079,9 +1082,6 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 
 // withFailure reserves the serialized retry metadata before external effects.
 func (p *slicePublisher) withFailure(w sliceWork) sliceWork {
-	if w.FirstFailed == 0 {
-		w.FirstFailed = p.now().Unix()
-	}
 	round := ""
 	if p.o.RoundID != "" {
 		round = issueDigest(p.o.RoundID)
@@ -1100,7 +1100,7 @@ func (p *slicePublisher) failedWork(w sliceWork, code string) error {
 	for _, entries := range []map[string]sliceWork{p.state.Pending, p.state.Ambiguous} {
 		if prior, ok := entries[w.key()]; ok && prior.ID == w.ID && samePayload(prior, w) && prior.Failures > w.Failures {
 			if !(w.LookupTracking && !prior.LookupTracking) {
-				w.Failures, w.FailedRound, w.FirstFailed = prior.Failures, prior.FailedRound, prior.FirstFailed
+				w.Failures, w.FailedRound = prior.Failures, prior.FailedRound
 			}
 		}
 	}
@@ -1125,24 +1125,21 @@ func (p *slicePublisher) failedWork(w sliceWork, code string) error {
 }
 
 func resetRetry(w sliceWork) sliceWork {
-	w.Failures, w.FailedRound, w.FirstFailed = 0, "", 0
+	w.Failures, w.FailedRound = 0, ""
 	return w
 }
 func (p *slicePublisher) resetFailures(w sliceWork) sliceWork {
 	delete(p.failed, w.key())
 	return resetRetry(w)
 }
+func uncertainCreate(w sliceWork) bool {
+	return w.ID == 0 && w.LookupOnly && w.Attempted
+}
 func samePayload(a, b sliceWork) bool {
 	return a.Title == b.Title && a.State == b.State && slices.Equal(a.Links, b.Links) && a.Retire == b.Retire && a.Finalize == b.Finalize
 }
-func (p *slicePublisher) now() time.Time {
-	if p.o.now != nil {
-		return p.o.now()
-	}
-	return time.Now()
-}
 func (p *slicePublisher) exhausted(w sliceWork) bool {
-	return w.Failures >= mirrorRetryLimit && w.FirstFailed != 0 && p.now().Sub(time.Unix(w.FirstFailed, 0)) >= mirrorRetryMinAge
+	return w.Failures >= mirrorRetryLimit
 }
 func (p *slicePublisher) holdRound() {
 	p.hold = true

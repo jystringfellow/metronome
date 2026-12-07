@@ -109,23 +109,6 @@ func TestADOMirrorIssuesPersistInLoopSummary(t *testing.T) {
 					cursor = advance.Seq
 					if advance.State != nil {
 						state = bytes.Clone(advance.State)
-						if (code == "retry_exhausted" && round == 0) || (code == "opaque_create" && round == 1) {
-							// Model a failure older than the minimum age without sleeping.
-							var saved map[string]any
-							if err := json.Unmarshal(state, &saved); err != nil {
-								t.Fatal(err)
-							}
-							queue := "pending"
-							if code == "opaque_create" {
-								queue = "ambiguous"
-							}
-							if pending, ok := saved[queue].(map[string]any); ok {
-								for _, entry := range pending {
-									entry.(map[string]any)["first_failed"] = time.Now().Add(-25 * time.Hour).Unix()
-								}
-							}
-							state, _ = json.Marshal(saved)
-						}
 					}
 				}
 				body, err := json.Marshal(value)

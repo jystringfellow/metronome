@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -246,7 +245,7 @@ func TestMirrorExactMarkersUnicodeBoardAndIntake(t *testing.T) {
 	s := runMirror(t, m, o, a)
 	id := s.Slices[workFor(a).key()].ID
 	fields := m.items[id]["fields"].(map[string]any)
-	if fields["System.Tags"] != "metronome:slice:laptop-a:I3.1:g1" || fields["System.Title"] != strings.Repeat("😀", 127) || !utf8.ValidString(fields["System.Title"].(string)) {
+	if fields["System.Tags"] != "metronome:slice:laptop-a:I3.1:g1" || fields["System.Title"] != strings.Repeat("😀", 255) || !utf8.ValidString(fields["System.Title"].(string)) {
 		t.Fatal(fields)
 	}
 	data, _ := json.Marshal(m.items[id])
@@ -448,7 +447,7 @@ func TestMirrorTitleRuneBoundaries(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%d", pattern, length), func(t *testing.T) {
 				runes := []rune(strings.Repeat(pattern, 300))[:length]
 				title := string(runes)
-				want := utf16TitleExpectation(title)
+				want := runeTitleExpectation(title)
 				if got := childTitle(title); got != want || !utf8.ValidString(got) {
 					t.Fatalf("childTitle: got %q, want %q", got, want)
 				}
@@ -472,7 +471,7 @@ func TestMirrorTitleRuneBoundaries(t *testing.T) {
 					}
 					update := mirrorRecord(2, 1, "slice_updated")
 					update.SliceTitle = "😀" + title
-					wantUpdate := utf16TitleExpectation(update.SliceTitle)
+					wantUpdate := runeTitleExpectation(update.SliceTitle)
 					s = runMirror(t, m, o, update)
 					if deferred {
 						if got := s.Pending[workFor(create).key()].Title; got != wantUpdate {
@@ -496,14 +495,7 @@ func TestMirrorTitleRuneBoundaries(t *testing.T) {
 	}
 }
 
-// Independently truncate encoded UTF-16, removing a trailing incomplete surrogate pair.
-func utf16TitleExpectation(title string) string {
-	units := utf16.Encode([]rune(title))
-	if len(units) > 255 {
-		units = units[:255]
-	}
-	if len(units) > 0 && units[len(units)-1] >= 0xd800 && units[len(units)-1] <= 0xdbff {
-		units = units[:len(units)-1]
-	}
-	return string(utf16.Decode(units))
+func runeTitleExpectation(title string) string {
+	runes := []rune(title)
+	return string(runes[:min(len(runes), 255)])
 }

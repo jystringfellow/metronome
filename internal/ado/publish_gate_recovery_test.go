@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -19,9 +18,7 @@ func TestMirrorExhaustedOrdinaryStateIsNotReplayed(t *testing.T) {
 			r := mirrorRecord(1, 1, "slice_created")
 			runMirror(t, m, o, r)
 			m.failChildPatch = true
-			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			az := m.az()
-			o.now = func() time.Time { return clock }
 			for round := 0; round < 5; round++ {
 				input := ""
 				if round == 0 {
@@ -30,11 +27,10 @@ func TestMirrorExhaustedOrdinaryStateIsNotReplayed(t *testing.T) {
 				if _, _, err := publishRound(t, az, o, input); err != nil {
 					t.Fatal(err)
 				}
-				clock = clock.Add(6 * time.Hour)
 			}
 			s := mirrorState(t, o)
 			bound := s.Slices[workFor(r).key()]
-			if bound.ID != 101 || bound.State != "" || bound.Failures != 0 || bound.FailedRound != "" || bound.FirstFailed != 0 || len(s.Pending) != 0 || !hasMirrorIssue(s, bound.key(), "retry_exhausted") {
+			if bound.ID != 101 || bound.State != "" || bound.Failures != 0 || bound.FailedRound != "" || len(s.Pending) != 0 || !hasMirrorIssue(s, bound.key(), "retry_exhausted") {
 				t.Fatal(s)
 			}
 			patches := len(m.patches[101])

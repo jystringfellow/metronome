@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -17,11 +16,9 @@ const mirrorStateBudget = 240 * 1024
 const mirrorOperationCap = 100
 const mirrorIssueCap = 20
 const mirrorRetryLimit = 5
-const mirrorRetryMinAge = 24 * time.Hour
 
 type sliceWork struct {
 	LookupTracking bool     `json:"lookup_tracking,omitempty"` // Tracks marker-lookup failures independently of the create attempt.
-	FirstFailed    int64    `json:"first_failed,omitempty"`
 	Failures       int      `json:"failures,omitempty"`
 	FailedRound    string   `json:"failed_round,omitempty"`
 	Ref            string   `json:"ref"`

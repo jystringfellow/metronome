@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -108,8 +107,6 @@ func TestMirrorSliceDropsNeverAffectParent(t *testing.T) {
 func TestMirrorOpaqueQueueSaturationDrainsWithoutDuplicatePOST(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
 	o.MaxChildrenPerItem = 200
-	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	o.now = func() time.Time { return clock }
 	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 		if slices.Contains(args, "workitems") && slices.Contains(args, "POST") {
 			m.posts++
@@ -134,7 +131,6 @@ func TestMirrorOpaqueQueueSaturationDrainsWithoutDuplicatePOST(t *testing.T) {
 		if round == 5 && err != nil {
 			t.Fatal(err)
 		}
-		clock = clock.Add(6 * time.Hour)
 	}
 	if m.posts != 101 || !mirrorState(t, o).completed(records[100]) {
 		t.Fatal(m.posts, mirrorState(t, o))
@@ -143,7 +139,6 @@ func TestMirrorOpaqueQueueSaturationDrainsWithoutDuplicatePOST(t *testing.T) {
 		if _, _, err := publishRound(t, az, o, input); err != nil {
 			t.Fatal(err)
 		}
-		clock = clock.Add(6 * time.Hour)
 	}
 	s := mirrorState(t, o)
 	if m.posts != 101 || len(s.Pending)+len(s.Ambiguous) != 0 || s.Failure != "" {
@@ -164,8 +159,6 @@ func TestMirrorLookupAllowanceLegacyAndRoundBoundaries(t *testing.T) {
 	for _, named := range []bool{false, true} {
 		t.Run(fmt.Sprint(named), func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
-			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			o.now = func() time.Time { return clock }
 			if named {
 				o.RoundID = "one"
 			}
@@ -173,12 +166,12 @@ func TestMirrorLookupAllowanceLegacyAndRoundBoundaries(t *testing.T) {
 			s.initMirror(o)
 			w := workFor(mirrorRecord(1, 1, "slice_created"))
 			w.LookupOnly, w.Attempted = true, true
-			w.Failures, w.FirstFailed = 5, clock.Add(-48*time.Hour).Unix()
+			w.Failures = 5
 			s.Ambiguous[w.key()] = w
 			storeMirrorState(t, o, s)
 			s = runMirror(t, m, o)
 			got := s.Ambiguous[w.key()]
-			if got.Failures != 1 || got.FirstFailed != clock.Unix() || !got.LookupTracking {
+			if got.Failures != 1 || !got.LookupTracking {
 				t.Fatal(got)
 			}
 			s = runMirror(t, m, o)
@@ -189,8 +182,7 @@ func TestMirrorLookupAllowanceLegacyAndRoundBoundaries(t *testing.T) {
 			if s.Ambiguous[w.key()].Failures != want {
 				t.Fatal(s)
 			}
-			// Age alone is insufficient, and same-round pages cannot spend the allowance.
-			clock = clock.Add(24 * time.Hour)
+			// Same-round pages cannot spend the allowance.
 			if named {
 				s = runMirror(t, m, o)
 				if s.Ambiguous[w.key()].Failures != 1 {
@@ -220,7 +212,6 @@ func TestMirrorResumedFinalizationRetainsBinding(t *testing.T) {
 	w.Finalize = true
 	w.State = "Done"
 	w.Failures = 5
-	w.FirstFailed = time.Now().Add(-48 * time.Hour).Unix()
 	s.Slices[w.key()] = w
 	s.issue(w, "retry_exhausted", nil)
 	storeMirrorState(t, o, s)
@@ -237,21 +228,35 @@ func TestMirrorResumedFinalizationRetainsBinding(t *testing.T) {
 }
 
 func TestMirrorMarkerVisibleBeforeExhaustion(t *testing.T) {
-	m, o := newMirrorServer(t), mirrorOptions(t)
-	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	o.now = func() time.Time { return clock }
-	m.uncertain, m.hidden = true, true
-	r := mirrorRecord(1, 1, "slice_created")
-	runMirror(t, m, o, r)
-	for i := 0; i < 4; i++ {
-		clock = clock.Add(6 * time.Hour)
-		runMirror(t, m, o)
-	}
-	clock = clock.Add(6 * time.Hour)
-	m.uncertain, m.hidden = false, false
-	s := runMirror(t, m, o)
-	if s.Slices[workFor(r).key()].ID != 101 || len(s.Ambiguous) != 0 || hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") || m.posts != 1 {
-		t.Fatal(s, m.posts)
+	for _, retire := range []bool{false, true} {
+		t.Run(fmt.Sprint("retire=", retire), func(t *testing.T) {
+			m, o := newMirrorServer(t), mirrorOptions(t)
+			m.uncertain, m.hidden = true, true
+			r := mirrorRecord(1, 1, "slice_created")
+			runMirror(t, m, o, r)
+			for i := 0; i < mirrorRetryLimit-1; i++ {
+				o.RoundID = fmt.Sprint(i)
+				if retire && i == 0 {
+					runMirror(t, m, o, mirrorRecord(2, 1, "slice_superseded"))
+				} else {
+					runMirror(t, m, o)
+				}
+			}
+			m.uncertain, m.hidden = false, false
+			o.RoundID = "visible"
+			s := runMirror(t, m, o)
+			if len(s.Pending)+len(s.Ambiguous) != 0 || hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") || m.posts != 1 {
+				t.Fatal(s, m.posts)
+			}
+			if retire {
+				fields := m.items[101]["fields"].(map[string]any)
+				if len(s.Slices) != 0 || fields["System.State"] != "Done" || fields["System.Tags"] != "metronome:slice-retired:laptop-a:I3.1:g1" {
+					t.Fatal(s, fields)
+				}
+			} else if s.Slices[workFor(r).key()].ID != 101 {
+				t.Fatal(s)
+			}
+		})
 	}
 }
 
@@ -272,8 +277,6 @@ func TestMirrorOpaqueSupersessionQueueDrainsWithoutDuplicatePOST(t *testing.T) {
 		t.Run(completion, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
 			o.MaxChildrenPerItem = 200
-			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			o.now = func() time.Time { return clock }
 			posted := map[string]bool{}
 			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 				if slices.Contains(args, "workitems") && slices.Contains(args, "POST") {
@@ -305,8 +308,7 @@ func TestMirrorOpaqueSupersessionQueueDrainsWithoutDuplicatePOST(t *testing.T) {
 			if len(s.Pending) != 100 || len(s.Ambiguous) != 0 || m.posts != 100 {
 				t.Fatal(s, m.posts)
 			}
-			for round := 1; round <= 6; round++ {
-				clock = clock.Add(time.Hour)
+			for round := 1; round < mirrorRetryLimit-1; round++ {
 				o.RoundID = fmt.Sprint(round)
 				for page := 0; page < 2; page++ {
 					if _, _, err := publishRound(t, az, o, input); err == nil || !strings.Contains(err.Error(), "queue_full") {
@@ -323,7 +325,6 @@ func TestMirrorOpaqueSupersessionQueueDrainsWithoutDuplicatePOST(t *testing.T) {
 					t.Fatal(s, m.posts)
 				}
 			}
-			clock = clock.Add(24 * time.Hour)
 			o.RoundID = "expired"
 			if _, _, err := publishRound(t, az, o, input); err != nil {
 				t.Fatal(err)
@@ -333,7 +334,6 @@ func TestMirrorOpaqueSupersessionQueueDrainsWithoutDuplicatePOST(t *testing.T) {
 				t.Fatal(s, m.posts)
 			}
 			for round := 0; round < 4; round++ {
-				clock = clock.Add(6 * time.Hour)
 				o.RoundID = fmt.Sprint("last-", round)
 				if _, _, err := publishRound(t, az, o, input); err != nil {
 					t.Fatal(err)
@@ -482,7 +482,7 @@ func TestMirrorDropAfterRejectedCreatePreservesDiagnostic(t *testing.T) {
 
 func TestMirrorDropCancelsDirectlyRejectedCreateBeforeDrain(t *testing.T) {
 	for _, spelling := range []string{"slice_dropped", "dropped"} {
-		for _, hold := range []string{"401", "407", "403", "429", "login"} {
+		for _, hold := range []string{"401", "407", "403", "429"} {
 			t.Run(spelling+"/"+hold, func(t *testing.T) {
 				m, o := newMirrorServer(t), mirrorOptions(t)
 				o.RoundID = "held"
@@ -490,9 +490,6 @@ func TestMirrorDropCancelsDirectlyRejectedCreateBeforeDrain(t *testing.T) {
 				az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 					if slices.Contains(args, "workitems") && slices.Contains(args, "POST") {
 						m.posts++
-						if hold == "login" {
-							return nil, &exec.ExitError{Stderr: []byte("Please run 'az login' to setup account.")}
-						}
 						return nil, newAZExit(1, map[string]int{"401": 401, "407": 407, "403": 403, "429": 429}[hold])
 					}
 					return m.run(ctx, args...)

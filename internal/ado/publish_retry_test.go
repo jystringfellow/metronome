@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -146,15 +145,12 @@ func TestMirrorUnresolvedFailuresExhaust(t *testing.T) {
 			if mode == "done" || mode == "dropped" {
 				event = flow.Transition{Seq: 2, ItemID: r.ItemID, Ref: r.Ref, Transition: mode}
 			}
-			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			o.now = func() time.Time { return clock }
 			var allNotes string
 			for round := 1; round <= 8; round++ {
 				input := ""
 				if round == 1 {
 					input = mirrorInput(event)
 				}
-				clock = clock.Add(6 * time.Hour)
 				_, notes, err := publishRound(t, az, o, input)
 				allNotes += notes
 				if err != nil {
@@ -369,16 +365,13 @@ func TestMirrorExhaustedIssuesCannotFillQueue(t *testing.T) {
 				}
 				return m.run(ctx, args...)
 			}}
-			clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			o.now = func() time.Time { return clock }
 			for batch := 0; batch < 6; batch++ {
 				var records []flow.Transition
 				for i := 1; i <= 20; i++ {
 					n := batch*20 + i
 					records = append(records, mirrorRecord(int64(n), n, "slice_created"))
 				}
-				for round := 0; round < 7; round++ {
-					clock = clock.Add(6 * time.Hour)
+				for round := 0; round <= mirrorRetryLimit; round++ {
 					input := ""
 					if round == 0 {
 						input = mirrorInput(records...)
@@ -411,7 +404,7 @@ func TestMirrorCompletionSaturationRecoversWithoutLosingBindings(t *testing.T) {
 	runMirror(t, m, o, records...)
 	m.failChildPatch = true
 	done := flow.Transition{Seq: 111, ItemID: "I3", Ref: "AB#12", Transition: "done"}
-	for round := 0; round < 7; round++ {
+	for round := 0; round < 2; round++ {
 		_, _, err := publishRound(t, m.az(), o, mirrorInput(done))
 		if err == nil || !strings.Contains(err.Error(), "queue_full") {
 			t.Fatal(err)

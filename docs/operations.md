@@ -335,18 +335,16 @@ A 403 on one child's area path holds all child operations for that publish round
 pages. It can repeat every round and fill the durable queue (`queue_full`), holding the cursor and
 parent publishing on the blocked page. Correct the access or area-path rule, then let pending work
 drain and replay the page. Holds consume no failed rounds. Uncertain active creates use bounded
-marker-only reconciliation, including invisible superseded-child retirement: both five unsuccessful
-lookup rounds and 24 hours from the first counted failure must pass before `retry_exhausted` releases
-capacity. An exhausted invisible child may remain open remotely with its active marker and needs
-operator inspection. No lookup miss authorizes another POST.
+marker-only reconciliation, including invisible superseded-child retirement. Five unsuccessful
+lookup rounds release capacity with `retry_exhausted`; there is no minimum age. Supersession and
+finalization preserve the remaining lookup allowance. An exhausted invisible child may remain open
+remotely with its active marker and needs operator inspection. No lookup miss authorizes another POST.
 
-Persistent opaque errors (for example a bare TF rule error without an HTTP status) producing roughly
-more than 100 new fences within 24 hours can saturate the queue and stall the cursor and parent
-publishing for a day, or longer if five failed lookup rounds have not occurred. Replanning converts
-these to bounded retirement fences with a fresh allowance. Fixing the rule alone does not authorize
-uncertain reposts: marker reconciliation or retry expiry frees capacity. Azure CLI's contextual
-message requiring the login command instead holds the round losslessly without consuming retries;
-restore sign-in and let the next round drain.
+Persistent opaque errors (for example a bare TF rule error without an HTTP status) producing more
+than 100 unresolved fences can saturate the queue and stall the cursor and parent publishing until
+marker reconciliation or the fixed lookup allowance frees capacity. Fixing the rule alone does not
+authorize uncertain reposts. Pre-HTTP startup and login messages are unclassified; a possibly sent
+create uses the same lookup-only fence.
 
 For non-destructive recovery, drain `queue_full` after fixing access; for `state_budget`, prune multiple
 items through AdoptedAway housekeeping before replay. The irreducible active-state ceiling is 240 KiB.

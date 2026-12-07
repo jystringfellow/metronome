@@ -351,7 +351,6 @@ func TestMirrorQueueFullHeadroomCanDrainNearByteBudget(t *testing.T) {
 	for i := 1; i <= mirrorOperationCap; i++ {
 		w := workFor(mirrorRecord(int64(i), i, "slice_created"))
 		w.Failures = 1 // Include persisted retry metadata in the near-budget fixture.
-		w.FirstFailed = 1790000000
 		w.FailedRound = issueDigest("previous")
 		w.Title = strings.Repeat("界", 255)
 		if i == 1 {

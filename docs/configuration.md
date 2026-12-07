@@ -687,8 +687,8 @@ before an eligible POST. Missing types and discoverable required caller fields w
 `create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. All `System.*`
 fields are exempt from caller-required preflight checks; the server supplies them. Metadata cannot
 prove all process rules; live POST, WIQL and metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
-Titles are conservatively truncated to 255 UTF-16 code units without splitting a Unicode character;
-supplementary-plane characters use two units. The live ADO limit remains Unverified.
+Titles are truncated to 255 Unicode runes without splitting a Unicode character.
+Each Unicode code point counts once. The live ADO limit remains Unverified.
 
 Definite create HTTP 4xx other than 401/403/407/408/429, marker conflicts (`marker_elsewhere`,
 `ambiguous_marker`), and confirmed deleted children (`child_missing`) are terminal per-slice issues.
@@ -710,25 +710,21 @@ reconcile and receive only child State updates: explicit per-type `slice_dropped
 item-level completion remains separate. Drops after rejected creation preserve the creation diagnostic
 without adding a misleading `child_missing`.
 
-Unresolved work persists a failed-round count and UTC first-failure timestamp. It leaves
-Pending/Ambiguous with a terminal `retry_exhausted` issue only after both five failed rounds and
-at least 24 hours since the first counted failure, including the last fixed failure code in health
-and stderr. Legacy entries without a timestamp start that clock on their next counted failure;
-a backward clock cannot exhaust work early. This covers malformed metadata and persistent read/PATCH rejections,
-including retirement and finalization. Active uncertain POSTs (including opaque TF/VS rule errors)
-and marker conflicts use a fresh lookup-only allowance: the POST reservation counts no failure;
-only subsequent unsuccessful marker-lookup rounds count. After five failed lookup rounds and
-24 hours from the first, the fence leaves the queue with `retry_exhausted` evidence. Legacy fences
-start a conservative fresh lookup allowance. Invisible superseded children use the same five-lookup
-and 24-hour limits, with a fresh allowance when retirement intent is first recorded.
-Item done/dropped gives lookup-only finalization the normal bounded allowance. A child still
-invisible at exhaustion may remain open remotely and needs operator attention; completed replay
-does not POST again.
+Unresolved work persists a failed-round count and leaves Pending/Ambiguous with a terminal
+`retry_exhausted` issue after five unsuccessful rounds, including the last fixed failure code in
+health and stderr. There is one fixed limit and no minimum age or per-type limit. This covers
+persistent metadata/read/PATCH failures, including retirement and finalization.
+Uncertain POSTs (including opaque TF/VS rule errors) use marker lookup only: the POST reservation
+counts no failure; subsequent unsuccessful lookup rounds count toward the same five-round limit.
+Legacy fences without independent lookup tracking start a bounded reconciliation allowance;
+obsolete persisted timestamps are ignored. Supersession, finalization, and coalesced title/State/PR
+changes preserve an uncertain POST's remaining allowance. Invisible retirement fences have no
+exemption. A child visible on the final permitted lookup binds before exhaustion is considered.
+An invisible child at exhaustion may remain open remotely and needs operator attention;
+completed replay never POSTs again.
 Pages charge at most once per publish round (per invocation without a round ID).
-Successful reconciliation, a changed effective title/State/PR payload, or new retirement/finalization
-intent resets the allowance; identical content does not. Binding a child by marker lookup starts
-a fresh PATCH retry window, including retirement; prior lookup failures cannot exhaust it.
-Reserving an uncertain POST starts fresh lookup-only tracking independent of earlier preflight failures.
+Successful reconciliation starts a fresh PATCH allowance. Changed effective payloads or new
+retirement/finalization intent can reset ordinary bound-child retries; identical content cannot.
 Empty-input rounds continue marker lookup until reconciliation or exhaustion; an absent marker
 never authorizes another POST. Invisible retirement work counts toward operation and byte caps
 until reconciliation, bounded exhaustion, or departure/config cleanup.
@@ -740,9 +736,7 @@ does not grant another allowance. A later active child update clears obsolete fi
 stale payload, retaining the binding for subsequent completion. Retirement intent remains intact.
 Departure/config cleanup can still prune retained bindings.
 
-The 24-hour interval uses wall-clock age, including holds after the first failure. One failure, a long
-hold, then four quick failed rounds can therefore exhaust work soon after the hold ends.
-Caps and held work do not increment failures or start the clock.
+Caps and held work do not increment failures.
 HTTP 401/407
 (`create_auth_required`), 403 (`create_forbidden`) and 429 (`create_rate_limited`) from any child
 call hold the round losslessly: WIQL, marker batch reads, GET, PATCH, create POST, metadata, and
@@ -752,9 +746,9 @@ records unacknowledged while preserving checkpointed child progress.
 Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
 Persistent holds can reach `queue_full`; drain after fixing the hold. Recognized contextual numeric
 statuses, az reason phrases, numeric `Operation returned a 403 status code.` and the complete
-`The requested resource requires user authentication:` diagnostic and messages requiring the Azure CLI
-login command are classified without exposing raw diagnostics. Login messages produce
-`create_auth_required` holds. Bare TF/VS bodies remain uncertain; their digits do not establish HTTP status.
+`The requested resource requires user authentication:` diagnostic are classified without exposing raw diagnostics.
+Pre-HTTP startup and login messages remain unclassified. Bare TF/VS bodies remain uncertain;
+their digits do not establish HTTP status.
 Synthetic fixtures cover these diagnostic formats; live 401/403/rule-error capture remains Unverified.
 
 Item completion retains uncertain creates as lookup-only finalization (or retirement if superseded),
