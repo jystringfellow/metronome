@@ -42,8 +42,8 @@ func TestServiceAuthRequiresVerifiedEmail(t *testing.T) {
 		t.Fatal("service accepted a non-boolean email_verified")
 	}
 	claims["email_verified"] = true
-	if who, err := authenticate(); err != nil || who != "Pat" {
-		t.Fatalf("service changed the verified actor: %q, %v", who, err)
+	if who, err := authenticate(); err != nil || who != "pat" {
+		t.Fatalf("service did not normalize the verified actor: %q, %v", who, err)
 	}
 }
 

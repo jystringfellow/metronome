@@ -378,6 +378,8 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 					switch {
 					case !d.cfg.mayApplySourceOwner(d.actor):
 						d.note("%s (%s): the source names owner %s; only the instance's intake or an operator can change owners; kept %s", it.Ref, it.ID, bi.Owner, it.Owner)
+					case !it.OwnerFromSource && bi.Owner == NormaliseEmailOwner(it.SourceOwner):
+						d.emit(EvItemSourceOwnerNormalised, itemSourceOwnerNormalised{ItemID: it.ID, Previous: it.SourceOwner, Owner: bi.Owner})
 					case it.SourceOwner == "":
 						d.changeOwner(it, bi.Owner, true, false)
 						d.note("%s (%s): the source assigned owner %s; previous owner was %s", it.Ref, it.ID, bi.Owner, it.Owner)

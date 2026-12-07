@@ -14,6 +14,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func fixture(t *testing.T, w http.ResponseWriter, name string) {
@@ -716,5 +717,96 @@ func TestItemsOrderMappingAndLimits(t *testing.T) {
 	props["Labels"].(object)["multi_select"] = append(labels, testOption("conflict", "tier:3"))
 	if items, err := client.Items(t.Context(), options, io.Discard); err == nil || items != nil {
 		t.Fatal(items, err)
+	}
+}
+
+func TestItemsEmailOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name, email, want        string
+		partial, noPeople, empty bool
+	}{
+		{name: "full", email: " Pat.Lee@EXAMPLE.COM ", want: "pat.lee@example.com"},
+		{name: "partial", email: " Pat.Lee@EXAMPLE.COM ", want: "pat.lee@example.com", partial: true},
+		{name: "non-email", email: "TEAM\\Pat", want: "TEAM\\Pat"},
+		{name: "ascii-only", email: "Pat.K@EXAMPLE.COM", want: "pat.K@example.com"},
+		{name: "empty people", want: "Fallback@EXAMPLE.COM", empty: true},
+		{name: "no people property", want: "Fallback@EXAMPLE.COM", noPeople: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := testItems()
+			options.People, options.Owner = "People", "Fallback@EXAMPLE.COM"
+			if tc.noPeople {
+				options.People = ""
+			}
+			lookups := 0
+			person := object{"object": "user", "type": "person", "person": object{"email": tc.email}}
+			client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/data_sources/" + testSource:
+					fixture(t, w, "status-schema")
+				case "/data_sources/" + testSource + "/query":
+					testJSON(w, queryList(testRow(testPage, "status", testOption("ready", "Ready"))))
+				case "/pages/" + testPage + "/properties/title":
+					testJSON(w, queryList(testProperty("title", object{"plain_text": "Export"})))
+				case "/pages/" + testPage + "/properties/people_id":
+					if tc.empty {
+						testJSON(w, queryList())
+						return
+					}
+					value := person
+					if tc.partial {
+						value = object{"object": "user", "id": testID(9)}
+					}
+					testJSON(w, queryList(testProperty("people", value)))
+				case "/users/" + testID(9):
+					lookups++
+					testJSON(w, person)
+				case "/blocks/" + testPage + "/children":
+					testJSON(w, queryList())
+				default:
+					t.Errorf("unexpected request: %s", r.URL)
+					w.WriteHeader(404)
+				}
+			})
+			items, err := client.Items(t.Context(), options, io.Discard)
+			if err != nil || len(items) != 1 || items[0].Owner != tc.want || items[0].OwnerDefaulted != (tc.empty || tc.noPeople) {
+				t.Fatal(items, err)
+			}
+			if tc.partial && lookups != 1 {
+				t.Fatal("missing partial-user lookup")
+			}
+			if tc.name != "full" {
+				return
+			}
+			cfg := flow.DefaultConfig()
+			cfg.IntakeActors = []string{"intake"}
+			eng, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed := items[0]
+			seed.Owner = "Pat.Lee@EXAMPLE.COM"
+			if _, err := eng.IntakeSource(t.Context(), "intake", "", "default", "", []flow.BacklogItem{seed}); err != nil {
+				t.Fatal(err)
+			}
+			eng.View(func(s *flow.State) {
+				it := s.ItemView("I1")
+				if it.Owner != seed.Owner || it.SourceOwner != seed.Owner || it.Status != flow.ItemReady {
+					t.Fatal(it)
+				}
+			})
+			if _, err := eng.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.IntakeSource(t.Context(), "intake", "", "default", "", items); err != nil {
+				t.Fatal(err)
+			}
+			eng.View(func(s *flow.State) {
+				it := s.ItemView("I1")
+				if it.ID != "I1" || it.Owner != tc.want || it.SourceOwner != tc.want || it.PreviousOwner != seed.Owner || it.Status != flow.ItemReady || len(s.Inbox(tc.want)) != 1 || len(s.Inbox(seed.Owner)) != 0 {
+					t.Fatal(it)
+				}
+			})
+		})
 	}
 }

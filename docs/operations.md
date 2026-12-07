@@ -450,3 +450,32 @@ metadata and history are visible to unauthenticated readers too. With board sign
 only entitlement was ownership of the archived stream loses session eligibility; an operator or owner
 of another active stream remains eligible. Archiving grants no extra cookie permissions on run/release
 history routes and is not an access-control boundary.
+
+## Email owner and OIDC upgrade
+
+Azure Boards and Notion now lowercase ASCII letters in provider-derived bare email owners. OIDC
+mapping applies the same rule to email-shaped actor claims before optional `actor_domain` stripping,
+including `preferred_username`. Non-ASCII characters, non-email identities and explicit intake
+`--owner` fallbacks remain unchanged. Stored identities and authorization comparisons remain exact.
+
+Before upgrading, align mixed-case configured owners, operators, members, collaborators, approvers
+and `run_as` with the mapped actor using supported configuration and management commands. Keep an
+instance operator able to perform recovery. These values are not migrated automatically. With auth
+off, use the intended lowercase `METRONOME_ACTOR` or `--as` for newly normalized owners. A nonempty
+`actor_domain` still produces short actors while intake emits full emails; configure matching formats.
+
+Authorized intake migrates source-owned mixed-case owners on listed open items, including Notion
+items, moving eligible approvers and open asks. After a manual or driver transfer, a case-only
+normalization of the last source owner changes only `SourceOwner`, preserving the transfer and asks.
+Ready, Shelved, Planning, Executing, AwaitingRelease and Releasing are eligible. Incoming defaulted
+reports, unlisted items and unauthorized intake do not migrate owners. There is no blanket rewrite
+of old logs or identities. A lowercase caller unable to match a stored mixed-case owner needs an
+instance operator to run `metronome owner ITEM WHO`.
+
+External `team_notify` routing must account for lowercase provider-derived `item_owner` and
+`source_owner` payload values. A transferred `item_owner` retains its explicit spelling.
+
+The new `item_source_owner_normalised` event is a forward-only log boundary: older binaries cannot
+replay it. Back up before upgrading. To roll back after this event is written, stop the writer and
+restore a pre-upgrade database backup using the existing restore procedure; do not run an older
+binary against the upgraded log.

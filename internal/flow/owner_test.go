@@ -337,3 +337,100 @@ func TestIntakeIgnoresDefaultedOwner(t *testing.T) {
 		}
 	})
 }
+
+func TestSourceOwnerNormalisationPreservesTransfer(t *testing.T) {
+	for _, transfer := range []string{"manual", "driver"} {
+		for _, report := range []string{"authorized", "unauthorized", "defaulted", "unlisted"} {
+			t.Run(transfer+"/"+report, func(t *testing.T) {
+				h := driverHarness(t, true, "driver", "sam@example.com")
+				item := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "Pat.Lee@example.com", OwnerDefaulted: false}
+				h.driverIntake(item)
+				if got := h.item("I1"); got.Owner != item.Owner || got.SourceOwner != item.Owner {
+					t.Fatal(got)
+				}
+				if transfer == "manual" {
+					h.ok(h.eng.SetOwner(ctx(), "operator", "", "I1", "sam@example.com"))
+				}
+				claimResult := h.ok(h.eng.ClaimPlan(proposalAuth("sam@example.com"), "sam@example.com", "", "runner", "", "I1"))
+				claim, ok := flow.PlanClaimFrom(claimResult)
+				if !ok {
+					t.Fatal("no planning claim")
+				}
+				h.ok(h.eng.ProposePlanForRun(ctx(), "sam@example.com", "", claim.RunID, "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}))
+				h.ok(h.eng.RaiseFlag(ctx(), "planner", "", proposalItem, flow.AskAnswer, "Which format?", ""))
+				h.ok(h.eng.ProposeAction(proposalAuth("other@example.com"), "other@example.com", "", answerRequest("F2")))
+				snapshot := func(eng *flow.Engine, source string) string {
+					t.Helper()
+					var raw []byte
+					eng.View(func(s *flow.State) {
+						it := s.ItemView("I1")
+						if source != "" {
+							it.SourceOwner = source
+						}
+						var err error
+						raw, err = json.Marshal([]any{it, s.Flags, s.Runs, s.StageUsage("default"), s.AllProposals()})
+						if err != nil {
+							t.Fatal(err)
+						}
+					})
+					return string(raw)
+				}
+				got := h.item("I1")
+				if got.Owner != "sam@example.com" || got.OwnerFromSource || got.OwnerDriven != (transfer == "driver") || got.Approver != got.Owner {
+					t.Fatal(got)
+				}
+				item.Owner = "pat.lee@example.com"
+				actor, wantSource := "intake", item.Owner
+				items := []flow.BacklogItem{item}
+				switch report {
+				case "unauthorized":
+					actor, wantSource = "other", "Pat.Lee@example.com"
+				case "defaulted":
+					items[0].OwnerDefaulted, wantSource = true, "Pat.Lee@example.com"
+				case "unlisted":
+					items, wantSource = nil, "Pat.Lee@example.com"
+				}
+				want := snapshot(h.eng, wantSource)
+				result := h.ok(h.eng.IntakeBacklog(ctx(), actor, "", "default", items))
+				if report == "authorized" {
+					wantEventTypes(t, result, flow.EvItemSourceOwnerNormalised)
+				} else {
+					wantEventTypes(t, result)
+				}
+				for _, eng := range []*flow.Engine{h.eng, h.reload()} {
+					if actual := snapshot(eng, ""); actual != want {
+						t.Fatalf("transfer changed after intake/replay:\n%s\nwant:\n%s", actual, want)
+					}
+				}
+				wantEventTypes(t, h.ok(h.eng.IntakeBacklog(ctx(), actor, "", "default", items)))
+				if report == "authorized" {
+					item.Owner = "lee@example.com"
+					h.driverIntake(item)
+					if got := h.item("I1"); got.Owner != item.Owner || got.SourceOwner != item.Owner || !got.OwnerFromSource {
+						t.Fatal(got)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSourceOwnerNormalisationRejectsStaleReplay(t *testing.T) {
+	h := newHarness(t, nil)
+	h.intake(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "Pat.Lee@example.com"})
+	h.eng.View(func(s *flow.State) {
+		for _, data := range []string{
+			`{"item_id":"I1","previous":"Other@example.com","owner":"other@example.com"}`,
+			`{"item_id":"I1","previous":"Pat.Lee@example.com","owner":"sam@example.com"}`,
+			`{"item_id":"missing","previous":"Pat.Lee@example.com","owner":"pat.lee@example.com"}`,
+		} {
+			err := s.Apply(flow.Event{Type: flow.EvItemSourceOwnerNormalised, Data: json.RawMessage(data)})
+			if err == nil {
+				t.Fatal("invalid source normalization accepted")
+			}
+			if s.ItemView("I1").SourceOwner != "Pat.Lee@example.com" {
+				t.Fatal("invalid event changed source owner")
+			}
+		}
+	})
+}

@@ -24,10 +24,40 @@ on a machine without a browser or to sign in from another device, run `metronome
 An optional actor domain strips a matching `@domain` suffix (case-insensitive), refusing other domains.
 With `auth.require_email_verified: true`, the verified JWT must contain the literal JSON boolean
 `email_verified: true`; missing claims, `false`, strings, and other types are refused. This applies to
-CLI bearer verification and board sign-in and does not lowercase or otherwise change the mapped actor.
+CLI bearer verification and board sign-in.
 Verify that the provider includes the claim in the JWT Metronome actually verifies. [Slack delivery,
 decisions and diagnostics](slack.md) require this setting and `actor_claim: "email"`, and separately
 check Slack's own confirmation field. An auth-off instance cannot send notices or accept Slack decisions.
+
+Actor storage and authorization matching are exact, including case. OIDC mapping lowercases ASCII
+`A`–`Z` in bare email-shaped actor claims before optional domain stripping, including claims such as
+`preferred_username`. Non-email usernames retain their case. Azure Boards and Notion intake apply
+the same normalization to provider-derived bare email owners (for Azure Boards, `uniqueName` or its
+`displayName` fallback; for Notion, `--owner-property`). Non-ASCII
+characters are preserved, and non-email identities and explicit `--owner` values pass through unchanged.
+With `actor_claim: email`, `require_email_verified: true` and empty `actor_domain`, a provider assignment
+`Pat.Lee@example.com` becomes owner `pat.lee@example.com`, matching either a lowercase or mixed-case
+verified email claim after mapping.
+This grants no additional approval authority. A nonempty `actor_domain` strips the suffix from the
+OIDC actor while intake keeps the full email: configure matching identity formats explicitly.
+Raw mixed-case actors still fail Slack validation as `invalid-actor`.
+
+Existing mixed-case items have no blanket migration. For Azure Boards and Notion, authorized intake
+updates changed explicit source owners on listed open items (Ready, Shelved, Planning, Executing,
+AwaitingRelease and Releasing), moving the approver and eligible open asks addressed to the old owner.
+After a manual or driver transfer, a report equal to the normalized last source owner updates only
+`SourceOwner`; it preserves the transferred owner, approver and asks. A genuinely different source
+owner still wins. Incoming still-defaulted reports and unlisted items do not migrate ownership;
+unauthorized intake keeps the existing owner. Replay does not rewrite old logs. A lowercase caller who
+does not exactly match a stored mixed-case owner cannot transfer it based on case similarity: an instance operator must run
+`metronome owner ITEM WHO`, or authorized intake must report the changed explicit source owner.
+
+This mapping change can break exact matches to existing mixed-case configured owners, operators,
+members, collaborators, approvers and `run_as`. Align those identities with the lowercase mapped actor
+through supported configuration and management commands; they are not automatically rewritten. With
+authentication off, `METRONOME_ACTOR` and `--as` remain exact and must use the intended lowercase
+spelling for normalized owners. See [upgrade guidance](operations.md#email-owner-and-oidc-upgrade).
+
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.
 The event feed records the verified issuer and subject alongside the actor for authenticated writes.
 Assigning an item records the signed-in actor as the assigner, with their verified issuer and subject.
