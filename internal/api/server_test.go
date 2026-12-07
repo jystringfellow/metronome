@@ -91,16 +91,13 @@ func TestUnknownRunHistory(t *testing.T) {
 	}
 }
 
-func TestSliceDropGate(t *testing.T) {
-	for _, mode := range []string{"handler", "default", "enabled"} {
+func TestSliceDropDefaultHandlers(t *testing.T) {
+	for _, mode := range []string{"handler", "default"} {
 		t.Run(mode, func(t *testing.T) {
 			eng, _ := humanReviewFixture(t)
 			var handler http.Handler = api.Handler(eng)
 			if mode != "handler" {
 				service := api.NewService()
-				if mode == "enabled" {
-					service = api.NewService(api.AuthOptions{AllowSliceDrop: true})
-				}
 				service.Ready(eng, nil)
 				handler = service
 			}
@@ -109,14 +106,6 @@ func TestSliceDropGate(t *testing.T) {
 			client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
 			const path = "/v1/slices/I1.1/drop"
 			before := eng.LastSeq()
-			if mode != "enabled" {
-				err := client.Post(t.Context(), path, "drop", api.SliceDropRequest{}, nil)
-				var status *api.StatusError
-				if !errors.As(err, &status) || status.Code != 503 || flow.CodeOf(err) != "unavailable" || !strings.Contains(err.Error(), "slice drop is not enabled") || eng.LastSeq() != before {
-					t.Fatal(err, eng.LastSeq())
-				}
-				return
-			}
 			stale := flow.SliceQueued
 			for _, test := range []struct {
 				actor string
@@ -145,7 +134,7 @@ func TestSliceDropGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			eng.View(func(st *flow.State) {
-				if sl := st.Slices["I1.1"]; sl.Status != flow.SliceDropped || sl.PR == nil {
+				if sl := st.Slices["I1.1"]; sl.Status != flow.SliceDropped || sl.PR == nil || sl.DroppedBy != "pat" || sl.DroppedReason != "Refile work" || sl.DroppedAt.IsZero() {
 					t.Fatal(sl)
 				}
 			})
@@ -160,7 +149,7 @@ func TestSliceDropLiveRunPreconditions(t *testing.T) {
 			ok := boardRequireResult(t)
 			ok(eng.PRRework(t.Context(), "github", "rework", "I1.1", "head-a", flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
 			ok(eng.Claim(t.Context(), "runner", "reclaim", "runner", "", "I1.1"))
-			service := api.NewService(api.AuthOptions{AllowSliceDrop: true})
+			service := api.NewService()
 			service.Ready(eng, nil)
 			server := httptest.NewServer(service)
 			defer server.Close()
@@ -234,7 +223,7 @@ func TestSliceDropHTTPContract(t *testing.T) {
 			case "dropped":
 				ok(eng.DropSlice(t.Context(), "pat", "", "I1.1", ""))
 			}
-			service := api.NewService(api.AuthOptions{AllowSliceDrop: true})
+			service := api.NewService()
 			service.Ready(eng, nil)
 			server := httptest.NewServer(service)
 			defer server.Close()

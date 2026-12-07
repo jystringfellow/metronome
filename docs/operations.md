@@ -76,8 +76,20 @@ Rollback requires restoring a pre-upgrade backup, not just starting an older bin
 Dropped slices retain their PR identity and block dependent siblings until a person changes the plan;
 done item records include the dropped slice IDs rather than implying that their work merged.
 The slice transition is `slice_dropped`; only an item drop publishes `dropped`.
-Retained dropped PRs do not participate in older-first merge holds. Before exposing slice drop,
-runner cancellation and the disposition of retained open PRs must be addressed.
+Retained dropped PRs do not participate in older-first merge holds. The drop route is live on the default
+service. Before using it, take a backup, upgrade standby readers to a build that replays both new events,
+and upgrade runner/dispatcher binaries before the active service starts accepting slice drops. Do not let
+an older standby take over after the first drop; rollback across this boundary needs the pre-upgrade backup.
+Older runners without `slice_dropped` stop recognition may keep local commands running and count the close
+as a failure, though the tracker refuses late submits, heartbeats and other mutations. Updated local runners
+stop the command on confirmed closure. Remote polling stops without guaranteeing platform-task cancellation;
+operators must inspect and cancel uncollected tasks separately. Decide the disposition of retained external
+PRs deliberately: dropping a slice neither closes nor merges them.
+
+Use `metronome slice drop ID [--reason TEXT]` or confirmed person-only MCP `drop_slice` to drop a slice.
+The board provides read-only audit visibility in the item dialog (actor, timestamp, optional reason and
+dropped IDs on done items) and history/activity. It removes dropped slices from active work and attention,
+but preserves dropped-prerequisite warnings on dependent siblings.
 
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.

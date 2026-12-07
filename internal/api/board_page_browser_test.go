@@ -2161,3 +2161,128 @@ func TestBoardPageCriteriaEngineGenerations(t *testing.T) {
 		})
 	}
 }
+
+func TestBoardPageDroppedSlice(t *testing.T) {
+	boardBrowserPath(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	snapshot := boardReleaseWaitBoard()
+	snapshot.Workstreams[0].Usage.Execute = 1
+	snapshot.Workstreams[0].Usage.Review = 1
+	// Retained failed PR evidence and stale reservations must never become work.
+	for i := 1; i <= 8; i++ {
+		id := fmt.Sprintf("I%d", i)
+		reason := "Refile <scope> & criteria"
+		if i == 8 {
+			reason = ""
+		}
+		snapshot.Slices = append(snapshot.Slices, flow.Slice{ID: id + ".2", ItemID: id, Workstream: "example",
+			Title: "Discarded work", Status: flow.SliceDropped, DroppedBy: "pat", DroppedAt: now,
+			DroppedReason: reason, HoldsExecute: true, HoldsReview: true, Rework: true,
+			PR: &flow.PR{Repo: "acme/app", Number: 99, ChecksRecorded: true}})
+	}
+	snapshot.Slices = append(snapshot.Slices, flow.Slice{ID: "I6.3", ItemID: "I6", Workstream: "example",
+		Title: "Dependent sibling", Status: flow.SliceQueued, HoldsExecute: true, HoldsReview: true, WaitsOn: []string{"I6.2"}})
+	// Only the dependent sibling is available; it must not receive a claim command.
+	for i := range snapshot.Slices {
+		if snapshot.Slices[i].ID == "I6.1" {
+			snapshot.Slices[i].Status = flow.SliceMerged
+		}
+	}
+	snapshot.Items = append(snapshot.Items,
+		flow.Item{ID: "I7", Workstream: "example", Ref: "EX-7", Title: "Done with omitted work", Status: flow.ItemDone, DroppedSlices: []string{"I7.2", "I7.9"}},
+		flow.Item{ID: "I8", Workstream: "example", Ref: "EX-8", Title: "All dropped", Status: flow.ItemDropped})
+	// Defensive handling of a stale ask and run must not resurrect dropped work.
+	snapshot.Flags = append(snapshot.Flags, flow.Flag{ID: "F99", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I6.2"}, Ask: flow.AskAnswer, Owner: "pat"})
+	snapshot.Runs = append(snapshot.Runs, flow.Run{ID: "R99", SliceID: "I6.2", RunnerID: "old-runner", LeaseUntil: now.Add(-time.Minute)})
+	base := boardSnapshotServer(t, nil, snapshot)
+	type audit struct {
+		kind string
+		data map[string]any
+		text string
+	}
+	audits := []audit{
+		{"slice_claimed", map[string]any{"slice_id": "I6.2", "run_id": "R99", "runner_id": "old-runner"}, "old-runner claimed I6.2 as run R99"},
+		{"run_closed", map[string]any{"run_id": "R99", "reason": "slice_dropped"}, "R99 stopped because its slice was dropped"},
+		{"slice_dropped", map[string]any{"slice_id": "I6.2", "reason": "Refile <scope> & criteria"}, "pat dropped I6.2: Refile <scope> & criteria"},
+		{"slice_dropped", map[string]any{"slice_id": "I6.2"}, "pat dropped I6.2"},
+		{"item_dropped", map[string]any{"item_id": "I8", "dropped_slices": []string{"I8.2"}}, "pat dropped EX-8 “All dropped”; dropped slices: I8.2"},
+		{"item_done", map[string]any{"item_id": "I7", "dropped_slices": []string{"I7.2", "I7.9"}}, "EX-7 “Done with omitted work” is done; dropped slices: I7.2, I7.9"},
+		{"release_done", map[string]any{"item_id": "I7", "dropped_slices": []string{"I7.2", "I7.9"}}, "pat completed release for EX-7 “Done with omitted work”; dropped slices: I7.2, I7.9"},
+		{"item_done", map[string]any{"item_id": "I7"}, "EX-7 “Done with omitted work” is done"},
+		{"release_done", map[string]any{"item_id": "I7"}, "pat completed release for EX-7 “Done with omitted work”"},
+	}
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/events" {
+			base.ServeHTTP(w, r)
+			return
+		}
+		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		events := []map[string]any{}
+		for i, audit := range audits {
+			if i+1 > after && len(events) < limit {
+				events = append(events, map[string]any{"id": fmt.Sprintf("drop-%d", i), "seq": i + 1, "at": now, "actor": "pat", "type": audit.kind, "data": audit.data})
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(events); err != nil {
+			t.Error(err)
+		}
+	}))
+	page.open("/?workstream=example")
+	page.click(`[data-key="attention:toggle"]`)
+	page.waitFor(`document.querySelector('#attention-list')`)
+	page.check(`(() => {
+		const list = document.querySelector('#attention-list');
+		const rows = Array.from(list.querySelectorAll('li'));
+		return rows.length === 3 && rows.map(row => row.querySelector('a').dataset.key).join(',') ===
+			'attention:flag:F7,attention:flag:F8,attention:flag:F9' &&
+			!list.textContent.includes('.2') && !list.textContent.includes('F99') && !list.textContent.includes('R99');
+	})()`)
+	page.check(`!document.querySelector('#columns [data-id$=".2"]') &&
+		!document.querySelector('#columns').textContent.includes('#99') &&
+		Array.from(document.querySelectorAll('[data-slot-holders]')).length === 2 &&
+		Array.from(document.querySelectorAll('[data-slot-holders]')).every(holders => holders.textContent.includes('I6.3') && !holders.textContent.includes('.2')) &&
+		document.querySelector('[data-id="I6.3"]') && document.body.textContent.includes('8 dropped slices not shown') &&
+		document.querySelector('[data-id="I1"]').textContent.includes('1/1 slices merged') &&
+		document.querySelector('[data-id="I1"]').textContent.includes('1 slice dropped')`)
+	const section = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(s => s.querySelector('h3')?.textContent === `
+	for _, step := range []struct{ id, text string }{
+		{"I1", "metronome release-done I1"},
+		{"I3", `metronome answer F8 "Signed off"`},
+		{"I5", "metronome next --stage release --runner NAME --item I5"},
+		{"I6", "I6.3 waits on I6.2 (dropped); a person must decide how to change the plan."},
+		{"I8", "This item is dropped."},
+	} {
+		page.open("/items/" + step.id + "?workstream=example")
+		page.waitFor(`document.querySelector('[data-slice-dropped]')`)
+		page.check(`(` + section + `'Next step')).textContent.includes(` + strconv.Quote(step.text) + `)`)
+		page.check(`(() => {
+			const drop = document.querySelector('[data-slice-dropped]');
+			return drop.textContent.includes('dropped by pat') && drop.querySelector('time').dateTime === ` + strconv.Quote(now.Format(time.RFC3339)) + ` &&
+				!drop.textContent.includes('undefined');
+		})()`)
+		if step.id != "I8" {
+			page.check(`document.querySelector('[data-slice-dropped]').textContent.includes('Refile <scope> & criteria')`)
+		} else {
+			page.check(`!document.querySelector('[data-slice-dropped]').textContent.includes('Refile')`)
+		}
+		if step.id == "I6" {
+			page.check(`document.querySelector('[data-history]').textContent.includes('R99 stopped because its slice was dropped') &&
+				document.querySelector('[data-history]').textContent.includes('pat dropped I6.2: Refile <scope> & criteria')`)
+			page.check(`(` + section + `'Slices')).textContent.includes('waits on I6.2 (dropped); a person must decide how to change the plan.')`)
+		}
+	}
+	page.open("/items/I7?workstream=example")
+	page.waitFor(`document.querySelector('[data-history]')`)
+	page.check(`(` + section + `'Dropped slices')).querySelector('p').textContent === 'I7.2, I7.9'`)
+	page.check(`document.querySelector('[data-history]').textContent.includes('is done; dropped slices: I7.2, I7.9') &&
+		document.querySelector('[data-history]').textContent.includes('completed release for EX-7 “Done with omitted work”; dropped slices: I7.2, I7.9')`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelector('#events-list')`)
+	for _, audit := range audits {
+		page.check(`Array.from(document.querySelectorAll('#events-list li')).some(row => row.textContent.endsWith(` + strconv.Quote(audit.text) + `))`)
+	}
+}

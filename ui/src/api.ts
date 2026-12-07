@@ -51,6 +51,7 @@ export type Item = CriteriaMetadata & {
   earlier_work?: boolean; prs_complete?: boolean; pr_check?: number;
   pr_observed?: { ref: string; state: string; updated_at: string }[];
   release_signoff?: string; criteria?: string[]; last_plan_run_id?: string; release_attempts?: number;
+  dropped_slices?: string[];
   release_wait?: ReleaseWait;
   last_release?: { outcome: string; reason?: string; summary?: string; evidence?: string };
 };
@@ -70,6 +71,7 @@ export type Slice = CriteriaMetadata & {
   pr?: PR; adopted?: { repo: string; number: number }; repo?: string; workstream?: string; approvers?: string[]; holds_review?: boolean;
   waits_on?: string[]; waits_on_items?: string[]; hold_asks?: Ask[]; last_run_id?: string;
   item_dependencies?: ItemDependency[]; amend_hold?: boolean;
+  dropped_by?: string; dropped_at?: string; dropped_reason?: string;
   review_hold?: ReviewHold;
 };
 export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;

@@ -847,8 +847,9 @@ in the same transaction, releases its slots and closes its asks. It leaves the e
 Merged, already dropped and amend-held slices are refused; resolve the active amend first. The CLI board
 and MCP `list_work` omit dropped slices from active work. `get_item` keeps their status, `dropped_by`,
 `dropped_at`, `dropped_reason` and the item's terminal `dropped_slices` history.
-The route is currently disabled in production `serve` pending the audit UI. Upgrade older runners before
-enabling it: binaries without `slice_dropped` stop recognition may keep their command running and count
+The route is live in production `serve`; the board shows read-only drop attribution and completion IDs.
+Back up and upgrade standby readers and runner/dispatcher binaries before using it (see [operations](operations.md)):
+binaries without `slice_dropped` stop recognition may keep their command running and count
 the close as a failure, while the tracker still refuses every late mutation.
 
 ### Submit

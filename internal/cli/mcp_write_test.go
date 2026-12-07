@@ -397,7 +397,7 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 	check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
 	scenario := writeScenario{env: e, engine: eng}
 	if tool == "drop_slice" {
-		e, eng := sliceDropEnv(t, true)
+		e, eng := sliceDropEnv(t)
 		return writeScenario{env: e, engine: eng, args: map[string]any{"slice_id": "I1.1"}}
 	}
 	if tool == "review" || tool == "reply" {

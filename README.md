@@ -77,6 +77,18 @@ grants no new permission: it lets the client send the request, and the tracker d
 Merges use your cached `gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
 
+An item owner, workstream owner or operator can permanently drop an unmerged executing slice with
+`metronome slice drop ID [--reason TEXT]`, or confirmed person-only MCP `drop_slice` through `mcp --write`.
+Unlike `metronome drop RUN`, which leaves a resumable stalled slice, this closes its active run first,
+frees its slots and closes its asks. The external PR stays untouched and needs a deliberate decision on GitHub.
+The board's item dialog retains dropped status, actor, time and optional reason, plus dropped IDs on done items;
+history and activity show the audit events. Dropped slices leave active columns, slot holders and Needs attention.
+Dependent siblings still wait on dropped prerequisites and need a person to decide how to change the plan.
+Only surviving slices count toward merge and release completion. Back up and upgrade standby readers and
+runner/dispatcher binaries before using slice drop on an upgraded service; older runners may keep their
+commands running and count a failure even though late tracker mutations are refused. See
+[upgrade guidance](docs/operations.md) and [runner stopping](docs/runners.md#wrap-an-agent-with-metronome-run).
+
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.
 `metronome dispatch --runner platform --assigned --remote -- ./submit.sh` takes only that pool's
 assignments and passes the assigner's identity to the remote adapter. See [assigned work](docs/runners.md#assigned-work).
@@ -380,7 +392,7 @@ The command receives the claim and service details in `METRONOME_*` environment 
 [docs/runners.md](docs/runners.md)). The brief file contains the same JSON as `next --json`. By default the wrapper
 renews the lease every five minutes (`--every` overrides this), submits on success with a branch in
 `METRONOME_BRANCH_FILE`, and otherwise drops the run, keeping the slice's slots. A command that already closed
-its run is left alone. A local command whose renewal reports server closure as `superseded`, `released`
+its run is left alone. A local command whose renewal reports server closure as `superseded`, `slice_dropped`, `released`
 or `lease_expired` receives SIGTERM, then SIGKILL after 30 seconds if needed; the wrapper records no further
 result or PR. Standalone run targets the child PID; dispatch tears down the owned child process group.
 See [runner stop behavior](docs/runners.md#wrap-an-agent-with-metronome-run) for output bounds and failure accounting.

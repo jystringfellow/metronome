@@ -348,16 +348,12 @@ func Handler(eng *flow.Engine) http.Handler {
 
 func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore, sources SourceReader, services ...*Service) http.Handler {
 	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads, sources: sources}
-	allowSliceDrop := len(services) > 0 && services[0] != nil && services[0].auth.AllowSliceDrop
 	mux := &routeMux{ServeMux: http.NewServeMux()}
 	registerBoard(mux, branding)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
 	mux.HandleFunc("GET /v1/whoami", whoami)
 	mux.HandleFunc("GET /v1/board", s.board)
 	mux.HandleFunc("POST /v1/slices/{id}/drop", command(func(r *http.Request, c call, req SliceDropRequest) (flow.Result, error) {
-		if !allowSliceDrop {
-			return flow.Result{}, &flow.Error{Code: "unavailable", Message: "slice drop is not enabled"}
-		}
 		if flow.HoldsRunToken(req.Reason) || githubapp.Redact(req.Reason) != req.Reason {
 			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "drop reason must not contain credentials"}
 		}

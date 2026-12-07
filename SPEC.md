@@ -245,7 +245,9 @@ its asks and lifts merge holds on it or waiting for it. Its PR identity remains 
 closes the external PR nor permits further slice PR mutations or re-adoption of that PR.
 The retained PR is terminal for older-first merge ordering. Slice drops publish `slice_dropped` transitions;
 `dropped` transitions are reserved for items, so a partial drop does not release the item claim.
-The HTTP drop route is disabled by default until runner stopping and the audit UI are ready.
+The default HTTP service exposes `POST /v1/slices/{id}/drop` with the same person authorization.
+Unauthenticated requests with sign-in configured require authentication; run tokens and marked browser
+board-action POSTs are refused. There is no browser drop action.
 Publishers acknowledge slice drops without changing external item status, claims, PR links or baseline;
 they also ignore slice-scoped `dropped` records in the same way.
 
@@ -258,6 +260,15 @@ remaining slices must merge before the item is done. This is an audited departur
 principle: done can include explicitly dropped work, not implicitly merged or completed work. Completion
 events, the item view and the done transition list the dropped slice IDs. A sibling's `waits_on` entry for
 a dropped prerequisite is preserved; it cannot be claimed until a person decides how to change the plan.
+
+The board keeps dropped slices in the item dialog with status, actor, timestamp and optional reason,
+and lists dropped slice IDs explicitly, including on done items. Dropped slices are omitted from Execute,
+Up next, Review, slot holders and Needs attention, and retained PRs are historical evidence rather than
+current review or merge actions. Merged progress and Release next steps count only non-dropped slices;
+all-dropped items are dropped, not release candidates. The workstream summary distinguishes dropped items,
+merged slices and dropped slices. Dependent siblings show the dropped prerequisite and plan-change guidance.
+History and activity format `slice_dropped`, `item_dropped`, `run_closed` with reason `slice_dropped`, and
+completion events `item_done`/`release_done` with their `dropped_slices` audit list.
 
 - Item: a unit of value with intent, an owner, and a predicted tier. It may span several repos. It counts against the Backlog and Plan limits.
   Optional authored details carry longer context (at most 4000 runes, with no control characters except newline
@@ -1474,9 +1485,9 @@ dispatcher changes alone retain SIGTERM-only behavior, without force-killing. An
 qualifying server closure still starts the server-stop deadline. See docs/runners.md for the full contract.
 
 Older runners that do not recognize `slice_dropped` may continue the local command and count the closure
-as failure. The tracker still closes the run and refuses late mutations. Upgrade runners before enabling
-the drop route; production `serve` leaves it disabled pending the audit UI. Remote `slice_dropped` runs
-report the uncollected task and fail dispatch; stopping polling does not cancel the platform task.
+as failure. The tracker still closes the run and refuses late mutations. Back up and upgrade replay-capable
+standby readers and runner/dispatcher binaries before using the upgraded active service's live drop route.
+Remote `slice_dropped` runs report the uncollected task and fail dispatch; stopping polling does not cancel the platform task.
 
 ## 9. Context bundle and resolution
 
