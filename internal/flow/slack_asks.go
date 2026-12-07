@@ -197,8 +197,8 @@ func (s *State) validateSlackAskMessage(m SlackAskMessage) (*slackAskOwner, erro
 	if m.Tier != nil && (*m.Tier < 0 || *m.Tier >= 3) {
 		return nil, fail(CodeConflict, "invalid Slack ask tier receipt")
 	}
-	if metadata && (m.Op != SlackAskPost || !slackAskSlackID.MatchString(m.Recipient) || m.Action != "approve" ||
-		!((m.PlanRevision > 0 && m.AmendRevision == 0) || (m.AmendRevision > 0 && m.PlanRevision == 0))) {
+	if metadata && (m.Op != SlackAskPost || !slackAskSlackID.MatchString(m.Recipient) || !((m.Action == "answer" && m.Tier == nil && m.PlanRevision == 0 && m.AmendRevision == 0) ||
+		(m.Action == "approve" && ((m.PlanRevision > 0 && m.AmendRevision == 0) || (m.AmendRevision > 0 && m.PlanRevision == 0))))) {
 		return nil, fail(CodeConflict, "invalid Slack ask action receipt")
 	}
 	if flag != nil && m.Person != "" && m.OwnedSeq > 0 && m.OwnedSeq <= s.lastSeq &&
@@ -206,7 +206,7 @@ func (s *State) validateSlackAskMessage(m SlackAskMessage) (*slackAskOwner, erro
 		if index, ok := s.slackAskOwner(m.SlackAskSpan); ok {
 			owner := &s.slackAskOwners[m.FlagID][index]
 			if m.Op == SlackAskPost && owner.post == (SlackAskCoordinates{}) ||
-				m.Op == SlackAskDisable && owner.action == "approve" && !owner.disabled && owner.post == m.SlackAskCoordinates ||
+				m.Op == SlackAskDisable && (owner.action == "approve" || owner.action == "answer") && !owner.disabled && owner.post == m.SlackAskCoordinates ||
 				(m.Op == SlackAskMove || m.Op == SlackAskClose) && !owner.edited &&
 					owner.post == m.SlackAskCoordinates && m.Op == s.slackAskTerminal(flag, index) {
 				return owner, nil
@@ -339,6 +339,10 @@ func (s *State) tickWouldCloseFlag(f *Flag, now time.Time, cfg Config) bool {
 }
 
 func (e *Engine) slackAskAction(view *SlackAsk, f *Flag, now time.Time) {
+	if view.Op == SlackAskPost && e.canAnswerSlackFlag(f, view.SlackAskSpan, now) {
+		view.Action = "answer"
+		return
+	}
 	if view.Op != SlackAskPost || f.Closed || f.Ask != AskApprove || f.Subject.Kind != SubjectItem || !e.boardActorLocked(view.Person) || e.state.tickWouldCloseFlag(f, now, e.cfg) {
 		return
 	}
@@ -516,6 +520,9 @@ func (e *Engine) slackAskDisable(view *SlackAsk, owner *slackAskOwner) {
 	if owner.disabled {
 		view.Action = ""
 		return
+	}
+	if owner.action == "answer" && view.Action != "answer" {
+		view.Op, view.Action = SlackAskDisable, ""
 	}
 	if owner.action == "approve" && (view.Action != "approve" || owner.tier == nil || view.Tier != *owner.tier || view.PlanRevision != owner.planRevision || view.AmendRevision != owner.amendRevision) {
 		view.Op, view.Action = SlackAskDisable, ""

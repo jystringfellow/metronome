@@ -139,7 +139,7 @@ func (s *server) redactProposalEvents(r *http.Request, events []flow.Event) erro
 				continue
 			}
 			p := st.ProposalForEvent(ev.ID)
-			if p == nil && !verified && (ev.Type == flow.EvPlanApproved || ev.Type == flow.EvAmendApproved) {
+			if p == nil && !verified && (ev.Type == flow.EvPlanApproved || ev.Type == flow.EvAmendApproved || ev.Type == flow.EvFlagResolved) {
 				var data map[string]json.RawMessage
 				if err = json.Unmarshal(ev.Data, &data); err != nil {
 					return

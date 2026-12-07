@@ -500,12 +500,18 @@ func TestAskApprovalTierDriftAndButtonRemoval(t *testing.T) {
 			}
 			wire.info = nil
 			counts = sender.Deliver(t.Context(), f.engine, f.config)
-			if counts.Updated != 1 || counts.Posted != 0 {
+			wantUpdates := 1
+			if tier == 3 {
+				wantUpdates = 2
+			} // The answer notice also loses eligibility.
+			if counts.Updated != wantUpdates || counts.Posted != 0 {
 				t.Fatal("stale button not edited", counts)
 			}
-			msg := receive(t, wire.ctx, wire.messages)
-			if string(msg["blocks"]) != "[]" {
-				t.Fatal("stale actions retained", msg)
+			for range counts.Updated {
+				msg := receive(t, wire.ctx, wire.messages)
+				if string(msg["blocks"]) != "[]" {
+					t.Fatal("stale actions retained", msg)
+				}
 			}
 			f.restart()
 			counts = sender.Deliver(t.Context(), f.engine, f.config)
