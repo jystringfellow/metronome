@@ -63,8 +63,13 @@ func (e *Engine) DroppedPRMerged(ctx context.Context, actor, requestID string, r
 			return false
 		},
 	}
-	return e.executeScoped(ctx, actor, requestID, "", false, proposalOp{}, &check, func(d *decider) error {
+	duplicate := false
+	res, err := e.executeScoped(ctx, actor, requestID, "", false, proposalOp{}, &check, func(d *decider) error {
 		sl := d.s.Slices[req.SliceID]
+		if sl.DroppedPRMerged != nil && *sl.DroppedPRMerged == req {
+			duplicate = true
+			return nil
+		}
 		it := d.s.Items[sl.ItemID]
 		if it.Owner == "" {
 			return fail(CodeConflict, "item %s has no owner to reconcile dropped PR %s#%d", it.ID, req.Repo, req.Number)
@@ -73,4 +78,8 @@ func (e *Engine) DroppedPRMerged(ctx context.Context, actor, requestID string, r
 			Question: fmt.Sprintf("Item %s: dropped slice %s retained PR %s#%d merged on GitHub despite the drop; reconcile shipped code and any replacement work. The slice remains dropped.", it.ID, sl.ID, req.Repo, req.Number), DroppedPR: &req})
 		return nil
 	})
+	if err == nil {
+		res.Duplicate = res.Duplicate || duplicate
+	}
+	return res, err
 }

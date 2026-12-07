@@ -317,3 +317,64 @@ func TestPollDroppedPRMergedThenRenamedIsQuiet(t *testing.T) {
 		}
 	})
 }
+
+func TestPollDroppedPRRenamedCaseIdentity(t *testing.T) {
+	for _, test := range []struct {
+		name, repo string
+		number     int
+		wantError  bool
+	}{
+		{"case variant", "acme/newapp", 57, false},
+		{"wrong repo", "acme/other", 57, true},
+		{"wrong number", "acme/newapp", 58, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := operatedConfig()
+			cfg.CriteriaSyncActor = "github"
+			eng := discoveryEngineWithStore(t, cfg, store.NewMemory(), nil, flow.SliceSpec{Title: "Dropped", Repo: "acme/app"})
+			r, err := eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 57, "abc")
+			must(t, r, err)
+			r, err = eng.DropSlice(t.Context(), "pat", "", "I1.1", "")
+			must(t, r, err)
+			r, err = eng.RenameRepo(t.Context(), "operator", "", "acme/app", "Acme/NewApp")
+			must(t, r, err)
+			source := &adoptionSource{prs: map[int]*github.PullRequest{57: {Snapshot: github.Snapshot{Repo: test.repo, Number: test.number, State: github.PRMerged}}}, reads: map[int]int{}}
+			transport := &countingTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: transport}}, Adopt: source}
+			seq := eng.LastSeq()
+			result, err := poller.Once(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.wantError {
+				if len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "different identity") || transport.posts != 0 || eng.LastSeq() != seq {
+					t.Fatal(result)
+				}
+				return
+			}
+			if len(result.Errors) != 0 || len(result.Notes) != 1 || transport.posts != 1 {
+				t.Fatal(result, transport.posts)
+			}
+			eng.View(func(s *flow.State) {
+				want := flow.DroppedPRObservation{SliceID: "I1.1", Repo: "Acme/NewApp", Number: 57}
+				if s.Slices["I1.1"].DroppedPRMerged == nil || *s.Slices["I1.1"].DroppedPRMerged != want {
+					t.Fatal(s.Flags)
+				}
+			})
+			flags := 0
+			for _, event := range eng.EventsAfter(seq, 100) {
+				if event.Type == flow.EvFlagRaised {
+					flags++
+				}
+			}
+			if flags != 1 {
+				t.Fatal("expected one reconciliation flag", flags)
+			}
+			seq = eng.LastSeq()
+			result, err = poller.Once(t.Context())
+			if err != nil || len(result.Errors)+len(result.Notes) != 0 || eng.LastSeq() != seq || source.reads[57] != 1 || transport.posts != 1 {
+				t.Fatal(result, err)
+			}
+		})
+	}
+}

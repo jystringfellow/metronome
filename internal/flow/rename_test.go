@@ -364,8 +364,11 @@ func TestRenameCanonicalSourcesAndPublisher(t *testing.T) {
 	if _, err := policy.ResolveSource("default", source.Name, source.Command, source.Params); err != nil {
 		t.Fatalf("renamed source no longer matches its connector allowlist: %v", err)
 	}
-	if _, err := policy.ResolveSource("default", source.Name, source.Command, map[string]string{"repo": "acme/newapp", "project": "acme/3"}); err == nil {
-		t.Fatal("connector allowlist accepted different repository casing")
+	if _, err := policy.ResolveSource("default", source.Name, source.Command, map[string]string{"repo": "acme/newapp", "project": "acme/3"}); err != nil {
+		t.Fatal("connector allowlist rejected the same repository identity", err)
+	}
+	if _, err := policy.ResolveSource("default", source.Name, source.Command, map[string]string{"repo": "acme/newapp-extra", "project": "acme/3"}); err == nil {
+		t.Fatal("connector allowlist accepted a different repository")
 	}
 	moved, err := h.eng.AdoptSourceItems(ctx(), "operator", "", "default", "beta", []string{"old/app#2"}, items, false)
 	if err != nil || len(moved.Moves) != 1 || moved.Moves[0].Ref != "Acme/NewApp#2" {
@@ -576,12 +579,41 @@ func TestRenameDroppedPRObservationAndRetry(t *testing.T) {
 					t.Fatal(payload, err)
 				}
 			}
+			checkAliases := func() {
+				t.Helper()
+				seq := h.eng.LastSeq()
+				h.eng.View(func(s *flow.State) {
+					if len(s.Flags) != 1 {
+						t.Fatal("duplicate reconciliation flags", s.Flags)
+					}
+				})
+				for _, repo := range []string{"acme/app", "Acme/NewApp", "ACME/NEWAPP"} {
+					alias := req
+					alias.Repo = repo
+					result := h.ok(h.eng.DroppedPRMerged(ctx(), "operator", flow.DroppedPRMergedID(alias), alias))
+					if !result.Duplicate || h.eng.LastSeq() != seq || !reflect.DeepEqual(before.DroppedPRMerged, h.slice("I1.1").DroppedPRMerged) {
+						t.Fatal("alias created another observation", result)
+					}
+				}
+			}
+			checkAliases()
 			h.eng = h.reload()
+			checkAliases()
 			seq := h.eng.LastSeq()
 			retry := h.ok(h.eng.DroppedPRMerged(ctx(), "operator", flow.DroppedPRMergedID(req), req))
 			if !retry.Duplicate || !reflect.DeepEqual(retry.Events, first.Events) || h.eng.LastSeq() != seq {
 				t.Fatal(retry)
 			}
+			var flagID string
+			h.eng.View(func(s *flow.State) {
+				for id := range s.Flags {
+					flagID = id
+				}
+			})
+			h.ok(h.eng.ResolveFlag(ctx(), "pat", "", flagID, "Reconciled"))
+			checkAliases()
+			h.eng = h.reload()
+			checkAliases()
 			wrong := req
 			wrong.Number++
 			_, err := h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), wrong)
@@ -600,5 +632,85 @@ func TestRenameDroppedPRObservationAndRetry(t *testing.T) {
 	h.ok(h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req))
 	if h.slice("I1.1").DroppedPRMerged.Repo != "Acme/NewApp" {
 		t.Fatal("mixed-case observation was not canonical")
+	}
+}
+
+func TestRenameRefCollisionsArchiveAndReuse(t *testing.T) {
+	h := newHarness(t, nil)
+	h.workstream("old", flow.PartialLimits{})
+	items := []flow.BacklogItem{{Ref: "acme/app#7", Title: "Export", Owner: "pat"}}
+	h.ok(h.eng.IntakeBacklog(ctx(), "pat", "", "old", items))
+	h.ok(h.eng.ArchiveWorkstream(ctx(), "operator", "", "old"))
+	h.ok(h.eng.IntakeBacklog(ctx(), "pat", "", "default", items))
+	h.ok(h.eng.RenameRepo(ctx(), "operator", "", "acme/app", "Acme/NewApp"))
+	for _, id := range []string{"I1", "I2"} {
+		if h.item(id).Ref != "Acme/NewApp#7" {
+			t.Fatal(h.item(id))
+		}
+	}
+	for _, repo := range []string{"acme/app", "acme/newapp"} {
+		items[0].Ref = repo + "#7"
+		h.ok(h.eng.IntakeBacklog(ctx(), "pat", "", "default", items))
+	}
+	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) {
+		if len(s.Items) != 2 || s.Items["I2"].Workstream != "default" {
+			t.Fatal(s.Items)
+		}
+	})
+}
+
+func TestRenameDecodedConnectorSourceContinuity(t *testing.T) {
+	for _, operation := range []string{"add", "set", "resolve"} {
+		for _, repo := range []string{"acme/app", "Acme/NewApp", "acme/newapp", "ACME/NEWAPP"} {
+			t.Run(operation+"/"+repo, func(t *testing.T) {
+				cfg, err := instance.Decode([]byte(`{"version":1,"connectors":[{"name":"issues","kind":"github","instance":"hosted","repos":["acme/app","acme/newapp","example/final","acme/app-extra"],"projects":["acme/3"],"publish":true}]}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				policy, err := cfg.LoopPolicy(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h := newHarness(t, func(c *flow.Config) { c.Loops = policy })
+				spec := flow.SourceSpec{Name: "initial", Command: "issues", Params: map[string]string{"repo": "acme/app", "project": "acme/3", "owner": "pat"}}
+				h.ok(h.eng.AddSource(ctx(), "operator", "", "default", spec))
+				rename := h.ok(h.eng.RenameRepo(ctx(), "operator", "", "acme/app", "Acme/NewApp"))
+				checkStored := func(name string) {
+					t.Helper()
+					h.eng.View(func(s *flow.State) {
+						src := s.Workstreams["default"].Sources[name]
+						if src.Params["repo"] != "Acme/NewApp" || src.Revision < rename.Events[0].Seq {
+							t.Fatal("lost canonical identity or revision", src)
+						}
+						resolved, err := policy.ResolveSource("default", name, src.Command, src.Params)
+						if err != nil {
+							t.Fatal("stored source stopped resolving", err)
+						}
+						if resolved.Target != src.Target || resolved.PublishTarget != src.PublishTarget || resolved.PublishRepo != "Acme/NewApp" {
+							t.Fatal("resolved identity differs from stored source", resolved, src)
+						}
+					})
+				}
+				input := map[string]string{"repo": repo, "project": "acme/3", "owner": "sam"}
+				switch operation {
+				case "add":
+					h.ok(h.eng.AddSource(ctx(), "operator", "", "default", flow.SourceSpec{Name: "added", Command: "issues", Params: input}))
+					checkStored("added")
+				case "set":
+					h.ok(h.eng.SetSource(ctx(), "operator", "", "default", "initial", flow.SourcePatch{Params: &input}))
+				case "resolve":
+					checkStored("initial")
+				}
+				if input["repo"] != repo || spec.Params["repo"] != "acme/app" {
+					t.Fatal("source input mutated")
+				}
+				h.eng = h.reload()
+				checkStored("initial")
+				if operation == "add" {
+					checkStored("added")
+				}
+			})
+		}
 	}
 }

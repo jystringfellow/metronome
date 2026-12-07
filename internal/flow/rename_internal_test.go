@@ -65,7 +65,7 @@ func TestRenameStructuredStateInventory(t *testing.T) {
 	deps := func() []ItemDependency { return []ItemDependency{{Ref: ref, ItemID: "I1", Workstream: "default"}} }
 	s.Items["I1"] = &Item{ID: "I1", Workstream: "default", Status: ItemExecuting, Ref: ref, Title: from, Intent: from, Details: from, Criteria: []string{from}, PRs: []string{ref}, PRObserved: []PRObservation{{Ref: ref, State: "OPEN"}}, After: []string{ref}, Dependencies: deps(), PlannedSlices: []SliceSpec{spec()}, Proposal: []SliceSpec{spec()}, Amend: &PlanAmend{Patch: []SliceSpec{spec()}}, SourceTarget: target, SourceTargetID: SourceTargetID(target), Slices: []string{"I1.1"}}
 	s.byRef[ref] = "I1"
-	s.Slices["I1.1"] = &Slice{ID: "I1.1", ItemID: "I1", Workstream: "default", Status: SlicePROpen, Repo: from, PushRepo: from, Notes: from, Criteria: []string{from}, DroppedPRMerged: &DroppedPRObservation{SliceID: "I1.1", Repo: from, Number: 7}, PR: &PR{Repo: from, Number: 7, HeadSHA: "abc", ApprovedSHA: "abc", ApprovedBy: "rev"}, Adopted: &AdoptedPR{Repo: from, Number: 7}, AfterItems: []string{ref}, WaitsOnItems: []string{ref}, ItemDependencies: deps(), CommandTracking: &CommandTracking{Repo: from, Number: 7}, ReviewCommands: []RecordedCommand{{Repo: from, Number: 7, HistoryCommand: HistoryCommand{URL: "https://github.com/acme/app/pull/7", Text: from}}}, ReviewOverflowPR: &HistoryPR{Repo: from, Number: 7}, PendingReplies: []PendingReplies{{Repo: from, Number: 7}}, PendingCriteriaSync: []PendingCriteriaSync{{Repo: from, Number: 7}}, ReviewHold: &ReviewHold{Repo: from, Number: 7, Head: "abc", Kind: ReviewHoldThreads, Threads: []HeldThread{{ID: "thread", URL: "https://github.com/acme/app/pull/7"}}}, MergeHold: &MergeHold{Repo: from, PRNumber: 7, HeadSHA: "abc", HeldAt: now, ExpiresAt: now.Add(time.Hour)}, mergeHoldHandoff: &MergeHold{Repo: from}, ReviewComments: []ReviewComment{{URL: "https://github.com/acme/app/pull/7", Text: from}}}
+	s.Slices["I1.1"] = &Slice{ID: "I1.1", ItemID: "I1", Workstream: "default", Status: SlicePROpen, Repo: from, PushRepo: from, Notes: from, Criteria: []string{from}, DroppedPRMerged: &DroppedPRObservation{SliceID: "I1.1", Repo: from, Number: 7}, PR: &PR{Repo: from, Number: 7, HeadSHA: "abc", ApprovedSHA: "abc", ApprovedBy: "rev"}, Adopted: &AdoptedPR{Repo: from, Number: 7}, AfterItems: []string{ref}, WaitsOnItems: []string{ref}, ItemDependencies: deps(), CommandTracking: &CommandTracking{Repo: from, Number: 7}, ReviewCommands: []RecordedCommand{{Repo: from, Number: 7, HistoryCommand: HistoryCommand{URL: "https://github.com/acme/app/pull/7", Text: from}}}, ReviewOverflowPR: &HistoryPR{Repo: from, Number: 7}, PendingReplies: []PendingReplies{{Repo: from, Number: 7}}, PendingCriteriaSync: []PendingCriteriaSync{{Repo: from, Number: 7}}, ReviewHold: &ReviewHold{Repo: from, Number: 7, Head: "abc", Kind: ReviewHoldThreads, Threads: []HeldThread{{ID: "thread", URL: "https://github.com/acme/app/pull/7"}}}, MergeHold: &MergeHold{Repo: from, PRNumber: 7, HeadSHA: "abc", HeldAt: now, ExpiresAt: now.Add(time.Hour)}, mergeHoldHandoff: &MergeHold{Repo: from}, ReviewComments: []ReviewComment{{URL: "https://github.com/acme/app/pull/7", Text: from}}, ReviewRequestIDs: []string{"github:I1.1:acme/app#7:review:R1/0"}}
 	s.Runs["R1"] = &Run{ID: "R1", Closed: true, History: SliceHistory{PR: &HistoryPR{Repo: from}, reviewScope: &ReviewScope{Repo: from}, Asks: []HistoryAsk{{Question: from, Answer: from}}, ReviewCommands: []HistoryCommand{{URL: "https://github.com/acme/app/pull/7", Text: from}}, ReviewComments: []ReviewComment{{URL: "https://github.com/acme/app/pull/7", Text: from}}}, PlanHistory: PlanHistory{Baseline: []BaselineSlice{{SliceSpec: spec()}}, Asks: []HistoryAsk{{Question: from}}}}
 	s.Flags["F1"] = &Flag{ID: "F1", Closed: true, Question: from, Answer: from}
 	params := map[string]string{"repo": from, "project": "acme/3"}
@@ -101,7 +101,7 @@ func TestRenameStructuredStateInventory(t *testing.T) {
 			"State.Items[I1].PlannedSlices[0].Notes", "State.Items[I1].PlannedSlices[0].Criteria[0]",
 			"State.Items[I1].Proposal[0].Notes", "State.Items[I1].Proposal[0].Criteria[0]",
 			"State.Items[I1].Amend.Patch[0].Notes", "State.Items[I1].Amend.Patch[0].Criteria[0]",
-			"State.Slices[I1.1].Notes", "State.Slices[I1.1].Criteria[0]",
+			"State.Slices[I1.1].ReviewRequestIDs[0]", "State.Slices[I1.1].Notes", "State.Slices[I1.1].Criteria[0]",
 			"State.Slices[I1.1].ReviewCommands[0].HistoryCommand.URL", "State.Slices[I1.1].ReviewCommands[0].HistoryCommand.Text",
 			"State.Slices[I1.1].ReviewHold.Threads[0].URL", "State.Slices[I1.1].ReviewComments[0].URL", "State.Slices[I1.1].ReviewComments[0].Text",
 			"State.Runs[R1].History.Asks[0].Question", "State.Runs[R1].History.Asks[0].Answer",
@@ -139,7 +139,7 @@ func TestRenameStructuredStateInventory(t *testing.T) {
 		if _, ok := preserved[path]; ok {
 			seenPreserved[path] = value
 		}
-		if strings.Contains(strings.ToLower(value), from) && !strings.Contains(strings.ToLower(value), from+"-extra") && !exempt(path) {
+		if containsRenameRepo(value, from) && !exempt(path) {
 			t.Errorf("unrewritten field %s = %q", path, value)
 		}
 	})
@@ -391,6 +391,7 @@ func renameFieldClassification() map[string]string {
 			PartialReviewSettings.Command PartialReviewSettings.PRFooter PartialReviewSettings.ReplyFooter ReviewSettings.Command
 			ReviewSettings.PRFooter ReviewSettings.ReplyFooter Run.LastNote
 		`,
+		// ReviewRequestIDs are immutable event IDs; review matching ignores their repo spelling.
 		"metadata": `
 			AdoptedPR.Author AdoptedPR.Branch Assignment.By Assignment.Issuer
 			Assignment.Runner Assignment.Subject AutoApproval.NoticeID AutoApproval.RunID
@@ -617,5 +618,112 @@ func TestRenameApplyPreservesHistory(t *testing.T) {
 	}
 	if !reflect.DeepEqual(s.lastEvent, old) || string(s.lastEvent.Data) != `{"repo":"old/app"}` || !reflect.DeepEqual(s.seen, map[string]struct{}{old.ID: {}}) || s.repoRenames["old/app-legacy"] != "Acme/NewApp" {
 		t.Fatal("historical metadata changed")
+	}
+}
+
+// Check every occurrence so slash-prefixed repos and URLs have the same boundaries.
+func containsRenameRepo(value, repo string) bool {
+	value, repo = strings.ToLower(value), strings.ToLower(repo)
+	if repo == "" {
+		return false
+	}
+	ownerByte := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-'
+	}
+	for offset := 0; offset < len(value); {
+		i := strings.Index(value[offset:], repo)
+		if i < 0 {
+			return false
+		}
+		i += offset
+		end := i + len(repo)
+		left := i == 0 || !ownerByte(value[i-1])
+		right := end == len(value) || !(ownerByte(value[end]) || value[end] == '_' || value[end] == '.')
+		if left && right {
+			return true
+		}
+		offset = i + 1
+	}
+	return false
+}
+
+func TestRenameInventoryTokens(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  bool
+	}{
+		{"acme/app", true}, {"ACME/App#7", true}, {"github acme/app project=acme/3", true},
+		{"github:I1.1:acme/app#7:review:R1/0", true}, {"acme/app-extra", false},
+		{"acme/app-extra#7 acme/app#8", true}, {"acme/app-extra ACME/APP", true},
+		{"other/acme/app", true}, {"a/b/acme/app", true}, {"prefix/acme/app#7", true},
+		{"https://github.com/acme/app/pull/7", true}, {"https://github.com/ACME/APP/pull/7", true},
+		{"other-acme/app", false}, {"xacme/app", false}, {"1acme/app", false},
+		{"acme/app.git", false}, {"acme/app_extra", false}, {"acme/application", false},
+		{"acme/app7", false}, {"other-acme/app acme/app.git prefix/ACME/APP#7", true},
+		{"acme/app.git prefix/acme/app-extra", false}, {"", false},
+	} {
+		if got := containsRenameRepo(test.value, "acme/app"); got != test.want {
+			t.Errorf("%q: got %t", test.value, got)
+		}
+	}
+}
+
+func TestRenameRefCollisionsHistoricalAndSameOwner(t *testing.T) {
+	for _, sameOwner := range []bool{false, true} {
+		s := NewState()
+		s.Items["I1"] = &Item{ID: "I1", Ref: "old/app#7", Status: ItemDropped}
+		s.Items["I2"] = &Item{ID: "I2", Ref: "old/app#7", Status: ItemReady}
+		s.byRef["old/app#7"] = "I2"
+		if sameOwner {
+			s.byRef["OLD/APP#7"] = "I2"
+		}
+		if s.repoRenameCollides("old/app", "Acme/NewApp") {
+			t.Fatal("shared historical ref or same owner collided")
+		}
+		ev := Event{Seq: 1, Type: EvRepoRenamed, Data: json.RawMessage(`{"from":"old/app","to":"Acme/NewApp"}`)}
+		if err := s.Apply(ev); err != nil {
+			t.Fatal(err)
+		}
+		if len(s.byRef) != 1 || s.byRef["Acme/NewApp#7"] != "I2" || s.Items["I1"].Ref != "Acme/NewApp#7" || s.itemByRef("OLD/APP#7").ID != "I2" || s.itemByRef("acme/newapp#7").ID != "I2" {
+			t.Fatal(s.byRef)
+		}
+	}
+}
+
+func TestRenameAdoptedProvenanceDeterministic(t *testing.T) {
+	ev := Event{Seq: 1, Type: EvRepoRenamed, Data: json.RawMessage(`{"from":"old/app","to":"Acme/NewApp"}`)}
+	var expected map[sourceProvenance]map[string]int64
+	for i := range 40 {
+		s := NewState()
+		keys := []sourceProvenance{{"default", "issues", "github old/app"}, {"default", "issues", "github OLD/APP"}}
+		if i%2 == 0 {
+			slices.Reverse(keys)
+		}
+		for _, key := range keys {
+			s.adoptedFrom[key] = map[string]int64{"old/app#7": 4, "OLD/APP#7": 9, "other/app#8": 2}
+			if key.target == "github old/app" {
+				s.adoptedFrom[key]["old/app#9"] = 12
+			} else {
+				s.adoptedFrom[key]["OLD/APP#9"] = 3
+				s.adoptedFrom[key]["old/app#10"] = 6
+			}
+		}
+		s.adoptedFrom[sourceProvenance{"other", "issues", "github other/app"}] = map[string]int64{"other/app#1": 3}
+		before := s.adoptedFrom
+		s.repoFollowed("old/app")
+		if !reflect.DeepEqual(before, s.adoptedFrom) {
+			t.Fatal("read-only visitor changed provenance")
+		}
+		if err := s.Apply(ev); err != nil {
+			t.Fatal(err)
+		}
+		key := sourceProvenance{"default", "issues", "github acme/newapp"}
+		if len(s.adoptedFrom) != 2 || !maps.Equal(s.adoptedFrom[key], map[string]int64{"Acme/NewApp#7": 9, "Acme/NewApp#9": 12, "Acme/NewApp#10": 6, "other/app#8": 2}) || s.adoptedFrom[sourceProvenance{"other", "issues", "github other/app"}]["other/app#1"] != 3 {
+			t.Fatal(s.adoptedFrom)
+		}
+		if expected != nil && !reflect.DeepEqual(expected, s.adoptedFrom) {
+			t.Fatal("nondeterministic replay")
+		}
+		expected = s.adoptedFrom
 	}
 }

@@ -318,23 +318,26 @@ func (s *State) visitRepoFields(visit func(*string, repoFieldKind), seq int64) {
 			s.rulePending[key] = pending
 		}
 	}
+	adopted := make(map[sourceProvenance]map[string]int64, len(s.adoptedFrom))
+	adoptedChanged := false
 	for key, values := range s.adoptedFrom {
 		next := key
 		visit(&next.target, repoTarget)
-		changed := next != key
-		rewritten := make(map[string]int64, len(values))
+		adoptedChanged = adoptedChanged || next != key
+		if _, ok := adopted[next]; !ok {
+			adopted[next] = make(map[string]int64, len(values))
+		}
 		for ref, seq := range values {
 			prior := ref
 			visit(&ref, repoRef)
-			changed = changed || prior != ref
-			rewritten[ref] = seq
+			adoptedChanged = adoptedChanged || prior != ref
+			if previous, ok := adopted[next][ref]; !ok || seq > previous {
+				adopted[next][ref] = seq
+			}
 		}
-		if next != key {
-			delete(s.adoptedFrom, key)
-		}
-		if changed {
-			s.adoptedFrom[next] = rewritten
-		}
+	}
+	if adoptedChanged {
+		s.adoptedFrom = adopted
 	}
 	for key, cursor := range s.Publishers {
 		prefix, target, ok := strings.Cut(key, "@")
@@ -396,11 +399,6 @@ func (s *State) repoRenameCollides(from, to string) bool {
 		}
 		refs[ref] = id
 		return false
-	}
-	for _, it := range s.Items {
-		if add(it.Ref, it.ID) {
-			return true
-		}
 	}
 	for ref, id := range s.byRef {
 		if add(ref, id) {

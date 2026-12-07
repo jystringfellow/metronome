@@ -620,7 +620,9 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			continue
 		}
 		requestID := fmt.Sprintf("github:%s:%s#%d:review:%s", sl.ID, snap.Repo, snap.Number, verdict.ID)
-		if slices.Contains(sl.ReviewRequestIDs, requestID+"/0") {
+		if slices.ContainsFunc(sl.ReviewRequestIDs, func(id string) bool {
+			return strings.HasPrefix(id, "github:"+sl.ID+":") && strings.HasSuffix(id, ":review:"+verdict.ID+"/0")
+		}) {
 			notes = append(notes, "change request from "+verdict.Author+" was already acted on; waiting for another review")
 			continue
 		}

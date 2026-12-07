@@ -763,6 +763,14 @@ func contractRepoRenameReplay(t *testing.T, factory storeFactory) {
 		if !retry.Duplicate || !reflect.DeepEqual(retry.Events, originalObservation.Events) {
 			t.Fatal("dropped observation retry changed after restart", retry)
 		}
+		seq := eng.LastSeq()
+		for _, repo := range []string{"Acme/NewApp", "ACME/NEWAPP"} {
+			alias := observation
+			alias.Repo = repo
+			if result := must(eng.DroppedPRMerged(ctx, "operator", flow.DroppedPRMergedID(alias), alias)); !result.Duplicate || eng.LastSeq() != seq {
+				t.Fatal("canonical retry appended events", result)
+			}
+		}
 		eng.View(func(s *flow.State) {
 			sl := s.Slices["I4.1"]
 			if sl.DroppedPRMerged == nil || sl.DroppedPRMerged.Repo != "Acme/NewApp" || sl.PR.Repo != "Acme/NewApp" {

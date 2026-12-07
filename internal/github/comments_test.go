@@ -647,3 +647,41 @@ func TestCanWritePermissionHint(t *testing.T) {
 		t.Fatal(allowed, err)
 	}
 }
+
+func TestRequestChangesAlreadyActedOnAfterRename(t *testing.T) {
+	start := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	comment := Comment{ID: "R1", Author: Author{Login: "pat", Person: true}, Body: "Please add tests", CreatedAt: start.Add(time.Minute)}
+	for _, repo := range []string{"Acme/NewApp", "acme/newapp"} {
+		for _, id := range []string{"github:I1.1:old/app#7:review:R1/0", "github:I2.1:old/app#7:review:R1/0", "github:I1.1:old/app#7:review:R2/0", "github:I1.1:old/app#7:review:R1/01", "prefix:github:I1.1:old/app#7:review:R1/0"} {
+			t.Run(repo+"/"+id, func(t *testing.T) {
+				handled := id == "github:I1.1:old/app#7:review:R1/0"
+				sl := flow.Slice{ID: "I1.1", Status: flow.SliceInReview, PR: &flow.PR{HeadSHA: "abc", FirstSeenAt: start, HeadSeenAt: start}, ReviewRequestIDs: []string{id}}
+				if handled {
+					sl.ReworkAt = start.Add(2 * time.Minute)
+					sl.ReviewHandled = []string{"R1"}
+				}
+				snap := &Snapshot{Repo: repo, Number: 7, HeadSHA: "abc", Reviews: []Review{{ID: "R1", Author: "pat", State: ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: comment.CreatedAt}}}
+				activity := &Activity{Visibility: "PRIVATE", ReviewBodies: []ReviewBody{{Comment: comment, State: ReviewChangesRequested, CommitSHA: "abc"}}}
+				action, notes, _, err := ReviewTrigger(sl, flow.DefaultReviewSettings(), activity, snap, start.Add(time.Hour), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if handled {
+					if action != nil || !strings.Contains(strings.Join(notes, " "), "already acted on") {
+						t.Fatal(action, notes)
+					}
+					activity.Conversation = []Comment{{ID: "C1", Author: comment.Author, Body: "/metronome fix\nNew feedback", CreatedAt: start.Add(3 * time.Minute)}}
+					action, _, _, err = ReviewTrigger(sl, flow.DefaultReviewSettings(), activity, snap, start.Add(time.Hour), nil)
+					if err != nil || action == nil || action.Event != "review-rework" {
+						t.Fatal(action, err)
+					}
+				} else if action == nil || action.Event != "changes-requested" {
+					t.Fatal(action, notes)
+				}
+				if !slices.Equal(sl.ReviewRequestIDs, []string{id}) {
+					t.Fatal("historical IDs changed")
+				}
+			})
+		}
+	}
+}
