@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -89,7 +90,6 @@ func TestAutoMergeHoldLifecycleAndReplay(t *testing.T) {
 	if projected(h, id).AutoMergeHold == nil {
 		t.Fatal("stale withdrawal cancelled newer hold")
 	}
-	// Views cannot mutate hold provenance or policy.
 	copy := projected(h, id)
 	copy.AutoMergeHold.Approvals[0].By = "other"
 	copy.AutoMergeHold.Policy.AutoTiers[0] = 3
@@ -117,7 +117,6 @@ func TestAutoMergeVetoPreservesHoldSnapshot(t *testing.T) {
 	if current.PR.ApprovedSHA != "" || current.AutoMergeHold != nil || current.AutoMergeHoldAsk != nil || current.AutoMergeVeto == nil {
 		t.Fatal("fresh view does not reflect the veto", current)
 	}
-	// A board reader must not be able to change the persistent veto or PR.
 	current.AutoMergeVeto.Reason = "changed by reader"
 	current.PR.HeadSHA = "changed by reader"
 	fresh := projected(h, id)
@@ -375,6 +374,13 @@ func TestAutoMergeVetoPersistenceAuthorityAndHumanClear(t *testing.T) {
 	if !h.ok(h.eng.VetoAutoMerge(ctx(), "pat", "veto-1", id, "Please revise")).Duplicate {
 		t.Fatal("veto retry not idempotent")
 	}
+	before := h.eng.LastSeq()
+	_, err = h.eng.VetoAutoMerge(ctx(), "pat", "veto-1", id, "Different reason")
+	wantCode(t, err, flow.CodeConflict)
+	if h.eng.LastSeq() != before || h.slice(id).AutoMergeVeto.Reason != "Please revise" {
+		t.Fatal("changed retry mutated veto")
+	}
+	h.eng = h.reload()
 	claim := h.claim("runner")
 	if h.history(claim.RunID).AutoMergeVetoReason != "Please revise" || len(h.history(claim.RunID).Asks) != 0 {
 		t.Fatal(h.history(claim.RunID))
@@ -390,7 +396,6 @@ func TestAutoMergeVetoPersistenceAuthorityAndHumanClear(t *testing.T) {
 	if h.slice(id).AutoMergeVeto == nil {
 		t.Fatal("head change lost veto")
 	}
-	// A verified human may override even after auto_tiers is cleared.
 	h.ok(h.eng.SetMergeSettings(ctx(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})}))
 	h.ok(h.eng.PRApprovedWith(ctx(), "github", "", id, "next-head", "rev", "User", true))
 	readyHold(h, id)
@@ -437,7 +442,6 @@ func TestAutoMergeVerifierCannotRacePolicyOrHead(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			h, id := autoHoldHarness(t)
 			h.cfg.ApprovalVerifier = approvalVerifierFunc(func(ctx context.Context, s flow.ApprovalScope) (flow.ApprovalEvidence, error) {
-				// Reentrant engine access proves no writer lock is held during GitHub reads.
 				switch change {
 				case "policy":
 					h.ok(h.eng.SetMergeSettings(ctx, "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})}))
@@ -465,11 +469,10 @@ func TestAutoMergeVetoCannotBeClearedWithForgedApproval(t *testing.T) {
 	h, id := autoHoldHarness(t)
 	readyHold(h, id)
 	h.ok(h.eng.VetoAutoMerge(ctx(), "pat", "", id, "wait"))
-	// Rework is brought back to review, retaining the standing veto.
 	pr := h.slice(id).PR
 	h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, pr.Repo, pr.Number, "new-head", "runner"))
 	h.cfg.ApprovalVerifier = approvalVerifierFunc(func(context.Context, flow.ApprovalScope) (flow.ApprovalEvidence, error) {
-		return flow.ApprovalEvidence{}, errors.New("review missing")
+		return flow.ApprovalEvidence{}, flow.ErrApprovalDenied
 	})
 	h.eng = h.reload()
 	_, err := h.eng.PRApprovedWith(ctx(), "github", "", id, "new-head", "rev", "User", true)
@@ -811,7 +814,7 @@ func TestRestoreHumanApprovalRequiresFreshEvidence(t *testing.T) {
 			_, err := h.eng.ReworkFixed(ctx(), "github", "", id, pr.Repo, pr.Number, head, "")
 			if mode == "head race" || mode == "policy race" || mode == "rework race" {
 				wantCode(t, err, flow.CodeConflict)
-			} else if mode == "permission error" || mode == "no verifier" {
+			} else if mode == "permission error" {
 				if err == nil {
 					t.Fatal("unavailable evidence must be retried")
 				}
@@ -825,7 +828,7 @@ func TestRestoreHumanApprovalRequiresFreshEvidence(t *testing.T) {
 				}
 			} else if got.Status == flow.SliceApproved || got.PR.ApprovedKind == "human" || got.AutoMergeHold != nil {
 				t.Fatal("stale human approval restored", got)
-			} else if mode == "read only" || mode == "read only listed" || mode == "missing review" {
+			} else if mode == "read only" || mode == "read only listed" || mode == "missing review" || mode == "no verifier" {
 				if got.Status != flow.SliceInReview || !got.PR.ChecksGreen {
 					t.Fatal("green rerun did not return to review", got)
 				}
@@ -1040,6 +1043,144 @@ func TestDropSliceCancelsAutoMergeHoldsAndRechecksSurvivors(t *testing.T) {
 			sl := projected(h, id)
 			if sl.AutoMergeHold == nil || len(sl.AutoMergeHold.Approvals) != 1 || sl.AutoMergeHold.Approvals[0].SliceID != id {
 				t.Fatal("survivor did not re-enter hold independently", sl)
+			}
+			identicalReplay(h, id)
+		})
+	}
+}
+
+func TestAutoMergeVetoMergeClearsWithReplay(t *testing.T) {
+	for _, mode := range []string{"queued", "stalled", "running", "new head"} {
+		t.Run(mode, func(t *testing.T) {
+			h, id := approvedHoldSiblings(t, "human", approvalVerifierFunc(verifiedApproval))
+			readyHold(h, id)
+			h.ok(h.eng.VetoAutoMerge(ctx(), "pat", "", id, "Please revise"))
+			pr := h.slice(id).PR
+			if mode == "running" || mode == "stalled" {
+				claim := h.claim("runner")
+				if mode == "stalled" {
+					h.ok(h.eng.ReleaseRun(ctx(), "runner", "", claim.RunID))
+				}
+			}
+			before := h.eng.LastSeq()
+			_, err := h.eng.PRMergedWith(ctx(), "github", "", id, "pat", flow.MergedPR{Repo: "acme/other", Number: pr.Number, HeadSHA: pr.HeadSHA}, flow.MergeDetails{})
+			wantCode(t, err, flow.CodeConflict)
+			if h.eng.LastSeq() != before || h.slice(id).AutoMergeVeto == nil {
+				t.Fatal("refused merge cleared veto")
+			}
+			head := pr.HeadSHA
+			if mode == "new head" {
+				head = "merged-head"
+			}
+			result := h.ok(h.eng.PRMergedWith(ctx(), "github", "merged", id, "pat", flow.MergedPR{Repo: pr.Repo, Number: pr.Number, HeadSHA: head}, flow.MergeDetails{}))
+			clears := 0
+			for _, ev := range result.Events {
+				if ev.Type == flow.EvAutoMergeVetoCleared {
+					clears++
+				}
+			}
+			if sl := projected(h, id); clears != 1 || sl.Status != flow.SliceMerged || sl.AutoMergeVeto != nil || sl.AutoMergeManualHead != "" || h.item("I1").Status != flow.ItemExecuting {
+				t.Fatal("merge retained veto or ended sibling work", sl, clears)
+			}
+			identicalReplay(h, id)
+			h.eng = h.reload()
+			before = h.eng.LastSeq()
+			h.ok(h.eng.PRMerged(ctx(), "github", "", id, "pat"))
+			if h.eng.LastSeq() != before {
+				t.Fatal("repeat merge wrote events")
+			}
+			readyHold(h, "I1.2")
+			if projected(h, "I1.2").AutoMergeHold == nil {
+				t.Fatal("merged veto blocks sibling")
+			}
+			identicalReplay(h, id)
+		})
+	}
+}
+
+func TestAutoMergeApprovalLookupRetries(t *testing.T) {
+	for _, command := range []string{"readiness", "veto approval"} {
+		for _, mode := range []string{"outage", "no verifier", "denied"} {
+			t.Run(command+"/"+mode, func(t *testing.T) {
+				h, id := autoHoldHarness(t)
+				if command == "veto approval" {
+					h.ok(h.eng.VetoAutoMerge(ctx(), "pat", "", id, "Revise"))
+					pr := h.slice(id).PR
+					h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, pr.Repo, pr.Number, "new-head", "runner"))
+				}
+				h.cfg.ApprovalVerifier = approvalVerifierFunc(func(context.Context, flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+					if mode == "denied" {
+						return flow.ApprovalEvidence{}, flow.ErrApprovalDenied
+					}
+					return flow.ApprovalEvidence{}, errors.New("GitHub unavailable")
+				})
+				if mode == "no verifier" {
+					h.cfg.ApprovalVerifier = nil
+				}
+				h.eng = h.reload()
+				call := func() (flow.Result, error) {
+					pr := h.slice(id).PR
+					if command == "veto approval" {
+						return h.eng.PRApprovedWith(ctx(), "github", "retry", id, pr.HeadSHA, "rev", "User", true)
+					}
+					return h.eng.MergeReadiness(ctx(), "github", "retry", id, pr.Repo, pr.Number, pr.HeadSHA, "", true, "")
+				}
+				before := h.eng.LastSeq()
+				_, err := call()
+				if (mode == "denied" || mode == "no verifier") && command == "readiness" {
+					if err != nil || projected(h, id).MergeAsk == nil || projected(h, id).AutoMergeHold != nil {
+						t.Fatal("denial should require manual merge without a hold", err)
+					}
+					identicalReplay(h, id)
+					return
+				}
+				if err == nil || h.eng.LastSeq() != before || h.eng.Seen("retry") {
+					t.Fatal("lookup failure consumed request", err)
+				}
+				if command == "veto approval" && (mode == "denied" || mode == "no verifier") {
+					wantCode(t, err, flow.CodeConflict)
+					if h.slice(id).AutoMergeVeto == nil {
+						t.Fatal("denial cleared veto")
+					}
+				}
+				identicalReplay(h, id)
+				h.cfg.ApprovalVerifier = approvalVerifierFunc(verifiedApproval)
+				h.eng = h.reload()
+				h.ok(call())
+				if command == "readiness" && projected(h, id).AutoMergeHold == nil {
+					t.Fatal("same-ID retry did not start hold")
+				}
+				if command == "veto approval" && h.slice(id).AutoMergeVeto != nil {
+					t.Fatal("same-ID retry did not clear veto")
+				}
+				identicalReplay(h, id)
+			})
+		}
+	}
+}
+
+func TestClearAutoMergeVetoRefusesArchivedWorkstream(t *testing.T) {
+	for _, clearFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint(clearFirst), func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.workstream("old", flow.PartialLimits{})
+			h.backlogIn("old", "example")
+			h.approvedItemAt("I1", 1, 1)
+			claim := h.claimIn("old")
+			id := claim.SliceID
+			h.toReview(id)
+			h.ok(h.eng.PRApproved(ctx(), "github", "", id, h.slice(id).PR.HeadSHA, "rev"))
+			h.ok(h.eng.VetoAutoMerge(ctx(), "pat", "", id, "Revise"))
+			if clearFirst {
+				h.ok(h.eng.ClearAutoMergeVeto(ctx(), "pat", "", id))
+			}
+			h.ok(h.eng.DropSlice(ctx(), "pat", "", id, "Closed"))
+			h.ok(h.eng.ArchiveWorkstream(ctx(), "operator", "", "old"))
+			before := h.eng.LastSeq()
+			_, err := h.eng.ClearAutoMergeVeto(ctx(), "pat", "", id)
+			wantCode(t, err, flow.CodeConflict)
+			if h.eng.LastSeq() != before {
+				t.Fatal("archived clear wrote events")
 			}
 			identicalReplay(h, id)
 		})

@@ -921,9 +921,12 @@ func TestBoardPageAutoMergeHoldCountdownAndVeto(t *testing.T) {
 	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.ApprovalVerifier = boardApprovalVerifier{} })
 	seedAutoMergeHold(t, fixture.eng, true)
 	page := fixture.page
-	page.open("/?workstream=default")
-	page.waitFor(`document.querySelector('[data-auto-merge-hold]')?.textContent.includes('left')`)
+	page.open("/items/I1?workstream=default")
+	page.waitFor(`document.querySelector('[role="dialog"] [data-auto-merge-hold]')?.textContent.includes('left')`)
 	page.check(`!document.querySelector('[data-action="veto"]')`)
+	page.check(`!document.querySelector('[role="dialog"]').textContent.includes('metronome merge veto')`)
+	page.check(`document.querySelector('[role="dialog"]').textContent.includes('Auto-merge hold for example/app#1 until')`)
+	boardSetView(page, "/?workstream=default")
 	fixture.signIn()
 	fixture.item("I1", "veto")
 	page.waitFor(`document.querySelector('[role="dialog"] [data-auto-merge-hold]')?.textContent.includes('pat (human)')`)
@@ -939,4 +942,50 @@ func TestBoardPageAutoMergeHoldCountdownAndVeto(t *testing.T) {
 			t.Fatal(sl)
 		}
 	})
+}
+
+func TestBoardPageAutoMergeVetoRoles(t *testing.T) {
+	boardBrowserPath(t)
+	for _, role := range []string{"owner", "item approver", "slice approver", "workstream owner", "unrelated"} {
+		t.Run(role, func(t *testing.T) {
+			fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.ApprovalVerifier = boardApprovalVerifier{} })
+			seedAutoMergeHold(t, fixture.eng, true)
+			ok := boardRequireResult(t)
+			ok(fixture.eng.CreateWorkstream(t.Context(), "operator", "", "other", flow.PartialLimits{}))
+			ok(fixture.eng.AddOwner(t.Context(), "operator", "", "other", "pat"))
+			if role != "workstream owner" {
+				ok(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "sam"))
+				ok(fixture.eng.RemoveOwner(t.Context(), "operator", "", "default", "pat"))
+			}
+			fixture.eng.View(func(s *flow.State) {
+				s.Items["I1"].Owner, s.Items["I1"].Approver = "sam", "sam"
+				s.Slices["I1.1"].Approvers = []string{"sam"}
+				switch role {
+				case "owner":
+					s.Items["I1"].Owner = "pat"
+				case "item approver":
+					s.Items["I1"].Approver = "pat"
+				case "slice approver":
+					s.Slices["I1.1"].Approvers = []string{"pat"}
+				}
+			})
+			if !fixture.eng.BoardActor("pat") {
+				t.Fatal("fixture actor must remain authorized to sign in")
+			}
+			page := fixture.page
+			page.open("/?workstream=default")
+			fixture.signIn()
+			boardSetView(page, "/items/I1?workstream=default")
+			page.waitFor("document.querySelector('[role=\"dialog\"] [data-auto-merge-hold]')")
+			if role == "unrelated" {
+				page.check("!document.querySelector('[data-action=\"veto\"]') && !document.body.textContent.includes('Veto available')")
+				page.check("!document.querySelector('[role=\"dialog\"]').textContent.includes('metronome merge veto')")
+			} else {
+				page.waitFor("document.querySelector('[data-action=\"veto\"]')")
+				page.check("document.body.textContent.includes('Veto available')")
+				page.check(`document.querySelector('[role="dialog"]').textContent.includes('Veto with metronome merge veto I1.1 --reason TEXT.')`)
+			}
+			page.check("!document.querySelector('[data-action^=\"answer:\"]')")
+		})
+	}
 }

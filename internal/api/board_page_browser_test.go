@@ -1610,8 +1610,6 @@ func TestBoardPageAutoMergeEventFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedAutoMergeHold(t, eng, false)
-	// Future attempt/merge events are display fixtures only. This slice has no
-	// automatic merge executor and must never send a GitHub merge write.
 	events := eng.EventsAfter(0, 0)
 	for _, fixture := range []struct {
 		kind string
@@ -2409,4 +2407,54 @@ func TestBoardPageDroppedSliceEngine(t *testing.T) {
 	page.open("/items/I1?workstream=default")
 	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('is done; dropped slices: I1.1')`)
 	page.check(`Array.from(document.querySelectorAll('[role="dialog"] section')).some(s => s.querySelector('h3')?.textContent === 'Dropped slices' && s.textContent.includes('I1.1'))`)
+}
+
+func TestBoardPageAutoMergeVetoPreservesNextWork(t *testing.T) {
+	boardBrowserPath(t)
+	for _, mode := range []string{"review", "merge", "claim", "merged veto", "release"} {
+		t.Run(mode, func(t *testing.T) {
+			vetoed := flow.Slice{ID: "I1.1", ItemID: "I1", Workstream: "example", Title: "Vetoed slice", Status: flow.SliceQueued,
+				AutoMergeVeto: &flow.AutoMergeVeto{By: "pat", Reason: "Please revise"}}
+			sibling := flow.Slice{ID: "I1.2", ItemID: "I1", Workstream: "example", Title: "Remaining work", Status: flow.SliceQueued}
+			item := flow.Item{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example", Status: flow.ItemExecuting}
+			expected := "metronome next --runner NAME --slice I1.1"
+			switch mode {
+			case "review", "merge", "merged veto":
+				ask := &flow.Flag{ID: "F1", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: sibling.ID}, Owner: "sam", Ask: flow.AskReview}
+				sibling.PR = &flow.PR{Repo: "example/app", Number: 2, HeadSHA: "head", ChecksGreen: true}
+				sibling.Status = flow.SliceInReview
+				sibling.ReviewAsks = []flow.Flag{*ask}
+				expected = "Review example/app#2 on GitHub"
+				if mode == "merge" {
+					ask.Ask = flow.AskMerge
+					sibling.MergeAsk, sibling.ReviewAsks = ask, nil
+					sibling.Status = flow.SliceApproved
+					expected = "Merge example/app#2"
+				}
+				if mode == "merged veto" {
+					vetoed.Status = flow.SliceMerged
+					vetoed.AutoMergeHold = &flow.AutoMergeHold{ExpiresAt: time.Now().Add(time.Hour)}
+					vetoed.MergeAsk = &flow.Flag{ID: "stale", Ask: flow.AskMerge}
+				}
+			case "release":
+				vetoed.Status, sibling.Status = flow.SliceMerged, flow.SliceMerged
+				item.Status, item.HoldsRelease = flow.ItemReleasing, true
+				expected = "metronome next --stage release --runner NAME --item I1"
+			}
+			snapshot := api.Board{Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+				Items: []flow.Item{item}, Slices: []flow.Slice{vetoed, sibling}}
+			page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+			page.open("/items/I1?workstream=example")
+			page.waitFor("document.querySelector('[role=\"dialog\"]')?.textContent.includes(" + strconv.Quote(expected) + ")")
+			if mode == "review" || mode == "merge" || mode == "merged veto" {
+				page.check("document.querySelector('[data-key=\"detail:next:pr\"]')?.href === 'https://github.com/example/app/pull/2'")
+			}
+			if mode == "merged veto" || mode == "release" {
+				page.check("!document.querySelector('[data-auto-merge-veto]') && !document.querySelector('[data-auto-merge-hold]')")
+				page.check("!document.querySelector('[role=\"dialog\"]').textContent.includes('Auto-merge vetoed')")
+			} else {
+				page.check("document.querySelector('[role=\"dialog\"]').textContent.includes('Auto-merge vetoed: Please revise')")
+			}
+		})
+	}
 }

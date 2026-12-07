@@ -144,8 +144,6 @@ func TestPollAutoMergeHoldExpiresManuallyAndReentersAfterCancel(t *testing.T) {
 	}
 }
 
-// The candidate has a real review only in the sibling case; the sibling's
-// caller-supplied classification must still be corroborated independently.
 type siblingApprovalReviews struct{ *approvalReviews }
 
 func (r siblingApprovalReviews) Activity(ctx context.Context, repo string, number int) (*github.Activity, error) {
@@ -249,7 +247,6 @@ func TestPollVetoApprovalLifecycle(t *testing.T) {
 				result, err = eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})})
 				must(t, result, err)
 			}
-			// Admit review before a later approval arrives with an unanswered thread.
 			snap.Reviews = nil
 			reviews.activity.HeadSHA = "next"
 			reviews.activity.ReviewBodies = nil
@@ -257,7 +254,6 @@ func TestPollVetoApprovalLifecycle(t *testing.T) {
 			snap.Reviews = []github.Review{{ID: "r2", Author: login, AuthorPerson: !delegate, AuthorBot: delegate, CommitSHA: "next", State: github.ReviewApproved, SubmittedAt: at}}
 			reviews.activity.HeadSHA = "next"
 			reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "r2", Author: github.Author{Login: login, Person: !delegate, Bot: delegate}, CreatedAt: at}, State: github.ReviewApproved, CommitSHA: "next"}}
-			// An unanswered thread must gate merging, not the human's veto override.
 			if !delegate {
 				reviews.activity.Threads = []github.Thread{{Comments: []github.Comment{{ID: "thread", Author: github.Author{Login: "pat", Person: true}, CreatedAt: at}}}}
 			}
@@ -316,9 +312,6 @@ func TestPollClosedDifferentHeadCancelsAutoMergeHold(t *testing.T) {
 	}
 }
 
-// Exercise real GitHub activity decoding and permission reads, with the gh
-// command boundary installed for both reviews and merge operations. Tracker
-// HTTP traffic alone cannot detect a separate GitHub merge write.
 func TestAutoMergeDecisionNeverWritesGitHubMerge(t *testing.T) {
 	for _, mode := range []string{"missing review", "unknown author type", "human missing required review", "valid expiry"} {
 		t.Run(mode, func(t *testing.T) {
@@ -421,7 +414,6 @@ func TestPollRedChecksCancelHoldBeforeRerun(t *testing.T) {
 	if merges.reruns != 1 || sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.AutoMergeHoldGen != 2 || openMergeAsk(eng) != nil {
 		t.Fatal("rerun retained an auto-merge hold", merges.reruns, sl)
 	}
-	// A green rerun on the same head can enter a fresh generation.
 	snap.HeadChecks = github.ChecksSuccess
 	pollMerge(t, poller)
 	if sl := slice(t, eng); sl.AutoMergeHold == nil || sl.AutoMergeHold.Generation != 3 {

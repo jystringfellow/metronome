@@ -1,6 +1,6 @@
 import { criteriaAskText } from './criteria';
 import type { Ask, Item, MergeHold, PR, Slice } from './api';
-import { active, canAnswerAsk, capacity, duration, leaseState, stageFull, validRepo, type Lookup, type Stage } from './derive';
+import { active, canAnswerAsk, canVetoAutoMerge, capacity, duration, leaseState, stageFull, validRepo, type Lookup, type Stage } from './derive';
 
 export function shellArg(value: string) {
   return /^[A-Za-z0-9._@/:+-]+$/.test(value) && !value.endsWith('\n') ? value : `'${value.replaceAll("'", "'\\''")}'`;
@@ -34,8 +34,15 @@ export function amendActions(item: Item, actor?: string) {
 }
 
 export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Lookup, now: number, actor?: string): [string, string, (string | false)?, PR?, Ask?] {
+  const result = nextStepAction(item, slices, flags, lookup, now, actor);
+  const vetoed = slices.find(slice => !['merged', 'dropped'].includes(slice.status) && slice.auto_merge_veto);
+  if (vetoed?.auto_merge_veto) result[1] = `Auto-merge vetoed: ${vetoed.auto_merge_veto.reason} · ${result[1]}`;
+  return result;
+}
+
+function nextStepAction(item: Item, slices: Slice[], flags: Ask[], lookup: Lookup, now: number, actor?: string): [string, string, (string | false)?, PR?, Ask?] {
   slices = slices.filter(slice => slice.status !== 'dropped');
-  flags = flags.filter(flag => lookup.slices.get(flag.subject.id)?.status !== 'dropped');
+  flags = flags.filter(flag => !['dropped', 'merged'].includes(lookup.slices.get(flag.subject.id)?.status ?? ''));
   const id = shellArg(item.id), ws = shellArg(item.workstream), runner = shellArg(item.assignment?.runner || 'NAME');
   const workstream = lookup.workstreams.get(item.workstream);
   const planRun = lookup.openPlans.get(item.id);
@@ -51,11 +58,10 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
     return [`metronome next --stage release --runner ${runner} --item ${id}`,
       wait?.kind === 'unclaimed' ? wait.text : 'Waiting for a release runner.', manual];
   }
+  slices = slices.filter(slice => slice.status !== 'merged');
   if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to respond.`];
   const auto = slices.find(slice => slice.auto_merge_hold);
-  if (auto?.auto_merge_hold) return [`metronome merge veto ${shellArg(auto.id)} --reason TEXT`, autoMergeHoldText(auto.auto_merge_hold, now)];
-  const vetoed = slices.find(slice => slice.auto_merge_veto);
-  if (vetoed?.auto_merge_veto) return ['', `Auto-merge vetoed: ${vetoed.auto_merge_veto.reason}`];
+  if (auto?.auto_merge_hold) return [canVetoAutoMerge(item, auto, workstream, actor) ? `metronome merge veto ${shellArg(auto.id)} --reason TEXT` : '', autoMergeHoldText(auto.auto_merge_hold, now)];
   const ready = slices.find(slice => !slice.merge_hold && slice.merge_ask && slice.pr);
   if (ready?.merge_ask && ready.pr) {
     const ask = ready.merge_ask;

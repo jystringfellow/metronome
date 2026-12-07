@@ -72,8 +72,6 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 	}
 
 	if sl.Status == flow.SliceApproved {
-		// Approval still permits trusted change requests, without reopening
-		// approval selection, human-review asks or other rework triggers.
 		result.Verdict, result.Notes, result.Skipped, result.Err = ReviewTrigger(sl, settings, read.Activity, snap, now, canWrite)
 		if result.Verdict != nil && result.Verdict.Event != "changes-requested" {
 			result.Verdict = nil

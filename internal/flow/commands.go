@@ -1664,13 +1664,14 @@ func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, 
 	var veto bool
 	e.View(func(s *State) {
 		if sl := s.Slices[sliceID]; sl != nil {
-			veto = sl.AutoMergeVeto != nil
+			veto = sl.AutoMergeVeto != nil && sl.PR != nil && sl.Status == SliceInReview && sl.PR.HeadSHA == headSHA
 		}
 	})
 	var fence string
 	var evidence []ApprovalEvidence
+	var verificationErr error
 	if veto && !e.Seen(requestID) {
-		fence, evidence, _ = e.liveApprovals(ctx, sliceID, by)
+		fence, evidence, verificationErr = e.liveApprovals(ctx, sliceID, by)
 	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
@@ -1690,6 +1691,9 @@ func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, 
 			return fail(CodeConflict, "%s is not eligible to approve slice %s", by, sl.ID)
 		}
 		if sl.AutoMergeVeto != nil {
+			if verificationErr != nil && !errors.Is(verificationErr, ErrApprovalDenied) {
+				return fmt.Errorf("verify approval (retry): %w", verificationErr)
+			}
 			if fence != string(approvalSnapshotJSON(d.s, sliceID)) || len(evidence) != 1 || evidence[0].Kind != "human" {
 				return fail(CodeConflict, "standing veto requires a verified GitHub human approval")
 			}
@@ -1822,6 +1826,9 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 		}
 		it := d.s.Items[sl.ItemID]
 		finishesWithoutRelease := !entersRelease && it.Status == ItemExecuting
+		if sl.AutoMergeVeto != nil {
+			d.emit(EvAutoMergeVetoCleared, autoMergeEvent{SliceID: sl.ID})
+		}
 		d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease, MergeDetails: merge})
 		for _, waiting := range sortedSlices(d.s) {
 			if waiting.ID == sl.ID {

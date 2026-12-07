@@ -2014,7 +2014,7 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	if *budget < 1 {
 		return usagef("--review-page-budget must be at least 1")
 	}
-	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{})
+	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{}, &github.ReviewCache{})
 	if *every == 0 {
 		return a.pollOnce(ctx, p)
 	}
@@ -2050,10 +2050,10 @@ func withReviewBudget[T any](source T, budget int) T {
 	return source
 }
 
-func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands) github.Poller {
+func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, cache *github.ReviewCache) github.Poller {
 	source := withReviewBudget(a.prs, budget)
 	return github.Poller{BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
-		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped}
+		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped, ReviewCache: cache}
 }
 
 func (a *app) pollOnce(ctx context.Context, p github.Poller) error {

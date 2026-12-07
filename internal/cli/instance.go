@@ -333,8 +333,9 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 	}
 	if poll := cfg.GitHubPoll; poll != nil {
 		skipped := &github.SkippedCommands{}
+		cache := &github.ReviewCache{}
 		add(supervise.Loop{Name: "github poll", Kind: "github_poll"}, poll.Schedule, func(ctx context.Context, local *app) error {
-			return local.pollOnce(ctx, local.reviewPoller(poll.AdoptRepos, poll.Budget(), skipped))
+			return local.pollOnce(ctx, local.reviewPoller(poll.AdoptRepos, poll.Budget(), skipped, cache))
 		})
 	}
 	return loops

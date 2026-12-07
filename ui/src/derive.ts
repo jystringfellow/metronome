@@ -41,6 +41,11 @@ export function subjectItem(subject: Subject | undefined, lookup: {
 }
 
 export const active = (item: Item) => !['done', 'dropped'].includes(item.status);
+export function canVetoAutoMerge(item: Item, slice: Slice, workstream: Workstream | undefined, actor?: string) {
+  return !!actor && active(item) && slice.status === 'approved' && !workstream?.archived &&
+    (actor === item.owner || actor === item.approver || !!slice.approvers?.includes(actor) || !!workstream?.owners?.includes(actor));
+}
+
 export function canAnswerAsk(ask: Ask) {
   return ask.ask !== 'auto_merge_hold' && ask.ask !== 'merge' && ask.ask !== 'review' && ask.ask !== 'reply' && (ask.ask !== 'approve' || ask.subject.kind !== 'item');
 }

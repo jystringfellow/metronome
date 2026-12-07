@@ -2,7 +2,7 @@ import { Box, Button, Chip, Link, Paper, Stack, Typography } from '@mui/material
 import { useState } from 'react';
 import { criteriaAskText } from './criteria';
 import type { Board, Item } from './api';
-import { leaseState, subjectItem, type Lookup } from './derive';
+import { canVetoAutoMerge, leaseState, subjectItem, type Lookup } from './derive';
 import { BoardLink } from './Rail';
 import type { Selection } from './route';
 import { autoMergeHoldText } from './nextStep';
@@ -10,17 +10,17 @@ import { autoMergeHoldText } from './nextStep';
 export type AttentionKind = 'ask' | 'lease' | 'slice' | 'reviewer';
 export type AttentionRow = { item?: Item; key: string; kind: AttentionKind; text: string };
 
-export function attentionRows(board: Board, lookup: Lookup, now: number): AttentionRow[] {
+export function attentionRows(board: Board, lookup: Lookup, now: number, actor?: string): AttentionRow[] {
   const rows: AttentionRow[] = [];
   function add(item: Item | undefined, key: string, kind: AttentionKind, text: string) {
     if (item) rows.push({ item, key, kind, text });
   }
   for (const ask of board.flags) {
     const slice = lookup.slices.get(ask.subject.id);
-    if (slice?.status === 'dropped' || ask.ask === 'merge' && slice?.merge_hold) continue;
+    if (slice && ['dropped', 'merged'].includes(slice.status) || ask.ask === 'merge' && slice?.merge_hold) continue;
     const item = subjectItem(ask.subject, lookup);
     if (ask.ask === 'auto_merge_hold' && slice?.auto_merge_hold) {
-      add(item, `flag:${ask.id}`, 'ask', `${slice.id} · ${autoMergeHoldText(slice.auto_merge_hold, now)} · Veto available`);
+      add(item, `flag:${ask.id}`, 'ask', `${slice.id} · ${autoMergeHoldText(slice.auto_merge_hold, now)}${item && canVetoAutoMerge(item, slice, lookup.workstreams.get(item.workstream), actor) ? ' · Veto available' : ''}`);
       continue;
     }
     const pr = (ask.ask === 'merge' || ask.ask === 'review' || ask.ask === 'reply') && slice?.pr;
@@ -66,9 +66,9 @@ function AttentionLink({ row, selection, keyPrefix }: { row: AttentionRow; selec
     <Link href="#reviewers" underline="hover" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.text}</Link>;
 }
 
-export function Attention({ board, lookup, selection, now }: { board: Board; lookup: Lookup; selection: Selection; now: number }) {
+export function Attention({ board, lookup, selection, now, actor }: { board: Board; lookup: Lookup; selection: Selection; now: number; actor?: string }) {
   const [open, setOpen] = useState(false);
-  const rows = attentionRows(board, lookup, now);
+  const rows = attentionRows(board, lookup, now, actor);
   return <Box id="attention">{!!rows.length && <Paper component="section" variant="outlined"
     sx={{ px: 2, py: 1.25, borderColor: 'var(--focus)', bgcolor: 'var(--surface)' }}>
     <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap"

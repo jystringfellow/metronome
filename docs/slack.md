@@ -186,9 +186,12 @@ answered. Authorized signed-in board users can enter a Veto reason in the item d
 persists across new heads and sends its reason to the rework runner. Clearing it requires an
 explicit authorized clear or a live verified write-access human approval. There are no new Slack
 write controls. A verified human override clears the veto but keeps that head manual, even if auto
-tiers remain enabled. Settled activity still gates merge readiness.
+tiers remain enabled. Recording the PR merge also clears its veto. The board shows the reason
+alongside the real next step, and offers Veto only to signed-in item owners, item/slice approvers
+and workstream owners. Settled activity still gates merge readiness.
 Interim expiry closes the hold into a manual merge ask; no GitHub merge write
 occurs until Slice 3.
+
 ## Direct plan and amend approval asks
 
 An eligible item-level plan or amend approval DM posted after Socket Mode `hello` has one **Approve**

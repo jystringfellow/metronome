@@ -19,17 +19,32 @@ import (
 )
 
 type Poller struct {
-	BodyEditor PRBodyEditor
-	MergeFiles MergeChangedFilesSource
-	Merges     MergeSource
-	Reviews    ReviewSource
-	Skipped    *SkippedCommands
-	Now        func() time.Time
-	PollID     func() string
-	Client     *api.Client
-	Source     Source
-	Adopt      PRSource
-	AdoptRepos []string
+	ReviewCache *ReviewCache
+	BodyEditor  PRBodyEditor
+	MergeFiles  MergeChangedFilesSource
+	Merges      MergeSource
+	Reviews     ReviewSource
+	Skipped     *SkippedCommands
+	Now         func() time.Time
+	PollID      func() string
+	Client      *api.Client
+	Source      Source
+	Adopt       PRSource
+	AdoptRepos  []string
+}
+
+type ReviewCache struct {
+	approved sync.Map
+}
+
+var pollerCacheMu sync.Mutex
+
+func (p *Poller) initReviewCache() {
+	pollerCacheMu.Lock()
+	defer pollerCacheMu.Unlock()
+	if p.ReviewCache == nil {
+		p.ReviewCache = &ReviewCache{}
+	}
 }
 
 type SkippedCommands struct {
@@ -119,7 +134,8 @@ func (res *PollResult) repoError(repo, context string, err error) {
 	res.Errors = append(res.Errors, context+err.Error())
 }
 
-func (p Poller) Once(ctx context.Context) (PollResult, error) {
+func (p *Poller) Once(ctx context.Context) (PollResult, error) {
+	p.initReviewCache()
 	res := p.newPollResult()
 	var b api.Board
 	if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
@@ -182,8 +198,9 @@ func (p Poller) Once(ctx context.Context) (PollResult, error) {
 	return res, nil
 }
 
-func (p Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) {
+func (p *Poller) Follow(ctx context.Context, sliceID string) (PollResult, error) {
 	var b api.Board
+	p.initReviewCache()
 	res := p.newPollResult()
 	if err := p.Client.Get(ctx, "/v1/board", &b); err != nil {
 		return res, err
@@ -501,9 +518,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		if usesReviews {
 			p.completeReviews(ctx, snap, &read, &coverage)
 		}
-		approvedChangeRequest := approved && review.ChangesRequested && slices.ContainsFunc(latestVerdicts(snap.Reviews, sl.Approvers), func(verdict Review) bool {
-			return verdict.State == ReviewChangesRequested && verdict.CommitSHA == snap.HeadSHA
-		})
+		approvedChangeRequest := approved && review.ChangesRequested && p.approvedChangeRequest(ctx, sl, snap, review, &read, res)
 		if p.Reviews != nil && approvedChangeRequest {
 			p.readActivity(ctx, snap, &read, readFull)
 			p.completeReviews(ctx, snap, &read, &coverage)
@@ -511,6 +526,9 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		if p.Reviews != nil && (inReview || approvedChangeRequest) {
 			if read.captured || approvedChangeRequest {
 				decision := EvaluateHumanReview(sl, review, settings, snap, &read, p.now(), p.canWrite(ctx, snap.Repo, res), res.items[sl.ItemID])
+				if approvedChangeRequest && decision.Err == nil && !snap.ReviewsIncomplete && p.ReviewCache != nil && read.Activity != nil && read.Activity.Viewer != "" && read.stage == readFull && !read.Truncated && read.Err == nil && !read.Activity.Truncated && len(read.Activity.Gaps) == 0 && read.Activity.HeadSHA == snap.HeadSHA {
+					p.ReviewCache.approved.Store(sl.ID, approvedReviewRead{key: approvedReviewKey(sl, snap, review), activity: Activity{HeadSHA: read.Activity.HeadSHA, Visibility: read.Activity.Visibility, Viewer: read.Activity.Viewer, ReviewBodies: slices.Clone(read.Activity.ReviewBodies)}})
+				}
 				p.reportHumanReview(sl, snap, &read, decision, res)
 				if decision.Verdict != nil {
 					p.recordActions(ctx, []Action{*decision.Verdict}, res)
@@ -1286,4 +1304,41 @@ func (p Poller) roundBoard(ctx context.Context, res *PollResult) (api.Board, err
 		res.round = roundBoard{board: board}
 	}
 	return res.round.board, nil
+}
+
+type approvedReviewRead struct {
+	key      string
+	activity Activity
+}
+
+func approvedReviewKey(sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings) string {
+	data, _ := json.Marshal([]any{sl.ID, snap.Repo, snap.Number, snap.HeadSHA, snap.UpdatedAt, snap.Reviews, settings, sl.Approvers, sl.ReviewReplies, sl.CriteriaSyncComments})
+	return string(data)
+}
+
+func (p Poller) approvedChangeRequest(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) bool {
+	activity := read.Activity
+	if activity == nil && p.ReviewCache != nil {
+		if cached, ok := p.ReviewCache.approved.Load(sl.ID); ok {
+			value := cached.(approvedReviewRead)
+			if value.key == approvedReviewKey(sl, snap, settings) {
+				activity = &value.activity
+			}
+		}
+	}
+	return slices.ContainsFunc(latestVerdicts(snap.Reviews, sl.Approvers), func(verdict Review) bool {
+		if verdict.State != ReviewChangesRequested || verdict.CommitSHA != snap.HeadSHA {
+			return false
+		}
+		if activity == nil || activity.HeadSHA != snap.HeadSHA {
+			return true
+		}
+		for _, body := range activity.ReviewBodies {
+			if body.ID == verdict.ID && body.Author.Login == verdict.Author && body.CommitSHA == verdict.CommitSHA && body.State == verdict.State {
+				counted, err := Counted(body.Comment, settings, sl, activity, p.canWrite(ctx, snap.Repo, res))
+				return counted || err != nil
+			}
+		}
+		return true
+	})
 }

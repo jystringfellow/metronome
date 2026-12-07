@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -352,8 +353,14 @@ func (e *Engine) WithdrawMergeAsk(ctx context.Context, actor, requestID, sliceID
 func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, link string, ready bool, reason, askID string) (Result, error) {
 	var fence string
 	var evidence []ApprovalEvidence
-	if ready && !e.Seen(requestID) {
-		fence, evidence, _ = e.liveApprovals(ctx, sliceID, "")
+	var verificationErr error
+	var validTarget bool
+	e.View(func(s *State) {
+		sl := s.Slices[sliceID]
+		validTarget = sl != nil && sl.PR != nil && sl.PR.Repo == repo && sl.PR.Number == number && sl.PR.HeadSHA == headSHA
+	})
+	if ready && validTarget && !e.Seen(requestID) {
+		fence, evidence, verificationErr = e.liveApprovals(ctx, sliceID, "")
 	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl := d.s.Slices[sliceID]
@@ -394,6 +401,9 @@ func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 		if ready {
 			reason = d.mergeReadinessBlocker(sl, it, headSHA)
 			if reason == "" {
+				if verificationErr != nil && !errors.Is(verificationErr, ErrApprovalDenied) {
+					return fmt.Errorf("verify approval (retry): %w", verificationErr)
+				}
 				if fence != "" && fence != string(approvalSnapshotJSON(d.s, sliceID)) {
 					return fail(CodeConflict, "approval evidence changed during verification")
 				}

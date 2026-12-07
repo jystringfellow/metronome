@@ -1418,6 +1418,8 @@ complete settled reviews, no blocking findings, every PR of the item approved, a
 One eligible approval suffices on an opted-in tier, including tier 3; repositories needing more enforce
 that count in GitHub rules. Eligible single-repository items enter an event-sourced `auto_merge_hold` after ordinary readiness passes.
 Structural eligibility for the entire unmerged sibling set is checked before any GitHub read.
+Unknown approval evidence at hold start or veto override returns a retryable error without events;
+a definite denial, including a missing approval verifier, falls back to manual merge or refuses the override.
 Every unmerged sibling must have recorded green checks, including while an approved head awaits a rerun;
 preserved approval alone cannot restart a cancelled hold.
 The tracker re-reads the latest current-head GitHub approval for every eligible sibling, including its
@@ -1446,7 +1448,8 @@ Same-head green recovery re-evaluates a kept approval against current policy. A 
 requires a fresh matching current-head APPROVED GitHub review by a User with current write access.
 A complete read denying eligibility returns the slice to review without restoring approval.
 Unavailable or incomplete GitHub reads return a retryable error without recording events or consuming
-the kept approval; a retry verifies it again. An unconfigured verifier counts as unavailable evidence.
+the kept approval; a retry verifies it again. An unconfigured verifier counts as a denial and returns
+the slice to review without restoring approval.
 Verification runs outside the writer lock and is fenced against changed PR, rework and policy state.
 Uncarried review commands retain precedence over restoring approval.
 
@@ -1454,12 +1457,15 @@ The item owner, named item/slice approver, workstream owner or operator can veto
 through `POST /v1/slices/{id}/auto-merge/veto`; run tokens are refused. Veto revokes approval and queues
 rework on the recorded PR branch with the reason in the execution brief. The veto survives new heads.
 Only the same authorized roles using `/auto-merge/veto/clear`, or a live verified write-access human
-GitHub approval, clear it. Explicit clear does not restore approval. Human override requires manual
+GitHub approval, clear it. Recording the PR merge also clears the veto in the same event batch.
+Archived workstreams refuse explicit clear. Explicit clear does not restore approval. Human override requires manual
 merge on that head, even if the auto tier policy is still enabled. Unsettled review threads do not prevent
 a verified human from clearing the veto through approval; they still block merge readiness. Delegates
 are skipped while vetoed.
 
-The signed-in board shows the countdown, approval provenance and a Veto reason action; hold asks cannot
+The board shows the countdown and approval provenance. Signed-in item owners, item/slice approvers
+and workstream owners see a Veto reason action on active holds. Veto reasons accompany the real next
+step without hiding review, merge or claim work; merged slices show no active veto or hold. Hold asks cannot
 be answered, including by proposals or MCP. Anonymous board views remain read-only. Slack hold notices
 point to the board and CLI veto command. Interim semantics: the poller posts a due hold to
 `POST /v1/github/auto-merge-hold-expire`, closing the hold into a manual `AskMerge` and recording

@@ -55,7 +55,9 @@ func TestPollApprovalPolicyEvidence(t *testing.T) {
 			if test.named {
 				spec.Approvers = []string{"pat"}
 			}
-			eng := discoveryEngineWithConfig(t, operatedConfig(), nil, spec)
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = deniedApprovalVerifier{}
+			eng := discoveryEngineWithConfig(t, cfg, nil, spec)
 			eng.View(func(s *flow.State) { s.Items["I1"].PlanConfirmedTier = test.confirmed })
 			tiers, logins := []int{}, []string{}
 			if test.auto {
@@ -183,8 +185,6 @@ func TestPollDelegateWaitsForRequiredAIReview(t *testing.T) {
 	}
 }
 
-// Conflict recovery must discard old approval evidence and carry the item policy
-// through review admission into the later verdict pass.
 func TestPollConflictRecoveryApprovalPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, login, kind                string
@@ -211,7 +211,6 @@ func TestPollConflictRecoveryApprovalPolicy(t *testing.T) {
 			test.snap.HeadChecks = github.ChecksPending
 			reviews := &approvalReviews{fakeReviews: test.reviews, write: true}
 			test.poller.Reviews = reviews
-			// The snapshot deliberately lacks account type; current-head activity supplies it.
 			at := test.clock.Add(-time.Second)
 			test.snap.Reviews = []github.Review{
 				{ID: "old", Author: "rev", CommitSHA: "head-a", State: github.ReviewApproved, SubmittedAt: at},
@@ -280,8 +279,6 @@ func TestPollConflictRecoveryApprovalPolicy(t *testing.T) {
 	}
 }
 
-// Every tracked PR supplies its own current-head review to the same source used
-// by the poller and the engine's decision-time approval verifier.
 type mergeEligibilityReviews struct {
 	*approvalReviews
 	prs map[string]*github.Snapshot
@@ -441,8 +438,6 @@ func TestPollAutoMergeEligibilityWithLiveVerifier(t *testing.T) {
 				reviews.prs[fmt.Sprintf("%s#%d", spec.Repo, pr.Number)] = pr
 			}
 			poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: source, Reviews: reviews}
-			// The first sibling may be observed before its sibling is approved.
-			// Later polls must raise readiness and then leave it stable.
 			for range 3 {
 				pollMerge(t, poller)
 			}
@@ -501,8 +496,6 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 				source[repo+" metronome/"+id] = pr
 				reviews.prs[fmt.Sprintf("%s#%d", repo, pr.Number)] = pr
 				if mode == "sibling review becomes available" {
-					// Caller-authored approval fields create an approved record but
-					// cannot authorize a hold without matching GitHub reviews.
 					for _, entry := range []struct {
 						event string
 						req   api.GitHubRequest
@@ -525,8 +518,6 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 				return sl
 			}
 			if mode == "sibling review becomes available" {
-				// The candidate now has a real approval, but its sibling still
-				// lacks evidence, so repeated ready observations must stay manual.
 				source["acme/app metronome/I1.1"].Reviews = []github.Review{approval}
 			}
 			for range 3 {
@@ -542,7 +533,6 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 			} else {
 				sibling.State, sibling.MergedBy = github.PRMerged, "pat"
 			}
-			// Only normal polling follows the changed external evidence.
 			for range 3 {
 				pollMerge(t, poller)
 			}
@@ -563,8 +553,6 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 				}
 			})
 			if mode == "sibling review becomes available" {
-				// A rerun preserves the sibling's approval but must keep the
-				// item's holds cancelled, including on subsequent ready polls.
 				sibling.HeadChecks = github.ChecksFailure
 				result, err := eng.ChecksCompletedWith(t.Context(), "github", "", "I1.2", "abc", false, false)
 				must(t, result, err)
@@ -606,4 +594,96 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestPollApprovedUntrustedChangesAvoidRepeatedActivity(t *testing.T) {
+	for _, mode := range []string{"bot", "read only", "private read only", "permission error", "activity error", "incomplete activity"} {
+		t.Run(mode, func(t *testing.T) {
+			eng := discoveryEngineWithConfig(t, operatedConfig(), nil, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			ok := func(result flow.Result, err error) { must(t, result, err) }
+			ok(eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc"))
+			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", true))
+			ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
+			ok(eng.PRApproved(t.Context(), "github", "", "I1.1", "abc", "pat"))
+			login := "sam"
+			if mode == "bot" {
+				login = "example[bot]"
+			}
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "BLOCKED", ReviewDecision: "CHANGES_REQUESTED",
+				Reviews: []github.Review{{ID: "changes", Author: login, State: github.ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: time.Now()}}}
+			reviews := &approvalReviews{fakeReviews: settledReviews(snap)}
+			reviews.activity.Visibility = "PUBLIC"
+			if mode == "private read only" {
+				reviews.activity.Visibility = "PRIVATE"
+			}
+			reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "changes", Author: github.Author{Login: login, Person: mode != "bot", Bot: mode == "bot"}, CreatedAt: time.Now()}, State: github.ReviewChangesRequested, CommitSHA: "abc"}}
+			if mode == "permission error" {
+				reviews.err = errors.New("permission unavailable")
+			}
+			if mode == "incomplete activity" {
+				reviews.activity.Truncated = true
+			}
+			if mode == "activity error" {
+				reviews.activityErr = errors.New("activity unavailable")
+			}
+			writes := 0
+			handler := api.Handler(eng)
+			poller := github.Poller{ReviewCache: &github.ReviewCache{}, Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					writes++
+				}
+				handler.ServeHTTP(w, r)
+			})}}}, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+			for range 3 {
+				round := poller
+				if _, err := round.Once(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "private read only" {
+				if slice(t, eng).Status != flow.SliceQueued {
+					t.Fatal("private reviewer should count")
+				}
+				return
+			}
+			if slice(t, eng).Status != flow.SliceApproved || writes != 0 {
+				t.Fatal("untrusted verdict changed approval", slice(t, eng), writes)
+			}
+			if mode == "bot" || mode == "read only" {
+				if reviews.activityCalls != 1 {
+					t.Fatal("repeated activity reads", reviews.activityCalls)
+				}
+			} else if reviews.activityCalls != 3 {
+				t.Fatal("unknown evidence must retry", reviews.activityCalls)
+			}
+			if mode == "bot" || mode == "read only" {
+				snap.Reviews[0].ID = "replacement"
+				reviews.activity.ReviewBodies[0].ID = "replacement"
+				if _, err := poller.Once(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if reviews.activityCalls != 2 || slice(t, eng).Status != flow.SliceApproved {
+					t.Fatal("new verdict must be read again", reviews.activityCalls)
+				}
+			}
+			reviews.activity.Truncated = false
+			if mode == "bot" {
+				ok(eng.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{TrustedBots: new([]string{"example"})}))
+			} else {
+				reviews.write, reviews.err, reviews.activityErr = true, nil, nil
+			}
+			if _, err := poller.Once(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if slice(t, eng).Status != flow.SliceQueued || reviews.activityCalls < 2 {
+				t.Fatal("changed trust did not reconsider review", slice(t, eng), reviews.activityCalls)
+			}
+		})
+	}
+}
+
+type deniedApprovalVerifier struct{}
+
+func (deniedApprovalVerifier) VerifyApproval(context.Context, flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+	return flow.ApprovalEvidence{}, flow.ErrApprovalDenied
 }

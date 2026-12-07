@@ -19,7 +19,7 @@ const (
 	ResumeAutoMergeVeto      = "auto_merge_veto"
 )
 
-// ErrApprovalDenied means a complete read disproved approval eligibility.
+// ErrApprovalDenied means evidence or configuration denies approval eligibility.
 // Other verifier errors leave eligibility unknown and may be retried.
 var ErrApprovalDenied = errors.New("approval denied")
 
@@ -113,7 +113,7 @@ func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []Ap
 		return "", nil, nil
 	}
 	if e.cfg.ApprovalVerifier == nil {
-		return string(data), nil, fmt.Errorf("GitHub approval verifier unavailable")
+		return string(data), nil, fmt.Errorf("%w: GitHub approval verifier not configured", ErrApprovalDenied)
 	}
 	var snap approvalSnapshot
 	if json.Unmarshal(data, &snap) != nil {
@@ -348,6 +348,9 @@ func (e *Engine) ClearAutoMergeVeto(ctx context.Context, actor, requestID, id st
 	}
 	return e.executeChecked(ctx, actor, requestID, check, func(d *decider) error {
 		sl := d.s.Slices[id]
+		if err := archivedConflict(d.s.Workstreams[sl.Workstream]); err != nil {
+			return err
+		}
 		if sl.AutoMergeVeto == nil {
 			return nil
 		}

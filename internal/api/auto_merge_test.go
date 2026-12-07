@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 type boardApprovalVerifier struct{}
@@ -193,7 +195,6 @@ func TestAutoMergeVetoAndClearAPIAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			ok, ctx := boardRequireResult(t), t.Context()
-			// Each identity holds exactly one of the five authorized roles.
 			ok(eng.AddOwner(ctx, "operator", "", "default", "stream-owner"))
 			ok(eng.SyncBacklog(ctx, "operator", "", "", []flow.BacklogItem{{Ref: "EX-1", Title: "Example", Owner: "pat", PredictedTier: new(1)}}))
 			ok(eng.StartPlan(ctx, "pat", "", "", "I1"))
@@ -262,7 +263,6 @@ func TestAutoMergeVetoAndClearAPIAuthority(t *testing.T) {
 			actor := role.actor
 			if role.name == "unrelated" {
 				post(actor, path, "refused-veto", body, http.StatusForbidden)
-				// Establish a real veto before checking clear refusal.
 				post("pat", path, "owner-veto", body, http.StatusOK)
 				post(actor, path+"/clear", "refused-clear", `{}`, http.StatusForbidden)
 				return
@@ -291,6 +291,54 @@ func TestAutoMergeVetoAndClearAPIAuthority(t *testing.T) {
 			})
 			if retry := post(actor, path+"/clear", "clear-1", `{}`, http.StatusOK); !retry.Duplicate || !reflect.DeepEqual(clear.Events, retry.Events) {
 				t.Fatal("clear retry did not return original events", clear, retry)
+			}
+		})
+	}
+}
+
+type autoMergeVerifierFunc func(context.Context, flow.ApprovalScope) (flow.ApprovalEvidence, error)
+
+func (f autoMergeVerifierFunc) VerifyApproval(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+	return f(ctx, scope)
+}
+
+func TestAutoMergeApprovalOutageAPI(t *testing.T) {
+	for _, command := range []string{"merge-ready", "approved"} {
+		t.Run(command, func(t *testing.T) {
+			unavailable := false
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = autoMergeVerifierFunc(func(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+				if unavailable {
+					return flow.ApprovalEvidence{}, errors.New("GitHub unavailable")
+				}
+				return (boardApprovalVerifier{}).VerifyApproval(ctx, scope)
+			})
+			eng, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedAutoMergeHold(t, eng, false)
+			ok := boardRequireResult(t)
+			ok(eng.MergeReadiness(t.Context(), "github", "", "I1.1", "example/app", 1, "head", "", false, "retry"))
+			head := "head"
+			if command == "approved" {
+				ok(eng.VetoAutoMerge(t.Context(), "pat", "", "I1.1", "Please revise"))
+				head = "new-head"
+				ok(eng.ReworkFixed(t.Context(), "github", "", "I1.1", "example/app", 1, head, "runner"))
+			}
+			unavailable = true
+			server := httptest.NewServer(api.Handler(eng))
+			defer server.Close()
+			client := api.Client{BaseURL: server.URL, Actor: "github"}
+			req := api.GitHubRequest{SliceID: "I1.1", Repo: "example/app", Number: 1, HeadSHA: head, Success: true, By: "pat", AuthorType: "User", AuthorCanWrite: true}
+			before := eng.LastSeq()
+			err = client.Post(t.Context(), "/v1/github/"+command, "retry", req, nil)
+			if flow.CodeOf(err) != "internal" || eng.LastSeq() != before || eng.Seen("retry") {
+				t.Fatal("outage must retry without events", err)
+			}
+			unavailable = false
+			if err = client.Post(t.Context(), "/v1/github/"+command, "retry", req, nil); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

@@ -326,18 +326,20 @@ func TestInstanceLiveApprovalUsesReviewPageBudget(t *testing.T) {
 			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "head", true))
 			ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
 			ok(eng.PRApprovedWith(t.Context(), "github", "", "I1.1", "head", "rev", "User", true))
-			ok(eng.MergeReadiness(t.Context(), "github", "", "I1.1", "acme/app", 7, "head", "", true, ""))
+			before := eng.LastSeq()
+			_, readinessErr := eng.MergeReadiness(t.Context(), "github", "readiness", "I1.1", "acme/app", 7, "head", "", true, "")
 			budget := github.DefaultReviewPageBudget
 			if cfg.GitHubPoll != nil {
 				budget = cfg.GitHubPoll.Budget()
 			}
+			unchanged := eng.LastSeq() == before && !eng.Seen("readiness")
 			eng.View(func(s *flow.State) {
 				sl := s.SliceView("I1.1")
 				if budget == 1 {
-					if calls != 1 || permissions != 0 || sl.AutoMergeHold != nil || sl.MergeAsk == nil {
+					if readinessErr == nil || !unchanged || calls != 1 || permissions != 0 || sl.AutoMergeHold != nil || sl.MergeAsk != nil {
 						t.Fatal(calls, permissions, sl)
 					}
-				} else if calls != 2 || permissions == 0 || sl.AutoMergeHold == nil || sl.MergeAsk != nil {
+				} else if readinessErr != nil || calls != 2 || permissions == 0 || sl.AutoMergeHold == nil || sl.MergeAsk != nil {
 					t.Fatal(calls, permissions, sl)
 				}
 			})
