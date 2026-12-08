@@ -1,6 +1,7 @@
 package ado
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -398,5 +399,75 @@ func TestMirrorPredecessorReplayAfterSaturation(t *testing.T) {
 	}
 	if !slices.Equal(m.predecessorsOf(101), []int{third}) || !slices.Equal(s.Slices[sliceKey(1)].Predecessors, []int{third}) {
 		t.Fatal(m.predecessorsOf(101), s.Slices[sliceKey(1)])
+	}
+}
+
+// A child that vanished before the drain's removal pre-pass ends its key there; the drain must not then apply a zero
+// work, which would look up an empty marker and leave a bogus "//g0" entry or issue.
+func TestMirrorPredecessorDrainMissingChild(t *testing.T) {
+	m := newMirrorServer(t)
+	o := mirrorOptions(t)
+	runMirror(t, m, o, afterRecord(1, 1, "slice_created"), afterRecord(1, 2, "slice_created", 1))
+	m.failChildPatch = true
+	if s := runMirror(t, m, o, afterRecord(2, 2, "slice_updated")); !s.Pending[sliceKey(2)].SyncLinks {
+		t.Fatal(s.Pending)
+	}
+	m.failChildPatch = false
+	delete(m.items, 102)
+	var lookups int
+	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "wiql") {
+			lookups++
+		}
+		return m.run(ctx, args...)
+	}}
+	if _, notes, err := publishRound(t, az, o, mirrorInput()); err != nil {
+		t.Fatal(err, notes)
+	}
+	s := mirrorState(t, o)
+	if lookups != 0 || !hasMirrorIssue(s, sliceKey(2), "child_missing") || len(s.Pending) != 0 || len(s.Ambiguous) != 0 {
+		t.Fatal(lookups, s)
+	}
+	for _, issue := range s.MetronomeHealth.Issues {
+		if issue.Key == "//g0" {
+			t.Fatal(s.MetronomeHealth.Issues)
+		}
+	}
+}
+
+// A child moved to another project, retyped or reparented keeps its relations: removal ends as marker_elsewhere
+// without a PATCH.
+func TestMirrorPredecessorRemovalMarkerElsewhere(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"project", "System.TeamProject", "other"},
+		{"type", "System.WorkItemType", "Bug"},
+		{"parent", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMirrorServer(t)
+			o := mirrorOptions(t)
+			runMirror(t, m, o, afterRecord(1, 1, "slice_created"), afterRecord(1, 2, "slice_created", 1))
+			if tc.field != "" {
+				m.items[102]["fields"].(map[string]any)[tc.field] = tc.value
+			} else {
+				for _, raw := range m.items[102]["relations"].([]any) {
+					if rel := raw.(map[string]any); rel["rel"] == "System.LinkTypes.Hierarchy-Reverse" {
+						rel["url"] = workItemURL(o, 13)
+					}
+				}
+			}
+			patches := len(m.patches[102])
+			s := runMirror(t, m, o, afterRecord(2, 2, "slice_updated"))
+			if len(m.patches[102]) != patches || !slices.Equal(m.predecessorsOf(102), []int{101}) || !hasMirrorIssue(s, sliceKey(2), "marker_elsewhere") {
+				t.Fatal(m.patches[102][patches:], m.predecessorsOf(102), s.MetronomeHealth)
+			}
+			if _, ok := s.Slices[sliceKey(2)]; ok {
+				t.Fatal(s.Slices)
+			}
+		})
 	}
 }

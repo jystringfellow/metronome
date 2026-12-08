@@ -49,9 +49,10 @@ type connectorRound struct {
 	Snapshot []flow.Item
 	Batch    []flow.Transition
 	// Args, Board and Config record a publish invocation's argv, METRONOME_BOARD_URL and
-	// METRONOME_PUBLISHER_CONFIG (HasConfig when it was set at all).
+	// METRONOME_PUBLISHER_CONFIG (HasBoard and HasConfig when each was set at all).
 	Args      []string
 	Board     string
+	HasBoard  bool
 	Config    string
 	HasConfig bool
 }
@@ -89,7 +90,8 @@ func pairedMetronome(args []string) (int, error) {
 	}
 	deps := cli.Deps{}
 	if args[1] == "publish" {
-		round.Args, round.Board = args, os.Getenv("METRONOME_BOARD_URL")
+		round.Args = args
+		round.Board, round.HasBoard = os.LookupEnv("METRONOME_BOARD_URL")
 		round.Config, round.HasConfig = os.LookupEnv("METRONOME_PUBLISHER_CONFIG")
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil {

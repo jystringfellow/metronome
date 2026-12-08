@@ -3,6 +3,7 @@ package ado
 import (
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -182,6 +183,11 @@ func (p *slicePublisher) removeLinks(work sliceWork, obsolete []int) (WorkItem, 
 		return WorkItem{}, false, false, p.childReadError(work, err)
 	}
 	item := items[0]
+	// A child moved to another project, retyped or reparented is no longer Metronome's to change.
+	if !strings.EqualFold(item.Project, p.o.Project) || !strings.EqualFold(item.Type, p.o.SliceType) || item.Parent != workItemID(work.Ref) {
+		p.terminal(work, "marker_elsewhere")
+		return WorkItem{}, false, false, nil
+	}
 	recorded := p.state.Slices[key].Predecessors
 	var indexes []int
 	for _, rel := range item.Relations {
@@ -255,8 +261,9 @@ func (p *slicePublisher) unlink(w sliceWork) error {
 		return err
 	}
 	if !done {
+		// Persist an ended key at once, so the drain and later records see it gone.
 		p.unlinkFailed = true
-		return nil
+		return p.commit()
 	}
 	if hadPending {
 		p.state.Pending[key] = prior

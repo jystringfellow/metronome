@@ -1131,7 +1131,8 @@ sequence, is pre-cutover: no link is added or queued for it.
   `$expand=relations` read. Across every `slice_updated` record of one sequence, and across the startup
   drain, all removals run before any add, so an amend that reverses an edge never adds the new edge
   while the old one remains. Each add is its own PATCH guarded by `test /rev`.
-- **Failures.** 401/403/407/429 hold the round and 404 reports `child_missing`. Timeouts, 409/412 revision
+- **Failures.** 401/403/407/429 hold the round and 404 reports `child_missing`. A child the fresh read shows
+  in another project, of another type or under another parent ends as `marker_elsewhere` and keeps its relations. Timeouts, 409/412 revision
   conflicts, 5xx and unclassified failures keep the link work pending as `child_update_failed`. Any other
   rejection, such as an opposite link someone added by hand, reports `link_failed` on that slice in
   `metronome_health.issues` without failing the batch or holding the cursor; the run does not retry that

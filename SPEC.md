@@ -400,7 +400,8 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Link changes are fenced in Pending before each PATCH. Obsolete recorded links are removed after a fresh
   `$expand=relations` read, in descending relation index order, before any link is added: across every
   same-sequence `slice_updated` record, and across the startup drain, so a reversed edge never coexists with
-  its replacement. Each add is one PATCH. 401/403/407/429 hold the round; 404 reports `child_missing`;
+  its replacement. A child the fresh read shows in another project, type or parent ends as `marker_elsewhere`
+  with its relations untouched. Each add is one PATCH. 401/403/407/429 hold the round; 404 reports `child_missing`;
   timeouts, 409/412 revision conflicts, 5xx and unclassified failures keep the work pending. Any other
   rejection, such as an opposite link added by hand, isolates `link_failed` on that slice without failing the
   batch or holding the cursor. It clears on a later clean link sync, merge, supersession, retirement,

@@ -30,6 +30,13 @@ const pairedADOBoardURL = "https://example.com/board"
 
 func startPairedADO(t *testing.T, parents map[int]string) *pairedADOHarness {
 	t.Helper()
+	return startPairedADOBoard(t, parents, pairedADOBoardURL)
+}
+
+// startPairedADOBoard starts a paired ADO service whose config sets board_url to boardURL, or leaves it unset when
+// boardURL is empty.
+func startPairedADOBoard(t *testing.T, parents map[int]string, boardURL string) *pairedADOHarness {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("EXAMPLE_TEST_BIN", os.Args[0])
@@ -52,7 +59,10 @@ func startPairedADO(t *testing.T, parents map[int]string) *pairedADOHarness {
 			"Task":                 {"claimed": "In Progress", "adopted": "In Progress", "merged": "Done", "done": "Done", "dropped": "Done"},
 		}}}
 	workstream := map[string]any{"name": "default", "owners": []string{"owner"}, "limits": map[string]int{"ready": 20}}
-	data := map[string]any{"version": 1, "actor": "operator", "operators": []string{"operator"}, "board_url": pairedADOBoardURL, "connectors": []instance.Connector{profile}, "workstreams": []any{workstream}}
+	data := map[string]any{"version": 1, "actor": "operator", "operators": []string{"operator"}, "connectors": []instance.Connector{profile}, "workstreams": []any{workstream}}
+	if boardURL != "" {
+		data["board_url"] = boardURL
+	}
 	h.client, _, h.stop = startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, cli.Deps{Self: []string{os.Args[0], "paired-metronome"}})
 	return h
 }
@@ -213,8 +223,9 @@ func (h *pairedADOHarness) item10() flow.Item {
 	return found
 }
 
-// planTwoSlices plans item with two slices, the second after the first, and claims the first.
-func (h *pairedADOHarness) planTwoSlices(item flow.Item) string {
+// planTwoSlices plans item with two slices, the second after the first, and claims the first. It returns the run and
+// the claim's last event sequence, which the publisher cursor reaches once it has read the claim.
+func (h *pairedADOHarness) planTwoSlices(item flow.Item) (string, int64) {
 	h.t.Helper()
 	h.post("/v1/plan/start", api.PlanStartRequest{Workstream: "default", ItemID: item.ID})
 	planner := h.client
@@ -225,18 +236,44 @@ func (h *pairedADOHarness) planTwoSlices(item flow.Item) string {
 	}
 	h.post("/v1/items/"+item.ID+"/plan/approve", api.ApproveRequest{})
 	result := h.post("/v1/claims", api.ClaimRequest{Workstream: "default", RunnerID: "team", SliceID: item.ID + ".1"})
+	var last int64
+	for _, ev := range result.Events {
+		last = max(last, ev.Seq)
+	}
 	for _, ev := range result.Events {
 		if ev.Type == flow.EvSliceClaimed {
 			var payload struct {
 				RunID string `json:"run_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &payload); err == nil && payload.RunID != "" {
-				return payload.RunID
+				return payload.RunID, last
 			}
 		}
 	}
 	h.t.Fatal("claim did not emit a run")
-	return ""
+	return "", 0
+}
+
+// publishRevision returns the revision of the stored publish loop, or 0 before it runs.
+func (h *pairedADOHarness) publishRevision() int64 {
+	h.t.Helper()
+	for _, loop := range h.board().Loops {
+		if loop.Name == "stored publish default/az" {
+			return loop.Revision
+		}
+	}
+	return 0
+}
+
+// waitHealthyAfter waits until a publish loop revision newer than revision is healthy, so events posted next reach
+// the revision a setSource started rather than the one it replaced.
+func (h *pairedADOHarness) waitHealthyAfter(revision int64) {
+	h.t.Helper()
+	waitFor(h.t, func() bool {
+		return slices.ContainsFunc(h.board().Loops, func(loop supervise.LoopStatus) bool {
+			return loop.Name == "stored publish default/az" && loop.Revision > revision && loop.State == "healthy"
+		})
+	})
 }
 
 func (h *pairedADOHarness) waitHealthy() {
@@ -250,21 +287,23 @@ func (h *pairedADOHarness) waitHealthy() {
 
 func TestServePairedADOSliceChildren(t *testing.T) {
 	for _, tc := range []struct {
-		name, parentType, sliceType, claimed string
+		name, parentType, sliceType, claimed, board string
 	}{
-		{"features get backlog item children", "Feature", "Product Backlog Item", "Committed"},
-		{"backlog items get task children", "Product Backlog Item", "Task", "In Progress"},
-		{"no slice_type keeps parent mirroring", "Feature", "", ""},
+		{"features get backlog item children", "Feature", "Product Backlog Item", "Committed", pairedADOBoardURL},
+		{"backlog items get task children", "Product Backlog Item", "Task", "In Progress", pairedADOBoardURL},
+		{"no slice_type keeps parent mirroring", "Feature", "", "", pairedADOBoardURL},
+		// Without board_url the publisher gets no METRONOME_BOARD_URL at all.
+		{"no board_url sets no board variable", "Feature", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := startPairedADO(t, map[int]string{10: tc.parentType})
+			h := startPairedADOBoard(t, map[int]string{10: tc.parentType}, tc.board)
 			if tc.sliceType != "" {
 				h.setSource("slice_type=" + tc.sliceType)
 			} else {
 				h.setSource()
 			}
 			item := h.item10()
-			run := h.planTwoSlices(item)
+			run, _ := h.planTwoSlices(item)
 			h.post("/v1/runs/"+run+"/submit", map[string]string{"branch": "example"})
 			h.post("/v1/github/pr-opened", api.GitHubRequest{SliceID: item.ID + ".1", Repo: "acme/app", Number: 43, HeadSHA: "head"})
 			h.post("/v1/github/merged", api.GitHubRequest{SliceID: item.ID + ".1", By: "owner"})
@@ -277,7 +316,7 @@ func TestServePairedADOSliceChildren(t *testing.T) {
 				}
 				for _, round := range h.publishRounds() {
 					args := strings.Join(round.Args, " ")
-					if strings.Contains(args, "--slice-type") || strings.Contains(args, "--server-cutover") || !round.HasConfig || round.Config != "" || round.Board != pairedADOBoardURL {
+					if strings.Contains(args, "--slice-type") || strings.Contains(args, "--server-cutover") || !round.HasConfig || round.Config != "" || round.Board != tc.board || round.HasBoard != (tc.board != "") {
 						t.Fatalf("unexpected legacy publish round: %+v", round)
 					}
 					if slices.ContainsFunc(round.Batch, func(record flow.Transition) bool { return record.SliceCreatedSeq != 0 || record.PlanGen != 0 }) {
@@ -341,10 +380,11 @@ func TestServePairedADOSliceIdleHousekeeping(t *testing.T) {
 		h := startPairedADO(t, map[int]string{10: "Feature"})
 		h.setSource("slice_type=Product Backlog Item")
 		item := h.item10()
-		run := h.planTwoSlices(item)
+		run, claimed := h.planTwoSlices(item)
+		// Wait for the cursor to pass the claim too, so the source is idle before each case changes it.
 		waitFor(t, func() bool {
 			state := h.mirror("az")
-			return len(state.Slices) == 2 && !state.Health.HasPending
+			return len(state.Slices) == 2 && !state.Health.HasPending && h.publisher("az").Seq >= claimed
 		})
 		return h, item, run
 	}
@@ -369,8 +409,9 @@ func TestServePairedADOSliceIdleHousekeeping(t *testing.T) {
 		if got := h.publisher("az").Seq; got != cursor {
 			t.Fatalf("removing slice_type moved the cursor: %d -> %d", cursor, got)
 		}
+		revision := h.publishRevision()
 		h.setSource("slice_type=Product Backlog Item")
-		h.waitHealthy()
+		h.waitHealthyAfter(revision)
 		h.post("/v1/runs/"+run+"/submit", map[string]string{"branch": "example"})
 		h.post("/v1/github/pr-opened", api.GitHubRequest{SliceID: item.ID + ".1", Repo: "acme/app", Number: 44, HeadSHA: "head"})
 		waitFor(t, func() bool {

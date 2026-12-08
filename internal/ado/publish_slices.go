@@ -242,7 +242,10 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	for _, key := range keys {
 		w, ok := p.state.Pending[key]
 		if !ok {
-			w = p.state.Ambiguous[key]
+			// The link pre-pass may have ended this key, so skip it rather than apply a zero work.
+			if w, ok = p.state.Ambiguous[key]; !ok {
+				continue
+			}
 			w.LookupOnly = true
 		}
 		if completing[w.Ref] {
