@@ -3,12 +3,14 @@ package instance
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type Dispatcher struct {
+	GitHubLogin *string `json:"-"`
 	Schedule
 	Name        string   `json:"name"`
 	Runner      string   `json:"runner"`
@@ -47,6 +49,14 @@ func (dispatcher *Dispatcher) UnmarshalJSON(data []byte) error {
 }
 
 func (dispatcher Dispatcher) Validate() error {
+	if dispatcher.GitHubLogin != nil {
+		if dispatcher.Stage != "execute" {
+			return fmt.Errorf("github_login requires stage execute")
+		}
+		if _, err := flow.NormalizeGitHubLogin(*dispatcher.GitHubLogin); err != nil {
+			return err
+		}
+	}
 	issues := &validation.Issues{}
 	dispatcher.check(issues)
 	return issues.First()

@@ -44,12 +44,10 @@ func connectorArg(args []string, prefix string) string {
 }
 
 type connectorRound struct {
-	Target   string
-	Kind     string
-	Snapshot []flow.Item
-	Batch    []flow.Transition
-	// Args, Board and Config record a publish invocation's argv, METRONOME_BOARD_URL and
-	// METRONOME_PUBLISHER_CONFIG (HasBoard and HasConfig when each was set at all).
+	Target    string
+	Kind      string
+	Snapshot  []flow.Item
+	Batch     []flow.Transition
 	Args      []string
 	Board     string
 	HasBoard  bool
@@ -100,7 +98,6 @@ func pairedMetronome(args []string) (int, error) {
 		deps.Stdin = bytes.NewReader(data)
 		for encoded := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
 			if len(encoded) == 0 {
-				// An idle housekeeping round has an empty batch.
 				continue
 			}
 			var record flow.Transition
@@ -320,7 +317,6 @@ func fakePairedADO(args []string) (int, error) {
 			return 0, err
 		}
 		if literals := fakeTagLiteral.FindAllStringSubmatch(body.Query, -1); len(literals) > 0 {
-			// Child marker lookups search the created children's tags.
 			ids := []map[string]int{}
 			files, _ := filepath.Glob(filepath.Join(dir, "azure-*.json"))
 			for _, file := range files {
@@ -407,7 +403,6 @@ func fakePairedADO(args []string) (int, error) {
 			}
 		}
 		if method == "POST" {
-			// Child creation: IDs start at 101 in creation order.
 			files, _ := filepath.Glob(filepath.Join(dir, "azure-1??.json"))
 			created := fakeAzureItem{ID: 101 + len(files), Rev: 1, Fields: map[string]any{"System.TeamProject": "Team", "System.WorkItemType": connectorArg(args, "type=$"), "System.State": "New"}}
 			for _, change := range patch {

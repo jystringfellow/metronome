@@ -17,7 +17,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
-// pairedADOHarness runs serve with a stored paired Azure DevOps source over the fake az provider.
 type pairedADOHarness struct {
 	t      *testing.T
 	dir    string
@@ -33,8 +32,6 @@ func startPairedADO(t *testing.T, parents map[int]string) *pairedADOHarness {
 	return startPairedADOBoard(t, parents, pairedADOBoardURL)
 }
 
-// startPairedADOBoard starts a paired ADO service whose config sets board_url to boardURL, or leaves it unset when
-// boardURL is empty.
 func startPairedADOBoard(t *testing.T, parents map[int]string, boardURL string) *pairedADOHarness {
 	t.Helper()
 	dir := t.TempDir()
@@ -93,7 +90,6 @@ func (h *pairedADOHarness) item(id int) fakeAzureItem {
 	return item
 }
 
-// relations lists an item's relations of rel by their target URLs.
 func (h *pairedADOHarness) relations(id int, rel string) []string {
 	var urls []string
 	for _, raw := range h.item(id).Relations {
@@ -136,7 +132,6 @@ func (h *pairedADOHarness) post(path string, body any) flow.Result {
 	return result
 }
 
-// publisher returns the stored pair's latest cursor and state from the event log.
 func (h *pairedADOHarness) publisher(name string) flow.PublisherCursor {
 	h.t.Helper()
 	var events []flow.Event
@@ -223,8 +218,6 @@ func (h *pairedADOHarness) item10() flow.Item {
 	return found
 }
 
-// planTwoSlices plans item with two slices, the second after the first, and claims the first. It returns the run and
-// the claim's last event sequence, which the publisher cursor reaches once it has read the claim.
 func (h *pairedADOHarness) planTwoSlices(item flow.Item) (string, int64) {
 	h.t.Helper()
 	h.post("/v1/plan/start", api.PlanStartRequest{Workstream: "default", ItemID: item.ID})
@@ -254,7 +247,6 @@ func (h *pairedADOHarness) planTwoSlices(item flow.Item) (string, int64) {
 	return "", 0
 }
 
-// publishRevision returns the revision of the stored publish loop, or 0 before it runs.
 func (h *pairedADOHarness) publishRevision() int64 {
 	h.t.Helper()
 	for _, loop := range h.board().Loops {
@@ -265,8 +257,6 @@ func (h *pairedADOHarness) publishRevision() int64 {
 	return 0
 }
 
-// waitHealthyAfter waits until a publish loop revision newer than revision is healthy, so events posted next reach
-// the revision a setSource started rather than the one it replaced.
 func (h *pairedADOHarness) waitHealthyAfter(revision int64) {
 	h.t.Helper()
 	waitFor(h.t, func() bool {
@@ -292,7 +282,6 @@ func TestServePairedADOSliceChildren(t *testing.T) {
 		{"features get backlog item children", "Feature", "Product Backlog Item", "Committed", pairedADOBoardURL},
 		{"backlog items get task children", "Product Backlog Item", "Task", "In Progress", pairedADOBoardURL},
 		{"no slice_type keeps parent mirroring", "Feature", "", "", pairedADOBoardURL},
-		// Without board_url the publisher gets no METRONOME_BOARD_URL at all.
 		{"no board_url sets no board variable", "Feature", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -344,7 +333,6 @@ func TestServePairedADOSliceChildren(t *testing.T) {
 			if h.item(second).Fields["System.State"] != "New" || slices.Contains(h.relations(10, "Hyperlink"), pr) {
 				t.Fatalf("PR or State landed on the wrong item: %+v %+v", h.item(second), h.item(10))
 			}
-			// The claim moved the first child through its type's claimed State before merge.
 			patches := h.read("patches")
 			if !strings.Contains(patches, fmt.Sprintf(`"ID":%d`, first)) || !strings.Contains(patches, fmt.Sprintf("%q", tc.claimed)) {
 				t.Fatal(patches)
@@ -421,8 +409,6 @@ func TestServePairedADOSliceIdleHousekeeping(t *testing.T) {
 				slices.Contains(h.relations(10, "Hyperlink"), "https://github.com/acme/app/pull/44")
 		})
 		h.waitHealthy()
-		// Slices from before re-enablement are pre-cutover: their children stay open with active markers, are
-		// neither recreated nor retired, and their PR goes to the parent.
 		if strings.Count(h.read("creates"), "\n") != 2 || len(h.mirror("az").Slices) != 0 || len(h.relations(101, "Hyperlink")) != 1 {
 			t.Fatalf("re-enablement did not start clean: %+v, creates %s", h.mirror("az"), h.read("creates"))
 		}
@@ -466,7 +452,6 @@ func TestServePairedADOSliceIdleHousekeeping(t *testing.T) {
 		}
 		h.waitHealthy()
 		count := len(mirroredRounds(h))
-		// Let several more idle rounds of the 80ms loop pass.
 		var seen []time.Time
 		waitFor(t, func() bool {
 			for _, loop := range h.board().Loops {

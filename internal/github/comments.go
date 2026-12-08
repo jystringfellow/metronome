@@ -237,14 +237,13 @@ func (p Poller) postReplies(ctx context.Context, sl flow.Slice, snap *Snapshot, 
 			return ""
 		}
 		for index, comment := range pending.Comments {
-			reply := pending.Replies[index]
-			if pending.Head == pending.StartHead {
-				reply.Addressed = false
-				reply.Reason = "run pushed no new commit"
-			}
+			reply := flow.EffectiveReviewReply(pending.Replies[index], pending.Head == pending.StartHead)
 			body := fmt.Sprintf("Not addressed by run %s: %s. Leaving this open for a person.", pending.RunID, reply.Reason)
 			if reply.Addressed {
 				body = fmt.Sprintf("Addressed in `%s` by run %s.", short(pending.Head), pending.RunID)
+				if pending.Head == pending.StartHead {
+					body = fmt.Sprintf("Answered by run %s (no code change):", pending.RunID)
+				}
 				if reply.Note != "" {
 					body += "\n\n> " + reply.Note
 				}
@@ -367,7 +366,27 @@ func isViewer(author Author, viewer string) bool {
 	return login == viewer
 }
 
+func IsSelfComment(comment Comment, sl flow.Slice) bool {
+	login := flow.NormalizeBotLogin(comment.Author.Login)
+	for _, approver := range sl.Approvers {
+		if login == flow.NormalizeBotLogin(approver) {
+			return false
+		}
+	}
+	for _, win := range sl.RunWindows {
+		if win.Login != "" && login == flow.NormalizeBotLogin(win.Login) &&
+			!comment.CreatedAt.Before(win.Start.Truncate(time.Second)) &&
+			(win.End.IsZero() || !comment.CreatedAt.After(win.End)) {
+			return true
+		}
+	}
+	return false
+}
+
 func Counted(comment Comment, settings flow.ReviewSettings, sl flow.Slice, activity *Activity, canWrite func(string) (bool, error)) (bool, error) {
+	if IsSelfComment(comment, sl) {
+		return false, nil
+	}
 	author := comment.Author
 	login := strings.ToLower(author.Login)
 	if login == "" || login == "ghost" || slices.Contains(sl.ReviewReplies, comment.ID) || slices.Contains(sl.CriteriaSyncComments, comment.ID) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, criteriaMarker)) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, replyMarker)) {
@@ -645,7 +664,7 @@ func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 	}
 	rankReviewEntries(entries)
 	var notes []string
-	request := api.GitHubRequest{SliceID: sl.ID, HeadSHA: snap.HeadSHA}
+	request := api.GitHubRequest{SliceID: sl.ID, HeadSHA: snap.HeadSHA, RunnerNotes: collectRunnerNotes(sl, activity)}
 	setPages := func(includeGap bool, last *flow.ReviewComment) {
 		request.Comments, request.Overflow, request.OverflowOmitted = reviewBrief(entries, includeGap, last)
 	}
@@ -710,6 +729,41 @@ func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 		notes = append(notes, fmt.Sprintf("%d new comments; rework at %s unless more arrive", count, deadline.Format("15:04")))
 	}
 	return nil, omissionNotes(), skipped, nil
+}
+
+func collectRunnerNotes(sl flow.Slice, activity *Activity) []flow.ReviewComment {
+	var notes []flow.ReviewComment
+	seen := map[string]bool{}
+	add := func(comment Comment, kind, path string, line int, outdated bool) {
+		if comment.ID == "" || strings.TrimSpace(comment.Body) == "" || !IsSelfComment(comment, sl) || seen[comment.ID] {
+			return
+		}
+		if slices.Contains(sl.ReviewReplies, comment.ID) || slices.Contains(sl.CriteriaSyncComments, comment.ID) ||
+			(isViewer(comment.Author, activity.Viewer) && (strings.Contains(comment.Body, replyMarker) || strings.Contains(comment.Body, criteriaMarker))) {
+			return
+		}
+		seen[comment.ID] = true
+		notes = append(notes, flow.ReviewComment{Kind: kind, ID: comment.ID, Author: comment.Author.Login,
+			URL: comment.URL, CreatedAt: comment.CreatedAt, Path: path, Line: line, Outdated: outdated, Text: flow.CapReviewText(comment.Body)})
+	}
+	for _, thread := range activity.Threads {
+		for _, comment := range thread.Comments {
+			add(comment, "thread", thread.Path, thread.Line, thread.Outdated)
+		}
+	}
+	for _, comment := range activity.Conversation {
+		add(comment, "conversation", "", 0, false)
+	}
+	for _, review := range activity.ReviewBodies {
+		add(review.Comment, "review", "", 0, false)
+	}
+	slices.SortFunc(notes, func(a, b flow.ReviewComment) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return notes[:min(len(notes), flow.ReviewPageLimit)]
 }
 
 type reviewEntryScope struct {

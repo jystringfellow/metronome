@@ -24,7 +24,7 @@ var (
 	ErrReleased           = errors.New("PostgreSQL writer lock released")
 )
 
-const postgresVersion = 2
+const postgresVersion = 3
 
 type Postgres struct {
 	mu             sync.Mutex
@@ -213,8 +213,15 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	if err != nil {
 		return err
 	}
-	if exists && version != 1 {
+	if exists && version != 1 && version != 2 {
 		return errors.New("PostgreSQL schema has an events table metronome did not create")
+	}
+	foreignSessions, err := postgresRelationExists(ctx, tx, schema, "board_sessions")
+	if err != nil {
+		return err
+	}
+	if foreignSessions {
+		return errors.New("PostgreSQL schema has a board_sessions table metronome did not create")
 	}
 	if !hasVersionTable {
 		if _, err := tx.Exec(ctx, `CREATE TABLE metronome_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
@@ -225,9 +232,14 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 		if _, err := tx.Exec(ctx, `ALTER TABLE events ADD COLUMN auth text NOT NULL DEFAULT ''`); err != nil {
 			return postgresError("upgrade event table", err)
 		}
-	} else {
+	} else if version == 0 {
 		if _, err := tx.Exec(ctx, `CREATE TABLE events (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '')`); err != nil {
 			return postgresError("create event table", err)
+		}
+	}
+	for _, ddl := range []string{postgresBoardSessionsDDL, boardSessionsActorIndex, boardSessionsExpiryIndex} {
+		if _, err := tx.Exec(ctx, ddl); err != nil {
+			return postgresError("create board sessions", err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES ($1)`, postgresVersion); err != nil {

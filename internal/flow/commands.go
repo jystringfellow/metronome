@@ -1146,15 +1146,23 @@ func ClaimFrom(r Result) (Claim, bool) {
 	return Claim{}, false
 }
 
-func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string) (Result, error) {
-	return e.claimSlice(ctx, actor, requestID, runnerID, workstream, sliceID, false)
+func (e *Engine) Claim(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string, githubLogin ...string) (Result, error) {
+	return e.claimSlice(ctx, actor, requestID, runnerID, workstream, sliceID, false, githubLogin...)
 }
 
-func (e *Engine) ClaimAssigned(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string) (Result, error) {
-	return e.claimSlice(ctx, actor, requestID, runnerID, workstream, sliceID, true)
+func (e *Engine) ClaimAssigned(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string, githubLogin ...string) (Result, error) {
+	return e.claimSlice(ctx, actor, requestID, runnerID, workstream, sliceID, true, githubLogin...)
 }
 
-func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string, assigned bool) (Result, error) {
+func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string, assigned bool, githubLogin ...string) (Result, error) {
+	login := ""
+	if len(githubLogin) > 0 {
+		login = githubLogin[0]
+	}
+	login, err := NormalizeGitHubLogin(login)
+	if err != nil {
+		return Result{}, err
+	}
 	return e.executeClaim(ctx, actor, requestID, workstream, EvSliceClaimed, func(d *decider) error {
 		if runnerID == "" {
 			return fail(CodeInvalid, "a claim needs a runner id")
@@ -1235,6 +1243,9 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 				return firstErr
 			}
 		}
+		if login != "" && chosen.hasReviewerLogin(login) {
+			return fail(CodeInvalid, "github_login must not match a slice reviewer")
+		}
 		for _, dep := range d.s.ItemDependencies(chosen.ID) {
 			if !dep.Waiting && dep.Reason != "" {
 				d.note("%s does not wait on %s: %s", chosen.ID, dep.Ref, dep.Reason)
@@ -1256,6 +1267,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 			pushRepo = chosen.Repo
 		}
 		d.emit(EvSliceClaimed, sliceClaimed{
+			GitHubLogin:    login,
 			ReviewSettings: reviewSettings,
 			PushRepo:       pushRepo,
 			Dispatcher:     DispatcherFrom(ctx),
@@ -1382,11 +1394,11 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		}
 		known := map[string]ReviewReply{}
 		for _, comment := range r.History.ReviewComments {
-			known[comment.ID] = ReviewReply{Comment: comment.ID, Reason: "the run did not report on this comment"}
+			known[comment.ID] = ReviewReply{Comment: comment.ID, Reason: UnreportedReplyReason}
 		}
 		for _, reply := range replies {
-			if !reply.Addressed && reply.Reason == "" {
-				reply.Reason = "the run did not give a reason"
+			if !reply.Addressed && strings.TrimSpace(reply.Reason) == "" {
+				reply.Reason = MissingReplyReason
 			}
 			known[reply.Comment] = reply
 		}
@@ -1747,7 +1759,7 @@ func (e *Engine) PRChangesRequested(ctx context.Context, actor, requestID, slice
 	return e.PRChangesRequestedWith(ctx, actor, requestID, sliceID, by, comments, ReviewOverflow{})
 }
 
-func (e *Engine) PRChangesRequestedWith(ctx context.Context, actor, requestID, sliceID, by string, comments []ReviewComment, overflow ReviewOverflow) (Result, error) {
+func (e *Engine) PRChangesRequestedWith(ctx context.Context, actor, requestID, sliceID, by string, comments []ReviewComment, overflow ReviewOverflow, runnerNotes ...[]ReviewComment) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1755,6 +1767,9 @@ func (e *Engine) PRChangesRequestedWith(ctx context.Context, actor, requestID, s
 		}
 		if sl.Status != SliceInReview && sl.Status != SliceApproved {
 			return fail(CodeConflict, "slice %s is %s, not in review or approved", sl.ID, sl.Status)
+		}
+		if err := validateComments(notesFrom(runnerNotes)); err != nil {
+			return err
 		}
 		if err := validateComments(comments); err != nil {
 			return err
@@ -1766,7 +1781,7 @@ func (e *Engine) PRChangesRequestedWith(ctx context.Context, actor, requestID, s
 			d.withdrawApproval(sl, sl.PR.HeadSHA)
 		}
 		d.closeReviewAsks(sl.ID, "PR changes requested")
-		d.emit(EvPRChangesRequested, prChangesRequested{SliceID: sl.ID, By: by, Comments: comments,
+		d.emit(EvPRChangesRequested, prChangesRequested{SliceID: sl.ID, By: by, Comments: comments, RunnerNotes: notesFrom(runnerNotes),
 			Overflow: overflow.Entries, OverflowOmitted: overflow.Omitted})
 		return nil
 	})

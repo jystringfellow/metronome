@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -16,9 +17,10 @@ import (
 var ErrDuplicateID = errors.New("duplicate event id")
 
 type Memory struct {
-	mu     sync.Mutex
-	events []flow.Event
-	ids    map[string]bool
+	mu       sync.Mutex
+	events   []flow.Event
+	ids      map[string]bool
+	sessions map[[sha256.Size]byte]BoardSession
 }
 
 func NewMemory() *Memory { return &Memory{ids: map[string]bool{}} }
@@ -66,6 +68,9 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 	for _, stmt := range []string{
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA busy_timeout=5000`,
+		sqliteBoardSessionsDDL,
+		boardSessionsActorIndex,
+		boardSessionsExpiryIndex,
 		`CREATE TABLE IF NOT EXISTS events (
 			seq   INTEGER PRIMARY KEY AUTOINCREMENT,
 			id    TEXT NOT NULL UNIQUE,

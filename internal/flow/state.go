@@ -204,7 +204,17 @@ type keptApproval struct {
 	By   string
 }
 
+type RunWindow struct {
+	RunID        string    `json:"run_id"`
+	Login        string    `json:"login"`
+	Start        time.Time `json:"start"`
+	End          time.Time `json:"end,omitempty"`
+	AwaitingHead bool      `json:"awaiting_head,omitempty"`
+}
+
 type Slice struct {
+	RunWindows          []RunWindow           `json:"run_windows,omitempty"`
+	RunnerNotes         []ReviewComment       `json:"runner_notes,omitempty"`
 	AutoMergeHold       *AutoMergeHold        `json:"auto_merge_hold,omitempty"`
 	AutoMergeHoldGen    int                   `json:"auto_merge_hold_gen,omitempty"`
 	AutoMergeHoldAsk    *Flag                 `json:"auto_merge_hold_ask,omitempty"`
@@ -332,6 +342,7 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
+	GitHubLogin      string          `json:"github_login,omitempty"`
 	CriteriaRevision int64           `json:"criteria_revision"`
 	Dispatcher       *DispatcherRef  `json:"-"`
 	RemoteTask       string          `json:"-"`
@@ -370,6 +381,7 @@ const (
 )
 
 type SliceHistory struct {
+	RunnerNotes         []ReviewComment `json:"runner_notes"`
 	AutoMergeVetoReason string          `json:"auto_merge_veto_reason,omitempty"`
 	Handoff             *HistoryHandoff `json:"handoff"`
 	ReviewTrigger       string          `json:"review_trigger"`
@@ -533,6 +545,7 @@ func (s *State) sliceHistory(sl *Slice, recorded *ReviewSettings) SliceHistory {
 	item := s.Items[sl.ItemID]
 	history := SliceHistory{
 		AutoMergeVetoReason: vetoReason(sl),
+		RunnerNotes:         append([]ReviewComment{}, sl.RunnerNotes...),
 		ReviewTrigger:       sl.ReviewTrigger, ReworkBy: sl.ReworkBy, ReviewComments: append([]ReviewComment{}, sl.ReviewComments...),
 		Reason: sl.Resume, Rework: sl.Rework, ReworkReason: sl.ReworkReason,
 		FailedHead: sl.FailedHead, ChangesRequestedBy: sl.ChangesRequestedBy,
@@ -553,7 +566,8 @@ func (s *State) sliceHistory(sl *Slice, recorded *ReviewSettings) SliceHistory {
 	sl.addCommandHistory(&history)
 	if sl.liveReviewEligible() {
 		scope := ReviewScope{
-			Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, FirstSeenAt: sl.PR.FirstSeenAt,
+			RunWindows: slices.Clone(sl.RunWindows),
+			Repo:       sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, FirstSeenAt: sl.PR.FirstSeenAt,
 			Cutoff: sl.ReworkAt, SliceID: sl.ID, Approvers: slices.Clone(sl.Approvers),
 			Handled: slices.Clone(sl.ReviewHandled), Replies: slices.Clone(sl.ReviewReplies), Live: true,
 			Settings: s.liveReviewSettings(sl),
