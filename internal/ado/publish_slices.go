@@ -28,7 +28,21 @@ type slicePublisher struct {
 	failed        map[string]bool
 	preflightDone bool
 	preflightCode string
+	// rejectedLinks holds the predecessor links ADO refused in this run, keyed by slice key and target ID
+	// ("-" marks a refused removal), so the run does not send them again.
+	rejectedLinks map[string]bool
+	// unlinkFailed holds predecessor link adds for the rest of the run after a removal pre-pass failed, so an
+	// add never races an old link that would make it a cycle.
+	unlinkFailed bool
+	// upcoming holds the keys of slices whose slice_created record this batch has not processed yet, so a
+	// successor waits for a predecessor created later in the same batch.
+	upcoming map[string]bool
 }
+
+const dependencyReverse = "System.LinkTypes.Dependency-Reverse"
+
+// placeholderChild is the child ID a create reservation uses before ADO returns the real one.
+const placeholderChild = int(^uint(0) >> 1)
 
 func lifecycle(t string) bool {
 	return t == flow.TransitionSliceCreated || t == flow.TransitionSliceUpdated || t == flow.TransitionSliceSuperseded
@@ -39,6 +53,23 @@ func (o PublishOptions) mirrored(r flow.Transition) bool {
 		cutover = r.SliceCutover
 	}
 	return r.SliceID != "" && r.SliceCreatedSeq > cutover
+}
+
+// predecessors returns r's post-cutover sibling predecessor slice IDs, de-duplicated in record order. A target
+// whose creation sequence is missing, zero or at or before the cutover is pre-cutover and never linked.
+func (o PublishOptions) predecessors(r flow.Transition) []string {
+	cutover := o.SliceSince
+	if o.ServerCutover {
+		cutover = r.SliceCutover
+	}
+	var after []string
+	for _, id := range r.SliceAfter {
+		if !validSliceID(id) || id == r.SliceID || slices.Contains(after, id) || r.SliceAfterSeq[id] <= cutover {
+			continue
+		}
+		after = append(after, id)
+	}
+	return after
 }
 func workFor(r flow.Transition) sliceWork {
 	return sliceWork{Ref: r.Ref, ItemID: r.ItemID, SliceID: r.SliceID, Gen: r.PlanGen, Created: r.SliceCreatedSeq, Adopted: r.AdoptedSeq}
@@ -134,7 +165,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			}
 		}
 	}
-	p := &slicePublisher{az: az, ctx: ctx, o: o, state: state, durable: clonePublishState(state), types: workItemTypes{}, out: out, notes: notes, counts: map[string]int{}, failed: map[string]bool{}}
+	p := &slicePublisher{az: az, ctx: ctx, o: o, state: state, durable: clonePublishState(state), types: workItemTypes{}, out: out, notes: notes, counts: map[string]int{}, failed: map[string]bool{}, rejectedLinks: map[string]bool{}}
 	if err := p.commit(); err != nil {
 		return err
 	}
@@ -180,16 +211,41 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	if o.RoundID != "" && p.state.Round.Drained {
 		keys = nil
 	}
+	// Collect upcoming creations before the drain: a replay after saturation drains link work whose predecessor's
+	// slice_created record was never admitted, and that predecessor must be waited on, not dropped.
+	p.upcoming = map[string]bool{}
+	for _, r := range records {
+		if r.Transition == flow.TransitionSliceCreated && !r.Superseded && !p.state.completed(r) && o.mirrored(r) && o.AdoptedAway[r.Ref] <= r.AdoptedSeq {
+			p.upcoming[workFor(r).key()] = true
+		}
+	}
 	completing := map[string]bool{}
 	for _, r := range records {
 		if releasing(r.Transition) && r.SliceID == "" && !p.state.completed(r) && o.AdoptedAway[r.Ref] <= r.AdoptedSeq && workItemID(r.Ref) > 0 {
 			completing[r.Ref] = true
 		}
 	}
+	// Remove obsolete predecessor links from every drained bound child before any drained work adds links, so
+	// an amend that reversed an edge between two queued slices never adds the new edge beside the old one.
+	for _, key := range keys {
+		w, ok := p.state.Pending[key]
+		if p.state.Round.RateLimited {
+			break
+		}
+		if !ok || !w.SyncLinks || w.Finalize || w.Retire || completing[w.Ref] {
+			continue
+		}
+		if err := p.unlink(w); err != nil {
+			return err
+		}
+	}
 	for _, key := range keys {
 		w, ok := p.state.Pending[key]
 		if !ok {
-			w = p.state.Ambiguous[key]
+			// The link pre-pass may have ended this key, so skip it rather than apply a zero work.
+			if w, ok = p.state.Ambiguous[key]; !ok {
+				continue
+			}
 			w.LookupOnly = true
 		}
 		if completing[w.Ref] {
@@ -230,12 +286,22 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	for _, item := range parents {
 		byID[item.ID] = item
 	}
+	unlinked := map[int64]bool{}
 	for _, r := range records {
 		if p.state.completed(r) {
 			continue
 		}
 		p.state.initMirror(o)
+		if r.Transition == flow.TransitionSliceUpdated && !unlinked[r.Seq] {
+			unlinked[r.Seq] = true
+			if err := p.unlinkGroup(records, r.Seq, completing); err != nil {
+				return err
+			}
+		}
 		w := workFor(r)
+		if r.Transition == flow.TransitionSliceCreated {
+			delete(p.upcoming, w.key())
+		}
 		if departure := o.AdoptedAway[r.Ref]; departure > r.AdoptedSeq {
 			p.state.complete(r)
 			if err := p.commit(); err != nil {
@@ -414,11 +480,15 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			}
 			if r.Transition == "merged" {
 				p.state.clearIssue(w.key(), "create_failed")
+				p.state.clearIssue(w.key(), "link_failed")
 			}
 		}
 		if err := p.commit(); err != nil {
 			return err
 		}
+	}
+	if err := p.linkReady(completing); err != nil {
+		return err
 	}
 	p.state.clearIssue("", "queue_full")
 	p.state.clearIssue("", "state_budget")
@@ -431,10 +501,12 @@ func (p *slicePublisher) coalesce(w sliceWork, r flow.Transition) sliceWork {
 	if w.Finalize && !w.Retire {
 		w.Finalize = false
 		w.Title, w.State, w.Links = "", "", nil
+		w.After, w.SyncLinks = nil, false
 	}
 	w.Links = slices.Clone(w.Links)
 	if r.Transition == flow.TransitionSliceCreated || r.Transition == flow.TransitionSliceUpdated {
 		w.Title = childTitle(r.SliceTitle)
+		w.After, w.SyncLinks = p.o.predecessors(r), true
 	}
 	transition := r.Transition
 	if github.SliceDropTransition(r) {
@@ -625,8 +697,8 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	success.clearReservation(w)
 
 	bound := sliceBinding(w)
-	bound.ID = int(^uint(0) >> 1)
-	success.Slices[key] = bound
+	bound.ID = placeholderChild
+	success.bind(bound)
 	retry := p.withFailure(resetRetry(w))
 	retry.ID = bound.ID
 	success.Pending[key] = retry
@@ -701,7 +773,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	p.state.clearIssue("", "create_forbidden")
 	p.state.clearIssue("", "create_rate_limited")
 	p.state.clearIssue("", "create_auth_required")
-	p.state.Slices[key] = sliceBinding(w)
+	p.state.bind(w)
 	p.state.Pending[key] = w
 	if err := p.commit(); err != nil {
 		return err
@@ -759,14 +831,14 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 		if w.Finalize {
 			delete(candidate.Slices, w.key())
 		} else {
-			candidate.Slices[w.key()] = sliceBinding(w)
+			candidate.bind(w)
 		}
 		if code := candidate.check(); code != "" {
 			return p.saturated(code)
 		}
 	}
 	if len(ops) > 0 {
-		_, err := p.az.patch(p.ctx, p.o, item, ops, "")
+		updated, err := p.az.patch(p.ctx, p.o, item, ops, "")
 		if err != nil && missingChild(err) {
 			p.terminal(w, "child_missing")
 			return nil
@@ -780,7 +852,9 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 			ops = slices.Delete(ops, stateIndex, stateIndex+1)
 			err = nil
 			if len(ops) > 0 {
-				_, err = p.az.patch(p.ctx, p.o, item, ops, "")
+				updated, err = p.az.patch(p.ctx, p.o, item, ops, "")
+			} else {
+				updated = item
 			}
 			w.State = ""
 		} else if err == nil && stateIndex >= 0 {
@@ -803,6 +877,7 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 			}
 			return p.failedWork(w, "child_update_failed")
 		}
+		item = updated
 	}
 	p.state.initMirror(p.o)
 	delete(p.state.Pending, w.key())
@@ -820,14 +895,18 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 	if w.Finalize {
 		delete(p.state.Slices, w.key())
 		p.state.clearIssue(w.key(), "")
-	} else {
-		p.state.Slices[w.key()] = sliceBinding(w)
+		return nil
+	}
+	p.state.bind(w)
+	if w.SyncLinks && !w.Retire {
+		return p.syncLinks(w, item)
 	}
 	return nil
 }
 func sliceBinding(w sliceWork) sliceWork {
 	w.Title, w.State = "", ""
 	w.Links = nil
+	w.After, w.SyncLinks = nil, false
 	w.Attempted, w.LookupOnly = false, false
 	w = resetRetry(w)
 	return w
@@ -849,6 +928,7 @@ func (p *slicePublisher) supersede(w sliceWork) error {
 		w = bound
 	} else {
 		p.state.clearIssue(key, "child_missing")
+		p.state.clearIssue(key, "link_failed")
 		return nil
 	}
 	if !w.Retire && !uncertainCreate(w) {
@@ -954,7 +1034,7 @@ func (p *slicePublisher) terminal(w sliceWork, code string) {
 	delete(p.state.Pending, w.key())
 	delete(p.state.Ambiguous, w.key())
 	if code == "child_update_failed" && w.ID > 0 && !w.Finalize && !w.Retire {
-		p.state.Slices[w.key()] = sliceBinding(w)
+		p.state.bind(w)
 	} else {
 		delete(p.state.Slices, w.key())
 	}
@@ -1161,7 +1241,8 @@ func uncertainCreate(w sliceWork) bool {
 	return w.ID == 0 && w.LookupOnly && w.Attempted
 }
 func samePayload(a, b sliceWork) bool {
-	return a.Title == b.Title && a.State == b.State && slices.Equal(a.Links, b.Links) && a.Retire == b.Retire && a.Finalize == b.Finalize
+	return a.Title == b.Title && a.State == b.State && slices.Equal(a.Links, b.Links) && a.Retire == b.Retire && a.Finalize == b.Finalize &&
+		slices.Equal(a.After, b.After) && a.SyncLinks == b.SyncLinks
 }
 func (p *slicePublisher) exhausted(w sliceWork) bool {
 	return uncertainCreate(w) && w.Failures >= mirrorRetryLimit

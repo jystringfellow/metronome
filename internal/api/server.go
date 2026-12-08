@@ -335,11 +335,14 @@ type SliceDropRequest struct {
 }
 
 type server struct {
-	eng         *flow.Engine
-	health      *supervise.Health
-	reviews     ReviewReader
-	sources     SourceReader
-	reviewReads *reviewReadStore
+	eng           *flow.Engine
+	health        *supervise.Health
+	reviews       ReviewReader
+	sources       SourceReader
+	reviewReads   *reviewReadStore
+	boardCache    *boardCache
+	authEnabled   bool
+	boardSessions bool
 }
 
 func Handler(eng *flow.Engine) http.Handler {
@@ -347,8 +350,8 @@ func Handler(eng *flow.Engine) http.Handler {
 }
 
 func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore, sources SourceReader, services ...*Service) http.Handler {
-	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads, sources: sources}
-	mux := &routeMux{ServeMux: http.NewServeMux()}
+	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads, sources: sources, boardCache: newBoardCache()}
+	mux := &routeMux{ServeMux: http.NewServeMux(), boardCache: s.boardCache}
 	registerBoard(mux, branding)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
 	mux.HandleFunc("GET /v1/whoami", whoami)
@@ -472,6 +475,8 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		service.Health(health)
 	}
 	registerNotify(mux, eng, service)
+	s.authEnabled = service.auth.Authenticator != nil
+	s.boardSessions = s.authEnabled && service.auth.BoardOrigin != ""
 	mux.HandleFunc("POST /v1/workstreams", command(func(r *http.Request, c call, req WorkstreamCreateRequest) (flow.Result, error) {
 		return eng.CreateWorkstream(r.Context(), c.actor, c.requestID, req.Name, req.PartialLimits)
 	}))
@@ -866,12 +871,42 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	query := boardQueryKey{archived: archived, workstream: ws, group: group, label: label}
+	for attempt := 0; ; attempt++ {
+		version, found := s.boardVersion(query)
+		if !found {
+			writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream " + ws})
+			return
+		}
+		entry, err := s.boardCache.get(query, version, func() (*boardEntry, error) { return s.buildBoard(query) })
+		if errors.Is(err, errBoardResample) {
+			if attempt == 0 && r.Context().Err() == nil {
+				continue
+			}
+			entry, err = s.buildBoard(query)
+		}
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		s.serveBoard(w, r, query, entry)
+		return
+	}
+}
+
+func (s *server) buildBoard(query boardQueryKey) (*boardEntry, error) {
+	s.boardCache.builds.Add(1)
+	archived, ws, group, label := query.archived, query.workstream, query.group, query.label
+	var version boardVersion
+	var tip string
 	found := false
 	keptWorkstreams := map[string]bool{}
 	b := Board{LeaseSeconds: int64(s.eng.Config().Lease / time.Second), Limits: s.eng.Config().Limits, Workstreams: []flow.WorkstreamView{}, Items: []flow.Item{}, Slices: []flow.Slice{}, Runs: []flow.Run{}, Flags: []flow.Flag{}}
 	b.Forks = s.eng.Config().Forks
 	b.ReviewReads = make(map[string]BoardReviewRead)
-	s.eng.View(func(st *flow.State) {
+	s.eng.ViewSeq(func(seq int64, lastEventID string, st *flow.State) {
+		version.seq, tip = seq, lastEventID
+		version.reviewReads = s.reviewReads.version()
 		if ws != "" && st.Workstreams[ws] == nil {
 			return
 		}
@@ -946,12 +981,12 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	if !found {
-		writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream " + ws})
-		return
+		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream " + ws}
 	}
 	b.Loops = []supervise.LoopStatus{}
 	if s.health != nil {
-		report := s.health.Snapshot()
+		var report supervise.Report
+		version.health, report = s.health.SnapshotWithVersion()
 		b.LoopsSince = &report.Since
 		for _, loop := range report.Loops {
 			if loop.Workstream == "" || keptWorkstreams[loop.Workstream] {
@@ -965,7 +1000,11 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(b.PlanRuns, func(i, j int) bool { return idLess(b.PlanRuns[i].ID, b.PlanRuns[j].ID) })
 	sort.Slice(b.ReleaseRuns, func(i, j int) bool { return idLess(b.ReleaseRuns[i].ID, b.ReleaseRuns[j].ID) })
 	sort.Slice(b.Flags, func(i, j int) bool { return idLess(b.Flags[i].ID, b.Flags[j].ID) })
-	writeJSON(w, http.StatusOK, b)
+	entry, err := encodeBoard(version, tip, b)
+	if err == nil {
+		s.boardCache.serializations.Add(1)
+	}
+	return entry, err
 }
 
 func (s *server) run(w http.ResponseWriter, r *http.Request) {

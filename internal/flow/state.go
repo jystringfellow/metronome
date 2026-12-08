@@ -413,6 +413,7 @@ const (
 )
 
 type Flag struct {
+	itemID                  string
 	CriteriaRevision        int64 `json:"criteria_revision"`
 	CurrentCriteriaRevision int64 `json:"current_criteria_revision"`
 	CriteriaOutOfDate       bool  `json:"criteria_out_of_date,omitempty"`

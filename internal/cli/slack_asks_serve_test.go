@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -497,7 +498,9 @@ func TestServeConfigSlackAsks(t *testing.T) {
 		}
 	}
 	var receipt flow.SlackAskMessage
-	if recovered.Type != flow.EvSlackAskMessage || json.Unmarshal(recovered.Data, &receipt) != nil || receipt != expected || strings.Contains(string(recovered.Data), newQuestion) {
+	ref, title := "ACME-1", "Export <files>"
+	expected.PostedRef, expected.PostedTitle = &ref, &title
+	if recovered.Type != flow.EvSlackAskMessage || json.Unmarshal(recovered.Data, &receipt) != nil || !reflect.DeepEqual(receipt, expected) || strings.Contains(string(recovered.Data), newQuestion) {
 		t.Fatal("recovery did not persist the original Slack receipt with its deterministic event ID")
 	}
 	var stub flow.Event

@@ -169,7 +169,9 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 			w.Header()[key] = values
 		}
 		w.WriteHeader(response.Code)
-		_, _ = w.Write(response.Body.Bytes())
+		if response.Body.Len() > 0 {
+			_, _ = w.Write(response.Body.Bytes())
+		}
 	}), requests
 }
 
@@ -185,6 +187,9 @@ func checkAuthReads(t *testing.T, requests *boardRequests, status int, boardStat
 		t.Fatalf("unexpected initial reads: %v", reads)
 	}
 	for _, read := range reads[len(want):] {
+		if read.Path == "/v1/board" && read.Status == http.StatusNotModified && boardStatus == http.StatusOK {
+			continue
+		}
 		if read.Path == "/v1/whoami" || read.Path == "/v1/auth/config" || read.Status != http.StatusOK {
 			t.Errorf("unexpected later read: %v", read)
 		}
@@ -638,8 +643,11 @@ func TestBoardPagePlanGatePR(t *testing.T) {
 					handler.ServeHTTP(w, r)
 					return
 				}
+				request := r.Clone(r.Context())
+				request.Header.Set("Accept-Encoding", "identity")
+				request.Header.Del("If-None-Match")
 				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, r)
+				handler.ServeHTTP(response, request)
 				var board api.Board
 				if err := json.Unmarshal(response.Body.Bytes(), &board); err != nil {
 					t.Error(err)

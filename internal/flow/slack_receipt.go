@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"unicode/utf8"
 )
 
 func decodeSlackReceipt[Payload SlackAskMessage | SlackDigestSent](data json.RawMessage) (Payload, error) {
 	var receipt Payload
+	if !utf8.Valid(data) {
+		return receipt, fail(CodeConflict, "invalid Slack receipt UTF-8")
+	}
 	if err := json.Unmarshal(data, &receipt); err != nil {
 		return receipt, err
 	}

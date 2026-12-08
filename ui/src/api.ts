@@ -123,6 +123,7 @@ type Controls = {
 
 export function useBoard() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [refreshRevision, setRefreshRevision] = useState(0);
   const [error, setError] = useState('');
   const [auth, setAuth] = useState<Auth>({ state: 'none' });
   const [hidden, setHidden] = useState(document.hidden);
@@ -134,6 +135,7 @@ export function useBoard() {
     let paused = false;
     let generation = 0;
     let current: Snapshot | undefined;
+    let boardETag: string | undefined;
     let whoamiUnauthorized = false;
     let first = true;
     let signedOut = false;
@@ -150,7 +152,8 @@ export function useBoard() {
     let session: Session | undefined;
     let expiry: number | undefined;
     let skew = 0;
-    const get = (path: string) => fetch(path, {
+    const get = (path: string, headers?: HeadersInit) => fetch(path, {
+      headers,
       cache: 'no-store', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15000)]),
     });
     const mode = () => ({ browserSessions, boardSignIn, boardAutoSignIn });
@@ -205,6 +208,7 @@ export function useBoard() {
       if (paused && !session && reason !== 'signed-out') return;
       const active = !!session;
       cancelRestart();
+      boardETag = undefined;
       generation++;
       paused = true;
       session = undefined;
@@ -272,6 +276,7 @@ export function useBoard() {
     function resume(next: Session | 'signed-out') {
       if (stop.signal.aborted) return;
       cancelRestart();
+      boardETag = undefined;
       generation++;
       paused = false;
       queued = false;
@@ -367,12 +372,23 @@ export function useBoard() {
           }
         }
         if (stale()) return;
-        const response = await get('/v1/board');
+        const response = await get('/v1/board', current && boardETag ? { 'If-None-Match': boardETag } : undefined);
         if (needsSignIn(response.status)) return;
-        if (!response.ok) throw new Error(`Board could not be loaded (${response.status}).`);
+        if (stale()) return;
         const serverTime = Date.parse(response.headers.get('Date') ?? '');
         if (Number.isFinite(serverTime)) skew = serverTime - Date.now();
         scheduleExpiry();
+        if (stale()) return;
+        if (response.status === 304 && current) {
+          if (current.changes.size > 0) {
+            current = { ...current, changes: new Set<string>() };
+            setSnapshot(current);
+          }
+          setError(prev => prev ? '' : prev);
+          setRefreshRevision(revision => revision + 1);
+          return;
+        }
+        if (!response.ok) throw new Error(`Board could not be loaded (${response.status}).`);
         const board: Board = await response.json();
         if (stale()) return;
         board.flags ??= [];
@@ -389,10 +405,12 @@ export function useBoard() {
         });
         const updated = new Date();
         if (!stale()) {
+          boardETag = response.headers.get('ETag') ?? undefined;
           const changes = current ? boardChanges(current.board, board, current.events.recent, nextEvents.recent) : new Set<string>();
           current = { board, updated, now: Number.isNaN(serverTime) ? +updated : serverTime, events: nextEvents, changes, previous: current?.updated };
           setSnapshot(current);
           setError('');
+          setRefreshRevision(revision => revision + 1);
         }
       } catch (failure) {
         if (!stale()) setError(failure instanceof Error ? failure.message : 'Board could not be loaded.');
@@ -423,5 +441,5 @@ export function useBoard() {
     };
   }, []);
   const connection = auth.state === 'sign-in-required' ? undefined : hidden ? 'Paused' : error ? 'Retrying' : 'Live';
-  return { snapshot, error, auth, connection, controls };
+  return { snapshot, refreshRevision, error, auth, connection, controls };
 }

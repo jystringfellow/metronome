@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -37,12 +39,14 @@ var slackAskTimestamp = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 
 type SlackAskMessage struct {
 	SlackAskSpan
-	Op            string `json:"op"`
-	Recipient     string `json:"recipient_id,omitempty"`
-	Action        string `json:"action,omitempty"`
-	PlanRevision  int64  `json:"plan_revision,omitempty"`
-	AmendRevision int64  `json:"amend_revision,omitempty"`
-	Tier          *int   `json:"tier,omitempty"`
+	Op            string  `json:"op"`
+	Recipient     string  `json:"recipient_id,omitempty"`
+	Action        string  `json:"action,omitempty"`
+	PlanRevision  int64   `json:"plan_revision,omitempty"`
+	AmendRevision int64   `json:"amend_revision,omitempty"`
+	Tier          *int    `json:"tier,omitempty"`
+	PostedRef     *string `json:"posted_ref,omitempty"`
+	PostedTitle   *string `json:"posted_title,omitempty"`
 	SlackAskCoordinates
 }
 
@@ -61,6 +65,8 @@ func ReservedSlackRequestID(value string) bool {
 }
 
 type slackAskOwner struct {
+	postedRef, postedTitle      *string
+	fallbackRef, fallbackTitle  *string
 	person                      string
 	seq                         int64
 	post                        SlackAskCoordinates
@@ -114,6 +120,19 @@ func (s *State) slackAsk(f *Flag, index int, now time.Time) (SlackAsk, bool) {
 		if owner.post == (SlackAskCoordinates{}) || owner.edited {
 			return SlackAsk{}, false
 		}
+		view.Ask, view.Question = f.Ask, f.Question
+		item := s.Items[f.itemID]
+		if item == nil {
+			_, item = s.waitSubject(f.Subject)
+		}
+		if item != nil {
+			view.ItemID, view.Ref, view.Title = item.ID, item.Ref, item.Title
+		}
+		if f.Subject.Kind == SubjectSlice {
+			view.SliceID = f.Subject.ID
+		}
+		owner.applyHeader(&view)
+		view.PlanRevision, view.AmendRevision = owner.planRevision, owner.amendRevision
 		if view.Op == SlackAskMove {
 			view.NextOwner = owners[index+1].person
 		} else if f.Outcome == "timed_out" {
@@ -125,6 +144,18 @@ func (s *State) slackAsk(f *Flag, index int, now time.Time) (SlackAsk, bool) {
 				view.Resolution = "Answered"
 			case flagClosedWithoutAnswer:
 				view.Resolution = "Closed without answer"
+				if f.Ask == AskReview || f.Ask == AskMerge {
+					switch f.Answer {
+					case "PR merged":
+						view.Resolution, view.Resolver = "Closed: PR merged", ""
+					case "PR closed", "PR closed without merging":
+						view.Resolution, view.Resolver = "Closed: PR closed", ""
+					case "PR approved", "PR changes requested", "review rework requested":
+						if f.Ask == AskReview {
+							view.Resolution, view.Resolver = "Closed: review submitted", ""
+						}
+					}
+				}
 			default:
 				view.Resolution = "Resolved"
 			}
@@ -193,12 +224,22 @@ func (e *Engine) SlackAsk(span SlackAskSpan) (SlackAsk, bool) {
 
 func (s *State) validateSlackAskMessage(m SlackAskMessage) (*slackAskOwner, error) {
 	flag := s.Flags[m.FlagID]
-	metadata := m.Recipient != "" || m.Action != "" || m.PlanRevision != 0 || m.AmendRevision != 0 || m.Tier != nil
+	for _, field := range []*string{m.PostedRef, m.PostedTitle} {
+		if field != nil && (m.Op != SlackAskPost || !utf8.ValidString(*field) || utf8.RuneCountInString(*field) > 160 || strings.IndexFunc(*field, func(char rune) bool { return unicode.IsControl(char) || unicode.Is(unicode.Cf, char) }) >= 0) {
+			return nil, fail(CodeConflict, "invalid Slack ask posted context")
+		}
+	}
 	if m.Tier != nil && (*m.Tier < 0 || *m.Tier >= 3) {
 		return nil, fail(CodeConflict, "invalid Slack ask tier receipt")
 	}
-	if metadata && (m.Op != SlackAskPost || !slackAskSlackID.MatchString(m.Recipient) || !((m.Action == "answer" && m.Tier == nil && m.PlanRevision == 0 && m.AmendRevision == 0) ||
-		(m.Action == "approve" && ((m.PlanRevision > 0 && m.AmendRevision == 0) || (m.AmendRevision > 0 && m.PlanRevision == 0))))) {
+	revision := (m.PlanRevision > 0 && m.AmendRevision == 0) || (m.AmendRevision > 0 && m.PlanRevision == 0)
+	noRevision := m.PlanRevision == 0 && m.AmendRevision == 0
+	buttonless := m.Action == "" && m.Recipient == "" && m.Tier == nil
+	standard := buttonless && noRevision
+	approvalLayout := buttonless && revision
+	answer := m.Action == "answer" && slackAskSlackID.MatchString(m.Recipient) && m.Tier == nil && noRevision
+	approval := m.Action == "approve" && slackAskSlackID.MatchString(m.Recipient) && revision
+	if !standard && (m.Op != SlackAskPost || !(approvalLayout || answer || approval)) {
 		return nil, fail(CodeConflict, "invalid Slack ask action receipt")
 	}
 	if flag != nil && m.Person != "" && m.OwnedSeq > 0 && m.OwnedSeq <= s.lastSeq &&
@@ -231,6 +272,15 @@ func (s *State) applySlackAskMessage(event Event) error {
 	}
 	if m.Op == SlackAskPost {
 		owner.post = m.SlackAskCoordinates
+		owner.postedRef, owner.postedTitle = cloneSlackText(m.PostedRef), cloneSlackText(m.PostedTitle)
+		flag := s.Flags[m.FlagID]
+		item := s.Items[flag.itemID]
+		if item == nil {
+			_, item = s.waitSubject(flag.Subject)
+		}
+		if item != nil {
+			owner.fallbackRef, owner.fallbackTitle = cloneSlackText(&item.Ref), cloneSlackText(&item.Title)
+		}
 		owner.tier = cloneSlackTier(m.Tier)
 		owner.recipient, owner.action, owner.planRevision, owner.amendRevision = m.Recipient, m.Action, m.PlanRevision, m.AmendRevision
 	} else if m.Op == SlackAskDisable {
@@ -384,7 +434,7 @@ func (e *Engine) SlackAskReceipt(flagID string, ownedSeq int64) (SlackAskMessage
 func (e *Engine) slackAskReceiptLocked(flagID string, ownedSeq int64) (SlackAskMessage, bool) {
 	for _, owner := range e.state.slackAskOwners[flagID] {
 		if owner.seq == ownedSeq && owner.post != (SlackAskCoordinates{}) {
-			return SlackAskMessage{SlackAskSpan: SlackAskSpan{FlagID: flagID, Person: owner.person, OwnedSeq: ownedSeq}, Op: SlackAskPost, SlackAskCoordinates: owner.post, Recipient: owner.recipient, Action: owner.action, PlanRevision: owner.planRevision, AmendRevision: owner.amendRevision, Tier: cloneSlackTier(owner.tier)}, true
+			return SlackAskMessage{SlackAskSpan: SlackAskSpan{FlagID: flagID, Person: owner.person, OwnedSeq: ownedSeq}, Op: SlackAskPost, SlackAskCoordinates: owner.post, Recipient: owner.recipient, Action: owner.action, PlanRevision: owner.planRevision, AmendRevision: owner.amendRevision, Tier: cloneSlackTier(owner.tier), PostedRef: cloneSlackText(owner.postedRef), PostedTitle: cloneSlackText(owner.postedTitle)}, true
 		}
 	}
 	return SlackAskMessage{}, false
@@ -523,9 +573,34 @@ func (e *Engine) slackAskDisable(view *SlackAsk, owner *slackAskOwner) {
 	}
 	if owner.action == "answer" && view.Action != "answer" {
 		view.Op, view.Action = SlackAskDisable, ""
+		owner.applyHeader(view)
 	}
 	if owner.action == "approve" && (view.Action != "approve" || owner.tier == nil || view.Tier != *owner.tier || view.PlanRevision != owner.planRevision || view.AmendRevision != owner.amendRevision) {
 		view.Op, view.Action = SlackAskDisable, ""
-		view.PlanRevision, view.AmendRevision = 0, 0
+		view.PlanRevision, view.AmendRevision = owner.planRevision, owner.amendRevision
+		view.Decisions, view.Affected = nil, nil
+		view.Tier, view.SliceCount = 0, 0
+		owner.applyHeader(view)
+	}
+}
+
+func cloneSlackText(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func (owner slackAskOwner) applyHeader(view *SlackAsk) {
+	if owner.postedRef != nil {
+		view.Ref = *owner.postedRef
+	} else if owner.fallbackRef != nil {
+		view.Ref = *owner.fallbackRef
+	}
+	if owner.postedTitle != nil {
+		view.Title = *owner.postedTitle
+	} else if owner.fallbackTitle != nil {
+		view.Title = *owner.fallbackTitle
 	}
 }

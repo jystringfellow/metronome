@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"reflect"
 	"slices"
 	"time"
@@ -9,6 +10,26 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
 )
+
+func testBoardCache(handler http.Handler) *boardCache {
+	if service, ok := handler.(*Service); ok {
+		return service.ready.Load().handler.(*routeMux).boardCache
+	}
+	return handler.(*routeMux).boardCache
+}
+
+func BoardCacheCounts(handler http.Handler) (uint64, uint64) {
+	cache := testBoardCache(handler)
+	return cache.builds.Load(), cache.serializations.Load()
+}
+
+func ResetBoardCache(handler http.Handler) {
+	cache := testBoardCache(handler)
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	cache.entries = make(map[boardQueryKey]*boardFlight)
+	cache.completed = nil
+}
 
 func PendingBoardFlows(s *Service) []bool {
 	s.mu.Lock()
@@ -23,6 +44,9 @@ func PendingBoardFlows(s *Service) []bool {
 func FillBoardSessions(s *Service, unrelated string, identity oidc.Identity, expiry time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.sessions == nil {
+		s.sessions = make(map[[32]byte]boardSession)
+	}
 	s.sessions[boardID(unrelated)] = boardSession{Identity: identity, Expires: expiry}
 	for len(s.sessions) < sessionLimit {
 		s.sessions[boardID(newBoardID())] = boardSession{Identity: identity, Expires: expiry.Add(time.Minute)}

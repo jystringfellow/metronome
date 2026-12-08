@@ -347,9 +347,12 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   refs nor shelve, unlist or report missing-source notes for tracked exclusions. Ordinary source and target
   ownership still applies. Later snapshots without an exclusion reconcile missing refs normally.
 - ADO profiles may declare allowed child types in `slice_types`; other connector kinds reject it.
-  Entries follow work-item-type validation and are case-insensitively unique. This declaration prepares
-  mirroring configuration: source `slice_type` parameters remain disabled. Standalone
-  `ado publish --slice-type` enables child writes as described below.
+  Entries follow work-item-type validation and are case-insensitively unique. A stored ADO source may set
+  the `slice_type` parameter only to an exact (case-sensitive) entry of its profile's `slice_types`. It
+  appends `--slice-type=<type>` and `--server-cutover` to the paired publisher and requests slice
+  lifecycle batches, but leaves the intake and publisher targets unchanged, so changing or removing it
+  neither shelves Ready items nor resets the publisher cursor. Standalone `ado publish --slice-type`
+  enables the same child writes as described below.
 - ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
   omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
   clear them. The `az` process classifies explicit HTTP diagnostics from a bounded 64 KiB stderr prefix
@@ -406,9 +409,28 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   progress and queue_full/state_budget within the 256 KiB limit and exits nonzero with cursor held. Drain
   queues or prune multiple departed items before replay for non-destructive recovery; removing slice type
   destructively discards mirroring on the blocked page. The single-sequence/irreducible active-set ceiling
-  remains 240 KiB. Predecessor links and stored source wiring are follow-ups. Live POST/WIQL and the narrow
+  remains 240 KiB. Live POST/WIQL and the narrow
   acceptance/crash/checkpoint plus WIQL-indexing-lag residual remain **Unverified**; fixtures are not live
   evidence. See [slice children](docs/intake.md#opt-in-slice-children).
+  Predecessor links: `slice_created` and `slice_updated` name the slice's sibling `SliceAfter`
+  predecessors. Each post-cutover predecessor (`SliceAfterSeq` above the cutover; a missing or zero
+  sequence counts as pre-cutover) becomes a `System.LinkTypes.Dependency-Reverse` relation on the
+  successor child pointing to the predecessor child's work item URL. The binding records the predecessor
+  child IDs Metronome added; only those are ever removed, and a matching link a person added is never
+  recorded or removed. Pre-cutover targets are neither linked nor queued. While a predecessor child is still
+  queued for creation, the successor keeps link-only work in Pending, counted toward the shared 100-operation
+  and 240 KiB caps, and links once both children are bound; a predecessor that can no longer bind is dropped.
+  Link changes are fenced in Pending before each PATCH. Obsolete recorded links are removed after a fresh
+  `$expand=relations` read, in descending relation index order, before any link is added: across every
+  same-sequence `slice_updated` record, and across the startup drain, so a reversed edge never coexists with
+  its replacement. A child the fresh read shows in another project, type or parent ends as `marker_elsewhere`
+  with its relations untouched. Each add is one PATCH. 401/403/407/429 hold the round; 404 reports `child_missing`;
+  timeouts, 409/412 revision conflicts, 5xx and unclassified failures keep the work pending. Any other
+  rejection, such as an opposite link added by hand, isolates `link_failed` on that slice without failing the
+  batch or holding the cursor. It clears on a later clean link sync, merge, supersession, retirement,
+  item completion or a slice type/config change. Item completion does not sync links. Live
+  Dependency-Reverse add and index-based remove behaviour, rejection status codes, and whether PATCH
+  responses include relations remain **Unverified**.
   Child-create preflight lazily reads project/type and required-field metadata once per invocation,
   before an eligible POST. Missing types and discoverable required caller fields without defaults report
   `create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. All `System.*`
@@ -614,8 +636,13 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Successfully committed issues and overflow appear immediately and persist across clean rounds until
   cleared. Fixed-format per-slice and invalid-State stderr warnings are redacted before bounded summaries.
   See [the publisher contract](docs/intake.md) for fields, cleanup and existing failure semantics.
-  These hooks support standalone ADO child publishing; stored source `slice_type` wiring remains follow-up
-  work. Completed-record replay remains unchanged; child state uses the bounded contract below.
+  These hooks support standalone ADO child publishing and stored ADO sources with `slice_type`: the paired
+  publisher requests lifecycle batches, receives `METRONOME_BOARD_URL` from the instance `board_url` when
+  set, and checks health config `slice_type=<type>;since=<slice_mirror_since>` (empty without
+  `slice_type`). Removing or changing the type, or setting it again with a new mirror start, therefore runs
+  one idle round that discards the stale mirror state with the cursor unchanged; existing children stay
+  open with their active markers. Completed-record replay remains unchanged; child state uses the bounded
+  contract below.
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
@@ -1320,7 +1347,14 @@ By default the same [Slack app](docs/slack.md) sends one DM per ownership span o
 generic review waits. A DM includes the item and slice context, a bounded question preview, an item link,
 and a next-step hint. On a move it names the next owner; a close updates the last sent span with the
 resolution and resolver, if any, but never the answer. A move takes precedence over later closure for the
-former owner. The sender records receipts separately from proposal delivery and reports counts of skipped
+former owner. Standard move and close edits retain the original header, bounded question and escaped item
+link, after the bare status line (for example “Moved to sam.”) and without the hint or buttons. Only
+a status-only edit without an item uses the “Metronome ask F1:” prefix. PR outcome closes of review/merge asks show
+“Closed: PR merged.”, “Closed: PR closed.” or (for review asks) “Closed: review submitted.” without
+resolver attribution. Post receipts capture normalized, redacted and bounded ref and title before the
+Slack write, including explicitly empty fields; retries preserve that exact evidence. Missing legacy fields
+use replay-time item context, then current context, or status alone when the item is missing.
+The sender records receipts separately from proposal delivery and reports counts of skipped
 open asks by reason, excluding digest-mode owners and spans with posted messages or pending post receipts.
 Eligible item-level plan and amend approval asks posted after Socket Mode `hello` offer an Approve
 button. The DM discloses its pinned plan or amend revision, tier, slice/patch count, affected amend
@@ -1328,7 +1362,13 @@ positions and, for plans only, all assumed decisions, or `Approving accepts N as
 when the complete escaped decisions do not fit. Amend approvals omit baseline answered decisions,
 which can change independently of the amend revision. Run-token and GitHub credential patterns are
 redacted before normalization, truncation and Slack escaping, including for historical decision text.
-The approval section stays below 2,800 characters.
+The approval section stays below 2,800 escaped UTF-8 bytes. Eligible buttonless posts also pin their
+revision but contain no actionable receipt metadata. Move, close and disable edits retain the 60-rune
+header and pinned revision, and the board link if its escaped URL is below 500 bytes, without the
+question, decisions or other approval details. Disable edits begin “Buttons disabled — review on the board.”
+Ambiguous legacy buttonless receipts and ineligible proposals use the standard layout. Open Answer
+disable edits keep their posted header, question, link and hint. New posted context and revision-only
+receipts extend the forward-only rollback boundary even for buttonless posts.
 Only known tiers below 3 qualify: tier-3 plans cannot be approved from Slack. Defaulted unconfirmed,
 unknown and out-of-range tiers, non-board actors and self-proposed hand/claimant plans or amends do
 not qualify. Manual approval asks and auto-approval notices offer no direct approval action.
@@ -1655,6 +1695,33 @@ The board acts as the session actor. Me is read-only and Mine matches only the e
 runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
 and revocation pause polling until the person signs in again, without requiring a page reload.
+
+The board endpoint caches up to 64 normalized query variants per flow, loop-health and review-read
+generation, coalescing concurrent misses for retained entries. It evicts the oldest completed entry;
+when all 64 slots are in flight, additional variants build without retention/coalescing. Events always
+advance validators, including when filtered bytes are unchanged. Only effective health/review-read
+changes invalidate; gap expiry is pruned lazily on reads. Any loop run, including a healthy run
+finding no new work, changes reported timestamps and the board's health version. A 304 requires
+that no loop ran during the poll interval and no other tracked state changed. Each build captures its
+exact flow sequence, tip event identity, health and review-read versions; older or incomparable builds
+cannot roll back the cache generation. Conditional GET and HEAD use strong ETags scoped to the
+service incarnation, reader, query and encoding; eligible readers share the same JSON. gzip is served
+when accepted at positive quality (`gzip;q=0` overrides wildcard permission); encoding-specific tags
+include a payload digest. A new service incarnation changes validators even at the same log position
+with different health start times, notes or a restored log. Matching `If-None-Match` (weak comparison,
+lists or wildcard) yields an empty 304 after authentication and query validation, including unknown
+workstream checks. HEAD sends the selected representation headers without a body.
+Responses vary by Accept-Encoding, Cookie when browser sessions are enabled, and Authorization when
+OIDC is enabled. Authenticated deployments retain no-store; otherwise the board uses no-cache.
+The visible browser board polls every five seconds with its last successfully reconciled ETag. A 304
+skips event reads and preserves the board and its update timestamp; the first unchanged poll clears
+any change highlights and the changes-since banner without changing Last updated, and subsequent
+unchanged polls do not redraw the board. Independent clock ticks continue. The browser retains
+`cache: no-store`, clears validators on sign-in/resume, and installs a new validator only after both
+board and event reconciliation succeed. A 200 after service/log replacement reconciles event history.
+Each successful refresh, including a 304, reloads an open proposal through its independently authorized
+endpoint for the current reader. A board validator does not validate proposal details; those details may
+update while the unchanged board DOM and Last updated remain intact.
 
 The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 
