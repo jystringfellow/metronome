@@ -2497,6 +2497,43 @@ func TestBoardPageDroppedSliceEngine(t *testing.T) {
 	page.check(`Array.from(document.querySelectorAll('[role="dialog"] section')).some(s => s.querySelector('h3')?.textContent === 'Dropped slices' && s.textContent.includes('I1.1'))`)
 }
 
+func TestBoardPageDroppedPRMergeObservation(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	ok, ctx := boardRequireResult(t), t.Context()
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Drop observation", Owner: "pat"}}))
+	ok(eng.StartPlan(ctx, "planner", "", "default", "I1"))
+	ok(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Discarded work", Repo: "acme/app"}, {Title: "Surviving work", Repo: "acme/app"}}, ""))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	ok(eng.Claim(ctx, "runner", "", "runner", "default", "I1.1"))
+	ok(eng.Submit(ctx, "runner", "", "R1", "topic"))
+	ok(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 57, "abc"))
+	ok(eng.DropSlice(ctx, "pat", "", "I1.1", "Refile"))
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/items/I1")
+	const row = `Array.from(document.querySelectorAll('[role="dialog"] p')).find(p => p.textContent.startsWith('Historical PR:'))`
+	page.waitFor(`(` + row + `)?.textContent.includes('no merge observed')`)
+	page.check(`(() => { const row = ` + row + `; return row.textContent.includes('excluded from review/rework') && row.querySelector('a').href === 'https://github.com/acme/app/pull/57' && !row.textContent.includes('still watched for a merge') && !row.textContent.includes('merged on GitHub after the drop'); })()`)
+	observation := flow.DroppedPRObservation{SliceID: "I1.1", Repo: "acme/app", Number: 57}
+	ok(eng.DroppedPRMerged(ctx, "operator", flow.DroppedPRMergedID(observation), observation))
+	for _, resolved := range []bool{false, true} {
+		if resolved {
+			var id string
+			eng.View(func(s *flow.State) {
+				for _, flag := range s.Flags {
+					if flag.DroppedPR != nil {
+						id = flag.ID
+					}
+				}
+			})
+			ok(eng.ResolveFlag(ctx, "pat", "", id, "Reconciled"))
+		}
+		page.open("/items/I1")
+		page.waitFor(`(` + row + `)?.textContent.includes('merged on GitHub after the drop')`)
+		page.check(`!(` + row + `).textContent.includes('no merge observed') && !(` + row + `).textContent.includes('still watched for a merge') && document.querySelector('[data-slice-dropped]').textContent.includes('dropped by pat')`)
+	}
+}
+
 func TestBoardPageAutoMergeVetoPreservesNextWork(t *testing.T) {
 	boardBrowserPath(t)
 	for _, mode := range []string{"review", "merge", "claim", "merged veto", "release"} {

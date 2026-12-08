@@ -79,6 +79,7 @@ export type Slice = CriteriaMetadata & {
   waits_on?: string[]; waits_on_items?: string[]; hold_asks?: Ask[]; last_run_id?: string;
   item_dependencies?: ItemDependency[]; amend_hold?: boolean;
   dropped_by?: string; dropped_at?: string; dropped_reason?: string;
+  dropped_pr_merged?: { slice_id: string; repo: string; number: number };
   review_hold?: ReviewHold;
 };
 export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;
