@@ -167,8 +167,6 @@ func newExecutionFixture(t *testing.T, tier int, delegate, overlap bool, count i
 			return
 		}
 		if r.URL.Path == "/v1/github/auto-merge-start" && f.responseMode != "" {
-			// Exercise response fencing without permitting this transport to confer
-			// fresh write authority from a replay or an unmatched event.
 			data, _ := io.ReadAll(r.Body)
 			var req flow.AutoMergeStart
 			_ = json.Unmarshal(data, &req)
@@ -376,7 +374,6 @@ func TestPollAttemptsDoNotRetryAfterRestart(t *testing.T) {
 			if after := autoExecutionState(f.engine); after != beforeState {
 				t.Fatal("replayed state differs")
 			}
-			// New poller instance loses every per-round and review cache, as on restart.
 			f.poller = github.Poller{Client: f.poller.Client, Source: f.source, Reviews: f.reviews, Merger: f.merger, Now: func() time.Time { return f.now }}
 			f.loseResult = false
 			if mode == "crash before PUT" || mode == "result POST lost" {
@@ -549,7 +546,6 @@ func TestPollAutoMergeLooksUpRecordedForkPR(t *testing.T) {
 	source := &adoptionSource{prs: map[int]*github.PullRequest{7: {Snapshot: *pr, HeadRepo: "example/app", HeadRef: "metronome/I1.1", CrossRepository: true}}, reads: map[int]int{}, errs: map[int]error{}}
 	f.engine.View(func(s *flow.State) { s.Slices["I1.1"].PushRepo = "example/app" })
 	f.poller.Adopt = source
-	// The branch source cannot find a fork; recorded identity must be used.
 	delete(f.source, "acme/app metronome/I1.1")
 	f.poll()
 	if f.merger.puts != 1 || source.reads[7] < 2 {

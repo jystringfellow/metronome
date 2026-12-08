@@ -20,7 +20,6 @@ type PRMerger interface {
 	PutMerge(context.Context, MergeTarget, string) (MergeOutcome, error)
 }
 
-// MergeRefusal denotes a deterministic gate refusal, as opposed to an unavailable read.
 var ErrMergeRefused = errors.New("merge refused")
 
 func mergeRefusal(message string) error { return fmt.Errorf("%w: %s", ErrMergeRefused, message) }

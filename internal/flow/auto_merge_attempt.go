@@ -14,10 +14,8 @@ const (
 	EvAutoMergeUnknown   = "auto_merge_unknown"
 )
 
-// AutoMergeRecoveryDelay bounds orphaned attempt recovery using the tracker clock.
 const AutoMergeRecoveryDelay = 5 * time.Minute
 
-// AutoMergeRecord is immutable decision-time provenance, independent of current settings.
 type AutoMergeRecord struct {
 	ApprovedBy   string             `json:"approved_by"`
 	ApprovedKind string             `json:"approved_kind"`
@@ -131,7 +129,6 @@ func (e *Engine) RecordAutoMergeResult(ctx context.Context, actor, requestID str
 		req.AutoMerge = &a.Record
 		d.emit(kind, req)
 		if req.Outcome == "succeeded" {
-			// GitHub has already merged: later policy or status changes cannot erase provenance.
 			return d.recordPRMerged(sl.ID, a.Record.ApprovedBy, MergedPR{Repo: a.Repo, Number: a.Number, HeadSHA: a.HeadSHA}, MergeDetails{MergeCommit: req.MergeCommit, MergedAt: req.MergedAt, AutoMerge: &a.Record}, true)
 		}
 		d.finishAutoMergeHold(sl, "auto-merge "+req.Outcome+"; merge manually")

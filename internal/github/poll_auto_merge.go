@@ -14,8 +14,6 @@ import (
 
 var errAutoMergeUnready = errors.New("live merge readiness lost")
 
-// autoMergePass deliberately bypasses all round caches. The verifier establishes
-// approval evidence; separate live PR and preview reads establish merge readiness.
 func (p Poller) autoMergePass(ctx context.Context, sl flow.Slice, board api.Board) (MergeTarget, MergePreview, error) {
 	var target MergeTarget
 	var preview MergePreview
@@ -193,8 +191,6 @@ func (p Poller) executeAutoMerge(ctx context.Context, original flow.Slice, res *
 	if !authorized {
 		return
 	}
-	// Persisting an attempt consumes its write authority, even if this process
-	// exits before PUT. No restarted poller can obtain that authority again.
 	result := flow.AutoMergeResult{AutoMergeStart: req, Outcome: "failed"}
 	current, board, err := p.freshSlice(ctx, res, sl.ID)
 	if err == nil && (current.AutoMergeHold == nil || current.AutoMergeHold.AttemptID != req.AttemptID || current.PR == nil || current.PR.HeadSHA != req.HeadSHA) {
@@ -208,7 +204,6 @@ func (p Poller) executeAutoMerge(ctx context.Context, original flow.Slice, res *
 		}
 	}
 	if err == nil {
-		// Detect tracker changes made while the last live GitHub reads were in flight.
 		_, latest, readErr := p.freshSlice(ctx, res, sl.ID)
 		if readErr != nil || autoMergeDecisionState(board, sl.ItemID, sl.Workstream) != autoMergeDecisionState(latest, sl.ItemID, sl.Workstream) {
 			err = flow.ErrApprovalDenied

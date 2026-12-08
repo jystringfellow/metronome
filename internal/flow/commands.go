@@ -1796,7 +1796,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 }
 
 func (d *decider) recordPRMerged(sliceID, by string, pr MergedPR, merge MergeDetails, attempted bool) error {
-	merge.AutoMerge = nil // Provenance comes only from the persisted attempt.
+	merge.AutoMerge = nil
 	pr.Repo = d.s.CanonicalRepo(pr.Repo)
 
 	if merge.MergeCommit != "" && !mergeCommitSHA.MatchString(merge.MergeCommit) {
