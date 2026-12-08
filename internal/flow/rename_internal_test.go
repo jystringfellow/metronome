@@ -299,6 +299,7 @@ func renameFieldClassification() map[string]string {
 	classes := map[string]string{}
 	for class, fields := range map[string]string{
 		"traverse": `
+			ReviewScope.RunWindows[]{struct} Slice.RunWindows[]{struct} Slice.RunnerNotes[]{struct} SliceHistory.RunnerNotes[]{struct}
 			AutoMergeHold.Approvals[]{struct} AutoMergeHold.Policy{struct}
 			Slice.AutoMergeHoldAsk{struct} Slice.AutoMergeHold{struct} Slice.AutoMergeVeto{struct}
 			AutoApproval.Gate{struct} BaselineSlice.SliceSpec{struct} CriteriaChange.Target{struct}
@@ -398,6 +399,7 @@ func renameFieldClassification() map[string]string {
 			slackAskOwner.postedTitle slackAskOwner.fallbackTitle
 		`,
 		"metadata": `
+			Run.GitHubLogin RunWindow.Login RunWindow.RunID
 			ApprovalEvidence.AuthorType ApprovalEvidence.By ApprovalEvidence.HeadSHA ApprovalEvidence.Kind
 			ApprovalEvidence.ReviewID ApprovalEvidence.SliceID AutoMergeHold.HeadSHA
 			AutoMergeVeto.By AutoMergeVeto.HeadSHA Slice.AutoMergeManualHead

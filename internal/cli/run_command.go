@@ -258,7 +258,7 @@ func (a *app) confirmSuperseded(ctx context.Context, id string, result *runResul
 	read, cancel := context.WithTimeout(ctx, closeAttemptTimeout)
 	defer cancel()
 	var run flow.Run
-	if err := a.client.Get(read, "/v1/runs/"+id, &run); err != nil {
+	if err := a.client.Get(read, "/v1/runs/"+escapePathSegment(id), &run); err != nil {
 		result.wrapperErr = errors.Join(result.wrapperErr, err)
 	} else if run.ID == id && run.Closed && neutralServerCloseReason(run.ClosedReason) {
 		result.supersededClose, result.closedReason = true, run.ClosedReason

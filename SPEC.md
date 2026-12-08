@@ -29,6 +29,15 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   from intent and criteria. Ready intake can change or clear it. For started items without PRs, Plan gives the
   runner any authored slices rather than proposing them automatically. Items with PRs go to adoption unless
   they qualify for planning with earlier PR work under the Azure Boards takeover rule in section 4.
+- Intent provenance (Decided 2026-12-04, not yet built): an item records `intent_origin` as `authored`,
+  `edited` (a person revised a generated draft) or `generated`. Source intake reports `authored` unless the
+  source command says otherwise, because the source owns the backlog. Items that Metronome's own loops file,
+  such as /learn and the flake manager, are `generated`. A `generated` item cannot satisfy this exit gate until
+  its owner has edited or confirmed the intent, which sets `edited`. Authored beats generated applies to the
+  inputs of a plan as well as to docs.
+  Intake may report `authored` or `generated` and never `edited`: only the owner's confirm action sets it,
+  and the tracker records who confirmed and when. An absent value means `authored`. The item drawer shows the
+  value, and the card shows a badge for `generated` and `edited` only.
 
 ### 2.2 Plan and refine
 
@@ -44,6 +53,13 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   optional options (up to 10), and optional `affects` listing distinct 1-based positions of slices that depend
   on the answer. The question, assumption and option text each have a 2000-rune limit and cannot be blank.
   Ask and stop when there is no sensible default; otherwise include the assumption in the proposal.
+- Review-cost budget (Default, not yet built): a slice carries a predicted review cost in changed lines
+  (added plus removed, excluding lockfiles and generated files), and a workstream sets a ceiling, default 400.
+  A slice predicted above the ceiling returns to /slice before it can take an Execute slot, unless the plan
+  approver accepts it explicitly. WIP limits count items, so this bounds how much each one asks of a
+  reviewer. A PR whose measured size exceeds twice the ceiling raises an Answer ask to the item owner.
+  One ceiling covers every slice, docs included, and a workstream can override it. A separate docs ceiling
+  waits for a month of review-time data.
 
 ### 2.3 Execute
 
@@ -140,6 +156,13 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   a later attempt of the same run, then breaking ties by check key. Checks held back remain eligible in later
   rounds while their evidence is in the configured window. Filing does not trigger retries or change Ready limits.
   With a GitHub App, the manager must set `github_permissions: write` to file issues.
+- Recurring findings (Default, not yet built): when the same reviewer-contract finding category appears on
+  a second PR in the same repo within 30 days, /learn files a backlog item to add a rule, linter or check
+  rather than another fix to the output. The item is `generated` for intent provenance.
+- Outcome-first reporting (Decided 2026-12-04, not yet built): board and report summaries lead with, over
+  the trailing 30 days, hypotheses proved versus not proved, escaped defects, and rework rate (items that took
+  a backward transition as a share of items finished). Counts of PRs merged, tokens spent or agents running
+  are secondary and are never the headline.
 
 ## 3. Orchestrator and WIP limits
 
@@ -417,13 +440,18 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   sequence counts as pre-cutover) becomes a `System.LinkTypes.Dependency-Reverse` relation on the
   successor child pointing to the predecessor child's work item URL. The binding records the predecessor
   child IDs Metronome added; only those are ever removed, and a matching link a person added is never
-  recorded or removed. Pre-cutover targets are neither linked nor queued. While a predecessor child is still
+  recorded or removed. Ownership is recorded only after a successful add PATCH; recorded desired IDs
+  absent on a live read are durably cleared before a replacement PATCH. If ADO accepts an add but the
+  response is lost or the process crashes before committing ownership, the link remains unowned and
+  is left alone on amendment. Pre-cutover targets are neither linked nor queued. While a predecessor child is still
   queued for creation, the successor keeps link-only work in Pending, counted toward the shared 100-operation
   and 240 KiB caps, and links once both children are bound; a predecessor that can no longer bind is dropped.
   Link changes are fenced in Pending before each PATCH. Obsolete recorded links are removed after a fresh
   `$expand=relations` read, in descending relation index order, before any link is added: across every
   same-sequence `slice_updated` record, and across the startup drain, so a reversed edge never coexists with
-  its replacement. A child the fresh read shows in another project, type or parent ends as `marker_elsewhere`
+  its replacement. A removal left pending for retry pauses additions only for that item's generation
+  until a later run; terminal removal failures do not pause additions. Global round holds still apply.
+  A child the fresh read shows in another project, type or parent ends as `marker_elsewhere`
   with its relations untouched. Each add is one PATCH. 401/403/407/429 hold the round; 404 reports `child_missing`;
   timeouts, 409/412 revision conflicts, 5xx and unclassified failures keep the work pending. Any other
   rejection, such as an opposite link added by hand, isolates `link_failed` on that slice without failing the
@@ -1057,6 +1085,44 @@ for replanning, not active answers on the board or in MCP; this history retires 
 - Rollout or monitor breach: rolls back through the expedite lane, becomes a backlog item, and holds its Release slot until rolled back. Decided by on-call.
 - Lease expires: the run is closed and the slice becomes stalled, keeping its Execute slot and Review reservation until another runner claims it or the stall timeout parks it. Automatic.
 
+### Runner identity and reply conventions
+
+Execution claims optionally record `github_login`, supplied by `--github-login` on next/run/dispatch,
+the execution profile stage, or the claim API. MCP next_work uses only the
+`METRONOME_GITHUB_LOGIN` default and accepts no per-call login input. Explicit values override
+`METRONOME_GITHUB_LOGIN`. Normalize case and a terminal `[bot]`; reject invalid GitHub login
+syntax or more than 39 characters. Refuse explicit logins matching the slice's approvers,
+`ReworkBy`, `ChangesRequestedBy`, or any recorded review-comment or review-command author,
+using the same normalization. Earlier self-comments in `runner_notes` do not prevent reclaiming
+with the runner's own login. Without an explicit login, use claim-time `run_as` only when
+`AssignedBy` is empty and it itself matches that syntax: this is the workstream service identity.
+Assigned claims never infer a login from the assigner; without an explicit login they record none.
+Never infer from an email or claim actor. Missing usable identity
+excludes nobody. This metadata is caller-supplied, not verified GitHub identity linkage, and fixed
+at claim time. Run tokens cannot create claims; submit never accepts `github_login`.
+
+Replay derives each slice's run windows from claim, run-close and PR-opened events. A matching
+login's comments from claim time truncated to whole seconds through close time are self-comments;
+both boundaries are inclusive. Submitted runs await the next recorded PR head, including the same
+SHA, to end their windows. Other closes end them immediately. Other reviewers and comments strictly
+after a window still count. Self-comments are excluded before trust checks from feedback, commands,
+settlement and live reply pages. Slice approvers never match self-comment windows, including
+windows recorded before they became approvers. Author/viewer replies can still answer another reviewer's thread;
+missing timestamps and incomplete reads retain their existing fail-closed behavior.
+
+Review rework and Request changes events carry optional `runner_notes`. Subsequent briefs expose
+`history.runner_notes` as an array (empty when absent in legacy logs), separate from actionable
+`review_comments`, commands and pending replies. Notes retain individual comment IDs, including
+in mixed-author threads, before feedback cutoff filtering; they are ordered newest first, then by ID,
+and capped at 100 entries and 8 KiB of quoted text per entry. Notes alone never cause rework.
+Metronome's own replies and criteria notices, blank bodies and comments without IDs are excluded.
+Their IDs cannot be submitted as reply targets. Stored claim history is stable across replay.
+
+Runners report outcomes through the replies file rather than direct GitHub comments. A true entry's
+note explains “answered, no change needed” on an unchanged head, or “fixed” on a new head; a false
+entry's reason records what remains unresolved. The poller owns posting and thread resolution.
+The existing triggers, review-status scope and approval policies are unchanged by these conventions.
+
 ### Review command tracking
 
 - For every command trigger, `reviewTrigger` skips live commands already seen and recorded commands
@@ -1139,7 +1205,12 @@ for replanning, not active answers on the board or in MCP; this history retires 
   counted activity, then ascending ID. The brief reports commands left for a later brief and other entries omitted
   by the cap separately. The rework event keeps a second bounded page for the same PR. Runners can reply
   using IDs from either stored page; only explicitly reported entries receive a reply on page two. If the
-  submitted head is unchanged, pending replies are posted as unaddressed and no threads are resolved.
+  submitted head is unchanged, `addressed: true` with a nonblank `note` is an answered outcome:
+  the poller quotes the note with reply-only wording and resolves review threads. On a changed head,
+  addressed replies retain commit-SHA wording. Explicit `addressed: false` with a meaningful `reason`
+  preserves that reason on either head. Unreported entries, blank-note addressed entries and blank or
+  missing reasons on an unchanged head become unaddressed with `run pushed no new commit`, without
+  resolving threads. Conversation/review replies are grouped and marked handled.
   Claims eligible for live feedback persist their effective review settings; legacy claims without the snapshot
   retain replay-time resolution of inherited defaults. Unknown reply IDs reject submission without recording replies,
   listing at most 20 unknown IDs in submission order with quoted tokens capped at 100 bytes and a remaining count.
@@ -1855,8 +1926,9 @@ Replay preserves this reservation, including for earlier hold events.
 If another slice claimed the freed capacity, Review usage can exceed its limit; existing holders stay
 held and further allocations wait for capacity. Cancelled holds advance a generation so the same head
 can enter a fresh hold.
-Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, drop/park,
+Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, slice drop/park,
 merge and review or eligibility-changing merge settings cancel unattempted holds.
+DropPlan applies only to items still in planning and cannot encounter an active auto-merge hold.
 Polling continues to evaluate trusted current-head change requests after approval. With complete review
 evidence and request-changes rework enabled, a qualifying request withdraws approval, queues rework with
 its feedback and cancels every auto-merge hold of the item, including sibling holds.
@@ -1865,6 +1937,10 @@ On opted-in confirmed tiers, ready polling reconsiders an existing manual merge 
 live approval evidence after structural rejection checks. It can become a hold when missing sibling
 reviews arrive or the last unmerged foreign-repository sibling merges. An active hold keeps its original deadline; a head pinned to manual
 merge by expiry or human veto override remains manual.
+When a ready poll receives a clean no-event denial, unchanged inputs delay further live approval
+checks with exponential backoff from one minute to one hour. Changed PR, review, policy, ask or
+sibling observations permit immediate reconsideration; periodic retries recover permission grants.
+Review readiness checks continue, unready states withdraw the manual ask, and verifier errors retry.
 
 Same-head green recovery re-evaluates a kept approval against current policy. A kept human approval
 requires a fresh matching current-head APPROVED GitHub review by a User with current write access.
@@ -1914,6 +1990,15 @@ How a tier is set:
 - If the effective tier is higher than predicted, or a finding is blocking, a human is pulled in. Tiers never drop mid-flight.
 - Earned trust (Default): a change type moves down a tier after a run of clean releases, for example 20 with no rollback and no escaped defects. A human grants the move and it is written down.
 - Lost trust: an incident traced to an auto-advanced change moves that change type up a tier immediately and goes into the backlog as a learning item.
+- Human audit sampling (Default, not yet built): a share of changes approved without a human read is
+  routed to a person for a read after the fact, and the result is recorded. Defaults: 20% of tier 0 and 10% of
+  tier 1 automatic approvals, and 10% of plans approved by the plan gate. Tiers 2 and 3 always have a human
+  approver. A failed audit counts as a release with an escaped defect for earned trust of that change type.
+  Rates are per workstream and are never set to zero by default.
+  Selection is deterministic: hash the item or PR ID with a per-workstream secret salt and compare the
+  result with the rate, so a retry or replayed event gives the same answer and the choice can be recomputed.
+  The salt is never in runner-visible context. The first 5 changes of a new change type are always audited. A
+  failed audit doubles that change type's rate, up to 100%, until 5 consecutive audits are clean.
 
 ## 7. Review: one contract, swappable reviewers
 
@@ -2039,7 +2124,8 @@ Dispatchers accept an optional `link_template`, for example
 a link requires a recorded remote task. Templates support `{task}`, `{run}` and `{slice}` only
 in the path or query, never in the scheme, host or port. HTTPS is required except for loopback
 HTTP (localhost or a loopback IP). Userinfo, fragments (even a trailing `#`), raw whitespace,
-control characters, malformed or unknown placeholders and unsafe static paths are refused.
+invalid UTF-8 (including raw bytes in instance files), control characters, malformed or unknown
+placeholders and unsafe static paths are refused.
 Static paths cannot contain traversal segments, encoded slashes or percent signs, double slashes,
 backslashes, question marks, hashes or semicolons.
 
@@ -2052,8 +2138,12 @@ Placeholder values use path escaping in the path and query percent-encoding in t
 or introduce query parameters. Missing tasks or templates omit the link; `{slice}` also omits it
 for item-scoped plan and release runs. Links containing run tokens, redacted secrets or temporary
 run directory paths are omitted, including credentials assembled during expansion. The private
-status command is never used in a link. A link is also omitted if any expanded path segment decodes
-once to `.` or `..`, including encoded dots assembled with placeholder values.
+status command is never used in a link. The supervised dispatcher also declines resumable recording
+if task references or status arguments contain a `metronome-run-` path under the native temporary
+directory or `/tmp`, even when it differs from the current run directory. It continues polling
+without recording the task and hides unsafe task references in diagnostics.
+A link is also omitted if any expanded path segment decodes once to `.` or `..`, including encoded
+dots assembled with placeholder values.
 
 `GET /v1/board` returns output-only `remote_url` on open runs in `runs`, `plan_runs` and
 `release_runs`. Ordinary `GET /v1/runs/{id}` responses and remote task event schemas are unchanged.
@@ -2336,6 +2426,11 @@ Default (validate):
 - WIP limits 10, 3, 5, 8, 2, per workstream, and 2 PRs in review per approver. Validate by watching idle time and queue age for a month.
 - Fixer pass cap of 3. Track how often a third pass succeeds.
 - Tier downgrade after 20 clean releases. Compare with rollback and escape rates.
+- Review-cost ceiling of 400 changed lines per slice. Compare with review time and changes_needed rate.
+- Human audit sampling at 20% of tier 0, 10% of tier 1 and 10% of plan-gate approvals. Lower a rate only
+  after a month of audits with no escaped defect for that change type.
+- Recurring-finding window of 30 days and a second occurrence as the trigger. Watch how many learning items
+  produce a rule rather than a one-off fix.
 - Unclaimed work timeout of one working day. Measure how long eligible items wait today.
 - Rework outranks new pulls. Watch whether new work starves.
 - A claim reserves a Review slot. Watch for Execute capacity idling while reviews are slow.

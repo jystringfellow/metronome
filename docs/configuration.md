@@ -491,6 +491,9 @@ for chart checks and image upgrades.
   including through inheritance. A cancelled hold can restart on the same head with a fresh delay.
   Ready polls reconsider existing manual asks on opted-in confirmed tiers when live sibling reviews or
   repository scope improve. This never extends an active hold or removes a head's manual-expiry fallback.
+  Clean no-event denials back off live approval rechecks on unchanged inputs from one minute to one
+  hour. Changed inputs allow immediate reconsideration, and periodic checks recover permission grants.
+  Review readiness checks and unready ask withdrawal continue; verifier errors retry without backoff.
   The board shows the countdown, provenance and signed-in Veto reason action. Veto queues branch-bound
   rework and survives new heads. Only an authorized explicit clear or a live verified write-access human
   approval clears it; a human override keeps that head manual. Interim: due holds fall back to a manual
@@ -639,7 +642,8 @@ Dispatchers accept an optional `link_template`, for example
 a link requires a recorded remote task. Templates support `{task}`, `{run}` and `{slice}` only
 in the path or query, never in the scheme, host or port. HTTPS is required except for loopback
 HTTP (localhost or a loopback IP). Userinfo, fragments (even a trailing `#`), raw whitespace,
-control characters, malformed or unknown placeholders and unsafe static paths are refused.
+invalid UTF-8 (including raw bytes in instance files), control characters, malformed or unknown
+placeholders and unsafe static paths are refused.
 Static paths cannot contain traversal segments, encoded slashes or percent signs, double slashes,
 backslashes, question marks, hashes or semicolons.
 
@@ -652,8 +656,12 @@ Placeholder values use path escaping in the path and query percent-encoding in t
 or introduce query parameters. Missing tasks or templates omit the link; `{slice}` also omits it
 for item-scoped plan and release runs. Links containing run tokens, redacted secrets or temporary
 run directory paths are omitted, including credentials assembled during expansion. The private
-status command is never used in a link. A link is also omitted if any expanded path segment decodes
-once to `.` or `..`, including encoded dots assembled with placeholder values.
+status command is never used in a link. The supervised dispatcher also declines resumable recording
+if task references or status arguments contain a `metronome-run-` path under the native temporary
+directory or `/tmp`, even when it differs from the current run directory. It continues polling
+without recording the task and hides unsafe task references in diagnostics.
+A link is also omitted if any expanded path segment decodes once to `.` or `..`, including encoded
+dots assembled with placeholder values.
 
 `GET /v1/board` returns output-only `remote_url` on open runs in `runs`, `plan_runs` and
 `release_runs`. Ordinary `GET /v1/runs/{id}` responses and remote task event schemas are unchanged.

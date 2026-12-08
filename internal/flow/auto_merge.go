@@ -219,20 +219,18 @@ func (d *decider) mergeAskOwner(sl *Slice) string {
 	return d.actor
 }
 func (d *decider) cancelAutoMergeHold(sl *Slice, reason string) {
-	if sl.AutoMergeHold == nil {
+	if sl.AutoMergeHold == nil || d.endedAutoHolds[sl.ID] {
 		return
 	}
-	for _, event := range d.events {
-		if event.Type == EvAutoMergeHoldCancelled || event.Type == EvAutoMergeHoldExpired {
-			var p autoMergeEvent
-			_ = json.Unmarshal(event.Data, &p)
-			if p.SliceID == sl.ID {
-				return
-			}
-		}
-	}
+	d.markAutoHoldEnded(sl.ID)
 	d.emit(EvAutoMergeHoldCancelled, autoMergeEvent{SliceID: sl.ID, HeadSHA: sl.AutoMergeHold.HeadSHA, Reason: reason})
 	d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskAutoMergeHold, reason)
+}
+func (d *decider) markAutoHoldEnded(id string) {
+	if d.endedAutoHolds == nil {
+		d.endedAutoHolds = make(map[string]bool)
+	}
+	d.endedAutoHolds[id] = true
 }
 func (d *decider) cancelWorkstreamAutoHolds(ws, reason string) {
 	for _, sl := range sortedSlices(d.s) {
@@ -379,6 +377,7 @@ func (e *Engine) ExpireAutoMergeHold(ctx context.Context, actor, requestID, id, 
 			d.cancelAutoMergeHold(sl, reason)
 			return nil
 		}
+		d.markAutoHoldEnded(id)
 		d.emit(EvAutoMergeHoldExpired, autoMergeEvent{SliceID: id, HeadSHA: head, Reason: "hold expired; manual merge required"})
 		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: id}, AskAutoMergeHold, "hold expired; manual merge required")
 		d.raiseFlag(Subject{Kind: SubjectSlice, ID: id}, AskMerge, d.mergeAskOwner(sl), fmt.Sprintf("%s#%d is ready; auto-merge hold expired. Merge manually.", repo, number))

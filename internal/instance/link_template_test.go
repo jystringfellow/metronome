@@ -37,3 +37,21 @@ func TestDispatcherLinkTemplateConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatcherLinkTemplateInvalidUTF8Config(t *testing.T) {
+	for _, value := range []string{"https://example.com/private-marker/\xff/{task}", "https://example.com/{task}?value=private-marker\xc3"} {
+		body := []byte(`{"version":1,"actor":"example","workstreams":[{"name":"team"},{"name":"default","dispatch":[{"name":"first","runner":"runner","command":["true"]},{"name":"build","runner":"runner","command":["true"],"link_template":"` + value + `"}]}]}`)
+		_, err := ParseWith(body)
+		if err == nil {
+			t.Fatal("accepted invalid UTF-8 link template")
+		}
+		path, message := DecodeIssue(body, err)
+		if path != "workstreams.1.dispatch.1.link_template" || !strings.Contains(message, "UTF-8") || strings.Contains(err.Error()+message, "private-marker") {
+			t.Fatalf("unsafe or imprecise diagnostic: %s: %s (%v)", path, message, err)
+		}
+	}
+	body := []byte(`{"version":1,"actor":"example","workstreams":[{"name":"default","dispatch":[{"name":"build","runner":"runner","command":["true"],"link_template":"https://example.com/�/{task}"}]}]}`)
+	if _, err := ParseWith(body); err != nil {
+		t.Fatalf("valid UTF-8 replacement character rejected: %v", err)
+	}
+}

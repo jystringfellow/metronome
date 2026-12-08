@@ -41,7 +41,7 @@ var (
 )
 
 func notifyRound(ws string, config instance.Notify) func(context.Context, *app) error {
-	path := "/v1/workstreams/" + ws + "/notify"
+	path := workstreamPath(ws) + "/notify"
 	var carry []string
 	return func(ctx context.Context, local *app) error {
 		var batch api.NotifyBatchResponse
@@ -119,7 +119,7 @@ func (g *notifyGate) start(ctx context.Context, cmd *exec.Cmd) error {
 }
 
 func notifyRulesRound(ws string, config instance.Notify, gate *notifyGate) func(context.Context, *app) error {
-	path := "/v1/workstreams/" + ws + "/notify/rules"
+	path := workstreamPath(ws) + "/notify/rules"
 	var carry []string
 	return func(ctx context.Context, local *app) error {
 		timeout := max(config.Interval(), time.Minute)

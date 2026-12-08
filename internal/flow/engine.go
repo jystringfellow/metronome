@@ -520,8 +520,9 @@ type decider struct {
 	runGrant         RunGrant
 	proposalID       string
 
-	closedFlags map[string]bool
-	gateEvents  map[int]bool
+	closedFlags    map[string]bool
+	gateEvents     map[int]bool
+	endedAutoHolds map[string]bool
 }
 
 func (d *decider) note(format string, args ...any) {

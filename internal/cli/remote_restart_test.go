@@ -895,14 +895,16 @@ func TestServeRemotePlanNonResumableDropsOnShutdown(t *testing.T) {
 }
 
 func TestServeRemoteRefusedRunDirectoryStaysPrivate(t *testing.T) {
-	for _, location := range []string{"task", "argv"} {
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, location := range []string{"task", "argv", "fallback-task", "fallback-argv"} {
 		t.Run(location, func(t *testing.T) {
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			data := remoteRestartConfig(dir, "config", "10ms", "true", 1, nil)
 			status, err := json.Marshal([]string{"sh", "-ec", `
 				actual=${METRONOME_BRIEF%/*}
-				if [ "$2" = task ]; then test "$METRONOME_TASK" = "$actual"; else
+				case "$2" in fallback-*) actual=/tmp/metronome-run-fixture;; esac
+				if [ "${2##*-}" = task ]; then test "$METRONOME_TASK" = "$actual"; else
 					test "$METRONOME_TASK" = T1 && test "$3" = "$actual"
 				fi
 				printf '%s\n' "$actual" > "$1/status-blocked"
@@ -913,7 +915,8 @@ func TestServeRemoteRefusedRunDirectoryStaysPrivate(t *testing.T) {
 			dispatcher := data["workstreams"].([]any)[0].(map[string]any)["dispatch"].([]any)[0].(map[string]any)
 			dispatcher["command"] = []string{"sh", "-ec", `
 				actual=${METRONOME_BRIEF%/*}
-				if [ "$1" = task ]; then
+				case "$1" in fallback-*) actual=/tmp/metronome-run-fixture;; esac
+				if [ "${1##*-}" = task ]; then
 					printf '{"task":"%s","status":%s],"resumable":true}\n' "$actual" "$2"
 				else
 					printf '{"task":"T1","status":%s,"%s"],"resumable":true}\n' "$2" "$actual"
@@ -929,7 +932,7 @@ func TestServeRemoteRefusedRunDirectoryStaysPrivate(t *testing.T) {
 			stop()
 			client, _, _ = startStoredLoopService(t, db, config, remoteRestartConfig(dir, "stored", "10ms", "true", 1, nil), cli.Deps{})
 			wantRef := "T1"
-			if location == "task" {
+			if strings.HasSuffix(location, "task") {
 				wantRef = "[REDACTED]"
 			}
 			wantNote := "stopped waiting for remote task " + wantRef

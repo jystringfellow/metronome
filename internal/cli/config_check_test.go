@@ -106,6 +106,7 @@ func TestConfigCheckParity(t *testing.T) {
 		{name: "db conflict", body: checkBase, flags: []string{"--db", "example.db", "--db-env", "METRONOME_DB"}, serveMessage: "mutually exclusive", checkPath: "--db-env"},
 		{name: "db unset", body: checkBase, flags: []string{"--db-env", "METRONOME_DB"}, serveMessage: "unset or empty", checkPath: "--db-env"},
 		{name: "db reserved Slack", body: checkBase, flags: []string{"--db-env", "METRONOME_SLACK_BOT_TOKEN"}, setup: func(t *testing.T) { t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-bot-token") }, serveMessage: "reserved --db-env", checkPath: "--db-env"},
+		{name: "link template UTF-8", body: checkFixture(`"workstreams":[{"name":"team"},{"name":"default","dispatch":[{"name":"first","runner":"runner","command":["true"]},{"name":"build","runner":"runner","command":["true"],"link_template":"https://example.com/private-marker/` + "\xff" + `/{task}"}]}]`), serveMessage: "link_template must be valid UTF-8", checkPath: "workstreams.1.dispatch.1.link_template", hidden: "private-marker"},
 		{name: "decode", body: `{"version":]`, serveMessage: "invalid character", checkPath: "<root>"},
 		{name: "semantic", body: `{"version":9}`, serveMessage: "version must be 1", checkPath: "version"},
 		{name: "actor", body: `{"version":1}`, serveMessage: "actor must not be empty", checkPath: "actor"},
@@ -198,6 +199,7 @@ func TestConfigCheckDecodeBoundary(t *testing.T) {
 		{"trust type", `{"version":9,"workstream_defaults":{"review":{"trust":false}}}`, "workstream_defaults.review.trust: incorrect JSON type"},
 		{"hold ask duration type", `{"version":9,"workstreams":[{"review":{"hold_ask_after":0}}]}`, "workstreams.0.review.hold_ask_after: incorrect JSON type"},
 		{"duplicates", `{"version":9,"teams":[],"Teams":[]}`, "teams: invalid configuration"},
+		{"link template UTF-8", checkFixture(`"workstreams":[{"name":"default","dispatch":[{"name":"build","runner":"runner","command":["true"],"link_template":"https://example.com/` + "\xff" + `/{task}"}]}]`), "workstreams.0.dispatch.0.link_template: invalid configuration: link_template must be valid UTF-8"},
 		{"utf8 footer", "{\"version\":9,\"workstreams\":[{\"review\":{\"reply_footer\":\"\xff\"}}]}", "workstreams.0.review.reply_footer: invalid configuration"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

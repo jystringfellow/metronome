@@ -87,7 +87,7 @@ func (a *app) reportPlanFailure(ctx context.Context, runID string, err error) {
 	if len(note) > 500 {
 		note = strings.ToValidUTF8(note[:500], "")
 	}
-	_ = a.client.Post(ctx, "/v1/runs/"+runID+"/heartbeat", "", api.ReportRequest{Note: note}, nil)
+	_ = a.client.Post(ctx, "/v1/runs/"+escapePathSegment(runID)+"/heartbeat", "", api.ReportRequest{Note: note}, nil)
 }
 
 func (a *app) preservePlan(b brief, runner, path string) {
@@ -129,13 +129,13 @@ func (a *app) copyPlan(path string) string {
 	return file.Name()
 }
 
-func (a *app) claimWork(ctx context.Context, stage, runner, slice, ws, item string, assigned bool) (brief, error) {
+func (a *app) claimWork(ctx context.Context, stage, runner, slice, ws, item string, assigned bool, githubLogin ...string) (brief, error) {
 	switch stage {
 	case "execute":
 		if item != "" {
 			return brief{}, usagef("--item requires --stage plan or release")
 		}
-		return a.claim(ctx, runner, slice, ws, assigned)
+		return a.claim(ctx, runner, slice, ws, assigned, githubLogin...)
 	case "plan":
 		if slice != "" {
 			return brief{}, usagef("--slice cannot be used with --stage plan")
@@ -169,7 +169,7 @@ func (a *app) claimWork(ctx context.Context, stage, runner, slice, ws, item stri
 	if err != nil {
 		return b, unread(err)
 	}
-	if err := a.client.Get(ctx, "/v1/runs/"+claim.RunID+"/plan-history", &p.History); err != nil {
+	if err := a.client.Get(ctx, "/v1/runs/"+escapePathSegment(claim.RunID)+"/plan-history", &p.History); err != nil {
 		return b, unread(err)
 	}
 	b.Brief = b.WithPlan(p)

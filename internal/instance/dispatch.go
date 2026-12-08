@@ -3,13 +3,16 @@ package instance
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type Dispatcher struct {
-	LinkTemplate string `json:"link_template,omitempty"`
+	LinkTemplate string  `json:"link_template,omitempty"`
+	GitHubLogin  *string `json:"-"`
 	Schedule
 	Name        string   `json:"name"`
 	Runner      string   `json:"runner"`
@@ -42,12 +45,33 @@ func NewDispatcher(spec flow.DispatcherSpec, cmd RegisteredCommand) Dispatcher {
 func (dispatcher *Dispatcher) UnmarshalJSON(data []byte) error {
 	type wire Dispatcher
 	*dispatcher = DefaultDispatcher()
+	value := struct {
+		*wire
+		LinkTemplate json.RawMessage `json:"link_template"`
+	}{wire: (*wire)(dispatcher)}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	return decoder.Decode((*wire)(dispatcher))
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	if !utf8.Valid(value.LinkTemplate) {
+		return fmt.Errorf("link_template must be valid UTF-8")
+	}
+	if value.LinkTemplate != nil {
+		return json.Unmarshal(value.LinkTemplate, &dispatcher.LinkTemplate)
+	}
+	return nil
 }
 
 func (dispatcher Dispatcher) Validate() error {
+	if dispatcher.GitHubLogin != nil {
+		if dispatcher.Stage != "execute" {
+			return fmt.Errorf("github_login requires stage execute")
+		}
+		if _, err := flow.NormalizeGitHubLogin(*dispatcher.GitHubLogin); err != nil {
+			return err
+		}
+	}
 	issues := &validation.Issues{}
 	dispatcher.check(issues)
 	return issues.First()
