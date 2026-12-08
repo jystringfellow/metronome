@@ -42,7 +42,7 @@ func (p Poller) observeReviewHold(ctx context.Context, sl flow.Slice, snap *Snap
 	read.pinHold(current)
 	p.readActivity(ctx, snap, read, readFull)
 	owner := board.ItemOwner(current.ItemID)
-	verdict, err := ReviewSettled(settings, current, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
+	verdict, err := ReviewEntrySettled(settings, current, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
 	p.reportHoldScanError(current, snap, read, err, res)
 	if verdict.Readiness != ReadinessReady {
 		p.recordReviewBlocker(ctx, current, owner, snap, settings, read, verdict, res)
@@ -63,12 +63,15 @@ func (p Poller) recordReviewBlocker(ctx context.Context, sl flow.Slice, owner st
 	kind, reason := flow.ReviewHoldUnknown, verdict.Reason
 	var threads []flow.HeldThread
 	var activityHead string
-	if reason == flow.ReviewThreadsReason || reason == flow.ReviewPendingReason {
+	if flow.IsReviewThreadsReason(reason) || reason == flow.ReviewPendingReason {
 		var err error
 		threads, err = UnansweredThreads(settings, sl, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
 		if err != nil {
 			p.reportHoldScanError(sl, snap, read, err, res)
 			reason = "review permission unavailable"
+			if errors.Is(err, errThreadTimestamp) {
+				reason = "review activity incomplete"
+			}
 		} else {
 			activityHead = read.Activity.HeadSHA
 			kind = flow.ReviewHoldThreads

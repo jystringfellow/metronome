@@ -98,7 +98,7 @@ func (source *holdHealthSource) Activity(context.Context, string, int) (*github.
 		return nil, source.err
 	}
 	return &github.Activity{HeadSHA: "head-a", Viewer: "example[bot]", Visibility: "PRIVATE", Threads: []github.Thread{
-		{ID: "T1", Comments: []github.Comment{{ID: "C1", Author: github.Author{Login: "sam", Person: true}, Body: "Add a test"}}},
+		{ID: "T1", Comments: []github.Comment{{ID: "C1", Author: github.Author{Login: "sam", Person: true}, Body: "Add a test", CreatedAt: time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)}}},
 	}}, nil
 }
 
@@ -247,5 +247,49 @@ func TestPollHealthReportsRequiredChecksUnavailable(t *testing.T) {
 				t.Fatal(got)
 			}
 		})
+	}
+}
+
+func TestReviewHoldStatusAndBoardGuidance(t *testing.T) {
+	for _, command := range []string{"/metronome fix", "/example rework", ""} {
+		for _, postCommand := range []bool{false, true} {
+			threads := []flow.HeldThread{{ID: "T2", Path: "remaining.go", Line: 27, URL: "https://example.com/T2"}}
+			reason := flow.ReviewThreadsReason
+			if postCommand {
+				reason = flow.ReviewThreadsAfterCommandReason(threads)
+			}
+			board := api.Board{Workstreams: []flow.WorkstreamView{{Name: "default", Review: flow.ReviewSettings{Command: command}}}, Items: []flow.Item{{ID: "I1", Workstream: "default", Status: flow.ItemExecuting}}, Slices: []flow.Slice{{ID: "I1.1", ItemID: "I1", Workstream: "default", Status: flow.SlicePROpen, ReviewHold: &flow.ReviewHold{Kind: flow.ReviewHoldThreads, Reason: reason, Threads: threads, ThreadsCurrent: true}}}}
+			client := &api.Client{BaseURL: "http://example.com", HTTP: api.LocalHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/board" {
+					_ = json.NewEncoder(w).Encode(board)
+				} else if r.URL.Path == "/v1/events" {
+					_ = json.NewEncoder(w).Encode([]flow.Event{})
+				} else {
+					t.Errorf("unexpected %s", r.URL.Path)
+				}
+			}))}
+			for _, target := range []string{"I1", "I1.1", "board"} {
+				var out bytes.Buffer
+				app := &app{client: client, out: &out, now: time.Now}
+				var err error
+				if target == "board" {
+					err = app.board(t.Context(), nil)
+				} else {
+					err = app.status(t.Context(), []string{target})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				text := out.String()
+				for _, want := range []string{"I1.1: review held: " + reason, "remaining.go:27", "https://example.com/T2", flow.ReviewHoldReleaseHint(command)} {
+					if !strings.Contains(text, want) {
+						t.Fatalf("%s missing %q in %s", target, want, text)
+					}
+				}
+				if strings.Contains(text, "or post ") != (command != "") {
+					t.Fatal(text)
+				}
+			}
+		}
 	}
 }

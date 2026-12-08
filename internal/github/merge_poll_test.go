@@ -1877,13 +1877,13 @@ func TestPollConflictClearPreservesAndCapturesCommands(t *testing.T) {
 	}
 	tracking := sl.CommandTracking
 	test.reviews.activity.Conversation = append(test.reviews.activity.Conversation, test.comment("B", "sam", "Address B"))
-	test.poll("review-command")
+	test.poll("review-command", "ready-for-review", "review-rework")
 	sl = slice(t, test.engine)
 	if len(sl.ReviewCommands) != 2 || sl.CommandTracking.Since != tracking.Since || !sl.ReworkCycle {
 		t.Fatal(sl)
 	}
 	test.reviews.activity.Threads[0].Resolved = true
-	test.poll("ready-for-review", "review-rework")
+	test.poll()
 	if sl = slice(t, test.engine); sl.ReworkReason != flow.ResumeReviewCommand || len(sl.ReviewCommands) != 2 {
 		t.Fatal(sl)
 	}
@@ -1949,5 +1949,35 @@ func TestPollUnknownConflictStillCapturesCommands(t *testing.T) {
 	sl := slice(t, test.engine)
 	if sl.Status != flow.SliceQueued || sl.PR.HeadSHA != "head-a" || len(sl.ReviewCommands) != 1 || !sl.ReworkCycle {
 		t.Fatal(sl)
+	}
+}
+
+func TestPollTopLevelFixDoesNotExemptMergeThreads(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprint(existing), func(t *testing.T) {
+			eng, client, snap, _ := pollingApprovedSlice(t)
+			snap.Mergeable, snap.MergeState = "MERGEABLE", "CLEAN"
+			reviews := settledReviews(snap)
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+			if existing {
+				wantRecorded(t, pollMerge(t, poller), "merge-ready")
+			}
+			opener := github.Comment{ID: "open", Body: "Please fix", CreatedAt: eng.Now(), Author: github.Author{Login: "sam", Person: true}}
+			command := opener
+			command.ID = "fix"
+			command.Body = "/metronome fix"
+			command.CreatedAt = opener.CreatedAt.Add(time.Second)
+			reviews.activity.Threads = []github.Thread{{ID: "T1", Comments: []github.Comment{opener}}}
+			reviews.activity.Conversation = []github.Comment{command}
+			out := pollMerge(t, poller)
+			if existing {
+				wantRecorded(t, out, "merge-ready")
+			} else {
+				wantRecorded(t, out)
+			}
+			if sl := slice(t, eng); sl.MergeAsk != nil || sl.Status != flow.SliceApproved {
+				t.Fatal(sl)
+			}
+		})
 	}
 }

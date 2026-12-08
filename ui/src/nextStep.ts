@@ -105,7 +105,7 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
   if (review) {
     const hold = review.review_hold;
     if (hold) {
-      const text = hold.kind === 'threads' && hold.threads_current ? `Waiting on replies to ${hold.threads?.length ?? 0} review thread(s).` :
+      const text = hold.kind === 'threads' && hold.threads_current ? `${hold.reason}. ${reviewHoldReleaseHint(workstream?.review?.command)}` :
         hold.kind === 'pending' ? 'Waiting for pending review replies to be posted.' : `Waiting for complete review evidence: ${hold.reason}.`;
       return ['', text, '', review.pr];
     }
@@ -124,4 +124,8 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
   if (droppedWait) return ['', `${droppedWait.id} waits on ${droppedWait.waits_on?.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}; a person must decide how to change the plan.`];
   if (!active(item) || item.status === 'shelved') return ['', `This item is ${item.status}.`];
   return ['', 'Waiting for the remaining dependencies or stage capacity.'];
+}
+
+export function reviewHoldReleaseHint(command?: string) {
+  return `Reply to or resolve each unanswered review thread on GitHub${command ? `, or post ${command} on the PR` : ''}.`;
 }

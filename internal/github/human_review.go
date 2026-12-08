@@ -97,7 +97,11 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 }
 
 func reviewVerdict(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, activity *Activity, now time.Time, canWrite func(string) (bool, error), items ...flow.Item) (*Action, []string, []SkippedCommand, error) {
-	action, notes, skipped, err := ReviewTrigger(sl, settings, activity, snap, now, canWrite)
+	owner := ""
+	if len(items) > 0 {
+		owner = items[0].Owner
+	}
+	action, notes, skipped, err := reviewTrigger(sl, settings, activity, snap, now, canWrite, owner)
 	if action != nil || err != nil {
 		return action, notes, skipped, err
 	}

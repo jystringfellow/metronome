@@ -164,7 +164,7 @@ func (a *app) status(ctx context.Context, args []string) error {
 	}
 	writeSync := func(sl flow.Slice) {
 		if sl.ReviewHold != nil {
-			fmt.Fprintln(&text, a.redact(reviewHoldLine(sl.ID, sl.ReviewHold)))
+			fmt.Fprintln(&text, a.redact(reviewHoldLine(sl.ID, sl.ReviewHold, reviewHoldCommand(board, sl.Workstream))))
 		}
 		if sl.MergeAsk != nil {
 			fmt.Fprintf(&text, "merge ask %s: raised revision %d, current %d; out of date: %t\n", sl.MergeAsk.ID, sl.MergeAsk.CriteriaRevision, sl.MergeAsk.CurrentCriteriaRevision, sl.MergeAsk.CriteriaOutOfDate)
@@ -220,4 +220,13 @@ func writeCriteriaMetadata(text *strings.Builder, m flow.CriteriaMetadata) {
 	if m.CriteriaRevisedBy != "" {
 		fmt.Fprintf(text, "revised by %s: %s\n", sourceMetadata(m.CriteriaRevisedBy), sourceMetadata(m.CriteriaRevisedReason))
 	}
+}
+
+func reviewHoldCommand(board api.Board, workstream string) string {
+	for _, ws := range board.Workstreams {
+		if ws.Name == workstream {
+			return ws.Review.Command
+		}
+	}
+	return ""
 }

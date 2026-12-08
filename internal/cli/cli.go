@@ -1171,7 +1171,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 				reviewNotes = append(reviewNotes, reviewReadLine(sl.ID, note))
 			}
 			if hold := sl.ReviewHold; hold != nil {
-				reviewNotes = append(reviewNotes, reviewHoldLine(sl.ID, hold))
+				reviewNotes = append(reviewNotes, reviewHoldLine(sl.ID, hold, ws.Review.Command))
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sl.ID, sliceStatus(sl, incomplete), slots(sl), dash(sl.RunID), pr, sl.Title)
 		}
@@ -1192,7 +1192,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 	return tw.Flush()
 }
 
-func reviewHoldLine(id string, hold *flow.ReviewHold) string {
+func reviewHoldLine(id string, hold *flow.ReviewHold, commands ...string) string {
 	var text strings.Builder
 	fmt.Fprintf(&text, "%s: review held: %s (%d threads)", id, sourceMetadata(hold.Reason), len(hold.Threads))
 	if len(hold.Threads) > 0 && !hold.ThreadsCurrent {
@@ -1211,7 +1211,11 @@ func reviewHoldLine(id string, hold *flow.ReviewHold) string {
 		}
 	}
 	if hold.Kind == flow.ReviewHoldThreads {
-		text.WriteString("\n  Reply to or resolve each unanswered review thread on GitHub.")
+		command := ""
+		if len(commands) > 0 {
+			command = commands[0]
+		}
+		text.WriteString("\n  " + sourceMetadata(flow.ReviewHoldReleaseHint(command)))
 	}
 	return text.String()
 }

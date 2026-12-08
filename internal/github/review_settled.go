@@ -1,10 +1,15 @@
 package github
 
 import (
+	"errors"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+var errThreadTimestamp = errors.New("review thread comment timestamp unavailable")
 
 func ReviewActivityComplete(snap *Snapshot, read *ActivityRead) (HumanReviewResult, error) {
 	switch {
@@ -29,6 +34,16 @@ func ReviewActivityComplete(snap *Snapshot, read *ActivityRead) (HumanReviewResu
 }
 
 func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, owner string, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) (HumanReviewResult, error) {
+	return reviewSettled(settings, sl, owner, snap, read, canWrite, false)
+}
+
+// ReviewEntrySettled allows pending top-level command rework to answer older threads.
+// Merge readiness must continue to use ReviewSettled.
+func ReviewEntrySettled(settings flow.ReviewSettings, sl flow.Slice, owner string, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) (HumanReviewResult, error) {
+	return reviewSettled(settings, sl, owner, snap, read, canWrite, true)
+}
+
+func reviewSettled(settings flow.ReviewSettings, sl flow.Slice, owner string, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error), allowTopLevelFix bool) (HumanReviewResult, error) {
 	if complete, err := ReviewActivityComplete(snap, read); complete.Readiness != ReadinessReady {
 		return complete, err
 	}
@@ -40,27 +55,62 @@ func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, owner string, sn
 			return reviewNotReady(flow.ReviewPendingReason), nil
 		}
 	}
+	var command time.Time
+	var checked bool
+	var remaining []flow.HeldThread
 	for _, thread := range read.Activity.Threads {
 		opener, err := unansweredOpener(thread, settings, sl, owner, snap, read.Activity, canWrite)
 		if err != nil {
+			if errors.Is(err, errThreadTimestamp) {
+				return unknown("review activity incomplete"), err
+			}
 			return unknown("review permission unavailable"), err
 		}
 		if opener != nil {
-			return reviewNotReady(flow.ReviewThreadsReason), nil
+			if !allowTopLevelFix {
+				return reviewNotReady(flow.ReviewThreadsReason), nil
+			}
+			if !checked {
+				command, err = latestTopLevelFixCommand(settings, sl, snap, read.Activity, canWrite)
+				if err != nil {
+					return unknown("review permission unavailable"), err
+				}
+				checked = true
+			}
+			if command.IsZero() {
+				return reviewNotReady(flow.ReviewThreadsReason), nil
+			}
+			if !threadCovered(thread, command) {
+				remaining = append(remaining, heldThread(thread, opener))
+			}
 		}
+	}
+	if len(remaining) > 0 {
+		return reviewNotReady(flow.ReviewThreadsAfterCommandReason(remaining)), nil
 	}
 	return HumanReviewResult{Readiness: ReadinessReady, Reason: "review activity settled"}, nil
 }
 
 func UnansweredThreads(settings flow.ReviewSettings, sl flow.Slice, owner string, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) ([]flow.HeldThread, error) {
 	var threads []flow.HeldThread
+	var command time.Time
+	var checked bool
 	for _, thread := range read.Activity.Threads {
 		opener, err := unansweredOpener(thread, settings, sl, owner, snap, read.Activity, canWrite)
 		if err != nil {
 			return nil, err
 		}
 		if opener != nil {
-			threads = append(threads, flow.HeldThread{ID: thread.ID, URL: opener.URL, Path: thread.Path, Line: thread.Line})
+			if !checked {
+				command, err = latestTopLevelFixCommand(settings, sl, snap, read.Activity, canWrite)
+				if err != nil {
+					return nil, err
+				}
+				checked = true
+			}
+			if !threadCovered(thread, command) {
+				threads = append(threads, heldThread(thread, opener))
+			}
 		}
 	}
 	return threads, nil
@@ -79,6 +129,13 @@ func unansweredOpener(thread Thread, settings flow.ReviewSettings, sl flow.Slice
 		login := strings.ToLower(author.Login)
 		return author.Person && !author.Bot && login != "" && login != "ghost" &&
 			!strings.HasSuffix(login, "[bot]") && strings.EqualFold(login, owner)
+	}
+	// Missing times cannot establish the opener or whether a later reply answers it.
+	// Validate before ordering or trust checks so an untrusted reply cannot hide it.
+	for _, comment := range thread.Comments {
+		if comment.CreatedAt.IsZero() {
+			return nil, errThreadTimestamp
+		}
 	}
 	first := thread.Comments[0].CreatedAt
 	for _, comment := range thread.Comments {
@@ -138,4 +195,75 @@ func holdsFixCommand(thread Thread, settings flow.ReviewSettings, sl flow.Slice,
 		}
 	}
 	return false, nil
+}
+
+func heldThread(thread Thread, opener *Comment) flow.HeldThread {
+	return flow.HeldThread{ID: thread.ID, URL: opener.URL, Path: thread.Path, Line: thread.Line}
+}
+
+func threadCovered(thread Thread, command time.Time) bool {
+	if command.IsZero() || len(thread.Comments) == 0 {
+		return false
+	}
+	for _, comment := range thread.Comments {
+		if comment.CreatedAt.IsZero() || !comment.CreatedAt.Before(command) {
+			return false
+		}
+	}
+	return true
+}
+
+func latestTopLevelFixCommand(settings flow.ReviewSettings, sl flow.Slice, snap *Snapshot, activity *Activity, canWrite func(string) (bool, error)) (time.Time, error) {
+	if settings.Command == "" {
+		return time.Time{}, nil
+	}
+	var latest time.Time
+	excluded := map[string]bool{}
+	for _, command := range sl.ReviewCommands {
+		if command.Repo != snap.Repo || command.Number != snap.Number {
+			continue
+		}
+		excluded[command.CommandID] = true
+		if command.CarriedBy != "" {
+			excluded[command.EntryID] = true
+			continue
+		}
+		// Capture established eligibility. Pending records survive later lifecycle floors.
+		if (command.Kind == "conversation" || command.Kind == "review") &&
+			!slices.Contains(sl.ReviewHandled, command.CommandID) && !slices.Contains(sl.ReviewHandled, command.EntryID) &&
+			!reviewAlreadyActedOn(sl, command.CommandID) && command.CreatedAt.After(latest) {
+			latest = command.CreatedAt
+		}
+	}
+	floor := sl.ReworkAt
+	if sl.MatchesPR(snap.Repo, snap.Number) {
+		_, floor, _ = reviewTriggerFloor(sl)
+	}
+	consider := func(comment Comment) error {
+		matched, _ := commandBody(comment.Body, settings.Command)
+		if !matched || excluded[comment.ID] || slices.Contains(sl.ReviewHandled, comment.ID) ||
+			reviewAlreadyActedOn(sl, comment.ID) || (sl.CommandTracking != nil && slices.Contains(sl.CommandTracking.Seen, comment.ID)) ||
+			!comment.CreatedAt.After(sl.ReworkAt) || !comment.CreatedAt.After(floor) {
+			return nil
+		}
+		counted, err := Counted(comment, settings, sl, activity, canWrite)
+		if err != nil {
+			return err
+		}
+		if counted && comment.CreatedAt.After(latest) {
+			latest = comment.CreatedAt
+		}
+		return nil
+	}
+	for _, comment := range activity.Conversation {
+		if err := consider(comment); err != nil {
+			return time.Time{}, err
+		}
+	}
+	for _, review := range activity.ReviewBodies {
+		if err := consider(review.Comment); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return latest, nil
 }

@@ -1344,7 +1344,7 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
 		for _, test := range []struct{ kind, tool, actor, reason string }{
 			{"review", "answer_ask", "pat", "review the PR on GitHub — it closes by itself"},
-			{"reply", "answer_ask", "pat", flow.ReplyAskRefusal},
+			{"reply", "answer_ask", "pat", flow.ReplyAskRefusal("/metronome fix")},
 			{"approve_plan", "answer_ask", "pat", "use approve_plan or send_back_plan"},
 			{"merge_pr", "answer_ask", "pat", "use merge_pr"},
 			{"sign_off_release", "answer_ask", "pat", "use sign_off_release"},
@@ -1404,7 +1404,7 @@ func TestReplyAskInboxAndCLIAnswer(t *testing.T) {
 		}
 	}
 	before := scenario.engine.LastSeq()
-	if output, code := env.run("pat", "answer", scenario.target, "done"); code != 1 || !strings.Contains(output, flow.ReplyAskRefusal) || scenario.engine.LastSeq() != before {
+	if output, code := env.run("pat", "answer", scenario.target, "done"); code != 1 || !strings.Contains(output, flow.ReplyAskRefusal("/metronome fix")) || scenario.engine.LastSeq() != before {
 		t.Fatal(output, code)
 	}
 	if output := env.ok("operator", "workstream", "set", "default", "--hold-ask-after", "0"); !strings.Contains(output, `"answer":"hold asks turned off"`) {

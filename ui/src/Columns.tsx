@@ -5,7 +5,7 @@ import { criteriaAskRevisions } from './criteria';
 import { useNow } from './clock';
 import { capacity, capacityState, duration, leaseState, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
-import { mergeHoldText, proposalText } from './nextStep';
+import { mergeHoldText, proposalText, reviewHoldReleaseHint } from './nextStep';
 import { BoardLink, Navigation } from './Rail';
 import { boardURL } from './route';
 import type { Selection } from './route';
@@ -93,8 +93,9 @@ export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; l
     </Typography>}
     {reviewRead && <Typography variant="body2" color="text.secondary" data-review-read>{reviewReadLine(reviewRead)}</Typography>}
     {hold && <Typography variant="body2" color="text.secondary" data-review-hold>
-      review held: {hold.reason}{!dialog && !!hold.threads?.length &&
+      review held: {hold.reason}{!dialog && !hold.reason.startsWith('review threads still unanswered after fix command: ') && !!hold.threads?.length &&
         ` · ${hold.threads_current ? '' : 'stale: '}${hold.threads.map(threadLocation).join(', ')}`}
+      {hold.kind === 'threads' && <> · {reviewHoldReleaseHint(lookup.workstreams.get(slice.workstream ?? 'default')?.review?.command)}</>}
     </Typography>}
     {slice.amend_hold && <Typography variant="body2" color="text.secondary">Held for a plan amend</Typography>}
     {!!slice.waits_on?.length && <Typography variant="body2" color="text.secondary">

@@ -287,12 +287,181 @@ func TestReviewSettledDoesNotTrustRequiredAIReviewer(t *testing.T) {
 	settings.RequiredAIReviewers = []string{"checker"}
 	snap := &Snapshot{State: PROpen, HeadSHA: "head", HeadChecks: ChecksSuccess}
 	read := &ActivityRead{Activity: &Activity{Viewer: "example[bot]", HeadSHA: snap.HeadSHA,
-		Threads: []Thread{{Comments: []Comment{{Author: Author{Login: "Checker[bot]", Bot: true}}}}}}}
+		Threads: []Thread{{Comments: []Comment{{Author: Author{Login: "Checker[bot]", Bot: true}, CreatedAt: time.Unix(1, 0)}}}}}}
 	settled, err := ReviewSettled(settings, flow.Slice{}, "", snap, read, nil)
 	if err != nil || settled.Readiness != ReadinessReady {
 		t.Fatal(settled, err)
 	}
 	if human := HumanReviewReadiness(settings, flow.DefaultMergeSettings(), snap, read); human.Readiness != ReadinessNotReady || human.Reason != "a required reviewer's thread is unresolved" {
 		t.Fatal(human)
+	}
+}
+
+func TestTopLevelFixReviewEntryCoverage(t *testing.T) {
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, kind := range []string{"conversation", "review"} {
+		for _, recorded := range []bool{false, true} {
+			for _, scenario := range []string{"covered", "equal", "later", "zero opener timestamp", "zero reply timestamp", "zero untrusted reply timestamp", "untrusted reply", "trusted non-answering reply", "author command", "untrusted command", "disabled", "carried", "handled", "seen", "rework", "cutoff", "acted review", "pending", "incomplete", "permission"} {
+				t.Run(kind+"/"+scenario+map[bool]string{true: "/recorded", false: "/live"}[recorded], func(t *testing.T) {
+					settings := flow.DefaultReviewSettings()
+					settings.Trust, settings.Logins = "logins", []string{"sam", "pat"}
+					snap := &Snapshot{Repo: "acme/app", Number: 7, State: PROpen, HeadSHA: "head"}
+					sl := flow.Slice{ID: "I1.1", PR: &flow.PR{Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA, HeadSeenAt: at.Add(-time.Hour)}}
+					opener := Comment{ID: "open", URL: "https://example.com/thread", Body: "earliest feedback", Author: Author{Login: "sam", Person: true}, CreatedAt: at}
+					command := Comment{ID: "fix", Body: "/metronome fix", Author: Author{Login: "sam", Person: true}, CreatedAt: at.Add(time.Minute)}
+					activity := &Activity{HeadSHA: "head", Viewer: "viewer", Author: Author{Login: "pat", Person: true}, Threads: []Thread{{ID: "T1", Path: "app.go", Line: 12, Comments: []Comment{opener}}}}
+					read := &ActivityRead{Activity: activity, stage: readFull}
+					var canWrite func(string) (bool, error)
+					covered := true
+					switch scenario {
+					case "equal":
+						activity.Threads[0].Comments[0].CreatedAt = command.CreatedAt
+						covered = false
+					case "later":
+						activity.Threads[0].Comments[0].CreatedAt = command.CreatedAt.Add(time.Second)
+						covered = false
+					case "zero opener timestamp":
+						activity.Threads[0].Comments[0].CreatedAt = time.Time{}
+						covered = false
+					case "zero reply timestamp", "zero untrusted reply timestamp":
+						reply := opener
+						reply.ID, reply.CreatedAt = "missing-time", time.Time{}
+						if scenario == "zero untrusted reply timestamp" {
+							reply.Author.Login = "outsider"
+						}
+						activity.Threads[0].Comments = append(activity.Threads[0].Comments, reply)
+						covered = false
+					case "untrusted reply", "trusted non-answering reply":
+						reply := opener
+						reply.ID = "reply"
+						if scenario == "untrusted reply" {
+							reply.Author.Login = "outsider"
+						}
+						reply.CreatedAt = command.CreatedAt.Add(time.Second)
+						activity.Threads[0].Comments = append([]Comment{reply}, opener)
+						covered = false
+					case "author command":
+						command.Author.Login = "pat"
+					case "untrusted command":
+						command.Author.Login = "outsider"
+						covered = false
+					case "disabled":
+						settings.Command = ""
+						covered = false
+					case "carried", "handled", "seen", "rework", "cutoff", "acted review":
+						covered = false
+					case "pending":
+						sl.PendingReplies = []flow.PendingReplies{{Repo: snap.Repo, Number: 7, Head: "head"}}
+						covered = false
+					case "incomplete":
+						read.Truncated = true
+						covered = false
+					case "permission":
+						settings.Trust = "auto"
+						canWrite = func(login string) (bool, error) {
+							if login == "command-author" {
+								return false, errors.New("unavailable")
+							}
+							return true, nil
+						}
+						command.Author.Login = "command-author"
+						covered = false
+					}
+					if kind == "conversation" {
+						activity.Conversation = []Comment{command}
+					} else {
+						activity.ReviewBodies = []ReviewBody{{Comment: command}}
+					}
+					if recorded || scenario == "carried" {
+						// Recorded commands have already passed trust at capture time.
+						if scenario == "untrusted command" || scenario == "permission" {
+							return
+						}
+						sl.ReviewCommands = []flow.RecordedCommand{{HistoryCommand: flow.HistoryCommand{CommandID: "fix", EntryID: "fix", Kind: kind, CreatedAt: command.CreatedAt}, Repo: snap.Repo, Number: 7}}
+						if scenario == "carried" {
+							sl.ReviewCommands[0].CarriedBy = "R1"
+						}
+					}
+					switch scenario {
+					case "handled":
+						sl.ReviewHandled = []string{"fix"}
+					case "seen":
+						sl.CommandTracking = &flow.CommandTracking{Seen: []string{"fix"}}
+						covered = recorded
+					case "rework":
+						sl.ReworkAt = command.CreatedAt
+						covered = recorded
+					case "cutoff":
+						sl.PR.HeadSeenAt = command.CreatedAt
+						covered = recorded
+					case "acted review":
+						sl.ReviewRequestIDs = []string{"github:I1.1:acme/app#7:review:fix/1"}
+					}
+					got, err := ReviewEntrySettled(settings, sl, "", snap, read, canWrite)
+					missingTime := scenario == "zero opener timestamp" || scenario == "zero reply timestamp" || scenario == "zero untrusted reply timestamp"
+					if (got.Readiness == ReadinessReady) != covered || (err != nil) != (scenario == "permission" || missingTime) {
+						t.Fatalf("coverage=%t got=%+v err=%v", covered, got, err)
+					}
+					if missingTime {
+						threads, threadErr := UnansweredThreads(settings, sl, "", snap, read, canWrite)
+						strict, strictErr := ReviewSettled(settings, sl, "", snap, read, canWrite)
+						if got.Readiness != ReadinessUnknown || !errors.Is(err, errThreadTimestamp) || threads != nil || !errors.Is(threadErr, errThreadTimestamp) || strict.Readiness != ReadinessUnknown || !errors.Is(strictErr, errThreadTimestamp) {
+							t.Fatal(got, strict, threads, err, strictErr, threadErr)
+						}
+					}
+					if scenario == "pending" && got.Reason != flow.ReviewPendingReason {
+						t.Fatal(got)
+					}
+					if scenario == "covered" {
+						strict, err := ReviewSettled(settings, sl, "", snap, read, canWrite)
+						if err != nil || strict.Readiness != ReadinessNotReady || strict.Reason != flow.ReviewThreadsReason {
+							t.Fatal(strict, err)
+						}
+					}
+					if scenario == "equal" || scenario == "later" || scenario == "untrusted reply" || scenario == "trusted non-answering reply" {
+						threads, err := UnansweredThreads(settings, sl, "", snap, read, canWrite)
+						if err != nil || len(threads) != 1 || got.Reason != flow.ReviewThreadsAfterCommandReason(threads) {
+							t.Fatal(got, threads, err)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestReviewEntryCoverageIsLazyAndFailsClosed(t *testing.T) {
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	snap := &Snapshot{Repo: "acme/app", Number: 7, State: PROpen, HeadSHA: "head"}
+	settings := flow.DefaultReviewSettings()
+	opener := Comment{ID: "open", Author: Author{Login: "sam", Person: true}, CreatedAt: at}
+	activity := &Activity{HeadSHA: "head", Viewer: "viewer", Threads: []Thread{{ID: "first", Path: "first.go", Comments: []Comment{opener}}}, Conversation: []Comment{{ID: "unrelated", Body: "ordinary note", Author: Author{Login: "unknown", Person: true}, CreatedAt: at.Add(time.Minute)}}}
+	read := &ActivityRead{Activity: activity, stage: readFull}
+	permission := func(login string) (bool, error) {
+		if login == "unknown" {
+			return false, errors.New("permission unavailable")
+		}
+		return true, nil
+	}
+	got, err := ReviewEntrySettled(settings, flow.Slice{}, "", snap, read, permission)
+	if err != nil || got.Reason != flow.ReviewThreadsReason {
+		t.Fatal(got, err)
+	}
+	// A later permission failure is irrelevant without active top-level coverage.
+	later := opener
+	later.Author.Login = "unknown"
+	activity.Threads = append(activity.Threads, Thread{ID: "second", Comments: []Comment{later}})
+	got, err = ReviewEntrySettled(settings, flow.Slice{}, "", snap, read, permission)
+	if err != nil || got.Reason != flow.ReviewThreadsReason {
+		t.Fatal(got, err)
+	}
+	command := activity.Conversation[0]
+	command.ID = "fix"
+	command.Author.Login = "sam"
+	command.Body = "/metronome fix"
+	activity.Conversation = append(activity.Conversation, command)
+	got, err = ReviewEntrySettled(settings, flow.Slice{}, "", snap, read, permission)
+	if err == nil || got.Readiness != ReadinessUnknown {
+		t.Fatal(got, err)
 	}
 }
