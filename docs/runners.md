@@ -562,6 +562,10 @@ All slices of the item must be approved or merged. An item on the release path m
 items approved under `--release-claim-tiers none` need no slot.
 A PR GitHub reports as blocked is not ready.
 
+The poller also requires a known GitHub review decision of `APPROVED` or an explicitly empty
+decision before recording approval or declaring merge readiness. A delegate approval does not
+substitute for GitHub's required reviews.
+
 Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
 none are named), there must be an approval on the current head and no Request changes verdict. A later
 Request changes verdict or dismissal of the last current-head approval closes the ask without withdrawing

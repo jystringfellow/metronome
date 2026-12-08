@@ -413,6 +413,10 @@ func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green 
 	if held {
 		return
 	}
+	if snap.ReviewDecisionUnknown || (snap.ReviewDecision != "" && snap.ReviewDecision != "APPROVED") {
+		note("waiting for GitHub review approval")
+		return
+	}
 	var selected *api.GitHubRequest
 	selectedFact, best := "", -1
 	for _, r := range latest {

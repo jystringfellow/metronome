@@ -1831,6 +1831,10 @@ On non-auto or unconfirmed tiers a listed identity can approve only as a verifie
 passing `CanApprove`. With both policy lists unset, polling makes no additional permission calls
 and preserves today's manual approval and merge asks. Old approval events replay as unverified.
 
+For poller approval recording and merge readiness, the PR snapshot must also report a known GitHub
+review decision: `APPROVED` or an explicitly empty decision. A missing decision cannot authorize
+either action. Delegate eligibility does not replace the GitHub decision requirement.
+
 `merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
 skips the merge click once automated execution is available. All existing gates remain: green checks,
 complete settled reviews, no blocking findings, every PR of the item approved, and GitHub branch rules.
