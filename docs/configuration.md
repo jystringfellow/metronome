@@ -447,8 +447,8 @@ for chart checks and image upgrades.
   skips the merge click once automated execution arrives. Unset settings preserve current manual
   `AskMerge` behavior on all tiers, including tier 0, distinct from SPEC §6's tier-0 design.
   Approval lookup outages are retryable and record no events at hold start or veto override.
-  A missing approval verifier counts as a denial: holds fall back to a manual merge ask, veto overrides
-  are refused and kept human approvals return to review without restoring approval.
+  A missing approval verifier also returns a retryable error: existing holds, vetoes and kept human
+  approvals remain unchanged until verification is available.
   Recording a PR merge clears its veto. Archived workstreams refuse explicit veto clear.
   Board Veto controls require the signed-in item owner, item/slice approver or workstream owner;
   veto reasons accompany the actual next step, and merged slices show no active hold or veto.

@@ -188,7 +188,8 @@ explicit authorized clear or a live verified write-access human approval. There 
 write controls. A verified human override clears the veto but keeps that head manual, even if auto
 tiers remain enabled. Recording the PR merge also clears its veto. The board shows the reason
 alongside the real next step, and offers Veto only to signed-in item owners, item/slice approvers
-and workstream owners. Settled activity still gates merge readiness.
+and workstream owners. Settled activity still gates merge readiness. If approval verification is
+unavailable, including a missing verifier, the tracker retries without changing the hold or veto.
 
 Interim expiry closes the hold into a manual merge ask; no GitHub merge write
 occurs until Slice 3.

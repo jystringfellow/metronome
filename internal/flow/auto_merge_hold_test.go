@@ -164,7 +164,7 @@ func approvedHoldSiblings(t *testing.T, mode string, verifier flow.ApprovalVerif
 }
 
 func TestAutoMergeHoldEligibility(t *testing.T) {
-	for _, test := range []string{"human", "siblings", "no verifier", "unverified kind", "non auto tier", "adopted unconfirmed", "manual head", "veto", "sibling unverified", "multiple repos", "merged foreign sibling", "delegate removed", "checks blocked"} {
+	for _, test := range []string{"human", "siblings", "unverified kind", "non auto tier", "adopted unconfirmed", "manual head", "veto", "sibling unverified", "multiple repos", "merged foreign sibling", "delegate removed", "checks blocked"} {
 		t.Run(test, func(t *testing.T) {
 			calls := 0
 			verifier := approvalVerifierFunc(func(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
@@ -209,9 +209,6 @@ func TestAutoMergeHoldEligibility(t *testing.T) {
 				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, h.slice(id).PR.HeadSHA, false))
 			}
 			h.cfg.ApprovalVerifier = verifier
-			if test == "no verifier" {
-				h.cfg.ApprovalVerifier = nil
-			}
 			h.eng = h.reload()
 			readyHold(h, id)
 			got := projected(h, id)
@@ -811,12 +808,13 @@ func TestRestoreHumanApprovalRequiresFreshEvidence(t *testing.T) {
 			}
 			h.eng = h.reload()
 			pr := h.slice(id).PR
-			_, err := h.eng.ReworkFixed(ctx(), "github", "", id, pr.Repo, pr.Number, head, "")
+			before, seq := projected(h, id), h.eng.LastSeq()
+			_, err := h.eng.ReworkFixed(ctx(), "github", "restore", id, pr.Repo, pr.Number, head, "")
 			if mode == "head race" || mode == "policy race" || mode == "rework race" {
 				wantCode(t, err, flow.CodeConflict)
-			} else if mode == "permission error" {
-				if err == nil {
-					t.Fatal("unavailable evidence must be retried")
+			} else if mode == "permission error" || mode == "no verifier" {
+				if err == nil || h.eng.LastSeq() != seq || h.eng.Seen("restore") || !reflect.DeepEqual(before, projected(h, id)) {
+					t.Fatal("unavailable evidence must retry without changing state", err)
 				}
 			} else if err != nil {
 				t.Fatal(err)
@@ -828,12 +826,21 @@ func TestRestoreHumanApprovalRequiresFreshEvidence(t *testing.T) {
 				}
 			} else if got.Status == flow.SliceApproved || got.PR.ApprovedKind == "human" || got.AutoMergeHold != nil {
 				t.Fatal("stale human approval restored", got)
-			} else if mode == "read only" || mode == "read only listed" || mode == "missing review" || mode == "no verifier" {
+			} else if mode == "read only" || mode == "read only listed" || mode == "missing review" {
 				if got.Status != flow.SliceInReview || !got.PR.ChecksGreen {
 					t.Fatal("green rerun did not return to review", got)
 				}
 			}
 			identicalReplay(h, id)
+			if mode == "permission error" || mode == "no verifier" {
+				h.cfg.ApprovalVerifier = approvalVerifierFunc(verifiedApproval)
+				h.eng = h.reload()
+				h.ok(h.eng.ReworkFixed(ctx(), "github", "restore", id, pr.Repo, pr.Number, head, ""))
+				if got := h.slice(id); got.Status != flow.SliceApproved || got.PR.ApprovedKind != "human" {
+					t.Fatal("same-ID retry did not restore freshly verified human approval", got)
+				}
+				identicalReplay(h, id)
+			}
 		})
 	}
 }
@@ -1127,7 +1134,7 @@ func TestAutoMergeApprovalLookupRetries(t *testing.T) {
 				}
 				before := h.eng.LastSeq()
 				_, err := call()
-				if (mode == "denied" || mode == "no verifier") && command == "readiness" {
+				if mode == "denied" && command == "readiness" {
 					if err != nil || projected(h, id).MergeAsk == nil || projected(h, id).AutoMergeHold != nil {
 						t.Fatal("denial should require manual merge without a hold", err)
 					}
@@ -1137,7 +1144,7 @@ func TestAutoMergeApprovalLookupRetries(t *testing.T) {
 				if err == nil || h.eng.LastSeq() != before || h.eng.Seen("retry") {
 					t.Fatal("lookup failure consumed request", err)
 				}
-				if command == "veto approval" && (mode == "denied" || mode == "no verifier") {
+				if command == "veto approval" && mode == "denied" {
 					wantCode(t, err, flow.CodeConflict)
 					if h.slice(id).AutoMergeVeto == nil {
 						t.Fatal("denial cleared veto")
@@ -1160,8 +1167,9 @@ func TestAutoMergeApprovalLookupRetries(t *testing.T) {
 }
 
 func TestAutoMergeActiveHoldApprovalLookupRetries(t *testing.T) {
-	for _, denied := range []bool{false, true} {
-		t.Run(fmt.Sprint(denied), func(t *testing.T) {
+	for _, mode := range []string{"outage", "no verifier", "denied"} {
+		t.Run(mode, func(t *testing.T) {
+			denied := mode == "denied"
 			h, id := autoHoldHarness(t)
 			readyHold(h, id)
 			before := projected(h, id)
@@ -1171,6 +1179,9 @@ func TestAutoMergeActiveHoldApprovalLookupRetries(t *testing.T) {
 				}
 				return flow.ApprovalEvidence{}, errors.New("GitHub unavailable")
 			})
+			if mode == "no verifier" {
+				h.cfg.ApprovalVerifier = nil
+			}
 			h.eng = h.reload()
 			call := func() (flow.Result, error) {
 				pr := h.slice(id).PR

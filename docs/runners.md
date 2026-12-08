@@ -394,8 +394,8 @@ cannot override a veto. Recording the PR merge clears its veto. Archived workstr
 clear. Board Veto controls appear for signed-in item owners, item/slice approvers and workstream owners.
 The reason accompanies the actual next step; merged slices show no active veto or hold. Approval lookup
 outages at hold start or human override retry without recording events or raising a manual merge ask.
-A missing approval verifier counts as a denial: readiness raises a manual merge ask and human veto override
-is refused; the veto remains in place.
+A missing approval verifier also returns a retryable error, preserving any hold or veto until verification
+is available.
 
 Interim expiry is manual: the poller observes `expires_at`, closes the hold into a merge ask and pins
 that head to manual merge. No GitHub merge write occurs until Slice 3. Repeated head observations do
@@ -535,7 +535,7 @@ approval with the original approver while the slice is still waiting. A kept hum
 fresh current-head APPROVED GitHub review by a User who still has write access. A complete read
 denying eligibility returns the slice to review without restoring approval. Unavailable or incomplete
 GitHub reads return a retryable error without recording events, preserving the kept approval for a
-fresh verification on retry. An unconfigured verifier counts as a denial and returns the slice to review. Current merge
+fresh verification on retry. An unconfigured verifier also returns a retryable error. Current merge
 and review policy also applies to kept delegates. If recorded commands for the current PR
 are waiting for a brief, the green rerun queues command rework instead and leaves approval withdrawn. Unknown mergeability, or a conflict or
 behind policy of `rework` that applies, defers restoration. An incomplete review list or incomplete activity

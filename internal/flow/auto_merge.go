@@ -111,7 +111,7 @@ func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []Ap
 		return "", nil, nil
 	}
 	if e.cfg.ApprovalVerifier == nil {
-		return string(data), nil, fmt.Errorf("%w: GitHub approval verifier not configured", ErrApprovalDenied)
+		return string(data), nil, errors.New("GitHub approval verifier not configured")
 	}
 	var snap approvalSnapshot
 	if json.Unmarshal(data, &snap) != nil {

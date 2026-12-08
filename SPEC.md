@@ -1419,7 +1419,8 @@ One eligible approval suffices on an opted-in tier, including tier 3; repositori
 that count in GitHub rules. Eligible single-repository items enter an event-sourced `auto_merge_hold` after ordinary readiness passes.
 Structural eligibility for the entire unmerged sibling set is checked before any GitHub read.
 Unknown approval evidence at hold start or veto override returns a retryable error without events;
-a definite denial, including a missing approval verifier, falls back to manual merge or refuses the override.
+a definite denial falls back to manual merge or refuses the override. A missing approval verifier is
+unavailable evidence and must retry.
 Every unmerged sibling must have recorded green checks, including while an approved head awaits a rerun;
 preserved approval alone cannot restart a cancelled hold.
 The tracker re-reads the latest current-head GitHub approval for every eligible sibling, including its
@@ -1448,8 +1449,7 @@ Same-head green recovery re-evaluates a kept approval against current policy. A 
 requires a fresh matching current-head APPROVED GitHub review by a User with current write access.
 A complete read denying eligibility returns the slice to review without restoring approval.
 Unavailable or incomplete GitHub reads return a retryable error without recording events or consuming
-the kept approval; a retry verifies it again. An unconfigured verifier counts as a denial and returns
-the slice to review without restoring approval.
+the kept approval; a retry verifies it again. An unconfigured verifier also returns a retryable error.
 Verification runs outside the writer lock and is fenced against changed PR, rework and policy state.
 Uncarried review commands retain precedence over restoring approval.
 
