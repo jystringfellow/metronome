@@ -546,3 +546,91 @@ The new `item_source_owner_normalised` event is a forward-only log boundary: old
 replay it. Back up before upgrading. To roll back after this event is written, stop the writer and
 restore a pre-upgrade database backup using the existing restore procedure; do not run an older
 binary against the upgraded log.
+
+## Repository transfer or rename
+
+Back up before recording a rename. `repo_renamed {from,to}` is a **forward-only** event:
+older binaries fail replay with an unknown event type. Upgrade every reader before using it.
+The command records a move already made on GitHub; it does not transfer a repository or change
+operator configuration or permissions. Follow these seven steps:
+
+1. Pause dispatch and wait until no slice is submitted without a recorded PR. Take and verify a
+   pre-rename database backup and save the instance configuration and stored source selections.
+   Keep dispatch paused through every maintenance restart, including file-declared and external
+   dispatchers; do not restore their schedules until step 7.
+2. Stop all intake, publisher and poller writers **before** transferring, while keeping the
+   API available for step 4:
+   - For external CLI loops, stop their terminal processes or process-supervisor units, disable
+     automatic restart, and wait for children and in-flight provider calls to exit. These loops
+     do not appear in service loop health; confirm exit in their terminals or supervisor.
+   - For service-hosted loops, gracefully stop the service and wait for its children to exit.
+     Restart the same database/API with a temporary maintenance configuration: omit `github_poll`,
+     affected workstream `intake` and `publish` declarations, and any manager accessing the moving
+     repository. Temporarily remove affected connector profiles and any registered intake commands
+     used by affected stored sources. Preserve workstreams, stored sources, cursors, authentication
+     and operators. There is no stored-source pause command; `source remove` is unnecessary.
+     Do not just empty a GitHub profile's `repos`: validation requires a nonempty allowlist.
+   - Inspect `metronome board --json` or `GET /v1/board` after restart. Each affected
+     `stored source WS/NAME` and paired `stored publish WS/NAME` must show `state: stopped`
+     with a command-not-registered error. Omitted file intake/publish and `github_poll` entries
+     must be absent from this new process's health, not healthy or running. Health is process-local;
+     it does not prove that an external process has exited.
+   Wait for these checks and `/readyz` readiness before step 3. Prevent manual source runs and
+   other intake/publisher/poller writes throughout this window.
+3. Transfer or rename the repository on GitHub only after shutdown is confirmed.
+4. As an instance operator, record the move:
+   `metronome --request-id transfer-example repo rename acme/app beta/newapp`.
+   Add `--json` for the result as JSON. The HTTP equivalent is
+   `POST /v1/repos/rename` with `{"from":"acme/app","to":"beta/newapp"}` and an
+   `Idempotency-Key` header. Exact retries return the original result with
+   `duplicate: true`; reusing the key for different arguments or an actor returns 409.
+   If intake already recorded destination-named linked PR refs before this command, it returns
+   409 `destination repository is already followed`, without partially renaming or merging
+   identities. This is why step 2 must finish before the transfer: intake can learn GitHub's
+   new PR name immediately, and project ranks can disappear while using the old repo filter.
+   If this happens, stop writers and restore the verified pre-transfer backup and compatible
+   configuration, keeping loops disabled; reconcile GitHub's completed transfer separately and
+   retry step 4 on the restored tracker. Do not force the rename, delete events or reverse it.
+5. Before restarting, update configuration **by hand**: connector `repos` allowlists,
+   `github_owner`, `github_poll.adopt_repos`, `forks` mappings and team routes. Update
+   file-declared workstream repos, teams and loop flags wherever applicable. When the owner
+   changes, install/authorize the GitHub App on the new owner and select that owner; in limit
+   mode also update `METRONOME_GITHUB_APP_INSTALLATION_ID` to the new installation.
+   A repository transfer does not move its project. With GitHub App tokens, move or recreate
+   the project under the new owner, authorize it in the App installation, update connector
+   `projects` allowlists and re-point the stored source. Otherwise remove the project selection
+   and accept loss of project pairing, ranking and Status integration. Only a user token with
+   access to both owners can retain the old-owner project; explicit `github_owner` does not
+   grant cross-owner access.
+
+   Restore updated profiles and restart the service while old-project source selections remain
+   refused. Then update each affected source before considering maintenance complete.
+   `source set --param` replaces the entire params map: include all intended selections, for example
+   `metronome source set default incoming --param repo=beta/newapp --param owner=pat --param project=beta/3 --param rank_field=Rank --param comment_claims=write`.
+   Omit `comment_claims` for ordinary project Status publishing. GitHub intake identity survives
+   a project change, but the publisher target/cursor can change. Restore file loop declarations
+   with updated flags and restart the service again; keep dispatch paused. Restart external loops
+   with new `--repo`/`--adopt-repo` and project flags. Update runner Git remotes. Unchanged connector allowlists refuse the destination and disable renamed stored
+   loops with a visible loop-health error; rename never broadens authorization.
+6. Check one complete intake, publisher and poller round. Inspect loop health and poll errors,
+   duplicate `item_added` events, missing ranks and missing Project Status updates. The GitHub
+   publisher's off-log state is keyed by ref and is not migrated: it may post one duplicate
+   PR-link comment per linked issue and redo assign or status work once after a rename.
+   Later rounds deduplicate normally under the new ref. Comment-claim publishers intentionally
+   do not update Project Status.
+7. Resume dispatch after those checks succeed.
+
+Old repository names remain case-insensitive aliases, including through forward chains
+(`acme/app` to `beta/newapp` to `example/app`). Stale old-name intake and poll facts, and
+alternate-case destination facts, resolve to the new identities without replacing PRs or
+clearing approvals and holds. Reverse renames (`A` to `B` to `A`) are unsupported: earlier
+names stay reserved to keep stale facts unambiguous. A followed destination also conflicts.
+The operation is available only to instance operators through HTTP/CLI, never through MCP,
+run tokens or board sessions. With OIDC enabled, unauthenticated writes return 401;
+non-operators and the refused credential types return 403.
+
+To roll back, stop all writers and restore the pre-rename backup with its compatible binary
+and configuration. This loses tracker events recorded after the backup. Reconcile the GitHub
+repository, App installation, configuration and runner remotes separately. Do not delete the
+rename event or start an older binary against the renamed log; another rename cannot restore
+old-binary compatibility.

@@ -36,6 +36,9 @@ func TestMCPWriteToolSurface(t *testing.T) {
 	var got []string
 	for _, tool := range result.Tools {
 		got = append(got, tool.Name)
+		if strings.Contains(tool.Name, "rename") {
+			t.Errorf("repository rename exposed through MCP: %s", tool.Name)
+		}
 		if slices.Contains(readOnly, tool.Name) && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
 			t.Errorf("%s is not annotated read-only", tool.Name)
 		}

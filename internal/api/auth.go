@@ -19,6 +19,7 @@ type AuthConfig struct {
 	ClientID        string   `json:"client_id"`
 	Scopes          []string `json:"scopes"`
 	CLIToken        string   `json:"cli_token"`
+	InstanceID      string   `json:"instance_id,omitempty"`
 	CLISignIn       string   `json:"cli_sign_in,omitempty"`
 	CLICodeClientID string   `json:"cli_code_client_id,omitempty"`
 	IDPHint         string   `json:"idp_hint,omitempty"`
@@ -228,6 +229,7 @@ type Identity struct {
 	oidc.Identity
 	Authenticated  bool       `json:"authenticated"`
 	Session        bool       `json:"session,omitempty"`
+	InstanceID     string     `json:"instance_id,omitempty"`
 	SessionExpires *time.Time `json:"session_expires,omitempty"`
 }
 
@@ -239,6 +241,7 @@ func whoami(w http.ResponseWriter, r *http.Request) {
 	}
 	if session, ok := r.Context().Value(boardSessionKey{}).(boardSession); ok {
 		id.Session, id.SessionExpires = true, &session.Expires
+		id.InstanceID, _ = r.Context().Value(boardInstanceKey{}).(string)
 	}
 	writeJSON(w, http.StatusOK, id)
 }

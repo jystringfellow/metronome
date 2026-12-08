@@ -89,6 +89,9 @@ Looking:
                                 owner-only acceptance criteria revision
   events [--after SEQ]            the event log
 
+Repositories:
+  repo rename [--json] FROM TO    operator-only; record a repository transfer or rename (back up first)
+
 Workstreams:
   workstream create NAME [--ready N --plan N --execute N --review N --release N]
   workstream set NAME --LIMIT N    change one or more stage limits
@@ -542,6 +545,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.manage(ctx, args)
 	case "publish":
 		return a.publish(ctx, args)
+	case "repo":
+		return a.repo(ctx, args)
 	case "workstream":
 		return a.workstream(ctx, args)
 	case "source", "dispatcher":
