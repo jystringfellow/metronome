@@ -463,6 +463,9 @@ func TestOwnerOnClaimBoardSessionAssignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.use(f.options, false)
+	if _, err = f.eng.AddCollaborator(t.Context(), "operator", "", "default", "runner"); err != nil {
+		t.Fatal(err)
+	}
 	cookie := f.signIn("alice", "alice-id", time.Hour)
 	assign := f.marked(boardAssign, cookie)
 	assign.body = `{"runner":"runner"}`

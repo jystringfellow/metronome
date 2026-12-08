@@ -393,7 +393,7 @@ func TestSourceOwnerNormalisationPreservesTransfer(t *testing.T) {
 					items, wantSource = nil, "Pat.Lee@example.com"
 				}
 				want := snapshot(h.eng, wantSource)
-				result := h.ok(h.eng.IntakeBacklog(ctx(), actor, "", "default", items))
+				result := h.ok(h.eng.IntakeBacklog(flow.WithLocalLoop(ctx()), actor, "", "default", items))
 				if report == "authorized" {
 					wantEventTypes(t, result, flow.EvItemSourceOwnerNormalised)
 					wantNote(t, result, "ACME-1 (I1): source owner normalized from Pat.Lee@example.com to pat.lee@example.com; kept sam@example.com")
@@ -405,7 +405,7 @@ func TestSourceOwnerNormalisationPreservesTransfer(t *testing.T) {
 						t.Fatalf("transfer changed after intake/replay:\n%s\nwant:\n%s", actual, want)
 					}
 				}
-				wantEventTypes(t, h.ok(h.eng.IntakeBacklog(ctx(), actor, "", "default", items)))
+				wantEventTypes(t, h.ok(h.eng.IntakeBacklog(flow.WithLocalLoop(ctx()), actor, "", "default", items)))
 				if report == "authorized" {
 					item.Owner = "lee@example.com"
 					h.driverIntake(item)
@@ -488,6 +488,7 @@ func TestSourceOwnerNormalisationTransferBack(t *testing.T) {
 			if !ok {
 				t.Fatal("no planning claim")
 			}
+			h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", mixed))
 			h.ok(h.eng.SetOwner(ctx(), "operator", "", "I1", mixed))
 			if got := h.item("I1"); got.Owner != mixed || got.OwnerFromSource {
 				t.Fatal(got)
@@ -556,6 +557,7 @@ func TestSourceOwnerNormalisationCurrentSourceBoundary(t *testing.T) {
 			h := driverHarness(t, true, "keep")
 			item := flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "Pat.Lee@example.com"}
 			h.driverIntake(item)
+			h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", owner))
 			if owner == "PAT.LEE@example.com" {
 				h.ok(h.eng.SetOwner(ctx(), "operator", "", "I1", owner))
 				item.Owner = "pat.lee@example.com"

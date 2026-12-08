@@ -44,6 +44,7 @@ func matchesReviewPR(pr *PR, repo string, number int, head string) bool {
 }
 
 func (e *Engine) HumanReviewNeeded(ctx context.Context, actor, requestID string, req HumanReviewRaise) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		req.Repo = d.s.CanonicalRepo(req.Repo)
 
@@ -82,6 +83,7 @@ func (e *Engine) HumanReviewNeeded(ctx context.Context, actor, requestID string,
 }
 
 func (e *Engine) HumanReviewUnready(ctx context.Context, actor, requestID string, req HumanReviewWithdraw) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		req.TargetRepo = d.s.CanonicalRepo(req.TargetRepo)
 

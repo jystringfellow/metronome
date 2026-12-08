@@ -244,8 +244,9 @@ workstream's current `run_as`. A collision excludes an identity immediately with
 clearing it restores eligibility. An owner or operator may still remove a collided record. Adds refuse
 collisions. Both mutations require an owner or operator even with auth off, and refuse run tokens.
 Active lists have the same read visibility as owners, including aggregate anonymous reads when enabled.
-Collaborator write and driver powers are inactive until Slice 2; existing members and board sign-in
-retain their current behavior. No existing command's permissions change under the default configuration.
+In sign-in mode, active collaborators can contribute on their workstream and qualify as drivers.
+File members and RuntimeMembers grant no permissions or driver eligibility. Board sign-in remains role-gated in this slice.
+The engine enforces the [permission matrix](docs/authentication.md#permission-matrix) before housekeeping or replay.
 
 Instance `workstream_creation` accepts `anyone` (default) or `operators`. Explicit `operators` requires
 an operator to create workstreams, even with auth off; startup instance declarations remain allowed.
@@ -564,10 +565,10 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
   defaulted owner). A manual change, even back to the source value, does not restore eligibility. Adoption,
   shelving and claims of already-Planning items do not transfer ownership.
-  The gate admits the item's workstream owners and the instance operators. It also admits active members
+  The gate admits the item's workstream owners and the instance operators. It also admits active collaborators
   of the item's workstream on `plan start` or an unassigned planning claim, only with sign-in on and
   verified identity from the caller's own request, never a run token. The assigned runner's request and
-  recorded assignment evidence cannot qualify a member through this rule. Only owners and
+  recorded assignment evidence cannot qualify a collaborator through this rule. Only owners and
   operators can grant ownership of an existing workstream at runtime; operator membership comes from
   instance configuration, which can also seed workstream owners. Operators can already make themselves item
   owner. An actual `driver` transfer gives the driver item-owner powers, including plan approval and
@@ -1424,15 +1425,15 @@ Ambiguous legacy buttonless receipts and ineligible proposals use the standard l
 disable edits keep their posted header, question, link and hint. New posted context and revision-only
 receipts extend the forward-only rollback boundary even for buttonless posts.
 Only known tiers below 3 qualify: tier-3 plans cannot be approved from Slack. Defaulted unconfirmed,
-unknown and out-of-range tiers, non-board actors and self-proposed hand/claimant plans or amends do
-not qualify. Manual approval asks and auto-approval notices offer no direct approval action.
+unknown and out-of-range tiers, ineligible approvers and self-proposed hand/claimant plans or amends do
+not qualify. In sign-in mode an active item owner or distinct named approver qualifies; auth-off mode retains its board-actor requirement. Manual approval asks and auto-approval notices offer no direct approval action.
 
 A durable ask post receipt pins its ownership span, recipient, displayed tier (including explicit
 zero) and exactly one revision. The displayed maximum predicted/confirmed tier must still match at
 the click, even when both tiers are below 3. Older receipts lacking a tier can replay an existing
 verified result but cannot authorize a fresh approval; use the board. Fresh
 `auth.test` and `users.info` verify the owner on every click, including replays. Under the engine lock,
-approval rechecks board actor membership, current ownership, proposal association, revision, live tier,
+approval rechecks current plan-approval authority, current ownership, proposal association, revision, live tier,
 board refusal rules and read-only tick invalidations. It refuses stale, closed, moved or superseded
 work without housekeeping writes. Success emits the same board command events, with `via: slack`,
 `slack_team_id` and `slack_user_id` on the direct plan/amend approval event only. Verified authorized
@@ -1456,10 +1457,10 @@ Eligible decide/answer/verify and slice-level approve DMs posted after Socket Mo
 Answer button. `views.open` opens a modal with an escaped, bounded question preview and a multiline
 `plain_text_input` (1–3000 characters). Both opening and `view_submission` require fresh `auth.test`
 and `users.info`/`checkUser` verification against the receipt owner's email. Submission rechecks the
-current ownership span, board membership, known tier below 3 and read-only tick invalidations under
+current ownership span, addressed-person authority (board membership with auth off), known tier below 3 and read-only tick invalidations under
 the engine lock; it never ticks. Opening returns the question atomically with its eligibility check;
-switching to digest delivery does not revoke an already-delivered Answer button. Tier 3, unknown/out-of-range/defaulted-unconfirmed tiers and non-board
-actors get no Answer button, and forged interactions write nothing. An auto-approval verify notice or
+switching to digest delivery does not revoke an already-delivered Answer button. Tier 3, unknown/out-of-range/defaulted-unconfirmed tiers and ineligible
+recipients get no Answer button, and forged interactions write nothing. An auto-approval verify notice or
 slice ask on a parked/about-to-park amend remains answerable when tick would not close it.
 
 Answers must be nonblank after trimming, valid UTF-8, at most 8192 bytes, and free of control characters
@@ -1591,8 +1592,8 @@ when the file still keeps it, and file-only removal conflicts without writing. S
 current `run_as` values anywhere in the instance block runtime adds and mark existing entries inactive,
 without blocking startup. Invalid identities and credentials are rejected. Startup checks file members
 against captured connector credentials before opening the store; runtime adds and removes use the
-same check. Active membership qualifies a verified signed-in caller for the opt-in `owner_on_claim: driver`
-rule as described above and grants nothing else: no board session, management, approval or assignment rights.
+same check. Neither file members nor runtime-added RuntimeMembers grant driver eligibility or permissions.
+Use active collaborators for contribution and the opt-in `owner_on_claim: driver` rule.
 The union is visible on the board and regular workstream reads under `anonymous_reads`; the member
 management routes still require OIDC in sign-in mode and never accept run tokens.
 
@@ -2134,7 +2135,8 @@ and use InputRequests with a single-use ten-minute RequestState nonce binding to
 actor, displayed message and pinned state. They re-read active collaborators, owners and archive
 status before posting; drift returns 409. Decline, cancellation or invalid consent writes nothing.
 The re-read and POST are not atomic; the API rechecks authority and target eligibility. Removal may
-name an inactive recorded identity. Collaborator write and driver powers remain inactive until Slice 2.
+name an inactive recorded identity. Active collaborators have the workstream contribution powers in the permission matrix, including driver eligibility.
+MCP `answer_ask` permits ordinary asks on their workstream; `merge_pr` and `sign_off_release` still require the addressed actor.
 
 Connector operations: next_work (maps to claim), get_bundle (get_context), report (heartbeat, sent automatically on an interval), ask_human (flag), submit_work (submit), drop_work (release), my_inbox (items flagged for this engineer).
 
@@ -2215,7 +2217,8 @@ for exact same-actor replay. Omitting either precondition from its API command s
 
 `assign_runner` and `unassign_runner` show the item status and current and new assignments; open runs are unchanged.
 The tracker allows the item owner, workstream owners, and instance operators to assign open items and unassign
-items of any status. Workstream members will be eligible once #233 lands. Run tokens are refused.
+items of any status. Active collaborators can assign and unassign on their own workstream in sign-in mode.
+File and runtime members grant no permissions. Run tokens are refused.
 `ask_question` raises an ask on an item or slice, with an editable question and the item owner as the default
 recipient. These tools re-read the confirmed details, but their commands have no matching
 tracker precondition and can race after that read. Fact recording, including release reports, stays CLI-only.
@@ -2528,3 +2531,20 @@ Back up before a rename and upgrade all readers first. Rollback requires stoppin
 restoring a pre-rename backup with compatible binary/config, losing subsequent tracker events;
 GitHub and operator configuration must be reconciled separately. Follow the seven-step
 [transfer runbook](docs/operations.md#repository-transfer-or-rename).
+
+### Central engine permission enforcement (I150.2)
+
+Sections 4, 5 and 10 use the same current-role permission predicates across API, CLI, MCP, proposal
+confirmation and Slack. In sign-in mode contribution requires an operator, this workstream's owner or
+`State.IsActiveCollaborator`; file members and runtime-added RuntimeMembers grant no powers. Checks run
+before housekeeping and replay, and permission refusals append zero events. Wildcard claims filter by
+contribution and refuse no-role actors with 403. Item-owner plan and release authority requires an active
+role, with only distinct named plan approvers exempt from role checks for approval/send-back. Collaborator
+status alone does not grant PR approval, merge or management authority. The complete action table and
+rollout changes are in [authentication](docs/authentication.md#permission-matrix).
+
+Local-loop context is attached only after run-token authentication for trusted in-process transport.
+It grants enumerated claims, dispatcher callbacks, backlog/publisher and GitHub reporting exceptions;
+it never grants management, item-owner authority or HTTP tick. Named intake remains in-process-only.
+Non-dispatcher run callbacks require current contribution; bearers also require claimant or workstream
+management authority, with propose claimant-only. Revoked collaborator tokens cannot renew leases.

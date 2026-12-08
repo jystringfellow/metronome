@@ -117,6 +117,7 @@ func (e *Engine) ClaimPlanAssigned(ctx context.Context, actor, requestID, runner
 }
 
 func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, workstream, itemID string, assigned bool) (Result, error) {
+	ctx = e.requirePermission(ctx, "claim", Subject{Kind: SubjectItem, ID: itemID}, workstream)
 	return e.executeClaim(ctx, actor, requestID, workstream, EvPlanClaimed, func(d *decider) error {
 		if runnerID == "" {
 			return fail(CodeInvalid, "runner ID is required")
@@ -176,6 +177,9 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 			var waiting []string
 			var capacity error
 			for _, candidate := range d.s.Items {
+				if !d.mayContribute(ctx, candidate.Workstream) {
+					continue
+				}
 				if (candidate.Status == ItemPlanning || (candidate.Status == ItemExecuting && candidate.Amend != nil && candidate.Amend.Phase == "queued")) && (workstream == "" || candidate.Workstream == workstream) {
 					if err := eligible(candidate); err == nil {
 						candidates = append(candidates, candidate)
@@ -216,6 +220,9 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 			})
 			positions, indices := map[string]int{}, map[string]int{}
 			for _, candidate := range candidates {
+				if !d.mayContribute(ctx, candidate.Workstream) {
+					continue
+				}
 				indices[candidate.ID] = positions[candidate.Workstream]
 				positions[candidate.Workstream]++
 			}
@@ -230,6 +237,9 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 				it = candidates[0]
 			} else {
 				for _, candidate := range d.s.readyItemsByPriority() {
+					if !d.mayContribute(ctx, candidate.Workstream) {
+						continue
+					}
 					if prerequisites(candidate) != nil {
 						continue
 					}
@@ -338,6 +348,7 @@ func (e *Engine) ProposePlanForRun(ctx context.Context, actor, requestID, runID,
 }
 
 func (e *Engine) ProposeRunPlan(ctx context.Context, actor, requestID, runID, itemID string, specs []SliceSpec, decisions []PlanDecision) (Result, error) {
+	ctx = e.requirePermission(ctx, "run-propose", Subject{ID: runID}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		specs = d.s.canonicalSpecs(specs)
 

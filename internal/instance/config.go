@@ -881,6 +881,15 @@ func (cfg Config) ServiceActors() map[string]bool {
 		}
 	}
 	reserve(cfg.Actor)
+	if cfg.GitHubPoll != nil {
+		reserve(cfg.GitHubPoll.Actor)
+	}
+	if cfg.TeamNotify != nil {
+		reserve(cfg.TeamNotify.Actor)
+	}
+	if cfg.Slack != nil {
+		reserve(flow.SystemActor)
+	}
 	for _, actor := range cfg.IntakeActors() {
 		reserve(actor)
 	}
@@ -888,6 +897,15 @@ func (cfg Config) ServiceActors() map[string]bool {
 		reserve(command.Actor)
 	}
 	for _, ws := range cfg.Workstreams {
+		if ws.Manager != nil {
+			reserve(ws.Manager.Actor)
+		}
+		if ws.Notify != nil {
+			reserve(ws.Notify.Actor)
+		}
+		for _, publisher := range ws.Publish {
+			reserve(publisher.Actor)
+		}
 		for _, dispatcher := range ws.Dispatch {
 			reserve(dispatcher.Actor)
 		}

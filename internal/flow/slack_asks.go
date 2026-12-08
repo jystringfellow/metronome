@@ -393,12 +393,12 @@ func (e *Engine) slackAskAction(view *SlackAsk, f *Flag, now time.Time) {
 		view.Action = "answer"
 		return
 	}
-	if view.Op != SlackAskPost || f.Closed || f.Ask != AskApprove || f.Subject.Kind != SubjectItem || !e.boardActorLocked(view.Person) || e.state.tickWouldCloseFlag(f, now, e.cfg) {
+	if view.Op != SlackAskPost || f.Closed || f.Ask != AskApprove || f.Subject.Kind != SubjectItem || (!e.cfg.SignIn && !e.boardActorLocked(view.Person)) || e.state.tickWouldCloseFlag(f, now, e.cfg) {
 		return
 	}
 	it := e.state.Items[f.Subject.ID]
 	tier, known := e.state.slackFlagTier(f)
-	if it == nil || !known || tier >= 3 {
+	if it == nil || !canApprovePlan(e.state, e.cfg, it, view.Person) || !known || tier >= 3 {
 		return
 	}
 	if it.AmendPending() {
@@ -454,6 +454,10 @@ func (e *Engine) ApproveSlackPlan(ctx context.Context, actor, flagID string, own
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "run tokens cannot approve")
 	}
+	f := e.state.Flags[flagID]
+	if f != nil && e.cfg.SignIn && !canApprovePlan(e.state, e.cfg, e.state.Items[f.Subject.ID], actor) {
+		return Result{}, fail(CodeForbidden, "approval requires an item owner with an active workstream role or distinct named approver")
+	}
 	requestID := fmt.Sprintf("slack-ask:approve:%s:%d", flagID, ownedSeq)
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
@@ -464,7 +468,6 @@ func (e *Engine) ApproveSlackPlan(ctx context.Context, actor, flagID string, own
 	}
 
 	audit := SlackDecisionAudit{Via: "slack", SlackTeam: principal.Team, SlackUser: principal.User}
-	f := e.state.Flags[flagID]
 	if f == nil {
 		return Result{}, fail(CodeConflict, "unknown approval ask")
 	}

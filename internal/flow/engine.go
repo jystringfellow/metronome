@@ -264,6 +264,14 @@ func (e *Engine) executeChecked(ctx context.Context, actor, requestID string, ch
 }
 
 func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, proposal proposalOp, check *commandCheck, fn func(d *decider) error) (Result, error) {
+	if err := e.checkPermission(ctx, actor); err != nil {
+		return Result{}, err
+	}
+	if check != nil && e.cfg.SignIn {
+		if err := check.precheck(e.state, actor); CodeOf(err) == CodeForbidden {
+			return Result{}, err
+		}
+	}
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}
@@ -350,6 +358,14 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 				return Result{}, errWorkstreamReplay
 			}
 			return Result{}, fail(CodeConflict, "request ID was already used by a different operation or actor")
+		}
+		if e.cfg.SignIn && op != "" {
+			items, _ := handoffIDs(prior)
+			for _, id := range items {
+				if it := e.state.Items[id]; it != nil && !canContribute(e.state, e.cfg, e.state.Workstreams[it.Workstream], actor) {
+					return Result{}, fail(CodeForbidden, "handoff replay requires a workstream collaborator, owner or operator")
+				}
+			}
 		}
 		if check, ok := ctx.Value(handoffReplayKey{}).(handoffReplayCheck); ok && !check(prior) {
 			return Result{}, fail(CodeConflict, "request ID was already used with different handoff arguments or candidates")

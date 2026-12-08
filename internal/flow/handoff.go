@@ -153,6 +153,7 @@ func (ref *handoffRequestRef) matchesArguments(prior *handoffRequestRef) bool {
 }
 
 func (e *Engine) HandOffExpected(ctx context.Context, actor, requestID, from, to, workstream, note string, releaseRunning bool, expected *HandoffExpected) (Result, error) {
+	ctx = e.requirePermission(ctx, "contribute", Subject{}, workstream)
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot hand off work")
 	}
@@ -212,6 +213,9 @@ func setHandoffPayload[Payload any](ev *Event, update func(*Payload)) {
 
 func (d *decider) validateHandoff(from, to, workstream string) error {
 	actor := d.actor
+	if d.cfg.SignIn && ((workstream == "" && !hasAnyWorkstreamRole(d.s, d.cfg, actor)) || (workstream != "" && !canContribute(d.s, d.cfg, d.s.Workstreams[workstream], actor))) {
+		return fail(CodeForbidden, "handoff requires a workstream collaborator, owner or operator")
+	}
 	if from == "" || to == "" || actor == "" || !ValidIdentity(from) || !ValidIdentity(to) || !ValidIdentity(actor) {
 		return fail(CodeInvalid, "from, to and actor must be non-empty, valid identities")
 	}
@@ -230,7 +234,7 @@ func (d *decider) decideHandoff(from, to, workstream string, releaseRunning bool
 	var existing []string
 	for _, id := range slices.SortedFunc(maps.Keys(d.s.Items), compareNumberedIDs) {
 		it := d.s.Items[id]
-		if it.Owner != actor || (workstream != "" && it.Workstream != workstream) {
+		if it.Owner != actor || (d.cfg.SignIn && !canContribute(d.s, d.cfg, d.s.Workstreams[it.Workstream], actor)) || (workstream != "" && it.Workstream != workstream) {
 			continue
 		}
 		switch it.Status {
@@ -275,6 +279,13 @@ func (e *Engine) TakeBack(ctx context.Context, actor, requestID, id string) (Res
 }
 
 func (e *Engine) TakeBackExpected(ctx context.Context, actor, requestID, id string, expected *TakeBackExpected) (Result, error) {
+	ctx = withPermission(ctx, func(st *State, actor string) error {
+		d := e.newDecider(e.clock(), actor, "")
+		if err := d.decideTakeBack(id); CodeOf(err) == CodeForbidden {
+			return err
+		}
+		return nil
+	})
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot take back work")
 	}
@@ -321,7 +332,7 @@ func (d *decider) decideTakeBack(id string) error {
 	for _, itemID := range h.Items {
 		it := d.s.Items[itemID]
 		ws := d.s.Workstreams[it.Workstream]
-		if !all && (ws == nil || !slices.Contains(ws.Owners, actor)) {
+		if (d.cfg.SignIn && !canContribute(d.s, d.cfg, ws, actor)) || (!all && (ws == nil || !slices.Contains(ws.Owners, actor))) {
 			d.handoffSkip(it, "not_permitted")
 			continue
 		}

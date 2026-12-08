@@ -240,6 +240,7 @@ func (d *decider) mergeHead(sliceID, headSHA string) (*Slice, error) {
 }
 
 func (e *Engine) BranchUpdateRequested(ctx context.Context, actor, requestID, sliceID, headSHA, baseSHA string, attempt int) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.mergeHead(sliceID, headSHA)
 		if err != nil {
@@ -271,6 +272,7 @@ func approvedFailure(sl *Slice) bool {
 }
 
 func (e *Engine) ChecksRerunRequested(ctx context.Context, actor, requestID, sliceID, headSHA string, failedAt time.Time) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.mergeHead(sliceID, headSHA)
 		if err != nil {
@@ -299,6 +301,7 @@ type ReworkOutcome struct {
 }
 
 func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSHA, reason, detail string, outcome ReworkOutcome) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.mergeHead(sliceID, headSHA)
 		if err != nil {
@@ -351,6 +354,10 @@ func (e *Engine) WithdrawMergeAsk(ctx context.Context, actor, requestID, sliceID
 }
 
 func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, link string, ready bool, reason, askID string) (Result, error) {
+	if err := e.CheckGitHubWrite(ctx, actor); err != nil {
+		return Result{}, err
+	}
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	var fence string
 	var evidence []ApprovalEvidence
 	var verificationErr error
@@ -525,6 +532,7 @@ func (s MergeSettings) ApprovalKind(it Item, review ReviewSettings, approvers []
 
 // ClearConflictRework records a fix outside a run without asserting checks or review readiness.
 func (e *Engine) ClearConflictRework(ctx context.Context, actor, requestID, sliceID, repo string, number int, expectedHeadSHA, headSHA, by string) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		repo = d.s.CanonicalRepo(repo)
 

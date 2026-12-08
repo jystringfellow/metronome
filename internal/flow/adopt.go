@@ -78,6 +78,11 @@ func NormalisePRs(refs []string) ([]string, error) {
 }
 
 func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoption) (Result, error) {
+	name := a.Workstream
+	if name == "" {
+		name = DefaultWorkstream
+	}
+	ctx = e.requirePermission(ctx, "adopt", Subject{Kind: SubjectItem, ID: a.ItemID}, name)
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		a.Repo = d.s.CanonicalRepo(a.Repo)
 		a.HeadRepo = d.s.CanonicalRepo(a.HeadRepo)

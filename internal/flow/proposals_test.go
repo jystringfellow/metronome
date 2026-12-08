@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -461,7 +462,12 @@ func TestProposalAuthorizationAndReplay(t *testing.T) {
 			for _, other := range ops {
 				if other.name != op.name {
 					_, err := other.call(proposalAuth(actor), actor, key, id)
-					wantCode(t, err, flow.CodeConflict)
+					want := flow.CodeConflict
+					// Close authorization precedes request-ID replay checks.
+					if other.name != "confirm" && !slices.Contains(other.allowed, actor) {
+						want = flow.CodeForbidden
+					}
+					wantCode(t, err, want)
 				}
 			}
 			_, err := op.call(proposalAuth(actor), actor, key, second.ProposalID)

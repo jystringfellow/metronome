@@ -31,8 +31,10 @@ func TestOwnerDriverMemberAPI(t *testing.T) {
 		name, membership, collision string
 		authOff, runToken, transfer bool
 	}{
-		{name: "active member", membership: "default", transfer: true},
+		{name: "active collaborator", membership: "default", transfer: true},
 		{name: "nonmember"},
+		{name: "file member only", membership: "default"},
+		{name: "runtime member only", membership: "default"},
 		{name: "other workstream", membership: "other"},
 		{name: "header only", membership: "default", authOff: true},
 		{name: "reserved service", membership: "default", collision: "reserved service identity"},
@@ -44,7 +46,7 @@ func TestOwnerDriverMemberAPI(t *testing.T) {
 			cfg := flow.DefaultConfig()
 			cfg.SignIn = !test.authOff
 			cfg.Operators = []string{"operator"}
-			if test.membership != "" {
+			if test.membership != "" && test.name != "runtime member only" {
 				cfg.Members = map[string][]string{test.membership: {actor}}
 			}
 			if test.name == "reserved service" {
@@ -61,13 +63,19 @@ func TestOwnerDriverMemberAPI(t *testing.T) {
 			if test.name == "run_as" {
 				must(engine.SetRunAs(ctx, "operator", "", "other", actor))
 			}
-			if test.membership != "" {
+			if test.membership != "" && test.name != "runtime member only" {
 				engine.View(func(state *flow.State) {
 					members := state.WorkstreamMembers(cfg, test.membership)
 					if len(members) != 1 || members[0].Actor != actor || members[0].Active != (test.collision == "") || members[0].Reason != test.collision {
 						t.Fatalf("unexpected effective members: %+v", members)
 					}
 				})
+			}
+			if test.membership != "" && test.name != "file member only" && test.name != "runtime member only" && test.name != "reserved service" {
+				must(engine.SeedCollaborators(ctx, "operator", map[string][]string{test.membership: {actor}}))
+			}
+			if test.name == "runtime member only" {
+				must(engine.AddMember(ctx, "operator", "", "default", actor))
 			}
 			must(engine.SyncBacklog(ctx, "operator", "", "default", []flow.BacklogItem{
 				{Ref: "ACME-1", Title: "Start", Owner: sourceOwner},
@@ -105,7 +113,7 @@ func TestOwnerDriverMemberAPI(t *testing.T) {
 				var result flow.Result
 				err := client.Post(ctx, command.path, "", command.body, &result)
 				wantOwner, wantStatus := sourceOwner, flow.ItemPlanning
-				if test.runToken {
+				if test.runToken || (!test.authOff && !test.transfer) {
 					var status *api.StatusError
 					if !errors.As(err, &status) || status.Code != http.StatusForbidden || engine.LastSeq() != before {
 						t.Fatalf("%s: want forbidden with no writes, got %v", command.path, err)

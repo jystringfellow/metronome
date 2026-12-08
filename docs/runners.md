@@ -213,8 +213,8 @@ metronome unassign I1
 An assignment covers planning and all existing and future slices of the item, including rework. The board
 shows the runner and who assigned it. With sign-in on, the assigner is the mapped sign-in identity (for
 example, `pat@example.com`); otherwise it is the request actor (`--as`, `METRONOME_ACTOR` or `$USER`).
-Only the item owner, an owner of its workstream, or an instance operator can assign or unassign it.
-Workstream members will also be eligible once #233 lands. Run tokens are refused. Assign requires an
+With sign-in on, an active collaborator, workstream owner or instance operator can assign or unassign it.
+File members and runtime-added RuntimeMembers grant no permissions or driver eligibility. Run tokens are refused. Assign requires an
 open item; authorized people can unassign a closed item too.
 
 With the workstream setting `owner_on_claim: driver`, a planning claim that takes a source-owned item out
@@ -245,7 +245,8 @@ not atomic. If the tracker treats the command as a no-op, the result has `change
 ### Change an item's owner
 
 `metronome owner ITEM WHO` or confirmed MCP `change_owner` changes the owner of an open item. Only the
-current owner or an instance operator can do this. Open asks addressed to that owner on the item and its
+current owner with an active workstream role or an instance operator can do this. Workstream owners
+and operators can also recover items whose current owner has no active role; the new owner needs an active role. Open asks addressed to that owner on the item and its
 slices move to the new owner, except that a hand amend's approval ask stays with its named approver.
 Pending proposals on the moved asks close as stale. The tool shows the
 board-visible asks that will move. It sends `expected_owner` with the owner shown in the form to
@@ -306,6 +307,10 @@ An unconditioned handoff or take-back stores no `request` object; a conditioned 
 the handoff ID and restored item IDs from its events.
 
 ## Plan gate
+
+In sign-in mode, item-owner plan approval and send-back require an active workstream role
+(collaborator, workstream owner or operator). A distinct named approver retains the plan-specific
+exception without a workstream role; existing self-approval and authored-plan restrictions still apply.
 
 By default, a person approves each plan. Workstream owners and instance operators can change the gate at
 runtime with `metronome workstream set NAME --plan-approval VALUE`:
@@ -1233,7 +1238,7 @@ either, `next_work` explains how to set one. The flag wins over the environment.
 | --- | --- |
 | `list_work` | Workstreams with groups, limits and usage, open items and slices, and open asks (optionally filtered by `workstream`, `group`, or `label`). Read-only. |
 | `get_item` | One item by ID, including its slices, open asks, and any pending `proposal_decisions` or recorded `decisions`. Read-only. |
-| `list_collaborators` | Active collaborators in the explicit `workstream`, with owners' read visibility. No write or driver powers until Slice 2. |
+| `list_collaborators` | Active collaborators in the explicit `workstream`, with owners' read visibility. Contribution and driver powers apply on that workstream in sign-in mode. |
 | `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
 | `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Plan approval asks show decisions and assumed answers and suggest send-back only when the actor can decline. Automatic plan verification notices show recorded answers. Human review and reply asks have no tool; take the requested action on GitHub. Read-only. |
 | `next_work` | Claims the next slice (`stage: execute`) or item to plan (`stage: plan`) and returns its brief. Takes the same filters as `next`. |
@@ -1266,8 +1271,8 @@ accept `{"actor":"sam"}` and require an owner or operator, never a run token. Ru
 service identities or any workstream's run_as dynamically exclude recorded collaborators, and clearing
 a collision restores eligibility. Owners/operators can remove collided records. File
 `workstreams[].collaborators` seeds once like owners and does not restore runtime removals on restart.
-Collaborator write and driver powers are inactive until Slice 2, and members keep their current driver
-behavior. No existing command's permissions change under the default configuration. Explicit instance
+Active collaborators can contribute and qualify as drivers on their workstream. File members and
+runtime-added RuntimeMembers grant no permissions or driver eligibility. Explicit instance
 `workstream_creation: operators` restricts runtime creation; the default `anyone` preserves it.
 The collaborator MCP tools pin active state and re-read before posting; the read and POST are not atomic.
 
@@ -2168,3 +2173,16 @@ These events are forward-only: unarchive does not make an older binary safe. Bef
 instance declarations and stored loops and finish work/asks. Drain and stop the old publisher before
 ref reuse. See [operations](operations.md#retiring-a-workstream-and-rollback) for backup, rollback and
 handoff requirements; declaring an archived stream makes serve fail startup before configuration writes.
+
+### Workstream permissions for runners
+
+With sign-in on, `next`, `run` and `dispatch` at every stage require contribution on the target workstream.
+Wildcard selection only considers authorized workstreams and returns 403 for an actor with no role anywhere.
+Callbacks require current contribution and claimant/management authority, except own tokens and local callbacks
+for supervised dispatcher runs. Losing a collaborator role refuses renewal; background tick expires the lease.
+
+Active collaborators may start/propose/drop plans and answer ordinary asks on their workstream. Approval,
+send-back and release sign-off require item ownership with an active role; a distinct named approver retains
+plan-specific authority. MCP `answer_ask` can answer another person's ordinary ask on that workstream, while
+`merge_pr` and `sign_off_release` keep their exact addressee checks before confirmation. See the
+[permission matrix and upgrade notes](authentication.md#permission-matrix) before updating automation.

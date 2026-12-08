@@ -219,7 +219,8 @@ Approval requires a known tier below 3: **tier-3 plans cannot be approved from S
 out-of-range and defaulted unconfirmed tiers have no approval button. A recorded confirmation of
 zero counts. The maximum predicted and confirmed tier is stored as the displayed tier and checked
 again at the click. Any difference, even between two eligible tiers, refuses with no events.
-The recipient must be a board actor and the ask's current owner. Existing board plan and amend
+The recipient must be the ask's current owner and qualify as an active item owner or distinct named
+approver in sign-in mode; auth-off mode retains its board-actor requirement. Existing plan and amend
 rules still apply, including the separate approver for a hand or tokenless claimant proposal.
 Slack cannot approve a self-proposed hand or claimant plan or amend. This action accepts existing
 assumptions; it provides no tier or decision overrides.
@@ -267,11 +268,11 @@ would not close them.
 
 Opening and submitting both perform fresh `auth.test` and `users.info`/`checkUser` checks against the
 receipt owner's mapped email. `view_submission` rechecks the durable receipt, current owner span,
-board actor membership, live known tier below 3 and tick invalidations. Switching delivery preferences
+addressed-person authority (board actor membership with auth off), live known tier below 3 and tick invalidations. Switching delivery preferences
 to digest does not revoke an already-delivered Answer button; the opening precheck returns the question
 in the same engine snapshot without applying delivery filters. Closed, moved (even away and
 back), timed-out or otherwise invalidated asks refuse with zero events and no housekeeping writes.
-Tier 3, unknown/out-of-range/defaulted-unconfirmed tiers and non-board actors get no Answer button;
+Tier 3, unknown/out-of-range/defaulted-unconfirmed tiers and ineligible recipients get no Answer button;
 forged interactions refuse as well.
 
 The tracker requires valid UTF-8, at most 8192 bytes, no control characters except newline/tab, and a

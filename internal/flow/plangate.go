@@ -16,7 +16,6 @@ const (
 	EvPlanDeclined          = "plan_declined"
 	EvPlanSentBack          = "plan_sent_back"
 	ResumeSentBack          = "sent_back"
-	planGateActor           = "metronome"
 )
 
 type PlanGate struct {
@@ -171,7 +170,7 @@ func (d *decider) applyPlanGate(it *Item, sliceCount int, decisions []PlanDecisi
 		return
 	}
 	actor := d.actor
-	d.actor = planGateActor
+	d.actor = SystemActor
 	defer func() { d.actor = actor }()
 	first := len(d.events)
 	tier := it.PredictedTier
@@ -233,6 +232,7 @@ func (e *Engine) SendBackPlan(ctx context.Context, actor, requestID, itemID, rea
 }
 
 func (e *Engine) SendBackPlanAtRevision(ctx context.Context, actor, requestID, itemID, reason string, revision *int64) (Result, error) {
+	ctx = e.requirePermission(ctx, "send-back", Subject{Kind: SubjectItem, ID: itemID}, "")
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot send back a plan")
 	}

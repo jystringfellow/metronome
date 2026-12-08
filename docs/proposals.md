@@ -162,3 +162,10 @@ Known places a confirmed answer stays visible as of this release:
 The stored event log itself also holds the answer, as can consumers that replay or export it and tools
 that relay these projections, such as MCP tools returning briefs. This inventory is best-effort, not
 exhaustive; future projections may expose the answer in more places.
+
+In sign-in mode plan approval preparation and confirmation both require the item owner to hold an active
+workstream role, or the addressee to be a distinct named plan approver. Collaborator status alone cannot
+approve someone else's item. Revocation or an identity collision between draft and confirmation returns
+403 without events, including through Slack. Drafting remains available to any verified bearer. Ordinary
+ask answers remain available to their addressee without a role; dedicated sign-off/merge/review asks cannot
+be answered through a generic answer proposal. See the [permission matrix](authentication.md#permission-matrix).

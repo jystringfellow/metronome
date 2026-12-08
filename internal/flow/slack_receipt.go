@@ -112,7 +112,7 @@ func (e *Engine) reconcileSlackReceipt(ctx context.Context) error {
 }
 
 func (e *Engine) recordSlackReceipt(ctx context.Context, requestID, typ string, payload any, validate func() error) (Result, error) {
-	d := e.newDecider(e.clock(), "metronome", requestID)
+	d := e.newDecider(e.clock(), SystemActor, requestID)
 	d.emit(typ, payload)
 	expected := d.events[0]
 	indexed := func() (Result, bool, error) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -1351,7 +1352,6 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 			{"approve_plan", "answer_ask", "pat", "use approve_plan or send_back_plan"},
 			{"merge_pr", "answer_ask", "pat", "use merge_pr"},
 			{"sign_off_release", "answer_ask", "pat", "use sign_off_release"},
-			{"answer_ask", "answer_ask", "sam", "not owned"},
 			{"closed", "answer_ask", "pat", "not open"},
 			{"send_back_pr", "send_back_plan", "pat", "slice I1.1 has a PR"},
 		} {
@@ -1675,5 +1675,62 @@ func TestMCPDropPlanListsAutoMergeHold(t *testing.T) {
 	}
 	if code := peer.close(); code != 0 {
 		t.Fatal(code, peer.stderr.String())
+	}
+}
+
+func TestMCPContributorAnswersAnotherPersonsAsk(t *testing.T) {
+	scenario := writeFixture(t, "answer_ask")
+	if _, err := scenario.engine.AddCollaborator(t.Context(), "operator", "", "default", "sam"); err != nil {
+		t.Fatal(err)
+	}
+	deps := scenario.env.deps()
+	transport := deps.HTTP.Transport
+	var owner string
+	deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/resolve") {
+			var body api.AnswerRequest
+			data, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = json.Unmarshal(data, &body); err != nil {
+				t.Fatal(err)
+			}
+			owner = body.Owner
+			req.Body = io.NopCloser(bytes.NewReader(data))
+		}
+		return transport.RoundTrip(req)
+	})}
+	peer := startMCPWith(t, deps, mcpClientOptions{elicit: acceptMCP}, mcpArgs("sam", "--write")...)
+	_, failed := peer.call("answer_ask", scenario.args)
+	if failed || owner != "pat" {
+		t.Fatalf("failed=%v, posted owner=%q", failed, owner)
+	}
+	for _, event := range scenario.engine.EventsAfter(0, 100) {
+		if event.Type == flow.EvFlagResolved && event.Actor == "sam" {
+			return
+		}
+	}
+	t.Fatal("contributor answer was not recorded")
+}
+
+func TestMCPContributorCannotMergeOrSignoffOthersAsk(t *testing.T) {
+	for _, kind := range []string{"merge_pr", "sign_off_release"} {
+		t.Run(kind, func(t *testing.T) {
+			scenario := writeFixture(t, kind)
+			if _, err := scenario.engine.AddCollaborator(t.Context(), "operator", "", "default", "sam"); err != nil {
+				t.Fatal(err)
+			}
+			before := scenario.engine.LastSeq()
+			peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				t.Fatal("opened confirmation for someone else's ask")
+				return nil, nil
+			}}, mcpArgs("sam", "--write")...)
+			peer.fails(kind, scenario.args, "not owned")
+			if scenario.fake != nil && scenario.fake.log(t) != "" {
+				t.Fatal("GitHub was called before ask authorization")
+			}
+			assertNoWrite(t, scenario, before)
+		})
 	}
 }

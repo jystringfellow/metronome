@@ -124,10 +124,10 @@ Workstreams:
   workstream show NAME [--json]  details, owners, members and collaborators
   workstream owners list|add|remove WORKSTREAM [ACTOR]
   workstream collaborators list|add|remove WORKSTREAM [ACTOR]
-        Collaborator write and driver powers are inactive until Slice 2.
-        No existing command's permissions change under the default configuration;
+        Active collaborators can contribute and qualify as drivers on their workstream;
         explicit workstream_creation: operators restricts runtime workstream creation.
   workstream members list|add|remove WORKSTREAM [ACTOR]
+        Legacy file and runtime members grant no permissions or driver eligibility; use collaborators.
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
   source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
   source adopt WORKSTREAM NAME [--dry-run] [--json] REF...

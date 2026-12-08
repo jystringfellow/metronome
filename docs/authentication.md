@@ -342,9 +342,8 @@ as well and verify `/v1/session/*` returns `404`.
 ## Workstream management
 
 Only owners and configured operators can change owners, collaborators, runtime members, stored intake sources or stored dispatchers.
-Collaborator writes keep that role check with auth off. Collaborator write and driver powers are inactive
-until Slice 2; adding a collaborator grants no permissions in this slice. Existing members keep their driver
-behavior and no existing command's permissions change under the default configuration.
+Collaborator management keeps that role check with auth off. In sign-in mode active collaborators
+can contribute on their workstream, subject to the permission matrix below.
 `workstream_creation: anyone` is the default and preserves creation by any caller without a run token.
 Explicit `workstream_creation: operators` restricts creation to operators, with startup configuration
 exempt. It remains enforced with auth off, but is not a security control there because
@@ -361,8 +360,8 @@ Run tokens cannot manage them, even for an owning claimant. OIDC attributes writ
 and rejects a conflicting `X-Metronome-Actor` header. Listing managed definitions requires sign-in in OIDC
 mode, even with anonymous board reads enabled.
 
-Active membership qualifies verified signed-in callers for the opt-in [driver rule](#ownership-on-claim)
-and grants nothing else: no board session, management, approval or assignment rights.
+File members and runtime-added RuntimeMembers grant no permissions or driver eligibility. Active
+collaborators replace them for the opt-in [driver rule](#ownership-on-claim).
 With `anonymous_reads`, `/v1/board` and `/v1/workstreams` show the union of file and runtime members,
 including inactive entries. The separate member management routes (`GET /members`, `POST /members/add`
 and `POST /members/remove` under the workstream path) require OIDC sign-in in sign-in mode, not a board
@@ -377,9 +376,9 @@ auth-off listener directly to an untrusted network.
 ## Ownership on claim
 
 With `owner_on_claim: driver`, eligible drivers include the item's workstream owners and the instance
-operators. An active member of the item's workstream also qualifies on `plan start` or an unassigned
+operators. An active collaborator of the item's workstream also qualifies on `plan start` or an unassigned
 planning claim, but only with sign-in on and a verified identity on their own request. Neither the
-assigned runner's sign-in nor recorded assignment evidence qualifies a member under this rule. Only
+assigned runner's sign-in nor recorded assignment evidence qualifies a collaborator under this rule. Only
 owners and operators can grant ownership of an existing workstream at runtime. Instance configuration
 controls the operator list and can seed owners, and creating a workstream makes its creator an owner of
 that new workstream. An operator can already make themselves the item owner with `metronome owner`.
@@ -422,3 +421,57 @@ not the person's credentials. Wrappers also use the fresh claim token to propose
 over those transports. See [runner credentials](runners.md#sign-in-and-child-credentials).
 Never write a run token to `METRONOME_BRANCH_FILE`. The wrapper and server refuse submitted branches
 containing a run-token or GitHub-token shape, whichever credential authenticates the submit.
+
+## Permission matrix
+
+The engine checks current roles before housekeeping, request-ID replay and writes. A refusal returns
+403 with no events. A sign-in proves identity; it does not grant a workstream role. These checks apply
+to API, CLI, MCP and Slack decisions. Board sign-in remains restricted to owners and operators until
+the subsequent board slice; collaborator management POSTs still refuse board sessions.
+
+| Action in sign-in mode | Required authority |
+| --- | --- |
+| Read; own personal rules add/remove/share/unshare; copy any live shared rule; own Slack preference | Any verified person |
+| Create a workstream | Any verified person under `workstream_creation: anyone`; operator under `operators` |
+| Draft action proposals | Any verified bearer; plan approval addressee must currently qualify |
+| Confirm/decline proposals | Addressed person, with current authority for the confirmed action |
+| Answer ordinary asks (`answer`, `flags resolve`, MCP `answer_ask`) | Addressed person or active contributor on that workstream |
+| Raise asks; start/propose/drop plans; assign/unassign; claim/run work; adopt PRs | Active collaborator, workstream owner or operator |
+| Handoff/take-back | Contributor on each affected workstream, preserving creator/item ownership restrictions |
+| Plan approve/send-back/decide, release sign-off | Item owner with an active workstream role; only plan approve/send-back permit a distinct named approver without a role |
+| Collaborator item-owner plan approve/send-back | Allowed under existing plan-gate and self-approval rules; another collaborator cannot approve/refuse that item |
+| Change item owner | Current item owner with a role, or operator; owner/operator may recover an unroled current owner; target needs a role |
+| Manual release-done | Active item owner, existing distinct named approver, or operator, preserving sign-off ownership checks |
+| Revise criteria / permanently drop slice | Active item owner; slice drop also permits workstream owner/operator |
+| Limits, inherit, settings, repos, groups, sources, dispatchers, owners, collaborators, members, merge-hold release | Workstream owner/operator |
+| Source adopt, archival and repository rename | Operator |
+| Backlog sync, unnamed intake, publisher advance | Workstream owner/operator or trusted in-process loop |
+| Named-source intake, source publisher writes | Trusted in-process loop only |
+| GitHub reporting/poller writes, including PR approval/merge observations and review-read | Operator or trusted in-process loop; adoption has the contributor exception |
+| Auto-merge veto/clear | Active item owner, existing named item/slice approver, workstream owner or operator |
+| MCP `merge_pr` | Exact merge-ask addressee, plus live GitHub merge gates; collaborator status alone grants nothing |
+| HTTP tick / CLI tick | Operator; trusted local-loop context alone does not qualify |
+
+Generic ask answers cannot replace plan approval, release sign-off, merge, review, reply or auto-merge
+hold decisions. Hand-proposed plans now require the active item owner or distinct named approver,
+preserving the separate-person rule. Contribution never grants arbitrary plan or PR approval.
+
+Run callbacks (heartbeat, flag, submit, release, release-report and propose) accept a run's own token
+or trusted local loop for a dispatcher run. Other runs require current contribution eligibility; bearer
+callbacks also require the claimant or workstream owner/operator, with propose restricted to the claimant.
+Revocation or collision immediately refuses a collaborator's callbacks, including its run token; background
+tick expires the unrenewed lease. Public loopback HTTP cannot create trusted local-loop context.
+
+### Upgrade and rollout
+
+Both file `workstreams[].members` and runtime-added `RuntimeMembers` lose driver eligibility and grant no
+permissions. Move eligible people to collaborators; member records and `/members` CRUD remain replay-compatible.
+`config check` warns on non-empty file members without failing. Collaborator collisions with current
+service actors or any runtime `run_as` make the recorded role inactive immediately, including after restart.
+An unseeded file collaborator colliding with replayed runtime `run_as` is seeded inactive so startup succeeds.
+
+Remote standalone `github poll` now requires an operator; use supervised local loops for service actors.
+Workstream owners can no longer run HTTP/CLI tick unless also operators. Generic `flags resolve` narrows
+to addressed ordinary asks or workstream contributors. Hand-proposed plan approval narrows to the active
+item owner or distinct named approver. Intake owners without a role under `owner_on_claim: keep` need an
+owner/operator to reassign to an eligible owner. Review existing automation for the matrix before upgrading.

@@ -1,0 +1,524 @@
+package flow_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+func permissionHarness(t *testing.T) *harness {
+	h := newHarness(t, nil)
+	h.workstream("team", flow.PartialLimits{})
+	h.workstream("other", flow.PartialLimits{})
+	h.backlogIn("team", "ACME-1", "ACME-2")
+	h.backlogIn("other", "ACME-3")
+	h.approvedItem("I1", 1)
+	h.ok(h.eng.AddCollaborator(ctx(), "pat", "", "team", "sam"))
+	h.ok(h.eng.AddCollaborator(ctx(), "pat", "", "other", "lee"))
+	h.cfg.SignIn = true
+	h.eng = h.reload()
+	return h
+}
+
+func TestPermissionMatrixRefusesBeforeHousekeeping(t *testing.T) {
+	h := permissionHarness(t)
+	claim := h.ok(h.eng.Claim(ctx(), "sam", "", "runner", "team", "I1.1"))
+	c, _ := flow.ClaimFrom(claim)
+	// Every refusal must leave even overdue, unrelated leases untouched.
+	h.clock.advance(2 * h.cfg.Lease)
+	for _, actor := range []string{"visitor", "lee", "sam"} {
+		commands := map[string]func() (flow.Result, error){
+			"sync":   func() (flow.Result, error) { return h.eng.SyncBacklog(ctx(), actor, "", "team", nil) },
+			"intake": func() (flow.Result, error) { return h.eng.IntakeBacklog(ctx(), actor, "", "team", nil) },
+			"publisher": func() (flow.Result, error) {
+				return h.eng.AdvancePublisher(ctx(), actor, "team", "publisher", 0, 0, nil)
+			},
+			"tick":       func() (flow.Result, error) { return h.eng.TickRequestAs(ctx(), actor, "") },
+			"approve PR": func() (flow.Result, error) { return h.eng.PRApproved(ctx(), actor, "", "I1.1", "head", actor) },
+			"merge":      func() (flow.Result, error) { return h.eng.PRMerged(ctx(), actor, "", "I1.1", actor) },
+			"limits": func() (flow.Result, error) {
+				return h.eng.SetWorkstreamLimits(ctx(), actor, "", "team", flow.PartialLimits{})
+			},
+			"collaborators": func() (flow.Result, error) { return h.eng.AddCollaborator(ctx(), actor, "", "team", "new") },
+			"plan approval": func() (flow.Result, error) { return h.eng.ApprovePlan(ctx(), actor, "", "I2", nil) },
+			"send back":     func() (flow.Result, error) { return h.eng.SendBackPlan(ctx(), actor, "", "I2", "change") },
+		}
+		if actor != "sam" {
+			commands["claim"] = func() (flow.Result, error) { return h.eng.Claim(ctx(), actor, "", "runner", "team", "I1.1") }
+			commands["plan claim"] = func() (flow.Result, error) { return h.eng.ClaimPlan(ctx(), actor, "", "runner", "team", "I2") }
+			commands["release claim"] = func() (flow.Result, error) {
+				return h.eng.ClaimRelease(ctx(), actor, "", flow.ReleaseClaimRequest{Runner: "runner", Item: "I2"})
+			}
+			commands["plan start"] = func() (flow.Result, error) { return h.eng.StartPlan(ctx(), actor, "", "", "I2") }
+			commands["assign"] = func() (flow.Result, error) { return h.eng.Assign(ctx(), actor, "", "I2", "runner") }
+			commands["heartbeat"] = func() (flow.Result, error) { return h.eng.Heartbeat(ctx(), actor, "", c.RunID, "") }
+		}
+		for name, command := range commands {
+			t.Run(actor+"/"+name, func(t *testing.T) {
+				before := h.eng.LastSeq()
+				result, err := command()
+				if flow.CodeOf(err) != flow.CodeForbidden || len(result.Events) != 0 || h.eng.LastSeq() != before || !strings.Contains(err.Error(), "role") && !strings.Contains(err.Error(), "owner") && !strings.Contains(err.Error(), "operator") {
+					t.Fatalf("%+v %v; seq %d -> %d", result, err, before, h.eng.LastSeq())
+				}
+			})
+		}
+	}
+}
+
+func TestCollaboratorWorkflowAndRevocation(t *testing.T) {
+	h := permissionHarness(t)
+	h.ok(h.eng.Assign(ctx(), "sam", "assign", "I2", "planner"))
+	h.ok(h.eng.Unassign(ctx(), "sam", "", "I2"))
+	h.ok(h.eng.StartPlan(ctx(), "sam", "", "", "I2"))
+	h.ok(h.eng.RaiseFlag(ctx(), "sam", "", flow.Subject{Kind: flow.SubjectItem, ID: "I2"}, flow.AskDecide, "which?", "visitor"))
+	var flag string
+	h.eng.View(func(st *flow.State) {
+		for id, f := range st.Flags {
+			if f.Question == "which?" {
+				flag = id
+			}
+		}
+	})
+	h.ok(h.eng.ResolveFlag(ctx(), "sam", "", flag, "yes"))
+	h.ok(h.eng.DropPlan(ctx(), "sam", "", "I2"))
+	claim := h.ok(h.eng.Claim(ctx(), "sam", "claim", "runner", "team", "I1.1"))
+	run, _ := flow.ClaimFrom(claim)
+	grant, err := h.eng.RunGrant(claim.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ok(h.eng.Heartbeat(flow.WithRunGrant(ctx(), grant), "sam", "", run.RunID, "working"))
+	h.ok(h.eng.RemoveCollaborator(ctx(), "pat", "", "team", "sam"))
+	before := h.eng.LastSeq()
+	for _, command := range []func() (flow.Result, error){
+		func() (flow.Result, error) {
+			return h.eng.Heartbeat(flow.WithRunGrant(ctx(), grant), "sam", "", run.RunID, "")
+		},
+		func() (flow.Result, error) { return h.eng.Assign(ctx(), "sam", "assign", "I2", "planner") },
+		func() (flow.Result, error) { return h.eng.Claim(ctx(), "sam", "claim", "runner", "team", "I1.1") },
+	} {
+		result, err := command()
+		if flow.CodeOf(err) != flow.CodeForbidden || len(result.Events) != 0 || h.eng.LastSeq() != before {
+			t.Fatal(result, err)
+		}
+	}
+	h.clock.advance(2 * h.cfg.Lease)
+	h.ok(h.eng.Tick(ctx()))
+	h.eng.View(func(st *flow.State) {
+		if !st.Runs[run.RunID].Closed {
+			t.Fatal("revoked lease did not expire")
+		}
+	})
+}
+
+func TestWildcardPermissionAdmissionAndFiltering(t *testing.T) {
+	h := permissionHarness(t)
+	for _, command := range []func() (flow.Result, error){
+		func() (flow.Result, error) { return h.eng.Claim(ctx(), "visitor", "", "runner", "", "") },
+		func() (flow.Result, error) { return h.eng.ClaimPlan(ctx(), "visitor", "", "runner", "", "") },
+		func() (flow.Result, error) {
+			return h.eng.ClaimRelease(ctx(), "visitor", "", flow.ReleaseClaimRequest{Runner: "runner"})
+		},
+		func() (flow.Result, error) { return h.eng.StartPlan(ctx(), "visitor", "", "", "") },
+	} {
+		before := h.eng.LastSeq()
+		r, err := command()
+		if flow.CodeOf(err) != flow.CodeForbidden || len(r.Events) != 0 || h.eng.LastSeq() != before {
+			t.Fatal(r, err)
+		}
+	}
+	claim := h.ok(h.eng.ClaimPlan(ctx(), "lee", "", "planner", "", ""))
+	c, ok := flow.PlanClaimFrom(claim)
+	if !ok || c.Workstream != "other" {
+		t.Fatal(c)
+	}
+}
+
+func TestLocalLoopIsNotManagementOrItemOwner(t *testing.T) {
+	h := permissionHarness(t)
+	local := flow.WithLocalLoop(context.Background())
+	h.ok(h.eng.SyncBacklog(local, "service", "", "team", nil))
+	before := h.eng.LastSeq()
+	for _, command := range []func() (flow.Result, error){
+		func() (flow.Result, error) { return h.eng.TickRequestAs(local, "service", "") },
+		func() (flow.Result, error) {
+			return h.eng.SetWorkstreamLimits(local, "service", "", "team", flow.PartialLimits{})
+		},
+		func() (flow.Result, error) { return h.eng.ApprovePlan(local, "service", "", "I2", nil) },
+	} {
+		r, err := command()
+		if flow.CodeOf(err) != flow.CodeForbidden || len(r.Events) != 0 || h.eng.LastSeq() != before {
+			t.Fatal(r, err)
+		}
+	}
+}
+
+func TestSeedCollaboratorRuntimeRunAsCollision(t *testing.T) {
+	h := newHarness(t, nil)
+	h.workstream("team", flow.PartialLimits{})
+	h.workstream("other", flow.PartialLimits{})
+	h.ok(h.eng.SetRunAs(ctx(), "pat", "", "other", "sam"))
+	h.eng = h.reload()
+	h.ok(h.eng.SeedCollaborators(ctx(), "instance", map[string][]string{"team": {"sam"}}))
+	h.eng.View(func(st *flow.State) {
+		if st.IsActiveCollaborator(h.cfg, "team", "sam") || !st.Workstreams["team"].CollaboratorsSeeded {
+			t.Fatal("collided seed must persist inactive")
+		}
+	})
+	h.ok(h.eng.SetRunAs(ctx(), "pat", "", "other", ""))
+	h.eng.View(func(st *flow.State) {
+		if !st.IsActiveCollaborator(h.cfg, "team", "sam") {
+			t.Fatal("cleared collision should restore collaborator")
+		}
+	})
+}
+
+func TestPlanOwnerRoleAndDistinctNamedApprover(t *testing.T) {
+	for _, named := range []bool{false, true} {
+		t.Run(map[bool]string{false: "collaborator owner", true: "unroled named approver"}[named], func(t *testing.T) {
+			h := permissionHarness(t)
+			h.ok(h.eng.SetOwner(ctx(), "pat", "", "I2", "sam"))
+			h.ok(h.eng.StartPlan(ctx(), "sam", "", "", "I2"))
+			approver := "sam"
+			if named {
+				approver = "visitor"
+			}
+			h.ok(h.eng.ProposePlan(ctx(), "pat", "", "I2", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, approver))
+			before := h.eng.LastSeq()
+			r, err := h.eng.ApprovePlan(ctx(), "lee", "", "I2", nil)
+			h.wantForbiddenWrite(before, r, err)
+			h.ok(h.eng.ApprovePlan(ctx(), approver, "approve", "I2", nil))
+			h.ok(h.eng.SendBackPlan(ctx(), approver, "", "I2", "more detail"))
+		})
+	}
+}
+
+func TestPlanProposalChecksRevokedOwnerBeforeHousekeeping(t *testing.T) {
+	h := permissionHarness(t)
+	h.ok(h.eng.SetOwner(ctx(), "pat", "", "I2", "sam"))
+	h.ok(h.eng.StartPlan(ctx(), "sam", "", "", "I2"))
+	h.ok(h.eng.ProposePlan(ctx(), "pat", "", "I2", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, "sam"))
+	request := flow.ProposalRequest{Kind: flow.ProposalPlanApprove, ItemID: "I2", Args: []byte(`{}`)}
+	draft := h.ok(h.eng.ProposeAction(proposalAuth("visitor"), "visitor", "draft", request))
+	h.ok(h.eng.RemoveCollaborator(ctx(), "pat", "", "team", "sam"))
+	before := h.eng.LastSeq()
+	for _, command := range []func() (flow.Result, error){
+		func() (flow.Result, error) { return h.eng.ApprovePlan(ctx(), "sam", "", "I2", nil) },
+		func() (flow.Result, error) { return h.eng.SendBackPlan(ctx(), "sam", "", "I2", "change") },
+		func() (flow.Result, error) {
+			return h.eng.ProposeAction(proposalAuth("visitor"), "visitor", "", request)
+		},
+		func() (flow.Result, error) {
+			return h.eng.ConfirmAction(proposalAuth("sam"), "sam", "", draft.ProposalID)
+		},
+	} {
+		r, err := command()
+		h.wantForbiddenWrite(before, r, err)
+	}
+	// A workstream owner can recover an item whose former owner no longer has a role.
+	h.ok(h.eng.SetOwner(ctx(), "pat", "", "I2", "pat"))
+}
+
+func TestCollaboratorCollisionRevokesLiveRunAndDriver(t *testing.T) {
+	for _, collision := range []string{"run_as", "restart service actor"} {
+		t.Run(collision, func(t *testing.T) {
+			h := permissionHarness(t)
+			claim := h.ok(h.eng.ClaimPlan(proposalAuth("sam"), "sam", "", "planner", "team", "I2"))
+			run, _ := flow.PlanClaimFrom(claim)
+			if collision == "run_as" {
+				h.ok(h.eng.SetRunAs(ctx(), "pat", "", "other", "sam"))
+			} else {
+				h.cfg.ServiceActors = map[string]bool{"sam": true}
+				h.eng = h.reload()
+			}
+			grant, err := h.eng.RunGrant(claim.RunToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := h.eng.LastSeq()
+			result, err := h.eng.Heartbeat(flow.WithRunGrant(ctx(), grant), "sam", "", run.RunID, "")
+			h.wantForbiddenWrite(before, result, err)
+			result, err = h.eng.StartPlan(proposalAuth("sam"), "sam", "", "", "I2")
+			h.wantForbiddenWrite(before, result, err)
+			h.eng.View(func(st *flow.State) {
+				if st.IsActiveCollaborator(h.cfg, "team", "sam") {
+					t.Fatal("collided collaborator still eligible")
+				}
+			})
+		})
+	}
+}
+
+func TestUnroledPersonalAndAddressedActions(t *testing.T) {
+	h := permissionHarness(t)
+	visitor := proposalAuth("visitor")
+	h.ok(h.eng.AddRule(visitor, "visitor", "", "team", flow.RuleSpec{Trigger: flow.EvItemDone}))
+	h.ok(h.eng.ShareRule(visitor, "visitor", "", "team", "N1"))
+	h.ok(h.eng.UnshareRule(visitor, "visitor", "", "team", "N1"))
+	h.ok(h.eng.RemoveRule(visitor, "visitor", "", "team", "N1"))
+	h.ok(h.eng.AddRule(proposalAuth("sam"), "sam", "", "team", flow.RuleSpec{Trigger: flow.EvItemDone}))
+	h.ok(h.eng.ShareRule(proposalAuth("sam"), "sam", "", "team", "N2"))
+	h.ok(h.eng.CopyRule(visitor, "visitor", "", "team", "N2"))
+	h.ok(h.eng.SetSlackPreference(visitor, "visitor", "", flow.SlackPreference{Mode: "off"}))
+	raised := h.ok(h.eng.RaiseFlag(ctx(), "sam", "", flow.Subject{Kind: flow.SubjectItem, ID: "I2"}, flow.AskDecide, "Which format?", "visitor"))
+	var flagID string
+	for _, event := range raised.Events {
+		if event.Type == flow.EvFlagRaised {
+			var payload struct {
+				FlagID string `json:"flag_id"`
+			}
+			if err := json.Unmarshal(event.Data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			flagID = payload.FlagID
+		}
+	}
+	request := flow.ProposalRequest{Kind: flow.ProposalAnswer, FlagID: flagID, Args: []byte(`{"answer":"JSON"}`)}
+	draft := h.ok(h.eng.ProposeAction(visitor, "visitor", "", request))
+	h.ok(h.eng.DeclineAction(visitor, "visitor", "", draft.ProposalID, "Try again"))
+	draft = h.ok(h.eng.ProposeAction(proposalAuth("other-visitor"), "other-visitor", "", request))
+	h.ok(h.eng.ConfirmAction(visitor, "visitor", "", draft.ProposalID))
+	// Creation remains open without conferring authority on an existing workstream.
+	h.ok(h.eng.CreateWorkstream(visitor, "visitor", "", "personal", flow.PartialLimits{}))
+	before := h.eng.LastSeq()
+	result, err := h.eng.StartPlan(visitor, "visitor", "", "team", "I2")
+	h.wantForbiddenWrite(before, result, err)
+}
+
+func TestLocalPlanProposeStillRequiresClaimant(t *testing.T) {
+	h := permissionHarness(t)
+	claim := h.ok(h.eng.ClaimPlan(ctx(), "sam", "", "planner", "team", "I2"))
+	run, _ := flow.PlanClaimFrom(claim)
+	h.clock.advance(2 * h.cfg.Lease)
+	before := h.eng.LastSeq()
+	result, err := h.eng.ProposeRunPlan(flow.WithLocalLoop(ctx()), "pat", "", run.RunID, "I2", nil, nil)
+	h.wantForbiddenWrite(before, result, err)
+}
+
+func TestProposalCloseRefusesBeforeHousekeeping(t *testing.T) {
+	for _, operation := range []string{"decline", "withdraw"} {
+		t.Run(operation, func(t *testing.T) {
+			h := permissionHarness(t)
+			h.cfg.Lease = time.Second
+			h.eng = h.reload()
+			raised := h.ok(h.eng.RaiseFlag(ctx(), "sam", "", flow.Subject{Kind: flow.SubjectItem, ID: "I2"}, flow.AskDecide, "Which?", "lee"))
+			flag := proposalData(t, raised.Events[0])["flag_id"].(string)
+			draft := h.ok(h.eng.ProposeAction(proposalAuth("visitor"), "visitor", "draft", answerRequest(flag)))
+			claim := h.ok(h.eng.Claim(ctx(), "sam", "", "runner", "team", "I1.1"))
+			grant, err := h.eng.RunGrant(claim.RunToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.clock.advance(2 * h.cfg.Lease)
+			close := func(callCtx context.Context, actor string) (flow.Result, error) {
+				if operation == "decline" {
+					return h.eng.DeclineAction(callCtx, actor, "close", draft.ProposalID, "No")
+				}
+				return h.eng.WithdrawAction(callCtx, actor, "close", draft.ProposalID, "No")
+			}
+			before := h.eng.LastSeq()
+			result, err := close(proposalAuth("intruder"), "intruder")
+			h.wantForbiddenWrite(before, result, err)
+			role, allowed := "addressee", "lee"
+			if operation == "withdraw" {
+				role, allowed = "proposer", "visitor"
+			}
+			if !strings.Contains(err.Error(), role) {
+				t.Fatal(err)
+			}
+			result, err = close(flow.WithRunGrant(ctx(), grant), allowed)
+			h.wantForbiddenWrite(before, result, err)
+			proposalStatus(h, draft.ProposalID, "pending")
+			h.ok(close(proposalAuth(allowed), allowed))
+		})
+	}
+}
+
+func TestMergeReadinessRefusesBeforeExternalVerification(t *testing.T) {
+	h, id := autoHoldHarness(t)
+	h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "sam"))
+	calls := 0
+	h.cfg.SignIn = true
+	h.cfg.ApprovalVerifier = approvalVerifierFunc(func(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+		calls++
+		return verifiedApproval(ctx, scope)
+	})
+	h.eng = h.reload()
+	pr := h.slice(id).PR
+	before := h.eng.LastSeq()
+	for _, actor := range []string{"visitor", "sam"} {
+		result, err := h.eng.MergeReadiness(ctx(), actor, "", id, pr.Repo, pr.Number, pr.HeadSHA, "", true, "")
+		h.wantForbiddenWrite(before, result, err)
+		if calls != 0 {
+			t.Fatal("unauthorized request called the verifier")
+		}
+	}
+	h.ok(h.eng.MergeReadiness(ctx(), "operator", "", id, pr.Repo, pr.Number, pr.HeadSHA, "", true, ""))
+	if calls == 0 {
+		t.Fatal("authorized request did not exercise external verification")
+	}
+}
+
+func TestCollaboratorCrossWorkstreamWritesAndAddressedExceptions(t *testing.T) {
+	h := permissionHarness(t)
+	raised := h.ok(h.eng.RaiseFlag(ctx(), "sam", "", flow.Subject{Kind: flow.SubjectItem, ID: "I2"}, flow.AskDecide, "Which?", "sam"))
+	flag := proposalData(t, raised.Events[0])["flag_id"].(string)
+	req := adoption()
+	req.Workstream = "team"
+	commands := map[string]func() (flow.Result, error){
+		"raise": func() (flow.Result, error) {
+			return h.eng.RaiseFlag(ctx(), "lee", "", flow.Subject{Kind: flow.SubjectItem, ID: "I2"}, flow.AskDecide, "Which?", "lee")
+		},
+		"propose": func() (flow.Result, error) {
+			return h.eng.ProposePlan(ctx(), "lee", "", "I2", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}, "lee")
+		},
+		"drop":   func() (flow.Result, error) { return h.eng.DropPlan(ctx(), "lee", "", "I2") },
+		"answer": func() (flow.Result, error) { return h.eng.ResolveFlag(ctx(), "lee", "", flag, "JSON") },
+		"adopt":  func() (flow.Result, error) { return h.eng.AdoptPR(ctx(), "lee", "", req) },
+		"handoff": func() (flow.Result, error) {
+			return h.eng.HandOffExpected(ctx(), "lee", "", "laptop", "cloud", "team", "", false, &flow.HandoffExpected{})
+		},
+		"owner":    func() (flow.Result, error) { return h.eng.SetOwner(ctx(), "lee", "", "I2", "sam") },
+		"unassign": func() (flow.Result, error) { return h.eng.Unassign(ctx(), "lee", "", "I2") },
+	}
+	before := h.eng.LastSeq()
+	for name, command := range commands {
+		t.Run(name, func(t *testing.T) { r, err := command(); h.wantForbiddenWrite(before, r, err) })
+	}
+	addressed := h.ok(h.eng.RaiseFlag(ctx(), "sam", "", flow.Subject{Kind: flow.SubjectItem, ID: "I2"}, flow.AskDecide, "Addressed?", "lee"))
+	h.ok(h.eng.ResolveFlag(ctx(), "lee", "", proposalData(t, addressed.Events[0])["flag_id"].(string), "JSON"))
+	h.ok(h.eng.ResolveFlag(ctx(), "sam", "", flag, "JSON"))
+	h.ok(h.eng.StartPlan(ctx(), "sam", "", "team", "I2"))
+	h.ok(h.eng.ProposePlan(ctx(), "sam", "", "I2", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}, "lee"))
+	h.ok(h.eng.ApprovePlan(ctx(), "lee", "", "I2", nil))
+	h.ok(h.eng.SendBackPlan(ctx(), "lee", "", "I2", "More detail"))
+	h.ok(h.eng.AdoptPR(ctx(), "sam", "", req))
+}
+
+func TestCollaboratorOwnHandoffTakeBackAndRevocation(t *testing.T) {
+	h := permissionHarness(t)
+	h.ok(h.eng.SetOwner(ctx(), "pat", "", "I2", "sam"))
+	h.ok(h.eng.Assign(ctx(), "sam", "", "I2", "laptop"))
+	expected := &flow.HandoffExpected{Items: []string{"I2"}}
+	h.ok(h.eng.HandOffExpected(ctx(), "sam", "handoff", "laptop", "cloud", "team", "", false, expected))
+	restore := &flow.TakeBackExpected{Items: []string{"I2"}}
+	before := h.eng.LastSeq()
+	r, err := h.eng.TakeBackExpected(ctx(), "lee", "", "H1", restore)
+	h.wantForbiddenWrite(before, r, err)
+	h.ok(h.eng.TakeBackExpected(ctx(), "sam", "", "H1", restore))
+	h.ok(h.eng.HandOffExpected(ctx(), "sam", "handoff-again", "laptop", "cloud", "team", "", false, expected))
+	h.ok(h.eng.RemoveCollaborator(ctx(), "pat", "", "team", "sam"))
+	before = h.eng.LastSeq()
+	for _, key := range []string{"", "handoff-again"} {
+		r, err = h.eng.HandOffExpected(ctx(), "sam", key, "laptop", "cloud", "team", "", false, expected)
+		h.wantForbiddenWrite(before, r, err)
+	}
+	r, err = h.eng.TakeBackExpected(ctx(), "sam", "", "H2", restore)
+	h.wantForbiddenWrite(before, r, err)
+}
+
+func TestSetOwnerIfRequiresRoleAndRefusesRunToken(t *testing.T) {
+	h := permissionHarness(t)
+	claim := h.ok(h.eng.Claim(ctx(), "sam", "", "runner", "team", "I1.1"))
+	grant, err := h.eng.RunGrant(claim.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := "pat"
+	before := h.eng.LastSeq()
+	r, err := h.eng.SetOwnerIf(flow.WithRunGrant(ctx(), grant), "pat", "", "I2", "sam", &expected)
+	h.wantForbiddenWrite(before, r, err)
+	r, err = h.eng.SetOwnerIf(ctx(), "pat", "", "I2", "visitor", &expected)
+	h.wantForbiddenWrite(before, r, err)
+	h.ok(h.eng.SetOwnerIf(ctx(), "pat", "", "I2", "sam", &expected))
+}
+
+func TestCollaboratorDriverCannotApproveOwnHandPlan(t *testing.T) {
+	h := driverHarness(t, true, "driver")
+	h.driverIntake(driverItem())
+	h.ok(h.eng.StartPlan(proposalAuth("planner"), "planner", "", "default", "I1"))
+	if h.item("I1").Owner != "planner" {
+		t.Fatal("collaborator did not become driver")
+	}
+	h.ok(h.eng.ProposePlan(proposalAuth("planner"), "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}, "planner"))
+	before := h.eng.LastSeq()
+	r, err := h.eng.ApprovePlan(proposalAuth("planner"), "planner", "", "I1", nil)
+	wantCode(t, err, flow.CodeConflict)
+	if len(r.Events) != 0 || h.eng.LastSeq() != before {
+		t.Fatal("self-approval changed the event log")
+	}
+	if !strings.Contains(err.Error(), "propos") {
+		t.Fatal(err)
+	}
+}
+
+func TestDecidePlanRequiresActiveItemOwner(t *testing.T) {
+	h := amendHarness(t, false, false)
+	h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "sam"))
+	h.ok(h.eng.SetOwner(ctx(), "pat", "", "I1", "sam"))
+	h.cfg.SignIn = true
+	h.eng = h.reload()
+	revision := h.item("I1").DecisionRevision
+	before := h.eng.LastSeq()
+	for _, actor := range []string{"visitor", "operator", "approver"} {
+		r, err := h.eng.DecidePlan(ctx(), actor, "", "I1", &revision, amendAnswer(2, "JSON"))
+		h.wantForbiddenWrite(before, r, err)
+	}
+	h.ok(h.eng.DecidePlan(ctx(), "sam", "change", "I1", &revision, amendAnswer(2, "JSON")))
+	h.ok(h.eng.RemoveCollaborator(ctx(), "operator", "", "default", "sam"))
+	revision = h.item("I1").DecisionRevision
+	before = h.eng.LastSeq()
+	r, err := h.eng.DecidePlan(ctx(), "sam", "", "I1", &revision, amendAnswer(2, "XML"))
+	h.wantForbiddenWrite(before, r, err)
+}
+
+func TestManualReleaseRequiresActiveOwnerOrReleaseAuthority(t *testing.T) {
+	for _, actor := range []string{"sam", "approver", "operator"} {
+		t.Run(actor, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.readyRelease(2)
+			h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "sam"))
+			h.ok(h.eng.SetOwner(ctx(), "pat", "", "I1", "sam"))
+			h.cfg.SignIn = true
+			h.eng = h.reload()
+			wait := h.releaseWaitRef()
+			h.ok(h.eng.RemoveCollaborator(ctx(), "operator", "", "default", "sam"))
+			before := h.eng.LastSeq()
+			r, err := h.eng.ReleaseDoneIf(ctx(), "sam", "", "I1", &wait)
+			h.wantForbiddenWrite(before, r, err)
+			if actor == "sam" {
+				h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "sam"))
+			}
+			h.ok(h.eng.ReleaseDoneIf(ctx(), actor, "", "I1", &wait))
+			h.wantDone("I1")
+		})
+	}
+}
+
+func TestReleaseSignoffRequiresActiveItemOwner(t *testing.T) {
+	h := newHarness(t, nil)
+	h.readyRelease(2)
+	run := h.claimRelease("releaser", "I1")
+	h.ok(h.eng.ReportRelease(ctx(), "releaser", "", run.RunID, released))
+	h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "sam"))
+	h.ok(h.eng.SetOwner(ctx(), "pat", "", "I1", "sam"))
+	h.cfg.SignIn = true
+	h.eng = h.reload()
+	flag := h.item("I1").ReleaseSignoff
+	before := h.eng.LastSeq()
+	for _, actor := range []string{"approver", "operator", "visitor"} {
+		r, err := h.eng.ResolveFlag(ctx(), actor, "", flag, flow.SignoffAnswer)
+		h.wantForbiddenWrite(before, r, err)
+	}
+	h.ok(h.eng.RemoveCollaborator(ctx(), "operator", "", "default", "sam"))
+	before = h.eng.LastSeq()
+	r, err := h.eng.ResolveFlag(ctx(), "sam", "", flag, flow.SignoffAnswer)
+	h.wantForbiddenWrite(before, r, err)
+	h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "sam"))
+	h.ok(h.eng.ResolveFlag(ctx(), "sam", "", flag, flow.SignoffAnswer))
+	h.wantDone("I1")
+}

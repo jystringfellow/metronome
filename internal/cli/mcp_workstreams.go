@@ -30,7 +30,7 @@ type collaboratorPin struct {
 }
 
 func (s *mcpSession) registerCollaborators(server *mcp.Server, readOnly *mcp.ToolAnnotations) {
-	mcp.AddTool(server, &mcp.Tool{Name: "list_collaborators", Description: "List active collaborators in a workstream. This role grants no write or driver powers until Slice 2.", Annotations: readOnly},
+	mcp.AddTool(server, &mcp.Tool{Name: "list_collaborators", Description: "List active collaborators in a workstream. Active collaborators can contribute and act as item drivers in this workstream.", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input collaboratorsInput) (*mcp.CallToolResult, any, error) {
 			if !flow.ValidWorkstreamName(input.Workstream) {
 				return s.fail(errors.New("invalid workstream name"))
@@ -51,7 +51,7 @@ func (s *mcpSession) registerCollaborators(server *mcp.Server, readOnly *mcp.Too
 			}
 			return prepareCollaborator(action)(ctx, client, actor, input)
 		}
-		mcp.AddTool(server, confirmedWriteTool(action+"_collaborator", "After the person confirms, "+action+" a workstream collaborator. Requires an owner or operator; grants no collaborator write or driver powers until Slice 2."), confirmedTool(s, action+"_collaborator", prepare, commitCollaborator))
+		mcp.AddTool(server, confirmedWriteTool(action+"_collaborator", "After the person confirms, "+action+" a workstream collaborator. Requires an owner or operator; active collaborators can contribute and act as item drivers."), confirmedTool(s, action+"_collaborator", prepare, commitCollaborator))
 	}
 }
 
@@ -84,7 +84,7 @@ func prepareCollaborator(action string) func(context.Context, api.Client, string
 			slices.Sort(owners)
 			owners = slices.Compact(owners)
 			pin := collaboratorPin{Workstream: stream.Name, Actor: input.Actor, Action: action, Collaborators: collaborators, Owners: owners, Archived: stream.Archived}
-			return confirmation[collaboratorPin]{pin: pin, message: fmt.Sprintf("%s collaborator %q in workstream %q?\nActive collaborators: %q\nOwners: %q\nArchived: %t\nCollaborator write and driver powers are inactive until Slice 2.", action, input.Actor, stream.Name, collaborators, owners, stream.Archived)}, nil
+			return confirmation[collaboratorPin]{pin: pin, message: fmt.Sprintf("%s collaborator %q in workstream %q?\nActive collaborators: %q\nOwners: %q\nArchived: %t\nActive collaborators can contribute and act as item drivers in this workstream; management remains restricted to owners and operators.", action, input.Actor, stream.Name, collaborators, owners, stream.Archived)}, nil
 		}
 		return confirmation[collaboratorPin]{}, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"}
 	}

@@ -37,11 +37,11 @@ func (e *Engine) UnarchiveWorkstream(ctx context.Context, actor, requestID, name
 func (e *Engine) changeArchive(ctx context.Context, actor, requestID, name string, archive bool) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.reconcileSlackReceipt(ctx); err != nil {
-		return Result{}, err
-	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped || !e.cfg.isOperator(actor) {
 		return Result{}, fail(CodeForbidden, "archiving and unarchiving require an instance operator without a run token")
+	}
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
 	}
 	ws := e.state.Workstreams[name]
 	if ws == nil {

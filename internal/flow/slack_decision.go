@@ -80,6 +80,9 @@ func WithSlackDecision(ctx context.Context, decision SlackDecision) context.Cont
 }
 
 func (e *Engine) executeSlackDecision(ctx context.Context, actor, requestID string, op proposalOp, principal SlackDecision, fn func(*decider) error) (Result, error) {
+	if err := e.checkPermission(ctx, actor); err != nil {
+		return Result{}, err
+	}
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}

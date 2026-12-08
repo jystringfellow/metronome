@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// SystemActor identifies engine-authored gate and Slack receipt events.
+const SystemActor = "metronome"
+
 type Limits struct {
 	Ready            int `json:"ready"`
 	ReadyRefillBelow int `json:"ready_refill_below"`

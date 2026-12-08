@@ -154,7 +154,10 @@ func (store *reviewReadStore) view(sl *flow.Slice, item *flow.Item) (BoardReview
 	return view, len(view.Parts) > 0
 }
 
-func (s *server) reviewRead(_ *http.Request, _ call, req ReviewReadRequest) (flow.Result, error) {
+func (s *server) reviewRead(r *http.Request, c call, req ReviewReadRequest) (flow.Result, error) {
+	if err := s.eng.CheckGitHubWrite(r.Context(), c.actor); err != nil {
+		return flow.Result{}, err
+	}
 	if err := req.validate(); err != nil {
 		return flow.Result{}, err
 	}

@@ -77,6 +77,18 @@ func (a *app) configCheck(args []string) error {
 		}
 		return exitStatus(3)
 	}
+	var membersConfig struct {
+		Workstreams []struct {
+			Members []string `json:"members"`
+		} `json:"workstreams"`
+	}
+	if json.Unmarshal(data, &membersConfig) == nil {
+		for index, ws := range membersConfig.Workstreams {
+			if len(ws.Members) > 0 {
+				fmt.Fprintf(a.errOut, "warning: workstreams[%d].members no longer grants driver eligibility or permissions; use collaborators\n", index)
+			}
+		}
+	}
 	fmt.Fprintln(a.out, "configuration ok")
 	return nil
 }
