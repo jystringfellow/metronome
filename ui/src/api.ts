@@ -117,6 +117,8 @@ type Controls = {
 
 export function useBoard() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
+  // Detail resources have their own authorization and can change while the board stays unchanged.
+  const [refreshRevision, setRefreshRevision] = useState(0);
   const [error, setError] = useState('');
   const [auth, setAuth] = useState<Auth>({ state: 'none' });
   const [hidden, setHidden] = useState(document.hidden);
@@ -316,6 +318,7 @@ export function useBoard() {
             setSnapshot(current);
           }
           setError(prev => prev ? '' : prev);
+          setRefreshRevision(revision => revision + 1);
           return;
         }
         if (!response.ok) throw new Error(`Board could not be loaded (${response.status}).`);
@@ -340,6 +343,7 @@ export function useBoard() {
           current = { board, updated, now: Number.isNaN(serverTime) ? +updated : serverTime, events: nextEvents, changes, previous: current?.updated };
           setSnapshot(current);
           setError('');
+          setRefreshRevision(revision => revision + 1);
         }
       } catch (failure) {
         if (!stale()) setError(failure instanceof Error ? failure.message : 'Board could not be loaded.');
@@ -368,5 +372,5 @@ export function useBoard() {
     };
   }, []);
   const connection = auth.state === 'sign-in-required' ? undefined : hidden ? 'Paused' : error ? 'Retrying' : 'Live';
-  return { snapshot, error, auth, connection, controls };
+  return { snapshot, refreshRevision, error, auth, connection, controls };
 }

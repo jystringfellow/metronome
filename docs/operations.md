@@ -26,6 +26,9 @@ The browser sends its last successfully reconciled validator on each visible fiv
 skips event reads and preserves Last updated. Its first unchanged poll clears card highlights and the
 changes-since banner; subsequent unchanged polls leave board DOM untouched, apart from clock ticks.
 A `200` reconciles events, including detecting a replaced log, before installing the new validator.
+Every successful refresh, including a `304`, still reloads open proposal details for the current reader
+through their independently authorized endpoint. A board validator covers only the board: proposal
+state or access can change separately, updating the detail view without changing Last updated.
 
 Forward request `Accept-Encoding` and `If-None-Match` unchanged through a reverse proxy, and preserve
 response `ETag`, `Vary`, `Cache-Control`, `Content-Encoding` and `304` status. Disable proxy recompression

@@ -122,7 +122,7 @@ function visible(root: ParentNode, selector: string) {
 }
 
 export function App() {
-  const { snapshot, error, auth, connection, controls } = useBoard();
+  const { snapshot, refreshRevision, error, auth, connection, controls } = useBoard();
   const updatedText = useMemo(() => snapshot?.updated.toLocaleTimeString(), [snapshot?.updated]);
   const { route, navigate } = useRoute();
   const preferences = usePreferences();
@@ -411,7 +411,7 @@ export function App() {
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
         {route.proposal !== undefined && <ProposalPanel key={`${route.proposal}:${actor ?? ''}:${signingOut}`} id={route.proposal}
-          actor={actor} active={!signingOut} updated={snapshot?.updated} refresh={() => { void controls.current?.refresh(true); }}
+          actor={actor} active={!signingOut} refreshRevision={refreshRevision} refresh={() => { void controls.current?.refresh(true); }}
           expired={() => controls.current?.requireSignIn('expired')} />}
         {signedOut ? <Alert severity="warning" data-auth="sign-in-required">
           Sign-in required. {auth.browserSessions ? auth.reason === 'expired' ? 'Your board session expired.' :

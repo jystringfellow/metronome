@@ -1406,6 +1406,9 @@ any change highlights and the changes-since banner without changing Last updated
 unchanged polls do not redraw the board. Independent clock ticks continue. The browser retains
 `cache: no-store`, clears validators on sign-in/resume, and installs a new validator only after both
 board and event reconciliation succeed. A 200 after service/log replacement reconciles event history.
+Each successful refresh, including a 304, reloads an open proposal through its independently authorized
+endpoint for the current reader. A board validator does not validate proposal details; those details may
+update while the unchanged board DOM and Last updated remain intact.
 
 The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 
