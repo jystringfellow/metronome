@@ -71,6 +71,10 @@ func TestRecordedReviewHoldReplayClockAndFences(t *testing.T) {
 		wantCode(t, err, flow.CodeConflict)
 	}
 	start := h.clock.Now()
+	invalid := req
+	invalid.Reason = "arbitrary thread hold reason"
+	_, invalidErr := h.eng.RecordReviewHold(ctx(), "github", "", invalid)
+	wantCode(t, invalidErr, flow.CodeInvalid)
 	h.ok(h.eng.RecordReviewHold(ctx(), "github", req.RequestID(), req))
 	reordered := req
 	reordered.Threads = slices.Clone(req.Threads)
@@ -302,7 +306,7 @@ func TestReplyAskOwnerTimeoutAndChangedDefaults(t *testing.T) {
 		wantEventTypes(t, h.ok(h.eng.Tick(ctx())))
 		checkInbox()
 		_, err := h.eng.ResolveFlag(ctx(), "sam", "answer", flag.ID, "done")
-		if flow.CodeOf(err) != flow.CodeConflict || !strings.Contains(err.Error(), flow.ReplyAskRefusal) {
+		if flow.CodeOf(err) != flow.CodeConflict || !strings.Contains(err.Error(), flow.ReplyAskRefusal("/metronome fix")) {
 			t.Fatal(err)
 		}
 		_, err = h.eng.RaiseFlag(ctx(), "sam", "raise", flag.Subject, flow.AskReply, "Reply", "sam")
@@ -512,5 +516,58 @@ func TestTeamNotifyInReviewCommandAdmissionMarker(t *testing.T) {
 				t.Fatal("no ready event")
 			}
 		})
+	}
+}
+
+func TestPostCommandReviewHoldValidationAndReplay(t *testing.T) {
+	h, req := recordedHoldFixture(t)
+	req.Reason = flow.ReviewThreadsAfterCommandReason(req.Threads)
+	if !strings.Contains(req.Reason, "app.go:12") || !strings.Contains(req.Reason, "app.go:13") || !flow.IsReviewThreadsReason(req.Reason) {
+		t.Fatal(req.Reason)
+	}
+	reversed := req
+	reversed.Threads = slices.Clone(req.Threads)
+	slices.Reverse(reversed.Threads)
+	if req.RequestID() != reversed.RequestID() || req.Reason != flow.ReviewThreadsAfterCommandReason(reversed.Threads) {
+		t.Fatal("noncanonical hold")
+	}
+	for _, reason := range []string{"arbitrary", req.Reason + " forged", flow.ReviewThreadsAfterCommandReason(req.Threads[:1])} {
+		bad := req
+		bad.Reason = reason
+		_, err := h.eng.RecordReviewHold(ctx(), "github", "", bad)
+		wantCode(t, err, flow.CodeInvalid)
+	}
+	h.ok(h.eng.RecordReviewHold(ctx(), "github", req.RequestID(), req))
+	before, _ := json.Marshal(h.slice(req.SliceID).ReviewHold)
+	duplicate := h.ok(h.eng.RecordReviewHold(ctx(), "github", reversed.RequestID(), reversed))
+	if !duplicate.Duplicate {
+		t.Fatal(duplicate)
+	}
+	h.eng = h.reload()
+	after, _ := json.Marshal(h.slice(req.SliceID).ReviewHold)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("%s != %s", before, after)
+	}
+}
+
+func TestReviewHoldReleaseTexts(t *testing.T) {
+	for _, command := range []string{"/metronome fix", "/example rework", ""} {
+		h, req := recordedHoldFixture(t)
+		h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{Command: new(command), HoldAskAfterSeconds: new(1)}))
+		h.ok(h.eng.RecordReviewHold(ctx(), "github", "", req))
+		h.clock.advance(time.Minute)
+		req.Gen = h.slice(req.SliceID).ReviewHoldGen
+		h.ok(h.eng.HoldAskNeeded(ctx(), "github", "", flow.HoldAskRequest{ReviewHoldTarget: req.ReviewHoldTarget}))
+		var asks []*flow.Flag
+		h.eng.View(func(state *flow.State) { asks = state.Inbox("pat") })
+		if len(asks) != 1 {
+			t.Fatal(asks)
+		}
+		_, err := h.eng.ResolveFlag(ctx(), "pat", "", asks[0].ID, "done")
+		for _, text := range []string{asks[0].Question, err.Error()} {
+			if !strings.Contains(text, "Reply to or resolve each unanswered review thread on GitHub") || strings.Contains(text, "or post ") != (command != "") || (command != "" && !strings.Contains(text, command)) {
+				t.Fatal(text)
+			}
+		}
 	}
 }

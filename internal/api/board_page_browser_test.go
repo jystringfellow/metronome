@@ -1012,21 +1012,42 @@ func TestBoardPageReviewRead(t *testing.T) {
 
 func TestBoardPageReviewHold(t *testing.T) {
 	boardBrowserPath(t)
-	eng, req, _ := reviewHoldBoardFixture(t)
-	handler := api.Handler(eng)
-	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(handler)}
-	if err := client.Post(t.Context(), "/v1/github/review-hold", req.RequestID(), req, nil); err != nil {
-		t.Fatal(err)
+	for _, command := range []string{"/metronome fix", "/example rework", ""} {
+		for _, postCommand := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/post=%t", command, postCommand), func(t *testing.T) {
+				eng, req, _ := reviewHoldBoardFixture(t)
+				boardRequireResult(t)(eng.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{Command: new(command)}))
+				handler := api.Handler(eng)
+				client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(handler)}
+				if err := client.Post(t.Context(), "/v1/github/review-hold", req.RequestID(), req, nil); err != nil {
+					t.Fatal(err)
+				}
+				page := openBoardBrowser(t, handler)
+				page.open("/?workstream=default")
+				const card = `document.querySelector('[data-kind="slice"][data-id="I1.1"] [data-review-hold]')`
+				hint := flow.ReviewHoldReleaseHint(command)
+				page.waitFor(fmt.Sprintf(`%s?.textContent.includes(%q) && %s?.textContent.includes(%q)`, card, req.Reason, card, hint))
+				page.check(`!` + card + `.querySelector('a') && !document.querySelector('[data-kind="slice"][data-id="I1.1"] a a')`)
+				if postCommand {
+					req.Gen++
+					req.Reason = flow.ReviewThreadsAfterCommandReason(req.Threads)
+					if err := client.Post(t.Context(), "/v1/github/review-hold", req.RequestID(), req, nil); err != nil {
+						t.Fatal(err)
+					}
+					boardRefresh(page)
+					page.waitFor(fmt.Sprintf(`%s?.textContent.includes(%q)`, card, req.Reason))
+					page.check(`(` + card + `.textContent.match(/app.go:12/g) || []).length === 1`)
+				}
+				if command == "" {
+					page.check(`!` + card + `.textContent.includes('or post ')`)
+				}
+				page.open("/items/I1")
+				page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"] [aria-label="Review threads"] a')?.href === %q`, req.Threads[0].URL))
+				const nextStep = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section => section.querySelector('h3')?.textContent === 'Next step')`
+				page.waitFor(fmt.Sprintf(`(%s)?.textContent.includes(%q) && (%s)?.textContent.includes(%q)`, nextStep, hint, nextStep, req.Reason))
+			})
+		}
 	}
-	page := openBoardBrowser(t, handler)
-	page.open("/?workstream=default")
-	const card = `document.querySelector('[data-kind="slice"][data-id="I1.1"] [data-review-hold]')`
-	page.waitFor(card + `?.textContent === 'review held: a trusted review thread is unanswered · app.go:12'`)
-	page.check(`!` + card + `.querySelector('a') && !document.querySelector('[data-kind="slice"][data-id="I1.1"] a a')`)
-	page.open("/items/I1")
-	page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"] [aria-label="Review threads"] a')?.href === %q`, req.Threads[0].URL))
-	const nextStep = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section => section.querySelector('h3')?.textContent === 'Next step')`
-	page.waitFor(`(` + nextStep + `)?.textContent.includes('Waiting on replies to 1 review thread(s).')`)
 }
 
 func TestBoardPageUnroutable(t *testing.T) {

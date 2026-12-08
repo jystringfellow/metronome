@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -19,7 +20,7 @@ const (
 	ReviewHoldUnknown        = "unknown"
 	ReviewThreadsReason      = "a trusted review thread is unanswered"
 	ReviewPendingReason      = "review replies are pending"
-	ReplyAskRefusal          = "this ask is a reply request; reply to or resolve the review threads on GitHub — it closes by itself"
+	replyAskRefusalPrefix    = "this ask is a reply request;"
 	noUnansweredReviewThread = "no unanswered trusted review thread"
 	holdAsksTurnedOff        = "hold asks turned off"
 )
@@ -132,7 +133,7 @@ func (e *Engine) RecordReviewHold(ctx context.Context, actor, requestID string, 
 		current := req.Kind != ReviewHoldUnknown
 		switch req.Kind {
 		case ReviewHoldThreads:
-			if req.Reason != ReviewThreadsReason || len(req.Threads) == 0 {
+			if (req.Reason != ReviewThreadsReason && req.Reason != ReviewThreadsAfterCommandReason(req.Threads)) || len(req.Threads) == 0 {
 				return fail(CodeInvalid, "unanswered thread evidence required")
 			}
 		case ReviewHoldPending:
@@ -205,7 +206,7 @@ func (e *Engine) HoldAskNeeded(ctx context.Context, actor, requestID string, req
 		if lastID != req.AfterAskID {
 			return nil
 		}
-		question := fmt.Sprintf("Reply to or resolve the unanswered review threads on %s#%d:", hold.Repo, hold.Number)
+		question := fmt.Sprintf("%s\nUnanswered review threads on %s#%d:", ReviewHoldReleaseHint(d.s.Workstreams[sl.Workstream].ReviewSettings().Command), hold.Repo, hold.Number)
 		for _, thread := range hold.Threads {
 			question += "\n" + thread.URL
 		}
@@ -288,4 +289,45 @@ func (s *State) applyReviewHold(e Event) error {
 	sl.ReviewHold = &record.ReviewHold
 	sl.ReviewHoldGen++
 	return nil
+}
+
+const reviewThreadsAfterCommandPrefix = "review threads still unanswered after fix command: "
+
+func ReviewThreadsAfterCommandReason(threads []HeldThread) string {
+	ordered := orderedHeldThreads(threads)
+	var locations []string
+	for _, thread := range ordered[:min(10, len(ordered))] {
+		location := thread.Path
+		if location == "" {
+			location = thread.ID
+		} else if thread.Line > 0 {
+			location += fmt.Sprintf(":%d", thread.Line)
+		}
+		location = strings.Join(strings.Fields(location), " ")
+		if runes := []rune(location); len(runes) > 200 {
+			location = string(runes[:200])
+		}
+		locations = append(locations, location)
+	}
+	reason := reviewThreadsAfterCommandPrefix + strings.Join(locations, ", ")
+	if len(ordered) > len(locations) {
+		reason += fmt.Sprintf(" (+%d more)", len(ordered)-len(locations))
+	}
+	return reason
+}
+
+func IsReviewThreadsReason(reason string) bool {
+	return reason == ReviewThreadsReason || strings.HasPrefix(reason, reviewThreadsAfterCommandPrefix)
+}
+
+func ReviewHoldReleaseHint(command string) string {
+	hint := "Reply to or resolve each unanswered review thread on GitHub"
+	if command != "" {
+		hint += ", or post " + command + " on the PR"
+	}
+	return hint + "."
+}
+
+func ReplyAskRefusal(command string) string {
+	return replyAskRefusalPrefix + " " + ReviewHoldReleaseHint(command) + " It closes by itself."
 }
