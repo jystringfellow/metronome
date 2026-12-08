@@ -36,7 +36,56 @@ type Poller struct {
 }
 
 type ReviewCache struct {
-	approved sync.Map
+	approved         sync.Map
+	reconsiderations sync.Map
+	snapshots        sync.Map
+}
+
+type mergeReconsideration struct {
+	key   string
+	delay time.Duration
+	next  time.Time
+}
+
+type observedReviews struct {
+	repo   string
+	number int
+	head   string
+	key    string
+}
+
+func (p Poller) observeReviews(id string, snap *Snapshot) {
+	if p.ReviewCache == nil {
+		return
+	}
+	if snap == nil {
+		p.ReviewCache.snapshots.Delete(id)
+		return
+	}
+	data, _ := json.Marshal(snap)
+	p.ReviewCache.snapshots.Store(id, observedReviews{snap.Repo, snap.Number, snap.HeadSHA, string(data)})
+}
+
+func (p Poller) reconsiderationKey(sl flow.Slice, board api.Board, item flow.Item, policy flow.MergeSettings, review flow.ReviewSettings, snap *Snapshot) string {
+	parts := []any{sl.ID, sl.MergeAsk.ID, sl.AutoMergeHoldGen, item.ConfirmedTier, item.PlanConfirmedTier, item.Owner, item.Approver, item.Status, policy, review, snap}
+	siblings := slices.Clone(board.Slices)
+	slices.SortFunc(siblings, func(left, right flow.Slice) int { return strings.Compare(left.ID, right.ID) })
+	for _, sibling := range siblings {
+		if sibling.ItemID != sl.ItemID || sibling.Status == flow.SliceMerged || sibling.Status == flow.SliceDropped {
+			continue
+		}
+		parts = append(parts, sibling.ID, sibling.Status, sibling.PR, sibling.Approvers, sibling.Adopted, sibling.AutoMergeHold, sibling.AutoMergeVeto, sibling.AutoMergeManualHead, sibling.Rework, sibling.AmendHold, sibling.MergeHold, sibling.MergeHoldRecheck)
+		if sibling.ID != sl.ID && sibling.PR != nil && p.ReviewCache != nil {
+			if value, ok := p.ReviewCache.snapshots.Load(sibling.ID); ok {
+				observation := value.(observedReviews)
+				if observation.repo == sibling.PR.Repo && observation.number == sibling.PR.Number && observation.head == sibling.PR.HeadSHA {
+					parts = append(parts, observation.key)
+				}
+			}
+		}
+	}
+	data, _ := json.Marshal(parts)
+	return string(data)
 }
 
 var pollerCacheMu sync.Mutex
@@ -434,6 +483,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 		defer p.reportCoverage(ctx, sl, snap, &coverage, res)
 	}
+	defer func() { p.observeReviews(sl.ID, snap) }()
 	if len(target.AskIDs) > 0 {
 		defer p.withdrawHumanReview(ctx, target, snap, review, settings, &read, res)
 	}
@@ -880,6 +930,7 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 		}
 		prefix := fmt.Sprintf("github:%s:%s#%d:", req.SliceID, req.Repo, req.Number)
 		var fact string
+		var reconsiderationKey string
 		switch {
 		case req.Success && (sl.MergeAsk == nil && sl.AutoMergeHold == nil) && sl.Status == flow.SliceApproved:
 			after := sl.LastMergeAskID
@@ -892,6 +943,15 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 				return nil
 			}
 			fact = fmt.Sprintf("merge-ready:%s:ask:%s:hold-gen:%d:poll:%s", req.HeadSHA, sl.MergeAsk.ID, sl.AutoMergeHoldGen, res.pollID)
+			if p.ReviewCache != nil {
+				reconsiderationKey = p.reconsiderationKey(sl, board, item, policy, review, snap)
+				if value, ok := p.ReviewCache.reconsiderations.Load(sl.ID); ok {
+					entry := value.(mergeReconsideration)
+					if entry.key == reconsiderationKey && p.now().Before(entry.next) {
+						return nil
+					}
+				}
+			}
 		case !req.Success && (sl.MergeAsk != nil || sl.AutoMergeHold != nil):
 			if sl.MergeAsk != nil {
 				fact = "merge-unready:" + sl.MergeAsk.ID
@@ -905,7 +965,7 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 		default:
 			return nil
 		}
-		return &Action{Event: "merge-ready", RequestID: prefix + fact, Request: req}
+		return &Action{Event: "merge-ready", RequestID: prefix + fact, Request: req, reconsiderationKey: reconsiderationKey}
 	}
 	// A successful hold evaluation can return no events when housekeeping
 	// already expired it. Consider readiness for preflight without changing the
@@ -1025,6 +1085,21 @@ func (p Poller) recordActions(ctx context.Context, actions []Action, res *PollRe
 		}
 		if !out.Duplicate && len(out.Events) > 0 {
 			res.Recorded = append(res.Recorded, action)
+		}
+		if action.reconsiderationKey != "" && p.ReviewCache != nil && !out.Duplicate {
+			id := action.Request.SliceID
+			if len(out.Events) > 0 {
+				p.ReviewCache.reconsiderations.Delete(id)
+			} else {
+				delay := time.Minute
+				if value, ok := p.ReviewCache.reconsiderations.Load(id); ok {
+					entry := value.(mergeReconsideration)
+					if entry.key == action.reconsiderationKey {
+						delay = min(entry.delay*2, time.Hour)
+					}
+				}
+				p.ReviewCache.reconsiderations.Store(id, mergeReconsideration{action.reconsiderationKey, delay, p.now().Add(delay)})
+			}
 		}
 		if action.Event == "merged" {
 			merged = true

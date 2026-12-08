@@ -2476,6 +2476,19 @@ func TestBoardPageDroppedSliceEngine(t *testing.T) {
 	page.check(`Array.from(document.querySelectorAll('[role="dialog"] section')).some(s => s.querySelector('h3')?.textContent === 'Dropped slices' && s.textContent.includes('I1.1'))`)
 }
 
+func TestBoardPageDroppedAutoMergeVeto(t *testing.T) {
+	boardBrowserPath(t)
+	item := flow.Item{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example", Status: flow.ItemExecuting}
+	dropped := flow.Slice{ID: "I1.1", ItemID: item.ID, Workstream: item.Workstream, Title: "Discarded work", Status: flow.SliceDropped, DroppedReason: "No longer needed", AutoMergeVeto: &flow.AutoMergeVeto{By: "pat", Reason: "Historical veto"}, AutoMergeHold: &flow.AutoMergeHold{ExpiresAt: time.Now().Add(time.Hour)}}
+	active := flow.Slice{ID: "I1.2", ItemID: item.ID, Workstream: item.Workstream, Title: "Remaining work", Status: flow.SliceQueued, AutoMergeVeto: &flow.AutoMergeVeto{By: "pat", Reason: "Active veto"}}
+	snapshot := api.Board{Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}}, Items: []flow.Item{item}, Slices: []flow.Slice{dropped, active}}
+	page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+	page.open("/items/I1?workstream=example")
+	page.waitFor(`document.querySelector('[data-slice-dropped]')`)
+	page.check(`document.querySelector('[data-slice-dropped]').textContent.includes('No longer needed') && !document.querySelector('[role="dialog"]').textContent.includes('Historical veto') && !document.querySelector('[role="dialog"] [data-auto-merge-hold]')`)
+	page.check(`!document.querySelector('#columns [data-id="I1.1"]') && !document.querySelector('#attention').textContent.includes('I1.1') && document.querySelector('#attention').textContent.includes('Active veto') && document.querySelector('[role="dialog"]').textContent.includes('Active veto')`)
+}
+
 func TestBoardPageAutoMergeVetoPreservesNextWork(t *testing.T) {
 	boardBrowserPath(t)
 	for _, mode := range []string{"review", "merge", "claim", "merged veto", "release"} {

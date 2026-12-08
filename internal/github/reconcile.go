@@ -12,12 +12,13 @@ import (
 )
 
 type Action struct {
-	AdoptionText string
-	ReplyText    string
-	CommandText  string
-	Event        string
-	RequestID    string
-	Request      api.GitHubRequest
+	reconsiderationKey string
+	AdoptionText       string
+	ReplyText          string
+	CommandText        string
+	Event              string
+	RequestID          string
+	Request            api.GitHubRequest
 }
 
 func (a Action) String() string {

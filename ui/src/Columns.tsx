@@ -89,8 +89,8 @@ export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; l
   const hold = slice.review_hold;
   const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
   return <>
-    {slice.status !== 'merged' && slice.auto_merge_hold && <Typography data-auto-merge-hold variant="body2">{autoMergeHoldText(slice.auto_merge_hold, now)}</Typography>}
-    {slice.status !== 'merged' && slice.auto_merge_veto && <Typography data-auto-merge-veto variant="body2">Auto-merge vetoed by {slice.auto_merge_veto.by}: {slice.auto_merge_veto.reason}</Typography>}
+    {!['merged', 'dropped'].includes(slice.status) && slice.auto_merge_hold && <Typography data-auto-merge-hold variant="body2">{autoMergeHoldText(slice.auto_merge_hold, now)}</Typography>}
+    {!['merged', 'dropped'].includes(slice.status) && slice.auto_merge_veto && <Typography data-auto-merge-veto variant="body2">Auto-merge vetoed by {slice.auto_merge_veto.by}: {slice.auto_merge_veto.reason}</Typography>}
     {(!claimed || slots.length > 0) && <Typography variant="body2" color="text.secondary">
       {claimed ? `Holds ${slots.join(' + ')}` : `${statusText(slice.status)}${slots.length ? ` · holds ${slots.join(' + ')}` : ''}`}
     </Typography>}

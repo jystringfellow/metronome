@@ -408,6 +408,10 @@ Dropping a slice cancels the item's holds; surviving slices recheck readiness wi
 A manual ask without this fallback is reconsidered on ready polls of an opted-in confirmed tier. Once
 missing sibling review evidence arrives, or a foreign-repository sibling merges leaving one repository,
 it can become a hold on the same head. Polling does not extend an active hold's deadline.
+After a clean no-event denial, unchanged inputs defer live approval checks from one minute up to
+one hour with exponential backoff. Changes to PRs, reviews, settings, asks or siblings allow immediate
+reconsideration; periodic checks recover permission grants. Review readiness checks continue,
+unready asks are withdrawn, and verifier errors remain retryable without backoff.
 
 A recorded repository rename preserves active holds, their deadlines and approval evidence,
 standing vetoes and manual-head pins. Old-name and alternate-case poll facts use the canonical
