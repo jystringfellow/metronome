@@ -49,7 +49,19 @@ type boardSessionBrowser struct {
 	configReads int
 }
 
-func newBoardSessionBrowser(t *testing.T, anonymous, complete bool, tweaks ...func(*flow.Config)) *boardSessionBrowser {
+func newBoardSessionBrowser(t *testing.T, anonymous, complete bool, options ...any) *boardSessionBrowser {
+	var tweaks []func(*flow.Config)
+	var wrappers []func(http.Handler) http.Handler
+	for _, option := range options {
+		switch option := option.(type) {
+		case func(*flow.Config):
+			tweaks = append(tweaks, option)
+		case func(http.Handler) http.Handler:
+			wrappers = append(wrappers, option)
+		default:
+			t.Fatalf("unsupported board session option %T", option)
+		}
+	}
 	t.Helper()
 	fixture := &boardSessionBrowser{t: t, issuer: oidctest.New(t), complete: complete}
 	ctx := t.Context()
@@ -130,6 +142,10 @@ func newBoardSessionBrowser(t *testing.T, anonymous, complete bool, tweaks ...fu
 		},
 	})
 	service.Ready(fixture.eng, storage)
+	var detailHandler http.Handler = service
+	for _, wrap := range wrappers {
+		detailHandler = wrap(detailHandler)
+	}
 	handler, requests := observeBoardRequests(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == boardAssign && fixture.losePost.CompareAndSwap(true, false) {
 			response := httptest.NewRecorder()
@@ -140,7 +156,7 @@ func newBoardSessionBrowser(t *testing.T, anonymous, complete bool, tweaks ...fu
 			http.Error(w, "response lost", http.StatusServiceUnavailable)
 			return
 		}
-		service.ServeHTTP(w, r)
+		detailHandler.ServeHTTP(w, r)
 		if r.URL.Path == sessionPoll {
 			device := fixture.device.Load()
 			if device.polls.Add(1) == 2 {
@@ -278,6 +294,89 @@ func TestBoardPageSlackPlanApprovalShowsAssumptions(t *testing.T) {
 			t.Errorf("recorded answers = %+v", answers)
 		}
 	})
+}
+
+func TestBoardPageProposalConditionalPoll(t *testing.T) {
+	boardBrowserPath(t)
+	var responseMode atomic.Int64
+	fixture := newBoardSessionBrowser(t, false, true, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/proposals/P1" || r.Method != http.MethodGet || responseMode.Load() == 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			response := httptest.NewRecorder()
+			next.ServeHTTP(response, r)
+			for key, values := range response.Header() {
+				w.Header()[key] = values
+			}
+			if response.Code != http.StatusOK {
+				w.WriteHeader(response.Code)
+				_, _ = w.Write(response.Body.Bytes())
+				return
+			}
+			if responseMode.Load() == 2 {
+				http.Error(w, "proposal unavailable", http.StatusNotFound)
+				return
+			}
+			var detail map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+				t.Errorf("decode proposal: %v", err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			detail["status"] = "declined"
+			_ = json.NewEncoder(w).Encode(detail)
+		})
+	})
+	page, ctx := fixture.page, t.Context()
+	ok := boardRequireResult(t)
+	ok(fixture.eng.RaiseFlag(ctx, "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Pinned question", "pat"))
+	proposed, err := fixture.eng.ProposeAction(flow.WithAuth(ctx, fixture.issuer.URL, "bot-sub"), "bot", "draft", flow.ProposalRequest{
+		Kind: flow.ProposalAnswer, FlagID: "F2", Args: json.RawMessage(`{"answer":"Private draft answer"}`),
+	})
+	ok(proposed, err)
+	if proposed.ProposalID != "P1" {
+		t.Fatal("expected first proposal, got", proposed.ProposalID)
+	}
+	page.navigate("/?proposal=P1")
+	fixture.signInAndWait(`document.body.textContent.includes('Private draft answer') && document.querySelector('#updated')?.textContent.startsWith('Last updated ')`)
+	page.waitFor(`Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Confirm' && !button.disabled)`)
+	page.eval(`(() => {
+		window.detailPollReads = [];
+		window.savedUpdated = document.querySelector('#updated').textContent;
+		let calls = 0;
+		Date.prototype.toLocaleTimeString = function() { return 'clock-' + (++calls); };
+		const fetch = window.fetch;
+		window.fetch = async (url, options) => {
+			const response = await fetch(url, options);
+			if (String(url).startsWith('/v1/board') || String(url).startsWith('/v1/events') || String(url) === '/v1/proposals/P1') {
+				window.detailPollReads.push({url: String(url), status: response.status,
+					tag: new Headers(options?.headers).get('If-None-Match'), body: response.status === 304 ? await response.clone().text() : null});
+			}
+			return response;
+		};
+		return true;
+	})()`)
+	checkPoll := func(status int) {
+		t.Helper()
+		page.waitFor(`window.detailPollReads.some(r => r.url === '/v1/board' && r.status === 304 && r.tag && r.body === '') &&
+			window.detailPollReads.some(r => r.url === '/v1/proposals/P1' && r.status === ` + strconv.Itoa(status) + `)`)
+		page.check(`!window.detailPollReads.some(r => r.url.startsWith('/v1/events')) && document.querySelector('#updated').textContent === window.savedUpdated`)
+	}
+	responseMode.Store(1)
+	boardRefresh(page)
+	checkPoll(http.StatusOK)
+	page.waitFor(`document.body.textContent.includes('Status: declined') && !Array.from(document.querySelectorAll('button')).some(button => ['Confirm', 'Decline'].includes(button.textContent))`)
+
+	page.allowErrors(browserErrorEntry{"/v1/proposals/P1", http.StatusNotFound})
+	page.allowOptionalErrors(browserErrorEntry{"/v1/proposals/P1", http.StatusNotFound})
+	responseMode.Store(2)
+	page.eval(`window.detailPollReads = []; true`)
+	checkPoll(http.StatusNotFound)
+	page.waitFor(`document.body.textContent.includes('Proposal is unavailable to this account.') &&
+		!document.body.textContent.includes('Private draft answer') && !document.body.textContent.includes('Status: declined') &&
+		!Array.from(document.querySelectorAll('button')).some(button => ['Confirm', 'Decline'].includes(button.textContent))`)
 }
 
 func TestBoardPageSlackProposalWithoutControls(t *testing.T) {

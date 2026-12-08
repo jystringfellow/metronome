@@ -3,6 +3,7 @@ package instance
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -23,8 +24,9 @@ func TestADOConnectorSliceTypes(t *testing.T) {
 			var policy *LoopRegistry
 			policy, err = (Config{Connectors: []Connector{connector}}).LoopPolicy(func(s string) string { return strings.ReplaceAll(s, "example-secret", "[redacted]") })
 			if err == nil {
-				if _, sourceErr := policy.ResolveSource("example", "board", "boards", map[string]string{"project": "Team", "query": "00000000-0000-0000-0000-000000000001", "slice_type": "Task"}); sourceErr == nil {
-					t.Fatal("premature slice_type source support")
+				_, sourceErr := policy.ResolveSource("example", "board", "boards", map[string]string{"project": "Team", "query": "00000000-0000-0000-0000-000000000001", "slice_type": "Task"})
+				if (sourceErr == nil) != strings.Contains(test.value, `"Task"`) {
+					t.Fatal(test.value, sourceErr)
 				}
 			}
 		}
@@ -50,6 +52,60 @@ func TestADOConnectorSliceTypes(t *testing.T) {
 	connector.SliceTypes = []string{string([]byte{0xff})}
 	if _, err := (Config{Connectors: []Connector{connector}}).LoopPolicy(nil); err == nil {
 		t.Fatal("invalid UTF-8 accepted")
+	}
+}
+
+func TestADOConnectorSliceTypeSource(t *testing.T) {
+	const profile = `{"name":"boards","kind":"ado","org":"https://dev.azure.com/example","instance":"team","assignee":"team@example.com","projects":["Team"],"slice_types":["Product Backlog Item","Task"]}`
+	var connector Connector
+	if err := json.Unmarshal([]byte(profile), &connector); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := (Config{Connectors: []Connector{connector}}).LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := func(sliceType string) map[string]string {
+		p := map[string]string{"project": "Team", "query": "00000000-0000-0000-0000-000000000001"}
+		if sliceType != "" {
+			p["slice_type"] = sliceType
+		}
+		return p
+	}
+	base, err := policy.ResolveSource("example", "board", "boards", params(""))
+	if err != nil || base.SliceLifecycle || strings.Contains(strings.Join(base.Publish, " "), "--slice-type") || strings.Contains(strings.Join(base.Publish, " "), "--server-cutover") {
+		t.Fatal(base, err)
+	}
+	for _, sliceType := range []string{"Task", "Product Backlog Item"} {
+		resolved, err := policy.ResolveSource("example", "board", "boards", params(sliceType))
+		if err != nil {
+			t.Fatal(sliceType, err)
+		}
+		tail := resolved.Publish[len(resolved.Publish)-2:]
+		if !resolved.SliceLifecycle || tail[0] != "--slice-type="+sliceType || tail[1] != "--server-cutover" || resolved.Target != base.Target || resolved.PublishTarget != base.PublishTarget || len(resolved.Publish) != len(base.Publish)+2 || !slices.Equal(resolved.Intake.Command, base.Intake.Command) {
+			t.Fatal(sliceType, resolved, base)
+		}
+	}
+	for _, sliceType := range []string{"task", "Feature", "Task ", "Product backlog item"} {
+		if _, err := policy.ResolveSource("example", "board", "boards", params(sliceType)); err == nil {
+			t.Fatal("accepted", sliceType)
+		}
+	}
+	for _, declared := range [][]string{nil, {}} {
+		connector := connector
+		connector.SliceTypes = declared
+		policy, err := (Config{Connectors: []Connector{connector}}).LoopPolicy(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := policy.ResolveSource("example", "board", "boards", params("Task")); err == nil {
+			t.Fatal("accepted without slice_types", declared)
+		}
+	}
+	for _, kind := range []string{"github", "http", "notion"} {
+		if _, err := (&LoopRegistry{}).connectorSource(Connector{Kind: kind, Publish: true}, map[string]string{"slice_type": "Task"}); err == nil || !strings.Contains(err.Error(), "undeclared") {
+			t.Fatal(kind, err)
+		}
 	}
 }
 

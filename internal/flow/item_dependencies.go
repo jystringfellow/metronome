@@ -190,6 +190,7 @@ func (s *State) SliceView(id string) Slice {
 	}
 	sl.PermissionReworkBases = slices.Clone(sl.PermissionReworkBases)
 	sl.ReviewCommands = slices.Clone(sl.ReviewCommands)
+	sl.PendingReplies = slices.Clone(sl.PendingReplies)
 	if sl.CommandTracking != nil {
 		tracking := *sl.CommandTracking
 		tracking.Seen = slices.Clone(tracking.Seen)

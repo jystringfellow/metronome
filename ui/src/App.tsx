@@ -1,5 +1,5 @@
 import { Alert, AppBar, Box, Button, Chip, CircularProgress, Paper, Stack, Toolbar, Typography, useMediaQuery } from '@mui/material';
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { stages, useBoard, type Board, type Item, type Workstream } from './api';
 import { Attention, attentionRows, attentionSummary } from './Attention';
 import { ClockContext } from './clock';
@@ -122,7 +122,8 @@ function visible(root: ParentNode, selector: string) {
 }
 
 export function App() {
-  const { snapshot, error, auth, connection, controls } = useBoard();
+  const { snapshot, refreshRevision, error, auth, connection, controls } = useBoard();
+  const updatedText = useMemo(() => snapshot?.updated.toLocaleTimeString(), [snapshot?.updated]);
   const { route, navigate } = useRoute();
   const preferences = usePreferences();
   const { railHidden, setRailHidden } = preferences;
@@ -410,7 +411,7 @@ export function App() {
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
         {route.proposal !== undefined && <ProposalPanel key={`${route.proposal}:${actor ?? ''}:${signingOut}`} id={route.proposal}
-          actor={actor} active={!signingOut} updated={snapshot?.updated} refresh={() => { void controls.current?.refresh(true); }}
+          actor={actor} active={!signingOut} refreshRevision={refreshRevision} refresh={() => { void controls.current?.refresh(true); }}
           expired={() => controls.current?.requireSignIn('expired', true)} />}
         {signedOut ? <Alert severity="warning" data-auth="sign-in-required">
           Sign-in required. {auth.browserSessions ? auth.reason === 'expired' ? 'Your board session expired.' :
@@ -529,7 +530,7 @@ export function App() {
           {changes.size} changes since {snapshot?.previous?.toLocaleTimeString()}
         </Typography>}
         <Typography id="updated" variant="caption" color="text.secondary" sx={{ pt: 1.5, borderTop: '1px solid var(--border)' }}>
-          {snapshot ? `Last updated ${snapshot.updated.toLocaleTimeString()}` : signedOut ? 'Not yet updated' : ''}
+          {snapshot ? `Last updated ${updatedText}` : signedOut ? 'Not yet updated' : ''}
         </Typography>
       </Stack>
     </Stack>

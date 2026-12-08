@@ -1723,6 +1723,8 @@ func TestMergeAskReplayAndOwnerFallback(t *testing.T) {
 		h.ok(h.eng.MergeReadiness(ctx(), "github", id, "I1.1", "acme/app", 7, "aaa", link, value, "PR closed without merging"))
 	}
 	ready("open-first", "", true)
+	firstAsk := h.eng.SlackAsks()[0]
+	h.ok(h.eng.RecordSlackAskMessage(ctx(), flow.SlackAskMessage{SlackAskSpan: firstAsk.SlackAskSpan, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.1"}}))
 	h.eng.View(func(s *flow.State) {
 		ask := s.SliceView("I1.1").MergeAsk
 		if s.Items["I1"].Approver != "" || ask == nil || ask.Owner != "pat" || !strings.Contains(ask.Question, "https://git.example.com/acme/app/pull/7") {
@@ -1730,8 +1732,18 @@ func TestMergeAskReplayAndOwnerFallback(t *testing.T) {
 		}
 	})
 	ready("close-first", "", false)
+	if view, ok := h.eng.SlackAsk(firstAsk.SlackAskSpan); !ok || view.Resolution != "Closed: PR closed" || view.Resolver != "" {
+		t.Fatal(view)
+	}
 	link := "https://acme.ghe.com/ACME/App/pull/7"
 	ready("open-second", link, true)
+	var secondAsk flow.SlackAsk
+	for _, view := range h.eng.SlackAsks() {
+		if view.Op == flow.SlackAskPost && view.Ask == flow.AskMerge {
+			secondAsk = view
+		}
+	}
+	h.ok(h.eng.RecordSlackAskMessage(ctx(), flow.SlackAskMessage{SlackAskSpan: secondAsk.SlackAskSpan, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.2"}}))
 	h.eng.View(func(s *flow.State) {
 		if ask := s.SliceView("I1.1").MergeAsk; ask == nil || !strings.HasSuffix(ask.Question, " "+link) {
 			t.Fatalf("PR URL missing: %+v", ask)
@@ -1742,6 +1754,9 @@ func TestMergeAskReplayAndOwnerFallback(t *testing.T) {
 	var flagsBefore, flagsAfter map[string]*flow.Flag
 	h.eng.View(func(s *flow.State) { before, flagsBefore = s.SliceView("I1.1"), s.Flags })
 	h.eng = h.reload()
+	if view, ok := h.eng.SlackAsk(secondAsk.SlackAskSpan); !ok || view.Resolution != "Closed: PR merged" || view.Resolver != "" {
+		t.Fatal(view)
+	}
 	h.eng.View(func(s *flow.State) { after, flagsAfter = s.SliceView("I1.1"), s.Flags })
 	if before.Status != flow.SliceMerged || before.MergeAsk != nil || len(flagsBefore) != 2 ||
 		!reflect.DeepEqual(before, after) || !reflect.DeepEqual(flagsBefore, flagsAfter) {
