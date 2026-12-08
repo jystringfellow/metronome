@@ -47,7 +47,7 @@ func (p Poller) followDroppedPR(ctx context.Context, sl flow.Slice, res *PollRes
 		diagnostic(fmt.Errorf("PR lookup returned no result"))
 		return
 	}
-	if pr.Repo != sl.PR.Repo || pr.Number != sl.PR.Number {
+	if !strings.EqualFold(pr.Repo, sl.PR.Repo) || pr.Number != sl.PR.Number {
 		diagnostic(fmt.Errorf("PR lookup returned a different identity"))
 		return
 	}

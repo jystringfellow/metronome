@@ -65,6 +65,11 @@ func (it *Item) checkPRObservation(itemID string, check int64) error {
 
 func (e *Engine) ObservePRs(ctx context.Context, actor, requestID string, req PRObservationRequest) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		req.Observations = slices.Clone(req.Observations)
+		for i := range req.Observations {
+			req.Observations[i].Ref = d.s.canonicalLowerRef(req.Observations[i].Ref)
+		}
+
 		if d.runGrant.RunID != "" {
 			return fail(CodeForbidden, "run tokens cannot observe pull requests")
 		}

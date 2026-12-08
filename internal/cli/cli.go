@@ -66,9 +66,15 @@ Service:
   slack check --config FILE --email ADDR  check Socket Mode and send and edit a test DM if eligible
 
 Sign-in:
-  login [--server URL] [--no-browser]  sign in using the provider's device flow
-                                      opens the verification page when possible (macOS open, Linux xdg-open)
-                                      use metronome login --server URL --no-browser for manual sign-in
+  login [--server URL] [--no-browser]  sign in through browser PKCE, with device-flow fallback
+                                      auth.cli_sign_in: code opts in; auth.cli_code_client_id selects a separate client
+                                      public standard-flow client: PKCE S256 required, loopback redirect on any port
+                                      auth.client_id must enable device authorization for --no-browser and fallback
+                                      fallback: older/device server, unusable endpoint, bind or synchronous launch failure
+                                      macOS open / Linux xdg-open; unsupported OS, no display or missing launcher falls back
+                                      once launch starts, later failure waits for callback, Ctrl-C or 5-minute timeout
+                                      waiting hint omits the authorization URL; --no-browser uses the printed link/code
+                                      auth.idp_hint uses kc_idp_hint on Keycloak; others require auth.idp_hint_param
   logout [--server URL]                remove this server's cached credentials
   METRONOME_TOKEN                      use a supplied bearer instead of cached credentials
   METRONOME_RUN_TOKEN                  set by run and dispatch for report, ask --run, submit, drop and plan propose --run
@@ -252,6 +258,8 @@ type app struct {
 	self               []string
 	prOpener           github.PROpener
 	openBrowser        func(string) error
+	listenLoopback     func() (net.Listener, error)
+	loginTimeout       time.Duration
 	random             func() float64
 	childURL           string
 	group              bool
@@ -288,25 +296,27 @@ type app struct {
 }
 
 type Deps struct {
-	Self          []string
-	ConfigDir     string
-	PROpener      github.PROpener
-	OpenBrowser   func(url string) error
-	Random        func() float64
-	Getenv        func(string) string
-	HTTP          *http.Client
-	GitHub        github.Source
-	PullRequests  github.PRSource
-	ChangedFiles  github.ChangedFilesSource
-	Issues        github.IssueSource
-	Boards        ado.Source
-	ADOPublisher  ado.Publisher
-	NotionBaseURL string
-	Projects      github.ProjectBoard
-	Stdin         io.Reader
-	Terminal      func() bool
-	Now           func() time.Time
-	Wait          func(context.Context, time.Duration) error
+	Self           []string
+	ConfigDir      string
+	PROpener       github.PROpener
+	OpenBrowser    func(url string) error
+	ListenLoopback func() (net.Listener, error)
+	LoginTimeout   time.Duration
+	Random         func() float64
+	Getenv         func(string) string
+	HTTP           *http.Client
+	GitHub         github.Source
+	PullRequests   github.PRSource
+	ChangedFiles   github.ChangedFilesSource
+	Issues         github.IssueSource
+	Boards         ado.Source
+	ADOPublisher   ado.Publisher
+	NotionBaseURL  string
+	Projects       github.ProjectBoard
+	Stdin          io.Reader
+	Terminal       func() bool
+	Now            func() time.Time
+	Wait           func(context.Context, time.Duration) error
 
 	SlackTransport http.RoundTripper
 	Handoff        func(secretenv.Snapshot) error
@@ -356,6 +366,12 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.Wait == nil {
 		deps.Wait = waitDelay
 	}
+	if deps.ListenLoopback == nil {
+		deps.ListenLoopback = func() (net.Listener, error) { return net.Listen("tcp4", "127.0.0.1:0") }
+	}
+	if deps.LoginTimeout <= 0 {
+		deps.LoginTimeout = 5 * time.Minute
+	}
 	if deps.OpenBrowser == nil {
 		deps.OpenBrowser = browserOpener(runtime.GOOS, os.Environ)
 	}
@@ -377,7 +393,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 			return 2
 		}
 	}
-	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
+	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser, listenLoopback: deps.ListenLoopback, loginTimeout: deps.LoginTimeout,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}, secretHandoff: deps.Handoff, received: deps.Received}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {

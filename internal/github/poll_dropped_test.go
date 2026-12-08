@@ -541,3 +541,131 @@ func TestPollDroppedPRMergeAfterReopen(t *testing.T) {
 		t.Fatal(res, err, source.reads)
 	}
 }
+
+func TestPollDroppedPRMergedThenRenamedIsQuiet(t *testing.T) {
+	cfg := operatedConfig()
+	cfg.CriteriaSyncActor = "github"
+	storage := store.NewMemory()
+	eng := discoveryEngineWithStore(t, cfg, storage, nil, flow.SliceSpec{Title: "Dropped", Repo: "acme/app"})
+	r, err := eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 57, "abc")
+	must(t, r, err)
+	r, err = eng.DropSlice(t.Context(), "pat", "", "I1.1", "")
+	must(t, r, err)
+	source := &adoptionSource{prs: map[int]*github.PullRequest{57: {Snapshot: github.Snapshot{Repo: "acme/app", Number: 57, State: github.PRMerged}}}, reads: map[int]int{}}
+	transport := &countingTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
+	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: transport}}
+	poller := github.Poller{Client: client, Adopt: source}
+	seq := eng.LastSeq()
+	result, err := poller.Once(t.Context())
+	if err != nil || len(result.Errors) != 0 || len(result.Notes) != 1 || source.reads[57] != 1 || transport.posts != 1 {
+		t.Fatal(result, err, source.reads, transport.posts)
+	}
+	asks := 0
+	for _, ev := range eng.EventsAfter(seq, 100) {
+		if ev.Type == flow.EvFlagRaised {
+			asks++
+		}
+	}
+	if asks != 1 {
+		t.Fatal("expected one reconciliation ask", asks)
+	}
+	r, err = eng.RenameRepo(t.Context(), "operator", "", "acme/app", "Acme/NewApp")
+	must(t, r, err)
+	source.prs[57].Repo = "Acme/NewApp"
+	eng, err = flow.NewEngine(t.Context(), cfg, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flagsBefore []byte
+	eng.View(func(s *flow.State) {
+		sl := s.Slices["I1.1"]
+		want := flow.DroppedPRObservation{SliceID: sl.ID, Repo: "Acme/NewApp", Number: 57}
+		if sl.PR.Repo != want.Repo || sl.DroppedPRMerged == nil || *sl.DroppedPRMerged != want {
+			t.Fatal("renamed observation lost across restart", sl)
+		}
+		flagsBefore, err = json.Marshal(s.Flags)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	posts := 0
+	handler := api.Handler(eng)
+	client.HTTP.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts++
+		}
+		handler.ServeHTTP(w, r)
+	})}
+	seq = eng.LastSeq()
+	result, err = poller.Once(t.Context())
+	if err != nil || len(result.Errors) != 0 || len(result.Notes) != 0 || source.reads[57] != 1 || posts != 0 || eng.LastSeq() != seq {
+		t.Fatal(result, err, source.reads, posts)
+	}
+	eng.View(func(s *flow.State) {
+		flagsAfter, err := json.Marshal(s.Flags)
+		if err != nil || string(flagsAfter) != string(flagsBefore) {
+			t.Fatal("post-rename poll changed reconciliation asks", err)
+		}
+	})
+}
+
+func TestPollDroppedPRRenamedCaseIdentity(t *testing.T) {
+	for _, test := range []struct {
+		name, repo string
+		number     int
+		wantError  bool
+	}{
+		{"case variant", "acme/newapp", 57, false},
+		{"wrong repo", "acme/other", 57, true},
+		{"wrong number", "acme/newapp", 58, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := operatedConfig()
+			cfg.CriteriaSyncActor = "github"
+			eng := discoveryEngineWithStore(t, cfg, store.NewMemory(), nil, flow.SliceSpec{Title: "Dropped", Repo: "acme/app"})
+			r, err := eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 57, "abc")
+			must(t, r, err)
+			r, err = eng.DropSlice(t.Context(), "pat", "", "I1.1", "")
+			must(t, r, err)
+			r, err = eng.RenameRepo(t.Context(), "operator", "", "acme/app", "Acme/NewApp")
+			must(t, r, err)
+			source := &adoptionSource{prs: map[int]*github.PullRequest{57: {Snapshot: github.Snapshot{Repo: test.repo, Number: test.number, State: github.PRMerged}}}, reads: map[int]int{}}
+			transport := &countingTransport{handlerTransport: handlerTransport{api.Handler(eng)}}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: transport}}, Adopt: source}
+			seq := eng.LastSeq()
+			result, err := poller.Once(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.wantError {
+				if len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "different identity") || transport.posts != 0 || eng.LastSeq() != seq {
+					t.Fatal(result)
+				}
+				return
+			}
+			if len(result.Errors) != 0 || len(result.Notes) != 1 || transport.posts != 1 {
+				t.Fatal(result, transport.posts)
+			}
+			eng.View(func(s *flow.State) {
+				want := flow.DroppedPRObservation{SliceID: "I1.1", Repo: "Acme/NewApp", Number: 57}
+				if s.Slices["I1.1"].DroppedPRMerged == nil || *s.Slices["I1.1"].DroppedPRMerged != want {
+					t.Fatal(s.Flags)
+				}
+			})
+			flags := 0
+			for _, event := range eng.EventsAfter(seq, 100) {
+				if event.Type == flow.EvFlagRaised {
+					flags++
+				}
+			}
+			if flags != 1 {
+				t.Fatal("expected one reconciliation flag", flags)
+			}
+			seq = eng.LastSeq()
+			result, err = poller.Once(t.Context())
+			if err != nil || len(result.Errors)+len(result.Notes) != 0 || eng.LastSeq() != seq || source.reads[57] != 1 || transport.posts != 1 {
+				t.Fatal(result, err)
+			}
+		})
+	}
+}

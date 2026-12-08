@@ -114,6 +114,8 @@ func (e *Engine) SetWorkstreamLimits(ctx context.Context, actor, requestID, name
 
 func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream string, items []BacklogItem) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		items = d.s.canonicalBacklog(items)
+
 		if workstream == "" {
 			workstream = DefaultWorkstream
 		}
@@ -321,6 +323,9 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 		}
 	}
 	return e.executeLocked(ctx, actor, requestID, func(d *decider) error {
+		items = d.s.canonicalBacklog(items)
+		ignoredRefs = d.s.canonicalRefs(ignoredRefs)
+
 		if workstream == "" {
 			return fail(CodeInvalid, "intake needs a workstream")
 		}
@@ -668,6 +673,8 @@ func (e *Engine) ProposePlan(ctx context.Context, actor, requestID, itemID strin
 
 func (e *Engine) ProposePlanWithDecisions(ctx context.Context, actor, requestID, itemID string, slices []SliceSpec, decisions []PlanDecision, approver string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		slices = d.s.canonicalSpecs(slices)
+
 		if it := d.s.Items[itemID]; it != nil && it.AmendPending() {
 			if d.runGrant.RunID != "" || actor != it.Owner || it.Amend.ProposedBy != actor || it.Amend.Source == proposalRun || approver == "" || approver == actor {
 				return fail(CodeForbidden, "only the owner who proposed the amend without a run token can replace it by naming another approver")
@@ -1229,7 +1236,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 		}
 		pushRepo := chosen.PushRepo
 		if pushRepo == "" {
-			pushRepo = d.cfg.Forks[strings.ToLower(chosen.Repo)]
+			pushRepo = d.s.CanonicalRepo(d.cfg.Forks[strings.ToLower(chosen.Repo)])
 		}
 		if pushRepo == "" {
 			pushRepo = chosen.Repo
@@ -1317,6 +1324,8 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 
 func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch string, replies []ReviewReply, live LiveReplies) (Result, error) {
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
+		live.Repo = d.s.CanonicalRepo(live.Repo)
+
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
@@ -1419,6 +1428,8 @@ func (d *decider) releaseRun(run *Run, via, itemID, handoffID, note string) {
 
 func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl := d.s.Slices[sliceID]
 		if sl == nil {
 			return errUnknown("slice", sliceID)
@@ -1483,6 +1494,8 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 
 func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, by, reworkEvent string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err
@@ -1577,6 +1590,8 @@ func (e *Engine) ReadyForReviewAt(ctx context.Context, actor, requestID, sliceID
 
 func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, gen *int) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err
@@ -1686,6 +1701,8 @@ func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by str
 
 func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by string, pr MergedPR, merge MergeDetails) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		pr.Repo = d.s.CanonicalRepo(pr.Repo)
+
 		if merge.MergeCommit != "" && !mergeCommitSHA.MatchString(merge.MergeCommit) {
 			return fail(CodeInvalid, "merge commit must be a 40-hex SHA")
 		}

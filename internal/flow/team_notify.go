@@ -890,6 +890,8 @@ func validPREnd(state string) bool {
 
 func (e *Engine) RecordPREnded(ctx context.Context, actor, key, state string, staged, draft bool, reach time.Time) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		key = d.s.canonicalLowerRef(key)
+
 		end := prEnded{PR: key, State: state, Staged: staged, Draft: draft, ReachAt: reach}
 		if !end.valid() {
 			return fail(CodeInvalid, "invalid PR identity or end state")
@@ -907,6 +909,11 @@ func (e *Engine) RecordPREnded(ctx context.Context, actor, key, state string, st
 
 func (e *Engine) RecordTeamNotices(ctx context.Context, actor string, notices []TeamNotice, state *string) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		notices = slices.Clone(notices)
+		for i := range notices {
+			notices[i].PR = d.s.canonicalLowerRef(notices[i].PR)
+		}
+
 		if state != nil && !ValidTeamNoticeState(*state) {
 			return fail(CodeInvalid, "invalid team notice state")
 		}
@@ -957,6 +964,11 @@ func ValidTeamNoticeHead(head string) bool { return mergeCommitSHA.MatchString(h
 
 func (e *Engine) RecordStageNotices(ctx context.Context, actor string, notices []TeamStageNotice, state *string) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		notices = slices.Clone(notices)
+		for i := range notices {
+			notices[i].PR = d.s.canonicalLowerRef(notices[i].PR)
+		}
+
 		if state != nil && !ValidTeamNoticeState(*state) {
 			return fail(CodeInvalid, "invalid team notice state")
 		}
@@ -1027,6 +1039,8 @@ func (s *State) applyTeamNoticeStateUpdated(event Event) error {
 
 func (e *Engine) RecordPRReopened(ctx context.Context, actor, key string) (Result, error) {
 	return e.execute(ctx, actor, "", func(d *decider) error {
+		key = d.s.canonicalLowerRef(key)
+
 		if !validTeamPRKey(key) {
 			return fail(CodeInvalid, "invalid PR identity")
 		}
