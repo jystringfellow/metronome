@@ -316,7 +316,9 @@ a dropped prerequisite is preserved; it cannot be claimed until a person decides
 The board keeps dropped slices in the item dialog with status, actor, timestamp and optional reason,
 and lists dropped slice IDs explicitly, including on done items. Dropped slices are omitted from Execute,
 Up next, Review, slot holders and Needs attention, and retained PRs are historical evidence rather than
-current review or merge actions. Merged progress and Release next steps count only non-dropped slices;
+current review or merge actions. The historical PR row says “merged on GitHub after the drop” when
+`slice.dropped_pr_merged` is present and “no merge observed” otherwise, without promising continued polling.
+Merged progress and Release next steps count only non-dropped slices;
 all-dropped items are dropped, not release candidates. The workstream summary distinguishes dropped items,
 merged slices and dropped slices. Dependent siblings show the dropped prerequisite and plan-change guidance.
 History and activity format `slice_dropped`, `item_dropped`, `run_closed` with reason `slice_dropped`, and
@@ -1960,10 +1962,11 @@ revision, as described in §4.
 `metronome slice drop SLICE_ID [--reason TEXT]` posts to `/v1/slices/{id}/drop`; it differs from
 `drop RUN`, which abandons only the run. Person-only confirmed MCP `drop_slice` takes `slice_id` and an
 optional editable `reason`. Its form shows the slice ID/title, parent item, status, open execution run
-(or none), the retained PR warning, and open slice asks that will close. The confirmation re-read
-requires fresh confirmation if the retained PR identity changes or appears. It re-reads the board before
-posting `expected_status` and `expected_run` (including an explicit empty run). Merged, dropped, amend-held and stale slices are
-refused. Permission remains the tracker's decision. Dropping does not close an external PR.
+(or none), the retained PR warning or submitted-without-PR branch warning, and open slice asks that will close.
+The confirmation re-read requires fresh confirmation if the branch changes or the retained PR identity
+changes or appears. It re-reads the board before posting `expected_status` and `expected_run` (including
+an explicit empty run). Merged, dropped, amend-held and stale slices are refused. Permission remains
+the tracker's decision. Dropping does not close an external PR.
 The CLI board's active table and MCP `list_work` omit dropped slices; `get_item` retains slice history,
 including `dropped_by`, `dropped_at`, `dropped_reason` and item `dropped_slices`.
 

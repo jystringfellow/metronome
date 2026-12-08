@@ -97,8 +97,9 @@ remote drops count toward dispatcher `--max-failures`. Operators must inspect an
 Dropping neither closes nor merges the retained external PR, nor changes its comments, labels or approvals.
 CLI/API results and MCP confirmation name its recorded open state and warn that it can still be merged;
 the drop operation does not check live GitHub state. Close the PR on GitHub if it should not ship.
-If a submitted slice has no recorded PR, CLI/API drop results and exact retries name its branch and warn
-that any PR opened from it is not tracked. Inspect GitHub and close any such PR if it should not ship.
+If a submitted slice has no recorded PR, CLI/API drop results (including exact retries) and the MCP
+confirmation name its branch and warn that any PR opened from it is not tracked. Inspect GitHub and
+close any such PR if it should not ship.
 The poller reads that exact retained repository/number even after the item is done or all-dropped. A
 confirmed merge raises one persistent item decide flag naming the slice and PR. The owner must reconcile
 shipped code and any replacement work. The slice view retains `dropped_pr_merged` from event replay.
@@ -128,7 +129,9 @@ changes completion accounting or resumes review/rework. Archived workstream writ
 Use `metronome slice drop ID [--reason TEXT]` or confirmed person-only MCP `drop_slice` to drop a slice.
 The board provides read-only audit visibility in the item dialog (actor, timestamp, optional reason and
 dropped IDs on done items) and history/activity. It removes dropped slices from active work and attention,
-but preserves dropped-prerequisite warnings on dependent siblings.
+but preserves dropped-prerequisite warnings on dependent siblings. A retained PR appears as a historical
+link, excluded from review/rework, with “merged on GitHub after the drop” when a merge observation is
+recorded and “no merge observed” otherwise. The latter does not assert that polling is still active.
 
 Run one `metronome serve` instance with PostgreSQL or a SQLite database on persistent storage. Enable
 [OIDC](authentication.md) or keep the board and API behind an authenticating proxy; probes can reach the service directly.

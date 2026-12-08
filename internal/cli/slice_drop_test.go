@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -94,17 +96,20 @@ func TestSliceDropCLI(t *testing.T) {
 
 func TestMCPDropSlice(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
-		for _, variant := range []string{"queued", "running", "optional reason", "decline", "cancel", "no form", "stale", "post race", "dropped", "retained PR", "PR changed"} {
+		for _, variant := range []string{"queued", "running", "optional reason", "decline", "cancel", "no form", "stale", "post race", "dropped", "retained PR", "PR changed", "submitted", "branch changed", "PR added"} {
 			t.Run(version+"/"+variant, func(t *testing.T) {
 				e, engine := sliceDropEnv(t)
 				status, run := flow.SliceQueued, ""
-				if variant == "retained PR" || variant == "PR changed" {
+				if variant == "retained PR" || variant == "PR changed" || variant == "submitted" || variant == "branch changed" || variant == "PR added" {
 					e.ok("agent", "next", "--runner", "example", "--slice", "I1.1")
 					e.ok("agent", "submit", "R1", "--branch", "topic")
-					if _, err := engine.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 57, "abc"); err != nil {
-						t.Fatal(err)
+					status = flow.SliceSubmitted
+					if variant == "retained PR" || variant == "PR changed" {
+						if _, err := engine.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 57, "abc"); err != nil {
+							t.Fatal(err)
+						}
+						status = flow.SlicePROpen
 					}
-					status = flow.SlicePROpen
 				}
 				if variant == "running" {
 					e.ok("agent", "next", "--runner", "example", "--slice", "I1.1")
@@ -120,9 +125,12 @@ func TestMCPDropSlice(t *testing.T) {
 				}
 				var posts, forms atomic.Int32
 				original := e.http.Transport
+				var captured *http.Request
+				var branchChanged atomic.Bool
 				e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 					if req.Method == "POST" {
 						posts.Add(1)
+						captured = req.Clone(t.Context())
 						var body api.SliceDropRequest
 						if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 							return nil, err
@@ -141,10 +149,43 @@ func TestMCPDropSlice(t *testing.T) {
 							}
 						}
 					}
-					return original.RoundTrip(req)
+					response, err := original.RoundTrip(req)
+					if err == nil && variant == "branch changed" && branchChanged.Load() && req.URL.Path == "/v1/board" {
+						var board api.Board
+						if err := json.NewDecoder(response.Body).Decode(&board); err != nil {
+							return nil, err
+						}
+						response.Body.Close()
+						for i := range board.Slices {
+							if board.Slices[i].ID == "I1.1" {
+								board.Slices[i].Branch = "changed"
+							}
+						}
+						data, err := json.Marshal(board)
+						if err != nil {
+							return nil, err
+						}
+						response.Body = io.NopCloser(bytes.NewReader(data))
+					}
+					return response, err
 				})
 				options := mcpClientOptions{version: version, elicit: func(_ context.Context, request *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 					forms.Add(1)
+					if status == flow.SliceSubmitted {
+						branch := "topic"
+						if branchChanged.Load() {
+							branch = "changed"
+						}
+						if !strings.Contains(request.Params.Message, flow.SubmittedWithoutPRWarning("I1.1", branch)) {
+							t.Fatal(request.Params.Message)
+						}
+						branchChanged.Store(variant == "branch changed")
+						if variant == "PR added" {
+							if _, err := engine.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 57, "abc"); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
 					if variant == "retained PR" || variant == "PR changed" {
 						for _, text := range []string{"acme/app#57", "recorded as open", "can still be merged"} {
 							if !strings.Contains(request.Params.Message, text) {
@@ -194,7 +235,7 @@ func TestMCPDropSlice(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				success := variant == "queued" || variant == "running" || variant == "optional reason" || variant == "retained PR"
+				success := variant == "queued" || variant == "running" || variant == "optional reason" || variant == "retained PR" || variant == "submitted"
 				wantPosts := int32(0)
 				if success || variant == "post race" {
 					wantPosts = 1
@@ -206,11 +247,42 @@ func TestMCPDropSlice(t *testing.T) {
 					if variant != "decline" && variant != "cancel" && !result.IsError {
 						t.Fatal(result)
 					}
+					if variant == "branch changed" || variant == "PR added" {
+						if variant == "PR added" {
+							status = flow.SlicePROpen
+						}
+						fresh, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "drop_slice", Arguments: map[string]any{"slice_id": "I1.1"}})
+						if err != nil || fresh.IsError || posts.Load() != 1 || forms.Load() != 2 {
+							t.Fatal(fresh, err)
+						}
+						engine.View(func(s *flow.State) {
+							if s.Slices["I1.1"].Status != flow.SliceDropped {
+								t.Fatal(s.Slices["I1.1"])
+							}
+						})
+					}
 					return
 				}
 				output, _ := result.StructuredContent.(map[string]any)
 				if variant == "retained PR" && !strings.Contains(fmt.Sprint(output["notes"]), "acme/app#57") {
 					t.Fatal(output)
+				}
+				if variant == "submitted" {
+					if !strings.Contains(fmt.Sprint(output["notes"]), flow.SubmittedWithoutPRWarning("I1.1", "topic")) {
+						t.Fatal(output)
+					}
+					seq := engine.LastSeq()
+					captured.Body, _ = captured.GetBody()
+					response, err := original.RoundTrip(captured)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var replay flow.Result
+					err = json.NewDecoder(response.Body).Decode(&replay)
+					response.Body.Close()
+					if err != nil || response.StatusCode != 200 || !replay.Duplicate || engine.LastSeq() != seq || !reflect.DeepEqual(replay.Notes, []string{flow.SubmittedWithoutPRWarning("I1.1", "topic")}) {
+						t.Fatal(replay, err)
+					}
 				}
 				if result.IsError || output["status"] != "dropped" || output["changed"] != true || forms.Load() != 1 {
 					t.Fatal(result)
@@ -326,4 +398,26 @@ func TestSliceDropCLIRetainedPRWarning(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestSliceDropCLISubmittedWithoutPR(t *testing.T) {
+	e, engine := sliceDropEnv(t)
+	e.ok("agent", "next", "--runner", "example", "--slice", "I1.1")
+	e.ok("agent", "submit", "R1", "--branch", "example/topic")
+	out := e.ok("pat", "--request-id", "drop-submitted", "slice", "drop", "I1.1")
+	for _, want := range []string{"I1.1", "example/topic", "any PR opened from it is not tracked", "Inspect GitHub and close it if it should not ship"} {
+		if !strings.Contains(out, want) {
+			t.Fatal(out)
+		}
+	}
+	seq := engine.LastSeq()
+	retry := e.ok("pat", "--request-id", "drop-submitted", "slice", "drop", "I1.1")
+	if !strings.Contains(retry, flow.SubmittedWithoutPRWarning("I1.1", "example/topic")) || engine.LastSeq() != seq {
+		t.Fatal(retry)
+	}
+	engine.View(func(s *flow.State) {
+		if sl := s.Slices["I1.1"]; sl.Status != flow.SliceDropped || sl.PR != nil {
+			t.Fatal(sl)
+		}
+	})
 }

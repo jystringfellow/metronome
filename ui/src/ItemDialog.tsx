@@ -231,7 +231,7 @@ function Details({ item, lookup, events, selection, actions }: {
           })}
         </Box>}
         {slice.repo && <Typography variant="body2" color="text.secondary" className="mono">{slice.repo}</Typography>}
-        {slice.pr && slice.status === 'dropped' && <Typography variant="body2">Historical PR: <PRLink pr={slice.pr} /> · excluded from review/rework; still watched for a merge</Typography>}
+        {slice.pr && slice.status === 'dropped' && <Typography variant="body2">Historical PR: <PRLink pr={slice.pr} /> · excluded from review/rework; {slice.dropped_pr_merged ? 'merged on GitHub after the drop' : 'no merge observed'}</Typography>}
         {slice.pr && slice.status !== 'dropped' && <Typography variant="body2"><PRLink pr={slice.pr} ask={slice.merge_hold ? undefined : slice.merge_ask} /> · {slice.pr.checks_recorded ?
           slice.pr.checks_green ? 'Checks passed' : 'Checks failed' : 'Checks not recorded'}
           {slice.merge_hold ? ` · ${mergeHoldText(slice.merge_hold)}` : slice.merge_ask && ` · ${slice.merge_ask.criteria_out_of_date ? 'Merge ask' : 'Ready to merge'} · for @${slice.merge_ask.owner}`}</Typography>}
