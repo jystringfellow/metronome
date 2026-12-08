@@ -509,6 +509,10 @@ func (e *Engine) SetSource(ctx context.Context, actor, requestID, ws, name strin
 }
 
 func (d *decider) saveSource(ws string, spec SourceSpec, old *StoredSource) error {
+	if repo, ok := spec.Params["repo"]; ok {
+		spec.Params = maps.Clone(spec.Params)
+		spec.Params["repo"] = d.s.CanonicalRepo(repo)
+	}
 	if err := d.validateLoop(ws, "intake", &spec); err != nil {
 		return err
 	}
@@ -519,6 +523,8 @@ func (d *decider) saveSource(ws string, spec SourceSpec, old *StoredSource) erro
 		if err != nil {
 			return fail(CodeInvalid, "%s", err)
 		}
+		setting.Target = rewriteGitHubTarget(setting.Target, strings.ToLower)
+		setting.PublishTarget = rewriteGitHubTarget(setting.PublishTarget, strings.ToLower)
 		setting.Paired = setting.PublishTarget != ""
 		if setting.Paired && setting.Target == "" {
 			return fail(CodeInvalid, "paired source needs a target")

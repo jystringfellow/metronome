@@ -498,7 +498,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 	switch c.Kind {
 	case "github":
 		repo := params["repo"]
-		if !slices.Contains(c.Repos, repo) || (project != "" && !slices.Contains(c.Projects, project)) {
+		if !github.ValidRepo(repo) || !slices.ContainsFunc(c.Repos, func(allowed string) bool { return strings.EqualFold(allowed, repo) }) || (project != "" && !slices.Contains(c.Projects, project)) {
 			return ResolvedSource{}, fmt.Errorf("repository or project is not allowed")
 		}
 		label := params["label"]

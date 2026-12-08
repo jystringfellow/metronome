@@ -20,6 +20,10 @@ type AuthConfig struct {
 	Scopes          []string `json:"scopes"`
 	CLIToken        string   `json:"cli_token"`
 	InstanceID      string   `json:"instance_id,omitempty"`
+	CLISignIn       string   `json:"cli_sign_in,omitempty"`
+	CLICodeClientID string   `json:"cli_code_client_id,omitempty"`
+	IDPHint         string   `json:"idp_hint,omitempty"`
+	IDPHintParam    string   `json:"idp_hint_param,omitempty"`
 	BrowserSessions bool     `json:"browser_sessions"`
 	// BoardSignIn is "device" or "redirect" when browser sessions are on, and omitted otherwise.
 	BoardSignIn string `json:"board_sign_in,omitempty"`

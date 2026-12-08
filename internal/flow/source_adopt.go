@@ -37,6 +37,8 @@ func validAdoptionRef(ref string) bool {
 func (e *Engine) PrecheckSourceAdoption(ctx context.Context, actor, requestID, workstream, name string, refs []string) (StoredSource, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	refs = e.state.canonicalRefs(refs)
+
 	source, err := e.checkSourceAdoption(ctx, actor, requestID, workstream, name, refs)
 	if err != nil {
 		return StoredSource{}, err
@@ -97,6 +99,10 @@ func (e *Engine) checkSourceAdoption(ctx context.Context, actor, requestID, work
 func (e *Engine) AdoptSourceItems(ctx context.Context, actor, requestID, workstream, name string, refs []string, items []BacklogItem, dryRun bool) (SourceAdoptResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	items = e.state.canonicalBacklog(items)
+
+	refs = e.state.canonicalRefs(refs)
+
 	source, err := e.checkSourceAdoption(ctx, actor, requestID, workstream, name, refs)
 	if err != nil {
 		return SourceAdoptResult{}, err

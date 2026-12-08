@@ -397,11 +397,20 @@ func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green 
 		return
 	}
 	latest := latestVerdicts(snap.Reviews, sl.Approvers)
+	held := false
 	for _, r := range latest {
 		if r.State == ReviewChangesRequested && r.CommitSHA == snap.HeadSHA {
+			if reviewAlreadyActedOn(sl, r.ID) {
+				held = true
+				note("change request from %s was already acted on; waiting for another review", r.Author)
+				continue
+			}
 			add("changes-requested", "review:"+r.ID, api.GitHubRequest{SliceID: sl.ID, By: r.Author})
 			return
 		}
+	}
+	if held {
+		return
 	}
 	var selected *api.GitHubRequest
 	selectedFact, best := "", -1

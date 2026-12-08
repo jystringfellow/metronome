@@ -703,3 +703,49 @@ func TestConfigCheckShortConnectorBearerDiagnostic(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigCheckCLISignInParity(t *testing.T) {
+	clearCheckApp(t)
+	clearSecretTestEnv(t)
+	for _, tc := range []struct{ fields, field string }{
+		{`"cli_sign_in":"unknown"`, "cli_sign_in"},
+		{`"cli_sign_in":"device","cli_code_client_id":"code-cli"`, "cli_code_client_id"},
+		{`"client_id":"","cli_sign_in":"code"`, "client_id"},
+		{`"client_id":"","cli_code_client_id":"code-cli"`, "client_id"},
+		{`"cli_sign_in":"code","scopes":["profile"]`, "scopes"},
+		{`"cli_code_client_id":"board","board_client_id":"board","board_origin":"https://board.example.com"`, "cli_code_client_id"},
+		{`"cli_code_client_id":"code cli"`, "cli_code_client_id"},
+		{`"cli_code_client_id":"code\ncli"`, "cli_code_client_id"},
+		{`"idp_hint":" "`, "idp_hint"},
+		{`"idp_hint":"example\n","idp_hint_param":"domain_hint"`, "idp_hint"},
+		{`"idp_hint_param":"domain_hint"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"state"`, "idp_hint_param"},
+		{`"idp_hint":"example"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"request"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"request_uri"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"id_token_hint"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"login_hint"`, "idp_hint_param"},
+		{`"idp_hint":"example","idp_hint_param":"claims"`, "idp_hint_param"},
+	} {
+		t.Run(tc.fields, func(t *testing.T) {
+			path := writeCheckFile(t, checkFixture(`"auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email","client_id":"device-cli",`+tc.fields+`}`))
+			if code, out, diag := checkRun(t, path); code == 0 || !strings.Contains(out+diag, "auth."+tc.field) {
+				t.Fatalf("check=%d %s %s", code, out, diag)
+			}
+			database := filepath.Join(t.TempDir(), "metronome.db")
+			var output bytes.Buffer
+			if code := Run(t.Context(), []string{"serve", "--config", path, "--db", database, "--addr", "127.0.0.1:invalid"}, &output, &output); code == 0 || !strings.Contains(output.String(), "auth") {
+				t.Fatalf("serve=%d %s", code, output.String())
+			}
+			if _, err := os.Stat(database); !os.IsNotExist(err) {
+				t.Fatal("invalid auth reached database startup")
+			}
+		})
+	}
+	for _, fields := range []string{``, `,"cli_sign_in":"code"`, `,"cli_code_client_id":"code-cli"`, `,"cli_sign_in":"device"`, `,"idp_hint":"example","idp_hint_param":"domain_hint"`} {
+		path := writeCheckFile(t, checkFixture(`"auth":{"issuer":"https://issuer.example.com","audience":"metronome","actor_claim":"email","client_id":"device-cli"`+fields+`}`))
+		if code, out, diag := checkRun(t, path); code != 0 {
+			t.Fatalf("valid check=%d %s %s", code, out, diag)
+		}
+	}
+}

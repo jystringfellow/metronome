@@ -1950,3 +1950,44 @@ func TestCommentPublisherCustomIntakeLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubConnectorRepoCaseAuthorization(t *testing.T) {
+	cfg, err := Decode([]byte(`{"version":1,"connectors":[{"name":"issues","kind":"github","instance":"hosted","repos":["acme/newapp","acme/sku"],"projects":["acme/3"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := cfg.LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		repo, project string
+		allowed       bool
+	}{
+		{"acme/newapp", "acme/3", true},
+		{"Acme/NewApp", "acme/3", true},
+		{"ACME/NEWAPP", "acme/3", true},
+		{"acme/newapp-extra", "acme/3", false},
+		{"other/newapp", "acme/3", false},
+		{"acme/app", "acme/3", false},
+		{"Acme/NewApp", "acme/4", false},
+		{"acme/ſku", "acme/3", false},
+		{"acme/sKu", "acme/3", false},
+	} {
+		t.Run(test.repo+"/"+test.project, func(t *testing.T) {
+			params := map[string]string{"repo": test.repo, "project": test.project}
+			before := maps.Clone(params)
+			resolved, err := policy.ResolveSource("default", "source", "issues", params)
+			if test.allowed {
+				if err != nil || resolved.Target != "github acme/newapp instance=hosted" || resolved.PublishRepo != test.repo || !slices.Contains(resolved.Intake.Command, "--repo="+test.repo) {
+					t.Fatal("allowed repo lost its spelling or failed to resolve", resolved, err)
+				}
+			} else if err == nil {
+				t.Fatal("connector authorization broadened", resolved)
+			}
+			if !maps.Equal(params, before) {
+				t.Fatal("input params mutated")
+			}
+		})
+	}
+}

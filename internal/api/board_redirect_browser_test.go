@@ -279,7 +279,6 @@ func newBoardRedirectBrowser(t *testing.T, options redirectBrowserOptions) *boar
 	return fixture
 }
 
-// restart keeps the engine and issuer, but drops every in-memory board session and pending flow.
 func (fixture *boardRedirectBrowser) restart() {
 	service := api.NewService(fixture.options)
 	service.Ready(fixture.eng, fixture.storage)
@@ -979,7 +978,6 @@ func (fixture *boardRedirectBrowser) openLiveSession(path string) *http.Cookie {
 	return cookie
 }
 
-// Check completed loads, rather than a transient Sign in rendered ahead of the config response.
 func (fixture *boardRedirectBrowser) noRestartLoop(wantStarts int) {
 	fixture.t.Helper()
 	page := fixture.page
@@ -1035,14 +1033,11 @@ func TestBoardPageRestartRecovery(t *testing.T) {
 						t.Fatal("missing per-instance retry marker")
 					}
 				}
-				// Flapping back to an already retried replica cannot try that ID again.
-				// First revisit the original (not yet retried) replica, then the last retried replica.
 				last := fixture.service.Load()
 				timeOrigin := string(page.eval(`performance.timeOrigin`))
 				fixture.service.Store(prior)
 				boardRefresh(page)
 				page.waitAcross(`performance.timeOrigin !== ` + timeOrigin + ` && ` + liveSession + ` && sessionStorage.getItem('metronome.auto_sign_in_retry:' + JSON.parse(sessionStorage.getItem('metronome.session_instance')).id) === '1'`)
-				// Drop the cookie so last's still-live session cannot mask the bounded retry check.
 				page.setSessionCookie(old.Name, "missing")
 				fixture.service.Store(last)
 				boardRefresh(page)
@@ -1060,8 +1055,6 @@ func TestBoardPageRestartExpiry(t *testing.T) {
 			fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{anonymous: true, auto: true})
 			page := fixture.page
 			if loss == "client timer" {
-				// Shorten only the identity's expiry; the hook's local timer must stop recovery even
-				// though the server-side session and issuer remain live.
 				page.call("Page.addScriptToEvaluateOnNewDocument", map[string]string{"source": `(() => { const fetch = window.fetch; window.fetch = async (...args) => { const response = await fetch(...args); if (args[0] !== '/v1/whoami' || response.status !== 200) return response; const body = await response.json(); body.session_expires = new Date(Date.now() + 5000).toISOString(); return new Response(JSON.stringify(body), {status: 200, headers: response.headers}); }; })()`}, true)
 			}
 			fixture.openLiveSession("/")
@@ -1111,7 +1104,6 @@ func TestBoardPageRestartRefusesAmbiguousEvidence(t *testing.T) {
 					field = "session_expires"
 				}
 				if loss == "invalid expiry" {
-					// Keep the server observer's identity valid; corrupt only the browser's input.
 					page.call("Page.addScriptToEvaluateOnNewDocument", map[string]string{"source": `(() => { const fetch = window.fetch; window.fetch = async (...args) => { const response = await fetch(...args); if (args[0] !== '/v1/whoami' || response.status !== 200) return response; const body = await response.json(); body.session_expires = 'invalid'; return new Response(JSON.stringify(body), {status: 200, headers: response.headers}); }; })()`}, true)
 				} else {
 					fixture.whoOmit.Store(&field)
@@ -1194,7 +1186,6 @@ func TestBoardPageRestartFailureDoesNotLoop(t *testing.T) {
 			if failure == "network failure" {
 				want = 0
 			}
-			// For local failures, wait until the retry marker is set and start has settled.
 			page.waitFor(`Object.keys(sessionStorage).some(key => key.startsWith('metronome.auto_sign_in_retry:'))`)
 			fixture.noRestartLoop(want)
 		})
@@ -1226,7 +1217,6 @@ func TestBoardPageRestartSignOutRace(t *testing.T) {
 	close(gate)
 	page.waitFor(signInButton + ` && !` + signInButton + `.disabled`)
 	fixture.noRestartLoop(0)
-	// Manual sign-in does not clear permanent explicit sign-out suppression.
 	fixture.clickSignIn()
 	page.waitAcross(liveSession)
 	fixture.restart()
@@ -1269,15 +1259,12 @@ func TestBoardPageRestartActionSessionChecks(t *testing.T) {
 			page := fixture.page
 			fixture.openLiveSession("/items/I1")
 			page.waitFor(actionButton("assign"))
-			// Prevent the polling read from observing the change before the action checks it.
 			page.eval(`Object.defineProperty(document, 'hidden', {value: true}); true`)
 			fillBoardAction(page, "runner", "worker")
 			page.allowOptionalErrors(browserErrorEntry{boardAssign, 403}, browserErrorEntry{boardAssign, 401})
 			fixture.actionStatus.Store(403)
 			switch loss {
 			case "revoked":
-				// Actual authenticateBoard rejects the action and deletes the session. Its ensuing
-				// whoami 401 must still retain the revoked UI reason and refuse same-ID recovery.
 				fixture.actionStatus.Store(0)
 				boardRequireResult(t)(fixture.eng.RemoveOwner(t.Context(), "operator", "", "default", "pat"))
 			case "403 check":
@@ -1306,6 +1293,116 @@ func TestBoardPageRestartActionSessionChecks(t *testing.T) {
 				fixture.whoStatus.Store(0)
 				fixture.restart()
 				fixture.noRestartLoop(0)
+			}
+		})
+	}
+}
+
+func TestBoardPageRestartConfigFlight(t *testing.T) {
+	boardBrowserPath(t)
+	for _, outcome := range []string{"old first", "fresh first", "failed fresh", "missing fresh id"} {
+		t.Run(outcome, func(t *testing.T) {
+			fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{auto: true})
+			page := fixture.page
+			path := "/items/I1?workstream=default&view=mine"
+			fixture.openLiveSession(path)
+			page.eval(`(() => {
+				const element = document.querySelector('#root').firstElementChild;
+				let fiber = element[Object.keys(element).find(key => key.startsWith('__reactFiber$'))];
+				for (; fiber; fiber = fiber.return) {
+					for (let hook = fiber.memoizedState; hook; hook = hook.next) {
+						if (typeof hook.memoizedState?.current?.ensureConfig === 'function') {
+							window.configControls = hook.memoizedState.current;
+							break;
+						}
+					}
+				}
+				if (!window.configControls) throw new Error('Board controls not found');
+				const fetch = window.fetch;
+				window.raceConfigReads = 0;
+				const oldGate = new Promise(resolve => { window.releaseOldConfig = resolve; });
+				const freshGate = new Promise(resolve => { window.releaseFreshConfig = resolve; });
+				const startGate = new Promise(resolve => { window.releaseSilentStart = resolve; });
+				window.fetch = async (path, options) => {
+					if (path === '/v1/auth/config') {
+						const number = ++window.raceConfigReads;
+						const response = await fetch(path, options);
+						if (number === 1) {
+							const body = await response.json();
+							window.oldConfigID = body.instance_id;
+							body.board_sign_in = 'device';
+							body.board_auto_sign_in = false;
+							window.oldConfigCaptured = true;
+							await oldGate;
+							return new Response(JSON.stringify(body), { status: 200, headers: response.headers });
+						}
+						if (number === 2) {
+							window.freshConfigCaptured = true;
+							await freshGate;
+						}
+						return response;
+					}
+					const response = await fetch(path, options);
+					if (path === '/v1/session/start') {
+						window.silentStartCaptured = true;
+						await startGate;
+					}
+					return response;
+				};
+				window.configControls.ensureConfig().then(mode => { window.oldConfigMode = mode; });
+				return true;
+			})()`)
+			page.waitFor(`window.oldConfigCaptured`)
+			fixture.restart()
+			switch outcome {
+			case "failed fresh":
+				fixture.configFail.Store(true)
+				page.allowOptionalErrors(browserErrorEntry{"/v1/auth/config", 503})
+			case "missing fresh id":
+				fixture.configOmitID.Store(true)
+			}
+			boardRefresh(page)
+			page.waitFor(requiredUI + ` && window.freshConfigCaptured && window.raceConfigReads === 2`)
+			page.eval(`window.configControls.ensureConfig().then(mode => { window.joinedConfigMode = mode; window.joinedConfigDone = true; }); true`)
+			if outcome == "old first" {
+				page.eval(`window.releaseOldConfig(); true`)
+				page.waitFor(`window.oldConfigMode === 'device'`)
+				page.check(`!window.joinedConfigDone && window.raceConfigReads === 2`)
+			}
+			page.eval(`window.releaseFreshConfig(); true`)
+			page.waitFor(`window.joinedConfigDone`)
+			if outcome != "old first" {
+				page.eval(`window.releaseOldConfig(); true`)
+				page.waitFor(`window.oldConfigMode === 'device'`)
+			}
+			if outcome == "failed fresh" || outcome == "missing fresh id" {
+				page.waitFor(requiredUI + ` && ` + signInButton + ` && window.configPending === 0`)
+				if got := len(fixture.starts()); got != 0 {
+					t.Fatalf("ambiguous fresh config sent %d starts", got)
+				}
+				fixture.configFail.Store(false)
+				fixture.configOmitID.Store(false)
+				page.eval(`window.configControls.ensureConfig().then(mode => { window.cachedConfigMode = mode; }); true`)
+				page.waitFor(`window.cachedConfigMode === 'redirect'`)
+				wantReads := 2
+				if outcome == "failed fresh" {
+					wantReads = 3
+				}
+				page.check(fmt.Sprintf(`window.raceConfigReads === %d`, wantReads))
+				fixture.noRestartLoop(0)
+				return
+			}
+			page.waitFor(`window.silentStartCaptured`)
+			page.eval(`window.configControls.ensureConfig().then(mode => { window.cachedConfigMode = mode; }); true`)
+			page.waitFor(`window.cachedConfigMode === 'redirect' && window.joinedConfigMode === 'redirect'`)
+			page.check(`window.raceConfigReads === 2 && !sessionStorage.getItem('metronome.session_instance')`)
+			if fixture.configReads() != 2 || len(fixture.starts()) != 1 {
+				t.Fatalf("config reads %d, starts %+v", fixture.configReads(), fixture.starts())
+			}
+			page.eval(`window.releaseSilentStart(); true`)
+			page.waitAcross(`location.pathname + location.search === ` + strconv.Quote(path) + ` && ` + liveSession + ` && sessionStorage.getItem('metronome.auto_sign_in_retry:' + JSON.parse(sessionStorage.getItem('metronome.session_instance')).id) === '1'`)
+			if fixture.silentPrompts.Load() != 1 || len(fixture.starts()) != 1 {
+				t.Fatalf("silent prompts %d, starts %+v", fixture.silentPrompts.Load(), fixture.starts())
 			}
 		})
 	}

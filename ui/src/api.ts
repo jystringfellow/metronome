@@ -138,6 +138,8 @@ export function useBoard() {
     let signedOut = false;
     let configRead = false;
     let configFlight: Promise<ConfigResult> | undefined;
+    let configForced = false;
+    let configGeneration = 0;
     let configResult: ConfigResult = { ok: false };
     let sessionInstance: SessionInstance | undefined;
     let restartGeneration = 0;
@@ -151,30 +153,35 @@ export function useBoard() {
       cache: 'no-store', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15000)]),
     });
     const mode = () => ({ browserSessions, boardSignIn, boardAutoSignIn });
-    // readConfig reads /v1/auth/config once it succeeds. Concurrent callers share one request, and a failed
-    // initial read leaves the mode unknown so the next caller retries. It runs whether or not polling is paused.
     function readConfig(force = false): Promise<ConfigResult> {
-      if (configFlight) return configFlight;
+      if (configFlight && (!force || configForced)) return configFlight;
       if (configRead && !force) return Promise.resolve(configResult);
-      configFlight ??= (async () => {
+      const epoch = ++configGeneration;
+      configForced = force;
+      configFlight = (async () => {
         try {
           const config = await get('/v1/auth/config');
           if (config.status !== 200) return { ok: false };
           const body = await config.json();
-          browserSessions = body?.browser_sessions === true;
-          boardSignIn = body?.board_sign_in === 'redirect' ? 'redirect' : browserSessions ? 'device' : undefined;
-          boardAutoSignIn = boardSignIn === 'redirect' && body?.board_auto_sign_in === true;
-          configRead = true;
-          if (!stop.signal.aborted) setAuth(prev => prev.state === 'anonymous' || prev.state === 'sign-in-required' ? { ...prev, ...mode() } : prev);
+          const sessions = body?.browser_sessions === true;
+          const signIn = body?.board_sign_in === 'redirect' ? 'redirect' : sessions ? 'device' : undefined;
           const serverTime = Date.parse(config.headers.get('Date') ?? '');
-          configResult = { ok: true, mode: boardSignIn,
+          const result: ConfigResult = { ok: true, mode: signIn,
             instanceID: typeof body?.instance_id === 'string' && body.instance_id.trim() ? body.instance_id : undefined,
             serverTime: Number.isFinite(serverTime) ? serverTime : undefined };
-          return configResult;
+          if (epoch === configGeneration) {
+            browserSessions = sessions;
+            boardSignIn = signIn;
+            boardAutoSignIn = signIn === 'redirect' && body?.board_auto_sign_in === true;
+            configRead = true;
+            configResult = result;
+            if (!stop.signal.aborted) setAuth(prev => prev.state === 'anonymous' || prev.state === 'sign-in-required' ? { ...prev, ...mode() } : prev);
+          }
+          return result;
         } catch {
           return { ok: false };
         } finally {
-          configFlight = undefined;
+          if (epoch === configGeneration) configFlight = undefined;
         }
       })();
       return configFlight;
@@ -194,7 +201,6 @@ export function useBoard() {
       if (stop.signal.aborted) return;
       const record = sessionInstance;
       const cleared = forgetSession();
-      // Concurrent losses must not cancel the first loss's pending restart check.
       if (paused && !session && reason !== 'signed-out') return;
       const active = !!session;
       cancelRestart();
@@ -221,8 +227,6 @@ export function useBoard() {
       if (!suppressAutoSignIn() || !markRestartRetry(fresh.instanceID) || stale()) return false;
       return silentStart(stale);
     }
-    // The initial attempt and restart recovery share POST validation and navigation, but only the
-    // latter may bypass ordinary suppression after consuming unexpired session evidence.
     async function signInSilently(stale: () => boolean) {
       if (!browserSessions || boardSignIn !== 'redirect' || !boardAutoSignIn || signedOut ||
         explicitlySignedOut() || autoSignInSuppressed() || stale()) return false;
@@ -339,7 +343,6 @@ export function useBoard() {
               const cleared = forgetSession();
               if (stored.present) {
                 suppressAutoSignIn();
-                // Consume evidence before any await, including on reload before the first poll.
                 setAuth({ state: 'sign-in-required', ...mode(), reason: 'expired' });
                 if (!cleared) await readConfig();
                 else if (await recoverRestart(stored.record)) return;

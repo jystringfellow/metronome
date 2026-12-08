@@ -55,8 +55,6 @@ export function verificationLink(value?: string) {
   } catch {}
 }
 
-// Suppression, explicit sign-out and per-instance retry markers last for the tab's lifetime.
-// Reads fail closed; permission to start requires a successful write and exact read-back.
 const autoSignInKey = 'metronome.auto_sign_in';
 const signedOutKey = 'metronome.auto_sign_in_signed_out';
 const sessionKey = 'metronome.session_instance';
@@ -86,7 +84,6 @@ export function validSessionInstance(value: unknown): value is SessionInstance {
     typeof record.expires === 'number' && Number.isFinite(record.expires);
 }
 
-// Present but invalid evidence must not fall through to a fresh tab's initial silent sign-in.
 export function readSessionInstance(): { present: boolean; record?: SessionInstance } {
   try {
     const raw = window.sessionStorage.getItem(sessionKey);

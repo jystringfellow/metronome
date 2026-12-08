@@ -916,3 +916,29 @@ func TestBoardRedirectEligibility(t *testing.T) {
 		t.Fatalf("board ID token accepted as an API bearer: %d", bearer.status)
 	}
 }
+
+func TestBoardRedirectIDPHint(t *testing.T) {
+	for _, param := range []string{"", "domain_hint", "kc_idp_hint"} {
+		for _, silent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/silent=%t", param, silent), func(t *testing.T) {
+				f := newRedirectFixture(t, redirectOptions{auto: true})
+				if param != "" {
+					f.options.Config.IDPHint = "example"
+					f.options.Config.IDPHintParam = param
+				}
+				f.use(f.options, false)
+				body := `{}`
+				if silent {
+					body = `{"silent":true}`
+				}
+				started := f.beginRedirect(body)
+				if param != "" && started.query.Get(param) != "example" {
+					t.Fatal("board hint not forwarded")
+				}
+				if param == "" && (started.query.Has("kc_idp_hint") || started.query.Has("domain_hint")) {
+					t.Fatal("unexpected board hint")
+				}
+			})
+		}
+	}
+}
