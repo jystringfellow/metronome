@@ -170,3 +170,32 @@ func TakeoverWriter(t testing.TB, dsn string, main int64, pid int32) *pgx.Conn {
 	}
 	return successor
 }
+
+// BoardSessionPrivileges sets table privileges for a non-owner test role without
+// widening Role's default SELECT/INSERT grants on other tables.
+func BoardSessionPrivileges(t testing.TB, adminURL, roleURL string, privileges ...string) {
+	t.Helper()
+	parsed, err := url.Parse(roleURL)
+	if err != nil || parsed.User == nil {
+		t.Fatal("invalid test role URL")
+	}
+	role := pgx.Identifier{parsed.User.Username()}.Sanitize()
+	conn, err := pgx.Connect(t.Context(), adminURL)
+	if err != nil {
+		t.Fatal("cannot connect privilege administrator")
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(t.Context(), `REVOKE ALL ON board_sessions FROM `+role); err != nil {
+		t.Fatal("cannot revoke board session privileges")
+	}
+	for _, privilege := range privileges {
+		switch privilege {
+		case "SELECT", "INSERT", "UPDATE", "DELETE":
+		default:
+			t.Fatal("invalid board session privilege")
+		}
+		if _, err := conn.Exec(t.Context(), `GRANT `+privilege+` ON board_sessions TO `+role); err != nil {
+			t.Fatal("cannot grant board session privilege")
+		}
+	}
+}

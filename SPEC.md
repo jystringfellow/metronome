@@ -1523,7 +1523,7 @@ owner across workstreams under the existing command rules. Sessions can also rea
 only the addressee can confirm or decline a pending proposal from the board. Plan approval requires the
 displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
-CLI and run-token replay keep their old rules. Sessions expire with the verified token, live in one
+CLI and run-token replay keep their old rules. Until the later opt-in durable-session integration, sessions expire with the verified token, live in one
 replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
 Successful sign-in replaces all local sessions identified by session cookies on the completing poll,
 before session-capacity eviction. Unsuccessful or pending sign-in leaves existing sessions intact.
@@ -2297,7 +2297,8 @@ The 30s default grace is unchanged; SIGKILL at expiry releases the session but m
 responses. Increase grace for admitted-write bounds and cleanup. A standby-off chart rollback is a
 Recreate interruption; an image-only rollback to a binary rejecting standby flags stalls while the
 incumbent serves. Compatible historical rollback still needs stored-format and persisted-read/write
-evidence. Board sessions and pending device/redirect flows remain replica-local. The executable
+evidence. Session storage is available as described below; until its later opt-in integration,
+board sessions remain replica-local, as do pending device/redirect flows. The executable
 staging procedure and routing/latency limits are in [Kubernetes](docs/kubernetes.md#standby-rollouts-postgresql-only).
 
 Keys are FNV-1a hashes of `metronome:<schema>` (main), `metronome-handoff-v1:<schema>` (shared session
@@ -2461,3 +2462,45 @@ Back up before a rename and upgrade all readers first. Rollback requires stoppin
 restoring a pre-rename backup with compatible binary/config, losing subsequent tracker events;
 GitHub and operator configuration must be reconciled separately. Follow the seven-step
 [transfer runbook](docs/operations.md#repository-transfer-or-rename).
+
+
+### Board session storage foundation (schema v3)
+
+Memory, SQLite and PostgreSQL implement `BoardSessionStore` independently of the event log.
+`BoardSession` contains a SHA-256 `[32]byte` key hash, actor, expiry, positive generation and opaque
+byte envelope. Raw session IDs, tokens and encryption keys are not accepted by this contract.
+The SQL `board_sessions` primary key is `key_hash` (32-byte BLOB/bytea); `actor` is text,
+`expires_at` is UTC Unix nanoseconds (INTEGER/bigint), `generation` is INTEGER/bigint, and
+`envelope` is BLOB/bytea, all NOT NULL. Indexes order `(actor, expires_at, key_hash)` and
+`(expires_at, key_hash)`. Session writes never append events or advance the event watermark.
+This is storage capability only; sign-in, encryption and refresh integration are later work.
+
+Install atomically removes named replacement hashes and rows with expiry <= the supplied now,
+reserves room under the per-actor cap 16 and global cap 1024, then inserts generation 1. Eviction
+chooses existing rows by `(expires_at ASC, key_hash ASC)` using unsigned byte ordering, actor
+first and global second. Expired inputs and collisions with retained hashes fail without changes.
+Callers must use fresh hashes for sign-in. Memory copies envelopes on input/output.
+Get returns the stored row without interpreting expiry; the later integration handles expired reads.
+Conditional update rewrites only an existing hash at the expected generation and increments that
+generation; stale or absent rows return applied=false without error and cannot be resurrected after
+delete, replacement, eviction or clear. Generation overflow is refused. Delete is idempotent;
+expiry cleanup includes the boundary. SQL clear checks SELECT EXISTS first, then DELETE only if
+nonempty, never TRUNCATE, allowing standby ACCESS SHARE locks. PostgreSQL methods serialize on
+the writer mutex and check admission, fencing and the event sequence before accessing sessions.
+
+PostgreSQL ordinary setup migrates v1/v2 to v3 without changing event rows (v1 also gains `auth`).
+A foreign events table at version 0 or a pre-existing board_sessions table below v3 is refused.
+Current-v3 ordinary setup has no extra DDL or session-column inspection; standby validates exact
+ordered session columns under ACCESS SHARE and never repairs or migrates v1/v2. An empty standby
+creates metadata version 3, events, board_sessions and indexes together.
+
+Upgrade order: take a backup, stop all v2 writers, start a v3 writer without `--standby` to migrate,
+then start v3 standbys. Older binaries' existing `setupPostgres` version > postgresVersion and
+`checkStandby` *version != postgresVersion checks enforce refusal of v3; in-repo tests exercise
+the current binary, not old release code. Operations documents a one-time previous-release refusal
+rehearsal. Rollback requires the pre-upgrade backup and loses later writes; changing version rows
+is not a rollback. PostgreSQL needs SELECT on board_sessions always, DELETE for nonempty clear,
+and INSERT/UPDATE/DELETE for durable session writes. Schema CREATE normally makes a writer the
+table owner; a pre-created SELECT/INSERT-only table fails at the first durable write.
+`migrate-store` copies events only, excluding sessions. Whole-database restores revive stored
+sessions until expiry or encryption-key rotation when durable sessions are enabled.

@@ -62,7 +62,7 @@ func TestPostgresStandbyGate(t *testing.T) {
 			case <-time.After(time.Millisecond):
 			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES (3)`); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES ($1)`, postgresVersion+1); err != nil {
 			t.Fatal(err)
 		}
 		if err := incumbent.Release(); err != nil {
@@ -72,7 +72,7 @@ func TestPostgresStandbyGate(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = <-done
-		if err == nil || !strings.Contains(err.Error(), "version 3") || StandbyAttempts() != before {
+		if err == nil || !strings.Contains(err.Error(), "version 4") || StandbyAttempts() != before {
 			t.Fatalf("gated version change: %v", err)
 		}
 	})
@@ -211,9 +211,14 @@ func TestPostgresStandbyCheck(t *testing.T) {
 		{name: "foreign", setup: `CREATE TABLE events (seq bigint)`, reject: true},
 		{name: "empty version", setup: metadata, reject: true},
 		{name: "v1", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (1)`, reject: true},
-		{name: "v3", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (3)`, reject: true},
-		{name: "missing events", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (2)`, reject: true},
-		{name: "v2"},
+		{name: "v2", setup: `DROP TABLE board_sessions; DELETE FROM metronome_schema; INSERT INTO metronome_schema(version) VALUES (2)`, reject: true},
+		{name: "future", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (4)`, reject: true},
+		{name: "foreign sessions", setup: `CREATE TABLE board_sessions (key_hash bytea)`, reject: true},
+		{name: "missing events", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (3)`, reject: true},
+		{name: "v3"},
+		{name: "missing sessions", setup: `DROP TABLE board_sessions`, reject: true},
+		{name: "altered sessions", setup: `ALTER TABLE board_sessions DROP COLUMN generation`, reject: true},
+		{name: "altered events", setup: `ALTER TABLE events DROP COLUMN auth`, reject: true},
 		{name: "unknown type", reject: true},
 		{name: "later schema"},
 	} {
@@ -222,7 +227,7 @@ func TestPostgresStandbyCheck(t *testing.T) {
 			if tc.name == "no current schema" {
 				url = withoutCurrentSchema(t, url)
 			}
-			if tc.name == "v2" || tc.name == "unknown type" {
+			if tc.name == "v3" || tc.name == "v2" || tc.name == "unknown type" || tc.name == "missing sessions" || tc.name == "altered sessions" || tc.name == "altered events" {
 				writer := testPostgres(t, url)
 				if tc.name == "unknown type" {
 					if _, err := writer.Append(t.Context(), []flow.Event{sampleEvent("unknown")}); err != nil {
@@ -247,6 +252,8 @@ func TestPostgresStandbyCheck(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			admin := adminConnection(t, url)
+			catalog := postgresCatalog(t, admin)
 			before := StandbyAttempts()
 			writer, err := OpenPostgresStandby(t.Context(), url, true, nil, nil)
 			if writer != nil {
@@ -258,11 +265,23 @@ func TestPostgresStandbyCheck(t *testing.T) {
 			if !tc.reject {
 				admin := adminConnection(t, url)
 				var count int
-				if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('events','metronome_schema')`).Scan(&count); err != nil || count != 2 {
+				if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('events','metronome_schema','board_sessions')`).Scan(&count); err != nil || count != 3 {
 					t.Fatal(fmt.Sprintf("target tables: %d, %v", count, err))
 				}
 			}
+			if !tc.reject {
+				var version, indexes int
+				if err := admin.QueryRow(t.Context(), `SELECT MAX(version) FROM metronome_schema`).Scan(&version); err != nil || version != 3 {
+					t.Fatal("standby version", version, err)
+				}
+				if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND tablename='board_sessions' AND indexname IN ('board_sessions_actor_expiry','board_sessions_expiry')`).Scan(&indexes); err != nil || indexes != 2 {
+					t.Fatal("standby indexes", indexes, err)
+				}
+			}
 			if tc.reject {
+				if postgresCatalog(t, admin) != catalog {
+					t.Fatal("rejected standby changed catalog")
+				}
 				if StandbyAttempts() != before {
 					t.Fatal("incompatible standby attempted writer lock")
 				}
@@ -374,4 +393,41 @@ func withoutCurrentSchema(t *testing.T, dsn string) string {
 	query.Set("search_path", query.Get("search_path")+"_absent")
 	parsed.RawQuery = query.Encode()
 	return parsed.String()
+}
+
+func TestPostgresStandbySessionColumns(t *testing.T) {
+	for _, ddl := range []string{
+		`DROP TABLE board_sessions; CREATE TABLE board_sessions(key_hash text)`,
+		`ALTER TABLE board_sessions ALTER COLUMN expires_at TYPE text`,
+		`ALTER TABLE board_sessions ALTER COLUMN actor DROP NOT NULL`,
+		`ALTER TABLE board_sessions ADD COLUMN extra text`,
+		`ALTER TABLE board_sessions RENAME COLUMN envelope TO other`,
+		`ALTER TABLE board_sessions DROP COLUMN generation; ALTER TABLE board_sessions ADD COLUMN generation bigint NOT NULL DEFAULT 1`,
+	} {
+		t.Run(ddl, func(t *testing.T) {
+			url := pgtest.URL(t)
+			s := testPostgres(t, url)
+			s.Close()
+			admin := adminConnection(t, url)
+			if _, err := admin.Exec(t.Context(), ddl); err != nil {
+				t.Fatal(err)
+			}
+			var version int
+			if err := admin.QueryRow(t.Context(), `SELECT MAX(version) FROM metronome_schema`).Scan(&version); err != nil || version != 3 {
+				t.Fatal("fixture is not v3", err)
+			}
+			before := postgresCatalog(t, admin)
+			attempts := StandbyAttempts()
+			s, err := OpenPostgresStandby(t.Context(), url, false, nil, nil)
+			if s != nil {
+				s.Close()
+			}
+			if err == nil || err.Error() != "standby: incompatible board_sessions columns" {
+				t.Fatal("wrong columns accepted", err)
+			}
+			if StandbyAttempts() != attempts || postgresCatalog(t, admin) != before {
+				t.Fatal("rejection changed database or attempted main")
+			}
+		})
+	}
 }

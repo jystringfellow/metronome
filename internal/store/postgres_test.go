@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -167,6 +169,9 @@ func TestPostgresUpgradesV1(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].ID != "old/0" || events[0].Auth != nil {
 		t.Fatalf("legacy events: %+v, %v", events, err)
 	}
+	if err := s.ClearBoardSessions(t.Context()); err != nil {
+		t.Fatal("missing migrated sessions", err)
+	}
 	var version int
 	if err := admin.QueryRow(t.Context(), `SELECT MAX(version) FROM metronome_schema`).Scan(&version); err != nil || version != postgresVersion {
 		t.Fatalf("version %d: %v", version, err)
@@ -214,7 +219,7 @@ func TestPostgresFenceOnSchemaVersionChange(t *testing.T) {
 	}{
 		{"missing-table", `ALTER TABLE metronome_schema RENAME TO old_version`, `ALTER TABLE old_version RENAME TO metronome_schema`},
 		{"missing-column", `ALTER TABLE metronome_schema RENAME COLUMN version TO old_version`, `ALTER TABLE metronome_schema RENAME COLUMN old_version TO version`},
-		{"missing-version", `DELETE FROM metronome_schema`, `INSERT INTO metronome_schema(version) VALUES (2)`},
+		{"missing-version", `DELETE FROM metronome_schema`, `INSERT INTO metronome_schema(version) VALUES (3)`},
 		{"newer-version", `INSERT INTO metronome_schema(version) VALUES (99)`, `DELETE FROM metronome_schema WHERE version=99`},
 	} {
 		t.Run(change.name, func(t *testing.T) {
@@ -356,5 +361,90 @@ func TestPostgresConnectionErrorsRedactURL(t *testing.T) {
 				t.Fatal("connection error disclosed URL contents")
 			}
 		}
+	}
+}
+
+func TestPostgresUpgradesV2(t *testing.T) {
+	url := pgtest.URL(t)
+	s := testPostgres(t, url)
+	original, err := s.Append(t.Context(), []flow.Event{{ID: "auth", Type: flow.EvWorkstreamCreated, At: time.Now().UTC(), Actor: "pat", Data: []byte(`{}`), Auth: &flow.EventAuth{Issuer: "https://example.com", Subject: "pat"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	admin := adminConnection(t, url)
+	if _, err := admin.Exec(t.Context(), `DROP TABLE board_sessions; DELETE FROM metronome_schema; INSERT INTO metronome_schema(version) VALUES (2)`); err != nil {
+		t.Fatal(err)
+	}
+	s = testPostgres(t, url)
+	rows, err := s.Load(t.Context())
+	if err != nil || !reflect.DeepEqual(rows, original) {
+		t.Fatal("migration changed events", err)
+	}
+	var version int
+	if err := admin.QueryRow(t.Context(), `SELECT MAX(version) FROM metronome_schema`).Scan(&version); err != nil || version != 3 {
+		t.Fatal("migration version", version, err)
+	}
+	if err := s.ClearBoardSessions(t.Context()); err != nil {
+		t.Fatal("missing migrated sessions", err)
+	}
+}
+
+func TestPostgresForeignBoardSessions(t *testing.T) {
+	for _, version := range []int{0, 1, 2} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			url := pgtest.URL(t)
+			admin := adminConnection(t, url)
+			if version > 0 {
+				auth := ""
+				if version == 2 {
+					auth = ", auth text NOT NULL DEFAULT ''"
+				}
+				_, err := admin.Exec(t.Context(), fmt.Sprintf(`CREATE TABLE metronome_schema(version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO metronome_schema(version) VALUES (%d); CREATE TABLE events(seq bigint PRIMARY KEY, id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL%s); INSERT INTO events(seq,id,type,at,actor,data) VALUES (1,'old','example','2026-12-01T00:00:00Z','pat','{}')`, version, auth))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := admin.Exec(t.Context(), `CREATE TABLE board_sessions(key_hash text)`); err != nil {
+				t.Fatal(err)
+			}
+			before := postgresCatalog(t, admin)
+			s, err := OpenPostgres(t.Context(), url)
+			if s != nil {
+				s.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "board_sessions table metronome did not create") {
+				t.Fatal("foreign sessions accepted", err)
+			}
+			if postgresCatalog(t, admin) != before {
+				t.Fatal("foreign schema changed")
+			}
+			if version > 0 {
+				var got, events int
+				if err := admin.QueryRow(t.Context(), `SELECT (SELECT MAX(version) FROM metronome_schema),(SELECT count(*) FROM events)`).Scan(&got, &events); err != nil || got != version || events != 1 {
+					t.Fatal("foreign migration mutated data", err)
+				}
+			}
+		})
+	}
+}
+
+func TestPostgresV3WriterDoesNotRepairSessions(t *testing.T) {
+	for _, ddl := range []string{`DROP TABLE board_sessions`, `ALTER TABLE board_sessions DROP COLUMN generation`} {
+		t.Run(ddl, func(t *testing.T) {
+			url := pgtest.URL(t)
+			s := testPostgres(t, url)
+			s.Close()
+			admin := adminConnection(t, url)
+			if _, err := admin.Exec(t.Context(), ddl); err != nil {
+				t.Fatal(err)
+			}
+			before := postgresCatalog(t, admin)
+			s = testPostgres(t, pgtest.Role(t, url))
+			s.Close()
+			if postgresCatalog(t, admin) != before {
+				t.Fatal("v3 writer repaired schema")
+			}
+		})
 	}
 }
