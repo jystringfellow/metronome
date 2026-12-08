@@ -233,7 +233,19 @@ func TestAutoMergeDelegateRemovalDefersUntilResult(t *testing.T) {
 				t.Fatal("premature withdrawal", sl)
 			}
 			result := h.ok(h.eng.RecordAutoMergeResult(ctx(), "github", "", flow.AutoMergeResult{AutoMergeStart: req, Outcome: outcome}))
+			cancelled := 0
+			for _, event := range result.Events {
+				if event.Type == flow.EvAutoMergeHoldCancelled {
+					cancelled++
+				}
+			}
 			sl := projected(h, id)
+			if cancelled != 1 || sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.AutoMergeHoldGen != req.Generation+1 {
+				t.Fatal("result must finalize the hold exactly once", result, sl)
+			}
+			if outcome != "succeeded" && !sl.HoldsReview {
+				t.Fatal("delegate withdrawal lost the review reservation", sl)
+			}
 			if outcome == "succeeded" {
 				if sl.Status != flow.SliceMerged {
 					t.Fatal(sl)
@@ -399,4 +411,25 @@ func autoDelegateHoldHarness(t *testing.T) (*harness, string) {
 	h.toReview(id)
 	h.ok(h.eng.PRApprovedWith(ctx(), "github", "", id, h.slice(id).PR.HeadSHA, "rev", "Bot", false))
 	return h, id
+}
+
+func TestObservedMergeFinalizesActiveAutoMergeHoldOnce(t *testing.T) {
+	h, id := autoHoldHarness(t)
+	readyHold(h, id)
+	h.clock.advance(10 * time.Minute)
+	req := attemptRequest(h, id)
+	h.ok(h.eng.StartAutoMerge(ctx(), "github", "", req))
+	result := h.ok(h.eng.PRMergedWith(ctx(), "github", "observed", id, "pat", flow.MergedPR{Repo: req.Repo, Number: req.Number, HeadSHA: req.HeadSHA}, flow.MergeDetails{}))
+	assertMergeRecord(t, result)
+	cancelled := 0
+	for _, event := range result.Events {
+		if event.Type == flow.EvAutoMergeHoldCancelled {
+			cancelled++
+		}
+	}
+	sl := projected(h, id)
+	if cancelled != 1 || sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.AutoMergeHoldGen != req.Generation+1 || sl.Status != flow.SliceMerged {
+		t.Fatal("observed merge must finalize the active hold once", result, sl)
+	}
+	identicalReplay(h, id)
 }

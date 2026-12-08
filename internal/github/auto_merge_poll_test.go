@@ -484,7 +484,14 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 			eng := discoveryEngineWithConfig(t, cfg, func() time.Time { return now }, flow.SliceSpec{Title: "Example", Repo: "acme/app"}, flow.SliceSpec{Title: "Sibling", Repo: otherRepo})
 			result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})})
 			must(t, result, err)
-			client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}
+			mergePosts := 0
+			handler := api.Handler(eng)
+			client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/github/merge-ready" {
+					mergePosts++
+				}
+				handler.ServeHTTP(w, r)
+			})}}}
 			source := fakeGitHub{}
 			approval := github.Review{ID: "review-1", Author: "pat", AuthorPerson: true, State: github.ReviewApproved, CommitSHA: "abc", SubmittedAt: now.Add(-time.Minute)}
 			for i, repo := range []string{"acme/app", otherRepo} {
@@ -511,7 +518,7 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 					}
 				}
 			}
-			poller := github.Poller{Client: client, Source: source, Reviews: reviews, Now: func() time.Time { return now }}
+			poller := github.Poller{ReviewCache: &github.ReviewCache{}, Client: client, Source: source, Reviews: reviews, Now: func() time.Time { return now }}
 			view := func() flow.Slice {
 				var sl flow.Slice
 				eng.View(func(s *flow.State) { sl = s.SliceView("I1.1") })
@@ -527,6 +534,13 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 			if before.MergeAsk == nil || before.AutoMergeHold != nil || before.AutoMergeManualHead != "" {
 				t.Fatal("fixture must reach a reconsiderable manual ask", before)
 			}
+			posts := mergePosts
+			for range 3 {
+				pollMerge(t, poller)
+			}
+			if mergePosts != posts {
+				t.Fatal("unchanged siblings retried reconsideration", posts, mergePosts)
+			}
 			sibling := source[otherRepo+" metronome/I1.2"]
 			if mode == "sibling review becomes available" {
 				sibling.Reviews = []github.Review{approval}
@@ -537,6 +551,9 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 				pollMerge(t, poller)
 			}
 			after := view()
+			if mergePosts <= posts {
+				t.Fatal("sibling change did not reconsider readiness")
+			}
 			if after.AutoMergeHold == nil || after.MergeAsk != nil || after.AutoMergeHoldAsk == nil {
 				t.Fatal("manual ask was not reconsidered after eligibility recovered", after)
 			}
@@ -591,6 +608,182 @@ func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T)
 			}
 			if got := view(); got.AutoMergeHold != nil || got.MergeAsk == nil || got.MergeAsk.ID != manual.MergeAsk.ID || eng.LastSeq() != seq {
 				t.Fatal("eligibility reconsideration overrode manual expiry", got)
+			}
+		})
+	}
+}
+
+func TestPollBoundsManualAskReconsideration(t *testing.T) {
+	for _, mode := range []string{"periodic recovery", "snapshot change", "review change", "merge settings", "review settings", "head change", "PR change", "unready", "unsettled thread", "activity error", "permission error"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Now()
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: []github.Review{{ID: "review-1", Author: "pat", AuthorPerson: true, State: github.ReviewApproved, CommitSHA: "abc", SubmittedAt: now.Add(-time.Minute)}}}
+			live := &approvalReviews{fakeReviews: settledReviews(snap)}
+			live.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "review-1", Author: github.Author{Login: "pat", Person: true}, CreatedAt: now.Add(-time.Minute)}, State: github.ReviewApproved, CommitSHA: "abc"}}
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = github.LiveReviews{Source: live}
+			eng := discoveryEngineWithConfig(t, cfg, func() time.Time { return now }, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}
+			threads := settledReviews(snap)
+			poller := github.Poller{Client: client, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: threads, ReviewCache: &github.ReviewCache{}, Now: func() time.Time { return now }}
+			for _, entry := range []struct {
+				event string
+				req   api.GitHubRequest
+			}{
+				{"pr-opened", api.GitHubRequest{SliceID: "I1.1", Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA}},
+				{"checks", api.GitHubRequest{SliceID: "I1.1", HeadSHA: snap.HeadSHA, Success: true}},
+				{"ready-for-review", api.GitHubRequest{SliceID: "I1.1"}},
+				{"approved", api.GitHubRequest{SliceID: "I1.1", HeadSHA: snap.HeadSHA, By: "pat", AuthorType: "User", AuthorCanWrite: true}},
+			} {
+				if err := client.Post(t.Context(), "/v1/github/"+entry.event, "", entry.req, nil); err != nil {
+					t.Fatal(entry.event, err)
+				}
+			}
+			pollMerge(t, poller)
+			view := func() flow.Slice {
+				var sl flow.Slice
+				eng.View(func(s *flow.State) { sl = s.SliceView("I1.1") })
+				return sl
+			}
+			before := view()
+			if before.MergeAsk == nil {
+				t.Fatal(before)
+			}
+			result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})})
+			must(t, result, err)
+			live.calls, live.activityCalls = 0, 0
+			if mode == "activity error" || mode == "permission error" {
+				if mode == "activity error" {
+					live.activityErr = errors.New("unavailable")
+				} else {
+					live.err = errors.New("unavailable")
+				}
+				for range 3 {
+					reads := live.activityCalls
+					res, err := poller.Once(t.Context())
+					if err != nil || len(res.Errors) == 0 || live.activityCalls != reads+1 {
+						t.Fatal(res, err, live.activityCalls)
+					}
+				}
+				live.activityErr, live.err = nil, nil
+				live.calls, live.activityCalls = 0, 0
+			}
+			pollMerge(t, poller)
+			if live.calls != 1 || live.activityCalls != 1 {
+				t.Fatal("expected live denial", live.calls, live.activityCalls)
+			}
+			threadReads := threads.activityCalls
+			for range 3 {
+				pollMerge(t, poller)
+			}
+			if live.calls != 1 || live.activityCalls != 1 || threads.activityCalls <= threadReads {
+				t.Fatal("unexpected reads", live.calls, live.activityCalls, threads.activityCalls)
+			}
+			switch mode {
+			case "periodic recovery":
+				for delay := time.Minute; ; delay = min(delay*2, time.Hour) {
+					calls := live.calls
+					now = now.Add(delay - time.Second)
+					pollMerge(t, poller)
+					if live.calls != calls {
+						t.Fatal("early retry", delay)
+					}
+					now = now.Add(time.Second)
+					pollMerge(t, poller)
+					if live.calls != calls+1 {
+						t.Fatal("missing retry", delay)
+					}
+					if delay == time.Hour {
+						break
+					}
+				}
+				live.write = true
+				now = now.Add(time.Hour)
+				pollMerge(t, poller)
+				if got := view(); got.AutoMergeHold == nil || got.MergeAsk != nil {
+					t.Fatal(got)
+				}
+			case "snapshot change", "review change", "merge settings", "review settings", "head change", "PR change":
+				now = now.Add(time.Minute)
+				pollMerge(t, poller)
+				if live.calls != 2 {
+					t.Fatal(live.calls)
+				}
+				switch mode {
+				case "snapshot change":
+					snap.UpdatedAt = now
+				case "review change":
+					snap.Reviews[0].SubmittedAt = now
+				case "merge settings":
+					result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoMergeDelay: new("20m")})
+					must(t, result, err)
+				case "review settings":
+					result, err := eng.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{TrustedBots: new([]string{"example"})})
+					must(t, result, err)
+				case "head change", "PR change":
+					if mode == "head change" {
+						snap.HeadSHA = "new-head"
+					} else {
+						snap.Number++
+					}
+					snap.Reviews[0].CommitSHA = snap.HeadSHA
+					live.activity.ReviewBodies[0].CommitSHA = snap.HeadSHA
+					ok := func(result flow.Result, err error) { must(t, result, err) }
+					ok(eng.PROpened(t.Context(), "github", "", "I1.1", snap.Repo, snap.Number, snap.HeadSHA))
+					ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", snap.HeadSHA, true))
+					ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
+					ok(eng.PRApprovedWith(t.Context(), "github", "", "I1.1", snap.HeadSHA, "pat", "User", true))
+					pollMerge(t, poller)
+					if got := view(); got.MergeAsk == nil || got.MergeAsk.ID == before.MergeAsk.ID {
+						t.Fatal(got)
+					}
+				}
+				calls := live.calls
+				pollMerge(t, poller)
+				if live.calls != calls+1 {
+					t.Fatal(live.calls)
+				}
+				calls = live.calls
+				now = now.Add(time.Minute - time.Second)
+				pollMerge(t, poller)
+				if live.calls != calls {
+					t.Fatal("early retry", live.calls)
+				}
+				now = now.Add(time.Second)
+				pollMerge(t, poller)
+				if live.calls != calls+1 {
+					t.Fatal("backoff did not reset", live.calls)
+				}
+			case "unready", "unsettled thread":
+				if mode == "unready" {
+					snap.Draft = true
+				} else {
+					threads.activity.Threads = []github.Thread{{ID: "thread", Comments: []github.Comment{{ID: "comment", Author: github.Author{Login: "pat", Person: true}, Body: "Please revise", CreatedAt: now}}}}
+				}
+				pollMerge(t, poller)
+				if got := view(); got.MergeAsk != nil {
+					t.Fatal(got)
+				}
+			case "activity error", "permission error":
+				now = now.Add(time.Minute)
+				if mode == "activity error" {
+					live.activityErr = errors.New("unavailable")
+				} else {
+					live.err = errors.New("unavailable")
+				}
+				for range 3 {
+					reads := live.activityCalls
+					res, err := poller.Once(t.Context())
+					if err != nil || len(res.Errors) == 0 || live.activityCalls != reads+1 {
+						t.Fatal(res, err, live.activityCalls)
+					}
+				}
+				live.activityErr, live.err = nil, nil
+				live.write = true
+				pollMerge(t, poller)
+				if got := view(); got.AutoMergeHold == nil {
+					t.Fatal(got)
+				}
 			}
 		})
 	}

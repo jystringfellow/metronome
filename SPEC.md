@@ -320,7 +320,9 @@ a dropped prerequisite is preserved; it cannot be claimed until a person decides
 The board keeps dropped slices in the item dialog with status, actor, timestamp and optional reason,
 and lists dropped slice IDs explicitly, including on done items. Dropped slices are omitted from Execute,
 Up next, Review, slot holders and Needs attention, and retained PRs are historical evidence rather than
-current review or merge actions. Merged progress and Release next steps count only non-dropped slices;
+current review or merge actions. The historical PR row says “merged on GitHub after the drop” when
+`slice.dropped_pr_merged` is present and “no merge observed” otherwise, without promising continued polling.
+Merged progress and Release next steps count only non-dropped slices;
 all-dropped items are dropped, not release candidates. The workstream summary distinguishes dropped items,
 merged slices and dropped slices. Dependent siblings show the dropped prerequisite and plan-change guidance.
 History and activity format `slice_dropped`, `item_dropped`, `run_closed` with reason `slice_dropped`, and
@@ -468,7 +470,7 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   (per invocation otherwise); supersession and payload changes preserve the remaining allowance.
   Retirement fences have no exemption. A marker found on the final lookup binds before exhaustion.
   Exhaustion leaves a durable `retry_exhausted` issue and may leave an invisible child open remotely.
-  Definite non-hold 4xx rejections of child reads, updates or retirements are isolated as
+  Definite non-hold 4xx rejections of active child reads, updates or retirements (except PATCH 409/412) are isolated as
   `child_update_failed` or `retire_failed` without further idle retries; confirmed 404 remains
   `child_missing`. An isolated non-final update retains the child ID for later retirement or item
   completion, while discarding the rejected title, State and PR payload without idle retries.
@@ -498,19 +500,46 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
 
   Item-level `done`/`dropped` prunes the item's Slices, Pending, Ambiguous, issues, attributable overflow,
   parent bookkeeping and tracked ref when its terminal record is acknowledged, preserving other items.
-  Completion performs a marker lookup for each uncertain POST or lookup-only retirement fence,
-  even if the named-round drain was already marked complete. A found child receives final effects,
-  or its dropped State and retired marker for retirement. An unseen or otherwise unresolved outcome
-  leaves `completion_unresolved` evidence identifying its generation in health (or bounded issue overflow).
-  This evidence survives terminal pruning and clean rounds without retaining the terminal item's active
-  tracked ref. Automatic departure housekeeping therefore does not normally clear it; an operator
-  can clear it by changing or removing slice_type/config, which also discards active mirroring state.
-  A hold or transient lookup failure keeps completion pending until reconciliation succeeds.
-  Acknowledged completion performs no more idle lookups and never retries a create.
+  Completion performs one marker lookup for each uncertain POST or deferred lookup-only entry,
+  including never-attempted unbound slices and lookup-only retirement fences, even if the named-round
+  drain was already marked complete. A found child binds and receives final effects; retired matches
+  clear tracking. A miss, marker conflict or classified non-hold terminal lookup rejection leaves
+  `completion_unresolved` in `metronome_health.issues` (or bounded `omitted` overflow), never another POST.
+  Expired uncertain-POST fences (`retry_exhausted`), including identity and ref/adoption/code scope
+  omissions, convert to `completion_unresolved` without any ADO lookup or retry.
+
+  A bound child's final GET, update PATCH or retirement PATCH that receives a classified non-hold
+  terminal 4xx leaves `completion_unresolved` with the slice ID, child ID (`AB#<id>`) and HTTP status.
+  A bound `marker_elsewhere` identity mismatch leaves those IDs and that fixed reason without an HTTP
+  status. Health never includes raw az diagnostics. Completion stderr notes use `completion_unresolved`
+  instead of the active-work `child_update_failed`/`retire_failed` codes. Confirmed 404 remains
+  `child_missing` and prunes cleanly; State validation/stripping runs before terminal rejection.
+  401/403/407/429 holds, 408, transient, 5xx and unclassified read/PATCH or lookup failures retain
+  completion and parent ownership. Ordinary terminal diagnostics prune; unrelated evidence stays intact.
   On item done, children named in DroppedSlices keep their dropped State rather than receiving done.
-  Transient, 5xx and unclassified terminal read/PATCH failures keep completion unacknowledged and parent
-  ownership retained. Only definite non-hold 4xx final-update rejections may be isolated and pruned.
-  Ordinary terminal diagnostics are removed; unrelated items' diagnostics and overflow remain intact.
+  Acknowledged completion makes no later child lookup or retry and retains no active tracked ref.
+
+  PATCH 409/412 conflicts (including named Conflict and Precondition Failed diagnostics) skip invalid-State
+  handling: re-read the child, recheck project/type/parent identity, recompute effects against its fresh
+  revision, and retry once in the same round. Already-satisfied effects need no PATCH. A repeated conflict
+  keeps work queued and completion/parent ownership held for a later round. Fresh reads use the same
+  missing-child, hold, transient and terminal rejection handling as initial reads. State already stripped
+  as invalid stays stripped during the retry. Other terminal 4xx do not retry; preflight 409/412
+  classification remains `create_config`.
+  Parent-item PATCH 409/412 conflicts also skip invalid-State stripping, but fail the current round
+  for replay with a fresh read on the next invocation; they do not retry within the round.
+
+  Completion warnings survive pruning and clean rounds, then expire after 20 distinct **active**
+  `ado publish` rounds. `METRONOME_PUBLISH_ROUND` deduplicates pages; without it each invocation counts.
+  Creation, conversion and merging rounds do not count; merged scopes restart at age zero. Visible issues,
+  omitted identities/scopes and `unresolved_overflow` (completion evidence that lost attribution) age
+  consistently. Expiry subtracts only their own counts from `issues_overflow`, clamped at zero, and an empty
+  mirror envelope clears. Scope-cap/budget drops and evictions preserve their full unresolved counts.
+  Legacy counter-only overflow from other saturation remains conservatively counted and never expires.
+  Expiry deletes warning evidence without a durable trace and can happen quickly in a busy loop.
+  Warnings alone keep HasPending false and TrackedRefs empty: idle ticks do not invoke the publisher,
+  so warnings persist indefinitely while idle. Changing/removing slice_type/config also clears warnings
+  and destructively discards active mirroring; automatic departure housekeeping normally leaves warnings.
 
   A successful lookup or terminal outcome clears resolved read/PATCH holds. A rejected create's
   credential/permission/rate-limit diagnostic persists through marker binding, child updates and clean
@@ -1034,6 +1063,8 @@ for replanning, not active answers on the board or in MCP; this history retires 
 
 ### Review command tracking
 
+- For every command trigger, `reviewTrigger` skips live commands already seen and recorded commands
+  already handled or acted on, including commands consumed through Request changes.
 - The poller holds `ready-for-review` until the open PR has complete review activity for its recorded head,
   a known viewer, no pending replies bound to that PR, and no unanswered trusted thread. An unresolved thread
   counts if its earliest comment is trusted and is not by the PR author or poller viewer. It is answered if
@@ -1041,13 +1072,33 @@ for replanning, not active answers on the board or in MCP; this history retires 
   GitHub account also counts if the login matches the current item owner (ignoring case) and the comment
   counts under `review.trust`. Metronome matches by name, not through a verified GitHub identity link.
   An unanswered thread with a live trusted fix command or an uncarried recorded fix command does not hold
-  review entry: command rework can answer it.
+  review entry when the command is in that thread: command rework can answer it.
+  An eligible top-level fix command in a PR conversation comment or review body also covers unanswered
+  threads whose latest comment across all actors is strictly older than the command. Untrusted or
+  non-answering replies advance this boundary; equal-time or newer activity remains held. A missing or
+  zero timestamp on any unresolved thread comment makes settlement unknown before opener selection or
+  trust checks; previous thread evidence remains visible as stale until activity is complete or resolved. Top-level
+  actors use Counted trust, including a trusted PR author or viewer. Live commands must be unseen and
+  unhandled. Both live and recorded top-level commands must be strictly after the latest rework start
+  and the current submit/head cutoff to cover threads. Carried, handled and acted-on commands are
+  excluded. Pending uncarried records may cover threads despite capture marking their IDs seen, but
+  later head recording or rework can make them too old. Disabled commands provide no coverage.
+  Pending replies and incomplete activity still hold.
+  With an active command, the hold reason names remaining unhandled threads in canonical order: up to
+  ten path/line locations (falling back to thread IDs), each capped at 200 runes, with a remaining count.
+  This is entry-only coverage: strict merge readiness and team notification still require unanswered
+  threads to be handled, and same-head recovery queues pending command rework before restoring approval.
   Trust uses the usual comment rules; required AI reviewer status alone is not trust. No review source,
   unreadable, incomplete or wrong-head activity, failed capture or permission reads, and an unknown viewer
   fail closed. Reaching the page budget or a paging guard also holds review entry if the read is incomplete.
 - The poller records that blocker on the exact slice PR and head as `review_hold` on `/v1/board`.
   `threads` lists unanswered trusted threads; `pending` means replies are still queued and shows the current
   scan's list, which may be empty. `unknown` retains the last complete list as stale, not as a new finding.
+  CLI board and item or slice status show the recorded reason and thread locations, marking retained stale
+  evidence and directing users to reply to or resolve each unanswered thread, or post the configured fix
+  command on the PR (omitted when disabled). Web cards, item dialogs and next-step guidance show the same
+  release routes and the post-command reason naming remaining threads. Reply asks and direct-answer
+  refusals also explain every enabled release route.
   A snapshot with no checks can update this observation only when the tracker already has green checks on
   that head; it cannot admit the slice. A generation fence protects both read-based hold updates and poller admission.
 - A complete current-head `threads` round may raise one `reply` ask to the item owner after
@@ -1083,7 +1134,12 @@ for replanning, not active answers on the board or in MCP; this history retires 
 - A claim owns uncarried commands on the current PR by command identity. It takes up to 100, newest first as
   the distinct reply entries fit within 100 slots, with the Request changes body reserving the last slot if present.
   The brief lists carried commands in posting order and puts their entries first. Among other entries, current-head
-  entries and threads opened by required AI reviewers come first. Within each group, entries sort by newest
+  entries and threads opened by required AI reviewers come first, after covered unanswered threads.
+  Covered threads have priority after carried entries even if outdated; coverage is independent of which
+  command wins trigger selection. Earliest counted openers supply thread author, URL and timestamp;
+  counted text is chronological and excludes untrusted replies. Page and overflow caps, omitted counts,
+  notes and live page access are unchanged. Feedback remains untrusted data under ReviewCommentsNotice.
+  Within each group, entries sort by newest
   counted activity, then ascending ID. The brief reports commands left for a later brief and other entries omitted
   by the cap separately. The rework event keeps a second bounded page for the same PR. Runners can reply
   using IDs from either stored page; only explicitly reported entries receive a reply on page two. If the
@@ -1803,8 +1859,9 @@ Replay preserves this reservation, including for earlier hold events.
 If another slice claimed the freed capacity, Review usage can exceed its limit; existing holders stay
 held and further allocations wait for capacity. Cancelled holds advance a generation so the same head
 can enter a fresh hold.
-Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, drop/park,
+Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, slice drop/park,
 merge and review or eligibility-changing merge settings cancel unattempted holds.
+DropPlan applies only to items still in planning and cannot encounter an active auto-merge hold.
 Polling continues to evaluate trusted current-head change requests after approval. With complete review
 evidence and request-changes rework enabled, a qualifying request withdraws approval, queues rework with
 its feedback and cancels every auto-merge hold of the item, including sibling holds.
@@ -1813,6 +1870,10 @@ On opted-in confirmed tiers, ready polling reconsiders an existing manual merge 
 live approval evidence after structural rejection checks. It can become a hold when missing sibling
 reviews arrive or the last unmerged foreign-repository sibling merges. An active hold keeps its original deadline; a head pinned to manual
 merge by expiry or human veto override remains manual.
+When a ready poll receives a clean no-event denial, unchanged inputs delay further live approval
+checks with exponential backoff from one minute to one hour. Changed PR, review, policy, ask or
+sibling observations permit immediate reconsideration; periodic retries recover permission grants.
+Review readiness checks continue, unready states withdraw the manual ask, and verifier errors retry.
 
 Same-head green recovery re-evaluates a kept approval against current policy. A kept human approval
 requires a fresh matching current-head APPROVED GitHub review by a User with current write access.
@@ -1842,8 +1903,10 @@ point to the board and CLI veto command. At expiry the poller re-reads every unm
 PR state, current-head required checks, mergeability, complete settled review activity and pinned
 approval evidence. A real current-head APPROVED review must match the author and `__typename`;
 human write permission is read live without the round cache. Missing, dismissed or ineligible
-approvals, vetoes and changed heads prevent a merge write. Deterministic refusals and approval
-permission errors end the hold through `/v1/github/auto-merge-hold-expire` with a manual head pin;
+approvals, vetoes and changed heads prevent a merge write. Missing or dismissed counted reviews on
+any unmerged sibling cancel readiness in the expiry round without raising a ready merge ask.
+Deterministic refusals and approval permission errors end the hold through
+`/v1/github/auto-merge-hold-expire` with a manual head pin;
 generic transient read failures leave an unattempted hold retryable. Unready work cannot acquire a
 ready merge ask. Manual fallback survives the same PR/head and resets only on a real identity/head change.
 
@@ -2155,10 +2218,11 @@ revision, as described in §4.
 `metronome slice drop SLICE_ID [--reason TEXT]` posts to `/v1/slices/{id}/drop`; it differs from
 `drop RUN`, which abandons only the run. Person-only confirmed MCP `drop_slice` takes `slice_id` and an
 optional editable `reason`. Its form shows the slice ID/title, parent item, status, open execution run
-(or none), the retained PR warning, and open slice asks that will close. The confirmation re-read
-requires fresh confirmation if the retained PR identity changes or appears. It re-reads the board before
-posting `expected_status` and `expected_run` (including an explicit empty run). Merged, dropped, amend-held and stale slices are
-refused. Permission remains the tracker's decision. Dropping does not close an external PR.
+(or none), the retained PR warning or submitted-without-PR branch warning, and open slice asks that will close.
+The confirmation re-read requires fresh confirmation if the branch changes or the retained PR identity
+changes or appears. It re-reads the board before posting `expected_status` and `expected_run` (including
+an explicit empty run). Merged, dropped, amend-held and stale slices are refused. Permission remains
+the tracker's decision. Dropping does not close an external PR.
 The CLI board's active table and MCP `list_work` omit dropped slices; `get_item` retains slice history,
 including `dropped_by`, `dropped_at`, `dropped_reason` and item `dropped_slices`.
 

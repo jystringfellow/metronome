@@ -109,6 +109,9 @@ func (p Poller) autoMergePass(ctx context.Context, sl flow.Slice, board api.Boar
 			}
 		}
 		evidence, err := (LiveReviews{Source: p.Reviews}).VerifyApproval(ctx, flow.ApprovalScope{Item: item, Slice: sibling, Merge: policy, Review: review, By: pr.ApprovedBy, RequireSettled: true})
+		if errors.Is(err, ErrApprovalReviewMissing) {
+			return target, preview, fmt.Errorf("%w: %w", errAutoMergeUnready, err)
+		}
 		if err != nil {
 			return target, preview, err
 		}

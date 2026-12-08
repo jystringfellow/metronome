@@ -5,7 +5,7 @@ import { criteriaAskRevisions } from './criteria';
 import { useNow } from './clock';
 import { capacity, capacityState, duration, leaseState, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
-import { autoMergeHoldText, mergeHoldText, proposalText } from './nextStep';
+import { autoMergeHoldText, mergeHoldText, proposalText, reviewHoldReleaseHint } from './nextStep';
 import { BoardLink, Navigation } from './Rail';
 import { boardURL } from './route';
 import type { Selection } from './route';
@@ -89,15 +89,16 @@ export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; l
   const hold = slice.review_hold;
   const slots = [slice.holds_execute && 'Execute', slice.holds_review && 'Review'].filter(Boolean);
   return <>
-    {slice.status !== 'merged' && slice.auto_merge_hold && <Typography data-auto-merge-hold variant="body2">{autoMergeHoldText(slice.auto_merge_hold, now)}</Typography>}
-    {slice.status !== 'merged' && slice.auto_merge_veto && <Typography data-auto-merge-veto variant="body2">Auto-merge vetoed by {slice.auto_merge_veto.by}: {slice.auto_merge_veto.reason}</Typography>}
+    {!['merged', 'dropped'].includes(slice.status) && slice.auto_merge_hold && <Typography data-auto-merge-hold variant="body2">{autoMergeHoldText(slice.auto_merge_hold, now)}</Typography>}
+    {!['merged', 'dropped'].includes(slice.status) && slice.auto_merge_veto && <Typography data-auto-merge-veto variant="body2">Auto-merge vetoed by {slice.auto_merge_veto.by}: {slice.auto_merge_veto.reason}</Typography>}
     {(!claimed || slots.length > 0) && <Typography variant="body2" color="text.secondary">
       {claimed ? `Holds ${slots.join(' + ')}` : `${statusText(slice.status)}${slots.length ? ` · holds ${slots.join(' + ')}` : ''}`}
     </Typography>}
     {reviewRead && <Typography variant="body2" color="text.secondary" data-review-read>{reviewReadLine(reviewRead)}</Typography>}
     {hold && <Typography variant="body2" color="text.secondary" data-review-hold>
-      review held: {hold.reason}{!dialog && !!hold.threads?.length &&
+      review held: {hold.reason}{!dialog && !hold.reason.startsWith('review threads still unanswered after fix command: ') && !!hold.threads?.length &&
         ` · ${hold.threads_current ? '' : 'stale: '}${hold.threads.map(threadLocation).join(', ')}`}
+      {hold.kind === 'threads' && <> · {reviewHoldReleaseHint(lookup.workstreams.get(slice.workstream ?? 'default')?.review?.command)}</>}
     </Typography>}
     {slice.amend_hold && <Typography variant="body2" color="text.secondary">Held for a plan amend</Typography>}
     {!!slice.waits_on?.length && <Typography variant="body2" color="text.secondary">

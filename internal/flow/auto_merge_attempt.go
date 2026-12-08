@@ -87,9 +87,10 @@ func (e *Engine) StartAutoMerge(ctx context.Context, actor, requestID string, re
 }
 
 func (d *decider) finishAutoMergeHold(sl *Slice, reason string) {
-	if sl.AutoMergeHold == nil {
+	if sl.AutoMergeHold == nil || d.endedAutoHolds[sl.ID] {
 		return
 	}
+	d.markAutoHoldEnded(sl.ID)
 	d.emit(EvAutoMergeHoldCancelled, autoMergeEvent{SliceID: sl.ID, HeadSHA: sl.AutoMergeHold.HeadSHA, Reason: reason})
 	d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskAutoMergeHold, reason)
 }

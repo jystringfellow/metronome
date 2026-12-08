@@ -404,14 +404,20 @@ does not establish write access. Retrying still requires a real eligible GitHub 
 After `expires_at`, the poller repeats live checks, mergeability, settled complete reviews and
 approval verification for every unmerged sibling, persists a nonce attempt, and repeats the gates
 immediately before one SHA-pinned merge PUT. A duplicate start response never permits a PUT.
-Revoked write permission, permission-read errors, dismissed reviews and deterministic gate refusals
-block merging and pin manual recovery. Generic transient reads retry later without a PUT.
+Missing or dismissed counted reviews on any unmerged sibling cancel readiness without raising a
+merge ask in the expiry round. Revoked write permission, permission-read errors and deterministic
+preview refusals block merging and pin manual recovery. Generic transient reads retry later without
+a PUT.
 Attempted heads never retry a PUT, including after timeout, unknown outcome or restart. Repeated head observations do
 not reset this fallback. Holds cancelled by failed gates or changed policy may restart on the same head.
 Dropping a slice cancels the item's holds; surviving slices recheck readiness without the dropped sibling.
 A manual ask without this fallback is reconsidered on ready polls of an opted-in confirmed tier. Once
 missing sibling review evidence arrives, or a foreign-repository sibling merges leaving one repository,
 it can become a hold on the same head. Polling does not extend an active hold's deadline.
+After a clean no-event denial, unchanged inputs defer live approval checks from one minute up to
+one hour with exponential backoff. Changes to PRs, reviews, settings, asks or siblings allow immediate
+reconsideration; periodic checks recover permission grants. Review readiness checks continue,
+unready asks are withdrawn, and verifier errors remain retryable without backoff.
 
 A recorded repository rename preserves active holds, their deadlines and approval evidence,
 standing vetoes and manual-head pins. Old-name and alternate-case poll facts use the canonical
@@ -588,6 +594,19 @@ incomplete or failed activity read holds new merge asks and leaves existing asks
 blocker is visible. Incomplete reads are reported as a repo error naming each incomplete part.
 A poller without a review activity source never raises a merge ask.
 
+`metronome board` and `metronome status` for an item or slice display recorded review-entry holds, including
+thread locations and stale evidence markers. To address an unanswered-thread hold, reply to or resolve each
+unanswered thread on GitHub, or post the workstream's configured fix command on the PR.
+The command option is omitted when disabled. Pending replies and unavailable activity are separate blockers.
+A trusted in-thread fix command allows its own thread to enter command rework. An eligible top-level fix
+command in a PR conversation comment or review body also releases the review-entry hold for every thread
+whose latest comment is strictly older than the command. Every comment advances this boundary, including
+untrusted replies and replies from actors who cannot answer the thread. Equal-time and newer threads
+remain held; the post-command hold reason names their remaining locations in deterministic order (up to
+ten locations, with a remaining count).
+Top-level commands do not exempt unanswered threads from merge readiness or team notification checks,
+and do not authorize approval restoration.
+
 The board marks the PR ready to merge, and `metronome board` and `metronome inbox WHO` list the `merge`
 ask with its PR link. Merge on GitHub, not with `metronome answer`. The ask closes if the PR merges,
 closes or stops being ready. Metronome opens a new ask if the PR becomes ready again.
@@ -668,8 +687,36 @@ than the PR author or poller viewer is answered when the author or viewer commen
 later. A strictly later reply from a human GitHub account also counts if its login matches the current item
 owner (ignoring case) and the comment counts under `review.trust`. Metronome matches by name, not through a
 verified GitHub identity link. An unanswered thread with a live trusted fix command or an uncarried recorded
-fix command does not hold review entry: the rework can answer it. Required AI reviewer status alone does not
+fix command in that thread does not hold review entry: the rework can answer it. Top-level coverage uses
+the strictly older latest-comment rule described above. Required AI reviewer status alone does not
 make a bot trusted.
+
+### Top-level command coverage and brief priority
+
+Live top-level commands must pass the usual comment trust rules, strictly follow the rework and
+submit/head cutoff, and be unseen and unhandled. The trusted PR author or poller viewer may issue one.
+Carried or already acted-on commands cannot release a new hold. Both live and recorded top-level commands
+must be strictly newer than the latest rework start and the current submit/head cutoff to cover threads.
+An uncarried recorded command may remain eligible even though capture has marked its ID seen; later head
+recording or rework can make it too old.
+For every command trigger, `reviewTrigger` skips live commands already seen and recorded commands
+already handled or acted on, including commands consumed through Request changes. Disabling the command
+disables this coverage.
+
+If any comment in an unresolved thread has a missing or zero timestamp, settlement stays unknown,
+regardless of the comment's author or trust. Metronome cannot establish the opener or reply order;
+the slice retains its hold and previous thread evidence is marked stale until the data is complete
+or the thread is resolved.
+
+Rework briefs put covered unresolved threads before ordinary ranked feedback, including outdated
+threads, after carried command entries. The thread's earliest counted opener supplies its author,
+link and timestamp; counted text is ordered chronologically, with path and line retained. Untrusted
+reply text is excluded. Feedback remains quoted data under the review-comments notice. Trigger selection
+is independent: a newer in-thread command can start the rework while an older recorded top-level command
+covers another thread. Page 1 still holds at most 100 entries, stored overflow at most 100 more, and the
+existing omitted counts, notes and live pages expose additional feedback. Entry coverage never weakens
+strict merge settlement. Same-head approval recovery queues pending command rework before restoring approval.
+
 Missing review access, incomplete or wrong-head activity, and failed reads or capture leave the slice in
 `pr_open`; the poll reports
 `ready for review held: <reason>`. The operator `github ready-for-review` and `rework-fixed` still work without this hold.
@@ -684,7 +731,9 @@ After `review.hold_ask_after` (30 minutes by default), a complete current-head `
 `reply` ask for the item owner, with the PR and every unanswered thread URL. Set `--hold-ask-after 0` to turn
 it off or `--inherit review.hold_ask_after` to restore inheritance. Ownerless holds appear in poll notes and
 loop health; they never ask fallback approvers. The owner's inbox lists the ask until it closes. Reply to or
-resolve the threads on GitHub, not through `metronome answer`, MCP, or the board.
+resolve each thread on GitHub, or post the configured fix command on the PR (when enabled). The ask and
+direct-answer refusal explain all available release routes; `metronome answer`, MCP and the board cannot
+answer this ask directly.
 
 An incomplete read or a pending-replies round with threads neither opens nor closes the ask. The board shows
 the current thread list even when an open ask still has its original URLs. A complete empty scan closes it

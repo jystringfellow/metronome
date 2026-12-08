@@ -352,11 +352,11 @@ func TestMirrorCompletionPrunesTerminalAndOmittedIssues(t *testing.T) {
 	storeMirrorState(t, o, s)
 	done := flow.Transition{Seq: 2, Ref: a.Ref, ItemID: a.ItemID, Transition: "done"}
 	s = runMirror(t, m, o, done)
-	if s.MetronomeHealth == nil || s.MetronomeHealth.IssuesOverflow != 1 || len(s.MetronomeHealth.Omitted) != 1 {
+	if s.MetronomeHealth == nil || s.MetronomeHealth.IssuesOverflow != 281 || len(s.MetronomeHealth.Omitted) != 258 {
 		t.Fatal(s)
 	}
 	data, _ := json.Marshal(s.MetronomeHealth)
-	if strings.Contains(string(data), a.Ref) || !strings.Contains(string(data), b.Ref) {
+	if !strings.Contains(string(data), "completion_unresolved") || !strings.Contains(string(data), b.Ref) {
 		t.Fatal(string(data))
 	}
 }

@@ -318,7 +318,7 @@ func TestPollLiveGatesBeforeAndAfterAttempt(t *testing.T) {
 					t.Fatal("gate change allowed merge", gate)
 				}
 				sl := f.view()
-				if gate == "closed" || gate == "draft" || gate == "checks" || gate == "mergeability" || gate == "unresolved" || gate == "required AI" {
+				if gate == "closed" || gate == "draft" || gate == "checks" || gate == "mergeability" || gate == "unresolved" || gate == "required AI" || gate == "dismissed" || gate == "sibling review" {
 					if sl.AutoMergeHold != nil || sl.MergeAsk != nil {
 						t.Fatal("unready PR retained hold or ready ask", sl)
 					}
@@ -574,6 +574,46 @@ func TestPollCancelsUnreadyHoldBeforeExpiry(t *testing.T) {
 			f.poll()
 			if sl := f.view(); sl.AutoMergeHold != nil || sl.MergeAsk != nil || f.merger.puts != 0 {
 				t.Fatal("unready hold not cancelled", sl)
+			}
+		})
+	}
+}
+
+func TestPollDismissedApprovalNeverRaisesReadyAskAtExpiry(t *testing.T) {
+	for _, subject := range []string{"target", "sibling"} {
+		t.Run(subject, func(t *testing.T) {
+			count, branch := 1, "acme/app metronome/I1.1"
+			if subject == "sibling" {
+				count, branch = 2, "acme/app metronome/I1.2"
+			}
+			f := newExecutionFixture(t, 2, false, false, count)
+			before := len(f.engine.EventsAfter(0, 0))
+			f.source[branch].Reviews[0].State = github.ReviewDismissed
+			f.poll()
+			if f.merger.puts != 0 {
+				t.Fatal("dismissed approval permitted a merge PUT")
+			}
+			f.engine.View(func(s *flow.State) {
+				for _, id := range s.Items["I1"].Slices {
+					sl := s.SliceView(id)
+					if sl.AutoMergeHold != nil || sl.MergeAsk != nil {
+						t.Fatal("first expiry poll retained hold or advertised readiness", sl)
+					}
+				}
+			})
+			for _, event := range f.engine.EventsAfter(0, 0)[before:] {
+				if event.Type != flow.EvFlagRaised {
+					continue
+				}
+				var flag struct {
+					Ask flow.AskType `json:"ask"`
+				}
+				if err := json.Unmarshal(event.Data, &flag); err != nil {
+					t.Fatal(err)
+				}
+				if flag.Ask == flow.AskMerge {
+					t.Fatal("dismissed review raised a merge ask during expiry", string(event.Data))
+				}
 			}
 		})
 	}

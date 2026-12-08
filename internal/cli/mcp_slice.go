@@ -19,6 +19,7 @@ type dropSlicePin struct {
 	SliceID  string
 	Status   flow.SliceStatus
 	RunID    string
+	Branch   string
 	PRRepo   string
 	PRNumber int
 	Asks     []askWork
@@ -43,7 +44,7 @@ func prepareDropSlice(ctx context.Context, client api.Client, _ string, input dr
 	if item == nil {
 		return confirmation[dropSlicePin]{}, fmt.Errorf("unknown item %s", sl.ItemID)
 	}
-	pin := dropSlicePin{SliceID: sl.ID, Status: sl.Status, RunID: sl.RunID}
+	pin := dropSlicePin{SliceID: sl.ID, Status: sl.Status, RunID: sl.RunID, Branch: sl.Branch}
 	if sl.PR != nil {
 		pin.PRRepo, pin.PRNumber = sl.PR.Repo, sl.PR.Number
 	}
@@ -56,6 +57,11 @@ func prepareDropSlice(ctx context.Context, client api.Client, _ string, input dr
 	}
 	if note := flow.RetainedPRWarning(sl.ID, sl.PR); note != "" {
 		fmt.Fprintf(&message, "\n%s", note)
+	}
+	if sl.Status == flow.SliceSubmitted && sl.PR == nil {
+		if note := flow.SubmittedWithoutPRWarning(sl.ID, sl.Branch); note != "" {
+			fmt.Fprintf(&message, "\n%s", note)
+		}
 	}
 	for _, flag := range board.Flags {
 		if flag.Closed || flag.Subject != (flow.Subject{Kind: flow.SubjectSlice, ID: sl.ID}) {

@@ -471,3 +471,49 @@ func TestMirrorPredecessorRemovalMarkerElsewhere(t *testing.T) {
 		})
 	}
 }
+
+func TestMirrorPayloadConflictBeforePredecessorSync(t *testing.T) {
+	for _, status := range []int{409, 412} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			m, o := newMirrorServer(t), mirrorOptions(t)
+			runMirror(t, m, o, afterRecord(1, 1, "slice_created"), afterRecord(1, 2, "slice_created"), afterRecord(1, 3, "slice_created", 1))
+			m.addHumanLink(o, 103, 13)
+			patches := 0
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				if slices.Contains(args, "id=103") && slices.Contains(args, "PATCH") {
+					patches++
+					data, err := os.ReadFile(args[slices.Index(args, "--in-file")+1])
+					if err != nil {
+						t.Fatal(err)
+					}
+					var ops []patchOp
+					if err := json.Unmarshal(data, &ops); err != nil {
+						t.Fatal(err)
+					}
+					if len(ops) < 2 || ops[0].Path != "/rev" || ops[0].Value != float64(m.items[103]["rev"].(int)) {
+						t.Fatal("stale revision", string(data), m.items[103])
+					}
+					if patches == 1 {
+						m.addHumanLink(o, 103, 12)
+						return nil, revisionFailure(fmt.Sprint(status))
+					}
+					if patches == 2 && ops[1].Path != "/fields/System.Title" || patches == 3 && !linkOp(ops[1]) {
+						t.Fatal(ops)
+					}
+				}
+				return m.run(ctx, args...)
+			}}
+			r := afterRecord(2, 3, "slice_updated", 1, 2)
+			r.SliceTitle = "Revised child"
+			if _, notes, err := publishRound(t, az, o, mirrorInput(r)); err != nil {
+				t.Fatal(err, notes)
+			}
+			s := mirrorState(t, o)
+			got := m.predecessorsOf(103)
+			slices.Sort(got)
+			if patches != 3 || !slices.Equal(got, []int{12, 13, 101, 102}) || !slices.Equal(s.Slices[sliceKey(3)].Predecessors, []int{101, 102}) || len(s.Pending) != 0 || m.items[103]["fields"].(map[string]any)["System.Title"] != r.SliceTitle {
+				t.Fatal(patches, got, s, m.items[103])
+			}
+		})
+	}
+}

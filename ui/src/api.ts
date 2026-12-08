@@ -9,7 +9,7 @@ export { stages } from './derive';
 type Counts = Record<Lowercase<Stage>, number>;
 export type Gate = { approval?: string; human_from_tier?: number };
 export type Member = { actor: string; file: boolean; runtime: boolean; active: boolean; reason: string };
-export type Workstream = { owners?: string[]; archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
+export type Workstream = { owners?: string[]; review?: { command?: string }; archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
 export type UnroutablePR = { pr: string; head: string; base: string; reason: string };
 export type TeamNotifyUnroutable = { count: number; prs: UnroutablePR[]; next?: { repo: string; number: number }; exhausted: boolean };
 export type Loop = { workstream?: string; kind: string; target?: string; stage?: string; state: string;
@@ -79,6 +79,7 @@ export type Slice = CriteriaMetadata & {
   waits_on?: string[]; waits_on_items?: string[]; hold_asks?: Ask[]; last_run_id?: string;
   item_dependencies?: ItemDependency[]; amend_hold?: boolean;
   dropped_by?: string; dropped_at?: string; dropped_reason?: string;
+  dropped_pr_merged?: { slice_id: string; repo: string; number: number };
   review_hold?: ReviewHold;
 };
 export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;

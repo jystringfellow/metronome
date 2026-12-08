@@ -1012,21 +1012,42 @@ func TestBoardPageReviewRead(t *testing.T) {
 
 func TestBoardPageReviewHold(t *testing.T) {
 	boardBrowserPath(t)
-	eng, req, _ := reviewHoldBoardFixture(t)
-	handler := api.Handler(eng)
-	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(handler)}
-	if err := client.Post(t.Context(), "/v1/github/review-hold", req.RequestID(), req, nil); err != nil {
-		t.Fatal(err)
+	for _, command := range []string{"/metronome fix", "/example rework", ""} {
+		for _, postCommand := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/post=%t", command, postCommand), func(t *testing.T) {
+				eng, req, _ := reviewHoldBoardFixture(t)
+				boardRequireResult(t)(eng.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{Command: new(command)}))
+				handler := api.Handler(eng)
+				client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(handler)}
+				if err := client.Post(t.Context(), "/v1/github/review-hold", req.RequestID(), req, nil); err != nil {
+					t.Fatal(err)
+				}
+				page := openBoardBrowser(t, handler)
+				page.open("/?workstream=default")
+				const card = `document.querySelector('[data-kind="slice"][data-id="I1.1"] [data-review-hold]')`
+				hint := flow.ReviewHoldReleaseHint(command)
+				page.waitFor(fmt.Sprintf(`%s?.textContent.includes(%q) && %s?.textContent.includes(%q)`, card, req.Reason, card, hint))
+				page.check(`!` + card + `.querySelector('a') && !document.querySelector('[data-kind="slice"][data-id="I1.1"] a a')`)
+				if postCommand {
+					req.Gen++
+					req.Reason = flow.ReviewThreadsAfterCommandReason(req.Threads)
+					if err := client.Post(t.Context(), "/v1/github/review-hold", req.RequestID(), req, nil); err != nil {
+						t.Fatal(err)
+					}
+					boardRefresh(page)
+					page.waitFor(fmt.Sprintf(`%s?.textContent.includes(%q)`, card, req.Reason))
+					page.check(`(` + card + `.textContent.match(/app.go:12/g) || []).length === 1`)
+				}
+				if command == "" {
+					page.check(`!` + card + `.textContent.includes('or post ')`)
+				}
+				page.open("/items/I1")
+				page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"] [aria-label="Review threads"] a')?.href === %q`, req.Threads[0].URL))
+				const nextStep = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section => section.querySelector('h3')?.textContent === 'Next step')`
+				page.waitFor(fmt.Sprintf(`(%s)?.textContent.includes(%q) && (%s)?.textContent.includes(%q)`, nextStep, hint, nextStep, req.Reason))
+			})
+		}
 	}
-	page := openBoardBrowser(t, handler)
-	page.open("/?workstream=default")
-	const card = `document.querySelector('[data-kind="slice"][data-id="I1.1"] [data-review-hold]')`
-	page.waitFor(card + `?.textContent === 'review held: a trusted review thread is unanswered · app.go:12'`)
-	page.check(`!` + card + `.querySelector('a') && !document.querySelector('[data-kind="slice"][data-id="I1.1"] a a')`)
-	page.open("/items/I1")
-	page.waitFor(fmt.Sprintf(`document.querySelector('[role="dialog"] [aria-label="Review threads"] a')?.href === %q`, req.Threads[0].URL))
-	const nextStep = `Array.from(document.querySelectorAll('[role="dialog"] section')).find(section => section.querySelector('h3')?.textContent === 'Next step')`
-	page.waitFor(`(` + nextStep + `)?.textContent.includes('Waiting on replies to 1 review thread(s).')`)
 }
 
 func TestBoardPageUnroutable(t *testing.T) {
@@ -2474,6 +2495,56 @@ func TestBoardPageDroppedSliceEngine(t *testing.T) {
 	page.open("/items/I1?workstream=default")
 	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('is done; dropped slices: I1.1')`)
 	page.check(`Array.from(document.querySelectorAll('[role="dialog"] section')).some(s => s.querySelector('h3')?.textContent === 'Dropped slices' && s.textContent.includes('I1.1'))`)
+}
+
+func TestBoardPageDroppedAutoMergeVeto(t *testing.T) {
+	boardBrowserPath(t)
+	item := flow.Item{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example", Status: flow.ItemExecuting}
+	dropped := flow.Slice{ID: "I1.1", ItemID: item.ID, Workstream: item.Workstream, Title: "Discarded work", Status: flow.SliceDropped, DroppedReason: "No longer needed", AutoMergeVeto: &flow.AutoMergeVeto{By: "pat", Reason: "Historical veto"}, AutoMergeHold: &flow.AutoMergeHold{ExpiresAt: time.Now().Add(time.Hour)}}
+	active := flow.Slice{ID: "I1.2", ItemID: item.ID, Workstream: item.Workstream, Title: "Remaining work", Status: flow.SliceQueued, AutoMergeVeto: &flow.AutoMergeVeto{By: "pat", Reason: "Active veto"}}
+	snapshot := api.Board{Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}}, Items: []flow.Item{item}, Slices: []flow.Slice{dropped, active}}
+	page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+	page.open("/items/I1?workstream=example")
+	page.waitFor(`document.querySelector('[data-slice-dropped]')`)
+	page.check(`document.querySelector('[data-slice-dropped]').textContent.includes('No longer needed') && !document.querySelector('[role="dialog"]').textContent.includes('Historical veto') && !document.querySelector('[role="dialog"] [data-auto-merge-hold]')`)
+	page.check(`!document.querySelector('#columns [data-id="I1.1"]') && !document.querySelector('#attention').textContent.includes('I1.1') && document.querySelector('#attention').textContent.includes('Active veto') && document.querySelector('[role="dialog"]').textContent.includes('Active veto')`)
+}
+
+func TestBoardPageDroppedPRMergeObservation(t *testing.T) {
+	boardBrowserPath(t)
+	eng, _ := boardEngine(t)
+	ok, ctx := boardRequireResult(t), t.Context()
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Drop observation", Owner: "pat"}}))
+	ok(eng.StartPlan(ctx, "planner", "", "default", "I1"))
+	ok(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Discarded work", Repo: "acme/app"}, {Title: "Surviving work", Repo: "acme/app"}}, ""))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	ok(eng.Claim(ctx, "runner", "", "runner", "default", "I1.1"))
+	ok(eng.Submit(ctx, "runner", "", "R1", "topic"))
+	ok(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 57, "abc"))
+	ok(eng.DropSlice(ctx, "pat", "", "I1.1", "Refile"))
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/items/I1")
+	const row = `Array.from(document.querySelectorAll('[role="dialog"] p')).find(p => p.textContent.startsWith('Historical PR:'))`
+	page.waitFor(`(` + row + `)?.textContent.includes('no merge observed')`)
+	page.check(`(() => { const row = ` + row + `; return row.textContent.includes('excluded from review/rework') && row.querySelector('a').href === 'https://github.com/acme/app/pull/57' && !row.textContent.includes('still watched for a merge') && !row.textContent.includes('merged on GitHub after the drop'); })()`)
+	observation := flow.DroppedPRObservation{SliceID: "I1.1", Repo: "acme/app", Number: 57}
+	ok(eng.DroppedPRMerged(ctx, "operator", flow.DroppedPRMergedID(observation), observation))
+	for _, resolved := range []bool{false, true} {
+		if resolved {
+			var id string
+			eng.View(func(s *flow.State) {
+				for _, flag := range s.Flags {
+					if flag.DroppedPR != nil {
+						id = flag.ID
+					}
+				}
+			})
+			ok(eng.ResolveFlag(ctx, "pat", "", id, "Reconciled"))
+		}
+		page.open("/items/I1")
+		page.waitFor(`(` + row + `)?.textContent.includes('merged on GitHub after the drop')`)
+		page.check(`!(` + row + `).textContent.includes('no merge observed') && !(` + row + `).textContent.includes('still watched for a merge') && document.querySelector('[data-slice-dropped]').textContent.includes('dropped by pat')`)
+	}
 }
 
 func TestBoardPageAutoMergeVetoPreservesNextWork(t *testing.T) {

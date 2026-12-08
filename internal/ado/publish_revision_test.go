@@ -317,7 +317,7 @@ func TestMirrorChildRejectionsAndCompletionReads(t *testing.T) {
 	for _, final := range []bool{false, true} {
 		for _, retire := range []bool{false, true} {
 			for _, method := range []string{"GET", "PATCH"} {
-				for _, mode := range []string{"400", "409", "transient", "500", "raw"} {
+				for _, mode := range []string{"400", "404", "409", "412", "401", "403", "407", "408", "429", "transient", "500", "raw"} {
 					t.Run(fmt.Sprintf("final=%v/retire=%v/%s/%s", final, retire, method, mode), func(t *testing.T) {
 						m, o := newMirrorServer(t), mirrorOptions(t)
 						o.TypeMapping["Task"]["done"] = "Closed"
@@ -348,18 +348,40 @@ func TestMirrorChildRejectionsAndCompletionReads(t *testing.T) {
 						}}
 						_, _, err := publishRound(t, az, o, mirrorInput(event))
 						s = mirrorState(t, o)
-						definite := mode == "400" || mode == "409"
+						definite := mode == "400" || mode == "404" || method == "GET" && (mode == "409" || mode == "412")
 						if definite {
 							code := "child_update_failed"
 							if retire {
 								code = "retire_failed"
 							}
-							if err != nil || len(s.Pending)+len(s.Ambiguous) != 0 || !s.completed(event) || !final && !hasMirrorIssue(s, workFor(a).key(), code) {
+							if mode == "404" {
+								code = "child_missing"
+							}
+							if final && mode != "404" {
+								code = "completion_unresolved"
+							}
+							if err != nil || len(s.Pending)+len(s.Ambiguous) != 0 || !s.completed(event) || (!final || mode != "404") && !hasMirrorIssue(s, workFor(a).key(), code) {
 								t.Fatal(err, s)
+							}
+							if final && mode != "404" {
+								issue := s.MetronomeHealth.Issues[0]
+								if !strings.Contains(issue.Summary, "slice I3.1: AB#101 HTTP "+mode) {
+									t.Fatal(issue)
+								}
 							}
 							before := calls
 							if _, _, err := publishRound(t, az, o, ""); err != nil || calls != before {
 								t.Fatal("rejected work retried", err, calls, before)
+							}
+							if final && mode != "404" {
+								s = mirrorState(t, o)
+								if !hasMirrorIssue(s, workFor(a).key(), "completion_unresolved") {
+									t.Fatal("completion evidence lost after clean round", s)
+								}
+								issue := s.MetronomeHealth.Issues[0]
+								if !strings.Contains(issue.Summary, "slice I3.1: AB#101 HTTP "+mode) {
+									t.Fatal(issue)
+								}
 							}
 							return
 						}
@@ -476,8 +498,11 @@ func TestMirrorDepartedCompletionDoesNotSuppressReadoptedDrain(t *testing.T) {
 }
 
 func TestMirrorRejectedUpdateKeepsBindingForLifecycle(t *testing.T) {
-	for _, status := range []string{"400", "409"} {
+	for _, status := range []string{"400", "409", "412"} {
 		for _, method := range []string{"GET", "PATCH"} {
+			if method == "PATCH" && status != "400" {
+				continue
+			}
 			for _, next := range []string{"slice_superseded", "done", "dropped"} {
 				t.Run(status+"/"+method+"/"+next, func(t *testing.T) {
 					m, o := newMirrorServer(t), mirrorOptions(t)

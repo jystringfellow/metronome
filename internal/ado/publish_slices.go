@@ -139,6 +139,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	for ref, seq := range o.AdoptedAway {
 		state.prune(ref, seq)
 	}
+	state.ageUnresolved(o.RoundID)
 	canceled := map[string]bool{}
 	for _, r := range records {
 		if r.Transition == flow.TransitionSliceSuperseded || github.SliceDropTransition(r) {
@@ -550,6 +551,9 @@ func (p *slicePublisher) saturated(code string) error {
 	if !slices.ContainsFunc(s.MetronomeHealth.Issues, func(i mirrorIssue) bool { return i.Code == code }) && len(s.Pending)+len(s.Ambiguous) < mirrorOperationCap {
 		h := s.MetronomeHealth
 		for len(h.Issues) >= mirrorIssueCap || len(s.Pending)+len(s.Ambiguous)+len(h.Issues) >= mirrorOperationCap {
+			if h.Issues[len(h.Issues)-1].Code == "completion_unresolved" {
+				s.loseUnresolved(1)
+			}
 			h.Issues = h.Issues[:len(h.Issues)-1]
 			h.IssuesOverflow++
 		}
@@ -598,7 +602,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 				code = "retire_failed"
 			}
 			if rejectedMetadata(err) {
-				p.terminal(w, code)
+				p.rejected(w, code, err, "read")
 				return nil
 			}
 			return p.failedWork(w, code)
@@ -802,8 +806,11 @@ func (p *slicePublisher) update(w sliceWork) error {
 	return p.updateItem(w, items[0])
 }
 func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
+	return p.updateItemAttempt(w, item, true)
+}
+func (p *slicePublisher) updateItemAttempt(w sliceWork, item WorkItem, retry bool) error {
 	if !strings.EqualFold(item.Project, p.o.Project) || !strings.EqualFold(item.Type, p.o.SliceType) || item.Parent != workItemID(w.Ref) {
-		p.terminal(w, "marker_elsewhere")
+		p.rejected(w, "marker_elsewhere", nil, "identity")
 		return nil
 	}
 	var ops []patchOp
@@ -847,11 +854,11 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 			return p.deferWork(w)
 		}
 		var exit *azExitError
-		if err != nil && errors.As(err, &exit) && exit.StatusCode < 500 && exit.StatusCode != 408 && stateIndex >= 0 && p.invalidState(w, item, w.State, len(ops) == 1) {
+		if err != nil && !conflictStatus(err) && errors.As(err, &exit) && exit.StatusCode < 500 && exit.StatusCode != 408 && stateIndex >= 0 && p.invalidState(w, item, w.State, len(ops) == 1) {
 			p.state.issue(w, "invalid_state", p.notes)
 			ops = slices.Delete(ops, stateIndex, stateIndex+1)
 			err = nil
-			if len(ops) > 0 {
+			if len(ops) > 0 && !p.state.Round.RateLimited {
 				updated, err = p.az.patch(p.ctx, p.o, item, ops, "")
 			} else {
 				updated = item
@@ -871,8 +878,11 @@ func (p *slicePublisher) updateItem(w sliceWork, item WorkItem) error {
 			if p.roundHold(w, err) {
 				return p.deferWork(w)
 			}
+			if conflictStatus(err) {
+				return p.retryConflict(w, retry, false)
+			}
 			if rejectedMetadata(err) {
-				p.terminal(w, "child_update_failed")
+				p.rejected(w, "child_update_failed", err, "update")
 				return nil
 			}
 			return p.failedWork(w, "child_update_failed")
@@ -959,8 +969,11 @@ func (p *slicePublisher) supersede(w sliceWork) error {
 	return p.apply(w)
 }
 func (p *slicePublisher) retire(w sliceWork, item WorkItem) error {
+	return p.retireAttempt(w, item, true, false)
+}
+func (p *slicePublisher) retireAttempt(w sliceWork, item WorkItem, retry, stripped bool) error {
 	if !strings.EqualFold(item.Project, p.o.Project) || !strings.EqualFold(item.Type, p.o.SliceType) || item.Parent != workItemID(w.Ref) {
-		p.terminal(w, "marker_elsewhere")
+		p.rejected(w, "marker_elsewhere", nil, "identity")
 		return nil
 	}
 	active, retired := w.markers(p.o.Instance)
@@ -968,9 +981,14 @@ func (p *slicePublisher) retire(w sliceWork, item WorkItem) error {
 	if !includesFold(tags, retired) {
 		tags = append(tags, retired)
 	}
-	ops := []patchOp{{"add", "/fields/System.Tags", strings.Join(tags, "; ")}}
+	var ops []patchOp
+	if !slices.Equal(tags, item.Tags) {
+		ops = append(ops, patchOp{"add", "/fields/System.Tags", strings.Join(tags, "; ")})
+	}
+	stateIndex := -1
 	target := p.o.childTargetState(p.o.SliceType, "dropped")
-	if target != "" && !strings.EqualFold(item.State, target) {
+	if !stripped && target != "" && !strings.EqualFold(item.State, target) {
+		stateIndex = len(ops)
 		ops = append(ops, patchOp{"add", "/fields/System.State", target})
 	}
 	if p.state.Round.RateLimited {
@@ -983,7 +1001,10 @@ func (p *slicePublisher) retire(w sliceWork, item WorkItem) error {
 	if code := candidate.check(); code != "" {
 		return p.saturated(code)
 	}
-	_, err := p.az.patch(p.ctx, p.o, item, ops, "")
+	var err error
+	if len(ops) > 0 {
+		_, err = p.az.patch(p.ctx, p.o, item, ops, "")
+	}
 	if err != nil && missingChild(err) {
 		p.terminal(w, "child_missing")
 		return nil
@@ -992,11 +1013,15 @@ func (p *slicePublisher) retire(w sliceWork, item WorkItem) error {
 		return p.deferWork(w)
 	}
 	var exit *azExitError
-	invalidRetirementState := false
-	if err != nil && errors.As(err, &exit) && exit.StatusCode < 500 && exit.StatusCode != 408 && len(ops) > 1 && p.invalidState(w, item, target, false) {
+	invalidRetirementState := stripped
+	if err != nil && !conflictStatus(err) && errors.As(err, &exit) && exit.StatusCode < 500 && exit.StatusCode != 408 && stateIndex >= 0 && p.invalidState(w, item, target, len(ops) == 1) {
 		invalidRetirementState = true
 		p.state.issue(w, "invalid_state", p.notes)
-		_, err = p.az.patch(p.ctx, p.o, item, ops[:1], "")
+		ops = slices.Delete(ops, stateIndex, stateIndex+1)
+		err = nil
+		if len(ops) > 0 && !p.state.Round.RateLimited {
+			_, err = p.az.patch(p.ctx, p.o, item, ops, "")
+		}
 	}
 	if p.state.Round.RateLimited {
 		return p.deferWork(w)
@@ -1009,8 +1034,11 @@ func (p *slicePublisher) retire(w sliceWork, item WorkItem) error {
 		if p.roundHold(w, err) {
 			return p.deferWork(w)
 		}
+		if conflictStatus(err) {
+			return p.retryConflict(w, retry, invalidRetirementState)
+		}
 		if rejectedMetadata(err) {
-			p.terminal(w, "retire_failed")
+			p.rejected(w, "retire_failed", err, "retire")
 			return nil
 		}
 		return p.failedWork(w, "retire_failed")
@@ -1070,7 +1098,7 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 	var unresolved []sliceWork
 	for _, key := range unknownKeys {
 		w := unknown[key]
-		if uncertainCreate(w) || w.LookupOnly && w.Retire {
+		if uncertainCreate(w) || w.LookupOnly {
 			if p.state.Round.RateLimited {
 				return fmt.Errorf("child completion held: cursor must stay unchanged")
 			}
@@ -1102,6 +1130,7 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 		delete(p.state.Pending, w.key())
 		delete(p.state.Ambiguous, w.key())
 	}
+	p.state.completeExhausted(r.Ref, r.AdoptedSeq)
 	p.state.clearFinishedIssues(r.Ref, r.AdoptedSeq)
 	for _, w := range unresolved {
 		p.state.clearIssue(w.key(), "")
@@ -1148,9 +1177,6 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 		w.Finalize = true
 		if !samePayload(before, w) && !uncertainCreate(w) {
 			w = p.resetFailures(w)
-		}
-		if p.exhausted(w) {
-			continue
 		}
 		work[key] = w
 		keys = append(keys, key)
@@ -1264,4 +1290,62 @@ func (p *slicePublisher) invalidState(w sliceWork, item WorkItem, target string,
 	invalid, err := p.az.checkInvalidState(p.ctx, p.o, p.types, item, target, stateOnly)
 	p.roundHold(w, err)
 	return invalid
+}
+
+func (p *slicePublisher) retryConflict(w sliceWork, retry, stripped bool) error {
+	code := "child_update_failed"
+	if w.Retire {
+		code = "retire_failed"
+	}
+	if !retry {
+		return p.failedWork(w, code)
+	}
+	if p.state.Round.RateLimited {
+		return p.deferWork(w)
+	}
+	items, err := p.az.childItems(p.ctx, p.o, w.ID)
+	if err != nil {
+		if missingChild(err) {
+			p.terminal(w, "child_missing")
+			return nil
+		}
+		if p.roundHold(w, err) {
+			return p.deferWork(w)
+		}
+		if rejectedMetadata(err) {
+			p.rejected(w, code, err, "read")
+			return nil
+		}
+		return p.failedWork(w, code)
+	}
+	if w.Retire {
+		return p.retireAttempt(w, items[0], false, stripped)
+	}
+	return p.updateItemAttempt(w, items[0], false)
+}
+func (p *slicePublisher) rejected(w sliceWork, code string, err error, op string) {
+	if !w.Finalize {
+		p.terminal(w, code)
+		return
+	}
+	reason := fmt.Sprintf("AB#%d marker_elsewhere", w.ID)
+	if err != nil {
+		var exit *azExitError
+		if !errors.As(err, &exit) {
+			return
+		}
+		reason = fmt.Sprintf("AB#%d HTTP %d", w.ID, exit.StatusCode)
+	}
+	delete(p.state.Pending, w.key())
+	delete(p.state.Ambiguous, w.key())
+	delete(p.state.Slices, w.key())
+	p.state.unresolved(w, reason, p.notes)
+	if err != nil {
+		for n := range p.state.MetronomeHealth.Issues {
+			i := &p.state.MetronomeHealth.Issues[n]
+			if i.Key == w.key() && i.Code == "completion_unresolved" {
+				i.Summary += " (" + op + ")"
+			}
+		}
+	}
 }

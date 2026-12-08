@@ -1095,7 +1095,11 @@ func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
 		return fail(CodeConflict, "review asks close themselves when human review is no longer needed")
 	}
 	if f.Ask == AskReply {
-		return fail(CodeConflict, "%s", ReplyAskRefusal)
+		command := ""
+		if sl := d.s.Slices[f.Subject.ID]; sl != nil {
+			command = d.s.Workstreams[sl.Workstream].ReviewSettings().Command
+		}
+		return fail(CodeConflict, "%s", ReplyAskRefusal(command))
 	}
 	if f.Subject.Kind == SubjectItem {
 		if it := d.s.Items[f.Subject.ID]; it != nil && it.ReleaseSignoff == f.ID {
