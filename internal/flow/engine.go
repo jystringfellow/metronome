@@ -198,6 +198,9 @@ func (e *Engine) TickRequest(ctx context.Context, requestID string) (Result, err
 	}
 	if i, ok := e.requestStart(requestID); ok {
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
+			if e.events[j].Type == EvRepoRenamed {
+				return Result{}, fail(CodeConflict, "request ID belongs to repository rename")
+			}
 			if e.events[j].Type == EvPersonSettingSet {
 				return Result{}, fail(CodeConflict, "request ID belongs to a personal settings operation")
 			}
@@ -265,6 +268,19 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 		actor = grant.Actor
 	}
 	if i, ok := e.requestStart(requestID); ok {
+		renameOp := ctx.Value(repoRenameOpKey{}) == true
+		priorRename := false
+		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
+			if e.events[j].Type == EvRepoRenamed {
+				priorRename = true
+			}
+		}
+		if renameOp != priorRename {
+			if lifetimeErr != nil {
+				return Result{}, lifetimeErr
+			}
+			return Result{}, fail(CodeConflict, "request ID belongs to a different operation")
+		}
 		for j := i; j < len(e.events) && e.events[j].ID == eventID(requestID, j-i); j++ {
 			if e.events[j].Type == EvPersonSettingSet {
 				if lifetimeErr != nil {

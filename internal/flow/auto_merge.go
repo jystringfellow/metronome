@@ -361,6 +361,7 @@ func (e *Engine) ClearAutoMergeVeto(ctx context.Context, actor, requestID, id st
 }
 func (e *Engine) ExpireAutoMergeHold(ctx context.Context, actor, requestID, id, repo string, number int, head string, generation int) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
 		sl := d.s.Slices[id]
 		if sl == nil {
 			return errUnknown("slice", id)

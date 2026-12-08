@@ -19,7 +19,7 @@ type ItemDependency struct {
 	Reason     string     `json:"reason,omitempty"`
 }
 
-func (s *State) itemByRef(ref string) *Item { return s.Items[s.byRef[ref]] }
+func (s *State) itemByRef(ref string) *Item { return s.Items[s.byRef[s.canonicalRef(ref)]] }
 
 func (s *State) resolveItems(it *Item, refs []string) []ItemDependency {
 	var deps []ItemDependency

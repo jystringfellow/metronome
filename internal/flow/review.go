@@ -497,6 +497,8 @@ type reviewCommandRecorded struct {
 
 func (e *Engine) ReviewCommandsTracked(ctx context.Context, actor, requestID, sliceID, repo string, number int) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		if repo == "" || number <= 0 || !utf8.ValidString(repo) {
 			return fail(CodeInvalid, "invalid review command PR")
 		}
@@ -520,6 +522,8 @@ func (e *Engine) ReviewCommandsTracked(ctx context.Context, actor, requestID, sl
 
 func (e *Engine) HoldReviewCommands(ctx context.Context, actor, requestID, sliceID, repo string, number int) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		if repo == "" || number <= 0 || !utf8.ValidString(repo) {
 			return fail(CodeInvalid, "invalid review command PR")
 		}
@@ -544,6 +548,8 @@ func (e *Engine) HoldReviewCommands(ctx context.Context, actor, requestID, slice
 
 func (e *Engine) ReviewCommandRecorded(ctx context.Context, actor, requestID, sliceID string, cmd RecordedCommand) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		cmd.Repo = d.s.CanonicalRepo(cmd.Repo)
+
 		if cmd.Repo == "" || cmd.Number <= 0 || cmd.CommandID == "" || !utf8.ValidString(cmd.Repo) || !utf8.ValidString(cmd.CommandID) || cmd.Bare != (strings.TrimSpace(cmd.Text) == "") {
 			return fail(CodeInvalid, "invalid review command")
 		}

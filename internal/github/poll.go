@@ -19,18 +19,20 @@ import (
 )
 
 type Poller struct {
-	ReviewCache *ReviewCache
-	BodyEditor  PRBodyEditor
-	MergeFiles  MergeChangedFilesSource
-	Merges      MergeSource
-	Reviews     ReviewSource
-	Skipped     *SkippedCommands
-	Now         func() time.Time
-	PollID      func() string
-	Client      *api.Client
-	Source      Source
-	Adopt       PRSource
-	AdoptRepos  []string
+	DroppedPRClosedWindow time.Duration
+	DroppedPRs            *DroppedPRTracker
+	ReviewCache           *ReviewCache
+	BodyEditor            PRBodyEditor
+	MergeFiles            MergeChangedFilesSource
+	Merges                MergeSource
+	Reviews               ReviewSource
+	Skipped               *SkippedCommands
+	Now                   func() time.Time
+	PollID                func() string
+	Client                *api.Client
+	Source                Source
+	Adopt                 PRSource
+	AdoptRepos            []string
 }
 
 type ReviewCache struct {

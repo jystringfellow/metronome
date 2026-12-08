@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/identity"
 )
 
 type Identity struct {
@@ -24,7 +26,7 @@ func (m Mapping) Identity(c Claims) (Identity, error) {
 	if m.RequireEmailVerified && !bytes.Equal(bytes.TrimSpace(c["email_verified"]), []byte("true")) {
 		return Identity{}, errors.New("email is not verified")
 	}
-	actor := c.text(m.Claim)
+	actor := identity.NormaliseEmailOwner(c.text(m.Claim))
 	if m.Domain != "" {
 		at := strings.LastIndexByte(actor, '@')
 		if at < 0 || !strings.EqualFold(actor[at+1:], m.Domain) {

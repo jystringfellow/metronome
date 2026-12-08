@@ -45,6 +45,8 @@ func matchesReviewPR(pr *PR, repo string, number int, head string) bool {
 
 func (e *Engine) HumanReviewNeeded(ctx context.Context, actor, requestID string, req HumanReviewRaise) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		req.Repo = d.s.CanonicalRepo(req.Repo)
+
 		sl := d.s.Slices[req.SliceID]
 		if sl == nil {
 			return errUnknown("slice", req.SliceID)
@@ -81,6 +83,8 @@ func (e *Engine) HumanReviewNeeded(ctx context.Context, actor, requestID string,
 
 func (e *Engine) HumanReviewUnready(ctx context.Context, actor, requestID string, req HumanReviewWithdraw) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		req.TargetRepo = d.s.CanonicalRepo(req.TargetRepo)
+
 		sl := d.s.Slices[req.SliceID]
 		if sl == nil || !matchesReviewPR(sl.PR, req.TargetRepo, req.TargetNumber, req.TargetHead) {
 			return nil

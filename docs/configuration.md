@@ -247,7 +247,25 @@ for chart checks and image upgrades.
   Optional fields are `actor_domain`, `client_id` (required for CLI and device board sign-in), `cli_token` (`access_token`
   by default, or `id_token`), `scopes` (defaults to `["openid", "profile", "email", "offline_access"]`),
   and `anonymous_reads` (defaults to false). The corresponding `--auth-*` serve flags override file
-  fields; `--auth-scopes` accepts comma-separated values. `board_origin` enables board sign-in and
+  fields; `--auth-scopes` accepts comma-separated values.
+  Instance-file-only `cli_sign_in` accepts `device` or `code`; `cli_code_client_id` selects a
+  separate public code client. Either setting requires `client_id` for device fallback.
+  Client-ID-only configs select device; a code client without an explicit flow selects code;
+  explicit code without a separate client reuses `client_id`. Explicit device with a code client
+  is invalid. Code flow requires `openid` in effective scopes. The code client must contain no
+  spaces or controls and must differ from `board_client_id` (it may equal `client_id` or `audience`).
+  Use a public standard-flow client with PKCE S256 required and loopback redirects on any port;
+  enable the device authorization grant on `client_id` for fallback and `--no-browser`.
+  `idp_hint` and `idp_hint_param` are also instance-file only. Hints cannot be blank or contain
+  controls; parameter names must be non-reserved query names and require a hint. Reserved names
+  include OAuth/OIDC controls such as `request`, `request_uri`, `id_token_hint`, `login_hint` and `claims`.
+  Keycloak issuer paths ending `/realms/<realm>` default to `kc_idp_hint`; other issuers require an explicit name
+  such as `domain_hint`. Both CLI code flow and board redirects forward the hint when set.
+  `/v1/auth/config` exposes CLI flow, effective code client and resolved hints, but no board client.
+  Cached login refresh uses either configured CLI client regardless of the fresh-login flow.
+  Invalid server hint settings permit device-page launch on fallback; unsafe authorization URLs do not.
+  See [CLI sign-in](authentication.md) for fallback triggers, launch boundaries and client setup.
+  `board_origin` enables board sign-in and
   requires `client_id` unless `board_client_id` is set. It must be the exact external HTTPS origin (HTTP only on loopback), with a
   lowercase host and no path, even `/`, query, fragment or user info. Omit default ports (HTTPS 443,
   HTTP 80); other ports must be decimal from 1 to 65535 with no leading zeros. Omit an empty port's
@@ -332,7 +350,9 @@ for chart checks and image upgrades.
   ignoring case and surrounding whitespace, at most 50 characters, with no comma.
 - `run_as`: opaque team-owned identity for new claims. Omit it to leave the setting alone; `""` clears
   it. Workstreams can share an identity. Use at most 256 UTF-8 bytes, without control characters or
-  surrounding whitespace. See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
+  surrounding whitespace. When representing a signed-in identity, `run_as` must exactly match the
+  lowercased sign-in after optional `actor_domain` stripping. It is not normalized automatically.
+  See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
 - `owner_on_claim`: `keep` (default) or `driver`. Omit it to keep the stored setting; specify `keep` to turn
   off a stored `driver`. Set it at runtime with `metronome workstream set NAME --owner-on-claim driver|keep`
   or `POST /v1/workstreams/{name}/owner-on-claim` with `{"owner_on_claim":"driver"}`. It is workstream-only,
@@ -449,6 +469,8 @@ for chart checks and image upgrades.
   Approval lookup outages are retryable and record no events at hold start or veto override.
   A missing approval verifier also returns a retryable error: existing holds, vetoes and kept human
   approvals remain unchanged until verification is available.
+  A recorded repository rename preserves hold deadlines, approval evidence, vetoes and manual-head
+  pins. Old-name and alternate-case poll facts use the canonical repository for verification and expiry.
   Recording a PR merge clears its veto. Archived workstreams refuse explicit veto clear.
   Board Veto controls require the signed-in item owner, item/slice approver or workstream owner;
   veto reasons accompany the actual next step, and merged slices show no active hold or veto.
@@ -508,7 +530,18 @@ for chart checks and image upgrades.
   against this budget. PR opening, checks and conflict or behind rework do not wait for follow-up pages.
   On tracked PRs, first-page commands precede those events and later-page commands follow them. Review
   entry waits for complete, settled activity; incomplete review data holds review verdicts and is reported
-  as a poll error.
+  as a poll error. Optional `github_poll.dropped_pr_closed_window` is a per-instance positive
+  whole-second Go duration, default `168h` (7 days); standalone `metronome github poll` uses
+  `--dropped-pr-closed-window` with the same validation and default. Closed-unmerged retained PRs
+  back off from 5 minutes, doubling to at most 24 hours with each next read capped at the window end.
+  The inactivity window starts at the later of GitHub's closed and updated timestamps (future values
+  clamped to observation time), or the first closed observation when both are absent. A newer timestamp
+  restarts the window and back-off; a reopen observed before retirement resets tracking. Retirement
+  requires a successful still-closed read at or after the deadline; failed reads retry without retirement.
+  Tracking lasts within one poller process, not across separate one-shot `metronome github poll` runs.
+  A reopen and merge after retirement can be missed. Raise the window to delay retirement. Restarting
+  permits a fresh read, but an already-stale closed PR can retire immediately again; restart does not
+  guarantee continued observation after retirement.
 - `dispatch`: optional array scoped to this workstream. Each entry needs a unique `name`, `runner` and
   `command` argument array. `actor` inherits the instance actor. `stage` defaults to `execute` (or use `plan` or `release`);
   `"assigned": true` limits the dispatcher to items assigned to its exact runner name. Otherwise it can
@@ -653,7 +686,8 @@ connector actor counts as a configured intake actor for applying source owner ch
   Names must be nonempty, trimmed, valid UTF-8, at most 256 bytes, free of controls, safe to display,
   and cannot start with `-`, contain `:` or `=`, match a transition name, or duplicate another name
   case-insensitively. This declaration does not enable mirroring: source `slice_type` parameters are
-  still rejected, and no children are created.
+  still rejected. Standalone `ado publish --slice-type` can create children; source parameter wiring
+  remains follow-up work.
   See [Azure publishing](intake.md#built-in-azure-devops-publisher) for flags and failure handling.
 - `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
   on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
@@ -722,6 +756,158 @@ items. Each publishing target has its own cursor and state. Changing the intake 
 Azure organization or project, or claim instance still shelves Ready items for the old target.
 Older paired GitHub logs are normalized on replay: existing items keep their intake provenance,
 and the original Project cursor and state are reused. No source re-save is needed.
+
+### Standalone Azure slice publishing
+
+`ado publish --slice-type TYPE` mirrors post-cutover slices one level below their parent; it requires a
+persistent publisher state file and a `publish --slice-lifecycle` feed. Choose exactly one of
+`--slice-since SEQ` (including explicit zero) and `--server-cutover` (positive per-record cutover).
+Creation must strictly follow cutover; older slices retain parent routing. `--max-children-per-item`
+defaults to 10, must be positive and counts across pages using `METRONOME_PUBLISH_ROUND`.
+`--board-url` (fallback `METRONOME_BOARD_URL`) optionally supplies a safe HTTP(S) board Hyperlink.
+State overrides use the existing per-type `--map`; explicit empty maps suppress child State writes,
+while absent `merged` falls back to `done`. PR links belong to the child; parent ownership effects stay
+on the parent. Stored source `slice_type` parameters are not enabled by these standalone flags.
+
+Active tags are `metronome:slice:INSTANCE:SLICE_ID:gN`; retirement swaps them to
+`metronome:slice-retired:INSTANCE:SLICE_ID:gN` without deleting children. Tags and children accumulate in
+ADO. Changing or removing slice type or `METRONOME_PUBLISHER_CONFIG` clears local mirroring, leaving
+previous children open with active markers. `METRONOME_PUBLISHER_ADOPTED_AWAY` names a JSON ref-to-sequence
+file for local departure pruning, including empty-input housekeeping. Tracked refs, pruning and record
+filtering share the adoption sequence watermark (zero for original-source work), preserving equality
+without requesting housekeeping forever. Departed records are acknowledged without fetching their ADO
+parents, so unavailable departed items do not block live items. Retired-marker lookups preserve rejected
+retirement-State evidence during deferred drains as well as direct lookups. Health persists configuration,
+tracked refs, pending work and fixed failures (`create_failed`, `create_ambiguous`, `create_forbidden`,
+`create_rate_limited`, `invalid_state`, `child_missing`, `ambiguous_marker`, `marker_elsewhere`,
+`lookup_failed`, `child_update_failed`, `retire_failed`) in loop summaries.
+
+Never-attempted creates superseded in the current page are canceled before draining; later-page
+supersession retires any attempted child. Unbound superseded or canceled history and retired-marker
+execution do not report `child_missing`; a visible retired marker also clears stale lookup and missing-child
+issues while preserving rejected-State evidence from tag-only retirement. Parent ownership effects still
+apply. Ambiguous creates remain lookup-only, including after send-back, and drain normally before
+current-page retirement runs in record order.
+A 100-operation cap counts pending, ambiguous and retained issues, with at most 20 issues and overflow
+counted separately. Loop summaries preview up to three retained issues with codes and slice IDs within
+a shared, redacted text budget, and count the remaining issues and overflow. Disabling mirroring also
+clears isolated empty or null mirroring fields once without ADO calls or parent/replay changes.
+Informational issues yield space rather than causing queue saturation. A 240 KiB
+active-plan/state ceiling reserves headroom below 256 KiB for `queue_full`/`state_budget` diagnostics and
+completed progress; saturation holds the cursor. Parent writes reserve both intermediate ownership
+checkpoints with prior completion keys and final completion state before PATCHing, using JSON-escaped
+string sizes for the byte budget. Transient diagnostics are cleared before retrying a
+drain. Deferred work drains acknowledged updates before current-page records apply chronologically,
+and bound retries retain earlier PR links and titles alongside the latest State. A rejected dropped
+State can complete retirement through a tag-only PATCH while retaining its `invalid_state` health issue. Recover non-destructively by draining after a hold or
+pruning multiple items through AdoptedAway before replay. Removing slice type is a destructive escape
+hatch that discards mirroring for the blocked page, leaves remote children open and does not solve the
+single-sequence 240 KiB ceiling. Live POST/WIQL behavior and the crash-plus-WIQL-lag residual are
+**Unverified**. See [slice children](intake.md#opt-in-slice-children) for routing, retries and recovery details.
+
+Retirement changes the generation tag and mapped State while preserving existing hierarchy,
+Hyperlinks and Development-panel PR ArtifactLinks. Mirrored PR publication adds Hyperlinks.
+
+Child-create preflight lazily reads project/type and required-field metadata once per invocation,
+before an eligible POST. Missing types and discoverable required caller fields without defaults report
+`create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. All `System.*`
+fields are exempt from caller-required preflight checks; the server supplies them. Metadata cannot
+prove all process rules; live POST, WIQL and metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
+Titles are truncated to 255 UTF-16 code units without splitting a Unicode character. A definite 400 rejection of a
+create, such as a title ADO still refuses, reports terminal `create_failed`, not `retry_exhausted`.
+Supplementary characters count as two units; truncation keeps whole Unicode characters. The live ADO limit remains Unverified.
+
+Definite create HTTP 4xx other than 401/403/407/408/429, marker conflicts (`marker_elsewhere`,
+`ambiguous_marker`), and confirmed deleted children (`child_missing`) are terminal per-slice issues.
+They remain in health and stderr notes and normally leave Pending/Ambiguous without idle retries.
+An active item's uncertain POST with a marker conflict retains its lookup-only fence and
+requests reconciliation.
+While the item is active, a later explicit transition can look up a repaired marker. Incomplete
+reads remain retryable; queued uncertain POSTs remain lookup-only and never authorize another POST.
+Item-level `done`/`dropped` reconciles fences before pruning local tracking, retaining unresolved evidence.
+Children require a matching per-type State map; without one only titles and links are updated.
+Slice drops (`slice_dropped`, or historical `dropped` with a SliceID) never change parent State,
+claim, assignment, takeover or publisher baseline, and never attach PR links. Pre-cutover drops
+make no ADO calls when no other work is due and are durably acknowledged. Before draining,
+current-page drops cancel queued uncreated children, including definitely-rejected 401/407/403/429
+holds, and suppress creation for that generation in the batch. Uncertain POST fences remain
+lookup-only. A later-page drop cannot undo an earlier successful POST. Bound or uncertain children still
+reconcile and receive only child State updates: explicit per-type `slice_dropped` wins, otherwise
+`dropped` applies; explicit empty disables the write. A drop retains the active marker and binding;
+item-level completion remains separate. Exact-generation rejection evidence suppresses `child_missing`;
+compacted ref-level scopes cannot prove rejection for another slice or generation.
+
+Only uncertain POST fences consume a fixed allowance of five unsuccessful marker lookups,
+with no minimum age or per-type limits. They remain lookup-only and never authorize another POST.
+The POST reservation counts no lookup failure. Pages charge at most once per named publish round
+(per invocation otherwise); supersession and payload changes preserve the remaining allowance.
+Retirement fences have no exemption. A marker found on the final lookup binds before exhaustion.
+Exhaustion leaves a durable `retry_exhausted` issue and may leave an invisible child open remotely.
+Definite non-hold 4xx rejections of child reads, updates or retirements are isolated as
+`child_update_failed` or `retire_failed` without further idle retries; confirmed 404 remains
+`child_missing`. An isolated non-final update retains the child ID for later retirement or item
+completion, while discarding the rejected title, State and PR payload without idle retries.
+Metadata may establish an invalid State after an unclassified az exit; remaining title, link or
+retirement-tag effects must still succeed. HTTP holds, 408 and 5xx failures stay queued.
+Transient and unclassified failures otherwise retain their queued work.
+Never-POSTed creates and pending PATCHes survive unclassified, transient, 5xx and incomplete-response
+failures without exhausting. Their coalesced title, State, PR links and retirement intent stay queued.
+A prolonged outage may cause `queue_full`, holding the cursor until recovery drains the queue.
+Backoff and final give-up policy are deferred to I162.
+
+Caps and held work do not increment failures.
+HTTP 401/407
+(`create_auth_required`), 403 (`create_forbidden`) and 429 (`create_rate_limited`) from any child
+call hold the round losslessly: WIQL, marker batch reads, GET, PATCH, create POST, metadata, and
+subsidiary State-validation reads. No fallback PATCH follows a credential hold. Holds persist through
+named-round pages (one invocation without a round ID). Parent read/PATCH failures leave current-page
+records unacknowledged while preserving checkpointed child progress.
+Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
+Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
+from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
+bounded 64 KiB stderr prefix and returns status only, never diagnostic text or failed stdout.
+Conflicting statuses, bare process errors, startup errors and arbitrary login text remain unclassified.
+An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
+Synthetic fixtures supply HTTP statuses; live az HTTP-status reporting, POST and WIQL behavior
+remain **Unverified**.
+
+Item-level `done`/`dropped` prunes the item's Slices, Pending, Ambiguous, issues, attributable overflow,
+parent bookkeeping and tracked ref when its terminal record is acknowledged, preserving other items.
+Completion performs a marker lookup for each uncertain POST or lookup-only retirement fence,
+even if the named-round drain was already marked complete. A found child receives final effects,
+or its dropped State and retired marker for retirement. An unseen or otherwise unresolved outcome
+leaves `completion_unresolved` evidence identifying its generation in health (or bounded issue overflow).
+This evidence survives terminal pruning and clean rounds without retaining the terminal item's active
+tracked ref. Automatic departure housekeeping therefore does not normally clear it; an operator
+can clear it by changing or removing slice_type/config, which also discards active mirroring state.
+A hold or transient lookup failure keeps completion pending until reconciliation succeeds.
+Acknowledged completion performs no more idle lookups and never retries a create.
+On item done, children named in DroppedSlices keep their dropped State rather than receiving done.
+Transient, 5xx and unclassified terminal read/PATCH failures keep completion unacknowledged and parent
+ownership retained. Only definite non-hold 4xx final-update rejections may be isolated and pruned.
+Ordinary terminal diagnostics are removed; unrelated items' diagnostics and overflow remain intact.
+
+A successful lookup or terminal outcome clears resolved read/PATCH holds. A rejected create's
+credential/permission/rate-limit diagnostic persists through marker binding, child updates and clean
+rounds until a later create succeeds, or retirement/completion/departure/config cleanup removes its generation.
+This distinction also survives issue overflow compaction.
+
+Pending drains once per `METRONOME_PUBLISH_ROUND` (per invocation when unset), in creation-sequence
+then natural numeric slice order. A 401/403/407/429 hold lasts through the round's later pages; held ordinary
+creates defer before WIQL/batch reads. Supersession cancellation still runs on every page.
+Item done/dropped attempts known children's mapped terminal State and coalesced title/PR effects before
+pruning. It creates no new children and leaves active markers intact. Definite non-hold 4xx update rejections
+are isolated and do not survive acknowledgment as retry work. Transient failures and holds leave
+completion unacknowledged, preserving known-child updates and parent ownership for a later round.
+Completion checkpoints children in deterministic order one at a time before acknowledging the item
+or releasing its parent; saturation preserves unfinished bindings and leaves completion unacknowledged. Idle children with no mapped terminal State or staged
+effects need no reads. Known pending retirements retain their dropped-State and retired-marker behavior
+during this final attempt; unbound retirement fences receive marker reconciliation.
+Omitted health issues retain at most 256 compact generation identities, then at most 20 additional
+ref/adoption/code scopes. Individual resolution and retirement remove attributed identities; departure
+or whole-code resolution clears aggregate scopes while other items remain tracked. Attribution yields
+byte space to durable work. Unattributed counts remain
+conservative until their tracking envelope is cleaned up.
 
 ## Archived workstreams
 

@@ -21,7 +21,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/supervise"
-	"golang.org/x/sys/unix"
 )
 
 const maxNotifyReport = 1 << 20
@@ -195,11 +194,11 @@ func runReportWithStart(ctx context.Context, base, args []string, envName, fileN
 	}
 	defer os.RemoveAll(dir)
 	if len(noticeState) != 0 {
-		fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		stateDir, err := openNoticeDir(dir)
 		if err != nil {
 			return errs.input
 		}
-		defer unix.Close(fd)
+		defer stateDir.Close()
 		statePath := filepath.Join(dir, "state")
 		if os.WriteFile(statePath, []byte(noticeState[0].initial), 0600) != nil {
 			return errs.input
@@ -207,7 +206,7 @@ func runReportWithStart(ctx context.Context, base, args []string, envName, fileN
 		extraEnv = append(extraEnv, "METRONOME_NOTICE_STATE="+statePath)
 		defer func() {
 			if noticeState[0].delivered {
-				noticeState[0].read(fd)
+				noticeState[0].read(stateDir)
 			}
 		}()
 	}
@@ -259,13 +258,12 @@ type noticeStateFile struct {
 	refusal   error
 }
 
-func (state *noticeStateFile) read(dir int) {
+func (state *noticeStateFile) read(dir noticeDir) {
 	state.refusal = errTeamNoticeState
-	fd, err := unix.Openat(dir, "state", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	file, err := dir.openState()
 	if err != nil {
 		return
 	}
-	file := os.NewFile(uintptr(fd), "state")
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {

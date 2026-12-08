@@ -409,6 +409,9 @@ A manual ask without this fallback is reconsidered on ready polls of an opted-in
 missing sibling review evidence arrives, or a foreign-repository sibling merges leaving one repository,
 it can become a hold on the same head. Polling does not extend an active hold's deadline.
 
+A recorded repository rename preserves active holds, their deadlines and approval evidence,
+standing vetoes and manual-head pins. Old-name and alternate-case poll facts use the canonical
+repository for live verification, approval recovery and hold expiry. Veto reasons remain unchanged.
 
 The poller continues checking approved PRs. Current unset settings use manual `AskMerge` at every tier,
 including tier 0; SPEC §6 describes the tier-0 auto-merge design.
@@ -1611,7 +1614,9 @@ responsibilities, not built-in sandbox support.
 Use `--remote` when the submit command returns before the task finishes. Keep the wrapper running:
 it owns the claim, renews the lease during submission and polling, and closes the run. The team chooses
 the platform identity with `metronome workstream set default --run-as svc-example` (`--run-as ''` clears
-it). Workstreams may share an identity. The string is not a credential and grants no permissions in
+it). Workstreams may share an identity. When `run_as` represents a signed-in identity, it must
+exactly match the lowercased sign-in after optional `actor_domain` stripping; configuration is not
+automatically normalized. The string is not a credential and grants no permissions in
 Metronome. The adapter and the platform are responsible for authentication and authorization.
 For assigned items, the adapter receives the assigner's identity in `METRONOME_RUN_AS` instead of the
 workstream identity. Pass it to the platform as attribution, not as a credential.

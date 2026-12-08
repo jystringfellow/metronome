@@ -9,10 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -507,7 +505,7 @@ func TestServePostgresFenceExit(t *testing.T) {
 			cliPostgresState(t, base, "ready")
 			awaitCLIValue(t, loopStarted)
 			if draining {
-				if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+				if err := terminateSelf(); err != nil {
 					t.Fatal(err)
 				}
 				cliPostgresState(t, base, "draining")

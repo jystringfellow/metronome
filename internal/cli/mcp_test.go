@@ -262,7 +262,7 @@ func TestMCPToolSurface(t *testing.T) {
 			var names []string
 			for _, tool := range res.Tools {
 				names = append(names, tool.Name)
-				for _, banned := range []string{"approve", "merge", "answer", "assign", "limit", "exec", "http", "command", "release_done", "tick"} {
+				for _, banned := range []string{"approve", "merge", "answer", "assign", "limit", "exec", "http", "command", "release_done", "tick", "rename"} {
 					if strings.Contains(tool.Name, banned) {
 						t.Errorf("tool %s exposes %s", tool.Name, banned)
 					}

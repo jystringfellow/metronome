@@ -15,9 +15,10 @@ type SliceDropPreconditions struct {
 }
 
 type sliceDropped struct {
-	SliceID    string `json:"slice_id"`
-	Reason     string `json:"reason,omitempty"`
-	RetainedPR *PR    `json:"retained_pr,omitempty"`
+	SliceID         string `json:"slice_id"`
+	Reason          string `json:"reason,omitempty"`
+	RetainedPR      *PR    `json:"retained_pr,omitempty"`
+	SubmittedBranch string `json:"submitted_branch,omitempty"`
 	SliceDropPreconditions
 }
 
@@ -95,7 +96,11 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 				d.liftMergeHold(waiting, false, "slice dropped")
 			}
 		}
-		d.emit(EvSliceDropped, sliceDropped{SliceID: sliceID, Reason: reason, RetainedPR: sl.PR, SliceDropPreconditions: pre})
+		payload := sliceDropped{SliceID: sliceID, Reason: reason, RetainedPR: sl.PR, SliceDropPreconditions: pre}
+		if sl.Status == SliceSubmitted && sl.PR == nil {
+			payload.SubmittedBranch = sl.Branch
+		}
+		d.emit(EvSliceDropped, payload)
 		dropped := d.s.droppedSlices(it, sliceID)
 		if len(dropped) == len(it.Slices) {
 			for _, run := range []string{it.PlanRunID, it.ReleaseRunID} {
@@ -144,6 +149,8 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 			if json.Unmarshal(event.Data, &dropped) == nil {
 				if note := RetainedPRWarning(dropped.SliceID, dropped.RetainedPR); note != "" {
 					result.Notes = append(result.Notes, note)
+				} else if dropped.SubmittedBranch != "" {
+					result.Notes = append(result.Notes, SubmittedWithoutPRWarning(dropped.SliceID, dropped.SubmittedBranch))
 				}
 			}
 		}
@@ -156,4 +163,11 @@ func RetainedPRWarning(sliceID string, pr *PR) string {
 		return ""
 	}
 	return fmt.Sprintf("%s: %s#%d remains recorded as open on GitHub; close it or it can still be merged. Live GitHub state is not checked by this operation.", sliceID, pr.Repo, pr.Number)
+}
+
+func SubmittedWithoutPRWarning(sliceID, branch string) string {
+	if branch == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s: submitted branch %s has no recorded PR; any PR opened from it is not tracked. Inspect GitHub and close it if it should not ship.", sliceID, branch)
 }

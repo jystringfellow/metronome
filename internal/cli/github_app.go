@@ -113,17 +113,12 @@ func (a *app) providerChildEnv(ctx context.Context, owner string, kind githubapp
 func loopCommand(ctx context.Context, args []string, kind string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	if kind != "" {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		startInOwnGroup(cmd)
 		stop := syscall.SIGKILL
 		if kind == "github" || kind == "ado" {
 			stop = syscall.SIGTERM
 		}
-		cmd.Cancel = func() error {
-			if err := syscall.Kill(-cmd.Process.Pid, stop); err != syscall.ESRCH {
-				return err
-			}
-			return os.ErrProcessDone
-		}
+		cmd.Cancel = func() error { return stopGroup(cmd, stop) }
 	}
 	return cmd
 }

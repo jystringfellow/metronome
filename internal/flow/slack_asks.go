@@ -297,7 +297,7 @@ func (s *State) tickWouldParkAmend(it *Item, now time.Time, cfg Config) bool {
 }
 
 func (s *State) tickWouldCloseFlag(f *Flag, now time.Time, cfg Config) bool {
-	if f.Closed {
+	if f.Closed || f.DroppedPR != nil {
 		return false
 	}
 	if f.answerTimedOut(now) {

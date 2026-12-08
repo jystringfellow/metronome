@@ -36,8 +36,8 @@ func TestRequireEmailVerified(t *testing.T) {
 			mapping := oidc.Mapping{Claim: "email", Domain: "example.com"}
 			verifier := oidc.Verifier{Keys: keys, Audience: "metronome", Mapping: mapping}
 			legacy, err := (oidc.Issuers{issuer.URL: verifier}).Authenticate(t.Context(), raw)
-			if err != nil || legacy.Actor != "Pat" {
-				t.Fatalf("legacy identity changed: %+v, %v", legacy, err)
+			if err != nil || legacy.Actor != "pat" {
+				t.Fatalf("identity without email verification: %+v, %v", legacy, err)
 			}
 			verifier.Mapping.RequireEmailVerified = true
 			identity, err := (oidc.Issuers{issuer.URL: verifier}).Authenticate(t.Context(), raw)

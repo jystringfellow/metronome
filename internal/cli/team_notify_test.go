@@ -23,7 +23,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -199,7 +198,7 @@ func TestTeamNotifyHelperProcess(t *testing.T) {
 			check(os.Mkdir(statePath, 0700))
 		case "fifo":
 			check(os.Remove(statePath))
-			check(unix.Mkfifo(statePath, 0600))
+			check(makeFifo(statePath))
 		default:
 			os.Exit(2)
 		}
@@ -1330,11 +1329,11 @@ func TestTeamNoticeStateRegularFile(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "state")
-			fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			stateDir, err := openNoticeDir(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer unix.Close(fd)
+			defer stateDir.Close()
 			switch kind {
 			case "regular":
 				err = os.WriteFile(path, []byte("new"), 0600)
@@ -1356,14 +1355,14 @@ func TestTeamNoticeStateRegularFile(t *testing.T) {
 			case "directory":
 				err = os.Mkdir(path, 0700)
 			case "fifo":
-				err = unix.Mkfifo(path, 0600)
+				err = makeFifo(path)
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			state := noticeStateFile{initial: "previous", local: &app{}}
 			started := time.Now()
-			state.read(fd)
+			state.read(stateDir)
 			if time.Since(started) > time.Second {
 				t.Fatal("state read did not refuse promptly")
 			}

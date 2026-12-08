@@ -26,6 +26,11 @@ type MembersResponse struct {
 	Members []flow.MemberView `json:"members"`
 }
 
+type RepoRenameRequest struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 type OwnerRequest struct {
 	Actor string `json:"actor"`
 }
@@ -133,6 +138,9 @@ func registerLoopRoutes[S, P any](mux *routeMux, kind string,
 
 func (s *server) registerManagement(mux *routeMux) {
 	eng := s.eng
+	mux.HandleFunc("POST /v1/repos/rename", managementCommand(func(r *http.Request, c call, req RepoRenameRequest) (flow.Result, error) {
+		return eng.RenameRepo(r.Context(), c.actor, c.requestID, req.From, req.To)
+	}))
 	for action, fn := range map[string]func(context.Context, string, string, string) (flow.Result, error){"archive": eng.ArchiveWorkstream, "unarchive": eng.UnarchiveWorkstream} {
 		mux.HandleFunc("POST /v1/workstreams/{name}/"+action, managementCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"))

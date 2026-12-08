@@ -43,6 +43,8 @@ type mergeHoldLifted struct {
 
 func (e *Engine) SetMergeHold(ctx context.Context, actor, requestID, sliceID string, hold MergeHold) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		hold.Repo = d.s.CanonicalRepo(hold.Repo)
+
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err
@@ -106,6 +108,8 @@ func (sl *Slice) mergeHoldPending() bool {
 
 func (e *Engine) LiftMergeHold(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, version int, reason string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl := d.s.Slices[sliceID]
 		if sl == nil {
 			return errUnknown("slice", sliceID)

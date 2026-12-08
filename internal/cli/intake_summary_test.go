@@ -16,3 +16,22 @@ func TestIntakeOwnerChangeSummary(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestIntakeSourceOwnerNormalisationSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		events []flow.Event
+		want   string
+	}{
+		{"empty", nil, "found nothing new"},
+		{"only normalisation", []flow.Event{{Type: flow.EvItemSourceOwnerNormalised}}, "normalized source owner of 1"},
+		{"multiple", []flow.Event{{Type: flow.EvItemSourceOwnerNormalised}, {Type: flow.EvItemSourceOwnerNormalised}}, "normalized source owner of 2"},
+		{"mixed", []flow.Event{{Type: flow.EvItemSourceOwnerNormalised}, {Type: flow.EvItemAdded}, {Type: flow.EvItemUpdated}}, "added 1 item, updated 1, normalized source owner of 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := intakeSummary(flow.Result{Events: tc.events}); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

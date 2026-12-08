@@ -262,6 +262,7 @@ func (s *Service) startRedirect(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := oidc.AuthorizeURL(discovery, oidc.AuthorizeRequest{
 		ClientID: s.auth.BoardClientID, RedirectURI: s.auth.BoardOrigin + callbackPath, State: state, Nonce: redirect.nonce,
+		IDPHint: s.auth.Config.IDPHint, IDPHintParam: s.auth.Config.IDPHintParam,
 		Challenge: oidc.PKCEChallenge(redirect.verifier), Scopes: s.auth.Config.Scopes, Silent: silent,
 	})
 	if err != nil {

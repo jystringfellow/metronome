@@ -29,76 +29,77 @@ type EventAuth struct {
 }
 
 const (
-	EvPRAdopted               = "pr_adopted"
-	EvWorkstreamAdoptLabelSet = "workstream_adopt_label_set"
-	EvWorkstreamRunAsSet      = "workstream_run_as_set"
-	EvWorkstreamCreated       = "workstream_created"
-	EvWorkstreamLimitsSet     = "workstream_limits_set"
-	EvItemAdded               = "item_added"
-	EvItemUpdated             = "item_updated"
-	EvItemPRsObserved         = "item_prs_observed"
-	EvItemOwnerChanged        = "item_owner_changed"
-	EvItemAssigned            = "item_assigned"
-	EvItemUnassigned          = "item_unassigned"
-	EvItemHandedOff           = "item_handed_off"
-	EvItemHandoffTakenBack    = "item_handoff_taken_back"
-	EvItemShelved             = "item_shelved"
-	EvItemUnlisted            = "item_unlisted"
-	EvItemRestored            = "item_restored"
-	EvItemSourceAdopted       = "item_source_adopted"
-	EvPlanStarted             = "plan_started"
-	EvPlanClaimed             = "plan_claimed"
-	EvWorkstreamReposSet      = "workstream_repos_set"
-	EvWorkstreamGroupsSet     = "workstream_groups_set"
-	EvPlanProposed            = "plan_proposed"
-	EvPlanApproved            = "plan_approved"
-	EvPlanDropped             = "plan_dropped"
-	EvItemParked              = "item_parked"
-	EvFlagRaised              = "flag_raised"
-	EvActionProposed          = "action_proposed"
-	EvActionConfirmed         = "action_confirmed"
-	EvActionClosed            = "action_closed"
-	EvSlackDelivery           = "slack_delivery"
-	EvSlackAskMessage         = "slack_ask_message"
-	EvSlackDigestSent         = "slack_digest_sent"
-	EvPersonSettingSet        = "person_setting_set"
-	EvFlagResolved            = "flag_resolved"
-	EvFlagTimedOut            = "flag_timed_out"
-	EvSliceClaimed            = "slice_claimed"
-	EvRunTokenIssued          = "run_token_issued"
-	EvHeartbeat               = "heartbeat"
-	EvTickRequestBound        = "tick_request_bound"
-	EvRunClosed               = "run_closed"
-	EvRemoteTaskRecorded      = "remote_task_recorded"
-	EvSliceParked             = "slice_parked"
-	EvPROpened                = "pr_opened"
-	EvChecksCompleted         = "checks_completed"
-	EvPRReadyForReview        = "pr_ready_for_review"
-	EvPRApproved              = "pr_approved"
-	EvApprovalWithdrawn       = "approval_withdrawn"
-	EvPRChangesRequested      = "pr_changes_requested"
-	EvReworkFixed             = "rework_fixed"
-	EvReworkCleared           = "rework_cleared"
-	EvReworkMerged            = "rework_merged"
-	EvWaitsNotified           = "waits_notified"
-	EvRuleAdded               = "rule_added"
-	EvRuleRemoved             = "rule_removed"
-	EvRuleShared              = "rule_shared"
-	EvRuleUnshared            = "rule_unshared"
-	EvRuleMatchesNotified     = "rule_matches_notified"
-	EvPREnded                 = "pr_ended"
-	EvPRNoticesRecorded       = "pr_notices_recorded"
-	EvPRStageNoticesRecorded  = "pr_stage_notices_recorded"
-	EvTeamNoticeStateUpdated  = "team_notice_state_updated"
-	EvPRReopened              = "pr_reopened"
-	EvPRRouted                = "pr_routed"
-	EvItemAwaitsRelease       = "item_awaits_release"
-	EvReleaseSlotTaken        = "release_slot_taken"
-	EvPRMerged                = "pr_merged"
-	EvItemDone                = "item_done"
-	EvSliceDropped            = "slice_dropped"
-	EvItemDropped             = "item_dropped"
-	EvReleaseDone             = "release_done"
+	EvPRAdopted                 = "pr_adopted"
+	EvWorkstreamAdoptLabelSet   = "workstream_adopt_label_set"
+	EvWorkstreamRunAsSet        = "workstream_run_as_set"
+	EvWorkstreamCreated         = "workstream_created"
+	EvWorkstreamLimitsSet       = "workstream_limits_set"
+	EvItemAdded                 = "item_added"
+	EvItemUpdated               = "item_updated"
+	EvItemPRsObserved           = "item_prs_observed"
+	EvItemOwnerChanged          = "item_owner_changed"
+	EvItemSourceOwnerNormalised = "item_source_owner_normalised"
+	EvItemAssigned              = "item_assigned"
+	EvItemUnassigned            = "item_unassigned"
+	EvItemHandedOff             = "item_handed_off"
+	EvItemHandoffTakenBack      = "item_handoff_taken_back"
+	EvItemShelved               = "item_shelved"
+	EvItemUnlisted              = "item_unlisted"
+	EvItemRestored              = "item_restored"
+	EvItemSourceAdopted         = "item_source_adopted"
+	EvPlanStarted               = "plan_started"
+	EvPlanClaimed               = "plan_claimed"
+	EvWorkstreamReposSet        = "workstream_repos_set"
+	EvWorkstreamGroupsSet       = "workstream_groups_set"
+	EvPlanProposed              = "plan_proposed"
+	EvPlanApproved              = "plan_approved"
+	EvPlanDropped               = "plan_dropped"
+	EvItemParked                = "item_parked"
+	EvFlagRaised                = "flag_raised"
+	EvActionProposed            = "action_proposed"
+	EvActionConfirmed           = "action_confirmed"
+	EvActionClosed              = "action_closed"
+	EvSlackDelivery             = "slack_delivery"
+	EvSlackAskMessage           = "slack_ask_message"
+	EvSlackDigestSent           = "slack_digest_sent"
+	EvPersonSettingSet          = "person_setting_set"
+	EvFlagResolved              = "flag_resolved"
+	EvFlagTimedOut              = "flag_timed_out"
+	EvSliceClaimed              = "slice_claimed"
+	EvRunTokenIssued            = "run_token_issued"
+	EvHeartbeat                 = "heartbeat"
+	EvTickRequestBound          = "tick_request_bound"
+	EvRunClosed                 = "run_closed"
+	EvRemoteTaskRecorded        = "remote_task_recorded"
+	EvSliceParked               = "slice_parked"
+	EvPROpened                  = "pr_opened"
+	EvChecksCompleted           = "checks_completed"
+	EvPRReadyForReview          = "pr_ready_for_review"
+	EvPRApproved                = "pr_approved"
+	EvApprovalWithdrawn         = "approval_withdrawn"
+	EvPRChangesRequested        = "pr_changes_requested"
+	EvReworkFixed               = "rework_fixed"
+	EvReworkCleared             = "rework_cleared"
+	EvReworkMerged              = "rework_merged"
+	EvWaitsNotified             = "waits_notified"
+	EvRuleAdded                 = "rule_added"
+	EvRuleRemoved               = "rule_removed"
+	EvRuleShared                = "rule_shared"
+	EvRuleUnshared              = "rule_unshared"
+	EvRuleMatchesNotified       = "rule_matches_notified"
+	EvPREnded                   = "pr_ended"
+	EvPRNoticesRecorded         = "pr_notices_recorded"
+	EvPRStageNoticesRecorded    = "pr_stage_notices_recorded"
+	EvTeamNoticeStateUpdated    = "team_notice_state_updated"
+	EvPRReopened                = "pr_reopened"
+	EvPRRouted                  = "pr_routed"
+	EvItemAwaitsRelease         = "item_awaits_release"
+	EvReleaseSlotTaken          = "release_slot_taken"
+	EvPRMerged                  = "pr_merged"
+	EvItemDone                  = "item_done"
+	EvSliceDropped              = "slice_dropped"
+	EvItemDropped               = "item_dropped"
+	EvReleaseDone               = "release_done"
 )
 
 const (
@@ -155,6 +156,12 @@ type planDropped struct {
 type itemAssigned struct {
 	ItemID string `json:"item_id"`
 	Runner string `json:"runner"`
+}
+
+type itemSourceOwnerNormalised struct {
+	ItemID   string `json:"item_id"`
+	Previous string `json:"previous"`
+	Owner    string `json:"owner"`
 }
 
 type itemOwnerChanged struct {
@@ -527,6 +534,8 @@ func (s *State) apply(e Event) error {
 			p.Settings.TrustedBots = []string{}
 		}
 		return replaySettings(reviewFields, &ws.OwnReview, &ws.stored.review, DefaultReviewSettings(), p.Settings, p.Own)
+	case EvRepoRenamed:
+		return s.applyRepoRenamed(e)
 	case EvWorkstreamArchived, EvWorkstreamUnarchived:
 		return s.applyArchive(e)
 	case EvWorkstreamCreated, EvWorkstreamLimitsSet:
@@ -613,6 +622,12 @@ func (s *State) apply(e Event) error {
 			s.adoptedFrom[key][p.Ref] = e.Seq
 		}
 		it.Source, it.SourceTarget, it.sourceAdoptedSeq = p.Source, intakeTargetFromLegacy(p.SourceTarget), e.Seq
+	case EvItemSourceOwnerNormalised:
+		var p itemSourceOwnerNormalised
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		return s.applySourceOwnerNormalisation(p)
 	case EvItemOwnerChanged:
 		var p itemOwnerChanged
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -997,6 +1012,10 @@ func (s *State) apply(e Event) error {
 		s.Flags[p.FlagID] = &Flag{
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
 			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt, CriteriaRevision: p.CriteriaRevision,
+		}
+		if p.DroppedPR != nil {
+			observation := *p.DroppedPR
+			s.Flags[p.FlagID].DroppedPR = &observation
 		}
 		s.slackAskOwners[p.FlagID] = []slackAskOwner{{person: p.Owner, seq: e.Seq}}
 		if p.Subject.Kind == SubjectItem && p.Ask == AskApprove && s.lastEvent.Type == EvPlanProposed {

@@ -327,6 +327,9 @@ func (f *boardFixture) signIn(actor, subject string, expires time.Duration) *htt
 	response := f.finish(pending, map[string]any{"id_token": f.token(actor, subject, expires), "access_token": "not-selected", "refresh_token": "must-not-be-kept"})
 	response.check(f.t, 200, "-"+pendingCookie, sessionCookie)
 	id := boardDecode[api.Identity](f.t, response)
+	if strings.Contains(string(response.data), "instance_id") {
+		f.t.Fatalf("device poll exposed instance ID: %s", response.data)
+	}
 	if id.Actor != actor || id.Subject != subject || id.Issuer != f.issuer.URL || !id.Session || !id.Authenticated || !id.SessionExpires.Equal(f.now().Add(expires)) {
 		f.t.Fatalf("unexpected identity: %+v", id)
 	}
@@ -1674,4 +1677,30 @@ func TestBoardSessionCriteriaRevision(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestBoardSessionInstanceID(t *testing.T) {
+	f := newBoardFixture(t, false)
+	boardRequireResult(t)(f.eng.AddOwner(t.Context(), "operator", "", "default", "pat"))
+	cookie := f.signIn("pat", "pat-sub", time.Hour)
+	config := f.request(boardRequest{method: "GET", path: "/v1/auth/config"})
+	config.check(t, 200)
+	id := boardDecode[api.AuthConfig](t, config).InstanceID
+	who := f.request(boardRequest{method: "GET", path: "/v1/whoami", cookies: []*http.Cookie{cookie}})
+	who.check(t, 200)
+	identity := boardDecode[api.Identity](t, who)
+	if id == "" || identity.InstanceID != id || identity.SessionExpires == nil {
+		t.Fatalf("session instance: %+v, config %q", identity, id)
+	}
+	bearer := f.request(boardRequest{method: "GET", path: "/v1/whoami", authorization: "Bearer " + f.token("pat", "pat-sub", time.Hour), cookies: []*http.Cookie{cookie}})
+	bearer.check(t, 200)
+	if strings.Contains(string(bearer.data), "instance_id") {
+		t.Fatalf("bearer exposed instance ID: %s", bearer.data)
+	}
+	f.use(f.options, false)
+	next := boardDecode[api.AuthConfig](t, f.request(boardRequest{method: "GET", path: "/v1/auth/config"})).InstanceID
+	if next == id {
+		t.Fatal("restart reused instance ID")
+	}
+	f.request(boardRequest{method: "GET", path: "/v1/whoami", cookies: []*http.Cookie{cookie}}).check(t, 401, "-"+sessionCookie)
 }

@@ -42,8 +42,8 @@ func TestServiceAuthRequiresVerifiedEmail(t *testing.T) {
 		t.Fatal("service accepted a non-boolean email_verified")
 	}
 	claims["email_verified"] = true
-	if who, err := authenticate(); err != nil || who != "Pat" {
-		t.Fatalf("service changed the verified actor: %q, %v", who, err)
+	if who, err := authenticate(); err != nil || who != "pat" {
+		t.Fatalf("service did not normalize the verified actor: %q, %v", who, err)
 	}
 }
 
@@ -68,7 +68,7 @@ func TestServiceAuthBoardOrigin(t *testing.T) {
 	}
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	authFlags(flags)
-	for _, name := range []string{"auth-board-origin", "auth-board-sign-in-timeout", "auth-trusted-proxies", "auth-board-client-id", "auth-board-auto-sign-in"} {
+	for _, name := range []string{"auth-cli-sign-in", "auth-cli-code-client-id", "auth-idp-hint", "auth-idp-hint-param", "auth-board-origin", "auth-board-sign-in-timeout", "auth-trusted-proxies", "auth-board-client-id", "auth-board-auto-sign-in"} {
 		if flags.Lookup(name) != nil {
 			t.Fatalf("%s must only be configurable in the instance file", name)
 		}

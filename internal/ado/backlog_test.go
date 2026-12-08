@@ -176,3 +176,53 @@ func TestBacklogNormalisesTagsIntoLabels(t *testing.T) {
 		t.Fatalf("labels = %q", labels)
 	}
 }
+
+func TestBacklogEmailOwners(t *testing.T) {
+	for _, tc := range []struct{ unique, display, raw, owner string }{
+		{"Pat.Lee@EXAMPLE.COM", "Pat Lee", "Pat.Lee@EXAMPLE.COM", "pat.lee@example.com"},
+		{"TEAM\\Pat", "Pat.Lee@example.com", "TEAM\\Pat", "TEAM\\Pat"},
+		{"", "Pat Lee", "Pat Lee", "Pat Lee"},
+		{"", "Pat.Lee@example.com", "Pat.Lee@example.com", "pat.lee@example.com"},
+		{"Pat.K@EXAMPLE.COM", "Pat", "Pat.K@EXAMPLE.COM", "pat.K@example.com"},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"count":1,"value":[{"id":12,"fields":{"System.Title":"Export","System.State":"New","System.AssignedTo":{"uniqueName":%q,"displayName":%q}}}]}`, tc.unique, tc.display)
+			work, err := ParseWorkItems([]byte(raw))
+			if err != nil || len(work) != 1 || work[0].AssignedTo != tc.raw {
+				t.Fatal(work, err)
+			}
+			for _, taken := range []bool{false, true} {
+				var take []string
+				if taken {
+					take = []string{tc.raw}
+				}
+				result, err := Backlog(work, "Fallback@EXAMPLE.COM", []string{"New"}, "", "", take...)
+				if err != nil || len(result.Items) != 1 {
+					t.Fatal(result, err)
+				}
+				item := result.Items[0]
+				if item.Owner != tc.owner || item.OwnerDefaulted {
+					t.Fatal(item)
+				}
+				if taken {
+					if item.Takeover == nil || item.Takeover.Assignee != tc.raw || item.ClaimedBy != "" {
+						t.Fatal(item)
+					}
+				} else if item.ClaimedBy != tc.raw || item.Takeover != nil {
+					t.Fatal(item)
+				}
+			}
+		})
+	}
+	for _, own := range []bool{false, true} {
+		work := WorkItem{ID: 12, Title: "Export", State: "New"}
+		if own {
+			work.AssignedTo = "BOT@example.com"
+			work.Tags = []string{"metronome:claimed:laptop"}
+		}
+		result, err := Backlog([]WorkItem{work}, "Pat.Lee@example.com", []string{"New"}, "laptop", "bot@example.com")
+		if err != nil || len(result.Items) != 1 || result.Items[0].Owner != "Pat.Lee@example.com" || !result.Items[0].OwnerDefaulted {
+			t.Fatal(result, err)
+		}
+	}
+}

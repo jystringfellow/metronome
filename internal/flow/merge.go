@@ -356,6 +356,7 @@ func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 	var verificationErr error
 	var validTarget bool
 	e.View(func(s *State) {
+		repo = s.CanonicalRepo(repo)
 		sl := s.Slices[sliceID]
 		validTarget = sl != nil && sl.PR != nil && sl.PR.Repo == repo && sl.PR.Number == number && sl.PR.HeadSHA == headSHA
 	})
@@ -363,6 +364,8 @@ func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 		fence, evidence, verificationErr = e.liveApprovals(ctx, sliceID, "")
 	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl := d.s.Slices[sliceID]
 		if sl == nil {
 			return errUnknown("slice", sliceID)
@@ -523,6 +526,8 @@ func (s MergeSettings) ApprovalKind(it Item, review ReviewSettings, approvers []
 // ClearConflictRework records a fix outside a run without asserting checks or review readiness.
 func (e *Engine) ClearConflictRework(ctx context.Context, actor, requestID, sliceID, repo string, number int, expectedHeadSHA, headSHA, by string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err

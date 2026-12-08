@@ -511,6 +511,94 @@ func TestAutoMergeVerifierCannotRacePolicyOrHead(t *testing.T) {
 	}
 }
 
+func TestAutoMergeVerifierCannotRaceSiblingOrReviewPolicy(t *testing.T) {
+	for _, change := range []string{"sibling head", "sibling withdrawal", "sibling merge", "review policy"} {
+		t.Run(change, func(t *testing.T) {
+			h, id := approvedHoldSiblings(t, "human", approvalVerifierFunc(verifiedApproval))
+			changed := false
+			var seq int64
+			h.cfg.ApprovalVerifier = approvalVerifierFunc(func(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+				if !changed {
+					changed = true
+					sibling := h.slice("I1.2")
+					switch change {
+					case "sibling head":
+						h.ok(h.eng.PROpened(ctx, "github", "", sibling.ID, sibling.PR.Repo, sibling.PR.Number, "new-head"))
+					case "sibling withdrawal":
+						h.ok(h.eng.PRChangesRequested(ctx, "github", "", sibling.ID, "rev"))
+					case "sibling merge":
+						h.ok(h.eng.PRMerged(ctx, "github", "", sibling.ID, "pat"))
+					case "review policy":
+						h.ok(h.eng.SetReviewSettings(ctx, "operator", "", "default", flow.PartialReviewSettings{RequiredAIReviewers: new([]string{"example"})}))
+					}
+					seq = h.eng.LastSeq()
+				}
+				return verifiedApproval(ctx, scope)
+			})
+			h.eng = h.reload()
+			pr := h.slice(id).PR
+			_, err := h.eng.MergeReadiness(ctx(), "github", "racing-readiness", id, pr.Repo, pr.Number, pr.HeadSHA, "", true, "")
+			if err != nil && flow.CodeOf(err) != flow.CodeConflict {
+				t.Fatal(err)
+			}
+			if !changed || h.eng.LastSeq() != seq || h.eng.Seen("racing-readiness") {
+				t.Fatal("stale readiness wrote events or consumed its request ID")
+			}
+			for _, sliceID := range []string{id, "I1.2"} {
+				if sl := projected(h, sliceID); sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.MergeAsk != nil {
+					t.Fatal("stale sibling evidence raised a merge action", sl)
+				}
+				identicalReplay(h, sliceID)
+			}
+		})
+	}
+}
+
+func TestAutoMergeExpiryCannotExpireReplacementHold(t *testing.T) {
+	for _, change := range []string{"same head", "new head", "new PR"} {
+		t.Run(change, func(t *testing.T) {
+			h, id := autoHoldHarness(t)
+			readyHold(h, id)
+			old := *projected(h, id).AutoMergeHold
+			h.clock.advance(5 * time.Minute)
+			h.ok(h.eng.MergeReadiness(ctx(), "github", "", id, old.Repo, old.Number, old.HeadSHA, "", false, "readiness lost"))
+			head, number := old.HeadSHA, old.Number
+			if change == "new head" {
+				head = "new-head"
+			} else if change == "new PR" {
+				number++
+			}
+			if change != "same head" {
+				h.ok(h.eng.PROpened(ctx(), "github", "", id, old.Repo, number, head))
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, true))
+				h.ok(h.eng.ReadyForReview(ctx(), "github", "", id))
+				h.ok(h.eng.PRApprovedWith(ctx(), "github", "", id, head, "rev", "User", true))
+			}
+			readyHold(h, id)
+			h.eng = h.reload()
+			before := projected(h, id)
+			if before.AutoMergeHold == nil || before.AutoMergeHold.Generation <= old.Generation {
+				t.Fatal("fixture did not establish a replacement hold", before)
+			}
+			seq := h.eng.LastSeq()
+			for range 2 {
+				h.clock.advance(5 * time.Minute)
+				result := h.ok(h.eng.ExpireAutoMergeHold(ctx(), "github", "stale-expiry", id, old.Repo, old.Number, old.HeadSHA, old.Generation))
+				if len(result.Events) != 0 || h.eng.LastSeq() != seq || h.eng.Seen("stale-expiry") || !reflect.DeepEqual(before, projected(h, id)) {
+					t.Fatal("old expiry changed the replacement hold")
+				}
+			}
+			hold := before.AutoMergeHold
+			result := h.ok(h.eng.ExpireAutoMergeHold(ctx(), "github", "stale-expiry", id, hold.Repo, hold.Number, hold.HeadSHA, hold.Generation))
+			wantEventTypes(t, result, flow.EvAutoMergeHoldExpired, flow.EvFlagResolved, flow.EvFlagRaised)
+			if sl := projected(h, id); sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.AutoMergeManualHead != head || sl.MergeAsk == nil {
+				t.Fatal("current expiry did not require manual merge", sl)
+			}
+			identicalReplay(h, id)
+		})
+	}
+}
+
 func TestAutoMergeVetoCannotBeClearedWithForgedApproval(t *testing.T) {
 	h, id := autoHoldHarness(t)
 	readyHold(h, id)

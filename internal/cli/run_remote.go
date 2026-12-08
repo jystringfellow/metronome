@@ -87,7 +87,7 @@ func (a *app) remoteStatus(ctx context.Context, task remoteTask, env []string, r
 	defer cancel()
 	cmd := exec.CommandContext(ctx, task.Status[0], task.Status[1:]...)
 	if a.group {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		startInOwnGroup(cmd)
 	}
 	cmd.Cancel = func() error { return a.signalCommand(cmd, syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
