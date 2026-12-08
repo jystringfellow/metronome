@@ -140,7 +140,7 @@ func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, optio
 	if serviceStopping(ctx) {
 		return runResult{leftOpen: true}, nil
 	}
-	path := "/v1/runs/" + record.RunID
+	path := "/v1/runs/" + escapePathSegment(record.RunID)
 	runBrief := brief{resumed: true}
 	var plan api.PlanningBrief
 	var release api.ReleaseBrief
@@ -613,7 +613,7 @@ func (a *app) renew(ctx context.Context, runID string, every time.Duration, leas
 				}
 				requestCtx, cancel = context.WithTimeout(ctx, remaining)
 			}
-			err := a.client.Post(requestCtx, "/v1/runs/"+runID+"/heartbeat", "", api.ReportRequest{}, &result)
+			err := a.client.Post(requestCtx, "/v1/runs/"+escapePathSegment(runID)+"/heartbeat", "", api.ReportRequest{}, &result)
 			if cancel != nil {
 				cancel()
 			}
@@ -692,7 +692,7 @@ func (a *app) closeAttempt(ctx context.Context, close runClose, requestID string
 	if close.action == "propose" || close.action == "submit" {
 		response = &result
 	}
-	err := a.client.Post(ctx, "/v1/runs/"+close.runID+"/"+close.action, requestID, close.body, response)
+	err := a.client.Post(ctx, "/v1/runs/"+escapePathSegment(close.runID)+"/"+close.action, requestID, close.body, response)
 	if err == nil {
 		if close.action == "submit" {
 			for _, note := range result.Notes {
@@ -788,7 +788,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 				operation = newRunClose(b.Claim.RunID, "", note)
 				if remoteRef != "" {
 					noteCtx, stopNote := context.WithTimeout(ctx, closeAttemptTimeout)
-					_ = a.client.Post(noteCtx, "/v1/runs/"+b.Claim.RunID+"/heartbeat", "", api.ReportRequest{Note: note}, nil)
+					_ = a.client.Post(noteCtx, "/v1/runs/"+escapePathSegment(b.Claim.RunID)+"/heartbeat", "", api.ReportRequest{Note: note}, nil)
 					stopNote()
 				}
 			} else {
@@ -888,7 +888,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			if flow.CodeOf(err) == flow.CodeConflict {
 				readCtx, stopRead := context.WithTimeout(ctx, closeAttemptTimeout)
 				var run flow.Run
-				readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run)
+				readErr := a.client.Get(readCtx, "/v1/runs/"+escapePathSegment(b.Claim.RunID), &run)
 				stopRead()
 				if readErr == nil && run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) && replyErr == nil {
 					result.supersededClose = true
@@ -966,7 +966,7 @@ func (a *app) reconcileProposal(ctx context.Context, b brief, runner, path strin
 	readCtx, cancel := context.WithTimeout(ctx, closeAttemptTimeout)
 	defer cancel()
 	var run flow.Run
-	if readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run); readErr == nil {
+	if readErr := a.client.Get(readCtx, "/v1/runs/"+escapePathSegment(b.Claim.RunID), &run); readErr == nil {
 		if usedRunToken && run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) {
 			result.supersededClose = true
 			result.closedReason = run.ClosedReason

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -353,7 +354,7 @@ func (a app) dispatchRun(ctx context.Context, id string, runChild func(*app) (ru
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeAttemptTimeout)
 	defer cancel()
 	var run flow.Run
-	readErr := a.client.Get(read, "/v1/runs/"+id, &run)
+	readErr := a.client.Get(read, "/v1/runs/"+escapePathSegment(id), &run)
 	if readErr != nil {
 		err = errors.Join(err, readErr)
 	}
@@ -383,7 +384,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 	ref := flow.DispatcherFrom(ctx)
 	var adopted []flow.RecoverableRun
 	if ref != nil && config.Remote {
-		path := dispatcherPath(ref.Workstream, ref.Name) + "/recoverable-runs?stage=" + config.Stage
+		path := dispatcherPath(ref.Workstream, ref.Name) + "/recoverable-runs?stage=" + url.QueryEscape(config.Stage)
 		if err := a.client.Get(ctx, path, &adopted); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(a.errOut, "metronome dispatch: could not list recoverable runs: %s\n", a.redact(err.Error()))
 		}
@@ -597,7 +598,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 				for id := range unconfirmed {
 					var run flow.Run
 					read, cancel := context.WithTimeout(ctx, closeAttemptTimeout)
-					err := a.client.Get(read, "/v1/runs/"+id, &run)
+					err := a.client.Get(read, "/v1/runs/"+escapePathSegment(id), &run)
 					cancel()
 					if err == nil && run.Closed {
 						delete(unconfirmed, id)

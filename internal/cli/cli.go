@@ -1478,13 +1478,13 @@ func (a *app) plan(ctx context.Context, args []string) error {
 			if len(plan.Slices) == 0 {
 				return usagef("a plan needs at least one slice")
 			}
-			return a.post(useRunToken(ctx), "/v1/runs/"+*run+"/propose", api.RunProposeRequest{ItemID: fs.Arg(0), Slices: plan.Slices, Decisions: plan.Decisions})
+			return a.post(useRunToken(ctx), "/v1/runs/"+escapePathSegment(*run)+"/propose", api.RunProposeRequest{ItemID: fs.Arg(0), Slices: plan.Slices, Decisions: plan.Decisions})
 		}
 		plan, err := readHandPlan(*file)
 		if err != nil {
 			return err
 		}
-		return a.post(ctx, "/v1/items/"+fs.Arg(0)+"/plan/propose", api.ProposeRequest{Slices: plan.Slices, Decisions: plan.Decisions, Approver: *approver})
+		return a.post(ctx, "/v1/items/"+escapePathSegment(fs.Arg(0))+"/plan/propose", api.ProposeRequest{Slices: plan.Slices, Decisions: plan.Decisions, Approver: *approver})
 	case "approve", "decide":
 		fs := newFlags("plan " + sub)
 		tier := -1
@@ -1526,7 +1526,7 @@ func (a *app) plan(ctx context.Context, args []string) error {
 		if tier >= 0 {
 			req.Tier = &tier
 		}
-		return a.post(ctx, "/v1/items/"+fs.Arg(0)+"/plan/approve", req)
+		return a.post(ctx, "/v1/items/"+escapePathSegment(fs.Arg(0))+"/plan/approve", req)
 	case "send-back":
 		fs := newFlags("plan send-back")
 		reason := fs.String("reason", "", "")
@@ -1665,12 +1665,12 @@ func (a *app) readBrief(ctx context.Context, c flow.Claim) (brief, error) {
 		for _, it := range board.Items {
 			if it.ID == sl.ItemID {
 				var snapshot flow.SliceHistory
-				if err := a.client.Get(ctx, "/v1/runs/"+c.RunID+"/history", &snapshot); err != nil {
+				if err := a.client.Get(ctx, "/v1/runs/"+escapePathSegment(c.RunID)+"/history", &snapshot); err != nil {
 					return brief{}, err
 				}
 				if snapshot.ReviewCommentsUnstored > 0 {
 					var liveBrief api.Brief
-					err := a.client.Get(ctx, "/v1/runs/"+c.RunID+"/brief", &liveBrief)
+					err := a.client.Get(ctx, "/v1/runs/"+escapePathSegment(c.RunID)+"/brief", &liveBrief)
 					return brief{Brief: liveBrief}, err
 				}
 				return brief{Brief: api.ExecutionBrief(c, sl, board.Slices, it, snapshot)}, nil
@@ -1882,7 +1882,7 @@ func (a *app) report(ctx context.Context, args []string) error {
 	if err := parse(fs, args, 1); err != nil {
 		return err
 	}
-	return a.post(useRunToken(ctx), "/v1/runs/"+fs.Arg(0)+"/heartbeat", api.ReportRequest{Note: *note})
+	return a.post(useRunToken(ctx), "/v1/runs/"+escapePathSegment(fs.Arg(0))+"/heartbeat", api.ReportRequest{Note: *note})
 }
 
 func (a *app) ask(ctx context.Context, args []string) error {
@@ -1899,7 +1899,7 @@ func (a *app) ask(ctx context.Context, args []string) error {
 	req := api.FlagRequest{Ask: flow.AskType(*ask), Question: *question, Owner: *owner}
 	switch {
 	case *run != "" && *item == "" && *slice == "":
-		return a.post(useRunToken(ctx), "/v1/runs/"+*run+"/flag", req)
+		return a.post(useRunToken(ctx), "/v1/runs/"+escapePathSegment(*run)+"/flag", req)
 	case *item != "" && *run == "" && *slice == "":
 		req.Subject = flow.Subject{Kind: flow.SubjectItem, ID: *item}
 	case *slice != "" && *run == "" && *item == "":
@@ -1929,7 +1929,7 @@ func (a *app) submit(ctx context.Context, args []string) error {
 		replies = nil
 		fmt.Fprintln(a.errOut, err)
 	}
-	if postErr := a.post(ctx, "/v1/runs/"+fs.Arg(0)+"/submit", api.SubmitRequest{Branch: *branch, Replies: replies}); postErr != nil {
+	if postErr := a.post(ctx, "/v1/runs/"+escapePathSegment(fs.Arg(0))+"/submit", api.SubmitRequest{Branch: *branch, Replies: replies}); postErr != nil {
 		return postErr
 	}
 	if err != nil {
@@ -1942,21 +1942,21 @@ func (a *app) answer(ctx context.Context, args []string) error {
 	if len(args) != 2 {
 		return usagef("usage: answer FLAG TEXT")
 	}
-	return a.post(ctx, "/v1/flags/"+args[0]+"/resolve", api.AnswerRequest{Answer: args[1]})
+	return a.post(ctx, "/v1/flags/"+escapePathSegment(args[0])+"/resolve", api.AnswerRequest{Answer: args[1]})
 }
 
 func (a *app) runOnly(ctx context.Context, args []string, name, action string) error {
 	if len(args) != 1 {
 		return usagef("usage: %s RUN", name)
 	}
-	return a.post(useRunToken(ctx), "/v1/runs/"+args[0]+"/"+action, nil)
+	return a.post(useRunToken(ctx), "/v1/runs/"+escapePathSegment(args[0])+"/"+action, nil)
 }
 
 func (a *app) itemOnly(ctx context.Context, args []string, name, suffix string) error {
 	if len(args) != 1 {
 		return usagef("usage: %s ITEM", name)
 	}
-	return a.post(ctx, "/v1/items/"+args[0]+suffix, nil)
+	return a.post(ctx, "/v1/items/"+escapePathSegment(args[0])+suffix, nil)
 }
 
 func (a *app) github(ctx context.Context, args []string) error {
@@ -2011,7 +2011,7 @@ func (a *app) github(ctx context.Context, args []string) error {
 		return usagef("give exactly one of --success or --failure")
 	}
 	req.Success = *success
-	return a.post(ctx, "/v1/github/"+event, req)
+	return a.post(ctx, "/v1/github/"+escapePathSegment(event), req)
 }
 
 func (a *app) githubPoll(ctx context.Context, args []string) error {
