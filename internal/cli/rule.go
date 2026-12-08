@@ -36,7 +36,7 @@ func (a *app) rule(ctx context.Context, args []string) error {
 	if !flow.ValidWorkstreamName(*ws) {
 		return usagef("rule %s requires --workstream W", operation)
 	}
-	path := "/v1/workstreams/" + *ws + "/rules"
+	path := workstreamPath(*ws) + "/rules"
 	switch operation {
 	case "list":
 		if shared {
