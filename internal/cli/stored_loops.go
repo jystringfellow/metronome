@@ -54,6 +54,7 @@ type storedLoops struct {
 	health   *supervise.Health
 	current  map[string]int64
 	tokens   map[string]string
+	boardURL string
 }
 
 func (s *storedLoops) resolveSource(ws string, source flow.StoredSource, publisher bool) (instance.ResolvedSource, instance.RegisteredCommand, string, error) {
@@ -197,6 +198,9 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		schedule.Actor = cmd.Actor
 		env, redact := s.loopEnvironment(spec, resolved, cmd, bearer)
 		loop.Redact = redact
+		if entry.publisher && resolved.Provider == "ado" && s.boardURL != "" {
+			env = append(env, "METRONOME_BOARD_URL="+s.boardURL)
+		}
 		round := func(ctx context.Context, local *app) error {
 			if resolved.Provider == "http" && spec.Params["token_env"] != "" && bearer == "" {
 				return fmt.Errorf("%w; nothing synced", errHTTPBearerMissing)
@@ -212,10 +216,20 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		} else if entry.publisher {
 			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/sources/" + url.PathEscape(spec.Name) + "/publisher"
 			notice := &publishNotice{}
+			options := publishOptions{
+				repo: resolved.PublishRepo, provider: resolved.Provider, env: env, bearer: bearer, notice: notice,
+				sliceLifecycle: resolved.SliceLifecycle,
+			}
+			if resolved.Provider == "ado" {
+				// An empty config marks an unmirrored source, so removing slice_type, or setting it again after a
+				// new mirror start, runs one idle housekeeping round that resets the stale mirror state.
+				options.checkHealthConfig = true
+				if sliceType := spec.Params["slice_type"]; sliceType != "" {
+					options.healthConfig = fmt.Sprintf("slice_type=%s;since=%d", sliceType, entry.source.SliceMirrorSince)
+				}
+			}
 			round = func(ctx context.Context, local *app) error {
-				return local.publishRoute(ctx, path, cmd.GitHubOwner, cmd.GitHubPermissions, 100, cmd.Command, publishOptions{
-					repo: resolved.PublishRepo, provider: resolved.Provider, env: env, bearer: bearer, notice: notice,
-				})
+				return local.publishRoute(ctx, path, cmd.GitHubOwner, cmd.GitHubPermissions, 100, cmd.Command, options)
 			}
 		}
 		s.super.Start(s.app.buildLoop(loop, schedule, func(ctx context.Context, local *app) error {

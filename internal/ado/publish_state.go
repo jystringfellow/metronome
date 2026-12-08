@@ -35,6 +35,13 @@ type sliceWork struct {
 	Attempted   bool     `json:"attempted,omitempty"`
 	Finalize    bool     `json:"finalize,omitempty"`
 	LookupOnly  bool     `json:"lookup_only,omitempty"`
+	// Predecessors lists, on a binding, the predecessor child IDs whose Dependency-Reverse links Metronome
+	// added. Only these links are ever removed; a link a person added is never recorded.
+	Predecessors []int `json:"predecessors,omitempty"`
+	// After lists, on pending work, the post-cutover predecessor slice IDs. SyncLinks marks After as
+	// authoritative, so an empty After means the slice has no predecessors.
+	After     []string `json:"after,omitempty"`
+	SyncLinks bool     `json:"sync_links,omitempty"`
 }
 
 func (w sliceWork) key() string { return w.Ref + "/" + w.SliceID + "/g" + strconv.Itoa(w.Gen) }
@@ -226,7 +233,7 @@ func (s *publishState) clearRetiredIssues(key string) {
 	if s.MetronomeHealth == nil {
 		return
 	}
-	for _, code := range []string{"create_failed", "create_ambiguous", "child_missing", "lookup_failed", "marker_elsewhere", "ambiguous_marker", "retire_failed", "child_update_failed", "preflight_failed", "create_config", "create_forbidden", "create_rate_limited", "retry_exhausted", "create_auth_required"} {
+	for _, code := range []string{"create_failed", "create_ambiguous", "child_missing", "lookup_failed", "marker_elsewhere", "ambiguous_marker", "retire_failed", "child_update_failed", "preflight_failed", "create_config", "create_forbidden", "create_rate_limited", "retry_exhausted", "create_auth_required", "link_failed"} {
 		s.clearIssue(key, code)
 	}
 }
@@ -510,7 +517,6 @@ func (s publishState) rejectedCreate(w sliceWork) bool {
 	return false
 }
 
-// Named pages share one age marker; unnamed invocations each age existing evidence.
 func (s *publishState) unresolvedRound() string {
 	if s.Round != nil && s.Round.ID != "" {
 		return issueDigest(s.Round.ID)
@@ -563,7 +569,6 @@ func (s *publishState) ageUnresolved(roundID string) {
 	}
 }
 
-// Exhausted POST fences authorize neither a new POST nor a completion lookup.
 func (s *publishState) completeExhausted(ref string, adopted int64) {
 	h := s.MetronomeHealth
 	if h == nil {

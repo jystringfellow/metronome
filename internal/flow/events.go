@@ -1013,6 +1013,9 @@ func (s *State) apply(e Event) error {
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
 			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt, CriteriaRevision: p.CriteriaRevision,
 		}
+		if _, item := s.waitSubject(p.Subject); item != nil {
+			s.Flags[p.FlagID].itemID = item.ID
+		}
 		if p.DroppedPR != nil {
 			observation := *p.DroppedPR
 			s.Flags[p.FlagID].DroppedPR = &observation

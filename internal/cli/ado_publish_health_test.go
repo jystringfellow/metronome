@@ -268,7 +268,7 @@ func TestADOCompletionWarningsPreviewAndIdlePersistence(t *testing.T) {
 		mode := "completion_long"
 		if round > 0 {
 			mode = "preflight"
-		} // fails if an idle tick starts the subprocess
+		}
 		return a.publishRoute(ctx, "/publisher", "", "", 10, []string{os.Args[0], "-test.run=^TestADOMirrorHealthProcess$"}, publishOptions{sliceLifecycle: true, env: []string{"METRONOME_TEST_ADO_HEALTH=" + mode}})
 	}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
 		status := health.Snapshot().Loops[0]

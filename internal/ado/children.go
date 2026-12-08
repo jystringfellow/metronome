@@ -81,8 +81,10 @@ func (az AZ) findSlice(ctx context.Context, o PublishOptions, work sliceWork) (W
 	return item, includesFold(item.Tags, retired), "", nil
 }
 
-func parentURL(o PublishOptions, ref string) string {
-	return strings.TrimRight(o.Org, "/") + "/" + url.PathEscape(o.Project) + "/_apis/wit/workItems/" + strconv.Itoa(workItemID(ref))
+func parentURL(o PublishOptions, ref string) string { return workItemURL(o, workItemID(ref)) }
+
+func workItemURL(o PublishOptions, id int) string {
+	return strings.TrimRight(o.Org, "/") + "/" + url.PathEscape(o.Project) + "/_apis/wit/workItems/" + strconv.Itoa(id)
 }
 
 func (az AZ) childItems(ctx context.Context, o PublishOptions, id int) ([]WorkItem, error) {
@@ -103,6 +105,21 @@ func (az AZ) childItems(ctx context.Context, o PublishOptions, id int) ([]WorkIt
 	}
 	return []WorkItem{item}, nil
 }
+
+// transientLinkError reports whether a failed predecessor link PATCH may succeed when retried: a revision
+// conflict from the test /rev guard, a timeout, a server error, or a failure without an HTTP status.
+func transientLinkError(err error) bool {
+	var exit *azExitError
+	if !errors.As(err, &exit) {
+		return true
+	}
+	switch exit.StatusCode {
+	case 0, 408, 409, 412:
+		return true
+	}
+	return exit.StatusCode >= 500
+}
+
 func missingChild(err error) bool {
 	var exit *azExitError
 	return errors.As(err, &exit) && exit.StatusCode == 404

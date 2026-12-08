@@ -373,6 +373,16 @@ func TestMirrorChildRejectionsAndCompletionReads(t *testing.T) {
 							if _, _, err := publishRound(t, az, o, ""); err != nil || calls != before {
 								t.Fatal("rejected work retried", err, calls, before)
 							}
+							if final && mode != "404" {
+								s = mirrorState(t, o)
+								if !hasMirrorIssue(s, workFor(a).key(), "completion_unresolved") {
+									t.Fatal("completion evidence lost after clean round", s)
+								}
+								issue := s.MetronomeHealth.Issues[0]
+								if !strings.Contains(issue.Summary, "slice I3.1: AB#101 HTTP "+mode) {
+									t.Fatal(issue)
+								}
+							}
 							return
 						}
 						if (err != nil) != final || len(s.Pending) != 1 || final && s.completed(event) {

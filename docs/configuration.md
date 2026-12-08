@@ -291,6 +291,7 @@ for chart checks and image upgrades.
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).
 - `board_url`: optional external URL to the board, including its path. Use HTTPS (HTTP only on loopback),
   with no query, fragment or user info. This is distinct from `auth.board_origin`, which enables sessions.
+  Paired Azure publishers receive it as `METRONOME_BOARD_URL` for child board links.
 - `slack`: optional settings for [Slack proposal delivery](slack.md). Set `email_domains` to a
   nonempty list of unique bare lowercase domains. If `auth.actor_domain` is set, the list must contain only
   that domain, compared case-insensitively. `every` is a positive duration (default `1m`) between passes.
@@ -653,13 +654,12 @@ connector actor counts as a configured intake actor for applying source owner ch
   the flat entries if present or the process preset otherwise. Use known transitions and existing
   State names. Type keys cannot contain `:` or `=` or match a transition name or another type key
   case-insensitively. State and type names must be nonempty, trimmed and safe to display.
-  Optional `slice_types`, for example `["Product Backlog Item","Task"]`, declares allowed child types
-  for future mirroring. It is allowed only on `ado` connectors; omission or an empty list allows none.
+  Optional `slice_types`, for example `["Product Backlog Item","Task"]`, declares the child types a stored
+  source may mirror slices as. It is allowed only on `ado` connectors; omission or an empty list allows none.
   Names must be nonempty, trimmed, valid UTF-8, at most 256 bytes, free of controls, safe to display,
   and cannot start with `-`, contain `:` or `=`, match a transition name, or duplicate another name
-  case-insensitively. This declaration does not enable mirroring: source `slice_type` parameters are
-  still rejected. Standalone `ado publish --slice-type` can create children; source parameter wiring
-  remains follow-up work.
+  case-insensitively. A source enables mirroring with the `slice_type` parameter (see
+  [Azure slice children](#azure-slice-children)).
   See [Azure publishing](intake.md#built-in-azure-devops-publisher) for flags and failure handling.
 - `http`: intake only. At least one `allowed_prefixes` entry is required. Use an HTTPS URL (HTTP only
   on loopback) with a path ending in `/`, without user info, a query, a fragment or ambiguous path
@@ -703,6 +703,36 @@ The publishing target retains any project component and adds ` claims=comment` s
 cursor and state. Without `comment_claims`, existing commands, targets and maps are unchanged.
 See [claim comments](intake.md#github-claim-comments) for identity, trust, cleanup and race semantics.
 
+### Azure slice children
+
+Azure source parameters include `project`, exactly one of `query` (a saved query GUID) and `wiql` (a
+registered name), `ready_states`, `owner`, `take_assigned` and optional `slice_type`. `slice_type`
+mirrors each post-cutover slice as a child work item of that type one level below its item, for
+example `slice_type=Product Backlog Item` under Features or `slice_type=Task` under Product Backlog Items:
+
+```sh
+metronome source add example board --command boards --param project=acme --param query=00000000-0000-0000-0000-000000000001 --param 'slice_type=Product Backlog Item'
+```
+
+- The value must exactly match (case-sensitively) an entry of the profile's `slice_types`; otherwise the
+  source is rejected.
+- Metronome appends `--slice-type=<type>` and `--server-cutover` to the paired `ado publish` command and
+  requests slice lifecycle batches. Mirroring starts at the source event that set the type
+  (`slice_mirror_since`), so slices created before it keep routing to the parent.
+- The instance `board_url`, when set, reaches paired Azure publishers as `METRONOME_BOARD_URL`, so each
+  child gets a Hyperlink to its item on the board.
+- Paired Azure publishers always check their health config: `slice_type=<type>;since=<slice_mirror_since>`
+  with `slice_type`, and empty without it.
+- Children carry the slice's State from the child type's `state_map` entry, its PR links, and
+  Dependency-Reverse links to the children of its post-cutover predecessor slices. See
+  [predecessor links](intake.md#predecessor-links).
+- `slice_type` is not part of either target. Changing or removing it neither shelves Ready items nor
+  resets the publisher cursor. The next idle round discards the local mirror state with the cursor
+  unchanged, and setting the same type again starts a new, clean mirror. Children created earlier stay
+  open in ADO with their active markers; Metronome does not retire or recreate them.
+- Live ADO behaviour for Dependency-Reverse link adds and removes remains **Unverified**; the
+  [intake guide](intake.md#opt-in-slice-children) lists what fixtures cover.
+
 Use `metronome source list WS --json` to see effective maps for paired connectors. It shows the
 current profile's mapping only while both targets still match the stored pair.
 
@@ -739,7 +769,8 @@ defaults to 10, must be positive and counts across pages using `METRONOME_PUBLIS
 `--board-url` (fallback `METRONOME_BOARD_URL`) optionally supplies a safe HTTP(S) board Hyperlink.
 State overrides use the existing per-type `--map`; explicit empty maps suppress child State writes,
 while absent `merged` falls back to `done`. PR links belong to the child; parent ownership effects stay
-on the parent. Stored source `slice_type` parameters are not enabled by these standalone flags.
+on the parent. A stored source sets these flags itself through its `slice_type` parameter
+([Azure slice children](#azure-slice-children)).
 
 Active tags are `metronome:slice:INSTANCE:SLICE_ID:gN`; retirement swaps them to
 `metronome:slice-retired:INSTANCE:SLICE_ID:gN` without deleting children. Tags and children accumulate in
@@ -871,6 +902,8 @@ keeps work queued and completion/parent ownership held for a later round. Fresh 
 missing-child, hold, transient and terminal rejection handling as initial reads. State already stripped
 as invalid stays stripped during the retry. Other terminal 4xx do not retry; preflight 409/412
 classification remains `create_config`.
+Parent-item PATCH 409/412 conflicts also skip invalid-State stripping, but fail the current round
+for replay with a fresh read on the next invocation; they do not retry within the round.
 
 Completion warnings survive pruning and clean rounds, then expire after 20 distinct **active**
 `ado publish` rounds. `METRONOME_PUBLISH_ROUND` deduplicates pages; without it each invocation counts.

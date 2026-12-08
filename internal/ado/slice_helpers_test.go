@@ -144,6 +144,8 @@ func TestAZExitStatusRedaction(t *testing.T) {
 		diagnostic string
 		want       int
 	}{
+		{"msrest.http_logger: Operation returned an invalid status code 'Forbidden'", 403},
+		{"msrest.http_logger: Operation returned an invalid status code 'TooManyRequests'", 429},
 		{"msrest.http_logger: Response status: Forbidden", 403},
 		{"msrest.http_logger: Response status: TooManyRequests", 429},
 		{"unrelated row 429 403", 0}, {"HTTP 403 and HTTP 429", 0},
@@ -151,6 +153,9 @@ func TestAZExitStatusRedaction(t *testing.T) {
 		{"HTTP 403", 403}, {"HTTP 429", 429},
 		{"HTTP 400", 400}, {"HTTP 404", 404}, {"HTTP 408", 408}, {"HTTP 422", 422}, {"HTTP 500", 500}, {"HTTP 503", 503},
 		{"HTTP 409", 409}, {"HTTP 412", 412},
+		{"Operation returned an invalid status code 'Conflict'", 409},
+		{"Operation returned an invalid status code 'Precondition Failed'", 412},
+		{"Operation returned an invalid status code 'PreconditionFailed'", 412},
 		{"msrest.http_logger: Response status: Conflict", 409},
 		{"msrest.http_logger: Response status: Precondition Failed", 412},
 		{"msrest.http_logger: Response status: PreconditionFailed", 412},

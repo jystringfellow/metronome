@@ -145,7 +145,7 @@ func TestAskApprovalPostHelloAndClose(t *testing.T) {
 					}
 				}
 			} else {
-				if len(blocks) != 0 || receipt.Action != "" || receipt.Recipient != "" || receipt.PlanRevision != 0 || receipt.Tier != nil {
+				if len(blocks) != 0 || receipt.Action != "" || receipt.Recipient != "" || receipt.PlanRevision != ask.PlanRevision || receipt.Tier != nil {
 					t.Fatal(receipt)
 				}
 				wire.bot.buttons.Store(true)
@@ -158,6 +158,38 @@ func TestAskApprovalPostHelloAndClose(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestApprovalEditRetainsPinnedLayout(t *testing.T) {
+	for _, amend := range []bool{false, true} {
+		for _, op := range []string{flow.SlackAskMove, flow.SlackAskClose, flow.SlackAskDisable} {
+			for _, longLink := range []bool{false, true} {
+				board, _ := url.Parse("https://board.example.com/?a=1&b=2")
+				if longLink {
+					board.RawQuery = strings.Repeat("x", 500)
+				}
+				ask := flow.SlackAsk{Op: op, ItemID: "I1", Ref: strings.Repeat("&", 100), Title: strings.Repeat("界", 100), PlanRevision: 42, Question: "private question", Decisions: []flow.PlanDecision{{Question: "private decision"}}, Resolution: "Answered", NextOwner: "pat"}
+				want := "Plan revision 42."
+				if amend {
+					ask.PlanRevision, ask.AmendRevision = 0, 51
+					want = "Amend revision 51."
+				}
+				text := askMessage(board, ask)
+				if len(text) >= 2800 || !strings.Contains(text, want) || !strings.Contains(text, strings.Repeat("界", 59)+"…") || strings.Contains(text, "private") || strings.Contains(text, "<https://") == longLink {
+					t.Fatal(text)
+				}
+				status := "Moved to pat."
+				if op == flow.SlackAskClose {
+					status = "Answered."
+				} else if op == flow.SlackAskDisable {
+					status = "Buttons disabled — review on the board."
+				}
+				if !strings.HasPrefix(text, status+"\nMetronome:") {
+					t.Fatal(text)
+				}
+			}
+		}
 	}
 }
 
@@ -371,7 +403,8 @@ func TestSocketAskApprovalACKBusyAndReplay(t *testing.T) {
 	}
 }
 
-func TestAskAmendApproval(t *testing.T) {
+func newAmendAskApprovalFixture(t *testing.T) (*deliveryFixture, flow.SlackAsk) {
+	t.Helper()
 	f, ask := newAskApprovalFixture(t)
 	f.ok(f.engine.ApprovePlanDecisions(t.Context(), "pat", "", "I1", nil, &ask.PlanRevision, nil))
 	var revision int64
@@ -396,6 +429,11 @@ func TestAskAmendApproval(t *testing.T) {
 	if ask.AmendRevision == 0 || ask.PlanRevision != 0 {
 		t.Fatal("amend action missing", ask)
 	}
+	return f, ask
+}
+
+func TestAskAmendApproval(t *testing.T) {
+	f, ask := newAmendAskApprovalFixture(t)
 	recordApproval(f, ask, true)
 	wire := newSocketWire(t, f)
 	if got := wire.bot.decide(t.Context(), f.engine, f.config, approvalClick(t, ask)); got != "" {
@@ -408,6 +446,296 @@ func TestAskAmendApproval(t *testing.T) {
 	})
 	if got := wire.bot.decide(t.Context(), f.engine, f.config, approvalClick(t, ask)); got != replayReply {
 		t.Fatal(got)
+	}
+}
+
+func TestApprovalDeliveryCloseKeepsRevision(t *testing.T) {
+	for _, amend := range []bool{false, true} {
+		for _, hello := range []bool{false, true} {
+			t.Run(fmt.Sprintf("amend=%t/hello=%t", amend, hello), func(t *testing.T) {
+				fixture := newAskApprovalFixture
+				if amend {
+					fixture = newAmendAskApprovalFixture
+				}
+				f, ask := fixture(t)
+				wire := newSocketWire(t, f)
+				wire.bot.buttons.Store(hello)
+				sender := NewAskSender(wire.bot)
+				counts := sender.Deliver(t.Context(), f.engine, f.config)
+				for range counts.Posted {
+					receive(t, wire.ctx, wire.messages)
+				}
+				receipt, ok := f.engine.SlackAskReceipt(ask.FlagID, ask.OwnedSeq)
+				if !ok || receipt.PlanRevision != ask.PlanRevision || receipt.AmendRevision != ask.AmendRevision || (receipt.Action == "approve") != hello || receipt.PostedRef == nil || *receipt.PostedRef != ask.Ref || receipt.PostedTitle == nil || *receipt.PostedTitle != ask.Title {
+					t.Fatal(receipt)
+				}
+				revision := ask.PlanRevision
+				kind := "Plan"
+				if amend {
+					revision, kind = ask.AmendRevision, "Amend"
+				}
+				f.ok(f.engine.ApprovePlanAtRevision(t.Context(), "pat", "", ask.ItemID, nil, &revision))
+				counts = sender.Deliver(t.Context(), f.engine, f.config)
+				found := false
+				for range counts.Updated {
+					msg := receive(t, wire.ctx, wire.messages)
+					var text string
+					if err := json.Unmarshal(msg["text"], &text); err != nil {
+						t.Fatal(err)
+					}
+					if strings.Contains(text, fmt.Sprintf("%s revision %d.", kind, revision)) {
+						found = true
+						if string(msg["blocks"]) != "[]" || strings.Contains(text, "Format?") || strings.Contains(text, "CSV") || !strings.Contains(text, "Open on the board") {
+							t.Fatal(msg)
+						}
+					}
+				}
+				if !found {
+					t.Fatal("missing pinned approval close", counts)
+				}
+			})
+		}
+	}
+}
+
+func TestApprovalMoveKeepsRevisionAfterProposalDrift(t *testing.T) {
+	for _, amend := range []bool{false, true} {
+		for _, hello := range []bool{false, true} {
+			t.Run(fmt.Sprintf("amend=%t/hello=%t", amend, hello), func(t *testing.T) {
+				fixture := newAskApprovalFixture
+				if amend {
+					fixture = newAmendAskApprovalFixture
+				}
+				f, ask := fixture(t)
+				ctx := t.Context()
+				wire := newSocketWire(t, f)
+				wire.bot.buttons.Store(hello)
+				sender := NewAskSender(wire.bot)
+				counts := sender.Deliver(ctx, f.engine, f.config)
+				for range counts.Posted {
+					receive(t, wire.ctx, wire.messages)
+				}
+				f.ok(f.engine.SetOwner(ctx, "pat", "", "I1", "sam"))
+				revision, kind := ask.PlanRevision, "Plan"
+				if amend {
+					revision, kind = ask.AmendRevision, "Amend"
+				}
+				f.ok(f.engine.SendBackPlanAtRevision(ctx, "sam", "", "I1", "Revise", &revision))
+				if amend {
+					result := f.ok(f.engine.ClaimPlan(flow.WithAuth(ctx, "https://issuer.example.com", "planner"), "planner", "", "planner", "", "I1"))
+					claim, ok := flow.PlanClaimFrom(result)
+					if !ok {
+						t.Fatal(result)
+					}
+					grant, err := f.engine.RunGrant(result.RunToken)
+					if err != nil {
+						t.Fatal(err)
+					}
+					f.ok(f.engine.ProposePlanForRun(flow.WithRunGrant(ctx, grant), "planner", "", claim.RunID, "I1", []flow.SliceSpec{{Replaces: 1, Title: "Updated", Repo: "acme/app"}}))
+				} else {
+					f.ok(f.engine.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Updated", Repo: "acme/app"}}, "sam"))
+				}
+				view, ok := f.engine.SlackAsk(ask.SlackAskSpan)
+				if !ok || view.Op != flow.SlackAskMove || view.PlanRevision != ask.PlanRevision || view.AmendRevision != ask.AmendRevision {
+					t.Fatal(view)
+				}
+				board, _ := url.Parse(f.config.BoardURL)
+				want := fmt.Sprintf("Moved to sam.\nMetronome: %s — %s\n%s revision %d.\n<%s/items/I1|Open on the board>", ask.Ref, ask.Title, kind, revision, f.config.BoardURL)
+				if got := askMessage(board, view); got != want {
+					t.Fatal(got)
+				}
+				counts = sender.Deliver(ctx, f.engine, f.config)
+				found := false
+				for range counts.Updated + counts.Posted {
+					msg := receive(t, wire.ctx, wire.messages)
+					var text string
+					if err := json.Unmarshal(msg["text"], &text); err != nil {
+						t.Fatal(err)
+					}
+					if text == want {
+						found = true
+						if string(msg["blocks"]) != "[]" {
+							t.Fatal(msg)
+						}
+					}
+				}
+				if !found {
+					t.Fatal("missing pinned move", counts)
+				}
+			})
+		}
+	}
+}
+
+func TestApprovalStandardEditLayouts(t *testing.T) {
+	for _, amend := range []bool{false, true} {
+		for _, scenario := range []string{"tier three", "unknown tier", "defaulted tier", "non board", "self proposed", "legacy", "manual", "slice"} {
+			if amend && scenario == "defaulted tier" {
+				continue
+			}
+			if !amend && scenario == "slice" {
+				continue
+			}
+			t.Run(fmt.Sprintf("amend=%t/%s", amend, scenario), func(t *testing.T) {
+				fixture := newAskApprovalFixture
+				if amend {
+					fixture = newAmendAskApprovalFixture
+				}
+				f, ask := fixture(t)
+				ctx := t.Context()
+				switch scenario {
+				case "tier three", "unknown tier", "defaulted tier", "self proposed":
+					rewriteDeliveryHistory(f, func(event *flow.Event, data map[string]any) {
+						if event.Type == flow.EvItemAdded {
+							switch scenario {
+							case "tier three":
+								data["predicted_tier"] = 3
+							case "unknown tier":
+								data["predicted_tier"] = 9
+							case "defaulted tier":
+								data["tier_defaulted"] = true
+							}
+						}
+						if amend && event.Type == flow.EvPlanApproved {
+							switch scenario {
+							case "tier three":
+								data["confirmed_tier"] = 3
+							case "unknown tier":
+								data["confirmed_tier"] = 9
+							}
+						}
+						if scenario == "self proposed" && ((!amend && event.Type == flow.EvPlanProposed) || (amend && event.Type == flow.EvAmendProposed)) {
+							event.Actor = "pat"
+							if amend {
+								data["source"] = "claimant"
+							} else {
+								data["source"], data["run_id"] = "hand", ""
+							}
+						}
+					})
+				case "non board":
+					cfg := flow.DefaultConfig()
+					cfg.Operators = []string{"operator"}
+					engine, err := flow.NewEngine(ctx, cfg, f.storage, func() time.Time { return f.now })
+					if err != nil {
+						t.Fatal(err)
+					}
+					f.engine = engine
+				case "manual", "slice":
+					subject := flow.Subject{Kind: flow.SubjectItem, ID: "I1"}
+					if scenario == "slice" {
+						subject = flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}
+					}
+					f.ok(f.engine.RaiseFlag(ctx, "pat", "", subject, flow.AskApprove, "Manual approval question", "pat"))
+					for _, candidate := range f.engine.SlackAsks() {
+						if candidate.Question == "Manual approval question" {
+							ask = candidate
+						}
+					}
+				}
+				current, ok := f.engine.SlackAsk(ask.SlackAskSpan)
+				if !ok || (current.Action == "approve") != (scenario == "legacy") {
+					t.Fatal(current)
+				}
+				wire := newSocketWire(t, f)
+				wire.bot.buttons.Store(true)
+				sender := NewAskSender(wire.bot)
+				if scenario == "legacy" {
+					recordApproval(f, ask, false)
+				}
+				counts := sender.Deliver(ctx, f.engine, f.config)
+				for range counts.Posted {
+					receive(t, wire.ctx, wire.messages)
+				}
+				receipt, ok := f.engine.SlackAskReceipt(ask.FlagID, ask.OwnedSeq)
+				if !ok || receipt.Action == "approve" || receipt.PlanRevision != 0 || receipt.AmendRevision != 0 {
+					t.Fatal(receipt)
+				}
+				f.ok(f.engine.SetOwner(ctx, "pat", "", "I1", "sam"))
+				view, ok := f.engine.SlackAsk(ask.SlackAskSpan)
+				if !ok || view.Op != flow.SlackAskMove || view.PlanRevision != 0 || view.AmendRevision != 0 {
+					t.Fatal(view)
+				}
+				board, _ := url.Parse(f.config.BoardURL)
+				label := "item-level"
+				if ask.SliceID != "" {
+					label = "slice " + ask.SliceID
+				}
+				want := fmt.Sprintf("Moved to sam.\nMetronome: %s — %s (%s, approve ask %s)\n%s\n<%s/items/I1|Open on the board>", ask.Ref, ask.Title, label, ask.FlagID, askText(ask.Question, askPreviewSize), f.config.BoardURL)
+				if got := askMessage(board, view); got != want {
+					t.Fatalf("got %q\nwant %q", got, want)
+				}
+				counts = sender.Deliver(ctx, f.engine, f.config)
+				found := false
+				for range counts.Updated + counts.Posted {
+					msg := receive(t, wire.ctx, wire.messages)
+					var text string
+					if err := json.Unmarshal(msg["text"], &text); err != nil {
+						t.Fatal(err)
+					}
+					if text == want {
+						found = true
+						if string(msg["blocks"]) != "[]" {
+							t.Fatal(msg)
+						}
+					}
+				}
+				if !found {
+					t.Fatal("missing standard move edit", counts)
+				}
+			})
+		}
+	}
+}
+
+func TestPostedHeaderNormalizationByLayout(t *testing.T) {
+	for _, approval := range []bool{false, true} {
+		t.Run(fmt.Sprint(approval), func(t *testing.T) {
+			f, ask := answerFixture(t)
+			limit := 160
+			if approval {
+				f, ask = newAskApprovalFixture(t)
+				limit = 60
+			}
+			prefix := "&<>*_~` [redacted] [redacted] "
+			raw := " \t&<>*_~`\u200b  mrt_R123_" + strings.Repeat("a", 43) + "\n ghs_" + strings.Repeat("b", 36) + " " + strings.Repeat("界", 200)
+			want := prefix + strings.Repeat("界", limit-1-len([]rune(prefix))) + "…"
+			rewriteDeliveryHistory(f, func(event *flow.Event, data map[string]any) {
+				if event.Type == flow.EvItemAdded {
+					data["ref"], data["title"] = raw, raw
+				}
+			})
+			wire := newSocketWire(t, f)
+			sender := NewAskSender(wire.bot)
+			counts := sender.Deliver(t.Context(), f.engine, f.config)
+			var postedHeader string
+			for range counts.Posted {
+				msg := receive(t, wire.ctx, wire.messages)
+				var text string
+				if err := json.Unmarshal(msg["text"], &text); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(text, "Approve plan revision") == approval {
+					postedHeader = strings.SplitN(text, "\n", 2)[0]
+				}
+			}
+			receipt, ok := f.engine.SlackAskReceipt(ask.FlagID, ask.OwnedSeq)
+			if !ok || receipt.PostedRef == nil || receipt.PostedTitle == nil || *receipt.PostedRef != want || *receipt.PostedTitle != want {
+				t.Fatal(receipt)
+			}
+			if !strings.Contains(postedHeader, "&amp;&lt;&gt;＊＿～｀ [redacted] [redacted]") || strings.Contains(postedHeader, "&amp;amp;") {
+				t.Fatal(postedHeader)
+			}
+			f.ok(f.engine.SetOwner(t.Context(), "pat", "", ask.ItemID, "sam"))
+			view, ok := f.engine.SlackAsk(ask.SlackAskSpan)
+			if !ok || view.Op != flow.SlackAskMove {
+				t.Fatal(view)
+			}
+			board, _ := url.Parse(f.config.BoardURL)
+			if edit := askMessage(board, view); strings.SplitN(edit, "\n", 3)[1] != postedHeader {
+				t.Fatal(edit, postedHeader)
+			}
+		})
 	}
 }
 
@@ -441,20 +769,25 @@ func TestAskApprovalDisclosureEscapedURLAndNoDecisions(t *testing.T) {
 }
 
 func reloadAskFixtureTier(f *deliveryFixture, tier int) {
+	rewriteDeliveryHistory(f, func(event *flow.Event, data map[string]any) {
+		if event.Type == flow.EvItemAdded {
+			data["predicted_tier"] = tier
+		}
+	})
+}
+
+func rewriteDeliveryHistory(f *deliveryFixture, rewrite func(*flow.Event, map[string]any)) {
 	f.t.Helper()
 	events, err := f.storage.Load(f.t.Context())
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	for i := range events {
-		if events[i].Type != flow.EvItemAdded {
-			continue
-		}
 		var data map[string]any
 		if err := json.Unmarshal(events[i].Data, &data); err != nil {
 			f.t.Fatal(err)
 		}
-		data["predicted_tier"] = tier
+		rewrite(&events[i], data)
 		events[i].Data, err = json.Marshal(data)
 		if err != nil {
 			f.t.Fatal(err)
@@ -486,7 +819,11 @@ func TestAskApprovalTierDriftAndButtonRemoval(t *testing.T) {
 				t.Fatal("tier zero missing from receipt", receipt)
 			}
 			// Intake does not currently edit existing tiers; replay the drift fixture.
-			reloadAskFixtureTier(f, tier)
+			rewriteDeliveryHistory(f, func(event *flow.Event, data map[string]any) {
+				if event.Type == flow.EvItemAdded {
+					data["predicted_tier"], data["ref"], data["title"] = tier, "ACME-2", "Updated title"
+				}
+			})
 			checked := make(chan struct{}, 1)
 			wire.info = func(context.Context) { checked <- struct{}{} }
 			before := f.engine.LastSeq()
@@ -511,6 +848,17 @@ func TestAskApprovalTierDriftAndButtonRemoval(t *testing.T) {
 				msg := receive(t, wire.ctx, wire.messages)
 				if string(msg["blocks"]) != "[]" {
 					t.Fatal("stale actions retained", msg)
+				}
+				var text string
+				if err := json.Unmarshal(msg["text"], &text); err != nil {
+					t.Fatal(err)
+				}
+				if strings.HasPrefix(text, "Buttons disabled — review on the board.") {
+					if !strings.Contains(text, fmt.Sprintf("Plan revision %d.", ask.PlanRevision)) || strings.Contains(text, "Format?") || strings.Contains(text, "CSV") {
+						t.Fatal(text)
+					}
+				} else if !strings.Contains(text, "metronome answer") || !strings.Contains(text, "Metronome: ACME-1 — private item (item-level, answer ask ") || !strings.Contains(text, "private question") || !strings.Contains(text, "<https://board.example.com/nested/board/items/I1|Open on the board>") || strings.Contains(text, "Updated title") || strings.Contains(text, "ACME-2") {
+					t.Fatal(text)
 				}
 			}
 			f.restart()

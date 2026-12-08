@@ -336,6 +336,15 @@ func TestHumanReviewPollWithdrawal(t *testing.T) {
 				t.Fatal(before)
 			}
 			ask := before.ReviewAsks[0]
+			var span flow.SlackAskSpan
+			for _, view := range fixture.engine.SlackAsks() {
+				if view.FlagID == ask.ID {
+					span = view.SlackAskSpan
+				}
+			}
+			if _, err := fixture.engine.RecordSlackAskMessage(t.Context(), flow.SlackAskMessage{SlackAskSpan: span, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.1"}}); err != nil {
+				t.Fatal(err)
+			}
 			test.edit(fixture)
 			result, requests, after := fixture.poll()
 			if (len(result.Errors) > 0) != test.pollError {
@@ -371,6 +380,17 @@ func TestHumanReviewPollWithdrawal(t *testing.T) {
 					t.Fatal(flag)
 				}
 			})
+			view, ok := fixture.engine.SlackAsk(span)
+			wantResolution := "Closed without answer"
+			switch test.name {
+			case "closed":
+				wantResolution = "Closed: PR closed"
+			case "merged":
+				wantResolution = "Closed: PR merged"
+			}
+			if !ok || view.Resolution != wantResolution || (wantResolution != "Closed without answer" && view.Resolver != "") {
+				t.Fatal(view)
+			}
 			if len(result.Recorded) == 0 || result.Recorded[0].Event != test.closedBy {
 				t.Fatal(result.Recorded)
 			}

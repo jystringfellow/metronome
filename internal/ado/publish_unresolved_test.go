@@ -27,7 +27,7 @@ func TestMirrorUnresolvedActiveRoundExpiry(t *testing.T) {
 				"identity/completion_unresolved":  {Ref: w.Ref, Code: "completion_unresolved", AgeRound: s.unresolvedRound()},
 				"scope:old/completion_unresolved": {Ref: w.Ref, Code: "completion_unresolved", Count: 7, AgeRound: s.unresolvedRound()},
 			}
-			s.MetronomeHealth.IssuesOverflow = 11 // eight attributed, two lost, one legacy non-unresolved
+			s.MetronomeHealth.IssuesOverflow = 11
 			s.loseUnresolved(2)
 			storeMirrorState(t, o, s)
 			if named {
@@ -46,7 +46,7 @@ func TestMirrorUnresolvedActiveRoundExpiry(t *testing.T) {
 						t.Fatal(i, s)
 					}
 					if named {
-						s = runMirror(t, m, o) // another page in the same active round
+						s = runMirror(t, m, o)
 						if s.MetronomeHealth.Issues[0].Rounds != i {
 							t.Fatal(i, s)
 						}
@@ -79,7 +79,7 @@ func TestMirrorExhaustedConversionAndMergedAge(t *testing.T) {
 		scope + "retry_exhausted":                 {Ref: w.Ref, Code: "retry_exhausted", Count: 4},
 		scope + "completion_unresolved":           {Ref: w.Ref, Code: "completion_unresolved", Count: 2, Rounds: 18},
 	}
-	s.MetronomeHealth.IssuesOverflow = 10 // seven attributed, three legacy
+	s.MetronomeHealth.IssuesOverflow = 10
 	storeMirrorState(t, o, s)
 	done := flow.Transition{Seq: 2, ItemID: w.ItemID, Ref: w.Ref, Transition: "done"}
 	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
@@ -93,7 +93,6 @@ func TestMirrorExhaustedConversionAndMergedAge(t *testing.T) {
 	}
 	s = mirrorState(t, o)
 	h := s.MetronomeHealth
-	// Merging fresh evidence resets the old destination scope age.
 	if h.IssuesOverflow != 10 || h.Omitted[scope+"completion_unresolved"].Count != 6 || h.Omitted[scope+"completion_unresolved"].Rounds != 0 || h.Omitted[scope+"completion_unresolved"].Completing != 0 || !hasMirrorIssue(s, w.key(), "completion_unresolved") {
 		t.Fatal(h)
 	}
@@ -537,6 +536,74 @@ func TestMirrorHoldCreatesDeferredCompletionLookup(t *testing.T) {
 			s = mirrorState(t, o)
 			if lookups != 1 || !s.completed(done) || !hasMirrorIssue(s, w.key(), "completion_unresolved") || m.posts != 0 {
 				t.Fatal(s, lookups, m.posts)
+			}
+		})
+	}
+}
+
+func TestMirrorStateOnlyRetirementVerifiesFreshItem(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%v", changed), func(t *testing.T) {
+			m, o := newMirrorServer(t), mirrorOptions(t)
+			a := mirrorRecord(1, 1, "slice_created")
+			s := runMirror(t, m, o, a)
+			s.initMirror(o)
+			w := s.Slices[workFor(a).key()]
+			w.Retire = true
+			s.Pending[w.key()] = w
+			_, retired := w.markers(o.Instance)
+			m.items[101]["fields"].(map[string]any)["System.Tags"] = retired
+			storeMirrorState(t, o, s)
+			patches, freshReads := 0, 0
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				if slices.Contains(args, "workitemtypes") {
+					return []byte(`{"states":[{"name":"New"},{"name":"Doing"},{"name":"Done"}],"transitions":{"New":[],"Doing":[{"to":"Done"}]}}`), nil
+				}
+				if slices.Contains(args, "id=101") && slices.Contains(args, "PATCH") {
+					patches++
+					data, err := os.ReadFile(args[slices.Index(args, "--in-file")+1])
+					if err != nil {
+						t.Fatal(err)
+					}
+					var ops []patchOp
+					if err := json.Unmarshal(data, &ops); err != nil {
+						t.Fatal(err)
+					}
+					if len(ops) != 2 || ops[0].Path != "/rev" || ops[1].Path != "/fields/System.State" || ops[1].Value != "Done" {
+						t.Fatal("expected state-only retirement", string(data))
+					}
+					if changed {
+						m.items[101]["rev"] = m.items[101]["rev"].(int) + 1
+						m.items[101]["fields"].(map[string]any)["System.State"] = "Doing"
+					}
+					return nil, newAZExit(1, 400)
+				}
+				if patches > 0 && slices.Contains(args, "workitemsbatch") {
+					freshReads++
+					data, err := os.ReadFile(args[slices.Index(args, "--in-file")+1])
+					if err != nil {
+						t.Fatal(err)
+					}
+					var body struct{ IDs []int }
+					if err := json.Unmarshal(data, &body); err != nil || !slices.Equal(body.IDs, []int{101}) {
+						t.Fatal("expected fresh child verification", string(data), err)
+					}
+				}
+				return m.run(ctx, args...)
+			}}
+			done := flow.Transition{Seq: 2, Ref: a.Ref, ItemID: a.ItemID, Transition: "done"}
+			_, notes, err := publishRound(t, az, o, mirrorInput(done))
+			s = mirrorState(t, o)
+			if err != nil || patches != 1 || freshReads != 1 || !s.completed(done) || len(s.Pending)+len(s.Slices) != 0 {
+				t.Fatal(err, patches, freshReads, s, notes)
+			}
+			if hasMirrorIssue(s, w.key(), "completion_unresolved") != changed || strings.Contains(notes, "invalid_state") == changed {
+				t.Fatal("stale rejection treated as a confirmed invalid State", s, notes)
+			}
+			if changed && (m.items[101]["fields"].(map[string]any)["System.State"] != "Doing" || !slices.ContainsFunc(s.MetronomeHealth.Issues, func(issue mirrorIssue) bool {
+				return issue.Key == w.key() && issue.Code == "completion_unresolved" && strings.Contains(issue.Summary, "AB#101 HTTP 400")
+			})) {
+				t.Fatal(s.MetronomeHealth, m.items[101])
 			}
 		})
 	}
