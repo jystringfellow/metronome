@@ -46,6 +46,8 @@ func FormatPRRef(repo string, number int) string {
 type PullRequest struct {
 	Snapshot
 	Title, Body, Author, HeadRef, HeadRepo, URL string
+	BaseRef                                     string
+	AuthorIsBot                                 bool
 	CrossRepository                             bool
 	Labels                                      []string
 }
@@ -64,17 +66,26 @@ type PRSource interface {
 func ParsePR(repo string, data []byte) (*PullRequest, error) {
 	var raw struct {
 		ghPR
-		Title, Body, HeadRefName string
-		Author                   struct{ Login string }
-		HeadRepository           struct{ Name string }
-		HeadRepositoryOwner      struct{ Login string }
-		IsCrossRepository        bool
-		Labels                   []struct{ Name string }
+		Title, Body, HeadRefName, BaseRefName string
+		Author                                struct {
+			Login string `json:"login"`
+			IsBot bool   `json:"is_bot"`
+		}
+		HeadRepository      struct{ Name string }
+		HeadRepositoryOwner struct{ Login string }
+		IsCrossRepository   bool
+		Labels              []struct{ Name string }
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
 	pr := &PullRequest{Snapshot: *snapshotOf(repo, raw.ghPR), Title: raw.Title, Body: raw.Body, URL: raw.ghPR.URL, Author: raw.Author.Login, HeadRef: raw.HeadRefName, CrossRepository: raw.IsCrossRepository}
+	pr.AuthorIsBot = pr.Author != "" && !strings.EqualFold(pr.Author, "app/") && (raw.Author.IsBot || strings.HasSuffix(strings.ToLower(pr.Author), "[bot]"))
+	pr.BaseRef = raw.BaseRefName
+	if len(pr.Reviews) >= 100 {
+		pr.ReviewsIncomplete = true
+		pr.ReviewsGap = Gap{"snapshot.reviews", len(pr.Reviews), -1, "gh pr view returns at most 100"}
+	}
 	if raw.HeadRepository.Name != "" && raw.HeadRepositoryOwner.Login != "" {
 		pr.HeadRepo = raw.HeadRepositoryOwner.Login + "/" + raw.HeadRepository.Name
 	}
@@ -85,7 +96,7 @@ func ParsePR(repo string, data []byte) (*PullRequest, error) {
 }
 
 func (g GH) PR(ctx context.Context, repo string, number int) (*PullRequest, error) {
-	const fields = prFields + ",baseRefOid,changedFiles,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
+	const fields = prFields + ",baseRefOid,baseRefName,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
 	data, err := g.call(ctx, repo, "pr", "view", strconv.Itoa(number), "--repo", repo, "--json", fields)
 	var gap Gap
 	if err != nil {
@@ -106,7 +117,9 @@ func (g GH) PR(ctx context.Context, repo string, number int) (*PullRequest, erro
 	if pr.Number != number {
 		return nil, fmt.Errorf("PR %s returned number %d", FormatPRRef(repo, number), pr.Number)
 	}
-	pr.ReviewsIncomplete, pr.ReviewsGap = gap.Part != "", gap
+	if gap.Part != "" {
+		pr.ReviewsIncomplete, pr.ReviewsGap = true, gap
+	}
 	return pr, nil
 }
 
@@ -149,7 +162,10 @@ func AdoptionFor(pr *PullRequest) (api.AdoptRequest, error) {
 	if pr.State != PROpen {
 		return req, fmt.Errorf("%s is %s; only open PRs can be adopted", ref, strings.ToLower(string(pr.State)))
 	}
-	if pr.CrossRepository || !strings.EqualFold(pr.Repo, pr.HeadRepo) {
+	if !ValidRepo(pr.HeadRepo) {
+		return req, fmt.Errorf("%s has missing or invalid head repository for fork adoption", ref)
+	}
+	if pr.CrossRepository && strings.EqualFold(pr.Repo, pr.HeadRepo) {
 		return req, fmt.Errorf("%s comes from a fork (%s); runners cannot push to it, so Metronome does not adopt it", ref, pr.HeadRepo)
 	}
 	if pr.Author == "" {

@@ -41,8 +41,13 @@ export function subjectItem(subject: Subject | undefined, lookup: {
 }
 
 export const active = (item: Item) => !['done', 'dropped'].includes(item.status);
+export function canVetoAutoMerge(item: Item, slice: Slice, workstream: Workstream | undefined, actor?: string) {
+  return !!actor && active(item) && slice.status === 'approved' && !workstream?.archived &&
+    (actor === item.owner || actor === item.approver || !!slice.approvers?.includes(actor) || !!workstream?.owners?.includes(actor));
+}
+
 export function canAnswerAsk(ask: Ask) {
-  return ask.ask !== 'merge' && ask.ask !== 'review' && (ask.ask !== 'approve' || ask.subject.kind !== 'item');
+  return ask.ask !== 'auto_merge_hold' && ask.ask !== 'merge' && ask.ask !== 'review' && ask.ask !== 'reply' && (ask.ask !== 'approve' || ask.subject.kind !== 'item');
 }
 
 export function validRepo(repo?: string) {
@@ -135,6 +140,7 @@ export function slotHolders(full: Board, board: Board, stage: 'execute' | 'revie
   let uncounted = 0;
   let hiddenUncounted = false;
   for (const slice of full.slices) {
+    if (slice.status === 'dropped') continue;
     const column = sliceColumn(slice);
     const hidden = !shown.has(slice.id);
     if (stage === 'execute' ? slice.holds_execute : slice.holds_review) {

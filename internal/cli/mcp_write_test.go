@@ -28,14 +28,17 @@ func TestMCPWriteToolSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	confirmed := []string{"add_rule", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner",
-		"confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "finish_release", "hand_off", "merge_pr",
-		"propose_action", "remove_rule", "send_back_plan", "share_rule", "sign_off_release", "start_plan",
+	confirmed := []string{"add_collaborator", "remove_collaborator", "add_rule", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner",
+		"confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "drop_slice", "finish_release", "hand_off", "merge_pr",
+		"propose_action", "remove_rule", "revise_criteria", "send_back_plan", "share_rule", "sign_off_release", "start_plan",
 		"take_back_handoff", "unassign_runner", "unshare_rule", "withdraw_proposal"}
 	readOnly := []string{"list_proposals", "get_proposal", "list_rules"}
 	var got []string
 	for _, tool := range result.Tools {
 		got = append(got, tool.Name)
+		if strings.Contains(tool.Name, "rename") {
+			t.Errorf("repository rename exposed through MCP: %s", tool.Name)
+		}
 		if slices.Contains(readOnly, tool.Name) && (tool.Annotations == nil || !tool.Annotations.ReadOnlyHint) {
 			t.Errorf("%s is not annotated read-only", tool.Name)
 		}
@@ -58,7 +61,7 @@ func TestMCPWriteToolSurface(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	want := append([]string{"ask_human", "drop_work", "get_brief", "get_item", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}, confirmed...)
+	want := append([]string{"ask_human", "drop_work", "get_brief", "get_item", "list_collaborators", "list_work", "my_inbox", "next_work", "propose_plan", "renew", "report", "submit_work"}, confirmed...)
 	want = append(want, readOnly...)
 	slices.Sort(want)
 	if !slices.Equal(got, want) || peer.close() != 0 {
@@ -110,9 +113,14 @@ func TestMCPWriteStartupRefusals(t *testing.T) {
 
 func newWriteEnv(t *testing.T) (*env, *flow.Engine) {
 	t.Helper()
+	return newWriteEnvAt(t, nil)
+}
+
+func newWriteEnvAt(t *testing.T, now func() time.Time) (*env, *flow.Engine) {
+	t.Helper()
 	config := flow.DefaultConfig()
 	config.Operators = []string{"operator"}
-	engine, err := flow.NewEngine(t.Context(), config, store.NewMemory(), nil)
+	engine, err := flow.NewEngine(t.Context(), config, store.NewMemory(), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,11 +394,16 @@ func TestMCPHandoffAndPlanStartPostReadRaces(t *testing.T) {
 
 func writeFixture(t *testing.T, tool string) writeScenario {
 	t.Helper()
-	e, eng := newWriteEnv(t)
+	var offset atomic.Int64
+	e, eng := newWriteEnvAt(t, func() time.Time { return time.Now().Add(time.Duration(offset.Load())) })
 	ctx := t.Context()
 	check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
 	scenario := writeScenario{env: e, engine: eng}
-	if tool == "review" {
+	if tool == "drop_slice" {
+		e, eng := sliceDropEnv(t)
+		return writeScenario{env: e, engine: eng, args: map[string]any{"slice_id": "I1.1"}}
+	}
+	if tool == "review" || tool == "reply" {
 		e.approvedItem(flow.BacklogItem{Ref: "ACME-1", Title: "Export", Owner: "pat"},
 			[]flow.SliceSpec{{Title: "Export", Repo: "acme/app", Approvers: []string{"rev"}}})
 		e.ok("runner", "next", "--runner", "runner")
@@ -399,6 +412,22 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 		check(eng.SetReviewSettings(ctx, "operator", "review-settings", "default", flow.PartialReviewSettings{RequiredAIReviewers: &req.Reviewers}))
 		check(eng.PROpened(ctx, "github", "pr-opened", req.SliceID, req.Repo, req.Number, req.HeadSHA))
 		check(eng.ChecksCompleted(ctx, "github", "checks", req.SliceID, req.HeadSHA, true))
+		if tool == "reply" {
+			target := flow.ReviewHoldTarget{SliceID: req.SliceID, Repo: req.Repo, Number: req.Number, Head: req.HeadSHA}
+			check(eng.RecordReviewHold(ctx, "github", "hold", flow.RecordReviewHoldRequest{ReviewHoldTarget: target,
+				ActivityHead: req.HeadSHA, Kind: flow.ReviewHoldThreads, Reason: flow.ReviewThreadsReason,
+				Threads: []flow.HeldThread{{ID: "T1", URL: "https://example.com/acme/app/pull/7#first"}, {ID: "T2", URL: "https://example.com/acme/app/pull/7#second"}}}))
+			offset.Add(int64(30 * time.Minute))
+			target.Gen++
+			ask := flow.HoldAskRequest{ReviewHoldTarget: target}
+			check(eng.HoldAskNeeded(ctx, "github", ask.RequestID(), ask))
+			flags := e.board().Flags
+			if len(flags) != 1 || flags[0].Ask != flow.AskReply {
+				t.Fatal(flags)
+			}
+			scenario.target = flags[0].ID
+			return scenario
+		}
 		check(eng.ReadyForReview(ctx, "github", "ready-for-review", req.SliceID))
 		key := flow.HumanReviewRaiseID(req.SliceID, req.Repo, req.Number, req.HeadSHA, req.Reviewers, req.AfterAskID)
 		check(eng.HumanReviewNeeded(ctx, "github", key, req))
@@ -413,7 +442,7 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 		scenario.fake = setupFakeMergeGH(t)
 		flag := seedMergeAsk(t, e)
 		scenario.target, scenario.args = flag.ID, map[string]any{"ask_id": flag.ID}
-		scenario.msg = fmt.Sprintf("Merge acme/app#7 (ask %s)?\nTitle: \"Export records\"\nBase: \"trunk\"\nHead: %s\nMethod: merge", flag.ID, mcpMergeHead)
+		scenario.msg = fmt.Sprintf("Merge acme/app#7 (ask %s)?\nTitle: \"Export records\"\nBase: \"trunk\"\nHead: %s\nMethod: merge\nCurrent criteria: []\nCriteria revision: raised 0, current 0; out of date: false", flag.ID, mcpMergeHead)
 		return scenario
 	}
 	if tool == "sign_off_release" {
@@ -422,7 +451,7 @@ func writeFixture(t *testing.T, tool string) writeScenario {
 		e.ok("releaser", "release", "report", "--run", "R2", "--outcome", "released", "--summary", "Verified", "--evidence", "https://example.com/releases/42")
 		item := e.board().Items[0]
 		scenario.target, scenario.args, scenario.event = item.ReleaseSignoff, map[string]any{"ask_id": item.ReleaseSignoff}, flow.EvFlagResolved
-		scenario.msg = fmt.Sprintf("Sign off release for \"Export\" (I1), ask %s?\nOutcome: \"released\"\nSummary: \"Verified\"\nEvidence: \"https://example.com/releases/42\"", item.ReleaseSignoff)
+		scenario.msg = fmt.Sprintf("Sign off release for \"Export\" (I1), ask %s?\nOutcome: \"released\"\nSummary: \"Verified\"\nEvidence: \"https://example.com/releases/42\"\nCriteria revision 0: [\"Records exported\"]", item.ReleaseSignoff)
 		return scenario
 	}
 	check(eng.SyncBacklog(ctx, "pat", "", "", []flow.BacklogItem{
@@ -530,7 +559,7 @@ func assertToolError(t *testing.T, result *mcp.CallToolResult, err error, code s
 func assertNoWrite(t *testing.T, scenario writeScenario, after int64) {
 	t.Helper()
 	for _, event := range scenario.engine.EventsAfter(after, 0) {
-		if event.Type == flow.EvPlanApproved || event.Type == flow.EvPlanSentBack || event.Type == flow.EvPlanDeclined || event.Type == flow.EvFlagResolved {
+		if event.Type == flow.EvSliceDropped || event.Type == flow.EvPlanApproved || event.Type == flow.EvPlanSentBack || event.Type == flow.EvPlanDeclined || event.Type == flow.EvFlagResolved {
 			t.Fatalf("unexpected event %s: %s", event.Type, event.Data)
 		}
 	}
@@ -1318,6 +1347,7 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 	for _, version := range []string{"2025-11-25", ""} {
 		for _, test := range []struct{ kind, tool, actor, reason string }{
 			{"review", "answer_ask", "pat", "review the PR on GitHub — it closes by itself"},
+			{"reply", "answer_ask", "pat", flow.ReplyAskRefusal("/metronome fix")},
 			{"approve_plan", "answer_ask", "pat", "use approve_plan or send_back_plan"},
 			{"merge_pr", "answer_ask", "pat", "use merge_pr"},
 			{"sign_off_release", "answer_ask", "pat", "use sign_off_release"},
@@ -1364,6 +1394,27 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 				assertNoWrite(t, scenario, before)
 			})
 		}
+	}
+}
+
+func TestReplyAskInboxAndCLIAnswer(t *testing.T) {
+	scenario := writeFixture(t, "reply")
+	env := scenario.env
+	inbox := env.ok("pat", "inbox", "pat")
+	for _, text := range []string{scenario.target, "reply", "https://example.com/acme/app/pull/7#first", "https://example.com/acme/app/pull/7#second"} {
+		if !strings.Contains(inbox, text) {
+			t.Fatal(inbox)
+		}
+	}
+	before := scenario.engine.LastSeq()
+	if output, code := env.run("pat", "answer", scenario.target, "done"); code != 1 || !strings.Contains(output, flow.ReplyAskRefusal("/metronome fix")) || scenario.engine.LastSeq() != before {
+		t.Fatal(output, code)
+	}
+	if output := env.ok("operator", "workstream", "set", "default", "--hold-ask-after", "0"); !strings.Contains(output, `"answer":"hold asks turned off"`) {
+		t.Fatal(output)
+	}
+	if inbox := env.ok("pat", "inbox", "pat"); strings.Contains(inbox, scenario.target) || strings.Contains(inbox, "https://example.com/") {
+		t.Fatal(inbox)
 	}
 }
 
@@ -1423,7 +1474,7 @@ func assertConfirmedWrite(t *testing.T, scenario writeScenario, kind string, aft
 }
 
 func TestMCPInvalidConfirmation(t *testing.T) {
-	for _, tool := range []string{"answer_ask", "merge_pr"} {
+	for _, tool := range []string{"answer_ask", "merge_pr", "drop_slice"} {
 		for _, test := range []string{"missing", "false", "string", "unknown", "no state", "reused", "changed args"} {
 			t.Run(tool+"/"+test, func(t *testing.T) {
 				scenario := writeFixture(t, tool)
@@ -1459,6 +1510,10 @@ func TestMCPInvalidConfirmation(t *testing.T) {
 				case "changed args":
 					changed := maps.Clone(scenario.args)
 					changed["ask_id"] = "different"
+					if tool == "drop_slice" {
+						delete(changed, "ask_id")
+						changed["slice_id"] = "different"
+					}
 					params.Arguments = changed
 				}
 				result, err := peer.session.CallTool(t.Context(), params)
@@ -1562,4 +1617,63 @@ func TestMCPInbox(t *testing.T) {
 			t.Fatal("inbox actor was not path-escaped")
 		}
 	})
+}
+
+func (s writeScenario) advanceBoard(t *testing.T) {
+	t.Helper()
+	before := s.engine.LastSeq()
+	result, err := s.engine.CreateWorkstream(t.Context(), "operator", "", fmt.Sprintf("advance-board-%d", before), flow.PartialLimits{})
+	mustWrite(t, result, err)
+	if s.engine.LastSeq() == before {
+		t.Fatal("board did not advance")
+	}
+}
+
+func TestMCPAutoMergeHoldIsInformational(t *testing.T) {
+	scenario := writeFixture(t, "review")
+	scenario.engine.View(func(s *flow.State) { s.Flags[scenario.target].Ask = flow.AskAutoMergeHold })
+	scenario.advanceBoard(t)
+	peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: acceptMCP}, mcpArgs("pat", "--write")...)
+	var output struct {
+		Asks []struct {
+			ID   string
+			Tool string
+		}
+	}
+	peer.ok("my_inbox", nil, &output)
+	if len(output.Asks) != 1 || output.Asks[0].Tool != "" {
+		t.Fatal(output)
+	}
+	before := scenario.engine.LastSeq()
+	peer.fails("answer_ask", map[string]any{"ask_id": scenario.target, "answer": "yes"}, "merge veto")
+	if before != scenario.engine.LastSeq() {
+		t.Fatal("answering a hold changed state")
+	}
+	if code := peer.close(); code != 0 {
+		t.Fatal(code, peer.stderr.String())
+	}
+}
+
+func TestMCPDropPlanListsAutoMergeHold(t *testing.T) {
+	scenario := writeFixture(t, "review")
+	scenario.engine.View(func(s *flow.State) {
+		s.Flags[scenario.target].Ask = flow.AskAutoMergeHold
+		s.Items["I1"].Status = flow.ItemPlanning
+	})
+	scenario.advanceBoard(t)
+	seen := false
+	peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		seen = true
+		if !strings.Contains(req.Params.Message, "Ask to close: "+scenario.target+" (auto_merge_hold, slice/I1.1") {
+			t.Error(req.Params.Message)
+		}
+		return &mcp.ElicitResult{Action: "cancel"}, nil
+	}}, mcpArgs("pat", "--write")...)
+	peer.ok("drop_plan", map[string]any{"item_id": "I1"}, nil)
+	if !seen {
+		t.Fatal("missing confirmation")
+	}
+	if code := peer.close(); code != 0 {
+		t.Fatal(code, peer.stderr.String())
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -43,10 +44,15 @@ func connectorArg(args []string, prefix string) string {
 }
 
 type connectorRound struct {
-	Target   string
-	Kind     string
-	Snapshot []flow.Item
-	Batch    []flow.Transition
+	Target    string
+	Kind      string
+	Snapshot  []flow.Item
+	Batch     []flow.Transition
+	Args      []string
+	Board     string
+	HasBoard  bool
+	Config    string
+	HasConfig bool
 }
 
 func pairedMetronome(args []string) (int, error) {
@@ -76,18 +82,24 @@ func pairedMetronome(args []string) (int, error) {
 			return 0, err
 		}
 		defer lock.Close()
-		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		if err := tryLockShared(lock); err != nil {
 			return 0, appendConnectorLog("overlap", round.Target)
 		}
 	}
 	deps := cli.Deps{}
 	if args[1] == "publish" {
+		round.Args = args
+		round.Board, round.HasBoard = os.LookupEnv("METRONOME_BOARD_URL")
+		round.Config, round.HasConfig = os.LookupEnv("METRONOME_PUBLISHER_CONFIG")
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			return 0, err
 		}
 		deps.Stdin = bytes.NewReader(data)
 		for encoded := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
+			if len(encoded) == 0 {
+				continue
+			}
 			var record flow.Transition
 			if err := json.Unmarshal(encoded, &record); err != nil {
 				return 0, err
@@ -228,7 +240,7 @@ func fakePairedGitHub(args []string) (int, error) {
 				return 0, err
 			}
 			defer lock.Close()
-			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			if err := tryLockExclusive(lock); err != nil {
 				return 0, err
 			}
 			signal.Ignore(syscall.SIGTERM)
@@ -259,10 +271,13 @@ func fakePairedGitHub(args []string) (int, error) {
 }
 
 type fakeAzureItem struct {
-	ID     int            `json:"id"`
-	Rev    int            `json:"rev"`
-	Fields map[string]any `json:"fields"`
+	ID        int            `json:"id"`
+	Rev       int            `json:"rev"`
+	Fields    map[string]any `json:"fields"`
+	Relations []any          `json:"relations,omitempty"`
 }
+
+var fakeTagLiteral = regexp.MustCompile(`\[System.Tags\] CONTAINS '((?:''|[^'])*)'`)
 
 func fakePairedADO(args []string) (int, error) {
 	if !slices.Contains(args, "https://dev.azure.com/example") || !slices.Contains(args, "project=Team") {
@@ -297,7 +312,31 @@ func fakePairedADO(args []string) (int, error) {
 		fmt.Fprintln(os.Stdout, `{"isFolder":false,"wiql":"SELECT [System.Id] FROM WorkItems"}`)
 		return 0, nil
 	case "wiql":
+		var body struct{ Query string }
+		if err := request(&body); err != nil {
+			return 0, err
+		}
+		if literals := fakeTagLiteral.FindAllStringSubmatch(body.Query, -1); len(literals) > 0 {
+			ids := []map[string]int{}
+			files, _ := filepath.Glob(filepath.Join(dir, "azure-*.json"))
+			for _, file := range files {
+				var id int
+				if _, err := fmt.Sscanf(filepath.Base(file), "azure-%d.json", &id); err != nil || id < 100 {
+					continue
+				}
+				tags, _ := item(id).Fields["System.Tags"].(string)
+				if slices.ContainsFunc(literals, func(literal []string) bool {
+					return strings.Contains(strings.ToLower(tags), strings.ToLower(strings.ReplaceAll(literal[1], "''", "'")))
+				}) {
+					ids = append(ids, map[string]int{"id": id})
+				}
+			}
+			return 0, json.NewEncoder(os.Stdout).Encode(map[string]any{"queryResultType": "workItem", "workItems": ids})
+		}
 		fmt.Fprintln(os.Stdout, `{"queryResultType":"workItem","workItems":[{"id":10},{"id":11},{"id":12}]}`)
+		return 0, nil
+	case "workitemtypefields":
+		fmt.Fprintln(os.Stdout, `{"value":[]}`)
 		return 0, nil
 	case "workitemsbatch":
 		var batch struct{ IDs []int }
@@ -315,6 +354,8 @@ func fakePairedADO(args []string) (int, error) {
 			fmt.Fprintln(os.Stdout, `{"name":"Feature","states":[{"name":"New"},{"name":"In Progress"},{"name":"Done"}]}`)
 		case "Product Backlog Item":
 			fmt.Fprintln(os.Stdout, `{"name":"Product Backlog Item","states":[{"name":"New"},{"name":"Committed"},{"name":"Done"}],"transitions":{"New":[{"to":"Committed"}]}}`)
+		case "Task":
+			fmt.Fprintln(os.Stdout, `{"name":"Task","states":[{"name":"New"},{"name":"In Progress"},{"name":"Done"}]}`)
 		default:
 			return 0, fmt.Errorf("unexpected metadata request")
 		}
@@ -322,12 +363,58 @@ func fakePairedADO(args []string) (int, error) {
 	case "workitems":
 		var id int
 		fmt.Sscanf(connectorArg(args, "id="), "%d", &id)
+		method := args[slices.Index(args, "--http-method")+1]
+		if method == "GET" {
+			if !fileExists(statePath(id)) {
+				return 1, nil
+			}
+			return 0, json.NewEncoder(os.Stdout).Encode(item(id))
+		}
 		var patch []struct {
 			Path, Op string
 			Value    any
 		}
 		if err := request(&patch); err != nil {
 			return 0, err
+		}
+		save := func(updated fakeAzureItem) (int, error) {
+			data, err := json.Marshal(updated)
+			if err != nil {
+				return 0, err
+			}
+			temp := statePath(updated.ID) + ".tmp"
+			if err := os.WriteFile(temp, data, 0600); err != nil {
+				return 0, err
+			}
+			if err := os.Rename(temp, statePath(updated.ID)); err != nil {
+				return 0, err
+			}
+			return 0, json.NewEncoder(os.Stdout).Encode(updated)
+		}
+		relations := func(updated *fakeAzureItem) {
+			for _, change := range patch {
+				if change.Path == "/relations/-" {
+					updated.Relations = append(updated.Relations, change.Value)
+				} else if index, ok := strings.CutPrefix(change.Path, "/relations/"); ok && change.Op == "remove" {
+					var n int
+					fmt.Sscanf(index, "%d", &n)
+					updated.Relations = slices.Delete(updated.Relations, n, n+1)
+				}
+			}
+		}
+		if method == "POST" {
+			files, _ := filepath.Glob(filepath.Join(dir, "azure-1??.json"))
+			created := fakeAzureItem{ID: 101 + len(files), Rev: 1, Fields: map[string]any{"System.TeamProject": "Team", "System.WorkItemType": connectorArg(args, "type=$"), "System.State": "New"}}
+			for _, change := range patch {
+				if key, ok := strings.CutPrefix(change.Path, "/fields/"); ok {
+					created.Fields[key] = change.Value
+				}
+			}
+			relations(&created)
+			if err := appendConnectorLog("creates", created); err != nil {
+				return 0, err
+			}
+			return save(created)
 		}
 		if err := appendConnectorLog("patches", struct {
 			ID    int
@@ -363,19 +450,9 @@ func fakePairedADO(args []string) (int, error) {
 				}
 			}
 		}
+		relations(&updated)
 		updated.Rev++
-		data, err := json.Marshal(updated)
-		if err != nil {
-			return 0, err
-		}
-		temp := statePath(id) + ".tmp"
-		if err := os.WriteFile(temp, data, 0600); err != nil {
-			return 0, err
-		}
-		if err := os.Rename(temp, statePath(id)); err != nil {
-			return 0, err
-		}
-		return 0, json.NewEncoder(os.Stdout).Encode(updated)
+		return save(updated)
 	}
 	return 0, fmt.Errorf("unexpected az call: %v", args)
 }
@@ -810,7 +887,7 @@ func TestServePairedSources(t *testing.T) {
 		t.Fatal("a publisher wrote to a foreign item")
 	}
 	write("writer-lock", "", 0600)
-	if err := syscall.Mkfifo(filepath.Join(dir, "writer-fifo"), 0600); err != nil {
+	if err := makeTestFifo(filepath.Join(dir, "writer-fifo")); err != nil {
 		t.Fatal(err)
 	}
 	write("include-four", "", 0600)

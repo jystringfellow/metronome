@@ -34,12 +34,115 @@ func newHarness(t *testing.T, tweak func(*flow.Config)) *harness {
 	t.Helper()
 	cfg := flow.DefaultConfig()
 	cfg.Operators = []string{"operator"}
+	cfg.CriteriaSyncActor = "github"
 	if tweak != nil {
 		tweak(&cfg)
 	}
 	h := &harness{t: t, clock: newClock(), store: store.NewMemory(), cfg: cfg}
 	h.eng = h.reload()
 	return h
+}
+
+func TestClaimPinsPushRepository(t *testing.T) {
+	for _, fork := range []string{"", "example/app"} {
+		for _, reworkFork := range []string{"", "team/app"} {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			if h.slice("I1.1").PushRepo != "" {
+				t.Fatal("slice pinned before claim")
+			}
+			if fork != "" {
+				h.cfg.Forks = map[string]string{"acme/app": fork}
+			}
+			h.eng = h.reload()
+			claim := h.claim("runner")
+			want := fork
+			if want == "" {
+				want = "acme/app"
+			}
+			if got := h.slice(claim.SliceID).PushRepo; got != want {
+				t.Fatalf("push repo = %q; want %q", got, want)
+			}
+			for _, event := range h.eng.EventsAfter(0, 100) {
+				if event.Type == flow.EvSliceClaimed {
+					var payload map[string]any
+					if err := json.Unmarshal(event.Data, &payload); err != nil || payload["push_repo"] != want {
+						t.Fatal(payload, err)
+					}
+				}
+			}
+			h.cfg.Forks = nil
+			h.eng = h.reload()
+			if h.slice(claim.SliceID).PushRepo != want {
+				t.Fatal("pin lost without config")
+			}
+			h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "topic"))
+			h.ok(h.eng.PROpened(ctx(), "github", "", claim.SliceID, "acme/app", 7, "abc"))
+			h.ok(h.eng.ChecksCompleted(ctx(), "github", "", claim.SliceID, "abc", false))
+			h.cfg.Forks = nil
+			if reworkFork != "" {
+				h.cfg.Forks = map[string]string{"acme/app": reworkFork}
+			}
+			h.eng = h.reload()
+			if got := h.slice(claim.SliceID).PushRepo; got != want {
+				t.Fatalf("replayed push repo = %q; want %q", got, want)
+			}
+			next := h.claim("runner")
+			if got := h.slice(next.SliceID).PushRepo; got != want {
+				t.Fatalf("rework push repo = %q; want %q", got, want)
+			}
+			for _, event := range h.eng.EventsAfter(0, 100) {
+				if event.Type == flow.EvSliceClaimed {
+					var payload map[string]any
+					if err := json.Unmarshal(event.Data, &payload); err != nil || payload["push_repo"] != want {
+						t.Fatal(payload, err)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestHistoricalPushRepoReplay(t *testing.T) {
+	for _, adopted := range []bool{false, true} {
+		h := newHarness(t, nil)
+		if adopted {
+			h.ok(h.eng.AdoptPR(ctx(), "github", "", adoption()))
+		} else {
+			h.backlog(1)
+			h.approvedItem("I1", 1)
+			h.claim("runner")
+		}
+		events, err := h.store.Load(ctx())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, event := range events {
+			if event.Type != flow.EvSliceClaimed && event.Type != flow.EvPRAdopted {
+				continue
+			}
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(event.Data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			delete(payload, "push_repo")
+			delete(payload, "head_repo")
+			events[index].Data, err = json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.store = store.NewMemory()
+		if _, err := h.store.Append(ctx(), events); err != nil {
+			t.Fatal(err)
+		}
+		h.cfg.Forks = map[string]string{"acme/app": "example/app"}
+		h.eng = h.reload()
+		if got := h.slice("I1.1").PushRepo; got != "acme/app" {
+			t.Fatal(got)
+		}
+	}
 }
 
 func (h *harness) reload() *flow.Engine {
@@ -952,7 +1055,7 @@ func TestAWithdrawalRestoresReviewEvenOverTheLimit(t *testing.T) {
 	h.wantSlots(2, 0)
 }
 
-func TestTheSameHeadOnAnApprovedSliceIsRefusedAndChangesNothing(t *testing.T) {
+func TestTheSamePRAndHeadOnAnApprovedSliceIsRefusedAndChangesNothing(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
 	h.approvedItem("I1", 1)
@@ -960,12 +1063,10 @@ func TestTheSameHeadOnAnApprovedSliceIsRefusedAndChangesNothing(t *testing.T) {
 	before, usage := h.slice(id), h.usage()
 	pr := *before.PR
 	before.PR = &pr
-	for _, number := range []int{10, 11} {
-		res, err := h.eng.PROpened(ctx(), "github", "", id, "acme/app", number, pr.HeadSHA)
-		wantCode(t, err, flow.CodeConflict)
-		if len(res.Events) != 0 || !reflect.DeepEqual(h.slice(id), before) || !reflect.DeepEqual(h.usage(), usage) {
-			t.Fatalf("same head changed approval or slots: %+v", res)
-		}
+	res, err := h.eng.PROpened(ctx(), "github", "", id, pr.Repo, pr.Number, pr.HeadSHA)
+	wantCode(t, err, flow.CodeConflict)
+	if len(res.Events) != 0 || !reflect.DeepEqual(h.slice(id), before) || !reflect.DeepEqual(h.usage(), usage) {
+		t.Fatalf("same PR and head changed approval or slots: %+v", res)
 	}
 }
 
@@ -1622,6 +1723,8 @@ func TestMergeAskReplayAndOwnerFallback(t *testing.T) {
 		h.ok(h.eng.MergeReadiness(ctx(), "github", id, "I1.1", "acme/app", 7, "aaa", link, value, "PR closed without merging"))
 	}
 	ready("open-first", "", true)
+	firstAsk := h.eng.SlackAsks()[0]
+	h.ok(h.eng.RecordSlackAskMessage(ctx(), flow.SlackAskMessage{SlackAskSpan: firstAsk.SlackAskSpan, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.1"}}))
 	h.eng.View(func(s *flow.State) {
 		ask := s.SliceView("I1.1").MergeAsk
 		if s.Items["I1"].Approver != "" || ask == nil || ask.Owner != "pat" || !strings.Contains(ask.Question, "https://git.example.com/acme/app/pull/7") {
@@ -1629,8 +1732,18 @@ func TestMergeAskReplayAndOwnerFallback(t *testing.T) {
 		}
 	})
 	ready("close-first", "", false)
+	if view, ok := h.eng.SlackAsk(firstAsk.SlackAskSpan); !ok || view.Resolution != "Closed: PR closed" || view.Resolver != "" {
+		t.Fatal(view)
+	}
 	link := "https://acme.ghe.com/ACME/App/pull/7"
 	ready("open-second", link, true)
+	var secondAsk flow.SlackAsk
+	for _, view := range h.eng.SlackAsks() {
+		if view.Op == flow.SlackAskPost && view.Ask == flow.AskMerge {
+			secondAsk = view
+		}
+	}
+	h.ok(h.eng.RecordSlackAskMessage(ctx(), flow.SlackAskMessage{SlackAskSpan: secondAsk.SlackAskSpan, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.2"}}))
 	h.eng.View(func(s *flow.State) {
 		if ask := s.SliceView("I1.1").MergeAsk; ask == nil || !strings.HasSuffix(ask.Question, " "+link) {
 			t.Fatalf("PR URL missing: %+v", ask)
@@ -1641,6 +1754,9 @@ func TestMergeAskReplayAndOwnerFallback(t *testing.T) {
 	var flagsBefore, flagsAfter map[string]*flow.Flag
 	h.eng.View(func(s *flow.State) { before, flagsBefore = s.SliceView("I1.1"), s.Flags })
 	h.eng = h.reload()
+	if view, ok := h.eng.SlackAsk(secondAsk.SlackAskSpan); !ok || view.Resolution != "Closed: PR merged" || view.Resolver != "" {
+		t.Fatal(view)
+	}
 	h.eng.View(func(s *flow.State) { after, flagsAfter = s.SliceView("I1.1"), s.Flags })
 	if before.Status != flow.SliceMerged || before.MergeAsk != nil || len(flagsBefore) != 2 ||
 		!reflect.DeepEqual(before, after) || !reflect.DeepEqual(flagsBefore, flagsAfter) {

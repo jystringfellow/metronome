@@ -14,12 +14,21 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+type CollaboratorsResponse struct {
+	Collaborators []string `json:"collaborators"`
+}
+
 type OwnersResponse struct {
 	Owners []string `json:"owners"`
 }
 
 type MembersResponse struct {
 	Members []flow.MemberView `json:"members"`
+}
+
+type RepoRenameRequest struct {
+	From string `json:"from"`
+	To   string `json:"to"`
 }
 
 type OwnerRequest struct {
@@ -129,6 +138,15 @@ func registerLoopRoutes[S, P any](mux *routeMux, kind string,
 
 func (s *server) registerManagement(mux *routeMux) {
 	eng := s.eng
+	mux.HandleFunc("POST /v1/repos/rename", managementCommand(func(r *http.Request, c call, req RepoRenameRequest) (flow.Result, error) {
+		return eng.RenameRepo(r.Context(), c.actor, c.requestID, req.From, req.To)
+	}))
+	for action, fn := range map[string]func(context.Context, string, string, string) (flow.Result, error){"archive": eng.ArchiveWorkstream, "unarchive": eng.UnarchiveWorkstream} {
+		mux.HandleFunc("POST /v1/workstreams/{name}/"+action, managementCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"))
+		}))
+	}
+	mux.HandleFunc("POST /v1/workstreams/{name}/sources/{loop}/adopt", s.adoptSource)
 	const owners = "/v1/workstreams/{name}/owners"
 	mux.HandleFunc("GET "+owners, managementRead(eng, func(ws *flow.Workstream) OwnersResponse {
 		return OwnersResponse{Owners: append([]string{}, ws.Owners...)}
@@ -155,6 +173,24 @@ func (s *server) registerManagement(mux *routeMux) {
 		"add": eng.AddMember, "remove": eng.RemoveMember,
 	} {
 		mux.HandleFunc("POST "+members+"/"+action, managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
+		}))
+	}
+	const collaborators = "/v1/workstreams/{name}/collaborators"
+	mux.HandleFunc("GET "+collaborators, func(w http.ResponseWriter, r *http.Request) {
+		eng.View(func(st *flow.State) {
+			name := r.PathValue("name")
+			if st.Workstreams[name] == nil {
+				writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"})
+				return
+			}
+			writeJSON(w, http.StatusOK, CollaboratorsResponse{Collaborators: st.ActiveCollaborators(eng.Config(), name)})
+		})
+	})
+	for action, fn := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
+		"add": eng.AddCollaborator, "remove": eng.RemoveCollaborator,
+	} {
+		mux.HandleFunc("POST "+collaborators+"/"+action, managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
 		}))
 	}

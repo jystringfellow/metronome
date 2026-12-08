@@ -16,10 +16,12 @@ import (
 )
 
 type Issue struct {
-	Number            int
-	Title, Body       string
-	Assignees, Labels []string
-	CreatedAt         time.Time
+	Number             int
+	Comments           int
+	CommentClaims      []CommentClaim
+	Title, Body, State string
+	Assignees, Labels  []string
+	CreatedAt          time.Time
 }
 
 type Project struct {
@@ -37,6 +39,7 @@ func ParseProject(value string) (Project, error) {
 }
 
 type IssueSource interface {
+	CommentClaims(ctx context.Context, repo string, number int) ([]CommentClaim, error)
 	LinkedPRs(ctx context.Context, repo, label string) (map[int][]string, error)
 	Login(ctx context.Context, repoOwner string) (string, error)
 	OpenIssues(ctx context.Context, repo, label string) ([]Issue, error)
@@ -182,12 +185,13 @@ func ParseIssues(data []byte) ([]Issue, error) {
 	issues := []Issue{}
 	for page := 0; ; page++ {
 		var entries []struct {
-			Number      int
-			Title, Body string
-			CreatedAt   time.Time `json:"created_at"`
-			Assignees   []struct{ Login string }
-			Labels      []struct{ Name string }
-			PullRequest *json.RawMessage `json:"pull_request"`
+			Number             int
+			Comments           int
+			Title, Body, State string
+			CreatedAt          time.Time `json:"created_at"`
+			Assignees          []struct{ Login string }
+			Labels             []struct{ Name string }
+			PullRequest        *json.RawMessage `json:"pull_request"`
 		}
 		err := dec.Decode(&entries)
 		if err == io.EOF && page > 0 {
@@ -203,7 +207,7 @@ func ParseIssues(data []byte) ([]Issue, error) {
 			if entry.PullRequest != nil {
 				continue
 			}
-			issue := Issue{Number: entry.Number, Title: entry.Title, Body: entry.Body, CreatedAt: entry.CreatedAt}
+			issue := Issue{Number: entry.Number, Comments: entry.Comments, Title: entry.Title, Body: entry.Body, State: entry.State, CreatedAt: entry.CreatedAt}
 			for _, assignee := range entry.Assignees {
 				issue.Assignees = append(issue.Assignees, assignee.Login)
 			}

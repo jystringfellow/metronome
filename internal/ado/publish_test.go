@@ -456,13 +456,34 @@ func TestADOPublishDropped(t *testing.T) {
 		batch(fixtureItem(3, "acme", "Committed", "pat@example.com", "export; "+claimTag+"; metronome:claimed:laptop-b", "")),
 		azExchange{body: `[{"op":"test","path":"/rev","value":3},{"op":"add","path":"/fields/System.Tags","value":"export; metronome:claimed:laptop-b"},{"op":"add","path":"/fields/System.AssignedTo","value":""}]`, response: fixtureItem(4, "acme", "Committed", "", "export; metronome:claimed:laptop-b", "")},
 	)
-	out, notes, err := publishRound(t, az, options, input)
+	out, notes, err := publishRound(t, az, options, strings.Replace(input, `"item_id"`, `"slice_id":"I1.1","item_id"`, 1)+input)
 	if err != nil || notes != "" || out != "released AB#12\n" {
 		t.Fatal(out, notes, err)
 	}
 	state, err := loadPublishState(options.StateFile)
-	if err != nil || state.Seq != 3 || len(state.Items) != 0 {
+	if err != nil || state.Seq != 3 || len(state.Completed) != 2 || len(state.Items) != 0 {
 		t.Fatal(state, err)
+	}
+}
+
+func TestADOPublishSliceDrop(t *testing.T) {
+	options := publishOptions(t, `{"items":{"AB#12":{"state":"Committed","assigned":"pat@example.com","adopted_seq":1,"linked":["acme/app#7"]}}}`)
+	options.Mapping["dropped"] = "Removed"
+	options.Mapping["slice_dropped"] = "Removed"
+	before, err := loadPublishState(options.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"dropped", "slice_dropped"} {
+		input := fmt.Sprintf(`{"seq":3,"adopted_seq":5,"item_id":"I1","slice_id":"I1.1","ref":"AB#12","transition":%q,"pr":{"repo":"acme/app","number":7}}`, kind)
+		out, notes, err := publishRound(t, fakePublishAZ(t), options, input+"\n"+input)
+		if err != nil || out != "" || notes != "" {
+			t.Fatal(out, notes, err)
+		}
+	}
+	got, err := loadPublishState(options.StateFile)
+	if err != nil || got.Seq != 3 || len(got.Completed) != 2 || !reflect.DeepEqual(got.Items, before.Items) {
+		t.Fatal(got, err)
 	}
 }
 
@@ -549,5 +570,55 @@ func TestADOPublishSkipsAndFailures(t *testing.T) {
 	_, notes, err = publishRound(t, fakePublishAZ(t, failure), options, claimRecord)
 	if err == nil || strings.Contains(err.Error(), "pat-token-example") || !strings.Contains(notes, "not persisted") {
 		t.Fatal(notes, err)
+	}
+}
+
+func TestADOParentPatchConflictRetriesRound(t *testing.T) {
+	for _, status := range []int{409, 412} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			options := publishOptions(t, `{"items":{}}`)
+			options.Mapping["claimed"] = "Invalid"
+			reads, metadata, patches := 0, 0, 0
+			az := AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				switch args[7] {
+				case "workitemtypes":
+					metadata++
+					return []byte(featureMetadata), nil
+				case "workitemsbatch":
+					reads++
+					return []byte(`{"count":1,"value":[` + typedFixtureItem(12, reads+2, "New", "export", "Feature") + `]}`), nil
+				case "workitems":
+					patches++
+					data, err := os.ReadFile(args[slices.Index(args, "--in-file")+1])
+					if err != nil {
+						t.Fatal(err)
+					}
+					var ops []patchOp
+					if err := json.Unmarshal(data, &ops); err != nil {
+						t.Fatal(err)
+					}
+					if len(ops) != 4 || ops[0].Path != "/rev" || ops[0].Value != float64(reads+2) || ops[3].Path != "/fields/System.State" || ops[3].Value != "Invalid" {
+						t.Fatal("missing original State or fresh revision", string(data))
+					}
+					if patches == 1 {
+						return nil, &exec.ExitError{Stderr: []byte(fmt.Sprintf("HTTP %d stderr-sentinel", status))}
+					}
+					return []byte(fixtureItem(reads+3, "acme", "Invalid", options.Assignee, "export; "+claimTag, "")), nil
+				default:
+					t.Fatal("unexpected probe", args)
+					return nil, nil
+				}
+			}}
+			out, notes, err := publishRound(t, az, options, claimRecord)
+			state, loadErr := loadPublishState(options.StateFile)
+			if err == nil || !strings.Contains(err.Error(), "the round will be retried") || strings.Contains(err.Error(), "sentinel") || loadErr != nil || reads != 1 || metadata != 0 || patches != 1 || state.Seq != 0 || len(state.Items) != 0 || len(state.Completed) != 0 || out != "" || notes != "" {
+				t.Fatal(err, loadErr, reads, metadata, patches, state, out, notes)
+			}
+			out, notes, err = publishRound(t, az, options, claimRecord)
+			state, loadErr = loadPublishState(options.StateFile)
+			if err != nil || loadErr != nil || reads != 2 || metadata != 0 || patches != 2 || !state.completed(flow.Transition{Seq: 1, ItemID: "I3", SliceID: "I3.1", Transition: "claimed"}) || state.Items["AB#12"].State != "Invalid" || !strings.Contains(out, "set AB#12 Invalid") || notes != "" {
+				t.Fatal(err, loadErr, reads, metadata, patches, state, out, notes)
+			}
+		})
 	}
 }

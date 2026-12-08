@@ -54,6 +54,86 @@ type storedLoops struct {
 	health   *supervise.Health
 	current  map[string]int64
 	tokens   map[string]string
+	boardURL string
+}
+
+func (s *storedLoops) resolveSource(ws string, source flow.StoredSource, publisher bool) (instance.ResolvedSource, instance.RegisteredCommand, string, error) {
+	spec := source.SourceSpec
+	resolved, err := s.registry.ResolveSource(ws, spec.Name, spec.Command, spec.Params)
+	if err != nil {
+		return resolved, instance.RegisteredCommand{}, "", err
+	}
+	cmd := resolved.Intake
+	if resolved.Target != source.Target || resolved.PublishTarget != source.PublishTarget {
+		return resolved, cmd, "", fmt.Errorf("connector target changed in configuration; set the source again")
+	}
+	if publisher {
+		cmd.Command = resolved.Publish
+	}
+	if resolved.Provider != "" {
+		if len(s.app.self) == 0 {
+			return resolved, cmd, "", fmt.Errorf("Metronome executable unavailable")
+		}
+		cmd.Command = append(slices.Clone(s.app.self), cmd.Command...)
+	}
+	var bearer string
+	if tokenName := spec.Params["token_env"]; resolved.Provider == "http" && tokenName != "" {
+		bearer = s.app.serveGetenv(tokenName)
+	}
+	if resolved.Provider == "notion" {
+		bearer = s.tokens[resolved.TokenEnv]
+		if !globalEnvSecret(bearer) {
+			if strings.TrimSpace(bearer) == "" {
+				return resolved, cmd, "", fmt.Errorf("Notion token environment variable is empty or unset")
+			}
+			return resolved, cmd, "", fmt.Errorf("Notion token environment variable must contain at least %d bytes", minSecretLength)
+		}
+	}
+	return resolved, cmd, bearer, nil
+}
+
+func (s *storedLoops) loopEnvironment(spec flow.SourceSpec, resolved instance.ResolvedSource, cmd instance.RegisteredCommand, bearer string) ([]string, func(string) string) {
+	env := make([]string, 0, len(spec.Params))
+	redactArgs := cmd.Command
+	if resolved.Provider == "" {
+		for _, key := range slices.Sorted(maps.Keys(spec.Params)) {
+			env = append(env, loopEnvPrefix+strings.ToUpper(key)+"="+spec.Params[key])
+		}
+	} else {
+		if resolved.Provider == "notion" {
+			env = append(env, resolved.TokenEnv+"="+bearer)
+		}
+		if resolved.Provider == "http" && bearer != "" {
+			env = append(env, spec.Params["token_env"]+"="+bearer)
+		}
+		redactArgs = slices.Clone(s.app.self)
+		for _, arg := range cmd.Command[len(s.app.self):] {
+			if flag, ok := strings.CutPrefix(arg, "--"); ok {
+				if _, value, ok := strings.Cut(flag, "="); ok {
+					redactArgs = append(redactArgs, value)
+				}
+			}
+		}
+	}
+	return env, s.app.loopRedactor(redactArgs, spec.Params, bearer)
+}
+
+func (s *storedLoops) readSource(ctx context.Context, ws string, source flow.StoredSource) ([]flow.BacklogItem, error) {
+	resolved, cmd, bearer, err := s.resolveSource(ws, source, false)
+	if err != nil {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: s.app.loopRedactor(nil, source.Params)(err.Error())}
+	}
+	if resolved.Provider == "http" && source.Params["token_env"] != "" && bearer == "" {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: errHTTPBearerMissing.Error()}
+	}
+	env, redact := s.loopEnvironment(source.SourceSpec, resolved, cmd, bearer)
+	req, err := s.app.readIntake(ctx, ws, cmd.GitHubOwner, cmd.GitHubPermissions, cmd.Command, intakeOptions{
+		source: source.Name, target: resolved.Target, provider: resolved.Provider, env: env, bearer: bearer, redact: redact,
+	})
+	if err != nil {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: "source query failed: " + redact(err.Error())}
+	}
+	return *req.Items, nil
 }
 
 func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
@@ -107,34 +187,7 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			if entry.publisher {
 				loop.Kind = "publish"
 			}
-			resolved, err = s.registry.ResolveSource(entry.ws, spec.Name, spec.Command, spec.Params)
-			if err == nil && (resolved.Target != entry.source.Target || resolved.PublishTarget != entry.source.PublishTarget) {
-				err = fmt.Errorf("connector target changed in configuration; set the source again")
-			}
-			cmd = resolved.Intake
-			if entry.publisher {
-				cmd.Command = resolved.Publish
-			}
-			if resolved.Provider != "" {
-				if len(s.app.self) == 0 {
-					err = fmt.Errorf("Metronome executable unavailable")
-				}
-				cmd.Command = append(slices.Clone(s.app.self), cmd.Command...)
-			}
-			if tokenName := spec.Params["token_env"]; err == nil && resolved.Provider == "http" && tokenName != "" {
-				bearer = s.app.serveGetenv(tokenName)
-			}
-			if err == nil && resolved.Provider == "notion" {
-				bearer = s.tokens[resolved.TokenEnv]
-				if !globalEnvSecret(bearer) {
-					if strings.TrimSpace(bearer) == "" {
-						err = fmt.Errorf("Notion token environment variable is empty or unset")
-					} else {
-						err = fmt.Errorf("Notion token environment variable must contain at least %d bytes", minSecretLength)
-					}
-					bearer = ""
-				}
-			}
+			resolved, cmd, bearer, err = s.resolveSource(entry.ws, *entry.source, entry.publisher)
 		} else {
 			cmd, err = s.registry.Resolve(entry.ws, spec.Name, loop.Kind, spec.Command, spec.Params)
 		}
@@ -143,29 +196,11 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			continue
 		}
 		schedule.Actor = cmd.Actor
-		env := make([]string, 0, len(spec.Params))
-		redactArgs := cmd.Command
-		if resolved.Provider == "" {
-			for _, key := range slices.Sorted(maps.Keys(spec.Params)) {
-				env = append(env, loopEnvPrefix+strings.ToUpper(key)+"="+spec.Params[key])
-			}
-		} else {
-			if resolved.Provider == "notion" {
-				env = append(env, resolved.TokenEnv+"="+bearer)
-			}
-			if resolved.Provider == "http" && bearer != "" {
-				env = append(env, spec.Params["token_env"]+"="+bearer)
-			}
-			redactArgs = slices.Clone(s.app.self)
-			for _, arg := range cmd.Command[len(s.app.self):] {
-				if flag, ok := strings.CutPrefix(arg, "--"); ok {
-					if _, value, ok := strings.Cut(flag, "="); ok {
-						redactArgs = append(redactArgs, value)
-					}
-				}
-			}
+		env, redact := s.loopEnvironment(spec, resolved, cmd, bearer)
+		loop.Redact = redact
+		if entry.publisher && resolved.Provider == "ado" && s.boardURL != "" {
+			env = append(env, "METRONOME_BOARD_URL="+s.boardURL)
 		}
-		loop.Redact = s.app.loopRedactor(redactArgs, spec.Params, bearer)
 		round := func(ctx context.Context, local *app) error {
 			if resolved.Provider == "http" && spec.Params["token_env"] != "" && bearer == "" {
 				return fmt.Errorf("%w; nothing synced", errHTTPBearerMissing)
@@ -181,10 +216,18 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		} else if entry.publisher {
 			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/sources/" + url.PathEscape(spec.Name) + "/publisher"
 			notice := &publishNotice{}
+			options := publishOptions{
+				repo: resolved.PublishRepo, provider: resolved.Provider, env: env, bearer: bearer, notice: notice,
+				sliceLifecycle: resolved.SliceLifecycle,
+			}
+			if resolved.Provider == "ado" {
+				options.checkHealthConfig = true
+				if sliceType := spec.Params["slice_type"]; sliceType != "" {
+					options.healthConfig = fmt.Sprintf("slice_type=%s;since=%d", sliceType, entry.source.SliceMirrorSince)
+				}
+			}
 			round = func(ctx context.Context, local *app) error {
-				return local.publishRoute(ctx, path, cmd.GitHubOwner, cmd.GitHubPermissions, 100, cmd.Command, publishOptions{
-					repo: resolved.PublishRepo, provider: resolved.Provider, env: env, bearer: bearer, notice: notice,
-				})
+				return local.publishRoute(ctx, path, cmd.GitHubOwner, cmd.GitHubPermissions, 100, cmd.Command, options)
 			}
 		}
 		s.super.Start(s.app.buildLoop(loop, schedule, func(ctx context.Context, local *app) error {

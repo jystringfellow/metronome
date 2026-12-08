@@ -27,7 +27,32 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
+
+func TestLoadWithCollectsActivatedAppErrors(t *testing.T) {
+	values := map[string]string{"METRONOME_GITHUB_API_URL": "invalid"}
+	getenv := func(name string) string { return values[name] }
+	issues := &validation.Issues{All: true}
+	if source := LoadWith(getenv, nil, issues); source != nil || issues.Count() != 0 {
+		t.Fatal("API URL alone activated the App")
+	}
+	values[prefix+"INSTALLATION_ID"] = "invalid"
+	if source := LoadWith(getenv, nil, issues.Scope("app", "")); source != nil {
+		t.Fatal("invalid App produced a source")
+	}
+	var paths []string
+	for _, issue := range issues.List {
+		paths = append(paths, issue.Path)
+	}
+	if !reflect.DeepEqual(paths, []string{"app." + prefix + "ID", "app." + prefix + "INSTALLATION_ID", "app." + prefix + "PRIVATE_KEY", "app.METRONOME_GITHUB_API_URL"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+	if _, err := Load(getenv, nil); err == nil || !strings.HasPrefix(err.Error(), prefix+"ID") {
+		t.Fatalf("fail-fast load: %v", err)
+	}
+}
 
 func fixture(t *testing.T) (*rsa.PrivateKey, map[string]string) {
 	t.Helper()
@@ -246,7 +271,7 @@ func TestLoadValidationAndEnvironment(t *testing.T) {
 		vars["METRONOME_GITHUB_API_URL"] = base
 		s := loadFixture(t, vars)
 		s.installations[installationKey{s.installationID, Full}] = &installationState{lock: make(chan struct{}, 1), token: "fixture-token", refreshAt: time.Now().Add(time.Hour)}
-		env, err := s.Environ(context.Background(), "", []string{"GH_ENTERPRISE_TOKEN=stale"})
+		env, err := s.EnvironFor(context.Background(), "", Full, []string{"GH_ENTERPRISE_TOKEN=stale"})
 		want := []string{"GH_TOKEN=fixture-token"}
 		if strings.HasPrefix(base, "http:") {
 			want = append(want, "GH_ENTERPRISE_TOKEN=fixture-token")
@@ -331,7 +356,7 @@ func TestTokenRefresh(t *testing.T) {
 	if calls != 4 || !reflect.DeepEqual(waits, []time.Duration{time.Second, 2 * time.Second}) {
 		t.Fatal("wrong retry schedule", calls, waits)
 	}
-	env, err := s.Environ(ctx, "", []string{"GH_TOKEN=old", "GITHUB_TOKEN=old", "GH_ENTERPRISE_TOKEN=old", prefix + "PRIVATE_KEY=private", "OTHER=example"})
+	env, err := s.EnvironFor(ctx, "", Full, []string{"GH_TOKEN=old", "GITHUB_TOKEN=old", "GH_ENTERPRISE_TOKEN=old", prefix + "PRIVATE_KEY=private", "OTHER=example"})
 	if err != nil || !reflect.DeepEqual(env, []string{"OTHER=example", "GH_TOKEN=fixture-two", "GH_ENTERPRISE_TOKEN=fixture-two"}) {
 		t.Fatal("incorrect environment")
 	}
@@ -357,6 +382,45 @@ func TestTokenRefresh(t *testing.T) {
 	}
 	if strings.Contains(fmt.Sprintf("%v %+v %#v", s, s, s), "fixture-") || strings.Contains(fmt.Sprintf("%#v", s), "PRIVATE KEY") {
 		t.Fatal("formatting leaks credentials")
+	}
+}
+
+func TestUnsetTokenKind(t *testing.T) {
+	var unset Kind
+	if got := unset.String(); got != "invalid" {
+		t.Fatalf("unset kind string = %q, want invalid", got)
+	}
+	for _, test := range []struct{ name, target string }{
+		{"pinned", ""},
+		{"discovery", "acme/widgets"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, vars := fixture(t)
+			if test.name == "discovery" {
+				delete(vars, prefix+"INSTALLATION_ID")
+			}
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				writer.WriteHeader(http.StatusBadRequest)
+			}))
+			defer server.Close()
+			vars["METRONOME_GITHUB_API_URL"] = server.URL
+			source := loadFixture(t, vars)
+			const invalidKind = "invalid GitHub App token kind"
+			if token, err := source.Token(t.Context(), test.target, unset); token != "" || err == nil || !strings.Contains(err.Error(), invalidKind) {
+				t.Error("Token did not reject the unset kind with an empty token")
+			}
+			if env, err := source.EnvironFor(t.Context(), test.target, unset, []string{"OTHER=example"}); env != nil || err == nil || !strings.Contains(err.Error(), invalidKind) {
+				t.Error("EnvironFor did not reject the unset kind with a nil environment")
+			}
+			if count := requests.Load(); count != 0 {
+				t.Errorf("unset kind made %d requests, want zero", count)
+			}
+			if len(source.installations) != 0 || len(source.owners) != 0 || len(source.issued) != 0 {
+				t.Error("unset kind populated the cache")
+			}
+		})
 	}
 }
 
@@ -425,6 +489,60 @@ func TestReadOnlyTokenPermissions(t *testing.T) {
 				t.Fatal("wrong GET/scoped POST/full POST counts", gets.Load(), posts.Load(), full.Load())
 			}
 		})
+	}
+}
+
+func TestReadOnlyTokenEndpointFailure(t *testing.T) {
+	_, vars := fixture(t)
+	var gets, scopedPosts, fullPosts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch {
+		case request.Method == "GET" && request.URL.Path == "/app/installations/456":
+			gets.Add(1)
+			fmt.Fprint(writer, `{"target_type":"Organization","permissions":{"contents":"write"}}`)
+		case request.Method == "POST" && request.URL.Path == "/app/installations/456/access_tokens":
+			if request.ContentLength == 0 {
+				fullPosts.Add(1)
+				writeFixtureToken(writer, "full-fixture", time.Now().Add(time.Hour), "")
+				return
+			}
+			scopedPosts.Add(1)
+			data, err := io.ReadAll(request.Body)
+			var body map[string]map[string]string
+			want := map[string]map[string]string{"permissions": {"contents": "read"}}
+			if err != nil || json.Unmarshal(data, &body) != nil || !reflect.DeepEqual(body, want) {
+				t.Error("wrong scoped access token request body")
+			}
+			writer.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprintln(writer, request.Header.Get("Authorization"), "read-fixture-leak", "ghs_synthetic_fixture_token")
+		default:
+			t.Error("unexpected GitHub App request")
+			writer.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	vars["METRONOME_GITHUB_API_URL"] = server.URL
+	source := loadFixture(t, vars)
+	source.Wait = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	var log bytes.Buffer
+	source.Log = &log
+	checkToken(t, source, "", Full, "full-fixture")
+	if token, err := source.Token(t.Context(), "", ReadOnly); token != "" || err == nil || !strings.Contains(err.Error(), "HTTP 500") ||
+		strings.Contains(err.Error(), "read-fixture-leak") || strings.Contains(err.Error(), "ghs_") || strings.Contains(err.Error(), "eyJ") {
+		t.Error("read-only mint failure did not return an empty token and a sanitized HTTP 500 error")
+	}
+	if state := source.installations[installationKey{"456", ReadOnly}]; state == nil || state.token != "" {
+		t.Error("read-only installation state is missing or contains a token")
+	}
+	if _, hasFull := source.issued["full-fixture"]; len(source.issued) != 1 || !hasFull || source.Holds([]byte("read-fixture-leak")) {
+		t.Error("issued credentials did not contain only the full token")
+	}
+	if log.Len() != 0 {
+		t.Error("read-only mint failure logged a message")
+	}
+	checkToken(t, source, "", Full, "full-fixture")
+	if gets.Load() != 1 || scopedPosts.Load() != 4 || fullPosts.Load() != 1 {
+		t.Fatal("wrong GET/scoped POST/full POST counts", gets.Load(), scopedPosts.Load(), fullPosts.Load())
 	}
 }
 

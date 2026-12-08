@@ -46,10 +46,22 @@ func (s *server) registerPersonSettings(mux *routeMux) {
 }
 
 func decodeSlackPreference(w http.ResponseWriter, r *http.Request, pref *flow.SlackPreference) *flow.Error {
-	invalid := &flow.Error{Code: flow.CodeInvalid, Message: "expected a Slack notification mode (each or off)"}
-	var fields map[string]json.RawMessage
+	invalid := &flow.Error{Code: flow.CodeInvalid, Message: "expected mode each, off, or digest with every set to 1h, 4h, or 24h"}
+	fields := make(map[string]json.RawMessage)
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	if decoder.Decode(&fields) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return invalid
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		var value json.RawMessage
+		if err != nil || !ok || fields[key] != nil || decoder.Decode(&value) != nil {
+			return invalid
+		}
+		fields[key] = value
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') || decoder.Decode(new(json.RawMessage)) != io.EOF {
 		return invalid
 	}
 	for key := range fields {
@@ -58,7 +70,17 @@ func decodeSlackPreference(w http.ResponseWriter, r *http.Request, pref *flow.Sl
 			return &flow.Error{Code: flow.CodeForbidden, Message: "personal settings can only target the signed-in person"}
 		}
 	}
-	if len(fields) != 1 || json.Unmarshal(fields["mode"], &pref.Mode) != nil {
+	if json.Unmarshal(fields["mode"], &pref.Mode) != nil {
+		return invalid
+	}
+	if pref.Mode == "digest" {
+		if len(fields) != 2 || json.Unmarshal(fields["every"], &pref.Every) != nil {
+			return invalid
+		}
+	} else if len(fields) != 1 {
+		return invalid
+	}
+	if !pref.Valid() {
 		return invalid
 	}
 	return nil

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -43,6 +45,164 @@ func newPathFixture(t *testing.T, batch int) *pathFixture {
 	return fixture
 }
 
+func TestTeamNoticeStatePathObserveFailure(t *testing.T) {
+	fixture := newPathFixture(t, 5)
+	fixture.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`)
+	const previous = "previous-state"
+	if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(previous), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.add("acme/app", 1, github.ChecksNone)
+	fixture.round(fixture.loop(), nil, "acme/app#1|example|ready")
+	fixture.add("acme/app", 2, github.ChecksNone)
+	if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte("uncommitted-state"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.failEndPath = teamNotifyPath + "/observe"
+	before := fixture.recordCalls
+	fixture.round(fixture.loop(), errTeamNotifyEnded)
+	if fixture.recordCalls != before || fixture.engine.TeamNoticeState() != previous || !fixture.registered("acme/app#2").NoticedAt.IsZero() {
+		t.Fatal("failed observation committed state or receipt")
+	}
+	fixture.restart()
+	if fixture.engine.TeamNoticeState() != previous || !fixture.registered("acme/app#2").NoticedAt.IsZero() {
+		t.Fatal("failed observation changed replayed state or receipt")
+	}
+}
+
+func TestTeamNotifyPathsMetadata(t *testing.T) {
+	for _, test := range []struct {
+		field, author string
+		bot           bool
+	}{
+		{`,"author":{"login":"pat","is_bot":false}`, "pat", false},
+		{`,"author":{"login":"app/example-bot","is_bot":true}`, "app/example-bot", true},
+		{`,"author":{"login":"example-bot[bot]"}`, "example-bot[bot]", true},
+		{`,"author":{"login":"app/","is_bot":true}`, "", false},
+		{`,"author":null`, "", false},
+		{"", "", false},
+	} {
+		fixture := newPathFixture(t, 5)
+		const key = "acme/app#1"
+		pr := fixture.add("acme/app", 1, github.ChecksSuccess)
+		pr.Title, pr.Author = "Initial", "initial"
+		if _, err := fixture.engine.SetOwner(t.Context(), "pat", "", fixture.registered(key).ItemID, "team"); err != nil {
+			t.Fatal(err)
+		}
+		fixture.report("", pathEntry(key, pathTeam("first"), pathTeam("second")))
+		fixture.onRead = func(string) error {
+			parsed, err := github.ParsePR("acme/app", []byte(`{"title":"Confirmed"`+test.field+`}`))
+			if err != nil {
+				return err
+			}
+			confirmed := *pr
+			confirmed.Title, confirmed.Author, confirmed.AuthorIsBot = parsed.Title, parsed.Author, parsed.AuthorIsBot
+			fixture.source.prs[key] = &confirmed
+			return nil
+		}
+		lookup := fixture.round(fixture.loop(), nil, key+"|first|ready", key+"|second|ready")
+		if len(lookup.PRs) != 1 || lookup.PRs[0].BaseRef != "main" || lookup.PRs[0].Workstream != "default" || lookup.PRs[0].Item != fixture.registered(key).ItemID || lookup.PRs[0].Ref == "" || lookup.PRs[0].Owner != "team" || lookup.PRs[0].SourceOwner != "pat" {
+			t.Fatalf("route metadata: %+v", lookup.PRs)
+		}
+		assertTeamMetadataKeys(t, fixture.dir)
+		data, err := os.ReadFile(filepath.Join(fixture.dir, "attempt"))
+		var attempt teamNotifyAttempt
+		if err != nil || json.Unmarshal(data, &attempt) != nil {
+			t.Fatalf("attempt: %v", err)
+		}
+		for _, notice := range attempt.Notices {
+			if notice.Title != "Confirmed" || notice.Author != test.author || notice.AuthorIsBot != test.bot || notice.ItemOwner != "team" || notice.SourceOwner != "pat" || notice.HeadSHA != testTeamHead {
+				t.Fatalf("unexpected metadata: %+v", notice)
+			}
+		}
+		if len(attempt.Notices) != 2 || len(fixture.source.reads) != 2 || fixture.boardReads != 0 {
+			t.Fatalf("notices=%d reads=%v board=%d", len(attempt.Notices), fixture.source.reads, fixture.boardReads)
+		}
+	}
+}
+
+func TestTeamNotifyPathsDefaultedOwnerInput(t *testing.T) {
+	fixture := newPathFixture(t, 5)
+	const key = "acme/app#1"
+	if _, err := fixture.engine.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example", Owner: "pat", OwnerDefaulted: true, PRs: []string{key}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.engine.AdoptPR(t.Context(), "instance", "", flow.Adoption{ItemID: "I1", Repo: "acme/app", HeadRepo: "acme/app", Number: 1, Branch: "example-1", HeadSHA: testTeamHead}); err != nil {
+		t.Fatal(err)
+	}
+	fixture.source.prs[key] = &github.PullRequest{Snapshot: github.Snapshot{State: github.PROpen, Repo: "acme/app", Number: 1, HeadSHA: testTeamHead, BaseSHA: testTeamNextHead, ChangedFiles: new(1)}, BaseRef: "main"}
+	fixture.report("", pathEntry(key, pathTeam("example")))
+	lookup := fixture.round(fixture.loop(), nil, key+"|example|ready")
+	if len(lookup.PRs) != 1 {
+		t.Fatalf("router input: %+v", lookup)
+	}
+	var raw struct {
+		PRs []map[string]json.RawMessage `json:"prs"`
+	}
+	if err := json.Unmarshal(lookup.Payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"base_ref": "main", "workstream": "default", "item": fixture.registered(key).ItemID, "ref": "EX-1", "owner": "pat", "source_owner": ""}
+	for name, value := range want {
+		encoded, _ := json.Marshal(value)
+		if string(raw.PRs[0][name]) != string(encoded) {
+			t.Fatalf("%s = %s, want %s", name, raw.PRs[0][name], encoded)
+		}
+	}
+}
+
+func TestTeamNotifyPathsUnlinkedInput(t *testing.T) {
+	fixture := newPathFixture(t, 5)
+	const key = "acme/app#1"
+	fixture.add("acme/app", 1, github.ChecksNone)
+	// Historical registry entries can have no linked item. Exercise the router wire contract
+	// independently of the candidate projection covered by the engine tests.
+	transport := fixture.app.client.HTTP.Transport
+	fixture.app.client.HTTP.Transport = teamNotifyTransport(func(req *http.Request) (*http.Response, error) {
+		response, err := transport.RoundTrip(req)
+		if err != nil || req.URL.Path != teamNotifyPath+"/candidates" {
+			return response, err
+		}
+		defer response.Body.Close()
+		var page flow.TeamCandidates
+		if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
+			t.Fatal(err)
+		}
+		for index := range page.Candidates {
+			candidate := &page.Candidates[index]
+			candidate.ItemID, candidate.Ref, candidate.ItemOwner, candidate.SourceOwner = "", "", "", ""
+		}
+		data, err := json.Marshal(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body = io.NopCloser(strings.NewReader(string(data)))
+		response.ContentLength = int64(len(data))
+		return response, nil
+	})
+	fixture.report("", pathEntry(key, pathTeam("example")))
+	lookup := fixture.round(fixture.loop(), nil, key+"|example|ready")
+	var raw struct {
+		PRs []map[string]json.RawMessage `json:"prs"`
+	}
+	if err := json.Unmarshal(lookup.Payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.PRs) != 1 {
+		t.Fatalf("router input: %+v", raw)
+	}
+	for _, name := range []string{"item", "ref", "owner", "source_owner"} {
+		if string(raw.PRs[0][name]) != `""` {
+			t.Fatalf("%s missing or nonempty: %s", name, raw.PRs[0][name])
+		}
+	}
+	for name, want := range map[string]string{"base_ref": `"main"`, "workstream": `"default"`} {
+		if string(raw.PRs[0][name]) != want {
+			t.Fatalf("%s = %s", name, raw.PRs[0][name])
+		}
+	}
+}
+
 func TestTeamNotifyPathsCommandEnv(t *testing.T) {
 	for _, mode := range []string{"ok", "v2"} {
 		t.Run(mode, func(t *testing.T) {
@@ -62,6 +222,267 @@ func TestTeamNotifyPathsCommandEnv(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyPathsUnroutableHealth(t *testing.T) {
+	fixture := newPathFixture(t, 5)
+	first := fixture.add("acme/app", 1, github.ChecksNone)
+	second := fixture.add("acme/app", 2, github.ChecksNone)
+	fixture.cfg.TeamNotify.RouteSince = fixture.now.Add(time.Minute)
+	reason1, reason2 := strings.Repeat("x", 256), strings.Repeat("y", 256)
+	entry := func(number int, reason string) string {
+		return fmt.Sprintf(`{"pr":"acme/app#%d","unroutable":{"reason":%q}}`, number, reason)
+	}
+	fixture.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`, entry(1, reason1), entry(2, reason2))
+	loop := fixture.loop()
+	health := supervise.NewHealth(nil, nil)
+	round := func() supervise.LoopStatus {
+		supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Out: &fixture.out, Err: &fixture.out, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+		return health.Snapshot().Loops[0]
+	}
+	status := round()
+	if status.State != "healthy" || status.Summary != "no PRs to tell; 2 unroutable" || status.Unroutable == nil || status.Unroutable.Count != 2 || status.Unroutable.PRs[0].Reason != reason1 || status.Unroutable.PRs[1].Reason != reason2 || fixture.recordCalls != 0 {
+		t.Fatalf("health: %+v", status)
+	}
+	oldHead := first.HeadSHA
+	first.HeadSHA = strings.Repeat("c", 40)
+	fixture.report("", entry(1, " invalid "))
+	status = round()
+	if status.State != "failing" || status.Unroutable == nil || status.Unroutable.PRs[0].Head != oldHead || status.Unroutable.PRs[0].Reason != reason1 || len(fixture.markers()) != 2 {
+		t.Fatalf("failed reroute: %+v", status)
+	}
+	fixture.report("")
+	second.State = github.PRClosed
+	second.ClosedAt = fixture.now
+	status = round()
+	if status.State != "healthy" || status.Unroutable != nil {
+		t.Fatalf("clearing: %+v", status)
+	}
+}
+
+func TestTeamNotifyPathsUnroutableStateRefusal(t *testing.T) {
+	fixture := newPathFixture(t, 5)
+	fixture.cfg.TeamNotify.ReportVersion = 2
+	fixture.mode("v2")
+	fixture.thread("example-thread")
+	const previous = "previous-state"
+	writeState := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeState(previous)
+	fixture.add("acme/app", 1, github.ChecksNone)
+	fixture.report("", pathEntry("acme/app#1", pathTeam("example")))
+	fixture.round(fixture.loop(), nil, "acme/app#1|example|ready")
+
+	fixture.add("acme/app", 2, github.ChecksNone)
+	fixture.add("acme/app", 3, github.ChecksNone)
+	fixture.report("", `{"pr":"acme/app#2","unroutable":{"reason":"No owner"}}`, pathEntry("acme/app#3", pathTeam("example")))
+	writeState("\x00")
+	before := fixture.engine.LastSeq()
+	loop, health := fixture.loop(), supervise.NewHealth(nil, nil)
+	round := func() supervise.LoopStatus {
+		t.Helper()
+		supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Out: &fixture.out, Err: &fixture.out, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+		return health.Snapshot().Loops[0]
+	}
+	status := round()
+	if status.State != "failing" || status.LastError != errTeamNoticeState.Error() || status.Unroutable == nil || status.Unroutable.Count != 1 || len(status.Unroutable.PRs) != 1 || status.Unroutable.PRs[0].PR != "acme/app#2" || status.Unroutable.PRs[0].Reason != "No owner" {
+		t.Fatalf("state refusal health: %+v", status)
+	}
+	if fixture.engine.TeamNoticeState() != previous || fixture.registered("acme/app#3").NoticedAt.IsZero() {
+		t.Fatal("state refusal lost previous state or valid delivery")
+	}
+	calls := fixture.recordCalls
+	if status := round(); status.State != "healthy" || status.Summary != "no PRs to tell; 1 unroutable" || fixture.recordCalls != calls {
+		t.Fatalf("receipt was reissued after state refusal: %+v", status)
+	}
+	events, err := fixture.storage.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := 0
+	for _, event := range events {
+		if event.Seq <= before {
+			continue
+		}
+		if event.Type == flow.EvTeamNoticeStateUpdated {
+			t.Fatal("refused state was committed")
+		}
+		if event.Type == flow.EvPRStageNoticesRecorded {
+			var payload struct {
+				Notices []flow.TeamStageNotice `json:"notices"`
+			}
+			if err := json.Unmarshal(event.Data, &payload); err != nil || len(payload.Notices) != 1 || payload.Notices[0].PR != "acme/app#3" || payload.Notices[0].Thread != "example-thread" {
+				t.Fatalf("valid receipt or thread lost: %s (%v)", event.Data, err)
+			}
+			recorded++
+		}
+	}
+	if recorded != 1 {
+		t.Fatalf("receipt events = %d, want 1", recorded)
+	}
+	fixture.restart()
+	if fixture.engine.TeamNoticeState() != previous || fixture.registered("acme/app#3").NoticedAt.IsZero() {
+		t.Fatal("replay lost previous state or valid delivery")
+	}
+}
+
+func TestTeamNotifyPathsUnroutableOverflow(t *testing.T) {
+	fixture := newPathFixture(t, 30)
+	if _, err := fixture.engine.SetWorkstreamLimits(t.Context(), "operator", "", "default", flow.PartialLimits{Review: new(30)}); err != nil {
+		t.Fatal(err)
+	}
+	var entries []string
+	for number := 1; number <= 25; number++ {
+		fixture.add("acme/app", number, github.ChecksNone)
+		entries = append(entries, fmt.Sprintf(`{"pr":"acme/app#%d","unroutable":{"reason":"No owner %d"}}`, number, number))
+	}
+	fixture.report("", entries...)
+	loop := fixture.loop()
+	health := supervise.NewHealth(nil, nil)
+	supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Out: &fixture.out, Err: &fixture.out, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+	status := health.Snapshot().Loops[0]
+	if status.State != "healthy" || status.Unroutable == nil || status.Unroutable.Count != 25 || len(status.Unroutable.PRs) != 20 || status.Unroutable.Exhausted {
+		t.Fatalf("preview: %+v", status)
+	}
+	for _, restart := range []bool{false, true} {
+		if restart {
+			fixture.restart()
+		}
+		fixture.out.Reset()
+		if err := fixture.app.board(t.Context(), []string{"--all-unroutable"}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(fixture.out.String(), "  unroutable: ") != 25 || !strings.Contains(fixture.out.String(), "No owner 25") {
+			t.Fatalf("board: %s", fixture.out.String())
+		}
+	}
+}
+
+func TestTeamNotifyPathsUnroutablePreviewRefill(t *testing.T) {
+	fixture := newPathFixture(t, 30)
+	if _, err := fixture.engine.SetWorkstreamLimits(t.Context(), "operator", "", "default", flow.PartialLimits{Review: new(40)}); err != nil {
+		t.Fatal(err)
+	}
+	var entries []string
+	for number := 1; number <= 25; number++ {
+		fixture.add("acme/app", number, github.ChecksNone)
+		entries = append(entries, fmt.Sprintf(`{"pr":"acme/app#%d","unroutable":{"reason":"No owner"}}`, number))
+	}
+	fixture.report("", entries...)
+	loop, health := fixture.loop(), supervise.NewHealth(nil, nil)
+	round := func(count int, first string) {
+		t.Helper()
+		supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Out: &fixture.out, Err: &fixture.out, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+		status := health.Snapshot().Loops[0]
+		if status.State != "healthy" || status.Unroutable == nil || status.Unroutable.Count != count || len(status.Unroutable.PRs) != 20 || status.Unroutable.Exhausted || status.Unroutable.PRs[0].PR != first {
+			t.Fatalf("preview: %+v", status)
+		}
+	}
+	round(25, "acme/app#1")
+	fixture.add("acme/app", 26, github.ChecksNone)
+	fixture.report("", `{"pr":"acme/app#26","unroutable":{"reason":"New owner gap"}}`)
+	round(26, "acme/app#1")
+	// Clear rows at the start of a full preview, leaving overflow to refill it.
+	for number := 1; number <= 5; number++ {
+		pr := fixture.source.prs[fmt.Sprintf("acme/app#%d", number)]
+		pr.State, pr.ClosedAt = github.PRClosed, fixture.now
+	}
+	fixture.report("")
+	round(21, "acme/app#6")
+	page := health.Snapshot().Loops[0].Unroutable
+	if page.Next == nil || page.Next.Number != 25 {
+		t.Fatalf("refill cursor: %+v", page)
+	}
+}
+
+func TestTeamNotifyPathsUnroutableMixedFailure(t *testing.T) {
+	for _, failure := range []string{"delivery", "receipt"} {
+		t.Run(failure, func(t *testing.T) {
+			fixture := newPathFixture(t, 5)
+			fixture.add("acme/app", 1, github.ChecksNone)
+			fixture.add("acme/app", 2, github.ChecksNone)
+			fixture.report("", `{"pr":"acme/app#1","unroutable":{"reason":"No owner"}}`, pathEntry("acme/app#2", pathTeam("example")))
+			if failure == "delivery" {
+				fixture.mode("fail")
+			} else {
+				fixture.failRecord = true
+			}
+			loop, health := fixture.loop(), supervise.NewHealth(nil, nil)
+			round := func(state string) {
+				t.Helper()
+				supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Out: &fixture.out, Err: &fixture.out, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+				status := health.Snapshot().Loops[0]
+				if status.State != state || status.Unroutable == nil || status.Unroutable.Count != 1 || status.Unroutable.PRs[0].PR != "acme/app#1" || status.Unroutable.PRs[0].Head != testTeamHead {
+					t.Fatalf("health after %s: %+v", failure, status)
+				}
+			}
+			round("failing")
+			if len(fixture.markers()) != 2 {
+				t.Fatal("markers not committed before delivery")
+			}
+			if failure == "receipt" {
+				reads, files, queries := len(fixture.source.reads), len(fixture.files), len(fixture.repoRequests)
+				for range 2 {
+					fixture.failRecord = true
+					round("failing")
+				}
+				round("healthy")
+				if len(fixture.source.reads) != reads || len(fixture.files) != files || len(fixture.repoRequests) != queries {
+					t.Fatal("pending receipts reissued routing")
+				}
+			} else {
+				fixture.mode("ok")
+				fixture.report("")
+				round("healthy")
+			}
+		})
+	}
+}
+
+func TestTeamNotifyPathsUnroutableFailedReroute(t *testing.T) {
+	for _, failure := range []string{"command", "invalid"} {
+		for _, end := range []github.PRState{github.PRClosed, github.PRMerged} {
+			t.Run(failure+"/"+string(end), func(t *testing.T) {
+				fixture := newPathFixture(t, 5)
+				pr := fixture.add("acme/app", 1, github.ChecksNone)
+				fixture.report("", `{"pr":"acme/app#1","unroutable":{"reason":"No owner"}}`)
+				loop, health := fixture.loop(), supervise.NewHealth(nil, nil)
+				round := func() supervise.LoopStatus {
+					supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{Health: health, Out: &fixture.out, Err: &fixture.out, Wait: func(context.Context, time.Duration) error { return context.Canceled }})
+					return health.Snapshot().Loops[0]
+				}
+				if status := round(); status.State != "healthy" {
+					t.Fatalf("initial: %+v", status)
+				}
+				seq := fixture.engine.LastSeq()
+				pr.HeadSHA = strings.Repeat("c", 40)
+				if failure == "command" {
+					fixture.routeReport("fail")
+				} else {
+					fixture.report("", `{"pr":"acme/app#1","unroutable":{"reason":" padded "}}`)
+				}
+				status := round()
+				if status.State != "failing" || status.Unroutable == nil || status.Unroutable.PRs[0].Head != testTeamHead || status.Unroutable.PRs[0].Base != testTeamNextHead || fixture.engine.LastSeq() != seq {
+					t.Fatalf("failed reroute: %+v", status)
+				}
+				pr.State = end
+				pr.ClosedAt, pr.MergedAt = fixture.now, fixture.now
+				fixture.report("", `{"pr":"acme/app#1","unroutable":{"reason":"No owner"}}`)
+				if status := round(); status.State != "healthy" || status.Unroutable != nil {
+					t.Fatalf("end: %+v", status)
+				}
+				for _, text := range []string{fixture.out.String(), status.LastError} {
+					if hasPrivatePathRouteData(text) {
+						t.Fatal("route details leaked")
+					}
+				}
+			})
+		}
+	}
+}
+
 func (fixture *pathFixture) PRChangedFiles(_ context.Context, repo string, number, changed int) ([]string, bool, error) {
 	key := github.FormatPRRef(repo, number)
 	fixture.files = append(fixture.files, key)
@@ -78,6 +499,7 @@ func (fixture *pathFixture) PRChangedFiles(_ context.Context, repo string, numbe
 
 func (fixture *pathFixture) add(repo string, number int, checks github.Checks) *github.PullRequest {
 	pr := fixture.teamNotifyFixture.add(repo, number, false, checks)
+	pr.BaseRef = "main"
 	pr.BaseSHA, pr.ChangedFiles = testTeamNextHead, new(1)
 	return pr
 }
@@ -239,6 +661,7 @@ func TestTeamNotifyPathsReviewReadyPerTeam(t *testing.T) {
 	const key = "acme/app#1"
 	fixture := newPathFixture(t, 5)
 	pr, reviews, id := fixture.reviewReady()
+	pr.BaseRef = "main"
 	pr.BaseSHA, pr.ChangedFiles = testTeamNextHead, new(1)
 	fixture.cfg.Teams = append(fixture.cfg.Teams, instance.Team{Name: "review", Stages: []string{"review_ready"}})
 	fixture.cfg.TeamNotify.PerHead = true
@@ -296,6 +719,7 @@ func TestTeamNotifyPathsReviewReadyUsesConfirmedSnapshot(t *testing.T) {
 	const key = "acme/app#1"
 	fixture := newPathFixture(t, 5)
 	pr, reviews, _ := fixture.reviewReady()
+	pr.BaseRef = "main"
 	pr.BaseSHA, pr.ChangedFiles = testTeamNextHead, new(1)
 	fixture.cfg.Teams = append(fixture.cfg.Teams, instance.Team{Name: "first", Stages: []string{"review_ready"}}, instance.Team{Name: "second", Stages: []string{"review_ready"}})
 	fixture.report("", pathEntry(key, pathTeam("first"), pathTeam("second")))
@@ -430,8 +854,18 @@ func TestTeamNotifyPathsRejectsRouteForUnconfirmedPR(t *testing.T) {
 	}
 }
 
+func TestTeamNotifyPathsEmptyBaseRef(t *testing.T) {
+	fixture := newPathFixture(t, 1)
+	pr := fixture.add("acme/app", 1, github.ChecksNone)
+	pr.BaseRef = ""
+	fixture.report("")
+	if lookup := fixture.round(fixture.loop(), errTeamNotifyReads); len(lookup.PRs) != 0 || len(fixture.files) != 0 || len(fixture.markers()) != 0 {
+		t.Fatal("missing base ref reached routing")
+	}
+}
+
 func TestTeamNotifyPathsChangedOrFailedSnapshotIsSkipped(t *testing.T) {
-	for _, cause := range []string{"head", "base", "page error"} {
+	for _, cause := range []string{"head", "base", "base ref", "page error"} {
 		t.Run(cause, func(t *testing.T) {
 			fixture := newPathFixture(t, 1)
 			const key = "acme/app#1"
@@ -445,6 +879,8 @@ func TestTeamNotifyPathsChangedOrFailedSnapshotIsSkipped(t *testing.T) {
 					updated.HeadSHA = strings.Repeat("c", 40)
 				case "base":
 					updated.BaseSHA = strings.Repeat("c", 40)
+				case "base ref":
+					updated.BaseRef = "other"
 				default:
 					return errors.New(testRoutePath)
 				}
@@ -791,6 +1227,128 @@ func TestTeamNotifyPathsSameRevisionMergeWithNoStageOwed(t *testing.T) {
 	}
 }
 
+const teamEndTestRoute = "routed"
+
+func (fixture *pathFixture) requireEndTestMarker(pr *github.PullRequest, count int) {
+	fixture.t.Helper()
+	markers := fixture.markers()
+	if len(markers) != count {
+		fixture.t.Fatalf("route markers = %+v, want %d", markers, count)
+	}
+	marker := markers[count-1]
+	if marker.PR != teamEndTestPR || !marker.Matches(pr.HeadSHA, pr.BaseSHA) || !slices.Equal(marker.Teams, []string{teamEndTestRoute}) {
+		fixture.t.Fatalf("route marker = %+v, want %s at %s/%s routed to %s", marker, teamEndTestPR, pr.HeadSHA, pr.BaseSHA, teamEndTestRoute)
+	}
+}
+
+func (fixture *pathFixture) requireNoRouteAttempt(files int) {
+	fixture.t.Helper()
+	if _, err := os.Stat(filepath.Join(fixture.dir, "route-attempt")); !os.IsNotExist(err) {
+		fixture.t.Fatalf("expected no routing command attempt, stat error = %v", err)
+	}
+	if got := countTeamEndTestPR(fixture.files[files:]); got != 0 {
+		fixture.t.Fatalf("candidate changed-files reads = %d, want 0", got)
+	}
+}
+
+func TestTeamNotifyPathsFirstAndReconfiguredRoundsEnded(t *testing.T) {
+	for _, test := range []struct {
+		name, stage            string
+		restart, matchingRoute bool
+	}{
+		{name: "first round", stage: "checks_green"},
+		{name: "reconfigured fresh route", stage: "checks_green", restart: true},
+		{name: "reconfigured matching route", stage: "review_ready", restart: true, matchingRoute: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, state := range []github.PRState{github.PROpen, github.PRMerged, github.PRClosed} {
+				t.Run(string(state), func(t *testing.T) {
+					fixture := newPathFixture(t, 5)
+					var pr *github.PullRequest
+					var reviews *teamReviewSource
+					if test.stage == "review_ready" {
+						pr, reviews, _ = fixture.reviewReady()
+						pr.BaseRef = "main"
+						pr.BaseSHA, pr.ChangedFiles = testTeamNextHead, new(1)
+					} else {
+						pr = fixture.add("acme/app", 1, github.ChecksSuccess)
+					}
+					fixture.report("", pathEntry(teamEndTestPR, pathTeam(teamEndTestRoute)))
+					markerCount := 0
+					if test.restart {
+						fixture.round(fixture.loop(), nil, teamEndTestPR+"|"+teamEndTestRoute+"|ready")
+						fixture.requireEndTestMarker(pr, 1)
+						markerCount = 1
+					}
+					fixture.cfg.Teams = append(fixture.cfg.Teams, instance.Team{Name: teamEndTestRoute, Stages: []string{test.stage}})
+					if test.restart {
+						fixture.restart()
+						if reviews != nil {
+							fixture.app.reviews = reviews
+						}
+						if !test.matchingRoute {
+							pr.BaseSHA = strings.Repeat("c", 40)
+						}
+					}
+					if prior := fixture.registered(teamEndTestPR); prior.EndState != "" || !prior.EndedAt.IsZero() {
+						t.Fatalf("candidate already ended before the measured round: %+v", prior)
+					}
+					if state == github.PROpen {
+						lookup := fixture.round(fixture.loop(), nil, teamEndTestPR+"|"+teamEndTestRoute+"|"+test.stage)
+						if len(lookup.PRs) != 1 || lookup.PRs[0].PR != teamEndTestPR {
+							t.Fatalf("open control did not route the candidate: %+v", lookup.PRs)
+						}
+						return
+					}
+					reach := fixture.setLiveEnd(pr, state)
+					reads, files, records := len(fixture.source.reads), len(fixture.files), fixture.recordCalls
+					lookup := fixture.round(fixture.loop(), nil)
+					fixture.requireNoDelivery(records)
+					if test.matchingRoute {
+						fixture.requireEndTestReads(reads, 1)
+						fixture.requireNoRouteAttempt(files)
+					} else {
+						fixture.requireEndTestReads(reads, 2)
+						if countTeamEndTestPR(fixture.files[files:]) != 1 || len(lookup.PRs) != 1 || lookup.PRs[0].PR != teamEndTestPR ||
+							lookup.PRs[0].Head != pr.HeadSHA || lookup.PRs[0].Base != pr.BaseSHA || !slices.Equal(lookup.PRs[0].Paths, []string{testRoutePath}) {
+							t.Fatalf("missing candidate routing lookup: files=%v, PRs=%+v", fixture.files[files:], lookup.PRs)
+						}
+						markerCount++
+					}
+					fixture.requireEndTestMarker(pr, markerCount)
+					fixture.requireEnd(state, fixture.now, reach, false)
+					fixture.restart()
+					fixture.requireEnd(state, fixture.now, reach, false)
+				})
+			}
+		})
+	}
+}
+
+func TestTeamNotifyPathsReconfiguredReplaySkipsMergedCandidate(t *testing.T) {
+	fixture := newPathFixture(t, 5)
+	pr := fixture.add("acme/app", 1, github.ChecksSuccess)
+	fixture.report("", pathEntry(teamEndTestPR, pathTeam(teamEndTestRoute)))
+	loop := fixture.loop()
+	fixture.round(loop, nil, teamEndTestPR+"|"+teamEndTestRoute+"|ready")
+	reach := fixture.setLiveEnd(pr, github.PRMerged)
+	fixture.round(loop, nil)
+	fixture.requireEnd(github.PRMerged, fixture.now, reach, false)
+	fixture.requireEndTestMarker(pr, 1)
+	fixture.cfg.TeamNotify.Stages = []string{"checks_green"}
+	fixture.restart()
+	before := fixture.registered(teamEndTestPR)
+	reads, files, records := len(fixture.source.reads), len(fixture.files), fixture.recordCalls
+	fixture.round(fixture.loop(), nil)
+	fixture.requireEndTestReads(reads, 0)
+	fixture.requireNoDelivery(records)
+	fixture.requireNoRouteAttempt(files)
+	fixture.requireEndTestMarker(pr, 1)
+	if after := fixture.registered(teamEndTestPR); !reflect.DeepEqual(before, after) {
+		t.Fatalf("replay changed the registered PR: before %+v, after %+v", before, after)
+	}
+}
+
 func TestTeamNotifyPathsClosedWatchUsesMarkedTeamFloor(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -999,7 +1557,7 @@ func TestTeamNotifyPathsPreservesUnvisitedCarryTail(t *testing.T) {
 			Thread:       strings.Repeat("<", 512),
 		})
 	}
-	if _, err := fixture.engine.RecordStageNotices(t.Context(), "instance", evidence); err != nil {
+	if _, err := fixture.engine.RecordStageNotices(t.Context(), "instance", evidence, nil); err != nil {
 		t.Fatal(err)
 	}
 	httpClient := fixture.app.client.HTTP

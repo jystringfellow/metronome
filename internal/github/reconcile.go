@@ -12,12 +12,13 @@ import (
 )
 
 type Action struct {
-	AdoptionText string
-	ReplyText    string
-	CommandText  string
-	Event        string
-	RequestID    string
-	Request      api.GitHubRequest
+	reconsiderationKey string
+	AdoptionText       string
+	ReplyText          string
+	CommandText        string
+	Event              string
+	RequestID          string
+	Request            api.GitHubRequest
 }
 
 func (a Action) String() string {
@@ -61,6 +62,12 @@ func (a Action) String() string {
 		return fmt.Sprintf("%s review command %s by %s recorded", r.SliceID, r.Command.CommandID, r.Command.Author)
 	case "review-replies":
 		return a.ReplyText
+	case "rework-cleared":
+		text := fmt.Sprintf("%s conflict rework cleared at %s, awaiting checks and review", r.SliceID, short(r.HeadSHA))
+		if r.By != "" {
+			text += " by " + r.By
+		}
+		return text
 	case "rework-fixed":
 		if r.ReworkEvent != "" {
 			return fmt.Sprintf("%s approval restored at %s, checks green again after approval", r.SliceID, short(r.HeadSHA))
@@ -86,7 +93,10 @@ func short(sha string) string {
 }
 
 func Tracked(sl flow.Slice) bool {
-	if sl.PR != nil && len(sl.PendingReplies) > 0 {
+	if sl.Status == flow.SliceDropped {
+		return false
+	}
+	if sl.PR != nil && (len(sl.PendingReplies) > 0 || len(sl.PendingCriteriaSync) > 0) {
 		return true
 	}
 	if sl.Branch == "" || sl.Repo == "" {
@@ -134,8 +144,8 @@ func reconcile(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, revie
 	return reconcileInPhase(sl, snap, settings, review, discovered, phaseAll)
 }
 
-func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, review flow.ReviewSettings, discovered bool, phase reconcilePhase) (actions []Action, notes []string) {
-	if snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
+func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, review flow.ReviewSettings, discovered bool, phase reconcilePhase, policies ...approvalPolicy) (actions []Action, notes []string) {
+	if sl.Status == flow.SliceDropped || snap == nil || (sl.Status == flow.SliceMerged && snap.State == PRMerged) {
 		return nil, nil
 	}
 	pr := snap.Repo + "#" + fmt.Sprint(snap.Number)
@@ -160,7 +170,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 	}
 	recordVerdicts := func(green bool) {
 		if phase != phaseLifecycle {
-			recordReviews(sl, snap, base, green, review.CanApprove, add, appendNote)
+			recordReviews(sl, snap, base, green, review.CanApprove, add, appendNote, policies...)
 		}
 	}
 
@@ -175,6 +185,11 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 			note("the only PR on branch %s is %s, which Metronome never recorded for this slice; nothing recorded", sl.Branch, strings.ToLower(string(snap.State)))
 		}
 		return actions, notes
+	}
+	status := sl.Status
+	var recorded flow.PR
+	if known {
+		recorded = *sl.PR
 	}
 	if reworking(sl.Status) {
 		waiting := (sl.Status == flow.SliceQueued || sl.Status == flow.SliceStalled) && sl.Rework && known
@@ -192,57 +207,84 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 			}
 			return actions, notes
 		}
-		if fixable && snap.State == PROpen && !snap.Draft {
+		if waiting && sl.ReworkReason == flow.ResumeConflictsWithBase && snap.State == PROpen {
+			conflictHead := sl.FailedHead
+			if conflictHead == "" {
+				conflictHead = sl.PR.HeadSHA
+			}
+			if snap.Draft || snap.HeadSHA == "" || snap.HeadSHA == conflictHead {
+				return actions, notes
+			}
+			if snap.unknown() {
+				note("GitHub is still computing mergeability; retrying next round")
+				return actions, notes
+			}
+			if snap.Mergeable != "MERGEABLE" || snap.MergeState == "DIRTY" {
+				return actions, notes
+			}
 			req := base
-			req.By = snap.HeadAuthor
-			add("rework-fixed", fmt.Sprintf("fixed:%s:v%d", snap.HeadSHA, sl.Version), req)
+			req.ExpectedHeadSHA, req.By = sl.PR.HeadSHA, snap.HeadAuthor
+			add("rework-cleared", fmt.Sprintf("conflict-cleared:%s:v%d", snap.HeadSHA, sl.Version), req)
 			if snap.HeadAuthor == "" {
 				note("GitHub does not say who pushed %s; recorded without a pusher", short(snap.HeadSHA))
 			}
-			recordVerdicts(true)
-			return actions, notes
-		}
-		if sameHeadGreen && sl.ReworkReason == flow.ResumeChecksFailed {
-			add("rework-fixed", fmt.Sprintf("fixed:%s:v%d", snap.HeadSHA, sl.Version), base)
-			recordVerdicts(true)
-			return actions, notes
-		}
-		if sameHeadGreen && sl.ReworkReason == flow.ResumeChecksFailedAfterApproval && sl.ReworkEvent != "" {
-			if phase == phaseLifecycle {
+			status = flow.SlicePROpen
+			if recorded.HeadSHA != snap.HeadSHA {
+				recorded = flow.PR{Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA}
+			}
+		} else {
+			if fixable && snap.State == PROpen && !snap.Draft {
+				req := base
+				req.By = snap.HeadAuthor
+				add("rework-fixed", fmt.Sprintf("fixed:%s:v%d", snap.HeadSHA, sl.Version), req)
+				if snap.HeadAuthor == "" {
+					note("GitHub does not say who pushed %s; recorded without a pusher", short(snap.HeadSHA))
+				}
+				recordVerdicts(true)
 				return actions, notes
 			}
-			switch {
-			case snap.ReviewsIncomplete:
-				appendNote(recoveryHold, short(snap.HeadSHA))
-			case snap.unknown():
-				appendNote("checks are green again at %s after approval, but GitHub is still computing mergeability; retrying next round", short(snap.HeadSHA))
-			case snap.conflicting() && settings.OnConflict == "rework":
-				appendNote("checks are green again at %s, but the PR conflicts with its base; approval stays withdrawn and rework stands", short(snap.HeadSHA))
-			case snap.behind() && settings.OnBehind == "rework":
-				appendNote("checks are green again at %s, but the PR is behind its base; approval stays withdrawn and rework stands", short(snap.HeadSHA))
-			default:
-				req := base
-				req.ReworkEvent = sl.ReworkEvent
-				add("rework-fixed", fmt.Sprintf("checks-recovered:%s:v%d", snap.HeadSHA, sl.Version), req)
+			if sameHeadGreen && sl.ReworkReason == flow.ResumeChecksFailed {
+				add("rework-fixed", fmt.Sprintf("fixed:%s:v%d", snap.HeadSHA, sl.Version), base)
+				recordVerdicts(true)
+				return actions, notes
+			}
+			if sameHeadGreen && sl.ReworkReason == flow.ResumeChecksFailedAfterApproval && sl.ReworkEvent != "" {
+				if phase == phaseLifecycle {
+					return actions, notes
+				}
+				switch {
+				case snap.ReviewsIncomplete:
+					appendNote(recoveryHold, short(snap.HeadSHA))
+				case snap.unknown():
+					appendNote("checks are green again at %s after approval, but GitHub is still computing mergeability; retrying next round", short(snap.HeadSHA))
+				case snap.conflicting() && settings.OnConflict == "rework":
+					appendNote("checks are green again at %s, but the PR conflicts with its base; approval stays withdrawn and rework stands", short(snap.HeadSHA))
+				case snap.behind() && settings.OnBehind == "rework":
+					appendNote("checks are green again at %s, but the PR is behind its base; approval stays withdrawn and rework stands", short(snap.HeadSHA))
+				default:
+					req := base
+					req.ReworkEvent = sl.ReworkEvent
+					add("rework-fixed", fmt.Sprintf("checks-recovered:%s:v%d", snap.HeadSHA, sl.Version), req)
+				}
+				return actions, notes
+			}
+			decision := "nothing recorded, and a person must decide, for example drop the item or reopen the work"
+			switch snap.State {
+			case PROpen:
+				if newReworkHead && !snap.Draft && snap.HeadChecks == ChecksNone {
+					note("no checks reported on %s; a slice waiting for rework returns to review only on green checks", short(snap.HeadSHA))
+				}
+			case PRMerged:
+				if snap.MergedBy == "" {
+					note("merged while the slice is %s for rework, but GitHub does not say who merged it; %s", sl.Status, decision)
+				} else {
+					note("merged by %s while the slice is %s for rework; Metronome does not record a merge during rework; %s", snap.MergedBy, sl.Status, decision)
+				}
+			case PRClosed:
+				note("closed without merging while the slice is %s for rework; %s", sl.Status, decision)
 			}
 			return actions, notes
 		}
-		decision := "nothing recorded, and a person must decide, for example drop the item or reopen the work"
-		switch snap.State {
-		case PROpen:
-			if newReworkHead && !snap.Draft && snap.HeadChecks == ChecksNone {
-				note("no checks reported on %s; a slice waiting for rework returns to review only on green checks", short(snap.HeadSHA))
-			}
-		case PRMerged:
-			if snap.MergedBy == "" {
-				note("merged while the slice is %s for rework, but GitHub does not say who merged it; %s", sl.Status, decision)
-			} else {
-				note("merged by %s while the slice is %s for rework; Metronome does not record a merge during rework; %s", snap.MergedBy, sl.Status, decision)
-			}
-		case PRClosed:
-			note("closed without merging while the slice is %s for rework; %s", sl.Status, decision)
-		}
-		return actions, notes
 	}
 	switch snap.State {
 	case PRClosed:
@@ -275,11 +317,6 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 		return actions, notes
 	}
 
-	status := sl.Status
-	var recorded flow.PR
-	if known {
-		recorded = *sl.PR
-	}
 	if status == flow.SliceApproved && sl.PR.HeadSHA == snap.HeadSHA && !known {
 		note("PR #%d on the branch is at the approved head; nothing recorded", snap.Number)
 		return actions, notes
@@ -325,6 +362,10 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 		if !success && (status == flow.SlicePROpen || status == flow.SliceInReview) {
 			return actions, notes
 		}
+	case ChecksPending:
+		if status == flow.SlicePROpen && sl.ReviewHold != nil && !snap.Draft && recorded.ChecksRecorded && recorded.ChecksGreen {
+			add("pr-opened", fmt.Sprintf("opened:%s:v%d", snap.HeadSHA, sl.Version), base)
+		}
 	case ChecksNone:
 		if status != flow.SliceApproved {
 			note("no checks reported on %s; a slice moves into review only on green checks", short(snap.HeadSHA))
@@ -351,28 +392,56 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 	return actions, notes
 }
 
-func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green bool, canApprove func(string) bool, add func(string, string, api.GitHubRequest), note func(string, ...any)) {
+func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green bool, canApprove func(string) bool, add func(string, string, api.GitHubRequest), note func(string, ...any), policies ...approvalPolicy) {
 	if snap.ReviewsIncomplete {
 		note(reviewListHold)
 		return
 	}
 	latest := latestVerdicts(snap.Reviews, sl.Approvers)
+	held := false
 	for _, r := range latest {
 		if r.State == ReviewChangesRequested && r.CommitSHA == snap.HeadSHA {
+			if reviewAlreadyActedOn(sl, r.ID) {
+				held = true
+				note("change request from %s was already acted on; waiting for another review", r.Author)
+				continue
+			}
 			add("changes-requested", "review:"+r.ID, api.GitHubRequest{SliceID: sl.ID, By: r.Author})
 			return
 		}
 	}
+	if held {
+		return
+	}
+	var selected *api.GitHubRequest
+	selectedFact, best := "", -1
 	for _, r := range latest {
 		if r.State != ReviewApproved {
 			continue
 		}
-		if !canApprove(r.Author) {
-			note("approval by %s does not count: required AI reviewers and trusted bots never approve a slice", r.Author)
-			continue
-		}
 		if r.CommitSHA != snap.HeadSHA {
 			note("approval by %s is for %s, not the head %s", r.Author, short(r.CommitSHA), short(snap.HeadSHA))
+			continue
+		}
+		kind, allowed, canWrite := "", canApprove(r.Author), false
+		if len(policies) > 0 {
+			policy := policies[0]
+			if r.AuthorPerson && policy.canWrite != nil && policy.review.CanApprove(r.Author) &&
+				((policy.item.PlanConfirmedTier && policy.merge.AutoTierAllowed(policy.item.ConfirmedTier)) || policy.merge.ApproverMatches(r.Author) || sl.AutoMergeVeto != nil) {
+				value, err := policy.canWrite(r.Author)
+				canWrite = value && err == nil
+			}
+			kind, allowed = policy.merge.ApprovalKind(policy.item, policy.review, sl.Approvers, r.Author, reviewAuthorType(r), canWrite)
+			if allowed && kind == "delegate" && len(policy.review.RequiredAIReviewers) > 0 && !policy.requiredReviewReady {
+				note("delegate approval by %s is waiting for required AI review readiness", r.Author)
+				continue
+			}
+		}
+		if sl.AutoMergeVeto != nil && kind != "human" {
+			continue
+		}
+		if !allowed {
+			note("approval by %s does not count: identity is not eligible under the current review and merge policy", r.Author)
 			continue
 		}
 		if !green {
@@ -380,10 +449,39 @@ func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green 
 			return
 		}
 		req := base
-		req.By = r.Author
-		add("approved", fmt.Sprintf("review:%s:v%d", r.ID, sl.Version), req)
-		return
+		req.By, req.AuthorType, req.AuthorCanWrite = r.Author, reviewAuthorType(r), canWrite
+		rank := 0
+		if kind == "human" {
+			rank = 2
+		} else if kind == "delegate" {
+			rank = 1
+		}
+		if rank > best {
+			selected, selectedFact, best = &req, fmt.Sprintf("review:%s:v%d", r.ID, sl.Version), rank
+		}
 	}
+	if selected != nil {
+		add("approved", selectedFact, *selected)
+	}
+}
+
+type approvalPolicy struct {
+	item     flow.Item
+	merge    flow.MergeSettings
+	review   flow.ReviewSettings
+	canWrite func(string) (bool, error)
+	// Unknown or unread required-review evidence cannot authorize a delegate.
+	requiredReviewReady bool
+}
+
+func reviewAuthorType(r Review) string {
+	if r.AuthorPerson {
+		return "User"
+	}
+	if r.AuthorBot {
+		return "Bot"
+	}
+	return ""
 }
 
 func latestVerdicts(reviews []Review, approvers []string) []Review {

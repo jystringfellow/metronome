@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -102,7 +101,13 @@ func readToken(path, server string) (cachedToken, error) {
 	if err != nil {
 		return token, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+	private := info.Mode().IsRegular()
+	if private {
+		if private, err = ownerOnly(file, info); err != nil {
+			return token, err
+		}
+	}
+	if !private {
 		return token, errors.New("unsafe credential file permissions; log out and sign in again")
 	}
 	const max = 128 << 10
@@ -123,7 +128,10 @@ func writeToken(path string, token cachedToken) error {
 		return err
 	}
 	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(token)
+	err = restrictToOwner(file.Name())
+	if err == nil {
+		err = json.NewEncoder(file).Encode(token)
+	}
 	if err == nil {
 		err = file.Sync()
 	}
@@ -146,8 +154,9 @@ func lockToken(ctx context.Context, path string) (*os.File, error) {
 		return nil, err
 	}
 	for {
-		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
+		var locked bool
+		locked, err = tryLockFile(file)
+		if locked {
 			info, statErr := file.Stat()
 			current, pathErr := os.Stat(path + ".lock")
 			if statErr == nil && pathErr == nil && os.SameFile(info, current) {
@@ -162,7 +171,7 @@ func lockToken(ctx context.Context, path string) (*os.File, error) {
 			}
 			return lockToken(ctx, path)
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) || ctx.Err() != nil {
+		if err != nil {
 			break
 		}
 		if err = waitDelay(ctx, 50*time.Millisecond); err != nil {
@@ -252,12 +261,18 @@ func (c *credentials) token(ctx context.Context, server string) (string, error) 
 }
 
 func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
+	ctx, stop := loginSignalContext(ctx)
+	defer stop()
+	if !logout && (slices.Contains(args, "--help") || slices.Contains(args, "-h") || slices.Contains(args, "-help")) {
+		fmt.Fprint(a.out, loginHelp)
+		return nil
+	}
 	fs := newFlags("login")
 	var noBrowser bool
 	if logout {
 		fs = newFlags("logout")
 	} else {
-		fs.BoolVar(&noBrowser, "no-browser", false, "use the printed link and code instead of opening a browser")
+		fs.BoolVar(&noBrowser, "no-browser", false, "use device flow directly with a printed link and code; skip browser PKCE and automatic launch")
 	}
 	server := fs.String("server", a.client.BaseURL, "")
 	if err := parse(fs, args, 0); err != nil {
@@ -282,7 +297,7 @@ func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if lockErr := os.Remove(path + ".lock"); lockErr != nil {
+		if lockErr := removeLockFile(path + ".lock"); lockErr != nil {
 			return lockErr
 		}
 		if err != nil {
@@ -327,10 +342,15 @@ func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	token := cachedToken{Server: serverKey(*server), Issuer: cfg.Issuer, Client: cfg.ClientID, Endpoint: d.Token, Kind: cfg.CLIToken}
-	if err == nil && existing.Issuer == token.Issuer && existing.Client == token.Client && existing.Refresh != "" && d.Token != "" {
-		token.Refresh = existing.Refresh
-		refreshed, refreshErr := c.refresh(ctx, token)
+	activeClient := cfg.ClientID
+	if !noBrowser && cfg.CLISignIn == "code" && cfg.CLICodeClientID != "" {
+		activeClient = cfg.CLICodeClientID
+	}
+	token := cachedToken{Server: serverKey(*server), Issuer: cfg.Issuer, Client: activeClient, Endpoint: d.Token, Kind: cfg.CLIToken}
+	if err == nil && existing.Issuer == token.Issuer && (existing.Client == cfg.ClientID || cfg.CLICodeClientID != "" && existing.Client == cfg.CLICodeClientID) && existing.Refresh != "" && d.Token != "" {
+		candidate := token
+		candidate.Client, candidate.Refresh = existing.Client, existing.Refresh
+		refreshed, refreshErr := c.refresh(ctx, candidate)
 		if refreshErr == nil {
 			token = refreshed
 		} else {
@@ -338,32 +358,55 @@ func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 		}
 	}
 	if token.Selected(token.Kind) == "" {
-		t, err := oidc.DeviceFlow(ctx, d, cfg.ClientID, cfg.Scopes, func(device oidc.Device) {
-			c.remember(device.Code)
-			clean := func(s string) string {
-				return a.redact(strings.Map(func(r rune) rune {
-					if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-						return -1
+		skipLaunch := noBrowser
+		if !noBrowser {
+			reason := "server does not advertise browser code sign-in"
+			if cfg.CLISignIn == "code" && cfg.CLICodeClientID != "" {
+				var t oidc.Tokens
+				t, reason, skipLaunch, err = a.loopbackLogin(ctx, cfg, d)
+				if err != nil {
+					return err
+				}
+				if reason == "" {
+					token, err = c.update(token, t)
+					if err != nil {
+						return err
 					}
-					return r
-				}, s))
-			}
-			fmt.Fprintf(a.errOut, "To sign in, open %s and enter code %s\n", clean(device.URI), clean(device.UserCode))
-			if oidc.SecureURL(device.Complete) {
-				fmt.Fprintf(a.errOut, "Or open %s\n", clean(device.Complete))
-			}
-			if !noBrowser && clean(device.URI) == device.URI && opensInBrowser(device.URI, cfg.Issuer) {
-				if err := a.openBrowser(device.URI); err != nil {
-					fmt.Fprintln(a.errOut, "Could not open a browser; open the link above to continue.")
 				}
 			}
-		}, a.wait)
-		if err != nil {
-			return err
+			if reason != "" {
+				fmt.Fprintf(a.errOut, "Using device sign-in: %s.\n", reason)
+			}
 		}
-		token, err = c.update(token, t)
-		if err != nil {
-			return err
+		if token.Selected(token.Kind) == "" {
+			token.Client = cfg.ClientID
+			t, err := oidc.DeviceFlow(ctx, d, cfg.ClientID, cfg.Scopes, func(device oidc.Device) {
+				c.remember(device.Code)
+				clean := func(s string) string {
+					return a.redact(strings.Map(func(r rune) rune {
+						if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+							return -1
+						}
+						return r
+					}, s))
+				}
+				fmt.Fprintf(a.errOut, "To sign in, open %s and enter code %s\n", clean(device.URI), clean(device.UserCode))
+				if oidc.SecureURL(device.Complete) {
+					fmt.Fprintf(a.errOut, "Or open %s\n", clean(device.Complete))
+				}
+				if !skipLaunch && clean(device.URI) == device.URI && opensInBrowser(device.URI, cfg.Issuer) {
+					if err := a.openBrowser(device.URI); err != nil {
+						fmt.Fprintln(a.errOut, "Could not open a browser; open the link above to continue.")
+					}
+				}
+			}, a.wait)
+			if err != nil {
+				return err
+			}
+			token, err = c.update(token, t)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	client.Token = func(context.Context) (string, error) { return token.Selected(token.Kind), nil }

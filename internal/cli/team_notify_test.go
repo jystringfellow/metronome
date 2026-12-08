@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -56,6 +57,9 @@ func TestTeamRouteHelperProcess(t *testing.T) {
 	if dir == "" {
 		return
 	}
+	if _, ok := os.LookupEnv("METRONOME_NOTICE_STATE"); ok {
+		t.Fatal("route command received notice state")
+	}
 	check := func(err error) {
 		if err != nil {
 			t.Fatal(err)
@@ -80,6 +84,11 @@ func TestTeamRouteHelperProcess(t *testing.T) {
 	encoded, err := json.Marshal(attempt)
 	check(err)
 	check(os.WriteFile(filepath.Join(dir, "route-attempt"), encoded, 0600))
+	log, err := os.OpenFile(filepath.Join(dir, "route-attempts"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	check(err)
+	_, err = log.Write(append(encoded, '\n'))
+	check(err)
+	check(log.Close())
 	mode, err := os.ReadFile(filepath.Join(dir, "route-mode"))
 	check(err)
 	fmt.Fprintln(os.Stderr, testRouteChannel, testRouteMention)
@@ -139,12 +148,103 @@ func TestTeamNotifyHelperProcess(t *testing.T) {
 	check(os.WriteFile(filepath.Join(dir, "attempt"), encoded, 0600))
 	mode, err := os.ReadFile(filepath.Join(dir, "mode"))
 	check(err)
+	statePath := os.Getenv("METRONOME_NOTICE_STATE")
+	stateInfo, err := os.Stat(statePath)
+	check(err)
+	if stateInfo.Mode().Perm() != 0600 || filepath.Dir(statePath) != filepath.Dir(file) {
+		os.Exit(2)
+	}
+	stateData, err := os.ReadFile(statePath)
+	check(err)
+	check(os.WriteFile(filepath.Join(dir, "state-input"), stateData, 0600))
+	if next, err := os.ReadFile(filepath.Join(dir, "state-output")); err == nil {
+		if len(next) == 0 {
+			check(os.Truncate(statePath, 0))
+		} else {
+			check(os.WriteFile(statePath+".new", next, 0600))
+			check(os.Rename(statePath+".new", statePath))
+		}
+	} else if !os.IsNotExist(err) {
+		check(err)
+	}
+	if operation, err := os.ReadFile(filepath.Join(dir, "state-operation")); err == nil {
+		switch string(operation) {
+		case "swap-valid", "swap-missing", "swap-invalid":
+			// Keep both directories under the fixture so its cleanup removes the
+			// renamed original that the runner's pathname cleanup cannot reach.
+			original := filepath.Join(dir, "state-original")
+			replacement := filepath.Join(dir, "state-replacement")
+			check(os.Mkdir(replacement, 0700))
+			check(os.WriteFile(filepath.Join(replacement, "state"), []byte("replacement-directory-state"), 0600))
+			if string(operation) == "swap-missing" {
+				check(os.Remove(statePath))
+			} else if string(operation) == "swap-invalid" {
+				check(os.WriteFile(statePath, []byte{0xff}, 0600))
+			}
+			check(os.Rename(filepath.Dir(statePath), original))
+			check(os.Symlink(replacement, filepath.Dir(statePath)))
+		case "symlink-in", "symlink-out":
+			target := filepath.Join(filepath.Dir(statePath), "other")
+			if string(operation) == "symlink-out" {
+				target = filepath.Join(dir, "state-target")
+			}
+			check(os.WriteFile(target, []byte("symlink-target-state"), 0600))
+			check(os.Remove(statePath))
+			check(os.Symlink(target, statePath))
+		case "missing":
+			check(os.Remove(statePath))
+		case "directory":
+			check(os.Remove(statePath))
+			check(os.Mkdir(statePath, 0700))
+		case "fifo":
+			check(os.Remove(statePath))
+			check(makeFifo(statePath))
+		default:
+			os.Exit(2)
+		}
+	} else if !os.IsNotExist(err) {
+		check(err)
+	}
 	fmt.Fprintln(os.Stderr, testTeamChannel, testTeamMention)
 	ids := make([]string, 0, len(attempt.Notices))
-	for _, notice := range attempt.Notices {
+	var legacy struct {
+		Notices []struct {
+			ID string `json:"id"`
+		} `json:"notices"`
+	}
+	check(json.Unmarshal(data, &legacy))
+	for _, notice := range legacy.Notices {
 		ids = append(ids, notice.ID)
 	}
 	switch string(mode) {
+	case "outcomes-v1", "outcomes-v2":
+		data, err := os.ReadFile(filepath.Join(dir, "delivery-outcomes"))
+		check(err)
+		var outcomes map[string]map[string]any
+		check(json.Unmarshal(data, &outcomes))
+		entries := make([]any, 0, len(ids))
+		for _, notice := range attempt.Notices {
+			outcome := outcomes[notice.PR+"|"+notice.Team+"|"+notice.Stage]
+			if outcome == nil {
+				outcome = outcomes[notice.PR]
+			}
+			if outcome != nil {
+				outcome["id"] = notice.ID
+				entries = append(entries, outcome)
+			} else if string(mode) == "outcomes-v2" {
+				entries = append(entries, map[string]string{"id": notice.ID, "thread": "example-thread"})
+			} else {
+				entries = append(entries, notice.ID)
+			}
+		}
+		check(json.NewEncoder(os.Stdout).Encode(map[string]any{"delivered": entries}))
+		os.Exit(0)
+	case "report":
+		body, err := os.ReadFile(filepath.Join(dir, "delivery-output"))
+		check(err)
+		_, err = os.Stdout.Write(body)
+		check(err)
+		os.Exit(0)
 	case "deduplicate":
 		ledger := filepath.Join(dir, "delivered")
 		var delivered []string
@@ -239,6 +339,7 @@ type teamNotifyFixture struct {
 	boardReads   int
 	githubPosts  []string
 	failRecord   bool
+	failEndPath  string
 	onRecord     func(*http.Request)
 	loopContext  context.Context
 	out          bytes.Buffer
@@ -246,6 +347,9 @@ type teamNotifyFixture struct {
 
 func newTeamNotifyFixture(t *testing.T, batch int) *teamNotifyFixture {
 	t.Helper()
+	// Helpers finish synchronously; avoid the race runtime's one-second exit delay
+	// on every router and delivery invocation while retaining other race options.
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	fixture := &teamNotifyFixture{t: t, dir: t.TempDir(), now: time.Now().UTC(), flowConfig: flow.DefaultConfig()}
 	fixture.flowConfig.Operators = []string{"operator"}
 	fixture.source = &teamPRReads{prs: map[string]*github.PullRequest{}, fails: map[string]bool{}}
@@ -279,6 +383,9 @@ func (fixture *teamNotifyFixture) restart() {
 	}
 	fixture.engine = engine
 	service := api.NewService()
+	if fixture.cfg.TeamNotify != nil && fixture.cfg.TeamNotify.RoutePaths {
+		service.TeamNotifyScope(fixture.cfg.TeamRouteFloor(), fixture.cfg.TeamNotify.Workstreams)
+	}
 	service.Ready(engine, fixture.storage)
 	httpClient := api.LocalHTTP(service)
 	local := httpClient.Transport
@@ -289,7 +396,7 @@ func (fixture *teamNotifyFixture) restart() {
 		if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/v1/github/") {
 			fixture.githubPosts = append(fixture.githubPosts, req.URL.Path)
 		}
-		if strings.HasPrefix(req.URL.Path, teamNotifyPath+"/") {
+		if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, teamNotifyPath+"/") && req.GetBody != nil {
 			body, err := req.GetBody()
 			if err != nil {
 				fixture.t.Fatal(err)
@@ -317,6 +424,13 @@ func (fixture *teamNotifyFixture) restart() {
 				fixture.requests = append(fixture.requests, candidates)
 			case teamNotifyPath + "/ended":
 				fixture.endedCalls++
+				if fixture.failEndPath == req.URL.Path {
+					return nil, errors.New("injected end failure")
+				}
+			case teamNotifyPath + "/reopened", teamNotifyPath + "/observe":
+				if fixture.failEndPath == req.URL.Path {
+					return nil, errors.New("injected reopen failure")
+				}
 			case teamNotifyPath + "/record":
 				fixture.recordCalls++
 				if fixture.onRecord != nil {
@@ -519,6 +633,42 @@ func (fixture *teamNotifyFixture) reviewReady() (*github.PullRequest, *teamRevie
 	fixture.app.reviews = reviews
 	fixture.now = fixture.now.Add(5 * time.Minute)
 	return pr, reviews, id
+}
+
+func TestTeamNotifyInReviewPollAdmission(t *testing.T) {
+	fixture := newTeamNotifyFixture(t, 5)
+	fixture.cfg.TeamNotify.Stages = []string{"in_review"}
+	const key = "acme/app#1"
+	pr := fixture.add("acme/app", 1, false, github.ChecksPending)
+	reviews := &teamReviewSource{activity: github.Activity{Viewer: "viewer", HeadSHA: pr.HeadSHA, Visibility: "PUBLIC"}}
+	fixture.app.reviews = reviews
+	client := *fixture.app.client
+	client.Actor = "github"
+	poll := github.Poller{Client: &client, Adopt: fixture.source, Reviews: reviews, Now: fixture.app.now}
+	loop := fixture.loop()
+	round := func(want ...string) {
+		t.Helper()
+		if _, err := poll.Once(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		activityReads, boardReads := reviews.reads, fixture.boardReads
+		fixture.round(loop, nil, want...)
+		if reviews.reads != activityReads || fixture.boardReads != boardReads {
+			t.Fatal("notifier read activity or board")
+		}
+	}
+	round()
+	pr.HeadChecks = github.ChecksSuccess
+	reviews.activity.Truncated = true
+	round()
+	reviews.activity.Truncated = false
+	round(key)
+	if !slices.Contains(fixture.githubPosts, "/v1/github/ready-for-review") {
+		t.Fatal("poller did not record review admission")
+	}
+	fixture.round(loop, nil)
+	fixture.restart()
+	fixture.round(fixture.loop(), nil)
 }
 
 func TestTeamNotifyReviewReadyPollParity(t *testing.T) {
@@ -835,6 +985,890 @@ func TestTeamNotifyStrictPolicySharesReadAndSkipsEnds(t *testing.T) {
 	}
 }
 
+const teamEndTestPR = "acme/app#1"
+
+func countTeamEndTestPR(keys []string) int {
+	count := 0
+	for _, key := range keys {
+		if key == teamEndTestPR {
+			count++
+		}
+	}
+	return count
+}
+
+func (fixture *teamNotifyFixture) requireEndTestReads(before, want int) {
+	fixture.t.Helper()
+	if got := countTeamEndTestPR(fixture.source.reads[before:]); got != want {
+		fixture.t.Fatalf("candidate GitHub reads = %d, want %d", got, want)
+	}
+}
+
+func (fixture *teamNotifyFixture) requireNoDelivery(records int) {
+	fixture.t.Helper()
+	if _, err := os.Stat(filepath.Join(fixture.dir, "attempt")); !os.IsNotExist(err) {
+		fixture.t.Fatalf("expected no delivery command attempt, stat error = %v", err)
+	}
+	if fixture.recordCalls != records {
+		fixture.t.Fatalf("receipt calls = %d, want %d", fixture.recordCalls, records)
+	}
+}
+
+func (fixture *teamNotifyFixture) setLiveEnd(pr *github.PullRequest, state github.PRState) time.Time {
+	fixture.now = fixture.now.Add(2 * time.Minute)
+	reach := fixture.now.Add(-time.Minute)
+	pr.State = state
+	if state == github.PRMerged {
+		pr.MergedAt = reach
+	} else {
+		pr.ClosedAt = reach
+	}
+	return reach
+}
+
+func (fixture *teamNotifyFixture) requireEnd(state github.PRState, at, reach time.Time, draft bool) {
+	fixture.t.Helper()
+	pr := fixture.registered(teamEndTestPR)
+	if pr.EndState != strings.ToLower(string(state)) || !pr.EndedAt.Equal(at) || !pr.EndReachAt.Equal(reach) || pr.EndDraft != draft {
+		fixture.t.Fatalf("end = (%s, %s, %s, draft=%v), want (%s, %s, %s, draft=%v)",
+			pr.EndState, pr.EndedAt, pr.EndReachAt, pr.EndDraft, state, at, reach, draft)
+	}
+}
+
+func (fixture *teamNotifyFixture) endTestOpen(stage string) {
+	fixture.t.Helper()
+	notice := fixture.stage(fixture.loop(), teamEndTestPR, stage)
+	if stage == "" && (notice.HeadSHA != fixture.source.prs[teamEndTestPR].HeadSHA || notice.Thread != "") {
+		fixture.t.Fatalf("legacy notice includes staged fields: %+v", notice)
+	}
+	if end := fixture.registered(teamEndTestPR); end.EndState != "" || !end.EndedAt.IsZero() {
+		fixture.t.Fatalf("open control left a persisted end: %+v", end)
+	}
+}
+
+func (fixture *teamNotifyFixture) endTestRound(pr *github.PullRequest, state github.PRState, terminal string, reviews *teamReviewSource) {
+	fixture.t.Helper()
+	prior := fixture.registered(teamEndTestPR)
+	reach := fixture.setLiveEnd(pr, state)
+	reads, records, ends := len(fixture.source.reads), fixture.recordCalls, fixture.endedCalls
+	activity, board := reviews.reads, fixture.boardReads
+	if terminal != "" && strings.EqualFold(terminal, string(state)) && !pr.Draft {
+		fixture.stage(fixture.loop(), teamEndTestPR, terminal)
+		if fixture.recordCalls != records+1 {
+			fixture.t.Fatalf("receipt calls = %d, want %d", fixture.recordCalls, records+1)
+		}
+	} else {
+		fixture.round(fixture.loop(), nil)
+		fixture.requireNoDelivery(records)
+	}
+	fixture.requireEndTestReads(reads, 1)
+	if fixture.endedCalls != ends+1 || reviews.reads != activity || fixture.boardReads != board {
+		fixture.t.Fatalf("ended, review and board call deltas = %d, %d, %d; want 1, 0, 0",
+			fixture.endedCalls-ends, reviews.reads-activity, fixture.boardReads-board)
+	}
+	at := fixture.now
+	if !prior.EndedAt.IsZero() {
+		at = prior.EndedAt
+	}
+	staged := fixture.cfg.TeamStaged()
+	if !staged {
+		reach = time.Time{}
+	}
+	fixture.requireEnd(state, at, reach, staged && pr.Draft)
+	fixture.restart()
+	fixture.requireEnd(state, at, reach, staged && pr.Draft)
+}
+
+func TestTeamNotifyFirstRoundEnded(t *testing.T) {
+	for _, test := range []struct {
+		name, target, terminal string
+		approved               bool
+	}{
+		{name: "legacy"},
+		{name: "in review ready", target: "ready"},
+		{name: "in review checks and merged", target: "checks_green", terminal: "merged"},
+		{name: "in review review ready", target: "review_ready"},
+		{name: "in review review ready and closed", target: "review_ready", terminal: "closed"},
+		{name: "approved ready", target: "ready", approved: true},
+		{name: "approved checks", target: "checks_green", approved: true},
+		{name: "approved", target: "approved", approved: true},
+		{name: "merge ready and closed", target: "merge_ready", terminal: "closed", approved: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, state := range []github.PRState{github.PROpen, github.PRMerged, github.PRClosed} {
+				t.Run(string(state), func(t *testing.T) {
+					fixture := newTeamNotifyFixture(t, 5)
+					var pr *github.PullRequest
+					var reviews *teamReviewSource
+					if test.approved {
+						pr = fixture.add("acme/app", 1, false, github.ChecksSuccess)
+						pr.Mergeable, pr.MergeState, pr.ChecksGreenAt = "MERGEABLE", "CLEAN", fixture.now
+						fixture.approve(teamEndTestPR, pr.HeadSHA)
+						if _, err := fixture.engine.MergeReadiness(t.Context(), "instance", "", fixture.registered(teamEndTestPR).SliceID,
+							pr.Repo, pr.Number, pr.HeadSHA, "", true, ""); err != nil {
+							t.Fatal(err)
+						}
+						reviews = &teamReviewSource{}
+						fixture.app.reviews = reviews
+					} else {
+						pr, reviews, _ = fixture.reviewReady()
+						if _, err := fixture.engine.SetReviewSettings(t.Context(), "operator", "", "default",
+							flow.PartialReviewSettings{ReadyRequires: new(flow.ReadyRequiresNoOpenThreads)}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if test.target != "" {
+						fixture.cfg.TeamNotify.Stages = []string{test.target}
+					}
+					if test.terminal != "" {
+						fixture.cfg.TeamNotify.Stages = append(fixture.cfg.TeamNotify.Stages, test.terminal)
+					}
+					if staged := fixture.cfg.TeamStaged(); staged != (test.target != "") {
+						t.Fatalf("TeamStaged() = %v for %s", staged, test.name)
+					}
+					if state == github.PROpen {
+						fixture.endTestOpen(test.target)
+						return
+					}
+					fixture.endTestRound(pr, state, test.terminal, reviews)
+				})
+			}
+		})
+	}
+	t.Run("closed draft", func(t *testing.T) {
+		fixture := newTeamNotifyFixture(t, 5)
+		pr, reviews, _ := fixture.reviewReady()
+		pr.Draft = true
+		fixture.cfg.TeamNotify.Stages = []string{"review_ready", "closed"}
+		fixture.endTestRound(pr, github.PRClosed, "closed", reviews)
+	})
+}
+
+func TestTeamNotifyReconfiguredRoundEnded(t *testing.T) {
+	for _, test := range []struct {
+		name, oldStage, target, terminal string
+		perHead, untold, priorClose      bool
+	}{
+		{name: "stage set", oldStage: "ready", target: "review_ready", terminal: "merged"},
+		{name: "enable per head", oldStage: "checks_green", target: "checks_green", perHead: true},
+		{name: "legacy to staged", target: "checks_green", terminal: "closed"},
+		{name: "watch legacy close", target: "checks_green", terminal: "merged", priorClose: true},
+		{name: "staged to legacy", oldStage: "ready", untold: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, state := range []github.PRState{github.PROpen, github.PRMerged, github.PRClosed} {
+				if test.priorClose && state == github.PRClosed {
+					continue
+				}
+				t.Run(string(state), func(t *testing.T) {
+					fixture := newTeamNotifyFixture(t, 5)
+					pr, reviews, _ := fixture.reviewReady()
+					notify := fixture.cfg.TeamNotify
+					if test.oldStage != "" {
+						notify.Stages = []string{test.oldStage}
+					}
+					if fixture.cfg.TeamStaged() != (test.oldStage != "") {
+						t.Fatal("wrong initial mode")
+					}
+					switch {
+					case test.priorClose:
+						fixture.setLiveEnd(pr, github.PRClosed)
+						fixture.round(fixture.loop(), nil)
+						fixture.requireNoDelivery(0)
+						fixture.requireEnd(github.PRClosed, fixture.now, time.Time{}, false)
+						pr.State, pr.ClosedAt = github.PROpen, time.Time{}
+					case !test.untold:
+						fixture.endTestOpen(test.oldStage)
+					}
+					notify.Stages, notify.PerHead = nil, test.perHead
+					if test.target != "" {
+						notify.Stages = []string{test.target}
+					}
+					if test.terminal != "" {
+						notify.Stages = append(notify.Stages, test.terminal)
+					}
+					seeded := fixture.registered(teamEndTestPR)
+					fixture.restart()
+					if replayed := fixture.registered(teamEndTestPR); !reflect.DeepEqual(seeded, replayed) {
+						t.Fatalf("restart changed the seeded PR state: before %+v, after %+v", seeded, replayed)
+					}
+					fixture.app.reviews = reviews
+					if fixture.cfg.TeamStaged() != (test.target != "") {
+						t.Fatal("wrong reconfigured mode")
+					}
+					if test.perHead {
+						pr.HeadSHA, pr.ChecksGreenAt = testTeamNextHead, fixture.now
+					}
+					if state == github.PROpen {
+						fixture.endTestOpen(test.target)
+						return
+					}
+					fixture.endTestRound(pr, state, test.terminal, reviews)
+				})
+			}
+		})
+	}
+}
+
+func TestTeamNotifyReconfiguredReplaySkipsCandidate(t *testing.T) {
+	for _, priorEnd := range []bool{false, true} {
+		t.Run(fmt.Sprintf("prior end=%v", priorEnd), func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 5)
+			pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+			fixture.cfg.TeamNotify.Stages = []string{"ready"}
+			if priorEnd {
+				fixture.setLiveEnd(pr, github.PRMerged)
+				fixture.round(fixture.loop(), nil)
+				fixture.requireEnd(github.PRMerged, fixture.now, pr.MergedAt, false)
+			} else {
+				fixture.stage(fixture.loop(), teamEndTestPR, "ready")
+			}
+			pr.State, pr.MergedAt = github.PROpen, time.Time{}
+			fixture.cfg.TeamNotify.Stages = nil
+			fixture.restart()
+			before := fixture.registered(teamEndTestPR)
+			reads, records := len(fixture.source.reads), fixture.recordCalls
+			fixture.round(fixture.loop(), nil)
+			fixture.requireEndTestReads(reads, 0)
+			fixture.requireNoDelivery(records)
+			if after := fixture.registered(teamEndTestPR); !reflect.DeepEqual(before, after) {
+				t.Fatalf("replay changed the registered PR: before %+v, after %+v", before, after)
+			}
+		})
+	}
+}
+
+func TestTeamNotifyDurableState(t *testing.T) {
+	for _, mode := range []string{"legacy", "staged", "v2", "repo-route", "path-route"} {
+		t.Run(mode, func(t *testing.T) {
+			var fixture *teamNotifyFixture
+			var paths *pathFixture
+			if mode == "path-route" {
+				paths = newPathFixture(t, 5)
+				fixture = paths.teamNotifyFixture
+			} else {
+				fixture = newTeamNotifyFixture(t, 1)
+			}
+			if mode == "staged" || mode == "v2" {
+				fixture.cfg.TeamNotify.Stages = []string{"ready"}
+			}
+			if mode == "v2" {
+				fixture.cfg.TeamNotify.ReportVersion = 2
+				fixture.mode("v2")
+				fixture.thread("example-thread")
+			}
+			if mode == "repo-route" {
+				fixture.configureRoute()
+				fixture.destinations["acme/app"] = fixture.cfg.Teams[0]
+				fixture.routeReport("ok")
+			}
+			t.Setenv("METRONOME_NOTICE_STATE", "inherited-value")
+			previous := ""
+			for index, next := range []string{"line\n\t界", "line\n\t界", "", ""} {
+				key := fmt.Sprintf("acme/app#%d", index+1)
+				if paths != nil {
+					paths.add("acme/app", index+1, github.ChecksNone)
+					paths.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`)
+				} else {
+					fixture.add("acme/app", index+1, false, github.ChecksNone)
+				}
+				if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(next), 0600); err != nil {
+					t.Fatal(err)
+				}
+				before := fixture.engine.LastSeq()
+				wireBefore := len(fixture.wire)
+				if paths != nil {
+					paths.round(paths.loop(), nil, key+"|example|ready")
+				} else {
+					fixture.round(fixture.loop(), nil, key)
+				}
+				data, err := os.ReadFile(filepath.Join(fixture.dir, "state-input"))
+				if err != nil || string(data) != previous || fixture.engine.TeamNoticeState() != next {
+					t.Fatalf("state round %d did not preserve contents: %v", index, err)
+				}
+				events, err := fixture.storage.Load(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var receipts, updates int
+				for _, event := range events {
+					if event.Seq <= before {
+						continue
+					}
+					switch event.Type {
+					case flow.EvPRNoticesRecorded, flow.EvPRStageNoticesRecorded:
+						receipts++
+					case flow.EvTeamNoticeStateUpdated:
+						updates++
+					}
+				}
+				if receipts != 1 || (updates == 1) != (previous != next) || updates > 1 {
+					t.Fatal("unexpected receipt or state events")
+				}
+				for _, entry := range fixture.wire[wireBefore:] {
+					if strings.HasPrefix(entry, "/record ") && strings.Contains(entry, `"state":`) != (previous != next) {
+						t.Fatal("unexpected state on record wire")
+					}
+				}
+				if paths != nil {
+					paths.restart()
+				} else {
+					fixture.restart()
+				}
+				if fixture.engine.TeamNoticeState() != next {
+					t.Fatal("state lost on replay")
+				}
+				previous = next
+			}
+		})
+	}
+}
+
+func TestTeamNoticeStateRegularFile(t *testing.T) {
+	for _, kind := range []string{"regular", "missing", "invalid", "oversized", "nul", "symlink-in", "symlink-out", "directory", "fifo"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "state")
+			stateDir, err := openNoticeDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stateDir.Close()
+			switch kind {
+			case "regular":
+				err = os.WriteFile(path, []byte("new"), 0600)
+			case "invalid":
+				err = os.WriteFile(path, []byte{0xff}, 0600)
+			case "oversized":
+				err = os.WriteFile(path, []byte(strings.Repeat("x", flow.MaxTeamNoticeState+1)), 0600)
+			case "nul":
+				err = os.WriteFile(path, []byte{0}, 0600)
+			case "symlink-in", "symlink-out":
+				target := filepath.Join(dir, "other")
+				if kind == "symlink-out" {
+					target = filepath.Join(t.TempDir(), "other")
+				}
+				if err := os.WriteFile(target, []byte("valid target"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				err = os.Symlink(target, path)
+			case "directory":
+				err = os.Mkdir(path, 0700)
+			case "fifo":
+				err = makeFifo(path)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := noticeStateFile{initial: "previous", local: &app{}}
+			started := time.Now()
+			state.read(stateDir)
+			if time.Since(started) > time.Second {
+				t.Fatal("state read did not refuse promptly")
+			}
+			if kind == "regular" {
+				if state.refusal != nil || state.value == nil || *state.value != "new" {
+					t.Fatal("valid regular file refused")
+				}
+			} else if !errors.Is(state.refusal, errTeamNoticeState) || state.value != nil {
+				t.Fatal("invalid file accepted")
+			}
+		})
+	}
+}
+
+func TestTeamNotifyStatePinnedDirectory(t *testing.T) {
+	for _, mode := range []string{"legacy", "staged", "path"} {
+		operations := []string{"swap-valid", "swap-missing", "swap-invalid"}
+		if mode == "legacy" {
+			operations = append(operations, "symlink-in", "symlink-out", "missing", "directory", "fifo", "oversized", "invalid", "nul")
+		}
+		for _, operation := range operations {
+			t.Run(mode+"/"+operation, func(t *testing.T) {
+				fixture := newTeamNotifyFixture(t, 5)
+				var paths *pathFixture
+				if mode == "path" {
+					paths = &pathFixture{teamNotifyFixture: fixture}
+					fixture.configureRoute()
+					fixture.cfg.TeamNotify.RoutePaths = true
+					fixture.app.changedFiles = paths
+					paths.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`)
+				}
+				if mode != "legacy" {
+					fixture.cfg.TeamNotify.Stages = []string{"ready"}
+					fixture.cfg.TeamNotify.ReportVersion = 2
+					fixture.mode("v2")
+					fixture.thread("example-thread")
+				}
+				add := func(number int) {
+					if paths != nil {
+						paths.add("acme/app", number, github.ChecksNone)
+					} else {
+						fixture.add("acme/app", number, false, github.ChecksNone)
+					}
+				}
+				round := func(loop supervise.Loop, wantErr error, key string) {
+					t.Helper()
+					var want []string
+					if key != "" {
+						if paths != nil {
+							key += "|example|ready"
+						}
+						want = []string{key}
+					}
+					if paths != nil {
+						paths.round(loop, wantErr, want...)
+					} else {
+						fixture.round(loop, wantErr, want...)
+					}
+				}
+				const previous = "previous\n\t界"
+				if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(previous), 0600); err != nil {
+					t.Fatal(err)
+				}
+				add(1)
+				round(fixture.loop(), nil, "acme/app#1")
+				output := previous
+				switch operation {
+				case "oversized":
+					output = strings.Repeat("x", flow.MaxTeamNoticeState+1)
+				case "invalid":
+					output = "\xff"
+				case "nul":
+					output = "\x00"
+				default:
+					if err := os.WriteFile(filepath.Join(fixture.dir, "state-operation"), []byte(operation), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(output), 0600); err != nil {
+					t.Fatal(err)
+				}
+				add(2)
+				before := fixture.engine.LastSeq()
+				loop := fixture.loop()
+				health := supervise.NewHealth(time.Now, nil)
+				supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{
+					Health: health, Out: &fixture.out, Err: &fixture.out,
+					Wait: func(context.Context, time.Duration) error { return errors.New("test complete") },
+				})
+				status := health.Snapshot().Loops[0]
+				if operation == "swap-valid" {
+					if status.State == "failing" || status.LastError != "" {
+						t.Fatalf("unchanged original state refused: %+v", status)
+					}
+				} else if status.State != "failing" || status.LastError != errTeamNoticeState.Error() {
+					t.Fatalf("unexpected refusal health: %+v", status)
+				}
+				if fixture.engine.TeamNoticeState() != previous || fixture.registered("acme/app#2").NoticedAt.IsZero() {
+					t.Fatal("original state or valid receipt lost")
+				}
+				events, err := fixture.storage.Load(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				receipts := 0
+				for _, event := range events {
+					if strings.Contains(string(event.Data), "replacement-directory-state") || strings.Contains(string(event.Data), "symlink-target-state") {
+						t.Fatal("replacement state entered event store")
+					}
+					if event.Seq <= before {
+						continue
+					}
+					if event.Type == flow.EvTeamNoticeStateUpdated {
+						t.Fatal("state changed after pathname manipulation")
+					}
+					if event.Type == flow.EvPRNoticesRecorded || event.Type == flow.EvPRStageNoticesRecorded {
+						receipts++
+						if mode != "legacy" && !strings.Contains(string(event.Data), `"thread":"example-thread"`) {
+							t.Fatal("valid thread receipt lost")
+						}
+					}
+				}
+				if receipts != 1 {
+					t.Fatalf("got %d receipt events", receipts)
+				}
+				data, err := os.ReadFile(filepath.Join(fixture.dir, "attempt"))
+				var attempt teamNotifyAttempt
+				if err != nil || json.Unmarshal(data, &attempt) != nil {
+					t.Fatal("missing attempt")
+				}
+				for _, marker := range []string{previous, "replacement-directory-state", "symlink-target-state", filepath.Dir(attempt.File)} {
+					if strings.Contains(fixture.out.String(), marker) || strings.Contains(status.LastError, marker) {
+						t.Fatal("state or temporary pathname leaked")
+					}
+				}
+				calls := fixture.recordCalls
+				for range maxTeamCarryRounds + 2 {
+					round(loop, nil, "")
+				}
+				if fixture.recordCalls != calls {
+					t.Fatal("accepted receipt was retried")
+				}
+				if err := os.Remove(filepath.Join(fixture.dir, "state-operation")); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(fixture.dir, "state-output")); err != nil {
+					t.Fatal(err)
+				}
+				if paths != nil {
+					paths.restart()
+				} else {
+					fixture.restart()
+				}
+				if fixture.engine.TeamNoticeState() != previous || fixture.registered("acme/app#2").NoticedAt.IsZero() {
+					t.Fatal("restart lost original state or receipt")
+				}
+				add(3)
+				round(fixture.loop(), nil, "acme/app#3")
+				data, err = os.ReadFile(filepath.Join(fixture.dir, "state-input"))
+				if err != nil || string(data) != previous {
+					t.Fatal("subsequent delivery did not receive original state")
+				}
+			})
+		}
+	}
+}
+
+func TestTeamNotifyStateReceiptFailures(t *testing.T) {
+	for _, pathMode := range []bool{false, true} {
+		for _, test := range []struct {
+			name       string
+			output     string
+			failRecord bool
+			wantErr    error
+		}{
+			{"refusal", "\x00", false, errTeamNoticeState},
+			{"oversized", strings.Repeat("x", flow.MaxTeamNoticeState+1), false, errTeamNoticeState},
+			{"invalid UTF-8", "\xff", false, errTeamNoticeState},
+			{"missing", "", false, errTeamNoticeState},
+			{"directory", "", false, errTeamNoticeState},
+			{"fifo", "", false, errTeamNoticeState},
+			{"symlink-in", "", false, errTeamNoticeState},
+			{"symlink-out", "", false, errTeamNoticeState},
+			{"refusal and record", "\xff", true, joinTeamErrors(errTeamNotifyRecord, errTeamNoticeState)},
+			{"record only", "uncommitted", true, errTeamNotifyRecord},
+		} {
+			t.Run(fmt.Sprintf("paths=%t/%s", pathMode, test.name), func(t *testing.T) {
+				var fixture *teamNotifyFixture
+				var paths *pathFixture
+				if pathMode {
+					paths = newPathFixture(t, 5)
+					fixture = paths.teamNotifyFixture
+					paths.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`)
+				} else {
+					fixture = newTeamNotifyFixture(t, 5)
+					fixture.cfg.TeamNotify.Stages = []string{"ready"}
+				}
+				fixture.cfg.TeamNotify.ReportVersion = 2
+				fixture.mode("v2")
+				fixture.thread("example-thread")
+				const previous = "previous-state"
+				writeState := func(value string) {
+					t.Helper()
+					if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(value), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				add := func(number int) {
+					if paths != nil {
+						paths.add("acme/app", number, github.ChecksNone)
+					} else {
+						fixture.add("acme/app", number, false, github.ChecksNone)
+					}
+				}
+				round := func(loop supervise.Loop, wantErr error, want ...string) {
+					t.Helper()
+					if paths != nil {
+						for index := range want {
+							want[index] += "|example|ready"
+						}
+						paths.round(loop, wantErr, want...)
+					} else {
+						fixture.round(loop, wantErr, want...)
+					}
+				}
+				add(1)
+				writeState(previous)
+				round(fixture.loop(), nil, "acme/app#1")
+				add(2)
+				writeState(test.output)
+				if slices.Contains([]string{"missing", "directory", "fifo", "symlink-in", "symlink-out"}, test.name) {
+					if err := os.WriteFile(filepath.Join(fixture.dir, "state-operation"), []byte(test.name), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				fixture.failRecord = test.failRecord
+				loop := fixture.loop()
+				health := supervise.NewHealth(time.Now, nil)
+				supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{
+					Health: health, Out: &fixture.out, Err: &fixture.out,
+					Wait: func(context.Context, time.Duration) error { return errors.New("test complete") },
+				})
+				status := health.Snapshot().Loops[0]
+				if status.State != "failing" || status.LastError != test.wantErr.Error() || strings.ContainsAny(status.LastError, "\r\n") || strings.Contains(fixture.out.String(), previous) {
+					t.Fatalf("unexpected loop health: %+v", status)
+				}
+				if fixture.engine.TeamNoticeState() != previous || fixture.registered("acme/app#2").NoticedAt.IsZero() != test.failRecord {
+					t.Fatal("failed round stored unexpected state or receipts")
+				}
+				var attempt teamNotifyAttempt
+				data, err := os.ReadFile(filepath.Join(fixture.dir, "attempt"))
+				if err != nil || json.Unmarshal(data, &attempt) != nil || len(attempt.Notices) != 1 || attempt.Notices[0].PR != "acme/app#2" {
+					t.Fatal("missing delivery attempt")
+				}
+				if strings.Contains(status.LastError, filepath.Dir(attempt.File)) || strings.Contains(fixture.out.String(), filepath.Dir(attempt.File)) {
+					t.Fatal("temp directory exposed in diagnostics")
+				}
+				before := fixture.recordCalls
+				wireBefore := len(fixture.wire)
+				if test.failRecord {
+					fixture.failRecord = true
+					round(loop, errTeamNotifyRecord)
+					if fixture.recordCalls != before+1 || !fixture.registered("acme/app#2").NoticedAt.IsZero() || fixture.engine.TeamNoticeState() != previous {
+						t.Fatal("failed pending retry committed receipts or state")
+					}
+					for _, entry := range fixture.wire[wireBefore:] {
+						if strings.HasPrefix(entry, "/record ") && strings.Contains(entry, `"state":`) {
+							t.Fatal("failed pending retry sent state")
+						}
+					}
+					before = fixture.recordCalls
+					wireBefore = len(fixture.wire)
+				}
+				round(loop, nil)
+				if fixture.engine.TeamNoticeState() != previous || fixture.registered("acme/app#2").NoticedAt.IsZero() {
+					t.Fatal("receipt retry did not preserve previous state")
+				}
+				if test.failRecord {
+					var retry string
+					for _, entry := range fixture.wire[wireBefore:] {
+						if strings.HasPrefix(entry, "/record ") {
+							retry = entry
+						}
+					}
+					if fixture.recordCalls != before+1 || strings.Contains(retry, `"state":`) || !strings.Contains(retry, `"pr":"acme/app#2"`) || !strings.Contains(retry, `"thread":"example-thread"`) {
+						t.Fatal("pending receipt retry stored state")
+					}
+				} else if fixture.recordCalls != before {
+					t.Fatal("accepted receipts were reissued")
+				}
+				events, err := fixture.storage.Load(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := 0
+				for _, event := range events {
+					if event.Type != flow.EvPRStageNoticesRecorded {
+						continue
+					}
+					var payload struct {
+						Notices []flow.TeamStageNotice `json:"notices"`
+					}
+					if err := json.Unmarshal(event.Data, &payload); err != nil {
+						t.Fatal(err)
+					}
+					for _, notice := range payload.Notices {
+						if notice.PR == "acme/app#2" {
+							if notice.Thread != "example-thread" {
+								t.Fatal("thread missing from durable receipt")
+							}
+							found++
+						}
+					}
+				}
+				if found != 1 {
+					t.Fatalf("got %d durable receipts", found)
+				}
+				if paths != nil {
+					paths.restart()
+				} else {
+					fixture.restart()
+				}
+				before = fixture.recordCalls
+				round(fixture.loop(), nil)
+				if fixture.recordCalls != before || fixture.registered("acme/app#2").NoticedAt.IsZero() || fixture.engine.TeamNoticeState() != previous {
+					t.Fatal("committed receipt lost or reissued after replay")
+				}
+				if test.failRecord {
+					add(3)
+					fixture.failRecord = true
+					writeState("\x00")
+					round(fixture.loop(), joinTeamErrors(errTeamNotifyRecord, errTeamNoticeState), "acme/app#3")
+					if paths != nil {
+						paths.restart()
+					} else {
+						fixture.restart()
+					}
+					if !fixture.registered("acme/app#3").NoticedAt.IsZero() || fixture.engine.TeamNoticeState() != previous {
+						t.Fatal("uncommitted state or receipt survived restart")
+					}
+					round(fixture.loop(), errTeamNoticeState, "acme/app#3")
+				}
+			})
+		}
+	}
+}
+
+func TestTeamNoticeStateCommandFailures(t *testing.T) {
+	for _, deliveryMode := range []string{"legacy", "staged", "path"} {
+		for _, mode := range []string{"fail", "duplicate", "oversized"} {
+			t.Run(deliveryMode+"/"+mode, func(t *testing.T) {
+				fixture := newTeamNotifyFixture(t, 5)
+				var paths *pathFixture
+				if deliveryMode == "path" {
+					paths = &pathFixture{teamNotifyFixture: fixture}
+					fixture.configureRoute()
+					fixture.cfg.TeamNotify.RoutePaths = true
+					fixture.app.changedFiles = paths
+					paths.report(`{"repo":"acme/app","team":"example","channel":"room","mention":"team"}`)
+				} else if deliveryMode == "staged" {
+					fixture.cfg.TeamNotify.Stages = []string{"ready"}
+				}
+				add := func(number int) {
+					if paths != nil {
+						paths.add("acme/app", number, github.ChecksNone)
+					} else {
+						fixture.add("acme/app", number, false, github.ChecksNone)
+					}
+				}
+				round := func(loop supervise.Loop, wantErr error, key string) string {
+					t.Helper()
+					if paths == nil {
+						return fixture.round(loop, wantErr, key)[0].ID
+					}
+					paths.round(loop, wantErr, key+"|example|ready")
+					data, err := os.ReadFile(filepath.Join(fixture.dir, "attempt"))
+					var attempt teamNotifyAttempt
+					if err != nil || json.Unmarshal(data, &attempt) != nil || len(attempt.Notices) != 1 {
+						t.Fatal("missing command attempt")
+					}
+					return attempt.Notices[0].ID
+				}
+				const previous = "previous-state"
+				if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(previous), 0600); err != nil {
+					t.Fatal(err)
+				}
+				add(1)
+				round(fixture.loop(), nil, "acme/app#1")
+				const key = "acme/app#2"
+				add(2)
+				if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte("new-state"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				fixture.mode(mode)
+				loop := fixture.loop()
+				wantErr := teamDeliveryErrors.report
+				if mode == "fail" {
+					wantErr = teamDeliveryErrors.command
+				}
+				before := fixture.recordCalls
+				first := round(loop, wantErr, key)
+				if fixture.recordCalls != before || fixture.engine.TeamNoticeState() != previous || !fixture.registered(key).NoticedAt.IsZero() {
+					t.Fatal("failed command committed state or receipt")
+				}
+				fixture.mode("ok")
+				retry := round(loop, nil, key)
+				if retry != first || fixture.engine.TeamNoticeState() != "new-state" || !slices.Contains(fixture.requests[len(fixture.requests)-1].Carry, key) {
+					t.Fatal("retry did not preserve delivery identity and state")
+				}
+				data, err := os.ReadFile(filepath.Join(fixture.dir, "state-input"))
+				if err != nil || string(data) != previous {
+					t.Fatal("retry received uncommitted state")
+				}
+			})
+		}
+	}
+}
+
+func TestTeamNoticeStateLegacyRecordFailure(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
+			fixture := newTeamNotifyFixture(t, 5)
+			const previous = "previous-state"
+			if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(previous), 0600); err != nil {
+				t.Fatal(err)
+			}
+			fixture.add("acme/app", 1, false, github.ChecksNone)
+			fixture.round(fixture.loop(), nil, "acme/app#1")
+			output := "uncommitted-state"
+			wantErr := errTeamNotifyRecord
+			if refused {
+				output = "\x00"
+				wantErr = joinTeamErrors(errTeamNotifyRecord, errTeamNoticeState)
+			}
+			if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(output), 0600); err != nil {
+				t.Fatal(err)
+			}
+			fixture.add("acme/app", 2, false, github.ChecksNone)
+			fixture.failRecord = true
+			loop := fixture.loop()
+			first := fixture.round(loop, wantErr, "acme/app#2")[0]
+			if fixture.engine.TeamNoticeState() != previous || !fixture.registered("acme/app#2").NoticedAt.IsZero() {
+				t.Fatal("failed record stored state or receipt")
+			}
+			fixture.restart()
+			if fixture.engine.TeamNoticeState() != previous || !fixture.registered("acme/app#2").NoticedAt.IsZero() {
+				t.Fatal("uncommitted state or receipt replayed")
+			}
+			if err := os.Remove(filepath.Join(fixture.dir, "state-output")); err != nil {
+				t.Fatal(err)
+			}
+			retry := fixture.round(fixture.loop(), nil, "acme/app#2")[0]
+			if retry.ID != first.ID || fixture.engine.TeamNoticeState() != previous || fixture.registered("acme/app#2").NoticedAt.IsZero() {
+				t.Fatal("legacy retry lost identity or previous state")
+			}
+		})
+	}
+}
+
+func TestTeamNoticeStateEndFailures(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		for _, endpoint := range []string{"/ended", "/reopened"} {
+			if !staged && endpoint == "/reopened" {
+				continue
+			}
+			for _, refused := range []bool{false, true} {
+				t.Run(fmt.Sprintf("staged=%t/%s/refused=%t", staged, endpoint, refused), func(t *testing.T) {
+					fixture := newTeamNotifyFixture(t, 5)
+					if staged {
+						fixture.cfg.TeamNotify.Stages = []string{"ready", "closed"}
+					}
+					const previous = "previous-state"
+					if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(previous), 0600); err != nil {
+						t.Fatal(err)
+					}
+					fixture.add("acme/app", 3, false, github.ChecksNone)
+					fixture.round(fixture.loop(), nil, "acme/app#3")
+					other := fixture.add("acme/app", 1, false, github.ChecksNone)
+					if endpoint == "/ended" {
+						other.State = github.PRClosed
+					} else {
+						if _, err := fixture.engine.RecordPREnded(t.Context(), "instance", "acme/app#1", "closed", true, false, fixture.now); err != nil {
+							t.Fatal(err)
+						}
+					}
+					fixture.add("acme/app", 2, false, github.ChecksNone)
+					fixture.failEndPath = teamNotifyPath + endpoint
+					output := "new-state"
+					wantErr := errTeamNotifyEnded
+					if refused {
+						output = "\x00"
+						wantErr = joinTeamErrors(errTeamNotifyEnded, errTeamNoticeState)
+					}
+					if err := os.WriteFile(filepath.Join(fixture.dir, "state-output"), []byte(output), 0600); err != nil {
+						t.Fatal(err)
+					}
+					fixture.round(fixture.loop(), wantErr, "acme/app#2")
+					if fixture.engine.TeamNoticeState() != previous || fixture.registered("acme/app#2").NoticedAt.IsZero() {
+						t.Fatal("end failure did not preserve state and receipt")
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestTeamNotifyLegacyWire(t *testing.T) {
 	fixture := newTeamNotifyFixture(t, 5)
 	fixture.now = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
@@ -861,7 +1895,7 @@ func TestTeamNotifyLegacyWire(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &attempt) != nil {
 		t.Fatalf("legacy notice attempt: %v", err)
 	}
-	const input = `{"notices":[{"id":"t-75d9d023c5cd82fce97dec0fc2d8af7c51318d23c99eb23becb589f93dabf30c","pr":"acme/app#1","repo":"acme/app","number":1,"url":"https://example.com/pull/acme/app#1","team":"example","channel":"#example-private-channel","mention":"@example-private-mention","observed_at":"2026-12-03T08:00:00Z","workstream":"default","item_id":"I1","ref":"acme/app#1","item_title":"Example PR","slice_id":"I1.1","slice_title":"Example PR"}]}`
+	const input = `{"notices":[{"id":"t-75d9d023c5cd82fce97dec0fc2d8af7c51318d23c99eb23becb589f93dabf30c","pr":"acme/app#1","repo":"acme/app","number":1,"url":"https://example.com/pull/acme/app#1","title":"","author":"","author_is_bot":false,"team":"example","channel":"#example-private-channel","mention":"@example-private-mention","observed_at":"2026-12-03T08:00:00Z","workstream":"default","item_id":"I1","ref":"acme/app#1","item_title":"Example PR","item_owner":"pat","source_owner":"pat","slice_id":"I1.1","slice_title":"Example PR","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}`
 	if string(attempt.Payload) != input {
 		t.Fatalf("legacy notice input = %s, want %s", attempt.Payload, input)
 	}
@@ -870,6 +1904,69 @@ func TestTeamNotifyLegacyWire(t *testing.T) {
 	fixture.round(fixture.loop(), nil)
 	if len(fixture.source.reads) != 2 {
 		t.Fatal("legacy closed PR was revisited")
+	}
+}
+
+func TestTeamNotifyMetadata(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		for _, test := range []struct {
+			field, author string
+			bot           bool
+		}{
+			{`,"author":{"login":"pat","is_bot":false}`, "pat", false},
+			{`,"author":{"login":"app/example-bot","is_bot":true}`, "app/example-bot", true},
+			{`,"author":{"login":"example-bot[bot]"}`, "example-bot[bot]", true},
+			{`,"author":{"login":"app/","is_bot":true}`, "", false},
+			{`,"author":null`, "", false},
+			{"", "", false},
+		} {
+			fixture := newTeamNotifyFixture(t, 5)
+			if staged {
+				fixture.cfg.TeamNotify.Stages = []string{"ready"}
+			}
+			pr := fixture.add("acme/app", 1, false, github.ChecksSuccess)
+			parsed, err := github.ParsePR("acme/app", []byte(`{"title":"Example change"`+test.field+`}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pr.Title, pr.Author, pr.AuthorIsBot = parsed.Title, parsed.Author, parsed.AuthorIsBot
+			if _, err := fixture.engine.SetOwner(t.Context(), "pat", "", fixture.registered("acme/app#1").ItemID, "team"); err != nil {
+				t.Fatal(err)
+			}
+			if !staged {
+				pr.HeadSHA = "short"
+			}
+			notices := fixture.round(fixture.loop(), nil, "acme/app#1")
+			assertTeamMetadataKeys(t, fixture.dir)
+			if len(notices) != 1 || notices[0].Title != "Example change" || notices[0].Author != test.author || notices[0].AuthorIsBot != test.bot || notices[0].ItemOwner != "team" || notices[0].SourceOwner != "pat" || notices[0].HeadSHA != pr.HeadSHA || len(fixture.source.reads) != 1 || fixture.boardReads != 0 {
+				t.Fatalf("staged=%v author=%s notices=%+v reads=%v", staged, test.field, notices, fixture.source.reads)
+			}
+		}
+	}
+}
+
+func assertTeamMetadataKeys(t *testing.T, dir string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "attempt"))
+	var attempt teamNotifyAttempt
+	if err != nil || json.Unmarshal(data, &attempt) != nil {
+		t.Fatalf("attempt: %v", err)
+	}
+	var raw struct {
+		Notices []map[string]any `json:"notices"`
+	}
+	if err := json.Unmarshal(attempt.Payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, notice := range raw.Notices {
+		for _, key := range []string{"title", "author", "item_owner", "source_owner", "head_sha"} {
+			if _, ok := notice[key].(string); !ok {
+				t.Fatalf("missing string field %s", key)
+			}
+		}
+		if _, ok := notice["author_is_bot"].(bool); !ok {
+			t.Fatal("missing boolean author_is_bot")
+		}
 	}
 }
 

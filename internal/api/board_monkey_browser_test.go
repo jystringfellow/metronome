@@ -145,6 +145,11 @@ type monkeyInjection struct {
 	claimed, delivered bool
 }
 
+func (entry *monkeyInjection) matchesStatus(status int) bool {
+	return status == entry.status || (entry.route == monkeyBoardRoute &&
+		entry.status == http.StatusOK && entry.delay > 0 && status == http.StatusNotModified)
+}
+
 type monkeyHold struct {
 	started chan string
 	release chan struct{}
@@ -196,7 +201,9 @@ func monkeyAllowedRequest(request *http.Request) bool {
 	switch request.URL.Path {
 	case "/", "/favicon.svg", "/ui-v2", "/ui-v2/":
 		return true
-	case "/v1/board", "/v1/whoami":
+	case "/v1/board":
+		return request.URL.RawQuery == "" || request.URL.RawQuery == "archived=true"
+	case "/v1/whoami":
 		return request.URL.RawQuery == ""
 	case "/v1/events":
 		values := request.URL.Query()
@@ -480,7 +487,7 @@ func (oracle *monkeyOracle) judge(server *monkeyServer) monkeyVerdict {
 			continue
 		}
 		verdict.judged[request.ticket] = request
-		if entry := injected[request.ticket]; entry != nil && !observed[entry.ticket] && !request.failed && entry.route == request.route && entry.status == request.status {
+		if entry := injected[request.ticket]; entry != nil && !observed[entry.ticket] && !request.failed && entry.route == request.route && entry.matchesStatus(request.status) {
 			observed[entry.ticket] = true
 			if request.status >= 400 {
 				verdict.exempt[request.id] = request
@@ -1009,7 +1016,7 @@ func (run *monkeyRun) waitInjection(arm *monkeyInjection) error {
 	return run.drainUntil(run.until, func() bool {
 		entry := run.server.evidence(arm)
 		return entry.delivered && slices.ContainsFunc(run.oracle.order, func(request *monkeyRequest) bool {
-			return request.ticket == entry.ticket && request.terminal && !request.failed && request.status == entry.status && request.route == entry.route
+			return request.ticket == entry.ticket && request.terminal && !request.failed && entry.matchesStatus(request.status) && request.route == entry.route
 		})
 	})
 }

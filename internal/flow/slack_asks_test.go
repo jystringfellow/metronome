@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
@@ -18,15 +20,17 @@ type askReceiptStore struct {
 	receiptAppends int
 }
 
+var errSlackReceiptRead = errors.New("receipt store is temporarily unreadable")
+
 func (st *askReceiptStore) Load(ctx context.Context) ([]flow.Event, error) {
 	if st.blockLoad {
-		return nil, errors.New("receipt store is temporarily unreadable")
+		return nil, errSlackReceiptRead
 	}
 	return st.Store.Load(ctx)
 }
 
 func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {
-	if len(events) != 1 || events[0].Type != flow.EvSlackAskMessage {
+	if len(events) != 1 || (events[0].Type != flow.EvSlackAskMessage && events[0].Type != flow.EvSlackDigestSent) {
 		return st.Store.Append(ctx, events)
 	}
 	st.receiptAppends++
@@ -35,7 +39,7 @@ func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]f
 		return nil, store.ErrDuplicateID
 	case "empty":
 		return nil, nil
-	case "wrong sequence", "wrong actor", "wrong type", "wrong ID", "wrong payload", "unexpected auth":
+	case "wrong sequence", "wrong time", "wrong actor", "wrong type", "wrong ID", "wrong payload", "unexpected auth":
 		stored, err := st.Store.Load(ctx)
 		if err != nil {
 			return nil, err
@@ -45,6 +49,8 @@ func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]f
 		switch st.mode {
 		case "wrong sequence":
 			wrong.Seq++
+		case "wrong time":
+			wrong.At = wrong.At.Add(time.Nanosecond)
 		case "wrong actor":
 			wrong.Actor = "somebody-else"
 		case "wrong type":
@@ -75,7 +81,7 @@ func (st *askReceiptStore) Append(ctx context.Context, events []flow.Event) ([]f
 }
 
 func TestSlackAskReceiptAcknowledgement(t *testing.T) {
-	for _, mode := range []string{"append failed", "duplicate", "empty", "wrong sequence", "wrong actor", "wrong type", "wrong ID", "wrong payload",
+	for _, mode := range []string{"append failed", "duplicate", "empty", "wrong sequence", "wrong time", "wrong actor", "wrong type", "wrong ID", "wrong payload",
 		"unexpected auth", "conflicting tail", "lost acknowledgement", "lost acknowledgement and read"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
@@ -168,7 +174,7 @@ func TestSlackAskOwnerSpansKeepFirstMoveAfterClose(t *testing.T) {
 	h.ok(h.eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Question", ""))
 	first := h.eng.SlackAsks()[0]
 	h.ok(h.eng.SetOwner(ctx, "pat", "", "I1", "pat"))
-	if spans := h.eng.SlackAsks(); len(spans) != 1 || spans[0] != first {
+	if spans := h.eng.SlackAsks(); len(spans) != 1 || !spans[0].Equal(first) {
 		t.Fatal("a no-op owner change started a new span")
 	}
 	move := h.ok(h.eng.SetOwner(ctx, "pat", "", "I1", "sam"))
@@ -179,7 +185,90 @@ func TestSlackAskOwnerSpansKeepFirstMoveAfterClose(t *testing.T) {
 	h.ok(h.eng.RecordSlackAskMessage(ctx, flow.SlackAskMessage{SlackAskSpan: first.SlackAskSpan, Op: flow.SlackAskPost,
 		SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.1"}}))
 	h.ok(h.eng.ResolveFlag(ctx, "sam", "", first.FlagID, "private answer"))
-	if asks := h.reload().SlackAsks(); len(asks) != 1 || asks[0].Op != flow.SlackAskMove || asks[0].NextOwner != "sam" || asks[0].Question != "" {
+	if asks := h.reload().SlackAsks(); len(asks) != 1 || asks[0].Op != flow.SlackAskMove || asks[0].NextOwner != "sam" || asks[0].Question != "Question" {
 		t.Fatalf("a later close replaced the historical move: %+v", asks)
+	}
+}
+
+func TestSlackAskPostedAndLegacyHeaderAfterRename(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
+			h := newHarness(t, func(cfg *flow.Config) { cfg.Operators = []string{"operator"} })
+			ctx := t.Context()
+			h.ok(h.eng.SyncBacklog(ctx, "operator", "", "", []flow.BacklogItem{{Ref: "acme/app#1", Title: "Original", Owner: "pat"}}))
+			h.ok(h.eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Question", ""))
+			ask := h.eng.SlackAsks()[0]
+			receipt := flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.1"}}
+			if explicit {
+				receipt.PostedRef = new(string)
+				receipt.PostedTitle = &ask.Title
+			}
+			h.ok(h.eng.RecordSlackAskMessage(ctx, receipt))
+			if explicit {
+				*receipt.PostedRef, *receipt.PostedTitle = "changed", "changed"
+				got, ok := h.eng.SlackAskReceipt(ask.FlagID, ask.OwnedSeq)
+				if !ok || got.PostedRef == nil || got.PostedTitle == nil || *got.PostedRef != "" || *got.PostedTitle != "Original" {
+					t.Fatal(got)
+				}
+				*receipt.PostedRef, *receipt.PostedTitle = "", "Original"
+			}
+			h.ok(h.eng.RenameRepo(ctx, "operator", "", "acme/app", "acme/new"))
+			h.ok(h.eng.SyncBacklog(ctx, "operator", "", "", []flow.BacklogItem{{Ref: "acme/new#1", Title: "Updated", Owner: "pat"}}))
+			h.ok(h.eng.ResolveFlag(ctx, "pat", "", ask.FlagID, "private answer"))
+			engine := h.reload()
+			view, ok := engine.SlackAsk(ask.SlackAskSpan)
+			wantRef := "acme/app#1"
+			if explicit {
+				wantRef = ""
+			}
+			if !ok || view.Ref != wantRef || view.Title != "Original" || view.Question != "Question" {
+				t.Fatal(view)
+			}
+			got, ok := engine.SlackAskReceipt(ask.FlagID, ask.OwnedSeq)
+			if !ok || !reflect.DeepEqual(got, receipt) {
+				t.Fatal(got)
+			}
+			if explicit {
+				*got.PostedRef, *got.PostedTitle = "mutated", "mutated"
+			}
+			if got, ok = engine.SlackAskReceipt(ask.FlagID, ask.OwnedSeq); !ok || !reflect.DeepEqual(got, receipt) {
+				t.Fatal(got)
+			}
+			if !h.ok(engine.RecordSlackAskMessage(ctx, receipt)).Duplicate {
+				t.Fatal("exact receipt did not deduplicate")
+			}
+			changedRef := "different"
+			changed := receipt
+			changed.PostedRef = &changedRef
+			_, err := engine.RecordSlackAskMessage(ctx, changed)
+			wantCode(t, err, flow.CodeConflict)
+			if explicit {
+				receipt.PostedRef = nil
+			} else {
+				receipt.PostedRef = new(string)
+			}
+			_, err = engine.RecordSlackAskMessage(ctx, receipt)
+			wantCode(t, err, flow.CodeConflict)
+		})
+	}
+}
+
+func TestSlackAskDeletedSliceContext(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	h.ok(h.eng.RaiseFlag(ctx(), "pat", "", flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}, flow.AskAnswer, "Slice question", "pat"))
+	var ask flow.SlackAsk
+	for _, view := range h.eng.SlackAsks() {
+		if view.SliceID == "I1.1" {
+			ask = view
+		}
+	}
+	h.ok(h.eng.RecordSlackAskMessage(ctx(), flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.1"}}))
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", ask.FlagID, "private answer"))
+	h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "Revise"))
+	view, ok := h.reload().SlackAsk(ask.SlackAskSpan)
+	if !ok || view.Op != flow.SlackAskClose || view.ItemID != "I1" || view.SliceID != "I1.1" || view.Question != "Slice question" {
+		t.Fatal(view)
 	}
 }

@@ -19,7 +19,16 @@ type AuthConfig struct {
 	ClientID        string   `json:"client_id"`
 	Scopes          []string `json:"scopes"`
 	CLIToken        string   `json:"cli_token"`
+	InstanceID      string   `json:"instance_id,omitempty"`
+	CLISignIn       string   `json:"cli_sign_in,omitempty"`
+	CLICodeClientID string   `json:"cli_code_client_id,omitempty"`
+	IDPHint         string   `json:"idp_hint,omitempty"`
+	IDPHintParam    string   `json:"idp_hint_param,omitempty"`
 	BrowserSessions bool     `json:"browser_sessions"`
+	// BoardSignIn is "device" or "redirect" when browser sessions are on, and omitted otherwise.
+	BoardSignIn string `json:"board_sign_in,omitempty"`
+	// BoardAutoSignIn is set only in redirect mode with auth.board_auto_sign_in on.
+	BoardAutoSignIn bool `json:"board_auto_sign_in,omitempty"`
 }
 
 type AuthOptions struct {
@@ -27,6 +36,9 @@ type AuthOptions struct {
 	Config             AuthConfig
 	AnonymousReads     bool
 	BoardOrigin        string
+	BoardClientID      string
+	BoardAutoSignIn    bool
+	BoardIDVerifier    *oidc.IDTokenVerifier
 	BoardSignInTimeout time.Duration
 	TrustedProxies     []netip.Prefix
 	Context            context.Context
@@ -47,6 +59,10 @@ func invalidRunToken(w http.ResponseWriter, err error) {
 func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow.Engine) *http.Request {
 	if r.Context().Value(localRequest{}) != true && remoteTaskRoute(r) {
 		writeError(w, remoteTaskForbidden())
+		return nil
+	}
+	if r.Context().Value(localRequest{}) != true && s.redirectMode() && isCallback(r) {
+		s.callback(w, r, eng)
 		return nil
 	}
 	auth := r.Header.Values("Authorization")
@@ -115,7 +131,7 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow
 	}
 	if read && s.auth.AnonymousReads && len(auth) == 0 {
 		switch r.URL.Path {
-		case "/v1/board", "/v1/events", "/v1/workstreams":
+		case "/v1/board", "/v1/events", "/v1/workstreams", "/v1/team-notify/unroutable":
 			return r
 		}
 	}
@@ -213,6 +229,7 @@ type Identity struct {
 	oidc.Identity
 	Authenticated  bool       `json:"authenticated"`
 	Session        bool       `json:"session,omitempty"`
+	InstanceID     string     `json:"instance_id,omitempty"`
 	SessionExpires *time.Time `json:"session_expires,omitempty"`
 }
 
@@ -224,6 +241,7 @@ func whoami(w http.ResponseWriter, r *http.Request) {
 	}
 	if session, ok := r.Context().Value(boardSessionKey{}).(boardSession); ok {
 		id.Session, id.SessionExpires = true, &session.Expires
+		id.InstanceID, _ = r.Context().Value(boardInstanceKey{}).(string)
 	}
 	writeJSON(w, http.StatusOK, id)
 }

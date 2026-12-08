@@ -843,3 +843,58 @@ func (b *boardBrowser) emulateMedia() {
 		{"name": "prefers-reduced-motion", "value": motion},
 	}}, true)
 }
+
+// waitAcross waits for expression while the page may be navigating, so an evaluation that fails because the
+// document is being replaced is retried instead of failing the test.
+func (b *boardBrowser) waitAcross(expression string) {
+	b.t.Helper()
+	until := time.Now().Add(15 * time.Second)
+	var last error
+	for time.Now().Before(until) {
+		raw, err := b.tryEvalUntil("Boolean("+expression+")", until)
+		if err == nil && string(raw) == "true" {
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			last = err
+		}
+		time.Sleep(min(50*time.Millisecond, time.Until(until)))
+	}
+	b.t.Fatalf("browser timed out waiting for %s (last error: %v)", expression, last)
+}
+
+// reload reloads the page and waits until a new document has loaded.
+func (b *boardBrowser) reload() {
+	b.t.Helper()
+	previous := b.eval(`performance.timeOrigin`)
+	b.call("Page.reload", map[string]any{}, true)
+	b.waitAcross(`performance.timeOrigin !== ` + string(previous) + ` && document.readyState !== 'loading'`)
+}
+
+// sessionStorage returns the tab's sessionStorage value for key, or nil when it is absent.
+func (b *boardBrowser) sessionStorage(key string) *string {
+	b.t.Helper()
+	var value *string
+	b.decode(b.eval(`sessionStorage.getItem(`+strconv.Quote(key)+`)`), &value)
+	return value
+}
+
+// setSessionCookie installs a board session cookie as the service would set it: HttpOnly and SameSite=Strict.
+func (b *boardBrowser) setSessionCookie(name, value string) {
+	b.t.Helper()
+	b.call("Network.setCookie", map[string]any{"name": name, "value": value, "url": b.origin + "/", "path": "/",
+		"httpOnly": true, "sameSite": "Strict"}, true)
+	var cookies struct {
+		Cookies []struct{ Name, Value, SameSite string }
+	}
+	b.decode(b.call("Network.getCookies", map[string]any{"urls": []string{b.origin}}, true), &cookies)
+	for _, cookie := range cookies.Cookies {
+		if cookie.Name == name && cookie.Value == value && cookie.SameSite == "Strict" {
+			return
+		}
+	}
+	b.t.Fatalf("Chromium did not keep session cookie %s: %+v", name, cookies.Cookies)
+}

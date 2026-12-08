@@ -621,7 +621,11 @@ func TestLoginOpensVerificationPage(t *testing.T) {
 			}
 			run(0, args...)
 			prompt := "To sign in, open " + base + " and enter code EXAMPLE\nOr open " + complete + "\n"
-			wantStderr := prompt
+			fallback := ""
+			if !test.noBrowser {
+				fallback = "Using device sign-in: server does not advertise browser code sign-in.\n"
+			}
+			wantStderr := fallback + prompt
 			if test.openError != nil {
 				wantStderr += "Could not open a browser; open the link above to continue.\n"
 			}
@@ -641,7 +645,7 @@ func TestLoginOpensVerificationPage(t *testing.T) {
 				}
 				return
 			}
-			if !slices.Equal(targets, []string{base}) || !slices.Equal(prompts, []string{prompt}) {
+			if !slices.Equal(targets, []string{base}) || !slices.Equal(prompts, []string{fallback + prompt}) {
 				t.Fatal("expected one launch of the exact base URI after printing both instructions")
 			}
 			if test.openError != nil {
@@ -751,12 +755,7 @@ func TestDeviceLoginAndAuthenticatedService(t *testing.T) {
 	if err != nil || len(files) != 1 {
 		t.Fatal(files, err)
 	}
-	for name, want := range map[string]os.FileMode{path: 0700, files[0]: 0600} {
-		info, err := os.Stat(name)
-		if err != nil || info.Mode().Perm() != want {
-			t.Fatalf("credential permissions: %v, %v", info, err)
-		}
-	}
+	assertCredentialsPrivate(t, path, files[0])
 	run(0, "--server", server.URL, "board")
 	run(0, "--server", server.URL, "workstream", "create", "example")
 	events, err := mem.Load(t.Context())
@@ -779,17 +778,14 @@ func TestDeviceLoginAndAuthenticatedService(t *testing.T) {
 	t.Setenv("METRONOME_TOKEN", next)
 	t.Setenv("METRONOME_RUN_TOKEN", "inherited-token")
 	run(0, "--server", server.URL, "board")
-	run(0, "--server", server.URL, "intake", "--workstream", "example", "--", "sh", "-ec",
-		`test "${METRONOME_TOKEN-unset}:${METRONOME_RUN_TOKEN-unset}:${METRONOME_CREDENTIALS-}" = unset:unset:none; printf '%s\n' '{"items":[]}'`)
+	run(0, append([]string{"--server", server.URL, "intake", "--workstream", "example", "--"}, credentialEnvProbe()...)...)
 	run(1, "--server", "http://example.com", "board")
 	t.Setenv("METRONOME_TOKEN", "")
 	now = now.Add(-2 * time.Hour)
 	if got := run(0, "--server", server.URL, "login"); !strings.Contains(got, "starting a new sign-in") {
 		t.Fatal(got)
 	}
-	if err := os.Chmod(files[0], 0644); err != nil {
-		t.Fatal(err)
-	}
+	exposeCredentials(t, files[0])
 	if got := run(1, "--server", server.URL, "board"); !strings.Contains(got, "unsafe credential file permissions") {
 		t.Fatal(got)
 	}

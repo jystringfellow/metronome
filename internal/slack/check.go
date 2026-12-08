@@ -3,9 +3,10 @@ package slack
 import (
 	"context"
 	"fmt"
-	"net/mail"
 	"slices"
 	"strings"
+
+	"github.com/jystringfellow/metronome/internal/identity"
 )
 
 type user struct {
@@ -26,25 +27,11 @@ type user struct {
 }
 
 func allowedEmail(email string, domains []string) bool {
-	if strings.Count(email, "@") != 1 || email != strings.ToLower(email) || strings.ContainsAny(email, "\"\\") {
-		return false
-	}
-	parsed, err := mail.ParseAddress(email)
-	if err != nil || parsed.Name != "" || parsed.Address != email {
+	if !identity.IsBareEmail(email) || email != strings.ToLower(email) {
 		return false
 	}
 	_, domain, _ := strings.Cut(email, "@")
 	return slices.Contains(domains, domain)
-}
-
-func asciiLower(value string) string {
-	lowered := []byte(value)
-	for index, char := range lowered {
-		if char >= 'A' && char <= 'Z' {
-			lowered[index] = char + 'a' - 'A'
-		}
-	}
-	return string(lowered)
 }
 
 func validSlackID(id string) bool {
@@ -77,7 +64,7 @@ func checkUser(report func(string), member *user, email, team string) string {
 	}
 	check("user.id", member.ID != "", validSlackID(member.ID))
 	check("user.team_id", member.TeamID != "", member.TeamID == team)
-	check("user.profile.email", member.Profile.Email != "", asciiLower(member.Profile.Email) == asciiLower(email))
+	check("user.profile.email", member.Profile.Email != "", identity.EqualASCIICase(member.Profile.Email, email))
 	check("user.is_email_confirmed", member.EmailConfirmed != nil, member.EmailConfirmed != nil && *member.EmailConfirmed)
 	for _, flag := range []struct {
 		name  string

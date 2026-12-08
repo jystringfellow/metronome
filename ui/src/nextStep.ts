@@ -1,8 +1,18 @@
-import type { Ask, Item, PR, Slice } from './api';
-import { active, canAnswerAsk, capacity, duration, leaseState, stageFull, validRepo, type Lookup, type Stage } from './derive';
+import { criteriaAskText } from './criteria';
+import type { Ask, Item, MergeHold, PR, Slice } from './api';
+import { active, canAnswerAsk, canVetoAutoMerge, capacity, duration, leaseState, stageFull, validRepo, type Lookup, type Stage } from './derive';
 
 export function shellArg(value: string) {
   return /^[A-Za-z0-9._@/:+-]+$/.test(value) && !value.endsWith('\n') ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+export function autoMergeHoldText(hold: import('./api').AutoMergeHold, now: number) {
+ const seconds = (Date.parse(hold.expires_at) - now) / 1000;
+ return `Auto-merge hold · ${seconds > 0 ? `${duration(Math.ceil(seconds))} left` : 'due; awaiting poller for manual merge'} · ${(hold.approvals ?? []).map(approval => `${approval.by} (${approval.kind})`).join(', ')} · auto tiers ${(hold.policy?.auto_tiers ?? []).join(', ')}`;
+}
+
+export function mergeHoldText(hold: MergeHold) {
+  return `Merge held: waits on #${hold.waits_on_pr}`;
 }
 
 export function proposalText(item: Item) {
@@ -24,11 +34,20 @@ export function amendActions(item: Item, actor?: string) {
 }
 
 export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Lookup, now: number, actor?: string): [string, string, (string | false)?, PR?, Ask?] {
+  const result = nextStepAction(item, slices, flags, lookup, now, actor);
+  const vetoed = slices.find(slice => !['merged', 'dropped'].includes(slice.status) && slice.auto_merge_veto);
+  if (vetoed?.auto_merge_veto) result[1] = `Auto-merge vetoed: ${vetoed.auto_merge_veto.reason} · ${result[1]}`;
+  return result;
+}
+
+function nextStepAction(item: Item, slices: Slice[], flags: Ask[], lookup: Lookup, now: number, actor?: string): [string, string, (string | false)?, PR?, Ask?] {
+  slices = slices.filter(slice => slice.status !== 'dropped');
+  flags = flags.filter(flag => !['dropped', 'merged'].includes(lookup.slices.get(flag.subject.id)?.status ?? ''));
   const id = shellArg(item.id), ws = shellArg(item.workstream), runner = shellArg(item.assignment?.runner || 'NAME');
   const workstream = lookup.workstreams.get(item.workstream);
   const planRun = lookup.openPlans.get(item.id);
   const answerable = flags.find(flag => flag.id !== item.auto_approval?.notice_id && canAnswerAsk(flag));
-  if (item.holds_release && slices.every(slice => slice.status === 'merged')) {
+  if (item.holds_release && slices.length > 0 && slices.every(slice => slice.status === 'merged')) {
     const manual = `metronome release-done ${id}`;
     const wait = item.release_wait;
     const run = lookup.openReleases.get(item.id);
@@ -39,10 +58,15 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
     return [`metronome next --stage release --runner ${runner} --item ${id}`,
       wait?.kind === 'unclaimed' ? wait.text : 'Waiting for a release runner.', manual];
   }
+  slices = slices.filter(slice => slice.status !== 'merged');
   if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to respond.`];
-  const ready = slices.find(slice => slice.merge_ask && slice.pr);
+  const auto = slices.find(slice => slice.auto_merge_hold);
+  if (auto?.auto_merge_hold) return [canVetoAutoMerge(item, auto, workstream, actor) ? `metronome merge veto ${shellArg(auto.id)} --reason TEXT` : '', autoMergeHoldText(auto.auto_merge_hold, now)];
+  const ready = slices.find(slice => !slice.merge_hold && slice.merge_ask && slice.pr);
   if (ready?.merge_ask && ready.pr) {
     const ask = ready.merge_ask;
+    if (ask.criteria_out_of_date) return ['', `${criteriaAskText(ask)} · Review current criteria for ${ready.pr.repo}#${ready.pr.number}; ${ask.owner} is responsible.`,
+      '', ready.pr, ask];
     return ['', `Merge ${ready.pr.repo}#${ready.pr.number}; ready since ${new Date(ask.raised_at ?? 0).toLocaleString()}; ${ask.owner} is responsible.`,
       '', ready.pr, ask];
   }
@@ -51,6 +75,8 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
     const owners = [...new Set(reviewReady.review_asks.map(ask => ask.owner))];
     return ['', `Review ${reviewReady.pr.repo}#${reviewReady.pr.number} on GitHub · ${owners.join(', ')}`, '', reviewReady.pr, reviewReady.review_asks[0]];
   }
+  const held = slices.find(slice => slice.merge_hold);
+  if (held?.merge_hold) return ['', mergeHoldText(held.merge_hold)];
   if (item.status === 'ready') {
     if (item.prs?.length && !item.earlier_work) return ['', `Waiting for GitHub PR adoption: ${item.prs.join(', ')}.`];
     if (stageFull(workstream, 'Plan')) return ['', `Waiting for Plan capacity (${capacity(workstream, 'Plan')}).`];
@@ -94,7 +120,7 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
   if (review) {
     const hold = review.review_hold;
     if (hold) {
-      const text = hold.kind === 'threads' && hold.threads_current ? `Waiting on replies to ${hold.threads?.length ?? 0} review thread(s).` :
+      const text = hold.kind === 'threads' && hold.threads_current ? `${hold.reason}. ${reviewHoldReleaseHint(workstream?.review?.command)}` :
         hold.kind === 'pending' ? 'Waiting for pending review replies to be posted.' : `Waiting for complete review evidence: ${hold.reason}.`;
       return ['', text, '', review.pr];
     }
@@ -109,6 +135,12 @@ export function nextStep(item: Item, slices: Slice[], flags: Ask[], lookup: Look
     return [`metronome board --workstream ${ws}`, left <= 0 ? `${run.runner_id}'s lease has expired.` :
       `${run.runner_id} is working on it (lease: ${duration(Math.ceil(left))} left).`];
   }
+  const droppedWait = slices.find(slice => slice.waits_on?.some(id => lookup.slices.get(id)?.status === 'dropped'));
+  if (droppedWait) return ['', `${droppedWait.id} waits on ${droppedWait.waits_on?.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}; a person must decide how to change the plan.`];
   if (!active(item) || item.status === 'shelved') return ['', `This item is ${item.status}.`];
   return ['', 'Waiting for the remaining dependencies or stage capacity.'];
+}
+
+export function reviewHoldReleaseHint(command?: string) {
+  return `Reply to or resolve each unanswered review thread on GitHub${command ? `, or post ${command} on the PR` : ''}.`;
 }

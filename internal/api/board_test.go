@@ -108,6 +108,68 @@ func boardEngine(t *testing.T) (*flow.Engine, *store.Memory) {
 	return eng, storage
 }
 
+func mergeHoldBoardFixture(t *testing.T) (*flow.Engine, api.GitHubRequest) {
+	t.Helper()
+	eng, _ := boardEngine(t)
+	ok, ctx := boardRequireResult(t), t.Context()
+	tier := 2
+	for number := 1; number <= 2; number++ {
+		item := fmt.Sprintf("I%d", number)
+		id := item + ".1"
+		ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-" + item, Title: "Example " + item, Owner: "pat", PredictedTier: &tier,
+			Slices: []flow.SliceSpec{{Title: "Example slice", Repo: "acme/app", Approvers: []string{"rev"}}}}}))
+		ok(eng.StartPlan(ctx, "pat", "", "default", item))
+		ok(eng.ApprovePlan(ctx, "pat", "", item, nil))
+		ok(eng.Claim(ctx, "runner", "", "runner", "", id))
+		ok(eng.Submit(ctx, "runner", "", fmt.Sprintf("R%d", number), "branch-"+item))
+		ok(eng.PROpened(ctx, "github", "", id, "acme/app", number, "head"))
+		ok(eng.ChecksCompleted(ctx, "github", "", id, "head", true))
+		ok(eng.ReadyForReview(ctx, "github", "", id))
+	}
+	on := true
+	ok(eng.SetMergeSettings(ctx, "operator", "", "default", flow.PartialMergeSettings{LandOlderFirst: &on}))
+	ok(eng.PRApproved(ctx, "github", "", "I2.1", "head", "rev"))
+	ok(eng.MergeReadiness(ctx, "github", "ready", "I2.1", "acme/app", 2, "head", "", true, ""))
+	request := api.GitHubRequest{SliceID: "I2.1", Repo: "acme/app", Number: 2, HeadSHA: "head", WaitsOnPR: 1, WaitsOnSlice: "I1.1", Reason: "changed paths overlap"}
+	return eng, request
+}
+
+func TestBoardMergeHoldRelease(t *testing.T) {
+	eng, hold := mergeHoldBoardFixture(t)
+	handler := api.Handler(eng)
+	client := api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(handler)}
+	ctx := t.Context()
+	if err := client.Post(ctx, "/v1/github/merge-hold", "hold", hold, nil); err != nil {
+		t.Fatal(err)
+	}
+	board := func() flow.Slice {
+		t.Helper()
+		var board api.Board
+		if err := client.Get(ctx, "/v1/board", &board); err != nil {
+			t.Fatal(err)
+		}
+		return board.Slices[1]
+	}
+	sl := board()
+	if sl.MergeHold == nil || sl.MergeAsk != nil || sl.MergeHold.Repo != hold.Repo || sl.MergeHold.PRNumber != hold.Number ||
+		sl.MergeHold.HeadSHA != hold.HeadSHA || sl.MergeHold.WaitsOnPR != hold.WaitsOnPR || sl.MergeHold.WaitsOnSlice != hold.WaitsOnSlice ||
+		sl.MergeHold.Reason != hold.Reason || sl.MergeHold.ExpiresAt.Sub(sl.MergeHold.HeldAt) != 4*time.Hour {
+		t.Fatalf("incorrect merge hold projection: %+v", sl)
+	}
+	const release = "/v1/slices/I2.1/merge-hold/release"
+	client.Actor = "pat"
+	if err := client.Post(ctx, release, "release", nil, nil); flow.CodeOf(err) != flow.CodeForbidden {
+		t.Fatalf("non-manager release: %v", err)
+	}
+	client.Actor = "operator"
+	if err := client.Post(ctx, release, "release", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if sl := board(); sl.MergeHold != nil || sl.MergeAsk != nil || sl.MergeHoldBypassHead != "" {
+		t.Fatalf("release should not show a hold, bypass or ready ask: %+v", sl)
+	}
+}
+
 func boardFile(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(name)
@@ -204,6 +266,41 @@ func boardThemeDefaults(t *testing.T, file string) (light, dark map[string]strin
 	}
 	light, dark = read(before), read(strings.SplitN(after, "}", 2)[0])
 	return light, dark
+}
+
+func TestBoardSendBackStalenessJSON(t *testing.T) {
+	ctx := t.Context()
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := boardRequireResult(t)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}
+	ok(eng.IntakeBacklog(ctx, "pat", "", "default", items))
+	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	ok(eng.ProposePlan(ctx, "sam", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, "pat"))
+	ok(eng.SendBackPlan(ctx, "pat", "", "I1", "More detail"))
+	check := func(stale bool) {
+		t.Helper()
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/board", nil)
+		request.Header.Set(api.HeaderActor, "pat")
+		response := httptest.NewRecorder()
+		api.Handler(eng).ServeHTTP(response, request)
+		var board struct{ Items []map[string]any }
+		if err := json.Unmarshal(response.Body.Bytes(), &board); response.Code != http.StatusOK || err != nil || len(board.Items) != 1 {
+			t.Fatal(response.Code, response.Body.String(), err)
+		}
+		item := board.Items[0]
+		value, present := item["send_back_reason_stale"]
+		if item["send_back_reason"] != "More detail" || present != stale || (stale && value != true) {
+			t.Fatal(item)
+		}
+	}
+	check(false)
+	items[0].Intent = "Updated"
+	ok(eng.IntakeBacklog(ctx, "pat", "", "default", items))
+	check(true)
 }
 
 func TestBoardDependencies(t *testing.T) {

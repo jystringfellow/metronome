@@ -27,6 +27,7 @@ const (
 )
 
 type Board struct {
+	Forks        map[string]string          `json:"forks,omitempty"`
 	ReleaseRuns  []flow.Run                 `json:"release_runs,omitempty"`
 	PlanRuns     []flow.Run                 `json:"plan_runs,omitempty"`
 	LeaseSeconds int64                      `json:"lease_seconds"`
@@ -43,6 +44,15 @@ type Board struct {
 	ReviewReads  map[string]BoardReviewRead `json:"review_reads"`
 }
 
+func (b Board) ItemOwner(itemID string) string {
+	for _, item := range b.Items {
+		if item.ID == itemID {
+			return item.Owner
+		}
+	}
+	return ""
+}
+
 type BoardProposal struct {
 	Source       string `json:"source"`
 	HandProposer string `json:"hand_proposer,omitempty"`
@@ -56,6 +66,7 @@ type BacklogRequest struct {
 }
 
 type IntakeRequest struct {
+	Ignored    []string            `json:"ignored,omitempty"`
 	Source     string              `json:"source,omitempty"`
 	Workstream string              `json:"workstream"`
 	Items      *[]flow.BacklogItem `json:"items"`
@@ -98,6 +109,18 @@ func (req *releaseReportRequest) UnmarshalJSON(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	return dec.Decode((*flow.ReleaseReport)(req))
+}
+
+// Check the original JSON bytes before encoding/json can replace malformed UTF-8.
+type reviseCriteriaRequest flow.ReviseCriteriaRequest
+
+func (req *reviseCriteriaRequest) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("criteria revision must be valid UTF-8")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*flow.ReviseCriteriaRequest)(req))
 }
 
 type RunProposeRequest struct {
@@ -240,40 +263,52 @@ type SubmitRequest struct {
 	Branch  string             `json:"branch"`
 }
 
+type AutoMergeVetoRequest struct {
+	Reason string `json:"reason"`
+}
+
 type GitHubRequest struct {
-	ReviewHoldGen *int                 `json:"review_hold_gen,omitempty"`
-	BaseSHA       string               `json:"base_sha,omitempty"`
-	Attempt       int                  `json:"attempt,omitempty"`
-	Permission    bool                 `json:"permission,omitempty"`
-	TimedOut      bool                 `json:"timed_out,omitempty"`
-	Reviewers     []string             `json:"reviewers,omitempty"`
-	AfterAskID    string               `json:"after_ask_id,omitempty"`
-	AskIDs        []string             `json:"ask_ids,omitempty"`
-	TargetRepo    string               `json:"target_repo,omitempty"`
-	TargetNumber  int                  `json:"target_number,omitempty"`
-	TargetHead    string               `json:"target_head,omitempty"`
-	ObservedState string               `json:"observed_state,omitempty"`
-	ActivityHead  string               `json:"activity_head,omitempty"`
-	PollID        string               `json:"poll_id,omitempty"`
-	PushedBy      string               `json:"pushed_by,omitempty"`
-	ChecksGreen   bool                 `json:"checks_green,omitempty"`
-	MergeCommit   string               `json:"merge_commit,omitempty"`
-	MergedAt      time.Time            `json:"merged_at,omitzero"`
-	Reason        string               `json:"reason,omitempty"`
-	ReworkEvent   string               `json:"rework_event,omitempty"`
-	Detail        string               `json:"detail,omitempty"`
-	FailedAt      time.Time            `json:"failed_at,omitzero"`
-	Trigger       string               `json:"trigger,omitempty"`
-	Comments      []flow.ReviewComment `json:"comments,omitempty"`
-	SliceID       string               `json:"slice_id"`
-	Repo          string               `json:"repo"`
-	Number        int                  `json:"number"`
-	HeadSHA       string               `json:"head_sha"`
-	URL           string               `json:"url,omitempty"`
-	Success       bool                 `json:"success"`
-	Ready         bool                 `json:"ready,omitempty"`
-	Held          bool                 `json:"held,omitempty"`
-	By            string               `json:"by"`
+	AutoMergeHoldGen int                  `json:"auto_merge_hold_gen,omitempty"`
+	AuthorType       string               `json:"author_type,omitempty"`
+	AuthorCanWrite   bool                 `json:"author_can_write,omitempty"`
+	WaitsOnPR        int                  `json:"waits_on_pr,omitempty"`
+	WaitsOnSlice     string               `json:"waits_on_slice,omitempty"`
+	SliceVersion     int                  `json:"slice_version,omitempty"`
+	ReviewHoldGen    *int                 `json:"review_hold_gen,omitempty"`
+	BaseSHA          string               `json:"base_sha,omitempty"`
+	Attempt          int                  `json:"attempt,omitempty"`
+	Permission       bool                 `json:"permission,omitempty"`
+	TimedOut         bool                 `json:"timed_out,omitempty"`
+	Reviewers        []string             `json:"reviewers,omitempty"`
+	AfterAskID       string               `json:"after_ask_id,omitempty"`
+	AskIDs           []string             `json:"ask_ids,omitempty"`
+	TargetRepo       string               `json:"target_repo,omitempty"`
+	TargetNumber     int                  `json:"target_number,omitempty"`
+	TargetHead       string               `json:"target_head,omitempty"`
+	ObservedState    string               `json:"observed_state,omitempty"`
+	ActivityHead     string               `json:"activity_head,omitempty"`
+	PollID           string               `json:"poll_id,omitempty"`
+	PushedBy         string               `json:"pushed_by,omitempty"`
+	ChecksGreen      bool                 `json:"checks_green,omitempty"`
+	MergeCommit      string               `json:"merge_commit,omitempty"`
+	MergedAt         time.Time            `json:"merged_at,omitzero"`
+	Reason           string               `json:"reason,omitempty"`
+	ReworkEvent      string               `json:"rework_event,omitempty"`
+	Detail           string               `json:"detail,omitempty"`
+	FailedAt         time.Time            `json:"failed_at,omitzero"`
+	Trigger          string               `json:"trigger,omitempty"`
+	Comments         []flow.ReviewComment `json:"comments,omitempty"`
+	SliceID          string               `json:"slice_id"`
+	Repo             string               `json:"repo"`
+	Number           int                  `json:"number"`
+	HeadSHA          string               `json:"head_sha"`
+	URL              string               `json:"url,omitempty"`
+	Success          bool                 `json:"success"`
+	Ready            bool                 `json:"ready,omitempty"`
+	Held             bool                 `json:"held,omitempty"`
+	By               string               `json:"by"`
+
+	ExpectedHeadSHA string `json:"expected_head_sha,omitempty"`
 
 	Command *flow.RecordedCommand `json:"command,omitempty"`
 
@@ -299,24 +334,39 @@ type OwnerOnClaimRequest struct {
 	OwnerOnClaim string `json:"owner_on_claim"`
 }
 
+type SliceDropRequest struct {
+	Reason string `json:"reason,omitempty"`
+	flow.SliceDropPreconditions
+}
+
 type server struct {
-	eng         *flow.Engine
-	health      *supervise.Health
-	reviews     ReviewReader
-	reviewReads *reviewReadStore
+	eng           *flow.Engine
+	health        *supervise.Health
+	reviews       ReviewReader
+	sources       SourceReader
+	reviewReads   *reviewReadStore
+	boardCache    *boardCache
+	authEnabled   bool
+	boardSessions bool
 }
 
 func Handler(eng *flow.Engine) http.Handler {
-	return handler(eng, nil, nil, nil, newReviewReadStore())
+	return handler(eng, nil, nil, nil, newReviewReadStore(), nil)
 }
 
-func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore) http.Handler {
-	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads}
-	mux := &routeMux{ServeMux: http.NewServeMux()}
+func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets, reviews ReviewReader, reviewReads *reviewReadStore, sources SourceReader, services ...*Service) http.Handler {
+	s := &server{eng: eng, health: health, reviews: reviews, reviewReads: reviewReads, sources: sources, boardCache: newBoardCache()}
+	mux := &routeMux{ServeMux: http.NewServeMux(), boardCache: s.boardCache}
 	registerBoard(mux, branding)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
 	mux.HandleFunc("GET /v1/whoami", whoami)
 	mux.HandleFunc("GET /v1/board", s.board)
+	mux.HandleFunc("POST /v1/slices/{id}/drop", command(func(r *http.Request, c call, req SliceDropRequest) (flow.Result, error) {
+		if flow.HoldsRunToken(req.Reason) || githubapp.Redact(req.Reason) != req.Reason {
+			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "drop reason must not contain credentials"}
+		}
+		return eng.DropSliceExpected(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason, req.SliceDropPreconditions)
+	}))
 	mux.HandleFunc("POST /v1/release/claims", command(func(r *http.Request, c call, req ReleaseClaimRequest) (flow.Result, error) {
 		return eng.ClaimRelease(r.Context(), c.actor, c.requestID, req)
 	}))
@@ -341,15 +391,21 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("GET /v1/runs/{id}/plan-history", s.planHistory)
 	mux.HandleFunc("GET /v1/workstreams", func(w http.ResponseWriter, r *http.Request) {
+		archived, err := parseArchivedQuery(r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 		group, err := parseGroupQuery(r)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 		eng.View(func(st *flow.State) {
-			views := st.WorkstreamViews()
+			views := slices.DeleteFunc(st.WorkstreamViews(), func(ws flow.WorkstreamView) bool { return ws.Archived && !archived })
 			for index := range views {
 				views[index].Members = st.WorkstreamMembers(eng.Config(), views[index].Name)
+				views[index].Collaborators = st.ActiveCollaborators(eng.Config(), views[index].Name)
 			}
 			if group == "" {
 				writeJSON(w, http.StatusOK, views)
@@ -383,10 +439,16 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			}
 			var batch flow.PublishBatch
 			var err error
+			lifecycle := r.URL.Query().Get("slice_lifecycle")
+			if lifecycle != "" && lifecycle != "1" {
+				writeError(w, &flow.Error{Code: flow.CodeInvalid, Message: "invalid slice_lifecycle"})
+				return
+			}
+			options := flow.BatchOptions{SliceLifecycle: lifecycle == "1"}
 			if paired {
-				batch, err = eng.SourcePublisherBatch(r.Context(), r.PathValue("name"), r.PathValue("loop"), limit)
+				batch, err = eng.SourcePublisherBatchWithOptions(r.Context(), r.PathValue("name"), r.PathValue("loop"), limit, options)
 			} else {
-				batch, err = eng.PublisherBatch(r.PathValue("name"), r.PathValue("publisher"), limit)
+				batch, err = eng.PublisherBatchWithOptions(r.PathValue("name"), r.PathValue("publisher"), limit, options)
 			}
 			if err != nil {
 				writeError(w, err)
@@ -410,7 +472,16 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		}
 		advanceSource(w, r)
 	})
-	registerNotify(mux, eng)
+	var service *Service
+	if len(services) > 0 {
+		service = services[0]
+	} else {
+		service = NewService()
+		service.Health(health)
+	}
+	registerNotify(mux, eng, service)
+	s.authEnabled = service.auth.Authenticator != nil
+	s.boardSessions = s.authEnabled && service.auth.BoardOrigin != ""
 	mux.HandleFunc("POST /v1/workstreams", command(func(r *http.Request, c call, req WorkstreamCreateRequest) (flow.Result, error) {
 		return eng.CreateWorkstream(r.Context(), c.actor, c.requestID, req.Name, req.PartialLimits)
 	}))
@@ -460,7 +531,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		if req.Items == nil {
 			return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "intake needs an items array"}
 		}
-		return eng.IntakeSource(r.Context(), c.actor, c.requestID, req.Workstream, req.Source, *req.Items)
+		return eng.IntakeSourceWithIgnored(r.Context(), c.actor, c.requestID, req.Workstream, req.Source, *req.Items, req.Ignored)
 	}))
 	mux.HandleFunc("POST /v1/plan/start", command(func(r *http.Request, c call, req PlanStartRequest) (flow.Result, error) {
 		return eng.StartPlanExpected(r.Context(), c.actor, c.requestID, req.Workstream, req.ItemID, req.PlanPreconditions, req.ExpectedAuthored)
@@ -540,8 +611,26 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/github/adopt", command(func(r *http.Request, c call, req AdoptRequest) (flow.Result, error) {
 		return eng.AdoptPR(r.Context(), c.actor, c.requestID, req)
 	}))
+	mux.HandleFunc("POST /v1/slices/{id}/auto-merge/veto", command(func(r *http.Request, c call, req AutoMergeVetoRequest) (flow.Result, error) {
+		return eng.VetoAutoMerge(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason)
+	}))
+	mux.HandleFunc("POST /v1/slices/{id}/auto-merge/veto/clear", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+		return eng.ClearAutoMergeVeto(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	}))
+	mux.HandleFunc("POST /v1/github/auto-merge-hold-expire", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
+		return eng.ExpireAutoMergeHold(r.Context(), c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.AutoMergeHoldGen)
+	}))
+	mux.HandleFunc("POST /v1/slices/{id}/merge-hold/release", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+		return eng.ReleaseMergeHold(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	}))
 	mux.HandleFunc("POST /v1/github/observe-prs", command(func(r *http.Request, c call, req PRObservationRequest) (flow.Result, error) {
 		return eng.ObservePRs(r.Context(), c.actor, c.requestID, req)
+	}))
+	mux.HandleFunc("POST /v1/criteria/revise", command(func(r *http.Request, c call, req reviseCriteriaRequest) (flow.Result, error) {
+		return eng.ReviseCriteria(r.Context(), c.actor, c.requestID, flow.ReviseCriteriaRequest(req))
+	}))
+	mux.HandleFunc("POST /v1/github/criteria-synced", command(func(r *http.Request, c call, req flow.CriteriaPRSyncedRequest) (flow.Result, error) {
+		return eng.CriteriaPRSynced(r.Context(), c.actor, c.requestID, req)
 	}))
 	mux.HandleFunc("POST /v1/github/review-replies", command(func(r *http.Request, c call, req flow.ReviewRepliesRequest) (flow.Result, error) {
 		return eng.ReviewRepliesPosted(r.Context(), c.actor, c.requestID, req)
@@ -551,6 +640,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/github/review-hold-cleared", command(func(r *http.Request, c call, req flow.ClearReviewHoldRequest) (flow.Result, error) {
 		return eng.ClearReviewHold(r.Context(), c.actor, req.RequestID(), req)
+	}))
+	mux.HandleFunc("POST /v1/github/hold-ask", command(func(r *http.Request, c call, req flow.HoldAskRequest) (flow.Result, error) {
+		return eng.HoldAskNeeded(r.Context(), c.actor, req.RequestID(), req)
 	}))
 	mux.HandleFunc("POST /v1/github/review-read", command(s.reviewRead))
 	mux.HandleFunc("POST /v1/github/{event}", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
@@ -577,7 +669,16 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 				SliceID: req.SliceID, AskIDs: req.AskIDs, TargetRepo: req.TargetRepo, TargetNumber: req.TargetNumber, TargetHead: req.TargetHead, Reason: req.Reason,
 			})
 		case "merge-ready":
+			if !req.Success && req.AfterAskID != "" {
+				return eng.WithdrawMergeAsk(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.AfterAskID, req.Reason)
+			}
 			return eng.MergeReadiness(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.URL, req.Success, req.Reason)
+		case "merge-hold":
+			return eng.SetMergeHold(ctx, c.actor, c.requestID, req.SliceID, flow.MergeHold{
+				Repo: req.Repo, PRNumber: req.Number, HeadSHA: req.HeadSHA, WaitsOnPR: req.WaitsOnPR, WaitsOnSlice: req.WaitsOnSlice, Reason: req.Reason,
+			})
+		case "merge-hold-lifted":
+			return eng.LiftMergeHold(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.SliceVersion, req.Reason)
 		case "branch-update":
 			return eng.BranchUpdateRequested(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.BaseSHA, req.Attempt)
 		case "checks-rerun":
@@ -593,7 +694,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		case "ready-for-review":
 			return eng.ReadyForReviewFenced(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.ReviewHoldGen)
 		case "approved":
-			return eng.PRApproved(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By)
+			return eng.PRApprovedWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By, req.AuthorType, req.AuthorCanWrite)
 		case "changes-requested":
 			return eng.PRChangesRequestedWith(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments,
 				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted})
@@ -612,8 +713,12 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			cmd := *req.Command
 			cmd.Repo, cmd.Number = req.Repo, req.Number
 			return eng.ReviewCommandRecorded(ctx, c.actor, c.requestID, req.SliceID, cmd)
+		case "rework-cleared":
+			return eng.ClearConflictRework(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.ExpectedHeadSHA, req.HeadSHA, req.By)
 		case "rework-fixed":
 			return eng.ReworkFixedWith(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By, req.ReworkEvent)
+		case "dropped-pr-merged":
+			return eng.DroppedPRMerged(ctx, c.actor, c.requestID, flow.DroppedPRObservation{SliceID: req.SliceID, Repo: req.Repo, Number: req.Number})
 		case "merged":
 			return eng.PRMergedWith(ctx, c.actor, c.requestID, req.SliceID, req.By,
 				flow.MergedPR{Repo: req.Repo, Number: req.Number, HeadSHA: req.HeadSHA, PushedBy: req.PushedBy, ChecksGreen: req.ChecksGreen},
@@ -760,6 +865,11 @@ func parseGroupQuery(r *http.Request) (string, error) {
 }
 
 func (s *server) board(w http.ResponseWriter, r *http.Request) {
+	archived, err := parseArchivedQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	ws := r.URL.Query().Get("workstream")
 	group, err := parseGroupQuery(r)
 	if err != nil {
@@ -775,18 +885,50 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	query := boardQueryKey{archived: archived, workstream: ws, group: group, label: label}
+	for attempt := 0; ; attempt++ {
+		version, found := s.boardVersion(query)
+		if !found {
+			writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream " + ws})
+			return
+		}
+		entry, err := s.boardCache.get(query, version, func() (*boardEntry, error) { return s.buildBoard(query) })
+		if errors.Is(err, errBoardResample) {
+			if attempt == 0 && r.Context().Err() == nil {
+				continue
+			}
+			entry, err = s.buildBoard(query)
+		}
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		s.serveBoard(w, r, query, entry)
+		return
+	}
+}
+
+func (s *server) buildBoard(query boardQueryKey) (*boardEntry, error) {
+	s.boardCache.builds.Add(1)
+	archived, ws, group, label := query.archived, query.workstream, query.group, query.label
+	var version boardVersion
+	var tip string
 	found := false
 	keptWorkstreams := map[string]bool{}
 	b := Board{LeaseSeconds: int64(s.eng.Config().Lease / time.Second), Limits: s.eng.Config().Limits, Workstreams: []flow.WorkstreamView{}, Items: []flow.Item{}, Slices: []flow.Slice{}, Runs: []flow.Run{}, Flags: []flow.Flag{}}
+	b.Forks = s.eng.Config().Forks
 	b.ReviewReads = make(map[string]BoardReviewRead)
-	s.eng.View(func(st *flow.State) {
+	s.eng.ViewSeq(func(seq int64, lastEventID string, st *flow.State) {
+		version.seq, tip = seq, lastEventID
+		version.reviewReads = s.reviewReads.version()
 		if ws != "" && st.Workstreams[ws] == nil {
 			return
 		}
 		found = true
 		for _, view := range st.WorkstreamViews() {
-			if (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
+			if (!view.Archived || archived) && (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
 				view.Members = st.WorkstreamMembers(s.eng.Config(), view.Name)
+				view.Collaborators = st.ActiveCollaborators(s.eng.Config(), view.Name)
 				b.Workstreams = append(b.Workstreams, view)
 				keptWorkstreams[view.Name] = true
 			}
@@ -853,15 +995,15 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	if !found {
-		writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream " + ws})
-		return
+		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream " + ws}
 	}
 	b.Loops = []supervise.LoopStatus{}
 	if s.health != nil {
-		report := s.health.Snapshot()
+		var report supervise.Report
+		version.health, report = s.health.SnapshotWithVersion()
 		b.LoopsSince = &report.Since
 		for _, loop := range report.Loops {
-			if (ws == "" && group == "") || loop.Workstream == "" || keptWorkstreams[loop.Workstream] {
+			if loop.Workstream == "" || keptWorkstreams[loop.Workstream] {
 				b.Loops = append(b.Loops, loop)
 			}
 		}
@@ -872,7 +1014,11 @@ func (s *server) board(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(b.PlanRuns, func(i, j int) bool { return idLess(b.PlanRuns[i].ID, b.PlanRuns[j].ID) })
 	sort.Slice(b.ReleaseRuns, func(i, j int) bool { return idLess(b.ReleaseRuns[i].ID, b.ReleaseRuns[j].ID) })
 	sort.Slice(b.Flags, func(i, j int) bool { return idLess(b.Flags[i].ID, b.Flags[j].ID) })
-	writeJSON(w, http.StatusOK, b)
+	entry, err := encodeBoard(version, tip, b)
+	if err == nil {
+		s.boardCache.serializations.Add(1)
+	}
+	return entry, err
 }
 
 func (s *server) run(w http.ResponseWriter, r *http.Request) {
@@ -1148,4 +1294,19 @@ func idLess(a, b string) bool {
 		return len(a) < len(b)
 	}
 	return a < b
+}
+
+func parseArchivedQuery(r *http.Request) (bool, error) {
+	values, ok := r.URL.Query()["archived"]
+	if !ok {
+		return false, nil
+	}
+	if len(values) != 1 {
+		return false, &flow.Error{Code: flow.CodeInvalid, Message: "archived may only be given once"}
+	}
+	value, err := strconv.ParseBool(values[0])
+	if err != nil {
+		return false, &flow.Error{Code: flow.CodeInvalid, Message: "archived must be a boolean"}
+	}
+	return value, nil
 }

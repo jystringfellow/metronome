@@ -57,6 +57,7 @@ type boardFixture struct {
 	expires    atomic.Int64
 	tokens     atomic.Int64
 	issuerHook atomic.Pointer[func(*http.Request)]
+	code       atomic.Pointer[func(url.Values) map[string]any]
 }
 
 func newBoardFixture(t *testing.T, hosted bool) *boardFixture {
@@ -135,6 +136,9 @@ func newBoardFixture(t *testing.T, hosted bool) *boardFixture {
 		}
 	}
 	f.issuer.Token = func(form url.Values) map[string]any {
+		if code := f.code.Load(); code != nil && form.Get("grant_type") == "authorization_code" {
+			return (*code)(form)
+		}
 		if form.Get("device_code") != "example-device" {
 			t.Error("wrong device code sent to issuer")
 		}
@@ -323,6 +327,9 @@ func (f *boardFixture) signIn(actor, subject string, expires time.Duration) *htt
 	response := f.finish(pending, map[string]any{"id_token": f.token(actor, subject, expires), "access_token": "not-selected", "refresh_token": "must-not-be-kept"})
 	response.check(f.t, 200, "-"+pendingCookie, sessionCookie)
 	id := boardDecode[api.Identity](f.t, response)
+	if strings.Contains(string(response.data), "instance_id") {
+		f.t.Fatalf("device poll exposed instance ID: %s", response.data)
+	}
 	if id.Actor != actor || id.Subject != subject || id.Issuer != f.issuer.URL || !id.Session || !id.Authenticated || !id.SessionExpires.Equal(f.now().Add(expires)) {
 		f.t.Fatalf("unexpected identity: %+v", id)
 	}
@@ -521,6 +528,70 @@ func TestOwnerOnClaimRunTokenRoutesRefused(t *testing.T) {
 	}
 }
 
+func TestMergeHoldReleaseIsNotABoardAction(t *testing.T) {
+	fixture := newBoardFixture(t, false)
+	session := fixture.signIn("operator", "operator-sub", time.Hour)
+	request := fixture.marked("/v1/slices/I1.1/merge-hold/release", session)
+	request.body = `{}`
+	fixture.request(request).check(t, http.StatusForbidden)
+}
+
+func TestSliceDropAuthRefusals(t *testing.T) {
+	for _, anonymous := range []bool{false, true} {
+		fixture := newBoardFixture(t, false)
+		options := fixture.options
+		options.AnonymousReads = anonymous
+		fixture.use(options, false)
+		session := fixture.signIn("operator", "operator-sub", time.Hour)
+		ok := boardRequireResult(t)
+		ok(fixture.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "operator"}}))
+		result, err := fixture.eng.ClaimPlan(t.Context(), "operator", "claim", "runner", "", "I1")
+		if err != nil || result.RunToken == "" {
+			t.Fatal("could not mint run token", err)
+		}
+		before := fixture.eng.LastSeq()
+		const path = "/v1/slices/I1.1/drop"
+		fixture.request(boardRequest{method: http.MethodPost, path: path, body: `{}`}).check(t, http.StatusUnauthorized)
+		request := fixture.marked(path, session)
+		request.body = `{}`
+		fixture.request(request).check(t, http.StatusForbidden)
+		fixture.request(boardRequest{method: http.MethodPost, path: path, body: `{}`, authorization: "Bearer " + result.RunToken}).check(t, http.StatusForbidden)
+		if fixture.eng.LastSeq() != before {
+			t.Fatal("refusal wrote events")
+		}
+	}
+}
+
+func TestSliceDropOIDC(t *testing.T) {
+	fixture := newBoardFixture(t, false)
+	fixture.eng, _ = humanReviewFixture(t)
+	options := fixture.options
+	fixture.use(options, false)
+	const path = "/v1/slices/I1.1/drop"
+	before := fixture.eng.LastSeq()
+	owner := "Bearer " + fixture.token("pat", "pat-sub", time.Hour)
+	other := "Bearer " + fixture.token("lee", "lee-sub", time.Hour)
+	for _, request := range []boardRequest{
+		{method: http.MethodPost, path: path, authorization: owner, actor: "lee", body: `{}`},
+		{method: http.MethodPost, path: path, authorization: other, body: `{}`},
+	} {
+		fixture.request(request).check(t, http.StatusForbidden)
+	}
+	fixture.request(boardRequest{method: http.MethodPost, path: path, authorization: owner, body: `{"expected_run":"R99"}`}).check(t, http.StatusConflict)
+	if fixture.eng.LastSeq() != before {
+		t.Fatal("refusal wrote events")
+	}
+	request := boardRequest{method: http.MethodPost, path: path, authorization: owner, body: `{"expected_run":""}`, key: "drop"}
+	fixture.request(request).check(t, http.StatusOK)
+	after := fixture.eng.LastSeq()
+	fixture.request(request).check(t, http.StatusOK)
+	request.body = `{"reason":"changed"}`
+	fixture.request(request).check(t, http.StatusConflict)
+	if fixture.eng.LastSeq() != after || after == before {
+		t.Fatal("unexpected retry events")
+	}
+}
+
 func TestBoardSessionRequestTable(t *testing.T) {
 	for _, front := range []string{"direct", "hosted"} {
 		t.Run(front, func(t *testing.T) {
@@ -665,7 +736,7 @@ func TestBoardSessionRequestTable(t *testing.T) {
 			for _, path := range append(public, boardAssetPaths(t)...) {
 				run(row{name: "R5 HEAD " + path, request: update(read(path, stale), func(r *boardRequest) { r.method, r.marked = "HEAD", true }), status: 200})
 			}
-			allowed := map[string]bool{"GET /v1/whoami": true, "GET /v1/board": true, "GET /v1/events": true, "GET /v1/workstreams": true,
+			allowed := map[string]bool{"POST /v1/slices/{id}/auto-merge/veto": true, "POST /v1/criteria/revise": true, "GET /v1/team-notify/unroutable": true, "GET /v1/whoami": true, "GET /v1/board": true, "GET /v1/events": true, "GET /v1/workstreams": true,
 				"GET /v1/proposals/{id}": true, "POST /v1/proposals/{id}/confirm": true, "POST /v1/proposals/{id}/decline": true,
 				"POST /v1/items/{id}/assign": true, "POST /v1/items/{id}/unassign": true, "POST /v1/items/{id}/plan/approve": true,
 				"POST /v1/items/{id}/plan/send-back": true, "POST /v1/flags/{id}/resolve": true}
@@ -1523,4 +1594,113 @@ func checkLegacyEventReplay(t *testing.T, original *flow.Engine, cfg flow.Config
 		})
 	})
 	return restarted
+}
+
+func TestBoardSessionCriteriaRevision(t *testing.T) {
+	for _, front := range []string{"direct", "hosted", "redirect direct", "redirect hosted"} {
+		t.Run(front, func(t *testing.T) {
+			var f *boardFixture
+			redirect := strings.HasPrefix(front, "redirect")
+			if redirect {
+				f = newRedirectFixture(t, redirectOptions{hosted: strings.HasSuffix(front, "hosted")})
+			} else {
+				f = newBoardFixture(t, front == "hosted")
+			}
+			signIn := func(actor string) *http.Cookie {
+				if redirect {
+					cookie, _ := f.redirectSignIn(actor)
+					return cookie
+				}
+				return f.signIn(actor, actor+"-sub", time.Minute)
+			}
+			ok := boardRequireResult(t)
+			ok(f.eng.AddOwner(t.Context(), "operator", "", "default", "pat"))
+			ok(f.eng.AddOwner(t.Context(), "operator", "", "default", "alex"))
+			ok(f.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: "EXAMPLE-1", Title: "Export", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Slice", Repo: "acme/app"}}}}))
+			ok(f.eng.StartPlan(t.Context(), "pat", "", "", "I1"))
+			ok(f.eng.ApprovePlan(t.Context(), "pat", "", "I1", nil))
+			signed := signIn("pat")
+			request := f.marked("/v1/criteria/revise", signed)
+			request.actor = "pat"
+			request.body = `{"target":{"kind":"slice","id":"I1.1"},"revision":0,"criteria":["new"],"reason":"correction"}`
+			seq := f.eng.LastSeq()
+			for _, test := range []struct {
+				name   string
+				edit   func(*boardRequest)
+				status int
+			}{
+				{"mismatched actor", func(r *boardRequest) { r.actor = "other" }, 403},
+				{"missing origin", func(r *boardRequest) { r.origin = "" }, 403},
+				{"wrong origin", func(r *boardRequest) { r.origin = "https://wrong.example.com" }, 403},
+				{"missing marker", func(r *boardRequest) { r.marked = false }, 401},
+				{"non-owner", func(r *boardRequest) {
+					r.cookies = []*http.Cookie{signIn("alex")}
+					r.actor = "alex"
+				}, 403},
+				{"operator", func(r *boardRequest) {
+					r.cookies = []*http.Cookie{signIn("operator")}
+					r.actor = "operator"
+				}, 403},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					call := request
+					test.edit(&call)
+					f.request(call).check(t, test.status)
+					if f.eng.LastSeq() != seq {
+						t.Fatal("refused session appended events")
+					}
+				})
+			}
+			request.key = "board-criteria"
+			response := f.request(request)
+			response.check(t, 200)
+			result := boardDecode[flow.Result](t, response)
+			if len(result.Events) != 1 || result.Events[0].Type != flow.EvCriteriaRevised || result.Events[0].Actor != "pat" || result.Events[0].Auth == nil || result.Events[0].Auth.Subject != "pat-sub" {
+				t.Fatal("wrong criteria audit event", result)
+			}
+			f.request(request).check(t, 200)
+			changed := request
+			changed.body = strings.ReplaceAll(request.body, "correction", "different reason")
+			f.request(changed).check(t, 409)
+			if f.eng.LastSeq() != seq+1 {
+				t.Fatal("retry wrote another event")
+			}
+			request.key = ""
+			f.request(request).check(t, 409)
+			request.actor = "" // The session supplies the actor when omitted.
+			request.body = `{"target":{"kind":"item","id":"I1"},"revision":0,"criteria":["release criterion"],"reason":"correction"}`
+			f.request(request).check(t, 200)
+			f.eng.View(func(s *flow.State) {
+				if s.Items["I1"].CriteriaRevision != 1 || s.Slices["I1.1"].CriteriaRevision != 1 || s.Items["I1"].CriteriaRevisedBy != "pat" || s.Slices["I1.1"].CriteriaRevisedBy != "pat" {
+					t.Fatal("missing owner revision")
+				}
+			})
+		})
+	}
+}
+
+func TestBoardSessionInstanceID(t *testing.T) {
+	f := newBoardFixture(t, false)
+	boardRequireResult(t)(f.eng.AddOwner(t.Context(), "operator", "", "default", "pat"))
+	cookie := f.signIn("pat", "pat-sub", time.Hour)
+	config := f.request(boardRequest{method: "GET", path: "/v1/auth/config"})
+	config.check(t, 200)
+	id := boardDecode[api.AuthConfig](t, config).InstanceID
+	who := f.request(boardRequest{method: "GET", path: "/v1/whoami", cookies: []*http.Cookie{cookie}})
+	who.check(t, 200)
+	identity := boardDecode[api.Identity](t, who)
+	if id == "" || identity.InstanceID != id || identity.SessionExpires == nil {
+		t.Fatalf("session instance: %+v, config %q", identity, id)
+	}
+	bearer := f.request(boardRequest{method: "GET", path: "/v1/whoami", authorization: "Bearer " + f.token("pat", "pat-sub", time.Hour), cookies: []*http.Cookie{cookie}})
+	bearer.check(t, 200)
+	if strings.Contains(string(bearer.data), "instance_id") {
+		t.Fatalf("bearer exposed instance ID: %s", bearer.data)
+	}
+	f.use(f.options, false)
+	next := boardDecode[api.AuthConfig](t, f.request(boardRequest{method: "GET", path: "/v1/auth/config"})).InstanceID
+	if next == id {
+		t.Fatal("restart reused instance ID")
+	}
+	f.request(boardRequest{method: "GET", path: "/v1/whoami", cookies: []*http.Cookie{cookie}}).check(t, 401, "-"+sessionCookie)
 }

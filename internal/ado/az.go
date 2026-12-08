@@ -5,23 +5,29 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/processenv"
 )
 
 type AZ struct {
+	artifactTimeout time.Duration
+	// Run replaces the az subprocess. An *exec.ExitError's Stderr is classified, bounded, into an HTTP status
+	// like runAZ's; the error text is never returned.
 	Run func(ctx context.Context, args ...string) ([]byte, error)
 }
 
 type Target struct {
+	ArtifactRepos               []string
+	ArtifactPolicyInvalid       bool
 	Org, Project, WIQL, QueryID string
 }
 
@@ -32,7 +38,18 @@ type Source interface {
 
 type Hyperlink struct{ URL, Comment string }
 
+// Relation retains the original response position, including unrelated relations.
+type Relation struct {
+	Index      int
+	Rel, URL   string
+	Attributes struct{ Name, Comment string }
+}
+
 type WorkItem struct {
+	ArtifactPRs                                               *ArtifactResolution
+	Parent                                                    int
+	Children                                                  []int
+	Relations                                                 []Relation
 	LinkedPRs                                                 int
 	ID                                                        int
 	Title, State, AssignedTo, Description, AcceptanceCriteria string
@@ -48,15 +65,86 @@ type WorkItem struct {
 func runAZ(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "az", args...)
 	cmd.Env = processenv.WithoutSlackToken(cmd.Environ())
-	cmd.Stderr = io.Discard
+	var stderr azStderr
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, err
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && ctx.Err() == nil {
+			return nil, newAZExit(exit.ExitCode(), classifyAZStatus(stderr.data))
+		}
+		return nil, errors.New("az failed to start or was canceled")
 	}
 	return out, nil
 }
 
-type azExitError struct{ message string }
+const maxAZStderr = 64 * 1024
+
+type azStderr struct{ data []byte }
+
+func (b *azStderr) Write(p []byte) (int, error) {
+	n := len(p)
+	b.data = append(b.data, p[:min(len(p), maxAZStderr-len(b.data))]...)
+	return n, nil
+}
+
+var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+([45][0-9]{2}|bad request|unauthorized|forbidden|not found|proxy authentication required|conflict|precondition failed|preconditionfailed|toomanyrequests|too many requests)\b|\b([45][0-9]{2})\s*\((?:bad request|unauthorized|forbidden|not found|proxy authentication required|conflict|precondition failed|preconditionfailed|too many requests|internal server error|service unavailable)\)|\(([45][0-9]{2})\)\s*(?:bad request|unauthorized|forbidden|not found|conflict|precondition failed|preconditionfailed|too many requests)\b`)
+
+func classifyAZStatus(data []byte) int {
+	status := 0
+	for _, indexes := range azHTTPStatus.FindAllSubmatchIndex(data, -1) {
+		if strings.HasSuffix(strings.ToLower(string(data[:indexes[0]])), "exit ") {
+			continue
+		}
+		for i := 2; i < len(indexes); i += 2 {
+			if indexes[i] < 0 {
+				continue
+			}
+			group := data[indexes[i]:indexes[i+1]]
+			if len(group) == 0 {
+				continue
+			}
+			code, _ := strconv.Atoi(string(group))
+			switch strings.ToLower(string(group)) {
+			case "bad request":
+				code = 400
+			case "unauthorized":
+				code = 401
+			case "forbidden":
+				code = 403
+			case "conflict":
+				code = 409
+			case "precondition failed", "preconditionfailed":
+				code = 412
+			case "not found":
+				code = 404
+			case "proxy authentication required":
+				code = 407
+			case "toomanyrequests", "too many requests":
+				code = 429
+			}
+			if status != 0 && status != code {
+				return 0
+			}
+			status = code
+		}
+	}
+	return status
+}
+
+type azExitError struct {
+	message    string
+	ExitCode   int
+	StatusCode int
+}
+
+func newAZExit(exitCode, statusCode int) *azExitError {
+	message := fmt.Sprintf("exit status %d", exitCode)
+	if statusCode != 0 {
+		message += fmt.Sprintf(" (HTTP %d)", statusCode)
+	}
+	return &azExitError{message: message, ExitCode: exitCode, StatusCode: statusCode}
+}
 
 func (err *azExitError) Error() string { return err.message }
 
@@ -95,14 +183,20 @@ func (az AZ) invoke(ctx context.Context, org, project, resource string, route, q
 	data, err := run(ctx, args...)
 	if err != nil {
 		status := "failed"
+		var classified *azExitError
 		var exit *exec.ExitError
-		exited := errors.As(err, &exit)
-		if exited {
-			status = fmt.Sprintf("exit status %d", exit.ExitCode())
+		if errors.As(err, &classified) {
+			classified = newAZExit(classified.ExitCode, classified.StatusCode)
+		} else if errors.As(err, &exit) {
+			classified = newAZExit(exit.ExitCode(), classifyAZStatus(exit.Stderr[:min(len(exit.Stderr), maxAZStderr)]))
+		}
+		if classified != nil {
+			status = classified.Error()
 		}
 		message := fmt.Sprintf("az devops invoke wit/%s %s: %s; check az devops login or AZURE_DEVOPS_EXT_PAT", resource, method, status)
-		if exited && ctx.Err() == nil {
-			return nil, &azExitError{message: message}
+		if classified != nil && ctx.Err() == nil {
+			classified.message = message
+			return nil, classified
 		}
 		return nil, errors.New(message)
 	}
@@ -286,7 +380,8 @@ func (raw rawWorkItem) workItem() (WorkItem, error) {
 			item.Tags = append(item.Tags, tag)
 		}
 	}
-	for _, rel := range raw.Relations {
+	for index, rel := range raw.Relations {
+		item.Relations = append(item.Relations, Relation{Index: index, Rel: rel.Rel, URL: rel.URL, Attributes: rel.Attributes})
 		if rel.Rel == "Hyperlink" {
 			item.Links = append(item.Links, rel.URL)
 			item.Hyperlinks = append(item.Hyperlinks, Hyperlink{URL: rel.URL, Comment: rel.Attributes.Comment})
@@ -294,20 +389,32 @@ func (raw rawWorkItem) workItem() (WorkItem, error) {
 		if rel.Rel == "ArtifactLink" && (rel.Attributes.Name == "GitHub Pull Request" || rel.Attributes.Name == "Pull Request") {
 			item.LinkedPRs++
 		}
-		if rel.Rel != "System.LinkTypes.Dependency-Reverse" {
+		if rel.Rel != "System.LinkTypes.Dependency-Reverse" && rel.Rel != "System.LinkTypes.Hierarchy-Reverse" && rel.Rel != "System.LinkTypes.Hierarchy-Forward" {
 			continue
 		}
-		parsed, err := url.Parse(rel.URL)
-		if err != nil {
-			return WorkItem{}, fmt.Errorf("AB#%d: invalid predecessor URL", raw.ID)
+		id, ok := relationTargetID(rel.URL)
+		if !ok {
+			return WorkItem{}, fmt.Errorf("AB#%d: invalid work item relation URL", raw.ID)
 		}
-		id, err := strconv.Atoi(path.Base(parsed.Path))
-		if err != nil || id <= 0 {
-			return WorkItem{}, fmt.Errorf("AB#%d: invalid predecessor URL", raw.ID)
+		switch rel.Rel {
+		case "System.LinkTypes.Hierarchy-Reverse":
+			item.Parent = id
+		case "System.LinkTypes.Hierarchy-Forward":
+			item.Children = append(item.Children, id)
+		default:
+			item.Predecessors = append(item.Predecessors, id)
 		}
-		item.Predecessors = append(item.Predecessors, id)
 	}
 	return item, nil
+}
+
+func relationTargetID(value string) (int, bool) {
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return 0, false
+	}
+	id, err := strconv.Atoi(path.Base(parsed.Path))
+	return id, err == nil && id > 0
 }
 
 func (az AZ) WorkItems(ctx context.Context, org, project string, ids []int) ([]WorkItem, error) {

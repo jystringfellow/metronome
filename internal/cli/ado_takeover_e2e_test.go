@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -18,8 +19,13 @@ import (
 
 func intakeTakeoverFixture(e *env, query, batch string, args ...string) {
 	e.t.Helper()
+	intakeBoardsFixture(e, fakeTakeoverBoards(e.t, query, batch), args...)
+}
+
+func intakeBoardsFixture(e *env, boards ado.Source, args ...string) {
+	e.t.Helper()
 	var output, notes bytes.Buffer
-	deps := cli.Deps{Boards: fakeTakeoverBoards(e.t, query, batch)}
+	deps := cli.Deps{Boards: boards}
 	if code := cli.RunWithDeps(e.t.Context(), append(slices.Clone(adoArgs()[:8]), args...), &output, &notes, deps); code != 0 {
 		e.t.Fatal(code, notes.String())
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type Team struct {
@@ -209,9 +210,18 @@ func (cfg Config) TeamRouteFloor() time.Time {
 	return floor
 }
 
+// RoutedTeam is either a destination or an explicit Gap/Retry reason. Outcome
+// entries have no destination fields; parsers enforce this exclusive choice.
 type RoutedTeam struct {
 	Repo, Team, Channel, Mention string
+	Gap, Retry                   string
 	Since                        time.Time
+}
+
+type PRRoute struct {
+	Gap, Retry string
+	Teams      []RoutedTeam
+	Unroutable *flow.PRUnroutable
 }
 
 func ParseRouteReport(data []byte, asked map[string]bool) ([]RoutedTeam, error) {
@@ -219,14 +229,14 @@ func ParseRouteReport(data []byte, asked map[string]bool) ([]RoutedTeam, error) 
 	return routes, err
 }
 
-func ParsePathRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, map[string][]RoutedTeam, error) {
+func ParsePathRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, map[string]PRRoute, error) {
 	if prs == nil {
 		prs = map[string]bool{}
 	}
 	return parseRouteReport(data, asked, prs)
 }
 
-func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, map[string][]RoutedTeam, error) {
+func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, map[string]PRRoute, error) {
 	invalid := fmt.Errorf("invalid team route report")
 	var report map[string]json.RawMessage
 	if !utf8.Valid(data) || !json.Valid(data) || decodeTeamObject(data, &report) != nil {
@@ -242,16 +252,24 @@ func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, ma
 		return nil, nil, invalid
 	}
 	routes := make([]RoutedTeam, 0, len(entries))
-	seen := make(map[string]bool, len(asked))
+	seen := map[string]bool{}
 	for _, entry := range entries {
 		route, ok := parseRoutedTeam(entry, true)
+		if !ok {
+			var fields map[string]json.RawMessage
+			var repo string
+			if decodeTeamObject(entry, &fields) == nil && json.Unmarshal(fields["repo"], &repo) == nil && github.ValidRepo(repo) {
+				route.Repo = strings.ToLower(repo)
+				route.Gap, route.Retry, ok = DecodeTeamOutcome(entry, "repo")
+			}
+		}
 		if !ok || !asked[route.Repo] || seen[route.Repo] {
 			return nil, nil, invalid
 		}
 		seen[route.Repo] = true
 		routes = append(routes, route)
 	}
-	prRoutes := map[string][]RoutedTeam{}
+	prRoutes := map[string]PRRoute{}
 	if raw := report["pr_routes"]; raw != nil {
 		if json.Unmarshal(raw, &entries) != nil || entries == nil {
 			return nil, nil, invalid
@@ -261,13 +279,36 @@ func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, ma
 			var pr string
 			var teams []json.RawMessage
 			if decodeTeamObject(entry, &fields) != nil || len(fields) != 2 || json.Unmarshal(fields["pr"], &pr) != nil ||
-				!prs[pr] || prRoutes[pr] != nil || json.Unmarshal(fields["teams"], &teams) != nil || len(teams) < 1 || len(teams) > 10 {
+				!prs[pr] {
+				return nil, nil, invalid
+			}
+			if _, duplicate := prRoutes[pr]; duplicate {
 				return nil, nil, invalid
 			}
 			repo, number, err := github.ParsePRRef(pr)
 			if err != nil || github.FormatPRRef(repo, number) != pr {
 				return nil, nil, invalid
 			}
+			if gap, retry, ok := DecodeTeamOutcome(entry, "pr"); ok {
+				prRoutes[pr] = PRRoute{Gap: gap, Retry: retry}
+				continue
+			}
+			if raw := fields["unroutable"]; raw != nil {
+				var reason map[string]json.RawMessage
+				if decodeTeamObject(raw, &reason) != nil || len(reason) != 1 {
+					return nil, nil, invalid
+				}
+				value, ok := flow.DecodeTeamThread(reason["reason"])
+				if !ok || !flow.ValidUnroutableReason(value) {
+					return nil, nil, invalid
+				}
+				prRoutes[pr] = PRRoute{Unroutable: &flow.PRUnroutable{Reason: value}}
+				continue
+			}
+			if json.Unmarshal(fields["teams"], &teams) != nil || len(teams) < 1 || len(teams) > 10 {
+				return nil, nil, invalid
+			}
+			var route PRRoute
 			seenTeams := map[string]bool{}
 			for _, rawTeam := range teams {
 				team, ok := parseRoutedTeam(rawTeam, false)
@@ -275,11 +316,57 @@ func parseRouteReport(data []byte, asked, prs map[string]bool) ([]RoutedTeam, ma
 					return nil, nil, invalid
 				}
 				seenTeams[team.Team] = true
-				prRoutes[pr] = append(prRoutes[pr], team)
+				route.Teams = append(route.Teams, team)
 			}
+			prRoutes[pr] = route
 		}
 	}
 	return routes, prRoutes, nil
+}
+
+// DecodeTeamOutcome accepts exactly an identity and one explicit team-report outcome.
+// The identity itself is validated by the caller against its issued input.
+func DecodeTeamOutcome(data []byte, identity string) (gap, retry string, ok bool) {
+	var fields map[string]json.RawMessage
+	if !utf8.Valid(data) || !json.Valid(data) || decodeTeamObject(data, &fields) != nil || len(fields) != 2 || fields[identity] == nil {
+		return
+	}
+	var raw json.RawMessage
+	isGap := fields["gap"] != nil
+	if isGap {
+		raw = fields["gap"]
+	} else {
+		raw = fields["retry"]
+	}
+	var reasonFields map[string]json.RawMessage
+	if decodeTeamObject(raw, &reasonFields) != nil || len(reasonFields) != 1 || reasonFields["reason"] == nil {
+		return
+	}
+	var reason string
+	if json.Unmarshal(reasonFields["reason"], &reason) != nil || !validTeamDestination(reason) {
+		return
+	}
+	// encoding/json replaces malformed surrogate escapes. Only explicitly supplied
+	// replacement characters may survive decoding (as with flow.DecodeTeamThread).
+	raw = reasonFields["reason"]
+	if replacements := strings.Count(reason, "\uFFFD"); replacements > 0 {
+		explicit := bytes.Count(raw, []byte("\uFFFD"))
+		for offset := 0; offset < len(raw); offset++ {
+			if raw[offset] == '\\' {
+				offset++
+				if offset+5 <= len(raw) && bytes.EqualFold(raw[offset:offset+5], []byte("ufffd")) {
+					explicit++
+				}
+			}
+		}
+		if replacements != explicit {
+			return
+		}
+	}
+	if isGap {
+		return reason, "", true
+	}
+	return "", reason, true
 }
 
 func parseRoutedTeam(data []byte, repoEntry bool) (RoutedTeam, bool) {
@@ -358,65 +445,103 @@ func validTeamDestination(value string) bool {
 }
 
 func (cfg Config) validateTeams() error {
-	if cfg.TeamNotify == nil {
-		if len(cfg.Teams) > 0 {
-			return fmt.Errorf("teams requires team_notify")
-		}
-		return nil
-	}
+	issues := &validation.Issues{}
+	cfg.checkTeams(issues)
+	return issues.First()
+}
+
+func (cfg Config) checkTeams(issues *validation.Issues) {
 	notify := cfg.TeamNotify
-	hasRoute := len(notify.RouteCommand) > 0
-	if notify.RoutePaths && !hasRoute {
-		return fmt.Errorf("team_notify: route_paths requires route_command")
-	}
-	if hasRoute == notify.RouteSince.IsZero() {
-		return fmt.Errorf("team_notify: route_command and route_since must be configured together")
-	}
-	if !hasRoute && len(cfg.Teams) == 0 {
-		return fmt.Errorf("team_notify requires teams or route_command")
-	}
-	if notify.BatchSize() < 1 || notify.BatchSize() > 100 {
-		return fmt.Errorf("team_notify: batch must be 1 to 100")
-	}
-	if notify.Actor != "" && !flow.ValidActor(notify.Actor) {
-		return fmt.Errorf("team_notify: invalid actor")
-	}
-	if err := (Command{Schedule: notify.Schedule, Command: notify.Command}).validate(); err != nil {
-		return fmt.Errorf("team_notify: %w", err)
+	hasRoute := notify != nil && len(notify.RouteCommand) > 0
+	if notify == nil {
+		if len(cfg.Teams) > 0 && issues.Add("teams", fmt.Errorf("teams requires team_notify")) {
+			return
+		}
+	} else {
+		if notify.RoutePaths && !hasRoute {
+			if issues.Add("team_notify.route_paths", fmt.Errorf("team_notify: route_paths requires route_command")) {
+				return
+			}
+		}
+		if hasRoute == notify.RouteSince.IsZero() {
+			field := "team_notify.route_since"
+			if !hasRoute {
+				field = "team_notify.route_command"
+			}
+			if issues.Add(field, fmt.Errorf("team_notify: route_command and route_since must be configured together")) {
+				return
+			}
+		}
+		if !hasRoute && len(cfg.Teams) == 0 {
+			if issues.Add("team_notify.route_command", fmt.Errorf("team_notify requires teams or route_command")) {
+				return
+			}
+		}
+		if notify.BatchSize() < 1 || notify.BatchSize() > 100 {
+			if issues.Add("team_notify.batch", fmt.Errorf("team_notify: batch must be 1 to 100")) {
+				return
+			}
+		}
+		if notify.Actor != "" && !flow.ValidActor(notify.Actor) {
+			if issues.Add("team_notify.actor", fmt.Errorf("team_notify: invalid actor")) {
+				return
+			}
+		}
+		(Command{Schedule: notify.Schedule, Command: notify.Command}).check(issues.Scope("team_notify", "team_notify"))
+		if issues.Stopped() {
+			return
+		}
+		if notify.Stages != nil && !flow.ValidTeamStages(notify.Stages) {
+			if issues.Add("team_notify.stages", fmt.Errorf("team_notify: invalid stages")) {
+				return
+			}
+		}
 	}
 	names, repos := map[string]bool{}, map[string]bool{}
-	if notify.Stages != nil && !flow.ValidTeamStages(notify.Stages) {
-		return fmt.Errorf("team_notify: invalid stages")
-	}
-	for _, team := range cfg.Teams {
+	for index, team := range cfg.Teams {
+		path := validation.Path("teams", index)
 		if !flow.ValidWorkstreamName(team.Name) || names[team.Name] {
-			return fmt.Errorf("teams: invalid or duplicate team name")
+			if issues.Add(path+".name", fmt.Errorf("teams: invalid or duplicate team name")) {
+				return
+			}
 		}
 		names[team.Name] = true
 		if team.Stages != nil && !flow.ValidTeamStages(team.Stages) {
-			return fmt.Errorf("teams: invalid stages")
+			if issues.Add(path+".stages", fmt.Errorf("teams: invalid stages")) {
+				return
+			}
 		}
 		if !team.repoFields && team.Repos == nil && team.Channel == "" && team.Mention == "" && team.Since.IsZero() && len(team.Stages) > 0 {
-			if !hasRoute {
-				return fmt.Errorf("teams: a stage-only team requires team_notify.route_command")
+			if notify != nil && !hasRoute {
+				if issues.Add(path+".stages", fmt.Errorf("teams: a stage-only team requires team_notify.route_command")) {
+					return
+				}
 			}
 			continue
 		}
-		if !validTeamDestination(team.Channel) || !validTeamDestination(team.Mention) {
-			return fmt.Errorf("teams: invalid channel or mention")
+		for _, field := range []struct{ name, value string }{{"channel", team.Channel}, {"mention", team.Mention}} {
+			if !validTeamDestination(field.value) && issues.Add(validation.Path(path, field.name), fmt.Errorf("teams: invalid channel or mention")) {
+				return
+			}
 		}
-		if len(team.Repos) == 0 || team.Since.IsZero() {
-			return fmt.Errorf("teams: each team requires repos and since")
+		if len(team.Repos) == 0 && issues.Add(path+".repos", fmt.Errorf("teams: each team requires repos and since")) {
+			return
 		}
-		for _, repo := range team.Repos {
+		if team.Since.IsZero() && issues.Add(path+".since", fmt.Errorf("teams: each team requires repos and since")) {
+			return
+		}
+		for index, repo := range team.Repos {
 			if !github.ValidRepo(repo) || strings.ToLower(repo) != repo || repos[repo] {
-				return fmt.Errorf("teams: invalid or duplicate repo")
+				if issues.Add(validation.Path(path, "repos", index), fmt.Errorf("teams: invalid or duplicate repo")) {
+					return
+				}
 			}
 			repos[repo] = true
 			if len(repos) > 1000 {
-				return fmt.Errorf("teams: at most 1000 repos are allowed")
+				if issues.Add(path+".repos", fmt.Errorf("teams: at most 1000 repos are allowed")) {
+					return
+				}
 			}
 		}
 	}
-	return nil
 }

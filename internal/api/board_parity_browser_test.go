@@ -41,13 +41,44 @@ type browserPost struct {
 	browserRequest
 	Key, Marker, Origin, Body, Pending string
 	Authorization, Actor               bool
+	// Session is the metronome-session cookie the POST carried, and Redirect the names of its
+	// metronome-redirect-* cookies.
+	Session  string
+	Redirect []string
+}
+
+// browserCallback is one GET of the redirect sign-in callback, with the cookies it carried.
+type browserCallback struct {
+	Status            int
+	Location, Session string
+	Redirect          []string
 }
 
 type boardRequests struct {
-	mu       sync.Mutex
-	entries  []browserRequest
-	identity *api.Identity
-	posts    []browserPost
+	mu        sync.Mutex
+	entries   []browserRequest
+	identity  *api.Identity
+	posts     []browserPost
+	callbacks []browserCallback
+}
+
+func (requests *boardRequests) apiCallbacks() []browserCallback {
+	requests.mu.Lock()
+	defer requests.mu.Unlock()
+	return append([]browserCallback(nil), requests.callbacks...)
+}
+
+// boardCookies returns the session cookie value and the redirect cookie names a request carried.
+func boardCookies(r *http.Request) (session string, redirect []string) {
+	for _, cookie := range r.Cookies() {
+		switch {
+		case strings.HasSuffix(cookie.Name, "metronome-session"):
+			session = cookie.Value
+		case strings.Contains(cookie.Name, "metronome-redirect-"):
+			redirect = append(redirect, cookie.Name)
+		}
+	}
+	return session, redirect
 }
 
 func (requests *boardRequests) apiReads() []browserRequest {
@@ -63,9 +94,25 @@ func (requests *boardRequests) apiPosts() []browserPost {
 }
 
 var (
-	boardActionPath   = regexp.MustCompile(`^/v1/(items/[^/]+/(assign|unassign|plan/(approve|send-back))|flags/[^/]+/resolve|proposals/P[1-9][0-9]*/(confirm|decline))$`)
+	boardActionPath   = regexp.MustCompile(`^/v1/(items/[^/]+/(assign|unassign|plan/(approve|send-back))|slices/[^/]+/auto-merge/veto|flags/[^/]+/resolve|proposals/P[1-9][0-9]*/(confirm|decline))$`)
 	boardProposalPath = regexp.MustCompile(`^/v1/proposals/P[1-9][0-9]*$`)
 )
+
+func TestBoardActionPathAutoMergeVeto(t *testing.T) {
+	for _, test := range []struct {
+		path string
+		want bool
+	}{
+		{"/v1/slices/I1.1/auto-merge/veto", true},
+		{"/v1/slices/I1.1/auto-merge/veto/clear", false},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			if got := boardActionPath.MatchString(test.path); got != test.want {
+				t.Fatalf("boardActionPath.MatchString(%q) = %t, want %t", test.path, got, test.want)
+			}
+		})
+	}
+}
 
 func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ...bool) (http.Handler, *boardRequests) {
 	t.Helper()
@@ -74,9 +121,12 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 		path, query := r.URL.Path, r.URL.Query()
 		allowed := path == "/" || strings.HasPrefix(path, "/items/") || strings.HasPrefix(path, "/assets/") ||
 			strings.HasPrefix(path, "/brand/") || path == "/favicon.svg" ||
+			(path == "/v1/board" && r.URL.RawQuery == "archived=true") ||
 			(path == "/v1/whoami" || path == "/v1/board" || path == "/v1/auth/config") && r.URL.RawQuery == "" ||
 			len(sessionRequests) > 0 && sessionRequests[0] && r.URL.RawQuery == "" && boardProposalPath.MatchString(path) ||
 			path == "/v1/events" && len(query) == 2 && len(query["after"]) == 1 && len(query["limit"]) == 1
+		callback := len(sessionRequests) > 0 && sessionRequests[0] && path == sessionCallback && r.Method == http.MethodGet
+		allowed = allowed || callback
 		post := r.Method == http.MethodPost && len(sessionRequests) > 0 && sessionRequests[0] && r.URL.RawQuery == "" &&
 			(path == sessionStart || path == sessionPoll || path == sessionSignOut || boardActionPath.MatchString(path))
 		if !(allowed && r.Method == http.MethodGet) && !post {
@@ -101,7 +151,11 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 		handler.ServeHTTP(response, r)
 		requests.mu.Lock()
 		entry := browserRequest{path, response.Code}
-		if post {
+		session, redirect := boardCookies(r)
+		if callback {
+			requests.callbacks = append(requests.callbacks, browserCallback{Status: response.Code,
+				Location: response.Header().Get("Location"), Session: session, Redirect: redirect})
+		} else if post {
 			var pending string
 			for _, cookie := range r.Cookies() {
 				if strings.HasSuffix(cookie.Name, "metronome-pending") {
@@ -110,16 +164,20 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 			}
 			requests.posts = append(requests.posts, browserPost{browserRequest: entry, Key: r.Header.Get(api.HeaderRequestID),
 				Marker: r.Header.Get("X-Metronome-Board"), Origin: r.Header.Get("Origin"), Authorization: len(r.Header.Values("Authorization")) > 0,
-				Actor: len(r.Header.Values(api.HeaderActor)) > 0, Body: string(body), Pending: pending})
+				Actor: len(r.Header.Values(api.HeaderActor)) > 0, Body: string(body), Pending: pending, Session: session, Redirect: redirect})
 		} else {
 			requests.entries = append(requests.entries, entry)
 		}
-		if path == "/v1/whoami" && response.Code == http.StatusOK {
-			var identity api.Identity
-			if err := json.Unmarshal(response.Body.Bytes(), &identity); err != nil {
-				t.Errorf("invalid whoami response: %v", err)
-			} else {
-				requests.identity = &identity
+		if path == "/v1/whoami" {
+			// identity is the last whoami's answer, so a refused whoami clears an earlier identity.
+			requests.identity = nil
+			if response.Code == http.StatusOK {
+				var identity api.Identity
+				if err := json.Unmarshal(response.Body.Bytes(), &identity); err != nil {
+					t.Errorf("invalid whoami response: %v", err)
+				} else {
+					requests.identity = &identity
+				}
 			}
 		}
 		requests.mu.Unlock()
@@ -127,7 +185,9 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 			w.Header()[key] = values
 		}
 		w.WriteHeader(response.Code)
-		_, _ = w.Write(response.Body.Bytes())
+		if response.Body.Len() > 0 {
+			_, _ = w.Write(response.Body.Bytes())
+		}
 	}), requests
 }
 
@@ -143,6 +203,9 @@ func checkAuthReads(t *testing.T, requests *boardRequests, status int, boardStat
 		t.Fatalf("unexpected initial reads: %v", reads)
 	}
 	for _, read := range reads[len(want):] {
+		if read.Path == "/v1/board" && read.Status == http.StatusNotModified && boardStatus == http.StatusOK {
+			continue
+		}
 		if read.Path == "/v1/whoami" || read.Path == "/v1/auth/config" || read.Status != http.StatusOK {
 			t.Errorf("unexpected later read: %v", read)
 		}
@@ -544,6 +607,30 @@ func TestBoardPageItemDetails(t *testing.T) {
 	page.waitFor(boardDialogSection("Details") + `?.querySelector('p')?.innerText === ` + strconv.Quote(details))
 }
 
+func TestBoardPageRefreshedSinceSendBack(t *testing.T) {
+	boardBrowserPath(t)
+	storage := store.NewMemory()
+	ctx := t.Context()
+	eng, err := flow.NewEngine(ctx, flow.DefaultConfig(), storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := boardRequireResult(t)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", Intent: "Original"}}
+	ok(eng.IntakeBacklog(ctx, "pat", "", "default", items))
+	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	ok(eng.ProposePlan(ctx, "sam", "", "I1", []flow.SliceSpec{{Title: "Export", Repo: "acme/app"}}, "pat"))
+	ok(eng.SendBackPlan(ctx, "pat", "", "I1", "More detail"))
+	items[0].Intent = "Updated"
+	ok(eng.IntakeBacklog(ctx, "pat", "", "default", items))
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/?workstream=default")
+	const card = `[data-key="item:I1:title"]`
+	page.waitFor(`document.querySelector(` + strconv.Quote(card) + `)?.textContent.includes('Refreshed since send-back')`)
+	page.click(card)
+	page.waitFor(boardDialogSection("Send-back") + `?.textContent.includes('More detail') && ` + boardDialogSection("Send-back") + `?.textContent.includes('Refreshed since send-back')`)
+}
+
 func TestBoardPagePlanGate(t *testing.T) {
 	boardBrowserPath(t)
 	handler, _ := observeBoardRequests(t, api.Handler(planGateFixture(t)))
@@ -572,8 +659,11 @@ func TestBoardPagePlanGatePR(t *testing.T) {
 					handler.ServeHTTP(w, r)
 					return
 				}
+				request := r.Clone(r.Context())
+				request.Header.Set("Accept-Encoding", "identity")
+				request.Header.Del("If-None-Match")
 				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, r)
+				handler.ServeHTTP(response, request)
 				var board api.Board
 				if err := json.Unmarshal(response.Body.Bytes(), &board); err != nil {
 					t.Error(err)
@@ -808,6 +898,46 @@ func TestBoardPageHumanReviewAsk(t *testing.T) {
 	ok(eng.PROpened(t.Context(), "github", "new-head", req.SliceID, req.Repo, req.Number, "head-b"))
 	boardRefresh(page)
 	page.waitFor(`document.querySelector('[data-history]')?.innerText.includes('I1.1 review ask closed: PR head changed')`)
+}
+
+func TestBoardPageReplyAsk(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, true)
+	eng, page, ctx := fixture.eng, fixture.page, t.Context()
+	ok := boardRequireResult(t)
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	ok(eng.Claim(ctx, "runner", "", "runner", "", "I1.1"))
+	ok(eng.Submit(ctx, "runner", "", "R1", "example"))
+	ok(eng.PROpened(ctx, "github", "", "I1.1", "example/app", 7, "head-a"))
+	ok(eng.ChecksCompleted(ctx, "github", "", "I1.1", "head-a", true))
+	target := flow.ReviewHoldTarget{SliceID: "I1.1", Repo: "example/app", Number: 7, Head: "head-a"}
+	ok(eng.RecordReviewHold(ctx, "github", "", flow.RecordReviewHoldRequest{ReviewHoldTarget: target,
+		ActivityHead: target.Head, Kind: flow.ReviewHoldThreads, Reason: flow.ReviewThreadsReason,
+		Threads: []flow.HeldThread{{ID: "T1", URL: "https://example.com/example/app/pull/7#comment-1"}}}))
+	fixture.offset.Add(int64(30 * time.Minute))
+	target.Gen++
+	ask := flow.HoldAskRequest{ReviewHoldTarget: target}
+	ok(eng.HoldAskNeeded(ctx, "github", ask.RequestID(), ask))
+	ok(eng.RaiseFlag(ctx, "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Which format?", "pat"))
+	var reply, answer string
+	eng.View(func(state *flow.State) {
+		for _, flag := range state.Inbox("pat") {
+			switch flag.Ask {
+			case flow.AskReply:
+				reply = flag.ID
+			case flow.AskAnswer:
+				answer = flag.ID
+			}
+		}
+	})
+	if reply == "" || answer == "" {
+		t.Fatal(reply, answer)
+	}
+	page.navigate("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(`document.querySelector('#attention')?.innerText.includes('pat · I1.1 has unanswered review threads on example/app#7')`)
+	fixture.item("I1", "answer:"+answer)
+	page.check(`document.querySelector('[role="dialog"]').textContent.includes('https://example.com/example/app/pull/7#comment-1') && !` + actionButton("answer:"+reply) + ` && !` + actionButton("propose:"+reply))
 }
 
 func TestBoardPageThemed(t *testing.T) {

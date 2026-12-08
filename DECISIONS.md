@@ -339,6 +339,34 @@ The wording below follows I57.1's acceptance criteria; confirm against the origi
   an authenticating proxy that strips client-supplied `X-Metronome-Actor` and sets the verified actor.
 - Operators own the executable, allowable parameters, execution actor and credentials.
 
+## Agent decision (2026-11-30): building on Windows
+
+- The `metronome` binary builds for Windows, so people on Windows can sign in, read the board and assign
+  work. The credential lock uses `LockFileEx` there and `flock` on Unix, with the same non-blocking retry.
+- Go reports every regular Windows file as `0666` or `0444`, so mode bits cannot show credential privacy
+  there. On Windows the CLI writes each credential file with a protected DACL that grants only the
+  signed-in user, and refuses a file whose DACL allows anyone except that user, `SYSTEM` or
+  `Administrators`. Unix keeps the `0600` check.
+- On Windows `logout` keeps the lock file. Windows cannot delete a file while the held lock handle has
+  it open, and keeping it still serializes sign-ins.
+- Windows cannot send SIGTERM or SIGINT to another process. When `run` or `dispatch` forwards a signal or
+  cancels a child there, it stops the child outright, and the child's own children keep running. Unix
+  behaviour is unchanged.
+- On every platform, once a runner's command exits, `run` waits at most 5 seconds for processes it left
+  holding its output, then stops waiting. A clean exit still counts as success. Before, a leftover process
+  kept `run` waiting and the lease renewing until it exited.
+- `serve` hands its startup secrets to a fresh copy of itself through a pipe and an in-place exec, which
+  Windows does not have. On Windows the handoff always fails, so `serve` refuses to start while its
+  environment holds secrets, as it does on Unix when the handoff fails.
+- A Windows CI job runs `go vet` and the sign-in, lock and output-wait tests natively. Tests that rely on
+  Unix signals, process groups and FIFOs are in `unix`-tagged files.
+
+## Open (2026-11-30): Windows follow-up
+
+- Should `run` and `dispatch` on Windows put the child in a job object so that stopping it also stops
+  everything it started?
+- Should more of the `cli` tests run on Windows? Most start their runners through `sh`.
+
 ## Agent decision (2026-11-30): instance branding
 
 - The optional `branding` block supplies the board's display name, light and dark logos, favicon,
@@ -1480,8 +1508,14 @@ Agent decisions (2026-11-28):
 - Engine PR uniqueness plus request IDs make retrying safe. Reuse issue body parsing for PR criteria.
 - Add an `adopted` publisher transition, mapped to In progress; set the claim marker without assigning the issue.
   Since adoption immediately tracks a PR, do not raise an extra untracked ask as described in SPEC section 8.
-- Azure DevOps GitHub ArtifactLink connection-to-repository resolution is Unverified. Report the link and
-  ask for a `PR:` line rather than guessing its repository.
+- Azure DevOps GitHub ArtifactLink repository resolution: **Verified 2026-12-06** by the owner's
+  sanitized live recording of the Development-panel request and response (not a live lookup by this run).
+  The board UI POSTs `_apis/Contribution/HierarchyQuery/project/{projectId}?api-version=7.1-preview.1`
+  with `ms.vss-work-web.github-link-data-provider`, identifiers and `workItemId`, reproduced through
+  `az rest` with resource `499b84ac-1321-427f-aa17-267ca6975798`. The GUID is a repository internal ID;
+  results match by type, repository ID and PR number, with null-state or missing results unresolved.
+  See `internal/ado/testdata/github_artifact_*` and its provenance README. Preview lookup failures retain
+  the hold and guidance to add a `PR:` line rather than guessing a repository.
 - Agent decision (2026-11-28 review): keep unresolved linked-PR items out of fresh planning by marking them
   claimed when no explicit PR reference exists. Skip direct PR references in the issue publisher (including
   later item transitions); intake does not report direct adoptions missing from its source or newly named PRs

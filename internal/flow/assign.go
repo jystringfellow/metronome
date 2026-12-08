@@ -51,6 +51,9 @@ func (e *Engine) assignmentCheck(itemID, eventType, runner string) commandCheck 
 			if !e.canAssign(s, it, actor) {
 				return fail(CodeForbidden, "only the item owner, a workstream owner or an instance operator can change assignment of %s", itemID)
 			}
+			if err := archivedConflict(s.Workstreams[it.Workstream]); err != nil {
+				return err
+			}
 			return nil
 		},
 		matchRetry: func(events []Event, actor string) bool {

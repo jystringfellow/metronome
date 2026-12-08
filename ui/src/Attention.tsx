@@ -1,33 +1,43 @@
 import { Box, Button, Chip, Link, Paper, Stack, Typography } from '@mui/material';
 import { useState } from 'react';
+import { criteriaAskText } from './criteria';
 import type { Board, Item } from './api';
-import { leaseState, subjectItem, type Lookup } from './derive';
+import { canVetoAutoMerge, leaseState, subjectItem, type Lookup } from './derive';
 import { BoardLink } from './Rail';
 import type { Selection } from './route';
+import { autoMergeHoldText } from './nextStep';
 
 export type AttentionKind = 'ask' | 'lease' | 'slice' | 'reviewer';
 export type AttentionRow = { item?: Item; key: string; kind: AttentionKind; text: string };
 
-export function attentionRows(board: Board, lookup: Lookup, now: number): AttentionRow[] {
+export function attentionRows(board: Board, lookup: Lookup, now: number, actor?: string): AttentionRow[] {
   const rows: AttentionRow[] = [];
   function add(item: Item | undefined, key: string, kind: AttentionKind, text: string) {
     if (item) rows.push({ item, key, kind, text });
   }
   for (const ask of board.flags) {
+    const slice = lookup.slices.get(ask.subject.id);
+    if (slice && ['dropped', 'merged'].includes(slice.status) || ask.ask === 'merge' && slice?.merge_hold) continue;
     const item = subjectItem(ask.subject, lookup);
-    const pr = (ask.ask === 'merge' || ask.ask === 'review') && lookup.slices.get(ask.subject.id)?.pr;
-    const readiness = ask.ask === 'merge' ? 'ready to merge' : 'ready for human review';
+    if (ask.ask === 'auto_merge_hold' && slice?.auto_merge_hold) {
+      add(item, `flag:${ask.id}`, 'ask', `${slice.id} · ${autoMergeHoldText(slice.auto_merge_hold, now)}${item && canVetoAutoMerge(item, slice, lookup.workstreams.get(item.workstream), actor) ? ' · Veto available' : ''}`);
+      continue;
+    }
+    const pr = (ask.ask === 'merge' || ask.ask === 'review' || ask.ask === 'reply') && slice?.pr;
+    const readiness = ask.ask === 'merge' ? (ask.criteria_out_of_date ? criteriaAskText(ask) : 'ready to merge') :
+      ask.ask === 'review' ? 'ready for human review' : 'has unanswered review threads on';
     const action = item?.release_signoff === ask.id ? 'sign-off' : ask.ask === 'approve' ? 'approval' : 'an answer';
     add(item, `flag:${ask.id}`, 'ask', pr ? `${ask.owner} · ${ask.subject.id} ${readiness} ${pr.repo}#${pr.number}` : `${ask.owner} · ${ask.id} needs ${action}`);
   }
   for (const run of [...board.runs, ...(board.plan_runs ?? []), ...(board.release_runs ?? [])]) {
+    if (lookup.slices.get(run.slice_id)?.status === 'dropped') continue;
     const { state } = leaseState(run, now, board.lease_seconds);
     if (state) add(lookup.items.get(run.item_id || lookup.slices.get(run.slice_id)?.item_id), `lease:${run.id}`, 'lease',
       `${run.id} · ${state === 'lease-expired' ? 'stale lease' : 'lease expiring soon'}`);
   }
-  for (const slice of board.slices.filter(slice => slice.status !== 'merged')) {
-    if (slice.status === 'stalled' || slice.rework || slice.pr?.checks_recorded && !slice.pr.checks_green) {
-      add(lookup.items.get(slice.item_id), `slice:${slice.id}`, 'slice', `${slice.id} · ${slice.status === 'stalled' ? 'stalled' : slice.rework ? 'rework' : 'checks failed'}`);
+  for (const slice of board.slices.filter(slice => !['merged', 'dropped'].includes(slice.status))) {
+    if (slice.auto_merge_veto || slice.status === 'stalled' || slice.rework || slice.pr?.checks_recorded && !slice.pr.checks_green) {
+      add(lookup.items.get(slice.item_id), `slice:${slice.id}`, 'slice', `${slice.id} · ${slice.auto_merge_veto ? `Auto-merge vetoed: ${slice.auto_merge_veto.reason}` : slice.status === 'stalled' ? 'stalled' : slice.rework ? 'rework' : 'checks failed'}`);
     }
   }
   for (const [name, used] of Object.entries(board.usage?.per_approver ?? {})) {
@@ -56,9 +66,9 @@ function AttentionLink({ row, selection, keyPrefix }: { row: AttentionRow; selec
     <Link href="#reviewers" underline="hover" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.text}</Link>;
 }
 
-export function Attention({ board, lookup, selection, now }: { board: Board; lookup: Lookup; selection: Selection; now: number }) {
+export function Attention({ board, lookup, selection, now, actor }: { board: Board; lookup: Lookup; selection: Selection; now: number; actor?: string }) {
   const [open, setOpen] = useState(false);
-  const rows = attentionRows(board, lookup, now);
+  const rows = attentionRows(board, lookup, now, actor);
   return <Box id="attention">{!!rows.length && <Paper component="section" variant="outlined"
     sx={{ px: 2, py: 1.25, borderColor: 'var(--focus)', bgcolor: 'var(--surface)' }}>
     <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap"

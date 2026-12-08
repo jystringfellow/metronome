@@ -16,10 +16,25 @@ import (
 var ErrUnavailable = errors.New("issuer unavailable")
 
 type Discovery struct {
-	Issuer string `json:"issuer"`
-	JWKS   string `json:"jwks_uri"`
-	Device string `json:"device_authorization_endpoint"`
-	Token  string `json:"token_endpoint"`
+	Issuer        string `json:"issuer"`
+	JWKS          string `json:"jwks_uri"`
+	Device        string `json:"device_authorization_endpoint"`
+	Token         string `json:"token_endpoint"`
+	Authorization string `json:"authorization_endpoint"`
+}
+
+func (d *Discovery) UnmarshalJSON(data []byte) error {
+	type discoveryFields Discovery
+	var fields struct {
+		discoveryFields
+		Authorization json.RawMessage `json:"authorization_endpoint"`
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*d = Discovery(fields.discoveryFields)
+	_ = json.Unmarshal(fields.Authorization, &d.Authorization)
+	return nil
 }
 
 func SecureURL(raw string) bool {

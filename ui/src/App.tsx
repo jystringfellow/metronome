@@ -1,6 +1,6 @@
 import { Alert, AppBar, Box, Button, Chip, CircularProgress, Paper, Stack, Toolbar, Typography, useMediaQuery } from '@mui/material';
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import { stages, useBoard, type Item, type Workstream } from './api';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { stages, useBoard, type Board, type Item, type Workstream } from './api';
 import { Attention, attentionRows, attentionSummary } from './Attention';
 import { ClockContext } from './clock';
 import { CapacityChip, Columns, ItemCard, RelativeTime } from './Columns';
@@ -122,7 +122,8 @@ function visible(root: ParentNode, selector: string) {
 }
 
 export function App() {
-  const { snapshot, error, auth, connection, controls } = useBoard();
+  const { snapshot, refreshRevision, error, auth, connection, controls } = useBoard();
+  const updatedText = useMemo(() => snapshot?.updated.toLocaleTimeString(), [snapshot?.updated]);
   const { route, navigate } = useRoute();
   const preferences = usePreferences();
   const { railHidden, setRailHidden } = preferences;
@@ -133,7 +134,35 @@ export function App() {
   const previousItem = useRef<{ id: string; card?: string }>(null);
   const board = snapshot?.board;
   const lookup = board && lookupBoard(board, snapshot.events);
-  const candidate = lookup?.items.get(route.item);
+  const candidateItem = lookup?.items.get(route.item);
+  const candidate = !route.workstream || route.workstream === candidateItem?.workstream ? candidateItem : undefined;
+  const archiveKey = `${route.item}\0${route.workstream ?? ''}\0${auth.state}\0${auth.state === 'session' ? auth.actor : ''}`;
+  const [archiveRead, setArchiveRead] = useState<{ key: string; board?: Board; error?: string; pending?: boolean }>();
+  const hasBoard = !!board;
+  useEffect(() => {
+    setArchiveRead(undefined);
+    if (!route.item || candidate || !hasBoard || auth.state === 'sign-in-required') return;
+    const controller = new AbortController();
+    const key = archiveKey;
+    setArchiveRead({ key, pending: true });
+    void (async () => {
+      try {
+        const response = await fetch('/v1/board?archived=true', {
+          credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(await responseMessage(response, `Item read failed (${response.status}).`));
+        const inclusive = await response.json() as Board;
+        if (!controller.signal.aborted) setArchiveRead({ key, board: inclusive });
+      } catch (failure) {
+        if (!controller.signal.aborted) setArchiveRead({ key, error: failure instanceof Error ? failure.message : 'Item read failed.' });
+      }
+    })();
+    return () => controller.abort();
+  }, [archiveKey, candidate?.id, hasBoard]);
+  const archiveLookup = archiveRead?.key === archiveKey && archiveRead.board && snapshot ? lookupBoard(archiveRead.board, snapshot.events) : undefined;
+  const archivedItem = archiveLookup?.items.get(route.item);
+  const dialogLookup = candidate ? lookup : archiveLookup;
+  const dialogItem = candidate ?? ((!route.workstream || route.workstream === archivedItem?.workstream) ? archivedItem : undefined);
   const item = !route.workstream || route.workstream === candidate?.workstream ? candidate : undefined;
   const workstream = route.workstream ?? (route.group !== undefined ? undefined : item?.workstream);
   const activeGroup = workstream ? undefined : route.group;
@@ -152,6 +181,7 @@ export function App() {
     if (signOutRequest.current) return;
     const controller = new AbortController();
     signOutRequest.current = controller;
+    controls.current?.beginSignOut();
     setSigningOut(true);
     setSignOutError('');
     try {
@@ -324,7 +354,7 @@ export function App() {
 
   const { mode, toggle: toggleTheme } = useContext(ThemeModeContext);
   const nextMode = mode === 'dark' ? 'light' : 'dark';
-  const attention = board && scoped && lookup ? attentionRows(scoped, lookup, now) : [];
+  const attention = board && scoped && lookup ? attentionRows(scoped, lookup, now, actor) : [];
   const totalRuns = overviewStreams.reduce((sum, entry) => sum + entry.runs, 0);
   const totalReady = overviewStreams.reduce((sum, entry) => sum + entry.ws.usage.ready, 0);
   const visibleStreams = new Set(overviewStreams.map(entry => entry.ws.name));
@@ -362,7 +392,8 @@ export function App() {
             <Button onClick={signOut} disabled={signingOut}>Sign out</Button></>}
           {auth.state === 'anonymous' && <Chip size="small" data-auth="anonymous" label="Anonymous · read-only" />}
           {(auth.state === 'anonymous' || signedOut) && auth.browserSessions &&
-            <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut} />}
+            <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut}
+              start={() => controls.current?.cancelRestart()} mode={auth.boardSignIn} ensureConfig={() => controls.current?.ensureConfig() ?? Promise.resolve(undefined)} />}
           {route.proposal === undefined && !narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={!railHidden} onClick={() => setRailHidden(!railHidden)}>
             {railHidden ? 'Workstreams' : 'Hide rail'}
           </Button>}
@@ -380,8 +411,8 @@ export function App() {
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
         {route.proposal !== undefined && <ProposalPanel key={`${route.proposal}:${actor ?? ''}:${signingOut}`} id={route.proposal}
-          actor={actor} active={!signingOut} updated={snapshot?.updated} refresh={() => { void controls.current?.refresh(true); }}
-          expired={() => controls.current?.requireSignIn('expired')} />}
+          actor={actor} active={!signingOut} refreshRevision={refreshRevision} refresh={() => { void controls.current?.refresh(true); }}
+          expired={() => controls.current?.requireSignIn('expired', true)} />}
         {signedOut ? <Alert severity="warning" data-auth="sign-in-required">
           Sign-in required. {auth.browserSessions ? auth.reason === 'expired' ? 'Your board session expired.' :
             auth.reason === 'revoked' ? 'Your board session is no longer authorized.' : 'Sign in to continue.' :
@@ -411,7 +442,7 @@ export function App() {
             </Stack>
             {selected && board && full && <Stack direction="row" alignItems="center" gap={1.5} flexWrap="wrap">
               <Typography variant="body2" color="text.secondary">
-                Plan gate: {planGateText(selected.plan_gate)} · {full.items.filter(entry => entry.status === 'done').length} done · {full.items.filter(entry => entry.status === 'dropped').length} dropped · {full.slices.filter(slice => slice.status === 'merged').length} merged slices not shown
+                Plan gate: {planGateText(selected.plan_gate)} · {full.items.filter(entry => entry.status === 'done').length} done · {full.items.filter(entry => entry.status === 'dropped').length} dropped items · {full.slices.filter(slice => slice.status === 'merged').length} merged slices · {full.slices.filter(slice => slice.status === 'dropped').length} dropped slices not shown
               </Typography>
               <LastActivity event={snapshot?.events.activity.get(selected.name)} lookup={lookup!} />
             </Stack>}
@@ -441,7 +472,7 @@ export function App() {
             {route.label && !full.items.some(entry => entry.labels?.includes(route.label!)) && <Alert severity="warning">
               No items labelled {route.label}. <BoardLink data-key="unknown-label" selection={{ ...selection, item: undefined, label: undefined }}>Clear label</BoardLink>
             </Alert>}
-            <Attention board={scoped} {...{ lookup, selection, now }} />
+            <Attention board={scoped} {...{ lookup, selection, now, actor }} />
             <Box id="lanes">
               {selected ? <Stack key={selected.name} spacing={1.5}>
                 {route.filter === 'mine' && !hasIdentity(identity) && <EmptyFinder {...empty} surface="board" />}
@@ -499,14 +530,16 @@ export function App() {
           {changes.size} changes since {snapshot?.previous?.toLocaleTimeString()}
         </Typography>}
         <Typography id="updated" variant="caption" color="text.secondary" sx={{ pt: 1.5, borderTop: '1px solid var(--border)' }}>
-          {snapshot ? `Last updated ${snapshot.updated.toLocaleTimeString()}` : signedOut ? 'Not yet updated' : ''}
+          {snapshot ? `Last updated ${updatedText}` : signedOut ? 'Not yet updated' : ''}
         </Typography>
       </Stack>
     </Stack>
-    {route.proposal === undefined && !signedOut && <ItemDialog {...{ selection, item, lookup, close, restoreFocus }} pending={!board && !error}
-      events={snapshot?.events.recent ?? []} actions={actor === undefined || signingOut ? undefined : {
+    {route.proposal === undefined && !signedOut && <ItemDialog {...{ selection, close, restoreFocus }} item={dialogItem} lookup={dialogLookup}
+      readError={archiveRead?.key === archiveKey ? archiveRead.error : undefined}
+      pending={(!board && !error) || (!!route.item && !candidate && !!board && (archiveRead?.key !== archiveKey || !!archiveRead.pending))}
+      events={snapshot?.events.recent ?? []} actions={actor === undefined || signingOut || !candidate ? undefined : {
         actor, proposal: item && board?.proposals?.[item.id], refresh: () => { void controls.current?.refresh(true); },
-        expired: () => controls.current?.requireSignIn('expired'), checkSession: async () => { await controls.current?.checkSession(); },
+        expired: () => controls.current?.requireSignIn('expired', true), checkSession: async () => { await controls.current?.checkSession(); },
       }} />}
   </Navigation.Provider></ClockContext.Provider>;
 }

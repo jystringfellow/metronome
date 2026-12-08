@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,13 +26,13 @@ func TestADOPublisherTypeMaps(t *testing.T) {
 	var out, notes bytes.Buffer
 	stub := adoPublisherStub(func(options ado.PublishOptions, _ io.Reader) error {
 		if !reflect.DeepEqual(options.Mapping, map[string]string{"done": "Done"}) || !reflect.DeepEqual(options.TypeMapping, map[string]map[string]string{
-			"Feature": {"claimed": "In Progress", "done": ""}, "Task": {},
+			"Feature": {"claimed": "In Progress", "done": "", "merged": ""}, "Task": {},
 		}) {
 			t.Fatal(options)
 		}
 		return nil
 	})
-	args := append(base, "--no-default-map", "--map=done=Done", "--map=Feature:claimed=In Progress", "--map=feature:done=", "--map=Task:=")
+	args := append(base, "--no-default-map", "--map=done=Done", "--map=Feature:claimed=In Progress", "--map=feature:done=", "--map=Feature:merged=", "--map=Task:=")
 	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{ADOPublisher: stub}); code != 0 {
 		t.Fatal(code, notes.String())
 	}
@@ -77,5 +80,102 @@ func TestADOPublisherWiring(t *testing.T) {
 	input := `{"seq":1,"item_id":"I1","ref":"AB#12","transition":"claimed"}`
 	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{Boards: az, Stdin: strings.NewReader(input)}); code != 0 || calls != 1 || out.Len() != 0 || !strings.Contains(notes.String(), "not persisted") {
 		t.Fatal(code, calls, out.String(), notes.String())
+	}
+}
+
+func TestADOMirrorFlags(t *testing.T) {
+	t.Setenv("METRONOME_PUBLISHER_STATE", "state.json")
+	t.Setenv("METRONOME_BOARD_URL", "https://example.com/board")
+	t.Setenv("METRONOME_PUBLISH_ROUND", "round-a")
+	t.Setenv("METRONOME_PUBLISHER_CONFIG", "")
+	base := []string{"ado", "publish", "--org=https://dev.azure.com/example", "--project=acme", "--instance=laptop-a", "--assignee=pat@example.com"}
+	var out, notes bytes.Buffer
+	calls := 0
+	stub := adoPublisherStub(func(o ado.PublishOptions, _ io.Reader) error {
+		calls++
+		if o.SliceType != "Task" || !o.SliceSinceSet || o.SliceSince != 0 || o.ServerCutover || o.MaxChildrenPerItem != 10 || o.BoardURL != "https://example.com/board" || o.RoundID != "round-a" || !o.ConfigSet || o.Config != "" {
+			t.Fatal(o)
+		}
+		return nil
+	})
+	if code := cli.RunWithDeps(t.Context(), append(slices.Clone(base), "--slice-type=Task", "--slice-since=0"), &out, &notes, cli.Deps{ADOPublisher: stub}); code != 0 || calls != 1 {
+		t.Fatal(code, notes.String(), calls)
+	}
+	for _, flags := range [][]string{
+		{"--slice-type=Task"}, {"--slice-type=Task", "--slice-since=0", "--server-cutover"}, {"--slice-type=Task", "--slice-since=0", "--server-cutover=false"}, {"--slice-since=0"}, {"--max-children-per-item=10"}, {"--server-cutover=false"},
+		{"--slice-type=Task", "--slice-since=-1"}, {"--slice-type=Task", "--slice-since=0", "--max-children-per-item=0"},
+		{"--slice-type=Task", "--slice-since=0", "--board-url=https://user:pass@example.com"}, {"--slice-type=Task", "--slice-since=0", "--board-url=javascript:bad"},
+	} {
+		if code := cli.RunWithDeps(t.Context(), append(slices.Clone(base), flags...), &out, &notes, cli.Deps{ADOPublisher: stub}); code != 2 || calls != 1 {
+			t.Fatal(flags, code, notes.String(), calls)
+		}
+	}
+	t.Setenv("METRONOME_PUBLISHER_STATE", "")
+	if code := cli.RunWithDeps(t.Context(), append(base, "--slice-type=Task", "--slice-since=0"), &out, &notes, cli.Deps{ADOPublisher: stub}); code != 2 || calls != 1 {
+		t.Fatal(code, calls)
+	}
+}
+
+func TestADOMirrorDepartureInputsAndBoardOverride(t *testing.T) {
+	t.Setenv("METRONOME_PUBLISHER_STATE", "state.json")
+	t.Setenv("METRONOME_BOARD_URL", "https://example.com/from-env")
+	base := []string{"ado", "publish", "--org=https://dev.azure.com/example", "--project=acme", "--instance=laptop-a", "--assignee=pat@example.com", "--slice-type=Task", "--slice-since=0", "--board-url=https://example.com/from-flag"}
+	for _, test := range []struct {
+		name, contents string
+		missing        bool
+		valid          bool
+	}{
+		{name: "valid", contents: `{"AB#12":42}`, valid: true},
+		{name: "missing file", missing: true},
+		{name: "malformed JSON", contents: `{"AB#12":`},
+		{name: "empty ref", contents: `{"":42}`},
+		{name: "zero sequence", contents: `{"AB#12":0}`},
+		{name: "negative sequence", contents: `{"AB#12":-1}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "departures.json")
+			if !test.missing {
+				if err := os.WriteFile(path, []byte(test.contents), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("METRONOME_PUBLISHER_ADOPTED_AWAY", path)
+			calls := 0
+			var out, notes bytes.Buffer
+			stub := adoPublisherStub(func(o ado.PublishOptions, _ io.Reader) error {
+				calls++
+				if !test.valid {
+					t.Fatal("invalid input reached publisher")
+				}
+				if !reflect.DeepEqual(o.AdoptedAway, map[string]int64{"AB#12": 42}) || o.BoardURL != "https://example.com/from-flag" {
+					t.Fatal(o)
+				}
+				return nil
+			})
+			code := cli.RunWithDeps(t.Context(), base, &out, &notes, cli.Deps{ADOPublisher: stub})
+			if test.valid {
+				if code != 0 || calls != 1 {
+					t.Fatal(code, calls, notes.String())
+				}
+			} else if code == 0 || calls != 0 {
+				t.Fatal(code, calls, notes.String())
+			}
+		})
+	}
+}
+
+func TestADOChildSliceDropMap(t *testing.T) {
+	var out, notes bytes.Buffer
+	called := false
+	stub := adoPublisherStub(func(options ado.PublishOptions, reader io.Reader) error {
+		called = true
+		if value, present := options.TypeMapping["Task"]["slice_dropped"]; !present || value != "" {
+			t.Fatal(options)
+		}
+		return nil
+	})
+	args := []string{"ado", "publish", "--org", "https://dev.azure.com/example", "--project", "acme", "--instance", "laptop-a", "--assignee", "pat@example.com", "--map=Task:slice_dropped="}
+	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{ADOPublisher: stub}); code != 0 || !called {
+		t.Fatal(code, notes.String())
 	}
 }

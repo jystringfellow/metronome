@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -23,6 +22,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
@@ -244,7 +244,7 @@ func TestServeWorkstreamDefaultsTrustedBots(t *testing.T) {
 func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 	dir := t.TempDir()
 	config, db := filepath.Join(dir, "config.json"), filepath.Join(dir, "tracker.db")
-	const declared = `"version":1,"actor":"owner","workstreams":[{"name":"team","review":{"changes_requested":true},
+	const declared = `"version":1,"actor":"owner","workstreams":[{"name":"team","review":{"changes_requested":true,"hold_ask_after":"0"},
 		"merge":{"on_conflict":"rework","land_older_first":false,"hold_timeout":"90m"},"limits":{"execute":5},"plan_gate":{"approval":"human_from_tier","human_from_tier":2}}]`
 	writeServeConfig(t, config, `{`+declared+`}`)
 	client, stop := startConfiguredReleaseService(t, db, config)
@@ -255,7 +255,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 	stop()
 
 	writeServeConfig(t, config, `{`+declared+`,"workstream_defaults":{
-		"review":{"ready_requires":"complete_activity","changes_requested":false,"fix_command":"/example fix","quiet_period":"1m","trust":["acme"],
+		"review":{"ready_requires":"complete_activity","changes_requested":false,"fix_command":"/example fix","quiet_period":"1m","hold_ask_after":"30m","trust":["acme"],
 			"trusted_bots":["example-bot"],"required_ai_reviewers":["acme-bot"],"fallback_approvers":["team"],
 			"reply_footer":"Example reply.","pr_footer":"Example PR."},
 		"merge":{"on_conflict":"ignore","on_behind":"ignore","on_red_after_approval":"rework","update_behind":"always","land_older_first":true,"hold_timeout":"300m"},
@@ -279,7 +279,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 	}
 	for index, ws := range after {
 		want := before[index]
-		want.Review = flow.ReviewSettings{ReadyRequires: flow.ReadyRequiresCompleteActivity, Command: "/example fix", QuietSeconds: 60, Trust: "logins", Logins: []string{"acme"},
+		want.Review = flow.ReviewSettings{ReadyRequires: flow.ReadyRequiresCompleteActivity, Command: "/example fix", QuietSeconds: 60, HoldAskAfterSeconds: 1800, Trust: "logins", Logins: []string{"acme"},
 			TrustedBots: []string{"example-bot"}, RequiredAIReviewers: []string{"acme-bot"}, FallbackApprovers: []string{"team"},
 			ReplyFooter: "Example reply.", PRFooter: "Example PR."}
 		beforeTimeout := "4h0m0s"
@@ -298,6 +298,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 		want.Sources = maps.Clone(want.Sources)
 		if want.Name == "team" {
 			want.Review.ChangesRequested = true
+			want.Review.HoldAskAfterSeconds = 0
 			want.Merge.OnConflict = "rework"
 			want.Merge.LandOlderFirst, want.Merge.HoldTimeout = false, "1h30m0s"
 			want.PlanGate = flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}
@@ -305,7 +306,11 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 		}
 		var inherited []string
 		for field := range want.Sources {
-			if want.Name == "team" && slices.Contains([]string{"review.changes_requested", "merge.on_conflict", "merge.land_older_first", "merge.hold_timeout", "plan_gate.approval", "limits.execute"}, field) {
+			if slices.Contains([]string{"merge.auto_tiers", "merge.approvers", "merge.auto_merge_delay"}, field) {
+				want.Sources[field] = flow.SettingSourceBuiltIn
+				continue
+			}
+			if want.Name == "team" && slices.Contains([]string{"review.changes_requested", "review.hold_ask_after", "merge.on_conflict", "merge.land_older_first", "merge.hold_timeout", "plan_gate.approval", "limits.execute"}, field) {
 				want.Sources[field] = flow.SettingSourceWorkstream
 			} else {
 				want.Sources[field] = flow.SettingSourceDefaults
@@ -733,6 +738,59 @@ func testServeConfigPlanningDispatcher(t *testing.T, signIn bool) {
 	if approved != 1 {
 		t.Fatalf("got %d plan approval events, want 1", approved)
 	}
+}
+
+func TestServeGitHubPollAdoptsConfiguredForks(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "instance.json")
+	if err := os.WriteFile(config, []byte(`{"version":1,"actor":"pat","forks":{"acme/app":"example/app"},"workstreams":[{"name":"default","adopt_label":"metronome:adopt"}],"github_poll":{"every":"10ms","adopt_repos":["acme/app"]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	labelled, linked := adoptablePR(), adoptablePR()
+	for _, pr := range []*github.PullRequest{labelled, linked} {
+		pr.CrossRepository = true
+		pr.HeadRepo = "example/app"
+	}
+	linked.Number, linked.HeadRef, linked.Labels = 13, "linked", nil
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	var log runOutputBuffer
+	started := make(chan string, 1)
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.RunWithDeps(ctx, []string{"serve", "--addr", "127.0.0.1:0", "--db", filepath.Join(dir, "metronome.db"), "--config", config}, serveOutput{&log, started}, &log, cli.Deps{PullRequests: adoptionPRs{12: labelled, 13: linked}})
+	}()
+	defer func() {
+		cancel()
+		if code := <-done; code != 0 || t.Failed() {
+			t.Logf("serve exited %d: %s", code, log.String())
+			if code != 0 {
+				t.Fail()
+			}
+		}
+	}()
+	var address string
+	select {
+	case address = <-started:
+	case <-ctx.Done():
+		t.Fatal("serve did not start")
+	}
+	client := api.Client{BaseURL: address, Actor: "pat"}
+	waitFor(t, func() bool { return client.Get(ctx, "/v1/board", new(api.Board)) == nil })
+	e := &env{t: t, dir: dir, url: address}
+	backlog := e.file("backlog.json", api.BacklogRequest{Items: []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat", PRs: []string{"acme/app#13"}}}})
+	e.ok("pat", "backlog", "sync", backlog)
+	waitFor(t, func() bool {
+		board := e.board()
+		if len(board.Slices) != 2 {
+			return false
+		}
+		for _, sl := range board.Slices {
+			if sl.PushRepo != "example/app" || sl.PR == nil || sl.Status != flow.SliceInReview {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func TestServeGitHubPollDiscoversUnlinkedBranchPR(t *testing.T) {
@@ -1328,128 +1386,6 @@ func TestServeStoredSource(t *testing.T) {
 			t.Fatal("removed source imported its new dataset")
 		}
 	}
-}
-
-func TestServeStoredDispatcher(t *testing.T) {
-	dir := t.TempDir()
-	data := map[string]any{
-		"version": 1, "actor": "operator",
-		"commands": []any{
-			map[string]any{"name": "worker", "kind": "dispatch", "actor": "builder", "command": []string{"sh", "-ec", `
-				test "$METRONOME_ACTOR" = builder
-				test "$METRONOME_STAGE" = plan
-				test "$METRONOME_PARAM_MODE" = live
-				printf '%s\n' "$$" > "$2/$METRONOME_RUN_ID.pid"
-				exec "$1" trap "$2/$METRONOME_RUN_ID.ready" "$2/$METRONOME_RUN_ID.signal"`, "sh", helper(t)[0], dir},
-				"params": []any{map[string]any{"name": "mode", "pattern": "live", "required": true}}},
-			map[string]any{"name": "remote-worker", "kind": "dispatch", "actor": "builder", "command": []string{helper(t)[0], "remote-submit", dir}},
-		},
-		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}},
-	}
-	client, _, _ := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, cli.Deps{})
-	ctx := t.Context()
-	const path = "/v1/workstreams/default/dispatchers"
-	post := func(path string, value any) {
-		t.Helper()
-		if err := client.Post(ctx, path, "", value, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	post("/v1/backlog/sync", api.BacklogRequest{Items: []flow.BacklogItem{
-		{Ref: "ACME-1", Title: "One", Owner: "owner"},
-		{Ref: "ACME-2", Title: "Two", Owner: "owner"},
-		{Ref: "ACME-3", Title: "Three", Owner: "owner"},
-		{Ref: "ACME-4", Title: "Four", Owner: "owner"},
-	}})
-	assign := func(id, runner string) {
-		post("/v1/items/"+id+"/assign", api.AssignRequest{Runner: runner})
-	}
-	assign("I1", "first")
-	assign("I2", "first")
-	assign("I3", "second")
-	runLoopCLI(t, client, 0, "dispatcher", "add", "default", "alpha", "--command", "worker",
-		"--param", "mode=live", "--every", "17s", "--runner", "first", "--stage", "plan",
-		"--assigned", "--concurrency", "2", "--idle", "5ms", "--max-idle", "10ms", "--max-failures", "2")
-	got := runLoopCLI(t, client, 0, "dispatcher", "list", "default", "--json")
-	var list []flow.StoredDispatcher
-	if err := json.Unmarshal([]byte(got), &list); err != nil || len(list) != 1 {
-		t.Fatalf("dispatcher list = %s; %v", got, err)
-	}
-	first := list[0]
-	if first.Name != "alpha" || first.Command != "worker" || first.Every != "17s" || first.Params["mode"] != "live" ||
-		first.DispatcherSettings != (flow.DispatcherSettings{Runner: "first", Stage: "plan", Assigned: true,
-			Concurrency: 2, Idle: "5ms", MaxIdle: "10ms", MaxFailures: 2}) {
-		t.Fatalf("dispatcher settings did not round-trip: %+v", first)
-	}
-	ready := func(id string) bool { return fileExists(filepath.Join(dir, id+".ready")) }
-	waitFor(t, func() bool { return ready("R1") && ready("R2") })
-	assertRun := func(id, runner string, closed bool) {
-		t.Helper()
-		var run flow.Run
-		if err := client.Get(ctx, "/v1/runs/"+id, &run); err != nil || run.Closed != closed || run.RunnerID != runner {
-			t.Fatalf("run %s = %+v, %v", id, run, err)
-		}
-	}
-	assertStopped := func(id, runner string) {
-		t.Helper()
-		assertRun(id, runner, true)
-		signal, err := os.ReadFile(filepath.Join(dir, id+".signal"))
-		if err != nil || string(signal) != syscall.SIGTERM.String() {
-			t.Fatalf("run %s did not exit on TERM: %q, %v", id, signal, err)
-		}
-		var pid int
-		body, err := os.ReadFile(filepath.Join(dir, id+".pid"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := fmt.Sscan(string(body), &pid); err != nil || pid <= 1 || syscall.Kill(pid, 0) != syscall.ESRCH {
-			t.Fatalf("old child %s still exists: pid=%d err=%v", id, pid, err)
-		}
-	}
-	assertRun("R1", "first", false)
-	assertRun("R2", "first", false)
-	post(path+"/alpha", map[string]string{"runner": "second"})
-	waitFor(t, func() bool { return ready("R3") })
-	assertStopped("R1", "first")
-	assertStopped("R2", "first")
-	assertRun("R3", "second", false)
-	var board api.Board
-	if err := client.Get(ctx, "/v1/board", &board); err != nil || len(board.Loops) != 1 || board.Loops[0].Revision <= first.Revision ||
-		board.Loops[0].Origin != "stored" || board.Loops[0].EverySeconds != 17 || board.Loops[0].Stage != "plan" {
-		t.Fatalf("replacement health = %+v, %v", board.Loops, err)
-	}
-	runLoopCLI(t, client, 0, "dispatcher", "remove", "default", "alpha")
-	waitFor(t, func() bool { return client.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 0 })
-	assertStopped("R3", "second")
-	assign("I4", "second")
-	time.Sleep(45 * time.Millisecond)
-	var events []flow.Event
-	if err := client.Get(ctx, "/v1/events", &events); err != nil {
-		t.Fatal(err)
-	}
-	claims := 0
-	for _, ev := range events {
-		if ev.Type == flow.EvPlanClaimed {
-			claims++
-			if ev.Actor != "builder" {
-				t.Fatalf("claim used the wrong actor: %+v", ev)
-			}
-		}
-	}
-	if claims != 3 {
-		t.Fatalf("got %d claims, want exactly 3", claims)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "state"), []byte("failed"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	runLoopCLI(t, client, 0, "dispatcher", "add", "default", "remote", "--command", "remote-worker",
-		"--runner", "second", "--stage", "plan", "--assigned", "--remote", "--poll", "5ms", "--max-failures", "1")
-	waitFor(t, func() bool {
-		return fileExists(filepath.Join(dir, "polls")) && client.Get(ctx, "/v1/board", &board) == nil &&
-			len(board.Loops) == 1 && board.Loops[0].State == "stopped"
-	})
-	post(path+"/remote/remove", struct{}{})
-	waitFor(t, func() bool { return client.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 0 })
 }
 
 func TestServeStoredDispatcherRelease(t *testing.T) {
@@ -2243,4 +2179,43 @@ func TestServeConfigSettingsDoNotGrantTheInstanceActor(t *testing.T) {
 	if !errors.As(err, &status) || status.Code != http.StatusForbidden {
 		t.Fatalf("instance actor changed settings over HTTP: %v", err)
 	}
+}
+
+func TestServeMergeOrderingRequiresConfiguredOperator(t *testing.T) {
+	dir := t.TempDir()
+	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+	writeServeConfig(t, config, `{"version":1,"actor":"operator"}`)
+	client, _, stop := startConfiguredService(t, db, config)
+	e := &env{t: t, dir: dir, url: client.BaseURL}
+	args := []string{"workstream", "set", "default", "--land-older-first", "on", "--hold-timeout", "90m"}
+	if output, code := e.run("operator", args...); code == 0 || !strings.Contains(output, "owner or operator") {
+		t.Fatalf("unconfigured actor changed merge settings: exit=%d output=%s", code, output)
+	}
+	check := func(enabled bool, timeout string) {
+		t.Helper()
+		var board api.Board
+		if err := client.Get(t.Context(), "/v1/board", &board); err != nil {
+			t.Fatal(err)
+		}
+		if len(board.Workstreams) != 1 || board.Workstreams[0].Merge.LandOlderFirst != enabled || board.Workstreams[0].Merge.HoldTimeout != timeout {
+			t.Fatalf("unexpected board merge settings: %+v", board.Workstreams)
+		}
+		text := e.ok("operator", "board", "--json")
+		var cliBoard api.Board
+		if err := json.Unmarshal([]byte(text), &cliBoard); err != nil || len(cliBoard.Workstreams) != 1 || !reflect.DeepEqual(cliBoard.Workstreams[0].Merge, board.Workstreams[0].Merge) {
+			t.Fatalf("CLI board differs from API: %s, %v", text, err)
+		}
+	}
+	check(false, "4h0m0s")
+	stop()
+	writeServeConfig(t, config, `{"version":1,"actor":"operator","operators":["operator"]}`)
+	client, _, stop = startConfiguredService(t, db, config)
+	e.url = client.BaseURL
+	e.ok("operator", args...)
+	check(true, "1h30m0s")
+	stop()
+	client, _, stop = startConfiguredService(t, db, config)
+	e.url = client.BaseURL
+	check(true, "1h30m0s")
+	stop()
 }

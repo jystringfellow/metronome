@@ -311,7 +311,11 @@ func writePlanningText(w io.Writer, p planningBrief) error {
 		quote("changed answer: " + change.Answer)
 	}
 	if p.History.SendBackReason != "" {
-		fmt.Fprintln(&text, "send-back reason (quoted data):")
+		if p.History.SendBackReasonStale {
+			fmt.Fprintln(&text, "send-back reason (quoted data; source changed since send-back):")
+		} else {
+			fmt.Fprintln(&text, "send-back reason (quoted data):")
+		}
 		quote(p.History.SendBackReason)
 	}
 	if len(p.History.Asks) > 0 {

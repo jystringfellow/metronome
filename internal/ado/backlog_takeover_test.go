@@ -24,7 +24,7 @@ func TestTakeAssignedBacklog(t *testing.T) {
 		own := work
 		own.Tags = []string{claimTag}
 		item := read(t, own, assignee, "pat@example.com").Items[0]
-		if item.ClaimedBy != "" || item.Owner != work.AssignedTo || item.OwnerDefaulted || item.Takeover == nil || item.Takeover.Assignee != work.AssignedTo || item.Takeover.State != "Active" || item.Started != "Active" {
+		if item.ClaimedBy != "" || item.Owner != "pat@example.com" || item.OwnerDefaulted || item.Takeover == nil || item.Takeover.Assignee != work.AssignedTo || item.Takeover.State != "Active" || item.Started != "Active" {
 			t.Fatal(item)
 		}
 	}

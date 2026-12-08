@@ -86,6 +86,44 @@ func TestBranchUpdateRefusalKeepsEarlierSliceViewUnchanged(t *testing.T) {
 	}
 }
 
+func TestSliceViewDetachesPRState(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("laptop").SliceID
+	view := func() (out flow.Slice) {
+		h.eng.View(func(state *flow.State) { out = state.SliceView(id) })
+		return out
+	}
+	if got := view(); got.PR != nil {
+		t.Fatalf("unsubmitted slice has a PR: %+v", got.PR)
+	}
+	h.ok(h.eng.Submit(ctx(), "runner", "", h.slice(id).RunID, "metronome/"+id))
+	h.ok(h.eng.PROpened(ctx(), "github", "", id, "acme/app", 10, "head"))
+	before := view()
+	want := *before.PR
+
+	h.ok(h.eng.ChecksCompletedWith(ctx(), "github", "", id, "head", true, true))
+	if *before.PR != want {
+		t.Fatalf("checks mutated the earlier PR snapshot: got %+v, want %+v", *before.PR, want)
+	}
+	after := view()
+	if !after.PR.ChecksGreen || !after.PR.ChecksRecorded || after.PR.ReadySince.IsZero() {
+		t.Fatalf("fresh view is missing checks: %+v", after.PR)
+	}
+	h.eng.View(func(state *flow.State) {
+		if before.PR == state.Slices[id].PR || after.PR == state.Slices[id].PR || before.PR == after.PR {
+			t.Fatal("PR snapshots share mutable tracker state")
+		}
+	})
+	want = *after.PR
+	after.PR.HeadSHA = "changed-by-reader"
+	after.PR.ChecksGreen = false
+	if got := view(); *got.PR != want {
+		t.Fatalf("mutating a view changed the tracker: got %+v, want %+v", *got.PR, want)
+	}
+}
+
 func TestLegacyBranchUpdateAndReworkReplay(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
@@ -604,7 +642,7 @@ func TestChecksRerunRequiresApprovedFailure(t *testing.T) {
 
 func TestMergeHoldTimeoutValidation(t *testing.T) {
 	defaults := flow.DefaultMergeSettings()
-	if defaults.LandOlderFirst || defaults.HoldTimeout != "4h0m0s" || defaults.HoldTimeoutDuration() != 4*time.Hour || (flow.MergeSettings{}).Normalized() != defaults {
+	if defaults.LandOlderFirst || defaults.HoldTimeout != "4h0m0s" || defaults.HoldTimeoutDuration() != 4*time.Hour || !reflect.DeepEqual((flow.MergeSettings{}).Normalized(), defaults) {
 		t.Fatal(defaults)
 	}
 	for input, want := range map[string]string{"1s": "1s", "240m": "4h0m0s", "168h": "168h0m0s", "1.5m": "1m30s"} {
@@ -631,7 +669,7 @@ func TestSetMergeSettingsValidationAndNoOp(t *testing.T) {
 	wantEventTypes(t, result, flow.EvWorkstreamMergeSet)
 	h.eng.View(func(s *flow.State) {
 		ws := s.Workstreams["default"]
-		if ws.SourcesForSettings()["merge.on_behind"] != flow.SettingSourceWorkstream || ws.MergeSettings() != flow.DefaultMergeSettings() {
+		if ws.SourcesForSettings()["merge.on_behind"] != flow.SettingSourceWorkstream || !reflect.DeepEqual(ws.MergeSettings(), flow.DefaultMergeSettings()) {
 			t.Fatal("pin changed the effective merge settings or did not become own")
 		}
 	})
@@ -643,7 +681,7 @@ func TestSetMergeSettingsValidationAndNoOp(t *testing.T) {
 	h.eng.View(func(s *flow.State) {
 		want := flow.DefaultMergeSettings()
 		want.OnBehind = ignore
-		if got := s.Workstreams["default"].MergeSettings(); got != want {
+		if got := s.Workstreams["default"].MergeSettings(); !reflect.DeepEqual(got, want) {
 			t.Fatal(got)
 		}
 	})
@@ -670,4 +708,176 @@ func TestPRReworkRefillsReleaseSlot(t *testing.T) {
 	if sl := h.slice(first); sl.Status != flow.SliceQueued || sl.PR.ApprovedSHA != "" || !sl.HoldsReview {
 		t.Fatal(sl)
 	}
+}
+
+func conflictReworkHarness(t *testing.T) (*harness, string) {
+	t.Helper()
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	id := h.claim("runner").SliceID
+	h.toReview(id)
+	h.ok(h.eng.ReviewCommandsTracked(ctx(), "github", "", id, "acme/app", 10))
+	h.clock.advance(time.Minute)
+	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", id, flow.RecordedCommand{
+		Repo: "acme/app", Number: 10, HistoryCommand: flow.HistoryCommand{
+			CommandID: "command", EntryID: "entry", Kind: "conversation", Author: "rev", Text: "Fix this", CreatedAt: h.clock.Now(),
+		},
+	}))
+	h.ok(h.eng.PRRework(ctx(), "github", "", id, h.slice(id).PR.HeadSHA, flow.ResumeConflictsWithBase, "", flow.ReworkOutcome{}))
+	return h, id
+}
+
+func TestClearConflictReworkLifecycle(t *testing.T) {
+	for _, mode := range []string{"queued", "dropped", "expired", "parked", "already recorded"} {
+		t.Run(mode, func(t *testing.T) {
+			h, id := conflictReworkHarness(t)
+			if mode == "dropped" || mode == "expired" || mode == "parked" {
+				run := h.claim("runner")
+				if mode == "expired" {
+					h.clock.now = run.LeaseUntil
+					h.ok(h.eng.Tick(ctx()))
+				} else {
+					h.ok(h.eng.ReleaseRun(ctx(), "runner", "", run.RunID))
+				}
+				if mode == "parked" {
+					h.clock.advance(h.cfg.StallTimeout)
+					h.ok(h.eng.Tick(ctx()))
+				}
+			}
+			if mode == "already recorded" {
+				h.clock.advance(time.Minute)
+				h.newHead(id, "fixed")
+				appendHistoricalSettings(t, h, flow.EvPROpened, map[string]any{
+					"slice_id": id, "repo": "acme/app", "number": 10, "head_sha": "fixed", "commands_from": h.clock.Now(),
+				})
+				h.eng = h.reload()
+			}
+			before := h.slice(id)
+			clear := func() flow.Result {
+				return h.ok(h.eng.ClearConflictRework(ctx(), "github", "clear-conflict", id, "acme/app", 10, before.PR.HeadSHA, "fixed", "pat"))
+			}
+			result := clear()
+			want := []string{flow.EvPROpened, flow.EvReworkCleared}
+			if mode == "already recorded" {
+				want = []string{flow.EvReworkCleared}
+			}
+			wantEventTypes(t, result, want...)
+			after := h.slice(id)
+			if after.Status != flow.SlicePROpen || after.Rework || after.Front || !after.StalledAt.IsZero() ||
+				after.Resume != "" || after.ReworkReason != "" || after.FailedHead != "" || after.ChangesRequestedBy != "" ||
+				len(after.ReviewComments) != 0 || after.ReviewTrigger != "" || after.ReworkBy != "" ||
+				after.HoldsExecute != before.HoldsExecute || !after.HoldsReview || !after.ReworkCycle ||
+				!reflect.DeepEqual(after.CommandTracking, before.CommandTracking) || !reflect.DeepEqual(after.ReviewCommands, before.ReviewCommands) ||
+				!after.TracksReviewCommands("acme/app", 10) || after.Version != before.Version+len(want) || after.PR.ChecksRecorded ||
+				!after.PR.FirstSeenAt.Equal(before.PR.FirstSeenAt) {
+				t.Fatalf("before %+v; after %+v", before, after)
+			}
+			if mode == "already recorded" && (!after.PR.HeadSeenAt.Equal(before.PR.HeadSeenAt) || !after.PR.CommandsFrom.Equal(before.PR.CommandsFrom)) {
+				t.Fatal("already recorded head was reconstructed")
+			}
+			seq := h.eng.LastSeq()
+			if !clear().Duplicate || h.eng.LastSeq() != seq {
+				t.Fatal("duplicate clear appended events")
+			}
+			h.eng = h.reload()
+			if !reflect.DeepEqual(after, h.slice(id)) {
+				t.Fatal("clear did not replay")
+			}
+			h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, "fixed", true))
+			h.ok(h.eng.ReadyForReview(ctx(), "github", "", id))
+			review := h.slice(id)
+			if review.Status != flow.SliceInReview || review.HoldsExecute || !review.HoldsReview || review.ReworkCycle || len(review.ReviewCommands) != 1 || review.ReviewCommands[0].ForRework {
+				t.Fatal(review)
+			}
+			h.eng = h.reload()
+			if !reflect.DeepEqual(review, h.slice(id)) {
+				t.Fatal("review entry did not replay")
+			}
+		})
+	}
+}
+
+func TestClearConflictReworkRefusalsAndHeadRecovery(t *testing.T) {
+	for _, mode := range []string{"repo missing", "number missing", "expected missing", "head missing", "wrong repo", "wrong number", "stale", "unchanged", "running", "flagged", "other rework", "not rework", "already moved stale", "already moved conflict head"} {
+		t.Run(mode, func(t *testing.T) {
+			h, id := conflictReworkHarness(t)
+			repo, number, expected, head := "acme/app", 10, h.slice(id).PR.HeadSHA, "fixed"
+			code := flow.CodeConflict
+			switch mode {
+			case "repo missing":
+				repo, code = "", flow.CodeInvalid
+			case "number missing":
+				number, code = 0, flow.CodeInvalid
+			case "expected missing":
+				expected, code = "", flow.CodeInvalid
+			case "head missing":
+				head, code = "", flow.CodeInvalid
+			case "wrong repo":
+				repo = "acme/other"
+			case "wrong number":
+				number++
+			case "stale":
+				expected = "stale"
+			case "unchanged":
+				head = expected
+			case "running", "flagged":
+				run := h.claim("runner")
+				if mode == "flagged" {
+					h.ok(h.eng.FlagRun(ctx(), "runner", "", run.RunID, flow.AskDecide, "Proceed?", "pat"))
+				}
+			case "other rework":
+				h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, repo, number, head, "pat"))
+				h.ok(h.eng.PRChangesRequested(ctx(), "github", "", id, "rev"))
+				expected, head = head, "another"
+			case "not rework":
+				h.ok(h.eng.ClearConflictRework(ctx(), "github", "", id, repo, number, expected, head, ""))
+				expected, head = head, "another"
+			case "already moved stale", "already moved conflict head":
+				h.newHead(id, "C")
+				if mode == "already moved conflict head" {
+					head, expected = expected, "C"
+				}
+			}
+			seq := h.eng.LastSeq()
+			result, err := h.eng.ClearConflictRework(ctx(), "github", "refused", id, repo, number, expected, head, "")
+			wantCode(t, err, code)
+			if len(result.Events) != 0 || h.eng.LastSeq() != seq {
+				t.Fatal("refusal emitted events", result)
+			}
+			if mode == "already moved stale" {
+				_, err := h.eng.ChecksCompleted(ctx(), "github", "stale-checks", id, head, true)
+				wantCode(t, err, flow.CodeConflict)
+				if h.eng.LastSeq() != seq {
+					t.Fatal("stale checks emitted events")
+				}
+				wantEventTypes(t, h.ok(h.eng.ClearConflictRework(ctx(), "github", "fresh", id, repo, number, "C", "C", "")), flow.EvReworkCleared)
+			}
+		})
+	}
+}
+
+func TestClearConflictReworkLegacyFailedHeadFallback(t *testing.T) {
+	h, id := conflictReworkHarness(t)
+	// Historical rework may not carry the failed head.
+	appendHistoricalSettings(t, h, flow.EvPRReworkRequested, map[string]string{"slice_id": id, "reason": flow.ResumeConflictsWithBase})
+	h.eng = h.reload()
+	prior := h.slice(id).PR.HeadSHA
+	_, err := h.eng.ClearConflictRework(ctx(), "github", "", id, "acme/app", 10, prior, prior, "")
+	wantCode(t, err, flow.CodeConflict)
+	wantEventTypes(t, h.ok(h.eng.ClearConflictRework(ctx(), "github", "", id, "acme/app", 10, prior, "fixed", "")), flow.EvPROpened, flow.EvReworkCleared)
+}
+
+func TestClearConflictReworkPreservesHoldAsks(t *testing.T) {
+	h, id := conflictReworkHarness(t)
+	h.ok(h.eng.RaiseFlag(ctx(), "pat", "", flow.Subject{Kind: flow.SubjectSlice, ID: id}, flow.AskDecide, "Proceed?", "pat"))
+	before := h.slice(id)
+	wantEventTypes(t, h.ok(h.eng.ClearConflictRework(ctx(), "github", "", id, "acme/app", 10, before.PR.HeadSHA, "fixed", "")), flow.EvPROpened, flow.EvReworkCleared)
+	h.eng.View(func(state *flow.State) {
+		for _, flag := range state.Flags {
+			if flag.Subject.ID == id && flag.Closed {
+				t.Fatal("clear closed a hold ask", flag)
+			}
+		}
+	})
 }

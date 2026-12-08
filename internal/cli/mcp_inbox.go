@@ -50,7 +50,7 @@ func inboxSlice(board api.Board, id string) *flow.Slice {
 
 func inboxTools(board api.Board, flag flow.Flag, item *flow.Item) (string, []string, int64) {
 	switch {
-	case flag.Ask == flow.AskReview:
+	case flag.Ask == flow.AskAutoMergeHold || flag.Ask == flow.AskReview || flag.Ask == flow.AskReply:
 		return "", nil, 0
 	case flag.Ask == flow.AskMerge:
 		return "merge_pr", nil, 0
@@ -97,18 +97,21 @@ func inboxQuestion(flag flow.Flag, item *flow.Item, otherTools []string) string 
 }
 
 type inboxAsk struct {
-	ID               string          `json:"id"`
-	Type             flow.AskType    `json:"type"`
-	Subject          flow.Subject    `json:"subject"`
-	Question         string          `json:"question"`
-	RaisedAt         time.Time       `json:"raised_at"`
-	ItemID           string          `json:"item_id"`
-	SliceID          string          `json:"slice_id"`
-	Tool             string          `json:"tool,omitempty"`
-	OtherTools       []string        `json:"other_tools,omitempty"`
-	ProposalRevision int64           `json:"proposal_revision,omitempty"`
-	Decisions        []inboxDecision `json:"decisions,omitempty"`
-	Amend            *flow.PlanAmend `json:"amend,omitempty"`
+	CriteriaRevision        int64           `json:"criteria_revision"`
+	CurrentCriteriaRevision int64           `json:"current_criteria_revision"`
+	CriteriaOutOfDate       bool            `json:"criteria_out_of_date"`
+	ID                      string          `json:"id"`
+	Type                    flow.AskType    `json:"type"`
+	Subject                 flow.Subject    `json:"subject"`
+	Question                string          `json:"question"`
+	RaisedAt                time.Time       `json:"raised_at"`
+	ItemID                  string          `json:"item_id"`
+	SliceID                 string          `json:"slice_id"`
+	Tool                    string          `json:"tool,omitempty"`
+	OtherTools              []string        `json:"other_tools,omitempty"`
+	ProposalRevision        int64           `json:"proposal_revision,omitempty"`
+	Decisions               []inboxDecision `json:"decisions,omitempty"`
+	Amend                   *flow.PlanAmend `json:"amend,omitempty"`
 }
 
 type inboxDecision struct {
@@ -139,7 +142,7 @@ func (s *mcpSession) myInbox(ctx context.Context, _ *mcp.CallToolRequest, _ stru
 		if flag.Closed || flag.Owner != actor {
 			continue
 		}
-		ask := inboxAsk{ID: flag.ID, Type: flag.Ask, Subject: flag.Subject, Question: flag.Question, RaisedAt: flag.RaisedAt}
+		ask := inboxAsk{CriteriaRevision: flag.CriteriaRevision, CurrentCriteriaRevision: flag.CurrentCriteriaRevision, CriteriaOutOfDate: flag.CriteriaOutOfDate, ID: flag.ID, Type: flag.Ask, Subject: flag.Subject, Question: flag.Question, RaisedAt: flag.RaisedAt}
 		switch flag.Subject.Kind {
 		case flow.SubjectItem:
 			ask.ItemID = flag.Subject.ID

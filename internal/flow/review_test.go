@@ -103,6 +103,7 @@ func TestClaimReviewScopeAndLiveRepliesReplay(t *testing.T) {
 	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, current))
 	trusted := []string{"review-bot"}
 	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", sl.Workstream, flow.PartialReviewSettings{TrustedBots: &trusted}))
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest(sl.ID, 0, "claim criteria")))
 	run := h.claim("example")
 	history := h.history(run.RunID)
 	scope, ok := history.ReviewScope()
@@ -131,7 +132,15 @@ func TestClaimReviewScopeAndLiveRepliesReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.ok(h.eng.ReviseCriteria(ctx(), "pat", "", criteriaRequest(sl.ID, 1, "later criteria")))
+	laterBots := []string{"different-bot"}
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", sl.Workstream, flow.PartialReviewSettings{TrustedBots: &laterBots}))
 	h.eng = h.reload()
+	h.eng.View(func(state *flow.State) {
+		if state.Runs[run.RunID].CriteriaRevision != 1 || state.Slices[sl.ID].CriteriaRevision != 2 {
+			t.Fatal("criteria claim snapshot changed on replay")
+		}
+	})
 	replayed, _ := h.history(run.RunID).ReviewScope()
 	replayedLegacy := h.history(prior.RunID)
 	replayedJSON, err := json.Marshal(replayedLegacy)
@@ -139,6 +148,66 @@ func TestClaimReviewScopeAndLiveRepliesReplay(t *testing.T) {
 		!reflect.DeepEqual(scope, replayed) || !reflect.DeepEqual(pending, h.slice(sl.ID).PendingReplies) {
 		t.Fatalf("review scope, legacy history or live replies changed on replay: %v", err)
 	}
+}
+
+func TestLegacyLiveClaimSettingsReplay(t *testing.T) {
+	h, sl, previous := reviewCommandHarness(t)
+	bots := []string{"example-bot"}
+	h.cfg.WorkstreamDefaults.Review.TrustedBots = &bots
+	h.eng = h.reload()
+	h.ok(h.eng.ReviewCommandsTracked(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number))
+	h.ok(h.eng.ReviewRework(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, "comments", "rev", []flow.ReviewComment{{Kind: "conversation", ID: "handled"}}))
+	replied := h.claim("example")
+	h.ok(h.eng.Submit(ctx(), "example", "", replied.RunID, sl.Branch, []flow.ReviewReply{{Comment: "handled", Addressed: true, Note: "Added tests"}}))
+	h.clock.advance(time.Minute)
+	intermediateHead := "reply-head"
+	h.newHead(sl.ID, intermediateHead)
+	h.ok(h.eng.ReviewRepliesPosted(ctx(), "github", "", flow.ReviewRepliesRequest{SliceID: sl.ID, RunID: replied.RunID, Replied: []string{"handled"}, Posted: []string{"posted-reply"}}))
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", sl.ID, intermediateHead, true))
+	h.ok(h.eng.ReadyForReview(ctx(), "github", "", sl.ID))
+	h.clock.advance(time.Minute)
+	previous.CreatedAt = h.clock.Now()
+	h.ok(h.eng.ReviewCommandRecorded(ctx(), "github", "", sl.ID, previous))
+	first := []flow.ReviewComment{{Kind: "conversation", ID: "stored"}}
+	h.ok(h.eng.ReviewRework(ctx(), "github", "", sl.ID, intermediateHead, "comments", "rev", first))
+	prior := h.ok(h.eng.Claim(ctx(), "example", "", "example", "", sl.ID))
+	for _, event := range prior.Events {
+		if event.Type == flow.EvSliceClaimed && strings.Contains(string(event.Data), `"review_settings"`) {
+			t.Fatal("non-live claim recorded settings")
+		}
+	}
+	claim, _ := flow.ClaimFrom(prior)
+	h.ok(h.eng.Submit(ctx(), "example", "", claim.RunID, sl.Branch))
+	h.clock.advance(time.Minute)
+	head := "next-head"
+	h.newHead(sl.ID, head)
+	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", sl.ID, head, true))
+	h.ok(h.eng.ReadyForReview(ctx(), "github", "", sl.ID))
+	h.clock.advance(time.Minute)
+	cutoff := h.clock.Now()
+	h.ok(h.eng.ReviewReworkWith(ctx(), "github", "", sl.ID, head, "comments", "rev", first, flow.ReviewOverflow{Omitted: 1}))
+	settings := flow.DefaultReviewSettings()
+	settings.TrustedBots = bots
+	want := flow.ReviewScope{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: head, SliceID: sl.ID, FirstSeenAt: sl.PR.FirstSeenAt, Cutoff: cutoff, Approvers: sl.Approvers, Handled: []string{"handled"}, Replies: []string{"posted-reply"}, Owned: []string{"A", "A"}, Stored: []string{"stored"}, Settings: settings, Live: true}
+	legacy := flow.Event{ID: "legacy-live/0", Type: flow.EvSliceClaimed, Actor: "example", At: cutoff, Data: json.RawMessage(`{"run_id":"R99","slice_id":"I1.1","runner_id":"example","lease_until":"2026-11-27T00:00:00Z","takes_execute":true,"takes_review":false}`)}
+	if _, err := h.store.Append(ctx(), []flow.Event{legacy}); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		h.eng = h.reload()
+		h.eng.View(func(state *flow.State) {
+			run := state.Runs["R99"]
+			scope, ok := run.History.ReviewScope()
+			if !ok || !reflect.DeepEqual(scope, want) || run.Closed || state.Slices[sl.ID].Status != flow.SliceRunning {
+				t.Fatalf("legacy scope = %+v, want %+v", scope, want)
+			}
+		})
+	}
+	check()
+	check()
+	h.cfg.WorkstreamDefaults.Review.TrustedBots = nil
+	want.Settings = flow.DefaultReviewSettings()
+	check()
 }
 
 func TestSubmitWithDeduplicatesLiveReplies(t *testing.T) {
@@ -439,7 +508,7 @@ func TestPRApprovedRefusesAIReviewer(t *testing.T) {
 	if err != nil || len(after) != len(before) {
 		t.Fatalf("event count changed from %d to %d: %v", len(before), len(after), err)
 	}
-	h.ok(h.eng.PRApproved(ctx(), "github", "", claim.SliceID, head, "pat"))
+	h.ok(h.eng.PRApproved(ctx(), "github", "", claim.SliceID, head, "rev"))
 	if sl := h.slice(claim.SliceID); sl.Status != flow.SliceApproved || sl.PR.ApprovedSHA != head {
 		t.Fatal(sl.Status, sl.PR)
 	}
@@ -456,6 +525,34 @@ func TestReviewReplyValidation(t *testing.T) {
 		{{Comment: "T1", Reason: "first\rsecond"}},
 	} {
 		wantCode(t, flow.ValidateReplyNotes(replies), flow.CodeInvalid)
+	}
+}
+
+func TestReplyIDErrorBound(t *testing.T) {
+	var replies []flow.ReviewReply
+	var tokens []string
+	for index := 0; index < 500; index++ {
+		prefix := fmt.Sprintf("%03d-", index)
+		tail, retained := strings.Repeat("界", 100), strings.Repeat("界", 31)
+		if index%2 == 0 {
+			tail, retained = strings.Repeat("\"\\", 100), strings.Repeat("\"\\", 23)+"\""
+		}
+		replies = append(replies, flow.ReviewReply{Comment: prefix + tail})
+		tokens = append(tokens, fmt.Sprintf("%q", prefix+retained))
+	}
+	for _, count := range []int{1, 20, 21, 500} {
+		want := "reply does not name a brief comment: " + strings.Join(tokens[:min(count, 20)], ", ")
+		if count > 20 {
+			want += fmt.Sprintf(" and %d more", count-20)
+		}
+		err := flow.ValidateReplyIDs(replies[:count])
+		wantCode(t, err, flow.CodeInvalid)
+		if err.Error() != "invalid: "+want {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if err := flow.ValidateReplyIDs(replies[:1], []flow.ReviewComment{{ID: replies[0].Comment}}); err != nil {
+		t.Fatal(err)
 	}
 }
 

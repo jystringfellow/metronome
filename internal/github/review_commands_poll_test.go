@@ -1,6 +1,7 @@
 package github_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,9 +15,11 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 type commandPoll struct {
+	handler http.Handler
 	t       *testing.T
 	clock   time.Time
 	engine  *flow.Engine
@@ -36,14 +39,30 @@ func (test *commandPoll) RoundTrip(request *http.Request) (*http.Response, error
 			w.WriteHeader(http.StatusInternalServerError)
 		})}).RoundTrip(request)
 	}
-	return (handlerTransport{api.Handler(test.engine)}).RoundTrip(request)
+	handler := test.handler
+	if handler == nil {
+		handler = api.Handler(test.engine)
+	}
+	return (handlerTransport{handler}).RoundTrip(request)
 }
 
 func newCommandPoll(t *testing.T, ready bool) *commandPoll {
 	t.Helper()
+	return newCommandPollWithReviewDefaults(t, ready, flow.PartialReviewSettings{})
+}
+
+func newCommandPollWithReviewDefaults(t *testing.T, ready bool, review flow.PartialReviewSettings) *commandPoll {
+	return newCommandPollWithStore(t, ready, review, store.NewMemory())
+}
+
+func newCommandPollWithStore(t *testing.T, ready bool, review flow.PartialReviewSettings, storage *store.Memory) *commandPoll {
+	t.Helper()
 	test := &commandPoll{t: t, clock: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 	now := func() time.Time { return test.clock }
-	test.engine = discoveryEngineWithClock(t, now, flow.SliceSpec{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}})
+	cfg := operatedConfig()
+	cfg.ApprovalVerifier = deniedApprovalVerifier{}
+	cfg.WorkstreamDefaults.Review = review
+	test.engine = discoveryEngineWithStore(t, cfg, storage, now, flow.SliceSpec{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}})
 	test.snap = &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head-a", State: github.PROpen, HeadChecks: github.ChecksPending}
 	test.reviews = settledReviews(test.snap)
 	test.reviews.now = now
@@ -535,5 +554,74 @@ func TestPollReviewCommandCapReachesLaterBrief(t *testing.T) {
 	brief = test.brief(test.claim(), ids[:21]...)
 	if brief.ReviewTrigger != "command" || brief.ReviewCommandsOmitted != 0 || brief.ReviewCommentsOmitted != 0 || len(brief.ReviewComments) != 21 {
 		t.Fatal(brief)
+	}
+}
+
+func TestPollThreadResolutionPermissionRetry(t *testing.T) {
+	test := newCommandPoll(t, true)
+	comment := test.comment("C1", "pat", "Address this thread")
+	test.reviews.activity.Threads = []github.Thread{{ID: "T1", Comments: []github.Comment{comment}}}
+	test.poll("review-command", "review-rework")
+	run := test.claim()
+	test.submit(run, flow.ReviewReply{Comment: "T1", Addressed: true, Note: "Fixed"})
+	test.snap.HeadSHA = "head-b"
+	test.reviews.resolutionErr = errors.New("HTTP 403: thread resolution requires permission")
+	for attempt := 0; attempt < 2; attempt++ {
+		res, err := test.poller.Once(t.Context())
+		if err != nil || len(res.Errors) == 0 || !strings.Contains(strings.Join(res.Errors, "\n"), "thread resolution requires permission") {
+			t.Fatal(res, err)
+		}
+		if test.reviews.threadPosts != 1 || test.reviews.resolutions != 0 || test.reviews.activity.Threads[0].Resolved || len(slice(t, test.engine).PendingReplies) != 1 {
+			t.Fatal("resolution refusal must retain the posted reply and pending acknowledgement", res)
+		}
+		for _, action := range res.Recorded {
+			if action.Event == "review-replies" {
+				t.Fatal("acknowledged an unresolved addressed thread")
+			}
+		}
+	}
+	// A person with upstream permission resolves it; the poller still cannot resolve threads.
+	test.reviews.activity.Threads[0].Resolved = true
+	res, err := test.poller.Once(t.Context())
+	if err != nil || len(res.Errors) != 0 || len(slice(t, test.engine).PendingReplies) != 0 || test.reviews.threadPosts != 1 || test.reviews.resolutions != 0 {
+		t.Fatal(res, err, slice(t, test.engine))
+	}
+	acknowledged := false
+	for _, action := range res.Recorded {
+		acknowledged = acknowledged || action.Event == "review-replies"
+	}
+	if !acknowledged {
+		t.Fatal("resolved thread was not acknowledged", res)
+	}
+}
+
+type permissionReadReviews struct {
+	*fakeReviews
+	permission github.GH
+}
+
+func (source permissionReadReviews) CanWrite(ctx context.Context, repo, login string) (bool, error) {
+	return source.permission.CanWrite(ctx, repo, login)
+}
+
+func TestPollPublicCommentPermissionHint(t *testing.T) {
+	test := newCommandPoll(t, true)
+	test.reviews.activity.Visibility = "PUBLIC"
+	test.reviews.activity.Conversation = []github.Comment{test.comment("C1", "pat", "Please fix")}
+	reads := 0
+	test.poller.Reviews = permissionReadReviews{fakeReviews: test.reviews, permission: github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		reads++
+		if !slices.Equal(args, []string{"api", "repos/acme/app/collaborators/pat/permission"}) {
+			t.Fatal(args)
+		}
+		return nil, errors.New("HTTP 403: permission unavailable")
+	}}}
+	before, seq := slice(t, test.engine), test.engine.LastSeq()
+	res, err := test.poller.Once(t.Context())
+	if err != nil || reads == 0 || len(res.Errors) == 0 || !strings.Contains(strings.Join(res.Errors, "\n"), "review.trust") {
+		t.Fatal(res, err, reads)
+	}
+	if len(res.Recorded) != 0 || test.engine.LastSeq() != seq || !reflect.DeepEqual(slice(t, test.engine), before) {
+		t.Fatal("failed permission read authorized feedback", res, slice(t, test.engine))
 	}
 }

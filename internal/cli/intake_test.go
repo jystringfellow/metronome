@@ -24,6 +24,7 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 	t.Setenv("METRONOME_SLACK_BOT_TOKEN", "slack-token-sentinel")
 	t.Setenv("METRONOME_SLACK_APP_TOKEN", "slack-app-sentinel")
 	e.ok("pat", "workstream", "create", "example")
+	e.ok("pat", "workstream", "set", "example", "--repos", "acme/app")
 	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "first", Owner: "pat"}, {Ref: "ACME-2", Title: "second", Owner: "pat"}, {Ref: "ACME-3", Title: "third", Owner: "pat"}}
 	items[0].Labels = []string{" Slow ", "business"}
 	source := e.file("source.json", api.BacklogRequest{Items: items})
@@ -36,7 +37,7 @@ func TestIntakeSyncsFromACommand(t *testing.T) {
 		t.Fatal(labels)
 	}
 	data, err := os.ReadFile(copyPath)
-	if err != nil || !strings.Contains(string(data), `"workstream":"example"`) {
+	if err != nil || (!strings.Contains(string(data), `"workstream":"example"`) || !strings.Contains(string(data), `"repos":["acme/app"]`)) {
 		t.Fatal(string(data), err)
 	}
 	if out := e.ok("pat", args...); !strings.Contains(out, "no change") {
@@ -96,6 +97,8 @@ func TestIntakeFailuresSyncNothing(t *testing.T) {
 		{"unknown field", "unknown field", []string{"echo", `{"items":[],"extra":true}`}},
 		{"multiple values", "exactly one JSON value", []string{"echo", `{"items":[]} {}`}},
 		{"wrong workstream", "disagree", []string{"echo", `{"workstream":"example","items":[]}`}},
+		{"invalid ignored", "ignored refs", []string{"echo", `{"items":[],"ignored":["ACME-1","ACME-1"]}`}},
+		{"invalid ignored UTF-8", "not UTF-8", []string{"sh", "-c", `printf '{"items":[],"ignored":["\377"]}'`}},
 		{"invalid item", "invalid", []string{"echo", `{"items":[{"ref":"ACME-2"}]}`}},
 		{"missing command", "command failed", []string{filepath.Join(e.dir, "missing-command")}},
 	} {
@@ -222,5 +225,32 @@ func TestIntakeAPIRequiresAnArrayAndRespectsClaims(t *testing.T) {
 	}
 	if len(e.board().Items) != 0 {
 		t.Fatal("claimed item added")
+	}
+}
+
+func TestOneShotIntakeReportsSourceOwnerNormalisation(t *testing.T) {
+	cfg := flow.DefaultConfig()
+	cfg.IntakeActors = []string{"intake"}
+	cfg.Operators = []string{"operator"}
+	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "Pat.Lee@example.com"}}
+	source := e.file("source.json", api.BacklogRequest{Items: items})
+	args := []string{"intake", "--workstream", "default", "--", "cat", source}
+	e.ok("intake", args...)
+	e.ok("operator", "owner", "I1", "sam@example.com")
+	items[0].Owner = "pat.lee@example.com"
+	e.file("source.json", api.BacklogRequest{Items: items})
+	out := e.ok("intake", args...)
+	for _, want := range []string{
+		"\titem_source_owner_normalised\t", `"item_id":"I1"`,
+		`"owner":"pat.lee@example.com"`, `"previous":"Pat.Lee@example.com"`,
+		"note ACME-1 (I1): source owner normalized from Pat.Lee@example.com to pat.lee@example.com; kept sam@example.com",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+	if got := e.board().Items[0].Owner; got != "sam@example.com" {
+		t.Fatalf("owner changed to %q", got)
 	}
 }

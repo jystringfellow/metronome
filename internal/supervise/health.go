@@ -3,6 +3,9 @@ package supervise
 import (
 	"context"
 	"maps"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,8 +37,24 @@ type LoopStatus struct {
 	StoppedAt     time.Time `json:"stopped_at,omitzero"`
 	NextRunAt     time.Time `json:"next_run_at,omitzero"`
 
-	SlackAsks *SlackAskStatus `json:"slack_asks,omitempty"`
+	SlackAsks  *SlackAskStatus       `json:"slack_asks,omitempty"`
+	MergeHolds int                   `json:"merge_holds"`
+	Gaps       []LoopGap             `json:"gaps,omitempty"`
+	Unroutable *TeamNotifyUnroutable `json:"unroutable,omitempty"`
 }
+
+// LoopGap describes a temporarily suppressed unit of loop work.
+type LoopGap struct {
+	Kind       string    `json:"kind"`
+	Target     string    `json:"target"`
+	Reason     string    `json:"reason"`
+	Head       string    `json:"head,omitempty"`
+	RecordedAt time.Time `json:"recorded_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+type UnroutablePR = flow.UnroutablePR
+type TeamNotifyUnroutable = flow.TeamUnroutablePage
 
 type SlackAskStatus struct {
 	Skipped map[string]int `json:"skipped"`
@@ -49,14 +68,16 @@ type Report struct {
 }
 
 type Health struct {
-	mu          sync.Mutex
-	since       time.Time
-	now         func() time.Time
-	redact      func(string) string
-	loops       []LoopStatus
-	index       map[string]int
-	generations map[string]uint64
-	next        uint64
+	mu            sync.Mutex
+	since         time.Time
+	now           func() time.Time
+	redact        func(string) string
+	loops         []LoopStatus
+	index         map[string]int
+	generations   map[string]uint64
+	next          uint64
+	version       uint64
+	nextGapExpiry time.Time
 }
 
 func NewHealth(now func() time.Time, redact func(string) string) *Health {
@@ -79,6 +100,7 @@ func (h *Health) register(loop Loop) uint64 {
 		return id
 	}
 	h.next++
+	h.version++
 	h.generations[loop.Name] = h.next
 	h.index[loop.Name] = len(h.loops)
 	h.loops = append(h.loops, LoopStatus{
@@ -100,6 +122,8 @@ func (h *Health) Unregister(name string) {
 	copy(h.loops[i:], h.loops[i+1:])
 	h.loops[len(h.loops)-1] = LoopStatus{}
 	h.loops = h.loops[:len(h.loops)-1]
+	h.version++
+	h.refreshGapExpiry()
 	for j := i; j < len(h.loops); j++ {
 		h.index[h.loops[j].Name] = j
 	}
@@ -116,26 +140,87 @@ func (h *Health) Disable(loop Loop, reason string) {
 }
 
 func (h *Health) Snapshot() Report {
+	_, report := h.SnapshotWithVersion()
+	return report
+}
+
+func (h *Health) refreshGapExpiry() {
+	h.nextGapExpiry = time.Time{}
+	for _, loop := range h.loops {
+		for _, gap := range loop.Gaps {
+			if !gap.ExpiresAt.IsZero() && (h.nextGapExpiry.IsZero() || gap.ExpiresAt.Before(h.nextGapExpiry)) {
+				h.nextGapExpiry = gap.ExpiresAt
+			}
+		}
+	}
+}
+
+func (h *Health) pruneGaps() {
+	now := h.now().UTC()
+	if h.nextGapExpiry.IsZero() || now.Before(h.nextGapExpiry) {
+		return
+	}
+	removed := false
+	for index := range h.loops {
+		loop := &h.loops[index]
+		before := len(loop.Gaps)
+		loop.Gaps = slices.DeleteFunc(loop.Gaps, func(gap LoopGap) bool {
+			return !gap.ExpiresAt.IsZero() && !now.Before(gap.ExpiresAt)
+		})
+		removed = removed || len(loop.Gaps) != before
+		if len(loop.Gaps) == 0 {
+			loop.Gaps = nil
+		}
+	}
+	if removed {
+		h.version++
+	}
+	h.refreshGapExpiry()
+}
+
+func (h *Health) Version() uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.pruneGaps()
+	return h.version
+}
+
+func (h *Health) SnapshotWithVersion() (uint64, Report) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pruneGaps()
 	loops := append(make([]LoopStatus, 0, len(h.loops)), h.loops...)
 	for index := range loops {
+		loops[index].Gaps = slices.Clone(loops[index].Gaps)
+		if len(loops[index].Gaps) == 0 {
+			loops[index].Gaps = nil
+		}
+		if status := loops[index].Unroutable; status != nil {
+			copy := *status
+			copy.PRs = slices.Clone(status.PRs)
+			if status.Next != nil {
+				copy.Next = new(*status.Next)
+			}
+			loops[index].Unroutable = &copy
+		}
 		if status := loops[index].SlackAsks; status != nil {
 			copy := *status
 			copy.Skipped = maps.Clone(status.Skipped)
 			loops[index].SlackAsks = &copy
 		}
 	}
-	return Report{Since: h.since, Loops: loops}
+	return h.version, Report{Since: h.since, Loops: loops}
 }
 
+func (h *Health) Sanitize(value string) string { return h.sanitize(value) }
+
 func (h *Health) sanitize(value string) string {
-	if h.redact != nil {
+	if h != nil && h.redact != nil {
 		value = h.redact(value)
 	}
 	value = flow.RedactRunTokens(githubapp.Redact(value))
 	value = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
 			return ' '
 		}
 		return r
@@ -145,6 +230,31 @@ func (h *Health) sanitize(value string) string {
 		return string(runes[:300]) + "…"
 	}
 	return value
+}
+
+func (r *Reporter) TeamNotifyUnroutable(page *TeamNotifyUnroutable) {
+	if r == nil || r.health == nil {
+		return
+	}
+	if page == nil || page.Count == 0 {
+		r.update(func(loop *LoopStatus) { loop.Unroutable = nil })
+		return
+	}
+	copy := *page
+	copy.PRs = slices.Clone(page.PRs[:min(len(page.PRs), flow.TeamNotifyUnroutablePreviewLimit)])
+	if len(page.PRs) > len(copy.PRs) {
+		last := copy.PRs[len(copy.PRs)-1].PR
+		repo, number, _ := strings.Cut(last, "#")
+		value, _ := strconv.Atoi(number)
+		copy.Next, copy.Exhausted = &flow.PRCursor{Repo: repo, Number: value}, false
+	} else if page.Next != nil {
+		copy.Next = new(*page.Next)
+	}
+	for index := range copy.PRs {
+		row := &copy.PRs[index]
+		row.PR, row.Head, row.Base, row.Reason = r.sanitize(row.PR), r.sanitize(row.Head), r.sanitize(row.Base), r.sanitize(row.Reason)
+	}
+	r.update(func(loop *LoopStatus) { loop.Unroutable = &copy })
 }
 
 type reporterKey struct{}
@@ -173,7 +283,13 @@ func (r *Reporter) update(fn func(*LoopStatus)) {
 	r.health.mu.Lock()
 	defer r.health.mu.Unlock()
 	if i, ok := r.health.index[r.name]; ok && r.health.generations[r.name] == r.generation {
+		r.health.pruneGaps()
+		before := r.health.loops[i]
 		fn(&r.health.loops[i])
+		if !reflect.DeepEqual(before, r.health.loops[i]) {
+			r.health.version++
+			r.health.refreshGapExpiry()
+		}
 	}
 }
 
@@ -231,6 +347,58 @@ func (r *Reporter) SlackAskCounts(status SlackAskStatus) {
 	}
 	status.Skipped = maps.Clone(status.Skipped)
 	r.update(func(loop *LoopStatus) { loop.SlackAsks = &status })
+}
+
+// SetGaps publishes a bounded, sanitized snapshot of active gaps.
+func (r *Reporter) SetGaps(gaps []LoopGap) {
+	if r == nil || r.health == nil {
+		return
+	}
+	gaps = slices.Clone(gaps)
+	now := r.health.now().UTC()
+	gaps = slices.DeleteFunc(gaps, func(gap LoopGap) bool {
+		return !gap.ExpiresAt.IsZero() && !now.Before(gap.ExpiresAt)
+	})
+	for index := range gaps {
+		gaps[index].Reason = r.sanitize(gaps[index].Reason)
+	}
+	slices.SortFunc(gaps, func(left, right LoopGap) int {
+		if order := strings.Compare(left.Kind, right.Kind); order != 0 {
+			return order
+		}
+		if order := strings.Compare(left.Target, right.Target); order != 0 {
+			return order
+		}
+		if order := strings.Compare(left.Head, right.Head); order != 0 {
+			return order
+		}
+		if order := left.RecordedAt.Compare(right.RecordedAt); order != 0 {
+			return order
+		}
+		if order := left.ExpiresAt.Compare(right.ExpiresAt); order != 0 {
+			return order
+		}
+		return strings.Compare(left.Reason, right.Reason)
+	})
+	if len(gaps) > 100 {
+		gaps = slices.Clone(gaps[:100])
+	}
+	if len(gaps) == 0 {
+		gaps = nil
+	}
+	r.update(func(loop *LoopStatus) { loop.Gaps = gaps })
+}
+
+func (r *Reporter) MergeHoldCount(count int) bool {
+	if r == nil || r.health == nil {
+		return false
+	}
+	var hadHolds bool
+	r.update(func(loop *LoopStatus) {
+		hadHolds = loop.MergeHolds > 0
+		loop.MergeHolds = count
+	})
+	return hadHolds
 }
 
 func (r *Reporter) Succeeded(summary string) {
@@ -323,6 +491,9 @@ func (r *Reporter) finish(now time.Time, delay time.Duration, err error) (stoppe
 			applyOutcome(s, now.UTC(), r.summary, "", "healthy")
 		case !r.failed || s.LastError != message:
 			applyOutcome(s, now.UTC(), "", message, "failing")
+			if s.Kind == "github_poll" && r.summary != "" {
+				s.Summary = r.summary
+			}
 		}
 	})
 	return stopped

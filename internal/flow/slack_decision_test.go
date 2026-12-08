@@ -82,6 +82,7 @@ func TestSlackTierProjection(t *testing.T) {
 			t.Fatalf("tier=(%d,%t), want (%d,%t)", got, ok, tier, known)
 		}
 	}
+	item.PlanConfirmedTier = true
 	check(answer, 0, false)
 	check(plan, 0, false)
 	if err := state.Apply(Event{Type: EvPlanApproved, At: time.Now(), Data: json.RawMessage(`{"item_id":"I1","confirmed_tier":0}`)}); err != nil {

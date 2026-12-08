@@ -38,7 +38,7 @@ func TestPollPostsReviewReadCoverage(t *testing.T) {
 		poll.poller.Source, poll.poller.Reviews = branchSnapshot{gh}, gh
 		handler := api.Handler(poll.engine)
 		var reports []api.ReviewReadRequest
-		skip := mode == "stale head" || mode == "stale generation" || mode == "done item"
+		skip := mode == "stale head" || mode == "stale generation" || mode == "done item" || mode == "dropped item" || mode == "dropped slice"
 		poll.poller.Client.HTTP.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.URL.Path == "/v1/board" && (mode == "legacy" || skip && pages.activityCalls != 0):
@@ -55,6 +55,15 @@ func TestPollPostsReviewReadCoverage(t *testing.T) {
 					board["slices"] = json.RawMessage(strings.ReplaceAll(string(board["slices"]), `"head-a"`, `"head-b"`))
 				case "stale generation":
 					board["slices"] = json.RawMessage(strings.ReplaceAll(string(board["slices"]), headSeenAt.Format(time.RFC3339Nano), poll.clock.Format(time.RFC3339Nano)))
+				case "dropped slice":
+					var slices []flow.Slice
+					if err := json.Unmarshal(board["slices"], &slices); err != nil {
+						t.Fatal(err)
+					}
+					slices[0].Status = flow.SliceDropped
+					board["slices"], _ = json.Marshal(slices)
+				case "dropped item":
+					board["items"] = json.RawMessage(strings.ReplaceAll(string(board["items"]), `"status":"executing"`, `"status":"dropped"`))
 				case "done item":
 					board["items"] = json.RawMessage(strings.ReplaceAll(string(board["items"]), `"status":"executing"`, `"status":"done"`))
 				}
@@ -114,7 +123,7 @@ func TestPollPostsReviewReadCoverage(t *testing.T) {
 		return round{result, poll.engine.LastSeq() - before}
 	}
 	legacy := run(t, "legacy")
-	for _, mode := range []string{"current", "stale head", "stale generation", "done item", "conflict", "unknown field", "unavailable"} {
+	for _, mode := range []string{"current", "stale head", "stale generation", "done item", "dropped item", "dropped slice", "conflict", "unknown field", "unavailable"} {
 		t.Run(mode, func(t *testing.T) {
 			got := run(t, mode)
 			if !reflect.DeepEqual(got.result.Coverage, legacy.result.Coverage) || !reflect.DeepEqual(got.result.Recorded, legacy.result.Recorded) || got.writes != legacy.writes {
@@ -178,6 +187,15 @@ func TestPollReportsOnlyAttemptedSnapshotReviews(t *testing.T) {
 				if mode == "unread" {
 					poll.snap.ReviewsGap.Reason = "unread: unavailable"
 					poll.poller.Source = reviewReadSource{Snapshot: poll.snap, GH: gh}
+				}
+			}
+			if mode == "full activity" || mode == "complete lister" {
+				poll.handler = api.Handler(poll.engine)
+				sl := slice(t, poll.engine)
+				req := api.ReviewReadRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, HeadSeenAt: sl.PR.HeadSeenAt,
+					Parts: []api.ReviewReadPart{{Part: "snapshot.reviews", Read: 100, Total: 101, Reason: "budget exhausted", ObservedAt: poll.clock.Add(-time.Second)}}}
+				if err := poll.poller.Client.Post(t.Context(), "/v1/github/review-read", "seed", req, nil); err != nil {
+					t.Fatal(err)
 				}
 			}
 			var parts []api.ReviewReadPart

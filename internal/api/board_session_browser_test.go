@@ -45,16 +45,34 @@ type boardSessionBrowser struct {
 	device   atomic.Pointer[browserDeviceFlow]
 	losePost atomic.Bool
 	complete bool
+	// configReads is how many times the board may read /v1/auth/config; 0 means the usual 1.
+	configReads int
 }
 
-func newBoardSessionBrowser(t *testing.T, anonymous, complete bool) *boardSessionBrowser {
+func newBoardSessionBrowser(t *testing.T, anonymous, complete bool, options ...any) *boardSessionBrowser {
+	var tweaks []func(*flow.Config)
+	var wrappers []func(http.Handler) http.Handler
+	for _, option := range options {
+		switch option := option.(type) {
+		case func(*flow.Config):
+			tweaks = append(tweaks, option)
+		case func(http.Handler) http.Handler:
+			wrappers = append(wrappers, option)
+		default:
+			t.Fatalf("unsupported board session option %T", option)
+		}
+	}
 	t.Helper()
 	fixture := &boardSessionBrowser{t: t, issuer: oidctest.New(t), complete: complete}
 	ctx := t.Context()
 	now := func() time.Time { return time.Now().Add(time.Duration(fixture.offset.Load())) }
 	storage := store.NewMemory()
 	var err error
-	fixture.eng, err = flow.NewEngine(ctx, operatedConfig(), storage, now)
+	cfg := operatedConfig()
+	for _, tweak := range tweaks {
+		tweak(&cfg)
+	}
+	fixture.eng, err = flow.NewEngine(ctx, cfg, storage, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +142,10 @@ func newBoardSessionBrowser(t *testing.T, anonymous, complete bool) *boardSessio
 		},
 	})
 	service.Ready(fixture.eng, storage)
+	var detailHandler http.Handler = service
+	for _, wrap := range wrappers {
+		detailHandler = wrap(detailHandler)
+	}
 	handler, requests := observeBoardRequests(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == boardAssign && fixture.losePost.CompareAndSwap(true, false) {
 			response := httptest.NewRecorder()
@@ -134,7 +156,7 @@ func newBoardSessionBrowser(t *testing.T, anonymous, complete bool) *boardSessio
 			http.Error(w, "response lost", http.StatusServiceUnavailable)
 			return
 		}
-		service.ServeHTTP(w, r)
+		detailHandler.ServeHTTP(w, r)
 		if r.URL.Path == sessionPoll {
 			device := fixture.device.Load()
 			if device.polls.Add(1) == 2 {
@@ -160,8 +182,12 @@ func newBoardSessionBrowser(t *testing.T, anonymous, complete bool) *boardSessio
 				count++
 			}
 		}
-		if count != 1 {
-			t.Errorf("board read auth/config %d times, want 1", count)
+		want := fixture.configReads
+		if want == 0 {
+			want = 1
+		}
+		if count != want {
+			t.Errorf("board read auth/config %d times, want %d", count, want)
 		}
 	})
 	return fixture
@@ -268,6 +294,89 @@ func TestBoardPageSlackPlanApprovalShowsAssumptions(t *testing.T) {
 			t.Errorf("recorded answers = %+v", answers)
 		}
 	})
+}
+
+func TestBoardPageProposalConditionalPoll(t *testing.T) {
+	boardBrowserPath(t)
+	var responseMode atomic.Int64
+	fixture := newBoardSessionBrowser(t, false, true, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/proposals/P1" || r.Method != http.MethodGet || responseMode.Load() == 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			response := httptest.NewRecorder()
+			next.ServeHTTP(response, r)
+			for key, values := range response.Header() {
+				w.Header()[key] = values
+			}
+			if response.Code != http.StatusOK {
+				w.WriteHeader(response.Code)
+				_, _ = w.Write(response.Body.Bytes())
+				return
+			}
+			if responseMode.Load() == 2 {
+				http.Error(w, "proposal unavailable", http.StatusNotFound)
+				return
+			}
+			var detail map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+				t.Errorf("decode proposal: %v", err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			detail["status"] = "declined"
+			_ = json.NewEncoder(w).Encode(detail)
+		})
+	})
+	page, ctx := fixture.page, t.Context()
+	ok := boardRequireResult(t)
+	ok(fixture.eng.RaiseFlag(ctx, "bot", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Pinned question", "pat"))
+	proposed, err := fixture.eng.ProposeAction(flow.WithAuth(ctx, fixture.issuer.URL, "bot-sub"), "bot", "draft", flow.ProposalRequest{
+		Kind: flow.ProposalAnswer, FlagID: "F2", Args: json.RawMessage(`{"answer":"Private draft answer"}`),
+	})
+	ok(proposed, err)
+	if proposed.ProposalID != "P1" {
+		t.Fatal("expected first proposal, got", proposed.ProposalID)
+	}
+	page.navigate("/?proposal=P1")
+	fixture.signInAndWait(`document.body.textContent.includes('Private draft answer') && document.querySelector('#updated')?.textContent.startsWith('Last updated ')`)
+	page.waitFor(`Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Confirm' && !button.disabled)`)
+	page.eval(`(() => {
+		window.detailPollReads = [];
+		window.savedUpdated = document.querySelector('#updated').textContent;
+		let calls = 0;
+		Date.prototype.toLocaleTimeString = function() { return 'clock-' + (++calls); };
+		const fetch = window.fetch;
+		window.fetch = async (url, options) => {
+			const response = await fetch(url, options);
+			if (String(url).startsWith('/v1/board') || String(url).startsWith('/v1/events') || String(url) === '/v1/proposals/P1') {
+				window.detailPollReads.push({url: String(url), status: response.status,
+					tag: new Headers(options?.headers).get('If-None-Match'), body: response.status === 304 ? await response.clone().text() : null});
+			}
+			return response;
+		};
+		return true;
+	})()`)
+	checkPoll := func(status int) {
+		t.Helper()
+		page.waitFor(`window.detailPollReads.some(r => r.url === '/v1/board' && r.status === 304 && r.tag && r.body === '') &&
+			window.detailPollReads.some(r => r.url === '/v1/proposals/P1' && r.status === ` + strconv.Itoa(status) + `)`)
+		page.check(`!window.detailPollReads.some(r => r.url.startsWith('/v1/events')) && document.querySelector('#updated').textContent === window.savedUpdated`)
+	}
+	responseMode.Store(1)
+	boardRefresh(page)
+	checkPoll(http.StatusOK)
+	page.waitFor(`document.body.textContent.includes('Status: declined') && !Array.from(document.querySelectorAll('button')).some(button => ['Confirm', 'Decline'].includes(button.textContent))`)
+
+	page.allowErrors(browserErrorEntry{"/v1/proposals/P1", http.StatusNotFound})
+	page.allowOptionalErrors(browserErrorEntry{"/v1/proposals/P1", http.StatusNotFound})
+	responseMode.Store(2)
+	page.eval(`window.detailPollReads = []; true`)
+	checkPoll(http.StatusNotFound)
+	page.waitFor(`document.body.textContent.includes('Proposal is unavailable to this account.') &&
+		!document.body.textContent.includes('Private draft answer') && !document.body.textContent.includes('Status: declined') &&
+		!Array.from(document.querySelectorAll('button')).some(button => ['Confirm', 'Decline'].includes(button.textContent))`)
 }
 
 func TestBoardPageSlackProposalWithoutControls(t *testing.T) {
@@ -484,6 +593,8 @@ func TestBoardPageSessionExpiry(t *testing.T) {
 func TestBoardPageSessionSignOut(t *testing.T) {
 	boardBrowserPath(t)
 	fixture := newBoardSessionBrowser(t, true, false)
+	// The second document lands signed in and reads auth/config again when it signs out.
+	fixture.configReads = 2
 	page := fixture.page
 	page.allowErrors(browserErrorEntry{"/v1/whoami", 401})
 	page.open("/?filter=mine")
@@ -902,4 +1013,78 @@ func TestBoardPageSessionActions(t *testing.T) {
 		page.check(`!document.querySelector('[data-action]')`)
 		fixture.noEventsSince(before)
 	})
+}
+
+func TestBoardPageAutoMergeHoldCountdownAndVeto(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.ApprovalVerifier = boardApprovalVerifier{} })
+	seedAutoMergeHold(t, fixture.eng, true)
+	page := fixture.page
+	page.open("/items/I1?workstream=default")
+	page.waitFor(`document.querySelector('[role="dialog"] [data-auto-merge-hold]')?.textContent.includes('left')`)
+	page.check(`!document.querySelector('[data-action="veto"]')`)
+	page.check(`!document.querySelector('[role="dialog"]').textContent.includes('metronome merge veto')`)
+	page.check(`document.querySelector('[role="dialog"]').textContent.includes('Auto-merge hold for example/app#1 until')`)
+	boardSetView(page, "/?workstream=default")
+	fixture.signIn()
+	fixture.item("I1", "veto")
+	page.waitFor(`document.querySelector('[role="dialog"] [data-auto-merge-hold]')?.textContent.includes('pat (human)')`)
+	before := page.eval(`document.querySelector('[role="dialog"] [data-auto-merge-hold]').textContent`)
+	page.waitFor(`document.querySelector('[role="dialog"] [data-auto-merge-hold]').textContent !== ` + string(before))
+	page.check(`!Array.from(document.querySelectorAll('[role="dialog"] button')).some(button => button.textContent === 'Answer ask')`)
+	fillBoardAction(page, "reason", "Please revise this change")
+	page.click(actionSelector("veto"))
+	page.waitFor(`document.querySelector('[data-auto-merge-veto]')?.textContent.includes('Please revise this change') && !document.querySelector('[data-action="veto"]')`)
+	fixture.eng.View(func(s *flow.State) {
+		sl := s.Slices["I1.1"]
+		if sl.AutoMergeHold != nil || sl.AutoMergeVeto == nil || sl.Status != flow.SliceQueued {
+			t.Fatal(sl)
+		}
+	})
+}
+
+func TestBoardPageAutoMergeVetoRoles(t *testing.T) {
+	boardBrowserPath(t)
+	for _, role := range []string{"owner", "item approver", "slice approver", "workstream owner", "unrelated"} {
+		t.Run(role, func(t *testing.T) {
+			fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.ApprovalVerifier = boardApprovalVerifier{} })
+			seedAutoMergeHold(t, fixture.eng, true)
+			ok := boardRequireResult(t)
+			ok(fixture.eng.CreateWorkstream(t.Context(), "operator", "", "other", flow.PartialLimits{}))
+			ok(fixture.eng.AddOwner(t.Context(), "operator", "", "other", "pat"))
+			if role != "workstream owner" {
+				ok(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "sam"))
+				ok(fixture.eng.RemoveOwner(t.Context(), "operator", "", "default", "pat"))
+			}
+			fixture.eng.View(func(s *flow.State) {
+				s.Items["I1"].Owner, s.Items["I1"].Approver = "sam", "sam"
+				s.Slices["I1.1"].Approvers = []string{"sam"}
+				switch role {
+				case "owner":
+					s.Items["I1"].Owner = "pat"
+				case "item approver":
+					s.Items["I1"].Approver = "pat"
+				case "slice approver":
+					s.Slices["I1.1"].Approvers = []string{"pat"}
+				}
+			})
+			if !fixture.eng.BoardActor("pat") {
+				t.Fatal("fixture actor must remain authorized to sign in")
+			}
+			page := fixture.page
+			page.open("/?workstream=default")
+			fixture.signIn()
+			boardSetView(page, "/items/I1?workstream=default")
+			page.waitFor("document.querySelector('[role=\"dialog\"] [data-auto-merge-hold]')")
+			if role == "unrelated" {
+				page.check("!document.querySelector('[data-action=\"veto\"]') && !document.body.textContent.includes('Veto available')")
+				page.check("!document.querySelector('[role=\"dialog\"]').textContent.includes('metronome merge veto')")
+			} else {
+				page.waitFor("document.querySelector('[data-action=\"veto\"]')")
+				page.check("document.body.textContent.includes('Veto available')")
+				page.check(`document.querySelector('[role="dialog"]').textContent.includes('Veto with metronome merge veto I1.1 --reason TEXT.')`)
+			}
+			page.check("!document.querySelector('[data-action^=\"answer:\"]')")
+		})
+	}
 }

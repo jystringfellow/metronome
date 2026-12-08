@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -264,5 +265,240 @@ func TestBuildLoopIgnoresDeferredFlushErrors(t *testing.T) {
 				t.Fatalf("flush attempts = %q, want %q", attempts, want)
 			}
 		})
+	}
+}
+
+func TestInstanceLiveApprovalUsesReviewPageBudget(t *testing.T) {
+	for _, config := range []string{`{"version":1}`, `{"version":1,"github_poll":{"every":"1m"}}`, `{"version":1,"github_poll":{"every":"1m","review_page_budget":1}}`} {
+		t.Run(config, func(t *testing.T) {
+			cfg, err := instance.Parse(strings.NewReader(config))
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls, permissions := 0, 0
+			gh := github.GH{ReviewPageBudget: 7, Run: func(_ context.Context, args ...string) ([]byte, error) {
+				if len(args) >= 2 && args[0] == "api" && strings.HasSuffix(args[1], "/collaborators/rev/permission") {
+					permissions++
+					return []byte(`{"permission":"write"}`), nil
+				}
+				if len(args) < 2 || args[0] != "api" || args[1] != "graphql" {
+					t.Fatalf("unexpected GitHub operation: %v", args)
+				}
+				calls++
+				if calls == 1 {
+					return []byte(`{"data":{"viewer":{"login":"poller"},"repository":{"visibility":"PRIVATE","pullRequest":{"headRefOid":"head","author":{"login":"runner","__typename":"User"},"reviewThreads":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviews":{"totalCount":2,"pageInfo":{"hasPreviousPage":true,"startCursor":"cursor"},"nodes":[{"id":"R2","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-02T00:00:00Z","state":"APPROVED","commit":{"oid":"head"}}]}}}}}`), nil
+				}
+				if !slices.Contains(args, "withReviews=true") {
+					t.Fatal(args)
+				}
+				return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"head","reviewThreads":{"totalCount":0,"nodes":[],"pageInfo":{}},"comments":{"totalCount":0,"nodes":[],"pageInfo":{}},"reviews":{"totalCount":2,"pageInfo":{},"nodes":[{"id":"R2","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-02T00:00:00Z","state":"APPROVED","commit":{"oid":"head"}},{"id":"R1","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-01T00:00:00Z","state":"COMMENTED","commit":{"oid":"head"}}]}}}}}`), nil
+			}}
+			local := app{reviews: gh}
+			reader := local.liveReviews(cfg)
+			if gh.ReviewPageBudget != 7 || local.reviews.(github.GH).ReviewPageBudget != 7 {
+				t.Fatal("review budget mutated shared source")
+			}
+			flowConfig := flow.DefaultConfig()
+			flowConfig.ApprovalVerifier = reader
+			flowConfig.Operators = []string{"operator"}
+			eng, err := flow.NewEngine(t.Context(), flowConfig, store.NewMemory(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok := func(_ flow.Result, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			ok(eng.SyncBacklog(t.Context(), "source", "", "", []flow.BacklogItem{{Ref: "example-1", Title: "Example", Owner: "pat"}}))
+			ok(eng.StartPlan(t.Context(), "planner", "", "", "I1"))
+			ok(eng.ProposePlan(t.Context(), "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
+			ok(eng.ApprovePlan(t.Context(), "pat", "", "I1", new(1)))
+			ok(eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})}))
+			result, err := eng.Claim(t.Context(), "runner", "", "runner", "", "")
+			ok(result, err)
+			claim, found := flow.ClaimFrom(result)
+			if !found {
+				t.Fatal(result)
+			}
+			ok(eng.Submit(t.Context(), "runner", "", claim.RunID, "metronome/I1.1"))
+			ok(eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "head"))
+			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "head", true))
+			ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
+			ok(eng.PRApprovedWith(t.Context(), "github", "", "I1.1", "head", "rev", "User", true))
+			before := eng.LastSeq()
+			_, readinessErr := eng.MergeReadiness(t.Context(), "github", "readiness", "I1.1", "acme/app", 7, "head", "", true, "")
+			budget := github.DefaultReviewPageBudget
+			if cfg.GitHubPoll != nil {
+				budget = cfg.GitHubPoll.Budget()
+			}
+			unchanged := eng.LastSeq() == before && !eng.Seen("readiness")
+			eng.View(func(s *flow.State) {
+				sl := s.SliceView("I1.1")
+				if budget == 1 {
+					if readinessErr == nil || !unchanged || calls != 1 || permissions != 0 || sl.AutoMergeHold != nil || sl.MergeAsk != nil {
+						t.Fatal(calls, permissions, sl)
+					}
+				} else if readinessErr != nil || calls != 2 || permissions == 0 || sl.AutoMergeHold == nil || sl.MergeAsk != nil {
+					t.Fatal(calls, permissions, sl)
+				}
+			})
+		})
+	}
+}
+
+func TestInstanceArchivedDeclarationPreflight(t *testing.T) {
+	for _, declarations := range []string{`[{"name":"old"}]`, `[{"name":"new"},{"name":"default","limits":{"ready":1}},{"name":"old"}]`} {
+		cfg, err := instance.Parse(strings.NewReader(`{"version":1,"workstreams":` + declarations + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := flow.DefaultConfig()
+		config.Operators = []string{"operator"}
+		engine, err := flow.NewEngine(t.Context(), config, store.NewMemory(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = engine.CreateWorkstream(t.Context(), "operator", "", "old", flow.PartialLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = engine.ArchiveWorkstream(t.Context(), "operator", "", "old"); err != nil {
+			t.Fatal(err)
+		}
+		service := app{client: &api.Client{BaseURL: "http://example.com", Actor: "operator", HTTP: api.LocalHTTP(api.Handler(engine))}, out: io.Discard}
+		before := engine.LastSeq()
+		err = service.applyInstance(t.Context(), cfg)
+		if err == nil || !strings.Contains(err.Error(), "old") || before != engine.LastSeq() {
+			t.Fatalf("preflight: %v seq %d -> %d", err, before, engine.LastSeq())
+		}
+	}
+}
+
+func TestServeArchivedDeclaration(t *testing.T) {
+	cleanStartupEnv(t)
+	path := filepath.Join(t.TempDir(), "events.db")
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	db, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := flow.NewEngine(t.Context(), cfg, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = engine.CreateWorkstream(t.Context(), "operator", "", "old", flow.PartialLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = engine.ArchiveWorkstream(t.Context(), "operator", "", "old"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := db.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config := startupConfig(t, `{"version":1,"actor":"operator","operators":["operator"],"workstreams":[{"name":"new"},{"name":"old"}]}`)
+	var output bytes.Buffer
+	code := Run(t.Context(), []string{"serve", "--config", config, "--db", path, "--addr", "127.0.0.1:0"}, &output, &output)
+	if code == 0 || !strings.Contains(output.String(), "archived workstreams: old") {
+		t.Fatal(code, output.String())
+	}
+	db, err = store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	after, err := db.Load(t.Context())
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("startup changed event log", err)
+	}
+}
+
+type closedRetainedPRSource struct {
+	github.PRSource
+	pr    github.PullRequest
+	reads int
+}
+
+func (source *closedRetainedPRSource) PR(context.Context, string, int) (*github.PullRequest, error) {
+	source.reads++
+	return &source.pr, nil
+}
+
+func TestInstanceGitHubPollRetainsDroppedPRTracker(t *testing.T) {
+	for _, field := range []string{"", `,"dropped_pr_closed_window":"1m"`} {
+		t.Run(field, func(t *testing.T) {
+			cfg, err := instance.Parse(strings.NewReader(`{"version":1,"actor":"github","github_poll":{"every":"1m"` + field + `}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			now := start
+			source := &closedRetainedPRSource{pr: github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, State: github.PRClosed, ClosedAt: start}}}
+			sl := flow.Slice{ID: "I1.1", ItemID: "I1", Status: flow.SliceDropped, PR: &flow.PR{Repo: "acme/app", Number: 7}}
+			var output bytes.Buffer
+			local := app{out: &output, errOut: &output, pullRequests: source, now: func() time.Time { return now },
+				client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: pollBoardTransport{t, api.Board{Slices: []flow.Slice{sl}}}}}}
+			loop := local.instanceLoops(cfg)[0]
+			round := func(want int) {
+				t.Helper()
+				if err := loop.Round(t.Context()); err != nil || source.reads != want {
+					t.Fatal(now, err, source.reads, output.String())
+				}
+			}
+			round(1)
+			now = start.Add(30 * time.Second)
+			round(1)
+			// The default must keep observing after a minute; the custom window retires.
+			now = start.Add(time.Minute)
+			if field != "" {
+				round(2)
+			} else {
+				round(1)
+			}
+			now = start.Add(5 * time.Minute)
+			round(2)
+			now = start.Add(168 * time.Hour)
+			if field == "" {
+				round(3)
+			} else {
+				round(2)
+			}
+			reads := source.reads
+			now = now.Add(24 * time.Hour)
+			round(reads)
+			loop = local.instanceLoops(cfg)[0]
+			round(reads + 1) // A new loop lifetime permits one fresh, already-stale read.
+			round(reads + 1)
+		})
+	}
+}
+
+func TestReviewPollerDroppedPRConfiguration(t *testing.T) {
+	local := app{}
+	tracker := &github.DroppedPRTracker{}
+	skipped := &github.SkippedCommands{}
+	cache := &github.ReviewCache{}
+	poller := local.reviewPoller(nil, 3, skipped, time.Minute, tracker, cache)
+	if poller.DroppedPRs != tracker || poller.DroppedPRClosedWindow != time.Minute || poller.Skipped != skipped || poller.ReviewCache != cache {
+		t.Fatal(poller)
+	}
+}
+
+func TestGitHubPollOneShotHasFreshDroppedPRTracker(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	source := &closedRetainedPRSource{pr: github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, State: github.PRClosed, ClosedAt: now.Add(-time.Hour)}}}
+	sl := flow.Slice{ID: "I1.1", ItemID: "I1", Status: flow.SliceDropped, PR: &flow.PR{Repo: "acme/app", Number: 7}}
+	var output bytes.Buffer
+	local := app{out: &output, errOut: &output, pullRequests: source, now: func() time.Time { return now },
+		client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: pollBoardTransport{t, api.Board{Slices: []flow.Slice{sl}}}}}}
+	for i := 1; i <= 2; i++ {
+		if err := local.githubPoll(t.Context(), []string{"--dropped-pr-closed-window", "1m"}); err != nil || source.reads != i {
+			t.Fatal(err, source.reads)
+		}
 	}
 }

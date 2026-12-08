@@ -10,7 +10,50 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/jystringfellow/metronome/internal/validation"
 )
+
+func TestCanonicalDefaultsCollectsIndependentErrors(t *testing.T) {
+	incorrect, negative := "invalid", -1
+	settings := flow.WorkstreamDefaults{
+		Review:  flow.PartialReviewSettings{ReadyRequires: &incorrect, Command: &incorrect},
+		Limits:  flow.PartialLimits{Ready: &negative, Release: &negative},
+		Release: &flow.ReleaseSettings{ClaimTiers: incorrect},
+	}
+	issues := &validation.Issues{All: true}
+	if result := settings.CanonicalWith(issues); !reflect.DeepEqual(result, flow.WorkstreamDefaults{}) {
+		t.Fatal("invalid defaults produced a canonical result")
+	}
+	var paths []string
+	for _, issue := range issues.List {
+		paths = append(paths, issue.Path)
+	}
+	if !slices.Equal(paths, []string{"review.ready_requires", "review.fix_command", "limits.ready", "limits.release", "release.claim_tiers"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+}
+
+func TestMergeSettingsCollectsHoldTimeoutWithOtherErrors(t *testing.T) {
+	incorrect, tooLong := "invalid", "169h"
+	partial := flow.PartialMergeSettings{OnConflict: &incorrect, HoldTimeout: &tooLong, OnBehind: &incorrect}
+	issues := &validation.Issues{All: true}
+	result := partial.MergeWith(flow.DefaultMergeSettings(), issues, "merge")
+	var paths []string
+	for _, issue := range issues.List {
+		paths = append(paths, issue.Path)
+	}
+	if !slices.Equal(paths, []string{"merge.hold_timeout", "merge.on_conflict", "merge.on_behind"}) {
+		t.Fatalf("paths = %v", paths)
+	}
+	if result.HoldTimeout != flow.DefaultMergeSettings().HoldTimeout {
+		t.Fatalf("invalid hold_timeout was stored: %q", result.HoldTimeout)
+	}
+	stopping := &validation.Issues{}
+	partial.MergeWith(flow.DefaultMergeSettings(), stopping, "merge")
+	if len(stopping.List) != 1 || stopping.List[0].Path != "merge.hold_timeout" {
+		t.Fatalf("fail-fast issues = %v", stopping.List)
+	}
+}
 
 func workstreamView(eng *flow.Engine, name string) flow.WorkstreamView {
 	var view flow.WorkstreamView
@@ -47,6 +90,26 @@ func TestReadyRequiresOverrideAndInheritance(t *testing.T) {
 	h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"review.ready_requires"}))
 	h.eng = h.reload()
 	check(flow.ReadyRequiresNoOpenThreads, flow.SettingSourceDefaults)
+}
+
+func TestLegacyReviewSettingsDoNotOwnHoldAskAfter(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		h := newHarness(t, nil)
+		payload := map[string]any{"workstream": "default", "settings": json.RawMessage(`{"changes_requested":true,"command":"/legacy fix","quiet_seconds":600,"trust":"auto"}`)}
+		if own {
+			payload["own"] = []string{"review.fix_command"}
+		}
+		appendHistoricalSettings(t, h, flow.EvWorkstreamReviewSet, payload)
+		view := workstreamView(h.reload(), "default")
+		if view.Review.Command != "/legacy fix" || view.Review.HoldAskAfterSeconds != 1800 || view.Sources["review.hold_ask_after"] != flow.SettingSourceBuiltIn {
+			t.Fatal(view)
+		}
+		h.cfg.WorkstreamDefaults.Review.HoldAskAfterSeconds = new(0)
+		view = workstreamView(h.reload(), "default")
+		if view.Review.HoldAskAfterSeconds != 0 || view.Sources["review.hold_ask_after"] != flow.SettingSourceDefaults {
+			t.Fatal(view)
+		}
+	}
 }
 
 func TestWorkstreamDefaultsRoundTrip(t *testing.T) {
@@ -195,7 +258,7 @@ func TestLegacyWorkstreamOwnershipUsesStoredSnapshots(t *testing.T) {
 		if name == "example" {
 			wantLimits = limits
 		}
-		if !reflect.DeepEqual(view.Review, flow.DefaultReviewSettings()) || view.Merge != flow.DefaultMergeSettings() || view.Release.ClaimTiers != "2_and_3" || view.PlanGate != flow.DefaultPlanGate() || view.Limits != wantLimits {
+		if !reflect.DeepEqual(view.Review, flow.DefaultReviewSettings()) || !reflect.DeepEqual(view.Merge, flow.DefaultMergeSettings()) || view.Release.ClaimTiers != "2_and_3" || view.PlanGate != flow.DefaultPlanGate() || view.Limits != wantLimits {
 			t.Fatal(view)
 		}
 	}
@@ -300,6 +363,7 @@ func TestInheritedTrustedBotsAffectPRApproval(t *testing.T) {
 	h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "own", []flow.BacklogItem{{Ref: "EXAMPLE", Title: "example", Owner: "pat"}}))
 	for _, id := range []string{"I1", "I2"} {
 		h.approvedItem(id, 1)
+		h.eng.View(func(s *flow.State) { s.Slices[id+".1"].Approvers = nil })
 		h.toReview(h.claim("runner").SliceID)
 	}
 	approve := func(id string) (flow.Result, error) {
@@ -316,6 +380,7 @@ func TestInheritedTrustedBotsAffectPRApproval(t *testing.T) {
 	}
 	h.cfg.WorkstreamDefaults.Review.TrustedBots = nil
 	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) { s.Slices["I1.1"].Approvers = nil })
 	if got := h.ok(approve("I1.1")); len(got.Events) == 0 || got.Events[0].Type != flow.EvPRApproved {
 		t.Fatal(got)
 	}

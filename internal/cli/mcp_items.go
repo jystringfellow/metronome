@@ -34,6 +34,7 @@ type askQuestionInput struct {
 func (s *mcpSession) registerItemWrites(server *mcp.Server) {
 	destructive := true
 	annotations := &mcp.ToolAnnotations{DestructiveHint: &destructive}
+	mcp.AddTool(server, &mcp.Tool{Name: "revise_criteria", Description: "Revise acceptance criteria as the current owner after confirmation.", Annotations: annotations}, confirmedTool(s, "revise_criteria", prepareReviseCriteria, commitReviseCriteria))
 	mcp.AddTool(server, &mcp.Tool{Name: "change_owner", Description: "Change an item's owner and move their open asks after the person confirms.", Annotations: annotations},
 		confirmedTool(s, "change_owner", prepareChangeOwner, commitChangeOwner))
 	mcp.AddTool(server, &mcp.Tool{Name: "finish_release", Description: "Finish a release directly by hand after the person confirms, superseding any open release run. This is not the ask owner's sign_off_release.", Annotations: annotations},
@@ -246,4 +247,69 @@ func commitAskQuestion(ctx context.Context, client api.Client, _ string, pin api
 		}
 	}
 	return output, nil
+}
+
+type reviseCriteriaInput struct {
+	Target   string   `json:"target" jsonschema:"item or slice ID"`
+	Revision *int64   `json:"revision" jsonschema:"explicit current criteria revision, initially 0"`
+	Criteria []string `json:"criteria"`
+	Reason   string   `json:"reason"`
+}
+type reviseCriteriaPin struct {
+	Request flow.ReviseCriteriaRequest
+	Owner   string
+	Status  string
+	Hold    bool
+}
+
+func prepareReviseCriteria(ctx context.Context, client api.Client, actor string, input reviseCriteriaInput) (confirmation[reviseCriteriaPin], error) {
+	req := flow.ReviseCriteriaRequest{Target: criteriaSubject(input.Target), Revision: input.Revision, Criteria: input.Criteria, Reason: input.Reason}
+	if err := flow.ValidateCriteriaRevision(req); err != nil {
+		return confirmation[reviseCriteriaPin]{}, err
+	}
+	var board api.Board
+	if err := client.Get(ctx, "/v1/board", &board); err != nil {
+		return confirmation[reviseCriteriaPin]{}, err
+	}
+	var current []string
+	var revision int64
+	var item *flow.Item
+	pin := reviseCriteriaPin{Request: req}
+	if req.Target.Kind == flow.SubjectSlice {
+		sl := inboxSlice(board, input.Target)
+		if sl == nil {
+			return confirmation[reviseCriteriaPin]{}, fmt.Errorf("unknown slice")
+		}
+		item = boardItem(board, sl.ItemID)
+		current = sl.Criteria
+		revision = sl.CriteriaRevision
+		pin.Status = string(sl.Status)
+		pin.Hold = sl.AmendHold
+	} else {
+		item = boardItem(board, input.Target)
+		if item == nil {
+			return confirmation[reviseCriteriaPin]{}, fmt.Errorf("unknown item")
+		}
+		current = item.Criteria
+		revision = item.CriteriaRevision
+		pin.Status = string(item.Status)
+	}
+	if item == nil || actor == "" || item.Owner != actor {
+		return confirmation[reviseCriteriaPin]{}, &flow.Error{Code: flow.CodeForbidden, Message: "only the item owner can revise criteria"}
+	}
+	if revision != *req.Revision || pin.Hold || item.Status == flow.ItemDone || item.Status == flow.ItemDropped || (req.Target.Kind == flow.SubjectItem && item.Status != flow.ItemExecuting) || pin.Status == string(flow.SliceMerged) {
+		return confirmation[reviseCriteriaPin]{}, &flow.Error{Code: flow.CodeConflict, Message: "criteria revision or target state changed"}
+	}
+	pin.Owner = item.Owner
+	return confirmation[reviseCriteriaPin]{pin: pin, message: fmt.Sprintf("Revise criteria of %s at revision %d?\nCurrent: %q\nProposed: %q\nReason: %q", input.Target, revision, current, req.Criteria, req.Reason)}, nil
+}
+func commitReviseCriteria(ctx context.Context, client api.Client, actor string, pin reviseCriteriaPin, _, nonce string) (any, error) {
+	fresh, err := prepareReviseCriteria(ctx, client, actor, reviseCriteriaInput{Target: pin.Request.Target.ID, Revision: pin.Request.Revision, Criteria: pin.Request.Criteria, Reason: pin.Request.Reason})
+	if err != nil {
+		return nil, err
+	}
+	if fresh.pin.Owner != pin.Owner || fresh.pin.Status != pin.Status || fresh.pin.Hold != pin.Hold {
+		return nil, &flow.Error{Code: flow.CodeConflict, Message: "confirmed criteria target changed"}
+	}
+	return postInboxAction(ctx, client, "/v1/criteria/revise", nonce, pin.Request, "")
 }

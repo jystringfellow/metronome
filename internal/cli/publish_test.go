@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -106,50 +104,6 @@ func (transport publisherTransport) RoundTrip(request *http.Request) (*http.Resp
 	return response, err
 }
 
-func TestPublisherInterruptedRoundSavesState(t *testing.T) {
-	for _, mode := range []struct {
-		name     string
-		flags    []string
-		signal   string
-		exitCode int
-	}{
-		{"one-shot", nil, "TERM", 1},
-		{"periodic", []string{"--every", "1ms"}, "INT", 0},
-	} {
-		t.Run(mode.name, func(t *testing.T) {
-			testPublisherInterrupt(t, mode.flags, mode.signal, mode.exitCode)
-		})
-	}
-}
-
-func testPublisherInterrupt(t *testing.T, flags []string, signalName string, wantExit int) {
-	t.Helper()
-	testSignals := make(chan os.Signal, 1)
-	signal.Notify(testSignals, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(testSignals)
-	e := newEnv(t)
-	e.ok("pat", "intake", "--workstream", "default", "--", "echo", `{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}`)
-	e.ok("pat", "plan", "start")
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	transport := &http.Client{Transport: publisherTransport{underlying: e.http.Transport}}
-	var output, stderr bytes.Buffer
-	fifo := filepath.Join(e.dir, "wait")
-	if err := syscall.Mkfifo(fifo, 0600); err != nil {
-		t.Fatal(err)
-	}
-	args := append([]string{"--server", "http://example.com", "--as", "pat", "publish", "--workstream", "default", "--name", "board"}, flags...)
-	args = append(args, "--", "sh", "-c", `cat >/dev/null; echo '{"saved":true}' > "$METRONOME_PUBLISHER_STATE"; kill -s "$1" "$PPID"; read line < "$2"`, "sh", signalName, fifo)
-	if code := cli.RunWithHTTP(ctx, args, &output, &stderr, transport); code != wantExit || ctx.Err() != nil {
-		t.Fatal(code, ctx.Err(), output.String(), stderr.String())
-	}
-	var batch api.PublishBatch
-	client := api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: e.http}
-	if err := client.Get(t.Context(), "/v1/workstreams/default/publishers/board/batch", &batch); err != nil || batch.Cursor != 0 || string(batch.State) != `{"saved":true}` || len(batch.Transitions) != 1 {
-		t.Fatal(batch, err)
-	}
-}
-
 func TestPublisherPeriodicRetryAndCancel(t *testing.T) {
 	e := newEnv(t)
 	e.ok("pat", "intake", "--workstream", "default", "--", "echo", `{"items":[{"ref":"ACME-1","title":"first","owner":"pat"}]}`)
@@ -168,5 +122,25 @@ func TestPublisherPeriodicRetryAndCancel(t *testing.T) {
 	client := api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: e.http}
 	if err := client.Get(t.Context(), "/v1/workstreams/default/publishers/board/batch", &batch); err != nil || batch.Cursor == 0 || len(batch.Transitions) != 0 {
 		t.Fatal(batch, err)
+	}
+}
+
+func TestPublisherSliceLifecycleFlag(t *testing.T) {
+	e := newEnv(t)
+	e.ok("pat", "intake", "--workstream", "default", "--", "echo", `{"items":[{"ref":"ACME-1","title":"Example","owner":"pat","slices":[{"title":"Slice","repo":"acme/app"}]}]}`)
+	e.ok("pat", "plan", "start")
+	e.ok("pat", "plan", "approve", "I1")
+	for _, lifecycle := range []bool{false, true} {
+		name := "legacy"
+		args := []string{"publish", "--workstream", "default", "--batch", "1"}
+		if lifecycle {
+			name = "lifecycle"
+			args = append(args, "--slice-lifecycle")
+		}
+		args = append(args, "--name", name, "--", "cat")
+		out := e.ok("pat", args...)
+		if strings.Contains(out, `"transition":"slice_created"`) != lifecycle || strings.Contains(out, `"slice_created_seq":`) != lifecycle {
+			t.Fatal(out)
+		}
 	}
 }

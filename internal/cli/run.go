@@ -48,9 +48,12 @@ type runOptions struct {
 }
 
 type runResult struct {
-	branch, action                    string
-	stderr, remoteState, remoteReason string
-	leftOpen                          bool
+	branch, action                                    string
+	stderr, remoteState, remoteReason                 string
+	leftOpen                                          bool
+	stoppedByServer, childExitedZero, supersededClose bool
+	closedReason                                      string
+	wrapperErr                                        error
 }
 
 func (options *runOptions) flags(fs *flag.FlagSet) {
@@ -280,9 +283,9 @@ func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _
 }
 
 func (a *app) finishRunPR(ctx context.Context, b brief, options runOptions, files runFiles, result *runResult, runErr *error) {
-	if files.summary != nil && options.openPR && result.branch != "" {
+	if !result.stoppedByServer && files.summary != nil && options.openPR && result.branch != "" {
 		if err := a.openSubmittedPR(ctx, b, result.branch, files.summary, options); err != nil {
-			fmt.Fprintf(a.errOut, "metronome run: submitted %s on %s, but could not open a PR: %s; open one for branch %s in %s\n", b.Claim.RunID, result.branch, a.redact(err.Error()), result.branch, b.Slice.Repo)
+			fmt.Fprintf(a.errOut, "metronome run: submitted %s on %s, but could not open a PR: %s; open one for branch %s in %s\n", b.Claim.RunID, result.branch, a.redact(err.Error()), prHead(b, result.branch), b.Slice.Repo)
 			*runErr = exitStatus(1)
 		}
 	}
@@ -304,7 +307,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	defer cleanup()
 	defer a.finishRunPR(ctx, b, options, files, result, &runErr)
 	branchPath := files.branch
-	cmd := exec.Command(args[0], args[1:]...)
+	cmd := runnerCommand(args[0], args[1:]...)
 	cmd.Env = env
 	passRunToken := b.runToken != "" && oidc.SecureURL(a.runnerURL())
 	var outputMu sync.Mutex
@@ -315,8 +318,11 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		stderr := &runTokenOutput{out: a.errOut, token: b.runToken}
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 		defer func() {
-			if err := errors.Join(stdout.flush(), stderr.flush()); err != nil && runErr == nil {
-				runErr = err
+			if err := errors.Join(stdout.flush(), stderr.flush()); err != nil {
+				result.wrapperErr = errors.Join(result.wrapperErr, err)
+				if runErr == nil {
+					runErr = err
+				}
 			}
 		}()
 	}
@@ -342,17 +348,38 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		signals = local
 	} else {
 		cmd.Stdin = nil
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		startInOwnGroup(cmd)
 	}
 	terminal := !a.group && a.terminal()
+	var output commandOutput
+	if poll == 0 {
+		if err := output.prepare(cmd); err != nil {
+			return err
+		}
+	}
 	if err := cmd.Start(); err != nil {
+		output.closeWriters()
+		_, _ = output.finish()
 		return err
 	}
 	started = true
+	output.closeWriters()
 	monitor := a.startRenewal(ctx, runID, every, b.Claim.LeaseUntil, poll > 0)
-	code := a.waitCommand(ctx, cmd, signals, terminal)
+	var outcome commandOutcome
+	if poll > 0 {
+		outcome.code = a.waitCommand(ctx, cmd, signals, terminal)
+	} else {
+		outcome = a.waitLocalCommand(ctx, cmd, signals, terminal, monitor.serverStop)
+		forced, outputErr := output.finish()
+		result.wrapperErr = errors.Join(outcome.err, outputErr)
+		if forced && !outcome.stopped {
+			fmt.Fprintf(a.errOut, "metronome run: run %s output drain timed out; closed inherited output pipes\n", runID)
+		}
+	}
+	code := outcome.code
 	if childStderr != nil {
 		if err := childStderr.flush(); err != nil {
+			result.wrapperErr = errors.Join(result.wrapperErr, err)
 			defer func() {
 				if runErr == nil {
 					runErr = err
@@ -360,7 +387,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 			}()
 		}
 	}
-	if tail != nil && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() > 0 && ctx.Err() == nil {
+	if !outcome.stopped && tail != nil && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() > 0 && ctx.Err() == nil {
 		result.stderr = tail.finish()
 	}
 	if a.group && ctx.Err() != nil && code == 0 {
@@ -371,7 +398,30 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		remote.errOut = remoteErrOut
 		return remote.finishRemote(ctx, b, runner, files, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
 	}
+	result.childExitedZero = code == 0 && outcome.err == nil
 	lease := monitor.stop()
+	result.closedReason = lease.reason
+	if outcome.stopped {
+		result.stoppedByServer = true
+		if code != 0 {
+			return exitStatus(code)
+		}
+		return result.wrapperErr
+	}
+	if outputErr := result.wrapperErr; outputErr != nil {
+		defer func() {
+			if runErr == nil {
+				runErr = outputErr
+			}
+		}()
+	}
+	// Artifact and output failures must never qualify as a clean superseded exit.
+	if result.childExitedZero {
+		result.wrapperErr = errors.Join(result.wrapperErr, validateRunArtifacts(b, branchPath, filepath.Join(files.dir, "replies.json"), a))
+	}
+	if lease.closed && neutralServerCloseReason(lease.reason) && result.wrapperErr == nil {
+		result.supersededClose = true
+	}
 	if !lease.closed {
 		var branch, reason string
 		if code == 0 {
@@ -398,6 +448,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		}
 	} else if (b.Plan != nil || b.Release != nil) && code == 0 {
 		if err := a.remoteAlreadyClosed(ctx, b, runner, "", branchPath, lease, nil); err != nil {
+			result.wrapperErr = errors.Join(result.wrapperErr, err)
 			code = 1
 		}
 	}
@@ -438,9 +489,17 @@ func (a *app) runnerURL() string {
 
 func (a *app) signalCommand(cmd *exec.Cmd, sig os.Signal) error {
 	if a.group {
-		return syscall.Kill(-cmd.Process.Pid, sig.(syscall.Signal))
+		return signalGroup(cmd, sig)
 	}
-	return cmd.Process.Signal(sig)
+	return signalProcess(cmd, sig)
+}
+
+const childOutputWait = 5 * time.Second
+
+func runnerCommand(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.WaitDelay = childOutputWait
+	return cmd
 }
 
 func (a *app) waitCommand(ctx context.Context, cmd *exec.Cmd, signals <-chan os.Signal, terminal bool) int {
@@ -460,6 +519,10 @@ func (a *app) waitCommand(ctx context.Context, cmd *exec.Cmd, signals <-chan os.
 			if err == nil {
 				return 0
 			}
+			if errors.Is(err, exec.ErrWaitDelay) {
+				fmt.Fprintf(a.errOut, "metronome run: command exited; stopped waiting after %s for processes it left holding its output\n", childOutputWait)
+				return 0
+			}
 			if cmd.ProcessState != nil {
 				if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 					return 128 + int(status.Signal())
@@ -476,22 +539,27 @@ func (a *app) waitCommand(ctx context.Context, cmd *exec.Cmd, signals <-chan os.
 
 type renewal struct {
 	closed  bool
+	reason  string
 	expired bool
 	until   time.Time
 }
 
 type leaseMonitor struct {
-	done   chan struct{}
-	cancel context.CancelFunc
-	result renewal
+	done       chan struct{}
+	serverStop chan struct{}
+	cancel     context.CancelFunc
+	result     renewal
 }
 
 func (a *app) startRenewal(ctx context.Context, runID string, every time.Duration, until time.Time, remote bool) *leaseMonitor {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	monitor := &leaseMonitor{done: make(chan struct{}), cancel: cancel}
+	monitor := &leaseMonitor{done: make(chan struct{}), serverStop: make(chan struct{}), cancel: cancel}
 	go func() {
 		defer close(monitor.done)
 		monitor.result = a.renew(ctx, runID, every, until, remote)
+		if !remote && serverStopReason(monitor.result.reason) {
+			close(monitor.serverStop)
+		}
 	}()
 	return monitor
 }
@@ -518,6 +586,7 @@ func heartbeatDeadline(result flow.Result, previous time.Time) time.Time {
 }
 
 func (a *app) renew(ctx context.Context, runID string, every time.Duration, leaseUntil time.Time, remote bool) renewal {
+	var lastCriteriaRevision int64
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	var expiry <-chan time.Time
@@ -550,12 +619,18 @@ func (a *app) renew(ctx context.Context, runID string, every time.Duration, leas
 			}
 			if flow.CodeOf(err) == flow.CodeConflict {
 				fmt.Fprintf(a.errOut, "metronome run: run %s is closed; stopped renewing: %v\n", runID, err)
-				return renewal{closed: true, until: leaseUntil}
+				return renewal{closed: true, reason: heartbeatCloseReason(err, runID), until: leaseUntil}
 			}
 			if err != nil && ctx.Err() == nil {
 				fmt.Fprintf(a.errOut, "metronome run: renew %s: %v\n", runID, err)
 			}
 			if err == nil {
+				if result.CriteriaRevision != nil && *result.CriteriaRevision > lastCriteriaRevision {
+					for _, note := range result.Notes {
+						fmt.Fprintln(a.errOut, "metronome run: "+note)
+					}
+					lastCriteriaRevision = *result.CriteriaRevision
+				}
 				leaseUntil = heartbeatDeadline(result, leaseUntil)
 				if remote {
 					deadline.Reset(leaseUntil.Add(closeLeaseGrace).Sub(a.now()))
@@ -614,11 +689,16 @@ func (a *app) closeAttempt(ctx context.Context, close runClose, requestID string
 	defer cancel()
 	var result flow.Result
 	var response any
-	if close.action == "propose" {
+	if close.action == "propose" || close.action == "submit" {
 		response = &result
 	}
 	err := a.client.Post(ctx, "/v1/runs/"+close.runID+"/"+close.action, requestID, close.body, response)
 	if err == nil {
+		if close.action == "submit" {
+			for _, note := range result.Notes {
+				fmt.Fprintln(a.errOut, "metronome run: "+note)
+			}
+		}
 		message := close.message
 		if planApprovedAutomatically(result) {
 			message += " (approved automatically by the workstream's plan gate)"
@@ -638,10 +718,6 @@ func planApprovedAutomatically(result flow.Result) bool {
 }
 
 func (a *app) reportCloseError(close runClose, err error) error {
-	if flow.CodeOf(err) == flow.CodeConflict {
-		fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to %s): %v\n", close.runID, close.wanted, err)
-		return nil
-	}
 	if err != nil {
 		fmt.Fprintf(a.errOut, "metronome run: could not %s run %s: %v\n", close.action, close.target, err)
 	}
@@ -744,7 +820,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		}
 		if replyErr == nil {
 			if err := flow.ValidateReplyShape(replies); err != nil {
-				return a.reportCloseError(operation, err)
+				return errors.Join(replyErr, a.reportCloseError(operation, err))
 			}
 			replyErr = flow.ValidateReplyNotes(replies)
 		}
@@ -755,6 +831,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		operation.body = api.SubmitRequest{Branch: branch, Replies: replies}
 	}
 	attemptCtx := ctx
+	usedRunToken := false
 	if operation.action == "propose" && oidc.SecureURL(a.client.BaseURL) {
 		if b.runToken == "" && !b.resumed {
 			err := fmt.Errorf("planning claim %s did not return a run token; no proposal sent", b.Claim.RunID)
@@ -764,9 +841,11 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		}
 		if b.runToken != "" {
 			attemptCtx = withHeldRunToken(ctx, b.runToken)
+			usedRunToken = true
 		}
 	} else if operation.action == "release-report" && b.runToken != "" && oidc.SecureURL(a.client.BaseURL) {
 		attemptCtx = withHeldRunToken(ctx, b.runToken)
+		usedRunToken = true
 	}
 	requestID := "metronome-run-" + b.Claim.RunID + "-close"
 	started := a.now()
@@ -792,7 +871,10 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		var status *api.StatusError
 		if errors.As(err, &status) && status.Code < http.StatusInternalServerError {
 			if operation.action == "propose" && status.Code == http.StatusUnauthorized {
-				return a.reconcileProposal(ctx, b, runner, branch, err)
+				return errors.Join(replyErr, a.reconcileProposal(ctx, b, runner, branch, err, usedRunToken, result))
+			}
+			if operation.action == "release-report" && status.Code == http.StatusUnauthorized && usedRunToken && replyErr == nil {
+				a.confirmSuperseded(ctx, b.Claim.RunID, result)
 			}
 			if operation.action == "release-report" && flow.CodeOf(err) == flow.CodeInvalid {
 				_ = a.closeRun(ctx, b.Claim.RunID, "", "invalid release report")
@@ -808,10 +890,17 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 				var run flow.Run
 				readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run)
 				stopRead()
+				if readErr == nil && run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) && replyErr == nil {
+					result.supersededClose = true
+					result.closedReason = run.ClosedReason
+				}
+				if readErr != nil {
+					result.wrapperErr = errors.Join(result.wrapperErr, readErr)
+				}
 				if readErr == nil && remoteRef != "" {
 					switch run.ClosedReason {
-					case flow.CloseSuperseded:
-						return a.remoteUncollected(remoteRef)
+					case flow.CloseSuperseded, flow.CloseSliceDropped:
+						return a.remoteUncollected(remoteRef, run.ClosedReason)
 					case flow.CloseFlagged:
 						return nil
 					}
@@ -823,8 +912,17 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 					}
 					return err
 				}
+				if readErr == nil && run.Closed {
+					fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to %s): %v\n", operation.runID, operation.wanted, err)
+					return replyErr
+				}
+				if readErr == nil {
+					fmt.Fprintf(a.errOut, "metronome run: run %s remains open until %s; renewal has stopped; retry the corrected request or run metronome drop %s\n", run.ID, run.LeaseUntil.UTC().Format(time.RFC3339), run.ID)
+				} else {
+					fmt.Fprintf(a.errOut, "metronome run: could not confirm whether run %s is closed: %v\n", operation.runID, readErr)
+				}
 			}
-			return a.reportCloseError(operation, err)
+			return errors.Join(replyErr, a.reportCloseError(operation, err))
 		}
 		remaining := stop.Sub(a.now())
 		if remaining <= 0 || ctx.Err() != nil {
@@ -864,11 +962,15 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 	return err
 }
 
-func (a *app) reconcileProposal(ctx context.Context, b brief, runner, path string, err error) error {
+func (a *app) reconcileProposal(ctx context.Context, b brief, runner, path string, err error, usedRunToken bool, result *runResult) error {
 	readCtx, cancel := context.WithTimeout(ctx, closeAttemptTimeout)
 	defer cancel()
 	var run flow.Run
 	if readErr := a.client.Get(readCtx, "/v1/runs/"+b.Claim.RunID, &run); readErr == nil {
+		if usedRunToken && run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) {
+			result.supersededClose = true
+			result.closedReason = run.ClosedReason
+		}
 		if run.Closed && (run.ClosedReason == flow.CloseProposed || run.ClosedReason == flow.CloseFlagged) {
 			fmt.Fprintf(a.errOut, "metronome run: run %s was already closed (wanted to propose plan)\n", b.Claim.RunID)
 			return nil

@@ -1,8 +1,9 @@
-import type { Board, Gate, Subject } from './api';
+import type { Board, CriteriaChange, Gate, Subject } from './api';
 import { lookupBoard, planGateText, stages, subjectItem, type Lookup } from './derive';
 
-type EventData = {
-  handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
+type EventData = Partial<CriteriaChange> & {
+  dropped_items?: string[]; handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
+ hold?: import('./api').AutoMergeHold; veto?: import('./api').AutoMergeVeto; approved_by?: string; approved_kind?: string;
   restored?: { runner: string; by: string } | null;
   answer?: string; approver?: string; ask?: string; branch?: string; by?: string; claimed_by?: string;
   flag_id?: string; head_sha?: string; item_id?: string; note?: string; notice_id?: string; outcome?: string;
@@ -11,7 +12,7 @@ type EventData = {
   summary?: string; trigger?: string; workstream?: string;
   subject?: Subject; flags?: string[]; groups?: string[]; slices?: unknown[]; slice_ids?: string[];
   gate?: Gate; limits?: Record<string, number>; success?: boolean; number?: number;
-  tier?: number; confirmed_tier?: number;
+  tier?: number; confirmed_tier?: number; dropped_slices?: string[];
 };
 export type BoardEvent = { id: string; seq: number; at: string; actor?: string; type: string; data?: EventData };
 export type EventState = {
@@ -28,7 +29,7 @@ export function emptyEvents(): EventState {
 
 export function eventPlacement(event: BoardEvent, lookup: Lookup) {
   const data = event.data || {};
-  const subject = data.subject || lookup.flags.get(data.flag_id)?.subject;
+  const subject = (event.type === 'criteria_revised' ? data.target : undefined) || data.subject || lookup.flags.get(data.flag_id)?.subject;
   const sliceID = data.slice_id || lookup.runs.get(data.run_id) || (subject?.kind === 'slice' ? subject.id : undefined);
   const item = lookup.items.get(data.item_id) || lookup.items.get(lookup.planRuns.get(data.run_id)) || lookup.items.get(lookup.releaseRuns.get(data.run_id)) || lookup.items.get(lookup.slices.get(sliceID)?.item_id) || subjectItem(subject, lookup);
   return {workstream: data.workstream || item?.workstream || lookup.slices.get(sliceID)?.workstream, item};
@@ -36,7 +37,7 @@ export function eventPlacement(event: BoardEvent, lookup: Lookup) {
 
 export function eventSentence(event: BoardEvent, lookup: Lookup) {
   const data = event.data || {};
-  const actor = event.actor || 'Metronome';
+  const actor = event.actor || (event.type === 'criteria_revised' ? data.actor : undefined) || 'Metronome';
   const item = lookup.items.get(data.item_id);
   const name = item ? `${item.ref} “${item.title}”` : data.item_id;
   const slice = data.slice_id;
@@ -85,12 +86,22 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
       case 'release_slot_taken': text = `${name} took a Release slot`; break;
       case 'release_claimed': text = `${data.runner_id} claimed ${name} for release as run ${run}`; break;
       case 'release_reported': text = data.outcome === 'failed' ? `Release of ${name} failed: ${data.reason}` : `${actor} reported release of ${name}: ${data.summary}`; break;
+      case 'item_dropped': text = `${actor} dropped ${name}${data.dropped_slices?.length ? `; dropped slices: ${data.dropped_slices.join(', ')}` : ''}`; break;
       case 'item_done': text = `${name} is done`; break;
       case 'release_done': text = `${actor} ${data.signoff ? 'signed off on' : 'completed'} release for ${name}`; break;
     }
   }
   if (slice) {
     switch (event.type) {
+      case 'auto_merge_hold_started': text = `${slice} started an auto-merge hold until ${data.hold?.expires_at}${data.hold?.approvals?.length ? `; approved by ${data.hold.approvals.map(a => `${a.by} (${a.kind})`).join(', ')}` : ''}`; break;
+      case 'auto_merge_hold_cancelled': text = `${slice} cancelled its auto-merge hold: ${data.reason}`; break;
+      case 'auto_merge_hold_expired': text = `${slice} auto-merge hold expired; merge manually`; break;
+      case 'auto_merge_vetoed': text = `${actor} vetoed auto-merge for ${slice}: ${data.veto?.reason}`; break;
+      case 'auto_merge_veto_cleared': text = `${actor} cleared the auto-merge veto for ${slice}`; break;
+      case 'auto_merge_attempted': text = `${slice} attempted auto-merge${data.approved_by ? ` approved by ${data.approved_by} (${data.approved_kind})` : ''}`; break;
+      case 'auto_merge_merged':
+      case 'auto_merge_completed': text = `${slice} merged automatically${data.approved_by ? ` approved by ${data.approved_by} (${data.approved_kind})` : ''}`; break;
+      case 'slice_dropped': text = `${actor} dropped ${slice}${data.reason ? `: ${data.reason}` : ''}`; break;
       case 'slice_claimed': if (run && data.runner_id) text = `${data.runner_id} claimed ${slice} as run ${run}`; break;
       case 'slice_parked': text = `${slice} was parked`; break;
       case 'pr_opened': if (data.repo && data.number) text = `${actor} recorded PR ${data.repo}#${data.number} for ${slice}`; break;
@@ -104,31 +115,35 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
       case 'review_rework_requested': text = `${slice} needs review rework (${data.trigger})`; break;
       case 'review_replies_submitted': text = `Review replies submitted for ${slice}`; break;
       case 'review_replies_posted': text = `Review replies posted for ${slice}`; break;
-      case 'pr_merged': text = `${slice} was merged`; break;
+      case 'pr_merged': text = `${slice} was merged${data.approved_by ? ` automatically; approved by ${data.approved_by} (${data.approved_kind})` : ''}`; break;
     }
   }
   switch (event.type) {
+    case 'criteria_revised': if (data.target?.id && data.revision !== undefined) text = `${actor} revised criteria for ${data.target.id} to revision ${data.revision}${data.reason ? `: ${data.reason}` : ''}`; break;
+    case 'workstream_archived': text = `${actor} archived workstream ${data.workstream}; dropped items: ${data.dropped_items?.join(', ') || 'none'}`; break;
+    case 'workstream_unarchived': text = `${actor} unarchived workstream ${data.workstream}`; break;
     case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
     case 'workstream_groups_set': if (ws) text = data.groups?.length ? `${actor} set groups for ${ws}: ${data.groups.join(', ')}` : `${actor} cleared groups for ${ws}`; break;
     case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
     case 'workstream_plan_gate_set': if (ws) text = `${actor} set the plan gate for ${ws} to ${planGateText(data.gate)}`; break;
     case 'workstream_limits_set': if (ws && data.limits) text = `${actor} set ${ws} limits: ${stages.map(stage => `${stage.toLowerCase()} ${data.limits?.[stage.toLowerCase()]}`).join(', ')}`; break;
-    case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = data.ask === 'merge' ?
+    case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = data.ask === 'auto_merge_hold' ? `${data.subject.id} entered an auto-merge hold; ${data.owner} may veto` : data.ask === 'merge' ?
       `${data.subject.id} ready to merge, asked ${data.owner}` : data.ask === 'review' ? `${data.subject.id} ready for human review, asked ${data.owner}` :
       `${actor} asked ${data.owner} to ${data.ask || 'answer'} on ${data.subject.id}: “${data.question}”`; break;
     case 'flag_resolved': if (flag && data.answer !== undefined) {
       const raised = lookup.flags.get(flag);
-      text = raised?.ask === 'merge' || raised?.ask === 'review' ? `${raised.subject?.id} ${raised.ask} ask closed: ${data.answer}` : `${actor} answered ${flag}: “${data.answer}”`;
+      text = raised?.ask === 'auto_merge_hold' || raised?.ask === 'merge' || raised?.ask === 'review' || raised?.ask === 'reply' ? `${raised.subject?.id} ${raised.ask} ask closed: ${data.answer}` : `${actor} answered ${flag}: “${data.answer}”`;
     } break;
     case 'flag_timed_out': if (flag) text = `${flag} timed out`; break;
     case 'heartbeat': if (run) text = data.note ? `${run} checked in: ${data.note}` : `${run} renewed its lease`; break;
     case 'run_closed': if (run) {
-      const reasons = {flagged: 'paused for an ask', submitted: `was submitted${data.branch ? ` on branch ${data.branch}` : ''}`, released: 'was dropped', lease_expired: 'lease expired', proposed: 'proposed a plan', reported: 'reported a release outcome', superseded: 'was superseded'};
+      const reasons = {flagged: 'paused for an ask', submitted: `was submitted${data.branch ? ` on branch ${data.branch}` : ''}`, released: 'was dropped', lease_expired: 'lease expired', proposed: 'proposed a plan', reported: 'reported a release outcome', superseded: 'was superseded', slice_dropped: 'stopped because its slice was dropped'};
       const reason = reasons[data.reason as keyof typeof reasons];
       if (reason) text = `${run} ${reason}`;
     } break;
     case 'publisher_advanced': if (ws && data.publisher) text = `${actor} advanced publisher ${data.publisher} in ${ws}`; break;
   }
+  if (text && ['item_done', 'release_done'].includes(event.type) && data.dropped_slices?.length) text += `; dropped slices: ${data.dropped_slices.join(', ')}`;
   text = text || `${actor} recorded ${event.type.replaceAll('_', ' ')}`;
   return text.length > 140 ? `${text.slice(0, 139)}…` : text;
 }
@@ -166,7 +181,7 @@ export async function readEvents(board: Board, previous: EventState, eventPage: 
       const {workstream} = eventPlacement(event, lookup);
       if (workstream) {
         if (!activity.has(workstream) || event.seq > (activity.get(workstream)?.seq ?? 0)) activity.set(workstream, event);
-      } else if (data.item_id || data.slice_id || data.run_id || data.subject || data.flag_id) pending.push(event);
+      } else if (data.item_id || data.slice_id || data.run_id || data.subject || (event.type === 'criteria_revised' && data.target) || data.flag_id) pending.push(event);
     }
     pending = pending.slice(-eventLimit);
   }

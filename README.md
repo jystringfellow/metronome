@@ -16,6 +16,9 @@ flag and an inbox, and deterministic rules owned by each repository decide appro
 
 Metronome is a design and an early proof of concept.
 
+Contributors can configure a fork as their branch push repository while keeping PRs, checks and review
+against the upstream repository. See [instance configuration](docs/configuration.md) and [runner briefs](docs/runners.md).
+
 - [SPEC.md](SPEC.md): the full design.
 - [DECISIONS.md](DECISIONS.md): a frozen history of earlier decisions and design-review findings. New decisions
   go into SPEC.md, the docs and PR descriptions.
@@ -36,6 +39,15 @@ Metronome is a design and an early proof of concept.
 - [docs/releasing.md](docs/releasing.md): publishing and signing releases.
 
 ## What runs today
+
+Use `metronome workstream collaborators list|add|remove WS [ACTOR]` to manage persistent per-workstream
+collaborators as an owner or operator, and `workstream show WS [--json]` to see active collaborators.
+API reads `/v1/workstreams`, `/v1/board` and `/v1/workstreams/{name}/collaborators` show active identities
+with owners' visibility. POST `/v1/workstreams/{name}/collaborators/add` or `/remove` takes `{"actor":"sam"}`.
+MCP `list_collaborators` reads them; person-only `mcp --write` adds form-confirmed `add_collaborator` and
+`remove_collaborator`. Collaborator write and driver powers are inactive until Slice 2. No existing
+command's permissions change under the default configuration. Instance `workstream_creation` defaults
+to `anyone`; explicitly setting `operators` restricts runtime creation. See [configuration](docs/configuration.md#file-contract).
 
 Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
 and propose slices from a plan file. By default the item owner approves separately; workstreams can opt in to
@@ -74,6 +86,23 @@ grants no new permission: it lets the client send the request, and the tracker d
 Merges use your cached `gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
 
+An item owner, workstream owner or operator can permanently drop an unmerged executing slice with
+`metronome slice drop ID [--reason TEXT]`, or confirmed person-only MCP `drop_slice` through `mcp --write`.
+Unlike `metronome drop RUN`, which leaves a resumable stalled slice, this closes its active run first,
+frees its slots and closes its asks. The external PR stays untouched. CLI/API results and MCP confirmation
+name the retained PR as recorded open
+(the operation does not check live GitHub state), warning that it can still be merged. Close it on GitHub
+if it should not ship. The poller watches that exact PR for merge and raises an item decide flag naming
+the slice and PR, without undoing the drop or changing completion accounting.
+The board's item dialog retains dropped status, actor, time and optional reason, plus dropped IDs on done items;
+history and activity show the audit events. Dropped slices leave active columns, slot holders and Needs attention.
+Dependent siblings still wait on dropped prerequisites and need a person to decide how to change the plan.
+Only surviving slices count toward merge and release completion. Back up and upgrade standby readers and
+runner/dispatcher binaries, then upgrade the active service **last**: there is no switch, and it accepts
+authorized drops as soon as it starts. Older runners may keep their commands running and count a failure even though late tracker mutations are refused. Remote drops
+count toward dispatcher `--max-failures` and do not cancel the platform task. See
+[upgrade guidance](docs/operations.md) and [runner stopping](docs/runners.md#wrap-an-agent-with-metronome-run).
+
 Use `metronome assign I1 --runner platform` to route an item's planning and slices to a runner pool.
 `metronome dispatch --runner platform --assigned --remote -- ./submit.sh` takes only that pool's
 assignments and passes the assigner's identity to the remote adapter. See [assigned work](docs/runners.md#assigned-work).
@@ -82,9 +111,10 @@ to restore its previous assignments. See [runner handoff](docs/runners.md#hand-o
 
 Use `metronome owner I1 sam` as the current owner or an instance operator to change an item's owner.
 Open asks and plan approvals addressed to the old owner move to the new one; active runs continue.
-Use `metronome workstream set NAME --owner-on-claim driver` to let eligible workstream owners or operators
-take item ownership when they drive work out of Ready into planning. The default is `keep`; a new source
-owner still wins. See [workstream settings](docs/configuration.md#file-contract).
+Use `metronome workstream set NAME --owner-on-claim driver` to let eligible workstream owners, operators
+or verified signed-in active workstream members take item ownership when they drive work out of Ready
+into planning. The default is `keep`; a new source owner still wins. See
+[workstream settings](docs/configuration.md#file-contract).
 
 Build step 1 of the SPEC: one `metronome` binary holding an HTTP service, a CLI and an append-only
 event log in SQLite or PostgreSQL. Items, slices, runs, slots and asks are all derived from the log, so restarting the service
@@ -101,7 +131,16 @@ The board shows one note per slice with incomplete review data; it raises no ask
 until the next poll reports it again.
 Separately, a recorded review-entry hold survives restart and shows why a slice remains in `pr_open`.
 It keeps the Execute slot and does not raise an ask.
-It also returns a slice waiting for rework to review
+
+For `conflicts_with_base` rework waiting in `queued` or `stalled`, a new mergeable head on the
+recorded open, non-draft PR clears the rework into `pr_open`, regardless of checks. The head must differ
+from the conflict-causing head. GitHub must report `MERGEABLE`, with neither mergeability field `UNKNOWN`
+and merge state other than `DIRTY`; `BLOCKED` is allowed. Unknown or conflicting observations leave the
+slice waiting at its recorded head and retry on later polls, even when checks are green. Normal checks,
+review-entry holds and behind-base policy then apply. Any held Execute slot stays held until review entry;
+Review capacity is kept or restored. Running and flagged rework do not clear this way.
+
+It also returns a slice waiting for other rework to review
 when its recorded PR gets a new green head outside a run. A slice waiting for rework after failed checks
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.
 On that head, a manual `metronome github rework-fixed` records a person's assertion that checks are green,
@@ -117,14 +156,15 @@ recommended default for hosted instances. Choose a file path or PostgreSQL URL w
 value from an environment variable with `--db-env NAME`. Run one writer per instance; PostgreSQL enforces
 this with an advisory lock. See [operations](docs/operations.md) for migration, backups and restore.
 
-Adopt an existing same-repository PR with `metronome github adopt acme/app#12 --workstream default`, or
+Adopt an existing PR from upstream or your [configured fork](docs/configuration.md#file-contract) with
+`metronome github adopt acme/app#12 --workstream default`, or
 configure `metronome workstream set default --adopt-label metronome:adopt` and run
 `metronome github poll --adopt-repo acme/app`. A Ready source item naming a PR via a `PR:` line or linked
 GitHub PR normally goes to adoption. A taken Azure Boards item with a complete PR list is offered for
 planning instead once all those PRs are merged or closed; the brief lists them as `earlier_prs`.
 Reopening a PR blocks the offer once observed while Ready, not after planning starts. Adoption reserves
-Review capacity, follows the PR's own branch, and is idempotent. Forks are refused. Rework runners update
-the shared branch first; see [adopted PRs](docs/runners.md#adopted-prs).
+Review capacity, follows the PR's own branch, and is idempotent. Other forks are refused. Rework runners
+update the shared branch in the pinned push repository first; see [adopted PRs](docs/runners.md#adopted-prs).
 
 Each item belongs to one workstream, with independent Ready, Plan, Execute, Review and Release limits.
 The approver cap remains global per person. Existing logs and backlog syncs without a workstream use
@@ -366,7 +406,11 @@ The command receives the claim and service details in `METRONOME_*` environment 
 [docs/runners.md](docs/runners.md)). The brief file contains the same JSON as `next --json`. By default the wrapper
 renews the lease every five minutes (`--every` overrides this), submits on success with a branch in
 `METRONOME_BRANCH_FILE`, and otherwise drops the run, keeping the slice's slots. A command that already closed
-its run is left alone. Metronome prints its own messages to stderr.
+its run is left alone. A local command whose renewal reports server closure as `superseded`, `slice_dropped`, `released`
+or `lease_expired` receives SIGTERM, then SIGKILL after 30 seconds if needed; the wrapper records no further
+result or PR. Standalone run targets the child PID; dispatch tears down the owned child process group.
+See [runner stop behavior](docs/runners.md#wrap-an-agent-with-metronome-run) for output bounds and failure accounting.
+Metronome prints its own messages to stderr.
 A branch file containing a credential drops the run with exit 1 without submitting or printing the branch.
 
 Use `metronome dispatch --runner laptop --concurrency 2 --open-pr -- ./run-agent` to keep two execute
@@ -434,3 +478,37 @@ This slice does not add a scheduled workflow or file issues automatically.
 ## License
 
 [Apache-2.0](LICENSE)
+
+## Retire a workstream
+
+Leave a stream idle to keep its queue and refs. An instance operator can retire one with
+`metronome workstream archive NAME --json`, which drops Ready/shelved items (returning `dropped_items`),
+releases refs permanently and hides it from default lists. Open work, asks/proposals, stored loops
+and instance-file declarations block archive; `default` is protected. Archived streams reject writes.
+`workstream unarchive NAME` restores visibility and writes, without reviving items or reclaiming refs.
+
+Use `board --archived`, `workstream list --archived`, API `?archived=true` on board/workstream reads,
+or MCP `list_work` with `archived: true` to include both archived and active streams. Archive/unarchive
+use operator-only empty-object POSTs to `/v1/workstreams/NAME/archive` and `/unarchive`; fresh repeats
+conflict and exact request-ID retries return the original result. Old item IDs remain readable through
+events, authorized run/release history, MCP `get_item` and read-only browser `/items/ID` links, subject
+to existing authentication and recent-history bounds. Board-session writes cannot archive streams.
+
+Take a pre-upgrade backup: both events are forward-only and unarchive cannot make an old binary replay
+them. Remove archived declarations before startup; serve names conflicts before configuration writes.
+Drain and stop the old publisher before reusing refs. See [operations](docs/operations.md#retiring-a-workstream-and-rollback)
+for rollback, publisher handoff and the `anonymous_reads` implications.
+
+## Record a repository move
+
+After a GitHub transfer or rename, an instance operator can run
+`metronome --request-id transfer-example repo rename acme/app beta/newapp` (`--json` is available).
+The operator-only HTTP equivalent is `POST /v1/repos/rename` with `{"from":"acme/app","to":"beta/newapp"}`;
+MCP, run tokens and board sessions cannot rename repositories. The `repo_renamed` event preserves
+tracked item/PR identity and canonicalizes stale old-name facts. It is **forward-only**: older
+binaries fail replay. **Back up before a rename**; rollback restores the pre-rename backup and
+loses subsequent events. Operators must update connector allowlists, owner/App installation,
+forks, team routes and loop/runner settings themselves. Forward chains are supported; reverse
+renames are unsupported because old names stay reserved aliases. The publisher may repeat one
+PR-link comment per linked issue or redo assign/status work once. Follow the
+[seven-step transfer runbook](docs/operations.md#repository-transfer-or-rename) before resuming dispatch.

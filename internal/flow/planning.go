@@ -11,16 +11,17 @@ import (
 )
 
 type PlanHistory struct {
-	Baseline       []BaselineSlice  `json:"baseline,omitempty"`
-	Decisions      []DecisionAnswer `json:"decisions,omitempty"`
-	Changes        []DecisionChange `json:"changes,omitempty"`
-	Affected       []int            `json:"affected,omitempty"`
-	AmendReason    string           `json:"amend_reason,omitempty"`
-	Handoff        *HistoryHandoff  `json:"handoff"`
-	SendBackReason string           `json:"send_back_reason,omitempty"`
-	Reason         string           `json:"reason"`
-	PreviousRun    string           `json:"previous_run"`
-	Asks           []HistoryAsk     `json:"asks"`
+	Baseline            []BaselineSlice  `json:"baseline,omitempty"`
+	Decisions           []DecisionAnswer `json:"decisions,omitempty"`
+	Changes             []DecisionChange `json:"changes,omitempty"`
+	Affected            []int            `json:"affected,omitempty"`
+	AmendReason         string           `json:"amend_reason,omitempty"`
+	Handoff             *HistoryHandoff  `json:"handoff"`
+	SendBackReason      string           `json:"send_back_reason,omitempty"`
+	SendBackReasonStale bool             `json:"send_back_reason_stale,omitempty"`
+	Reason              string           `json:"reason"`
+	PreviousRun         string           `json:"previous_run"`
+	Asks                []HistoryAsk     `json:"asks"`
 }
 
 func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
@@ -31,7 +32,7 @@ func (s *State) PlanHistoryOf(runID string) (PlanHistory, bool) {
 }
 
 func (s *State) planHistory(it *Item) PlanHistory {
-	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}, SendBackReason: it.SendBackReason, Handoff: s.historyHandoff(it)}
+	h := PlanHistory{Reason: it.PlanResume, PreviousRun: it.LastPlanRunID, Asks: []HistoryAsk{}, SendBackReason: it.SendBackReason, SendBackReasonStale: it.SendBackReasonStale, Handoff: s.historyHandoff(it)}
 	h.Decisions = slices.Clone(it.Decisions)
 	if len(h.Decisions) == 0 {
 		h.Decisions = slices.Clone(it.withdrawnDecisions)
@@ -264,13 +265,14 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 		if it.Status == ItemReady {
 			d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
 			driverActor, auth, granted, selfClaim := d.actor, AuthFrom(ctx), d.runGrant.RunID != "", true
+			requestVerified := it.Assignment == nil && VerifiedAuth(ctx) != nil
 			if assignment := it.Assignment; assignment != nil {
 				driverActor, auth, granted, selfClaim = assignment.By, nil, false, false
 				if assignment.Issuer != "" && assignment.Subject != "" {
 					auth = &EventAuth{Issuer: assignment.Issuer, Subject: assignment.Subject}
 				}
 			}
-			if driver, ok := d.ownerDriver(it, driverActor, auth, granted, selfClaim); ok {
+			if driver, ok := d.ownerDriver(it, driverActor, auth, granted, selfClaim, requestVerified); ok {
 				d.changeOwner(it, driver, false, true)
 			}
 		}
@@ -311,6 +313,11 @@ func NormaliseRepos(repos []string) ([]string, error) {
 
 func (e *Engine) SetWorkstreamRepos(ctx context.Context, actor, requestID, workstream string, repos []string) (Result, error) {
 	return e.manage(ctx, actor, requestID, workstream, func(d *decider, _ *Workstream) error {
+		repos = slices.Clone(repos)
+		for i := range repos {
+			repos[i] = d.s.CanonicalRepo(repos[i])
+		}
+
 		ws := d.s.Workstreams[workstream]
 		if ws == nil {
 			return errUnknown("workstream", workstream)
@@ -332,6 +339,8 @@ func (e *Engine) ProposePlanForRun(ctx context.Context, actor, requestID, runID,
 
 func (e *Engine) ProposeRunPlan(ctx context.Context, actor, requestID, runID, itemID string, specs []SliceSpec, decisions []PlanDecision) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		specs = d.s.canonicalSpecs(specs)
+
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err

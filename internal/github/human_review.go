@@ -34,9 +34,9 @@ type HumanReviewEvaluation struct {
 	Err         error
 }
 
-func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, read *ActivityRead, now time.Time, canWrite func(string) (bool, error)) HumanReviewEvaluation {
+func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, read *ActivityRead, now time.Time, canWrite func(string) (bool, error), items ...flow.Item) HumanReviewEvaluation {
 	var result HumanReviewEvaluation
-	if snap == nil || snap.State != PROpen || sl.Status != flow.SliceInReview ||
+	if snap == nil || snap.State != PROpen || (sl.Status != flow.SliceInReview && sl.Status != flow.SliceApproved) ||
 		!sl.MatchesPR(snap.Repo, snap.Number) || snap.HeadSHA == "" || sl.PR.HeadSHA != snap.HeadSHA {
 		result.HumanReviewResult = reviewNotReady("PR head is not in review")
 		return result
@@ -71,6 +71,15 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 		}
 	}
 
+	if sl.Status == flow.SliceApproved {
+		result.Verdict, result.Notes, result.Skipped, result.Err = ReviewTrigger(sl, settings, read.Activity, snap, now, canWrite)
+		if result.Verdict != nil && result.Verdict.Event != "changes-requested" {
+			result.Verdict = nil
+		}
+		result.HumanReviewResult = reviewNotReady("PR head is already approved")
+		return result
+	}
+
 	if !read.captured && sl.TracksReviewCommands(snap.Repo, snap.Number) && sl.CommandTracking != nil &&
 		sl.CommandTracking.Repo == snap.Repo && sl.CommandTracking.Number == snap.Number {
 		var commands []flow.RecordedCommand
@@ -80,7 +89,7 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 		}
 	}
 	if err == nil {
-		result.Verdict, result.Notes, result.Skipped, err = reviewVerdict(sl, settings, merge, snap, read.Activity, now, canWrite)
+		result.Verdict, result.Notes, result.Skipped, err = reviewVerdict(sl, settings, merge, snap, read.Activity, now, canWrite, items...)
 	}
 	if err != nil {
 		result.Err = err
@@ -96,12 +105,24 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 	return result
 }
 
-func reviewVerdict(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, activity *Activity, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, []SkippedCommand, error) {
-	action, notes, skipped, err := ReviewTrigger(sl, settings, activity, snap, now, canWrite)
+func reviewVerdict(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, activity *Activity, now time.Time, canWrite func(string) (bool, error), items ...flow.Item) (*Action, []string, []SkippedCommand, error) {
+	owner := ""
+	if len(items) > 0 {
+		owner = items[0].Owner
+	}
+	action, notes, skipped, err := reviewTrigger(sl, settings, activity, snap, now, canWrite, owner)
 	if action != nil || err != nil {
 		return action, notes, skipped, err
 	}
-	actions, verdictNotes := reconcileInPhase(sl, snap, merge, settings, false, phaseVerdicts)
+	var item flow.Item
+	if len(items) > 0 {
+		item = items[0]
+	}
+	enrichReviewAuthors(snap, activity)
+	actions, verdictNotes := reconcileInPhase(sl, snap, merge, settings, false, phaseVerdicts, approvalPolicy{
+		item: item, merge: merge, review: settings, canWrite: canWrite,
+		requiredReviewReady: HumanReviewReadiness(settings, merge, snap, &ActivityRead{Activity: activity, stage: readFull}).Readiness == ReadinessReady,
+	})
 	notes = append(notes, verdictNotes...)
 	for _, verdict := range actions {
 		if verdict.Event == "approved" {
@@ -343,4 +364,19 @@ func HumanReviewReadiness(settings flow.ReviewSettings, merge flow.MergeSettings
 		return reviewNotReady("PR is not ready for review alone")
 	}
 	return HumanReviewResult{Readiness: ReadinessReady}
+}
+
+// Only head-matched activity can supply account type for snapshot verdicts.
+func enrichReviewAuthors(snap *Snapshot, activity *Activity) {
+	if activity == nil || activity.HeadSHA != snap.HeadSHA {
+		return
+	}
+	snap.Reviews = slices.Clone(snap.Reviews)
+	for i := range snap.Reviews {
+		for _, body := range activity.ReviewBodies {
+			if body.ID == snap.Reviews[i].ID && body.Author.Login == snap.Reviews[i].Author && body.CommitSHA == snap.Reviews[i].CommitSHA {
+				snap.Reviews[i].AuthorPerson, snap.Reviews[i].AuthorBot = body.Author.Person, body.Author.Bot
+			}
+		}
+	}
 }

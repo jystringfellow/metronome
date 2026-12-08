@@ -2,8 +2,12 @@ package flow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
+
+	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type WorkstreamDefaults struct {
@@ -15,33 +19,51 @@ type WorkstreamDefaults struct {
 }
 
 func (d WorkstreamDefaults) Canonical() (WorkstreamDefaults, error) {
-	review, err := d.Review.Merge(DefaultReviewSettings())
-	if err != nil {
-		return WorkstreamDefaults{}, err
+	issues := &validation.Issues{}
+	result := d.CanonicalWith(issues)
+	return result, issues.First()
+}
+
+func (d WorkstreamDefaults) CanonicalWith(issues *validation.Issues) WorkstreamDefaults {
+	before := issues.Count()
+	review := d.Review.MergeWith(DefaultReviewSettings(), issues, "review")
+	if issues.Stopped() {
+		return WorkstreamDefaults{}
 	}
-	merge, err := d.Merge.Merge(DefaultMergeSettings())
-	if err != nil {
-		return WorkstreamDefaults{}, err
+	merge := d.Merge.MergeWith(DefaultMergeSettings(), issues, "merge")
+	if issues.Stopped() {
+		return WorkstreamDefaults{}
 	}
-	limits, err := d.Limits.merge(StageLimits{})
-	if err != nil {
-		return WorkstreamDefaults{}, err
+	var limits StageLimits
+	if issues.All {
+		d.Limits.Check(issues)
+		limits = resolveSettings(limitFields, limits, d.Limits)
+	} else {
+		var err error
+		limits, err = d.Limits.merge(limits)
+		if issues.Add("limits", err) {
+			return WorkstreamDefaults{}
+		}
 	}
 	var release *ReleaseSettings
 	if d.Release != nil {
-		if err := d.Release.Validate(); err != nil {
-			return WorkstreamDefaults{}, err
+		if issues.Add("release.claim_tiers", d.Release.Validate()) {
+			return WorkstreamDefaults{}
 		}
 		copy := *d.Release
 		release = &copy
 	}
 	var gate *PlanGate
 	if d.PlanGate != nil {
-		if err := d.PlanGate.Validate(); err != nil {
-			return WorkstreamDefaults{}, err
+		d.PlanGate.Check(issues.Scope("plan_gate", ""))
+		if issues.Stopped() {
+			return WorkstreamDefaults{}
 		}
 		copy := *d.PlanGate
 		gate = &copy
+	}
+	if issues.Count() != before {
+		return WorkstreamDefaults{}
 	}
 	return WorkstreamDefaults{
 		Review:   selectSettings(reviewFields, d.Review, review),
@@ -49,7 +71,20 @@ func (d WorkstreamDefaults) Canonical() (WorkstreamDefaults, error) {
 		Release:  release,
 		PlanGate: gate,
 		Limits:   selectSettings(limitFields, d.Limits, limits),
-	}, nil
+	}
+}
+
+func (limits PartialLimits) Check(issues *validation.Issues) {
+	for _, field := range []struct {
+		name  string
+		value *int
+	}{
+		{"ready", limits.Ready}, {"plan", limits.Plan}, {"execute", limits.Execute}, {"review", limits.Review}, {"release", limits.Release},
+	} {
+		if field.value != nil && *field.value < 0 && issues.Add("limits."+field.name, fmt.Errorf("limits.%s must be nonnegative", field.name)) {
+			return
+		}
+	}
 }
 
 type settingDefaults struct {
@@ -138,6 +173,7 @@ var reviewFields = []settingField[PartialReviewSettings, ReviewSettings]{
 	scalarSetting("review.changes_requested", func(p *PartialReviewSettings) **bool { return &p.ChangesRequested }, func(s *ReviewSettings) *bool { return &s.ChangesRequested }),
 	scalarSetting("review.fix_command", func(p *PartialReviewSettings) **string { return &p.Command }, func(s *ReviewSettings) *string { return &s.Command }),
 	scalarSetting("review.quiet_period", func(p *PartialReviewSettings) **int { return &p.QuietSeconds }, func(s *ReviewSettings) *int { return &s.QuietSeconds }),
+	scalarSetting("review.hold_ask_after", func(p *PartialReviewSettings) **int { return &p.HoldAskAfterSeconds }, func(s *ReviewSettings) *int { return &s.HoldAskAfterSeconds }),
 	reviewTrustField(),
 	setting("review.trusted_bots", func(p *PartialReviewSettings) **[]string { return &p.TrustedBots }, func(s *ReviewSettings) *[]string { return &s.TrustedBots }, slices.Equal[[]string]),
 	setting("review.required_ai_reviewers", func(p *PartialReviewSettings) **[]string { return &p.RequiredAIReviewers }, func(s *ReviewSettings) *[]string { return &s.RequiredAIReviewers }, slices.Equal[[]string]),
@@ -147,6 +183,9 @@ var reviewFields = []settingField[PartialReviewSettings, ReviewSettings]{
 }
 
 var mergeFields = []settingField[PartialMergeSettings, MergeSettings]{
+	setting("merge.auto_tiers", func(p *PartialMergeSettings) **[]int { return &p.AutoTiers }, func(s *MergeSettings) *[]int { return &s.AutoTiers }, slices.Equal[[]int]),
+	setting("merge.approvers", func(p *PartialMergeSettings) **[]string { return &p.Approvers }, func(s *MergeSettings) *[]string { return &s.Approvers }, slices.Equal[[]string]),
+	scalarSetting("merge.auto_merge_delay", func(p *PartialMergeSettings) **string { return &p.AutoMergeDelay }, func(s *MergeSettings) *string { return &s.AutoMergeDelay }),
 	scalarSetting("merge.on_conflict", func(p *PartialMergeSettings) **string { return &p.OnConflict }, func(s *MergeSettings) *string { return &s.OnConflict }),
 	scalarSetting("merge.on_behind", func(p *PartialMergeSettings) **string { return &p.OnBehind }, func(s *MergeSettings) *string { return &s.OnBehind }),
 	scalarSetting("merge.on_red_after_approval", func(p *PartialMergeSettings) **string { return &p.OnRedAfterApproval }, func(s *MergeSettings) *string { return &s.OnRedAfterApproval }),
@@ -305,6 +344,19 @@ func (e *Engine) InheritWorkstreamSettings(ctx context.Context, actor, requestID
 			return err
 		}
 		d.emit(EvWorkstreamSettingsInherited, settingsInherited{Workstream: workstream, Fields: cleared})
+		d.cancelIneligibleAutoHolds(workstream, after.MergeSettings())
+		for _, field := range cleared {
+			if strings.HasPrefix(field, "review.") {
+				d.cancelWorkstreamAutoHolds(workstream, "review settings changed")
+				break
+			}
+		}
+		if ws.MergeSettings().LandOlderFirst && !after.MergeSettings().LandOlderFirst {
+			d.liftWorkstreamMergeHolds(workstream)
+		}
+		if after.ReviewSettings().HoldAskAfterSeconds == 0 {
+			d.closeWorkstreamReplyAsks(workstream)
+		}
 		if reviewAskSettingsChanged(ws.ReviewSettings(), after.ReviewSettings()) {
 			d.closeWorkstreamReviewAsks(workstream, "review settings changed")
 		}

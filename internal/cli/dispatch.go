@@ -291,10 +291,11 @@ func oneLine(text string) string {
 }
 
 type finishedRun struct {
-	id, reason                        string
-	err                               error
-	closed, leftOpen                  bool
-	stderr, remoteState, remoteReason string
+	id, reason                           string
+	err                                  error
+	closed, leftOpen                     bool
+	stoppedByServer, supersededCleanExit bool
+	stderr, remoteState, remoteReason    string
 }
 
 func failureMessages(reporter *supervise.Reporter, redact func(string) string, result finishedRun, failures, maxFailures int) (failing, stopped string) {
@@ -339,15 +340,21 @@ func (a app) dispatchRun(ctx context.Context, id string, runChild func(*app) (ru
 	a.requestID = ""
 	a.group = true
 	result, err := runChild(&a)
-	out.flush()
-	errOut.flush()
+	flushErr := errors.Join(out.flush(), errOut.flush())
+	if flushErr != nil {
+		err = errors.Join(err, flushErr)
+	}
+	if result.stoppedByServer && result.closedReason != "" {
+		return finishedRun{id: id, closed: true, reason: result.closedReason, err: err, stoppedByServer: result.wrapperErr == nil && flushErr == nil}
+	}
 	if result.leftOpen {
 		return finishedRun{id: id, leftOpen: true}
 	}
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeAttemptTimeout)
 	defer cancel()
 	var run flow.Run
-	if readErr := a.client.Get(read, "/v1/runs/"+id, &run); readErr != nil {
+	readErr := a.client.Get(read, "/v1/runs/"+id, &run)
+	if readErr != nil {
 		err = errors.Join(err, readErr)
 	}
 	reason := run.ClosedReason
@@ -355,7 +362,8 @@ func (a app) dispatchRun(ctx context.Context, id string, runChild func(*app) (ru
 		reason = "not known to be closed"
 	}
 	return finishedRun{id: id, reason: reason, err: err, closed: run.Closed || result.action != "",
-		stderr: result.stderr, remoteState: result.remoteState, remoteReason: result.remoteReason}
+		supersededCleanExit: result.childExitedZero && result.supersededClose && result.wrapperErr == nil && flushErr == nil && readErr == nil && run.ID == id && run.Closed,
+		stderr:              result.stderr, remoteState: result.remoteState, remoteReason: result.remoteReason}
 }
 
 func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, options runOptions, signals <-chan os.Signal, hooks *stageHooks) error {
@@ -454,6 +462,15 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		}
 		if !result.closed {
 			unconfirmed[result.id] = true
+		}
+		if !config.Remote && neutralServerCloseReason(result.reason) && (result.stoppedByServer || result.supersededCleanExit) {
+			message := fmt.Sprintf("run %s closed by the server (%s)", result.id, result.reason)
+			if result.stoppedByServer {
+				message += "; stopped its command"
+			}
+			claimHealth(message)
+			fmt.Fprintln(a.errOut, "metronome dispatch: "+message)
+			return
 		}
 		success := result.err == nil && (result.reason == flow.CloseSubmitted || result.reason == flow.CloseProposed || result.reason == flow.CloseFlagged || result.reason == flow.CloseReported)
 		if success {

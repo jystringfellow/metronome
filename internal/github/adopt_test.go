@@ -93,6 +93,29 @@ func TestParseAdoptablePR(t *testing.T) {
 	}
 }
 
+func TestParseAdoptablePRAuthor(t *testing.T) {
+	for _, test := range []struct {
+		field, author string
+		bot           bool
+	}{
+		{`,"author":{"login":"pat","is_bot":false}`, "pat", false},
+		{`,"author":{"login":"app/example-bot","is_bot":true}`, "app/example-bot", true},
+		{`,"author":{"login":"example-bot[bot]"}`, "example-bot[bot]", true},
+		{`,"author":{"login":"app/","is_bot":true}`, "app/", false},
+		{`,"author":null`, "", false},
+		{"", "", false},
+	} {
+		pr, err := ParsePR("acme/app", []byte(`{"number":12,"state":"OPEN","title":"Example","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"}`+test.field+`}`))
+		if err != nil || pr.Title != "Example" || pr.Author != test.author || pr.AuthorIsBot != test.bot {
+			t.Fatalf("%s: PR=%+v err=%v", test.field, pr, err)
+		}
+		req, err := AdoptionFor(pr)
+		if (err != nil) != (test.author == "") || req.Author != test.author {
+			t.Fatalf("adoption changed: %+v %v", req, err)
+		}
+	}
+}
+
 func TestIssueBacklogPRReferences(t *testing.T) {
 	issues := []Issue{{Number: 1, Title: "Export", Body: "PR: https://github.com/ACME/app/pull/12\nExport records.\n## Acceptance criteria\n- CSV\nPR: acme/app#13"}}
 	items, err := IssueBacklog("acme/app", "pat", issues, nil, "", map[int][]string{1: {"acme/app#12", "acme/app#14"}})
@@ -114,7 +137,7 @@ func TestLinkedPRsRejectIncompleteResponses(t *testing.T) {
 }
 
 func TestGHPRAndLabelledPRArguments(t *testing.T) {
-	view := []string{"pr", "view", "12", "--repo", "acme/app", "--json", prFields + ",baseRefOid,changedFiles,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"}
+	view := []string{"pr", "view", "12", "--repo", "acme/app", "--json", prFields + ",baseRefOid,baseRefName,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"}
 	list := []string{"pr", "list", "--repo", "acme/app", "--label", "adopt", "--state", "open", "--limit", "1000", "--json", "number,isCrossRepository,labels"}
 	gh, check := exchanges(t, []ghExchange{
 		{args: view, response: `{"number":12,"state":"OPEN","headRefOid":"abc","reviewDecision":"REVIEW_REQUIRED","headRefName":"feature-x","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"author":{"login":"pat"},"title":"Export"}`},
@@ -137,6 +160,31 @@ func TestGHPRAndLabelledPRArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
+}
+
+func TestPRReviewCoverage(t *testing.T) {
+	view := []string{"pr", "view", "12", "--repo", "acme/app", "--json", prFields + ",baseRefOid,baseRefName,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"}
+	for _, count := range []int{99, 100, 101} {
+		data := `{"number":12,"reviews":[` + strings.Repeat(`{},`, count-1) + `{}]}`
+		parsed, err := ParsePR("acme/app", []byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gh, check := exchanges(t, []ghExchange{{args: view, response: data}})
+		fetched, err := gh.PR(t.Context(), "acme/app", 12)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pr := range []*PullRequest{parsed, fetched} {
+			if pr.ReviewsIncomplete != (count >= 100) || len(pr.Reviews) != count {
+				t.Fatalf("%d reviews: incomplete=%v, count=%d", count, pr.ReviewsIncomplete, len(pr.Reviews))
+			}
+			if count >= 100 && (pr.ReviewsGap.Part != "snapshot.reviews" || pr.ReviewsGap.Read != count || pr.ReviewsGap.Total != -1) {
+				t.Fatal(pr.ReviewsGap)
+			}
+		}
+		check()
+	}
 }
 
 func TestAdoptionForRefusals(t *testing.T) {
@@ -181,5 +229,26 @@ func TestGHLinkedPRsPages(t *testing.T) {
 	check()
 	if _, err := ParseLinkedPRs([]byte(first)); err == nil {
 		t.Fatal("accepted missing second page")
+	}
+}
+
+func TestAdoptionForMissingAndInvalidHeadMetadata(t *testing.T) {
+	for _, metadata := range []string{
+		`"headRepository":null,"headRepositoryOwner":{"login":"example"}`,
+		`"headRepository":{"name":"app"},"headRepositoryOwner":null`,
+		`"headRepository":{},"headRepositoryOwner":{"login":"example"}`,
+		`"headRepository":{"name":"app"},"headRepositoryOwner":{}`,
+		`"headRepository":{"name":".."},"headRepositoryOwner":{"login":"example"}`,
+		`"headRepository":{"name":"app/extra"},"headRepositoryOwner":{"login":"example"}`,
+	} {
+		t.Run(metadata, func(t *testing.T) {
+			pr, err := ParsePR("acme/app", []byte(`{"number":12,"state":"OPEN","headRefOid":"abc","headRefName":"topic","author":{"login":"pat"},"title":"Example","isCrossRepository":true,`+metadata+`}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := AdoptionFor(pr); err == nil || !strings.Contains(err.Error(), "missing or invalid head repository") {
+				t.Fatal(pr, err)
+			}
+		})
 	}
 }

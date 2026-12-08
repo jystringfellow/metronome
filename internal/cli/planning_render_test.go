@@ -51,6 +51,14 @@ func TestPlanningBriefRendersSendBackReason(t *testing.T) {
 	if !strings.Contains(out.String(), "resume: sent_back (R1)\nsend-back reason (quoted data):\n> Split the export") {
 		t.Fatal(out.String())
 	}
+	brief.History.SendBackReasonStale = true
+	out.Reset()
+	if err := writePlanningText(&out, brief); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "source changed since send-back):\n> Split the export") {
+		t.Fatal(out.String())
+	}
 }
 
 func TestPlanningBriefRendersMissingDependencyReason(t *testing.T) {

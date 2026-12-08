@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/jystringfellow/metronome/internal/api"
@@ -19,8 +20,21 @@ import (
 func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 	ctx = flow.WithInstanceConfig(ctx)
 	var current []flow.WorkstreamView
-	if err := a.client.Get(ctx, "/v1/workstreams", &current); err != nil {
+	if err := a.client.Get(ctx, "/v1/workstreams?archived=true", &current); err != nil {
 		return err
+	}
+	archived := map[string]bool{}
+	for _, ws := range current {
+		archived[ws.Name] = ws.Archived
+	}
+	var conflicts []string
+	for _, ws := range cfg.Workstreams {
+		if archived[ws.Name] {
+			conflicts = append(conflicts, ws.Name)
+		}
+	}
+	if len(conflicts) > 0 {
+		return fmt.Errorf("instance file declares archived workstreams: %s", strings.Join(conflicts, ", "))
 	}
 	known := map[string]bool{}
 	for _, ws := range current {
@@ -36,7 +50,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 				if !errors.As(err, &status) || status.Code != http.StatusConflict {
 					return err
 				}
-				if err := a.client.Get(ctx, "/v1/workstreams", &current); err != nil {
+				if err := a.client.Get(ctx, "/v1/workstreams?archived=true", &current); err != nil {
 					return err
 				}
 				found := false
@@ -319,8 +333,10 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 	}
 	if poll := cfg.GitHubPoll; poll != nil {
 		skipped := &github.SkippedCommands{}
+		cache := &github.ReviewCache{}
+		droppedPRs := &github.DroppedPRTracker{}
 		add(supervise.Loop{Name: "github poll", Kind: "github_poll"}, poll.Schedule, func(ctx context.Context, local *app) error {
-			return local.pollOnce(ctx, local.reviewPoller(poll.AdoptRepos, poll.Budget(), skipped))
+			return local.pollOnce(ctx, local.reviewPoller(poll.AdoptRepos, poll.Budget(), skipped, poll.ClosedWindow(), droppedPRs, cache))
 		})
 	}
 	return loops

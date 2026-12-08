@@ -88,8 +88,25 @@ type reviewReadEntry struct {
 }
 
 type reviewReadStore struct {
-	mu      sync.Mutex
-	entries map[string]reviewReadEntry
+	mu       sync.Mutex
+	entries  map[string]reviewReadEntry
+	revision uint64
+}
+
+func (store *reviewReadStore) version() uint64 {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return store.revision
+}
+
+func incompleteParts(entry reviewReadEntry) []ReviewReadPart {
+	var parts []ReviewReadPart
+	for _, name := range reviewReadParts {
+		if part, ok := entry.parts[name]; ok && !part.Complete {
+			parts = append(parts, part)
+		}
+	}
+	return parts
 }
 
 func newReviewReadStore() *reviewReadStore {
@@ -100,6 +117,10 @@ func (store *reviewReadStore) apply(req ReviewReadRequest, gen reviewReadGen) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	entry := store.entries[req.SliceID]
+	var before []ReviewReadPart
+	if entry.gen.equal(gen) {
+		before = incompleteParts(entry)
+	}
 	if !entry.gen.equal(gen) {
 		entry = reviewReadEntry{gen: gen, parts: make(map[string]ReviewReadPart)}
 		store.entries[req.SliceID] = entry
@@ -109,10 +130,13 @@ func (store *reviewReadStore) apply(req ReviewReadRequest, gen reviewReadGen) {
 			entry.parts[part.Part] = part
 		}
 	}
+	if !slices.Equal(before, incompleteParts(entry)) {
+		store.revision++
+	}
 }
 
 func (store *reviewReadStore) view(sl *flow.Slice, item *flow.Item) (BoardReviewRead, bool) {
-	if sl.Status == flow.SliceMerged || item.Status == flow.ItemDone {
+	if sl.Status == flow.SliceMerged || sl.Status == flow.SliceDropped || item.Status == flow.ItemDone || item.Status == flow.ItemDropped {
 		return BoardReviewRead{}, false
 	}
 	store.mu.Lock()
@@ -137,11 +161,12 @@ func (s *server) reviewRead(_ *http.Request, _ call, req ReviewReadRequest) (flo
 	gen := reviewReadGen{repo: req.Repo, number: req.Number, headSHA: req.HeadSHA, headSeenAt: req.HeadSeenAt}
 	var err error
 	s.eng.View(func(st *flow.State) {
+		gen.repo = st.CanonicalRepo(req.Repo)
 		sl := st.Slices[req.SliceID]
 		switch {
 		case sl == nil:
 			err = &flow.Error{Code: flow.CodeNotFound, Message: "unknown slice " + req.SliceID}
-		case !gen.matches(sl.PR) || sl.Status == flow.SliceMerged || st.Items[sl.ItemID].Status == flow.ItemDone:
+		case !gen.matches(sl.PR) || sl.Status == flow.SliceMerged || sl.Status == flow.SliceDropped || st.Items[sl.ItemID].Status == flow.ItemDone || st.Items[sl.ItemID].Status == flow.ItemDropped:
 			err = &flow.Error{Code: flow.CodeConflict, Message: "review-read generation does not match the slice's current PR"}
 		default:
 			s.reviewReads.apply(req, gen)

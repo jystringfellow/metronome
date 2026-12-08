@@ -340,6 +340,12 @@ func TestStaleDecisions(t *testing.T) {
 				item.OwnerFromSource = true
 			}
 			delete(expectedState, "items")
+			for _, raw := range expectedState["flags"].(map[string]any) {
+				f := raw.(map[string]any)
+				f["criteria_revision"] = float64(0)
+				f["current_criteria_revision"] = float64(0)
+			}
+			expected.Items["I1"].RetiredCriteria = map[string]flow.RetiredCriteria{"I1.1": {Criteria: nil}}
 
 			prefix := legacy.Events[:seq]
 			if prefix[seq-1].Type != lastType {
@@ -371,7 +377,7 @@ func TestStaleDecisions(t *testing.T) {
 					t.Fatalf("%s replay differs from legacy state: %s", name, encode(state))
 				}
 				for id, want := range expected.Items {
-					if got := state.Items[id]; !reflect.DeepEqual(got, want) {
+					if got := state.Items[id]; !bytes.Equal(encode(got), encode(want)) {
 						t.Fatalf("%s replay item %s:\n got %+v\nwant %+v", name, id, got, want)
 					}
 				}
