@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -265,7 +266,7 @@ func TestSlackApprovalLostAcknowledgement(t *testing.T) {
 }
 
 func TestSlackApprovalReceiptValidationAndLatePost(t *testing.T) {
-	for _, change := range []string{"recipient only", "action only", "missing revision", "two revisions", "negative revision", "move metadata", "close metadata", "invalid recipient", "tier three", "negative tier", "tier only", "valid late post"} {
+	for _, change := range []string{"recipient only", "action only", "missing revision", "two revisions", "negative revision", "move metadata", "close metadata", "invalid recipient", "tier three", "negative tier", "tier only", "valid late post", "buttonless revision", "buttonless amend revision", "buttonless tier", "buttonless two revisions", "invalid posted ref", "invalid posted title", "posted control", "posted format", "posted edit"} {
 		t.Run(change, func(t *testing.T) {
 			h := slackPlanHarness(t, false)
 			var ask flow.SlackAsk
@@ -301,11 +302,37 @@ func TestSlackApprovalReceiptValidationAndLatePost(t *testing.T) {
 				m.Recipient = "invalid"
 			case "valid late post":
 				h.ok(h.eng.ApprovePlanDecisions(ctx(), "pat", "", "I1", nil, &ask.PlanRevision, nil))
+			case "buttonless revision", "buttonless amend revision", "buttonless tier", "buttonless two revisions":
+				m.Recipient, m.Action = "", ""
+				if change == "buttonless amend revision" {
+					m.PlanRevision, m.AmendRevision = 0, 1
+				}
+				if change == "buttonless tier" {
+					m.Tier = intp(0)
+				}
+				if change == "buttonless two revisions" {
+					m.AmendRevision = 1
+				}
+			case "invalid posted ref":
+				value := string([]byte{0xff})
+				m.PostedRef = &value
+			case "invalid posted title":
+				value := strings.Repeat("界", 161)
+				m.PostedTitle = &value
+			case "posted control":
+				value := "title\n"
+				m.PostedTitle = &value
+			case "posted format":
+				value := "title\u200b"
+				m.PostedTitle = &value
+			case "posted edit":
+				m.Op, m.Action, m.Recipient, m.PlanRevision = flow.SlackAskClose, "", "", 0
+				m.PostedRef = new(string)
 			}
 			before := h.eng.LastSeq()
 			stored, _ := h.store.Load(ctx())
 			_, err := h.eng.RecordSlackAskMessage(ctx(), m)
-			if change == "valid late post" {
+			if change == "valid late post" || change == "buttonless revision" || change == "buttonless amend revision" {
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -317,6 +344,12 @@ func TestSlackApprovalReceiptValidationAndLatePost(t *testing.T) {
 				before = replayed.LastSeq()
 				if _, err := replayed.ApproveSlackPlan(ctx(), m.Person, m.FlagID, m.OwnedSeq, askPrincipal); err == nil || replayed.LastSeq() != before {
 					t.Fatal("late receipt authorized closed work")
+				}
+				if change != "valid late post" {
+					disable := flow.SlackAskMessage{SlackAskSpan: m.SlackAskSpan, SlackAskCoordinates: m.SlackAskCoordinates, Op: flow.SlackAskDisable}
+					if _, err := replayed.RecordSlackAskMessage(ctx(), disable); err == nil || replayed.LastSeq() != before {
+						t.Fatal("buttonless receipt permitted disable")
+					}
 				}
 			} else {
 				after, _ := h.store.Load(ctx())

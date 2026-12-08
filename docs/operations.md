@@ -99,7 +99,11 @@ support disabling that span. Disable records carry no action metadata and follow
 validation, rather than producing the action-validation error themselves.
 Disabling Slack, removing buttons or replacing the executable does not make an existing log compatible.
 
-Back up before upgrading and before the first actionable receipt. Rehearse the new receipt and
+New ask post receipts also include presence-aware `posted_ref` and `posted_title`; eligible buttonless
+approval posts can carry a revision without action metadata. Older strict decoders reject these fields
+or revision-only combinations, so the forward-only boundary includes buttonless posts.
+
+Back up before upgrading and before the first new receipt. Rehearse the new receipt and
 rollback boundary on a disposable database copy using the actual older binary. To roll back,
 stop the upgraded service and all writers, restore a compatible backup from before the unsupported
 receipts, then start the older binary. This loses all writes after the backup. Verify readiness and board

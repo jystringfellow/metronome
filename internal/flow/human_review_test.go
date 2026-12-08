@@ -97,6 +97,13 @@ func TestHumanReviewAskLifecycle(t *testing.T) {
 			h.raiseReview(req)
 			assertReviewAskInvariant(t, h.eng, req)
 			ask := h.inbox("pat")[0]
+			var span flow.SlackAskSpan
+			for _, view := range h.eng.SlackAsks() {
+				if view.FlagID == ask.ID {
+					span = view.SlackAskSpan
+				}
+			}
+			h.ok(h.eng.RecordSlackAskMessage(ctx(), flow.SlackAskMessage{SlackAskSpan: span, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.1"}}))
 			result := h.ok(test.command(h, req))
 			var closed bool
 			for _, event := range result.Events {
@@ -115,6 +122,17 @@ func TestHumanReviewAskLifecycle(t *testing.T) {
 			}
 			if !closed || len(h.inbox("pat")) != 0 {
 				t.Fatal(result)
+			}
+			view, ok := h.eng.SlackAsk(span)
+			want := "Closed without answer"
+			switch test.name {
+			case "approval", "changes requested", "review rework":
+				want = "Closed: review submitted"
+			case "merged":
+				want = "Closed: PR merged"
+			}
+			if !ok || view.Op != flow.SlackAskClose || view.Resolution != want || (want != "Closed without answer" && view.Resolver != "") || view.ItemID != "I1" || view.SliceID != req.SliceID || view.Question == "" {
+				t.Fatalf("unexpected Slack close: %+v", view)
 			}
 			assertReviewAskInvariant(t, h.eng, req)
 		})

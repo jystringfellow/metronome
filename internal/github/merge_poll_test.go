@@ -777,6 +777,15 @@ func TestPollClosesMergeAskWhenPRStopsBeingReady(t *testing.T) {
 			source := fakeGitHub{key: snap}
 			poller := github.Poller{Client: client, Source: source, Merges: &fakeMerges{}, Reviews: settledReviews(snap)}
 			wantRecorded(t, pollMerge(t, poller), "merge-ready")
+			var span flow.SlackAskSpan
+			for _, view := range eng.SlackAsks() {
+				if view.Ask == flow.AskMerge {
+					span = view.SlackAskSpan
+				}
+			}
+			if _, err := eng.RecordSlackAskMessage(t.Context(), flow.SlackAskMessage{SlackAskSpan: span, Op: flow.SlackAskPost, SlackAskCoordinates: flow.SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.1"}}); err != nil {
+				t.Fatal(err)
+			}
 			if tc.edit == nil {
 				delete(source, key)
 			} else {
@@ -793,6 +802,17 @@ func TestPollClosesMergeAskWhenPRStopsBeingReady(t *testing.T) {
 					t.Fatalf("review change withdrew approval: status = %s, PR = %+v", sl.Status, sl.PR)
 				}
 			})
+			view, ok := eng.SlackAsk(span)
+			wantResolution := "Closed without answer"
+			switch tc.name {
+			case "closed":
+				wantResolution = "Closed: PR closed"
+			case "merged without recorded head":
+				wantResolution = "Closed: PR merged"
+			}
+			if !ok || view.Resolution != wantResolution || (wantResolution != "Closed without answer" && view.Resolver != "") {
+				t.Fatal(view)
+			}
 			wantRecorded(t, pollMerge(t, poller))
 		})
 	}
