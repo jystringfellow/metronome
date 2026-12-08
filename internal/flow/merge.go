@@ -350,6 +350,8 @@ func (e *Engine) WithdrawMergeAsk(ctx context.Context, actor, requestID, sliceID
 
 func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, link string, ready bool, reason, askID string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl := d.s.Slices[sliceID]
 		if sl == nil {
 			return errUnknown("slice", sliceID)
@@ -489,6 +491,8 @@ func (s MergeSettings) ApprovalKind(it Item, review ReviewSettings, approvers []
 // ClearConflictRework records a fix outside a run without asserting checks or review readiness.
 func (e *Engine) ClearConflictRework(ctx context.Context, actor, requestID, sliceID, repo string, number int, expectedHeadSHA, headSHA, by string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err

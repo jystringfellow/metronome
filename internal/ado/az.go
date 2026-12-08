@@ -20,7 +20,9 @@ import (
 
 type AZ struct {
 	artifactTimeout time.Duration
-	Run             func(ctx context.Context, args ...string) ([]byte, error)
+	// Run replaces the az subprocess. An *exec.ExitError's Stderr is classified, bounded, into an HTTP status
+	// like runAZ's; the error text is never returned.
+	Run func(ctx context.Context, args ...string) ([]byte, error)
 }
 
 type Target struct {
@@ -86,21 +88,34 @@ func (b *azStderr) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// Match HTTP diagnostics, never arbitrary exit codes or unrelated digit strings.
-var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+(403|429|forbidden|toomanyrequests|too many requests)\b|\b(403)\s*\(forbidden\)|\b(429)\s*\(too many requests\)`)
+var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+([45][0-9]{2}|bad request|unauthorized|forbidden|not found|proxy authentication required|toomanyrequests|too many requests)\b|\b([45][0-9]{2})\s*\((?:bad request|unauthorized|forbidden|not found|proxy authentication required|too many requests|internal server error|service unavailable)\)`)
 
 func classifyAZStatus(data []byte) int {
-	matches := azHTTPStatus.FindAllSubmatch(data, -1)
 	status := 0
-	for _, match := range matches {
-		for _, group := range match[1:] {
+	for _, indexes := range azHTTPStatus.FindAllSubmatchIndex(data, -1) {
+		if strings.HasSuffix(strings.ToLower(string(data[:indexes[0]])), "exit ") {
+			continue
+		}
+		for i := 2; i < len(indexes); i += 2 {
+			if indexes[i] < 0 {
+				continue
+			}
+			group := data[indexes[i]:indexes[i+1]]
 			if len(group) == 0 {
 				continue
 			}
 			code, _ := strconv.Atoi(string(group))
 			switch strings.ToLower(string(group)) {
+			case "bad request":
+				code = 400
+			case "unauthorized":
+				code = 401
 			case "forbidden":
 				code = 403
+			case "not found":
+				code = 404
+			case "proxy authentication required":
+				code = 407
 			case "toomanyrequests", "too many requests":
 				code = 429
 			}

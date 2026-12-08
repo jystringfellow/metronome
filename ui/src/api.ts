@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { boardChanges, type Stage } from './derive';
 import { emptyEvents, readEvents, type EventState } from './events';
-import { autoSignInSuppressed, boardPost, requestID, suppressAutoSignIn, verificationLink } from './session';
+import { autoSignInSuppressed, boardPost, requestID, suppressAutoSignIn, verificationLink,
+  clearSessionInstance, explicitlySignedOut, markSignedOut, markRestartRetry, readSessionInstance, restartRetryUsed,
+  storeSessionInstance, validSessionInstance, type SessionInstance } from './session';
 
 export { stages } from './derive';
 type Counts = Record<Lowercase<Stage>, number>;
@@ -92,7 +94,7 @@ export type Board = {
   limits?: { per_approver: number }; usage?: { per_approver: Record<string, number> };
 };
 
-export type Session = { session: true; actor: string; session_expires: string };
+export type Session = { session: true; actor: string; session_expires: string; instance_id?: string };
 export type PendingAction = {
   id: string; kind: 'answer' | 'plan_approve'; flag_id: string; item_id: string; addressee: string;
   status: string; stale_reason?: string; redacted?: boolean; plan_seq?: number; note?: string;
@@ -102,6 +104,7 @@ export type PendingAction = {
 type SignInReason = 'expired' | 'revoked' | 'signed-out';
 // BoardSignIn is how the Sign in button works; undefined means /v1/auth/config has not been read yet.
 export type BoardSignIn = 'device' | 'redirect';
+type ConfigResult = { ok: boolean; mode?: BoardSignIn; instanceID?: string; serverTime?: number };
 type SignInMode = { browserSessions: boolean; boardSignIn?: BoardSignIn; boardAutoSignIn: boolean };
 type Auth = { state: 'none' } | ({ state: 'anonymous' } & SignInMode) |
   ({ state: 'sign-in-required'; reason?: SignInReason } & SignInMode) |
@@ -110,14 +113,15 @@ type Snapshot = { board: Board; updated: Date; now: number; events: EventState; 
 type Controls = {
   refresh: (immediate?: boolean) => Promise<void>;
   resume: (next: Session | 'signed-out') => void;
-  requireSignIn: (reason?: SignInReason) => void;
+  requireSignIn: (reason?: SignInReason, restartEligible?: boolean) => void;
+  cancelRestart: () => void;
+  beginSignOut: () => void;
   checkSession: () => Promise<void>;
   ensureConfig: () => Promise<BoardSignIn | undefined>;
 };
 
 export function useBoard() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
-  // Detail resources have their own authorization and can change while the board stays unchanged.
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [error, setError] = useState('');
   const [auth, setAuth] = useState<Auth>({ state: 'none' });
@@ -135,7 +139,12 @@ export function useBoard() {
     let first = true;
     let signedOut = false;
     let configRead = false;
-    let configFlight: Promise<BoardSignIn | undefined> | undefined;
+    let configFlight: Promise<ConfigResult> | undefined;
+    let configForced = false;
+    let configGeneration = 0;
+    let configResult: ConfigResult = { ok: false };
+    let sessionInstance: SessionInstance | undefined;
+    let restartGeneration = 0;
     let browserSessions = false;
     let boardSignIn: BoardSignIn | undefined;
     let boardAutoSignIn = false;
@@ -147,49 +156,89 @@ export function useBoard() {
       cache: 'no-store', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15000)]),
     });
     const mode = () => ({ browserSessions, boardSignIn, boardAutoSignIn });
-    // readConfig reads /v1/auth/config once it succeeds. Concurrent callers share one request, and a failed
-    // read leaves the mode unknown so the next caller retries. It runs whether or not polling is paused.
-    function readConfig(): Promise<BoardSignIn | undefined> {
-      if (configRead) return Promise.resolve(boardSignIn);
-      configFlight ??= (async () => {
+    function readConfig(force = false): Promise<ConfigResult> {
+      if (configFlight && (!force || configForced)) return configFlight;
+      if (configRead && !force) return Promise.resolve(configResult);
+      const epoch = ++configGeneration;
+      configForced = force;
+      configFlight = (async () => {
         try {
           const config = await get('/v1/auth/config');
-          if (config.status !== 200) return undefined;
+          if (config.status !== 200) return { ok: false };
           const body = await config.json();
-          browserSessions = body?.browser_sessions === true;
-          boardSignIn = body?.board_sign_in === 'redirect' ? 'redirect' : browserSessions ? 'device' : undefined;
-          boardAutoSignIn = boardSignIn === 'redirect' && body?.board_auto_sign_in === true;
-          configRead = true;
-          if (!stop.signal.aborted) setAuth(prev => prev.state === 'anonymous' || prev.state === 'sign-in-required' ? { ...prev, ...mode() } : prev);
-          return boardSignIn;
+          const sessions = body?.browser_sessions === true;
+          const signIn = body?.board_sign_in === 'redirect' ? 'redirect' : sessions ? 'device' : undefined;
+          const serverTime = Date.parse(config.headers.get('Date') ?? '');
+          const result: ConfigResult = { ok: true, mode: signIn,
+            instanceID: typeof body?.instance_id === 'string' && body.instance_id.trim() ? body.instance_id : undefined,
+            serverTime: Number.isFinite(serverTime) ? serverTime : undefined };
+          if (epoch === configGeneration) {
+            browserSessions = sessions;
+            boardSignIn = signIn;
+            boardAutoSignIn = signIn === 'redirect' && body?.board_auto_sign_in === true;
+            configRead = true;
+            configResult = result;
+            if (!stop.signal.aborted) setAuth(prev => prev.state === 'anonymous' || prev.state === 'sign-in-required' ? { ...prev, ...mode() } : prev);
+          }
+          return result;
         } catch {
-          return undefined;
+          return { ok: false };
         } finally {
-          configFlight = undefined;
+          if (epoch === configGeneration) configFlight = undefined;
         }
       })();
       return configFlight;
     }
-    function requireSignIn(reason?: SignInReason) {
+    function cancelRestart() { restartGeneration++; }
+    function forgetSession() {
+      sessionInstance = undefined;
+      return clearSessionInstance();
+    }
+    function beginSignOut() {
+      signedOut = true;
+      markSignedOut();
+      forgetSession();
+      cancelRestart();
+    }
+    function requireSignIn(reason?: SignInReason, restartEligible = false) {
       if (stop.signal.aborted) return;
+      const record = sessionInstance;
+      const cleared = forgetSession();
+      if (paused && !session && reason !== 'signed-out') return;
+      const active = !!session;
+      cancelRestart();
       boardETag = undefined;
       generation++;
       paused = true;
       session = undefined;
       window.clearTimeout(expiry);
-      // Only the end of a session suppresses silent sign-in for the tab. A plain signed-out landing that reaches
-      // the sign-in-required view (reason undefined) leaves the flag alone, so a later load can still try. If the
-      // write does not stick, a later load's own write cannot stick either, and signInSilently then never posts.
       if (reason) suppressAutoSignIn();
       setAuth({ state: 'sign-in-required', ...mode(), reason });
-      void readConfig();
+      if (restartEligible && active && cleared && record) void recoverRestart(record);
+      else void readConfig();
     }
-    // signInSilently tries prompt=none sign-in once per page load. It writes the tab flag before posting and posts
-    // only when the flag reads back as set, so whatever happens next this tab never tries again and a tab that
-    // cannot store the flag never tries at all. It returns true only when the page is navigating away.
+    async function recoverRestart(record?: SessionInstance) {
+      const epoch = restartGeneration;
+      const stale = () => epoch !== restartGeneration || stop.signal.aborted || signedOut || explicitlySignedOut();
+      if (!record || stale() || (configRead && !boardAutoSignIn)) {
+        await readConfig();
+        return false;
+      }
+      const fresh = await readConfig(true);
+      if (stale() || !fresh.ok || !browserSessions || fresh.mode !== 'redirect' || !boardAutoSignIn ||
+        !fresh.instanceID || fresh.instanceID === record.id ||
+        record.expires <= (fresh.serverTime ?? Date.now() + skew) || restartRetryUsed(fresh.instanceID)) return false;
+      if (!suppressAutoSignIn() || !markRestartRetry(fresh.instanceID) || stale()) return false;
+      return silentStart(stale);
+    }
     async function signInSilently(stale: () => boolean) {
-      if (!browserSessions || boardSignIn !== 'redirect' || !boardAutoSignIn || signedOut || autoSignInSuppressed()) return false;
+      if (!browserSessions || boardSignIn !== 'redirect' || !boardAutoSignIn || signedOut ||
+        explicitlySignedOut() || autoSignInSuppressed() || stale()) return false;
       if (!suppressAutoSignIn()) return false;
+      return silentStart(stale);
+    }
+    async function silentStart(stale: () => boolean) {
+      if (stale()) return false;
       try {
         const response = await boardPost('/v1/session/start',
           JSON.stringify({ return_to: location.pathname + location.search, silent: true }), requestID(), stop.signal);
@@ -213,6 +262,10 @@ export function useBoard() {
       else if (Number.isFinite(remaining)) expiry = window.setTimeout(scheduleExpiry, Math.min(remaining, 2147483647));
     }
     function enterSession(identity: Session) {
+      forgetSession();
+      const record = { id: identity.instance_id, expires: Date.parse(identity.session_expires) };
+      if (validSessionInstance(record) && storeSessionInstance(record)) sessionInstance = record;
+      else suppressAutoSignIn();
       session = identity;
       whoamiUnauthorized = false;
       browserSessions = true;
@@ -221,6 +274,7 @@ export function useBoard() {
     }
     function resume(next: Session | 'signed-out') {
       if (stop.signal.aborted) return;
+      cancelRestart();
       boardETag = undefined;
       generation++;
       paused = false;
@@ -231,6 +285,7 @@ export function useBoard() {
       setError('');
       signedOut = next === 'signed-out';
       if (next === 'signed-out') {
+        beginSignOut();
         session = undefined;
         window.clearTimeout(expiry);
         suppressAutoSignIn();
@@ -245,7 +300,7 @@ export function useBoard() {
       try {
         const response = await get('/v1/whoami');
         const who = response.ok ? await response.json() : undefined;
-        if (epoch === generation && who?.session !== true) requireSignIn('revoked');
+        if (epoch === generation && who?.session !== true) requireSignIn('revoked', response.status === 401);
       } catch {
         if (epoch === generation) requireSignIn('revoked');
       }
@@ -261,7 +316,7 @@ export function useBoard() {
       const needsSignIn = (status: number) => {
         if (stale()) return true;
         if (status === 401 || (status === 403 && session)) {
-          requireSignIn(status === 403 ? 'revoked' : session ? 'expired' : undefined);
+          requireSignIn(status === 403 ? 'revoked' : session ? 'expired' : undefined, status === 401);
           return true;
         }
         return false;
@@ -282,15 +337,26 @@ export function useBoard() {
                 enterSession(who);
               }
               else {
+                forgetSession();
                 session = undefined;
                 window.clearTimeout(expiry);
                 setAuth(who.authenticated ? { state: 'signed-in', actor: who.actor } : { state: 'none' });
               }
             } else if (whoamiUnauthorized) {
-              await readConfig();
-              if (stale()) return;
-              if (session) return requireSignIn('expired');
-              if (await signInSilently(stale) || stale()) return;
+              if (session) return requireSignIn('expired', true);
+              const stored = readSessionInstance();
+              const cleared = forgetSession();
+              if (stored.present) {
+                suppressAutoSignIn();
+                setAuth({ state: 'sign-in-required', ...mode(), reason: 'expired' });
+                if (!cleared) await readConfig();
+                else if (await recoverRestart(stored.record)) return;
+                if (stale()) return;
+              } else {
+                await readConfig();
+                if (stale()) return;
+                if (await signInSilently(stale) || stale()) return;
+              }
             } else if (response.status === 403) {
               if (session) return requireSignIn('revoked');
               const retry = await get('/v1/whoami');
@@ -359,11 +425,13 @@ export function useBoard() {
       setHidden(document.hidden);
       void refresh();
     }
-    controls.current = { refresh, resume, requireSignIn, checkSession, ensureConfig: readConfig };
+    controls.current = { refresh, resume, requireSignIn, checkSession, cancelRestart, beginSignOut,
+      ensureConfig: async () => (await readConfig()).mode };
     const interval = window.setInterval(() => void refresh(), 5000);
     document.addEventListener('visibilitychange', onVisibility);
     void refresh();
     return () => {
+      cancelRestart();
       stop.abort();
       controls.current = null;
       window.clearTimeout(expiry);

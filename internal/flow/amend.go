@@ -56,6 +56,10 @@ func (it *Item) ActionPlanRevision() int64 {
 
 func (s *State) FlagView(flag *Flag) Flag {
 	view := *flag
+	if flag.DroppedPR != nil {
+		observation := *flag.DroppedPR
+		view.DroppedPR = &observation
+	}
 	if flag.Ask == AskMerge || flag.Ask == AskVerify {
 		if _, _, meta, err := s.criteriaTarget(flag.Subject); err == nil {
 			view.CurrentCriteriaRevision = meta.CriteriaRevision
@@ -214,7 +218,7 @@ func (s *State) amendAsks(it *Item) []*Flag {
 
 func (d *decider) closeAmendAsks(it *Item, why string) {
 	for _, flag := range d.s.amendAsks(it) {
-		if !d.closedFlags[flag.ID] {
+		if flag.DroppedPR == nil && !d.closedFlags[flag.ID] {
 			d.markClosed(flag.ID)
 			d.emit(EvFlagResolved, flagResolved{FlagID: flag.ID, Answer: why, Resolution: flagClosedWithoutAnswer})
 		}
@@ -272,6 +276,7 @@ func (d *decider) validateAmend(it *Item, patch []SliceSpec) error {
 }
 
 func (d *decider) proposeAmend(it *Item, patch []SliceSpec, decisions []PlanDecision, approver, source, runID string) error {
+	patch = d.s.canonicalSpecs(patch)
 	if len(decisions) != 0 {
 		return fail(CodeInvalid, "an amend cannot propose new decisions")
 	}

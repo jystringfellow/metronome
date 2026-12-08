@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"net/http"
 	"slices"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/buildinfo"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
@@ -55,6 +58,32 @@ func NewService(options ...AuthOptions) *Service {
 	s := &Service{reviewReads: newReviewReadStore()}
 	if len(options) != 0 {
 		s.auth = options[0]
+		s.auth.Config.InstanceID = ""
+		if s.auth.Authenticator != nil {
+			var id [16]byte
+			rand.Read(id[:])
+			s.auth.Config.InstanceID = hex.EncodeToString(id[:])
+		}
+		cfg := &s.auth.Config
+		if cfg.ClientID != "" {
+			if cfg.CLISignIn == "" {
+				cfg.CLISignIn = "device"
+				if cfg.CLICodeClientID != "" {
+					cfg.CLISignIn = "code"
+				}
+			}
+			if cfg.CLISignIn == "code" && cfg.CLICodeClientID == "" {
+				cfg.CLICodeClientID = cfg.ClientID
+			}
+		} else {
+			cfg.CLISignIn, cfg.CLICodeClientID = "", ""
+		}
+		if param, err := oidc.ResolveIDPHintParam(cfg.Issuer, cfg.IDPHint, cfg.IDPHintParam); err == nil {
+			cfg.IDPHintParam = param
+		} else {
+			cfg.IDPHint, cfg.IDPHintParam = "", ""
+		}
+
 		s.auth.Config.BrowserSessions = s.auth.Authenticator != nil && s.auth.BoardOrigin != ""
 		s.auth.Config.BoardSignIn, s.auth.Config.BoardAutoSignIn = "", false
 		if !s.auth.Config.BrowserSessions || s.auth.BoardClientID == "" {

@@ -43,6 +43,27 @@ func TestHealthVersion(t *testing.T) {
 	}
 }
 
+func TestHealthVersionAdvancesOnNoWorkRun(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := NewHealth(func() time.Time { return now }, nil)
+	loop := Loop{Name: "poll"}
+	reporter := &Reporter{health: health, name: loop.Name, generation: health.register(loop), ctx: t.Context(), now: health.now}
+	reporter.Succeeded("no new work")
+	version, before := health.SnapshotWithVersion()
+	now = now.Add(time.Second)
+	reporter.Succeeded("no new work")
+	got, after := health.SnapshotWithVersion()
+	if got != version+1 || !after.Loops[0].LastRunAt.Equal(now) || !after.Loops[0].LastSuccessAt.Equal(now) {
+		t.Fatalf("no-work run: version %d -> %d, report %+v", version, got, after)
+	}
+	if after.Loops[0].Summary != before.Loops[0].Summary || after.Loops[0].State != before.Loops[0].State {
+		t.Fatalf("no-work run changed status: before %+v, after %+v", before, after)
+	}
+	if health.Version() != got {
+		t.Fatal("unchanged read advanced health version")
+	}
+}
+
 func TestLoopHealthUnroutable(t *testing.T) {
 	health := NewHealth(nil, func(text string) string { return strings.ReplaceAll(text, "private", "[redacted]") })
 	if got := health.Sanitize("private\u2028a\u2029b mrt_R1_" + strings.Repeat("a", 43)); got != "[redacted] a b [redacted]" {

@@ -10,7 +10,7 @@ import { WorkstreamHealth } from './Health';
 import { EventRow, ItemDialog } from './ItemDialog';
 import { BoardLink, EmptyFinder, hasIdentity, Navigation, Rail, Star, type Open, type StreamCount } from './Rail';
 import { boardURL, useRoute, type Selection } from './route';
-import { boardPost, requestID, responseMessage, suppressAutoSignIn } from './session';
+import { boardPost, requestID, responseMessage } from './session';
 import { SignIn } from './SignIn';
 import { ProposalPanel } from './ProposalPanel';
 import { usePreferences } from './storage';
@@ -181,7 +181,7 @@ export function App() {
     if (signOutRequest.current) return;
     const controller = new AbortController();
     signOutRequest.current = controller;
-    suppressAutoSignIn();
+    controls.current?.beginSignOut();
     setSigningOut(true);
     setSignOutError('');
     try {
@@ -393,7 +393,7 @@ export function App() {
           {auth.state === 'anonymous' && <Chip size="small" data-auth="anonymous" label="Anonymous · read-only" />}
           {(auth.state === 'anonymous' || signedOut) && auth.browserSessions &&
             <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut}
-              mode={auth.boardSignIn} ensureConfig={() => controls.current?.ensureConfig() ?? Promise.resolve(undefined)} />}
+              start={() => controls.current?.cancelRestart()} mode={auth.boardSignIn} ensureConfig={() => controls.current?.ensureConfig() ?? Promise.resolve(undefined)} />}
           {route.proposal === undefined && !narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={!railHidden} onClick={() => setRailHidden(!railHidden)}>
             {railHidden ? 'Workstreams' : 'Hide rail'}
           </Button>}
@@ -412,7 +412,7 @@ export function App() {
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
         {route.proposal !== undefined && <ProposalPanel key={`${route.proposal}:${actor ?? ''}:${signingOut}`} id={route.proposal}
           actor={actor} active={!signingOut} refreshRevision={refreshRevision} refresh={() => { void controls.current?.refresh(true); }}
-          expired={() => controls.current?.requireSignIn('expired')} />}
+          expired={() => controls.current?.requireSignIn('expired', true)} />}
         {signedOut ? <Alert severity="warning" data-auth="sign-in-required">
           Sign-in required. {auth.browserSessions ? auth.reason === 'expired' ? 'Your board session expired.' :
             auth.reason === 'revoked' ? 'Your board session is no longer authorized.' : 'Sign in to continue.' :
@@ -539,7 +539,7 @@ export function App() {
       pending={(!board && !error) || (!!route.item && !candidate && !!board && (archiveRead?.key !== archiveKey || !!archiveRead.pending))}
       events={snapshot?.events.recent ?? []} actions={actor === undefined || signingOut || !candidate ? undefined : {
         actor, proposal: item && board?.proposals?.[item.id], refresh: () => { void controls.current?.refresh(true); },
-        expired: () => controls.current?.requireSignIn('expired'), checkSession: async () => { await controls.current?.checkSession(); },
+        expired: () => controls.current?.requireSignIn('expired', true), checkSession: async () => { await controls.current?.checkSession(); },
       }} />}
   </Navigation.Provider></ClockContext.Provider>;
 }

@@ -280,7 +280,6 @@ func TestBoardPageSlackPlanApprovalShowsAssumptions(t *testing.T) {
 	})
 }
 
-// Proposal details can change independently of the cached board representation.
 func TestBoardPageProposalConditionalPoll(t *testing.T) {
 	boardBrowserPath(t)
 	var responseMode atomic.Int64
@@ -290,7 +289,6 @@ func TestBoardPageProposalConditionalPoll(t *testing.T) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			// Authorize normally before substituting an independently changed detail response.
 			response := httptest.NewRecorder()
 			next.ServeHTTP(response, r)
 			for key, values := range response.Header() {
@@ -359,7 +357,6 @@ func TestBoardPageProposalConditionalPoll(t *testing.T) {
 	page.allowOptionalErrors(browserErrorEntry{"/v1/proposals/P1", http.StatusNotFound})
 	responseMode.Store(2)
 	page.eval(`window.detailPollReads = []; true`)
-	// Let the real five-second interval refresh the open proposal on another board 304.
 	checkPoll(http.StatusNotFound)
 	page.waitFor(`document.body.textContent.includes('Proposal is unavailable to this account.') &&
 		!document.body.textContent.includes('Private draft answer') && !document.body.textContent.includes('Status: declined') &&

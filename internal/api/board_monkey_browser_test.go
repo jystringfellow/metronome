@@ -146,8 +146,6 @@ type monkeyInjection struct {
 }
 
 func (entry *monkeyInjection) matchesStatus(status int) bool {
-	// A delayed board refresh can validate its cached snapshot instead of
-	// downloading it again. Failure injections still require their exact status.
 	return status == entry.status || (entry.route == monkeyBoardRoute &&
 		entry.status == http.StatusOK && entry.delay > 0 && status == http.StatusNotModified)
 }

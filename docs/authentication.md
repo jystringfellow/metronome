@@ -16,10 +16,59 @@ metronome --server https://metronome.example.com board
 metronome logout --server https://metronome.example.com
 ```
 
-On fresh sign-in, `login` prints the verification link and code, then tries to open the base link with
-`open` on macOS or `xdg-open` on Linux. The launcher does not receive Metronome credentials, and launch
-failures do not affect sign-in. If no browser opens, use the printed link and code. To skip the launch
-on a machine without a browser or to sign in from another device, run `metronome login --server URL --no-browser`.
+By default, existing `client_id`-only servers use device sign-in: `login` prints the
+verification link and code and tries to open the base link. With the instance-file setting
+`auth.cli_sign_in: "code"`, `login` opens the browser for authorization code + PKCE S256
+sign-in with no code to type. It binds only `127.0.0.1` on an ephemeral port and redirects to
+`http://127.0.0.1:<port>/callback`. It checks state, the optional issuer response parameter,
+and the ID token's nonce before confirming the API identity and storing credentials. The
+first valid-state callback receives a static page containing no codes or tokens; the listener
+closes before token exchange. Unrelated paths, non-GET requests and invalid state do not
+complete sign-in. Ctrl-C, cancellation and the five-minute timeout close the listener too.
+
+Code sign-in reuses `auth.client_id`, or set `auth.cli_code_client_id` to a separate public
+client (setting it without `cli_sign_in` also selects code). Register the code client with
+standard authorization code flow enabled, **PKCE S256 required**, no client secret, and
+loopback redirect URIs accepting **any port** on `127.0.0.1` with path `/callback`.
+Keep the **device authorization grant enabled on `auth.client_id`** for `--no-browser` and
+fallback, even when using a separate code client. Both clients need refresh enabled if desired.
+Effective code scopes must include `openid`; configured `offline_access` is preserved for CLI
+code requests, while board redirect requests omit it. Configure the selected API bearer
+(`cli_token`) with the service audience and actor claim. If using `id_token`, the code client's
+ID must match the service audience. The code client may equal `client_id` or `audience`, but
+must differ from the board client, whose tokens are excluded from API bearers.
+
+`/v1/auth/config` advertises `cli_sign_in` (`device` or `code`) and the effective
+`cli_code_client_id` for code flow. The board client remains private. Without `--no-browser`,
+fresh sign-in falls back to device flow with one reason line when an older server omits these
+fields, a current server selects device, the code client or usable authorization endpoint is
+missing, the listener cannot bind, or browser launch fails synchronously. This includes an
+unsupported OS, Linux without `DISPLAY`/`WAYLAND_DISPLAY`, a missing launcher/start failure,
+an unsafe authorization URL, or a failed browser opener. Launcher diagnostics are never printed,
+and a failed launch is not attempted again during device fallback. Other fallback cases can
+still open the device verification page. `--no-browser` selects device flow directly without
+a fallback notice or launch; use it on a machine without a browser or to sign in on another device.
+Successful cached refresh stays silent and does not launch a browser.
+
+The CLI uses `open` on macOS and `xdg-open` on Linux, strips credentials from the child
+environment and discards launcher output. Once the launcher starts, an asynchronous nonzero exit
+cannot trigger fallback: the CLI prints a secret-free waiting hint mentioning Ctrl-C and
+`--no-browser`, **without the authorization URL**, then waits for the callback, cancellation or
+timeout. Consent denial and ID-token verification errors end sign-in rather than falling back.
+
+Invalid server-advertised hint settings also trigger device fallback with a validation reason.
+The device page can still open because no authorization launch was attempted; unsafe authorization
+URLs suppress browser launch. A sign-in deadline reports that sign-in timed out.
+
+Optionally set instance-file `auth.idp_hint` to select an upstream identity provider for both
+CLI code sign-in and board redirect sign-in (interactive and silent). Issuer paths ending in
+`/realms/<realm>` (including `/auth/realms/<realm>`) default to `kc_idp_hint`. Other issuers
+require `auth.idp_hint_param`, such as `domain_hint`; Keycloak can also override the name.
+Hints must not be blank or contain controls. A parameter without a hint, an invalid query parameter
+name, or an OAuth-owned name (`response_type`, `response_mode`, `client_id`, `redirect_uri`, `scope`,
+`state`, `nonce`, `code_challenge`, `code_challenge_method`, `prompt`, `code_verifier`, `client_secret`,
+`request`, `request_uri`, `id_token_hint`, `login_hint`, `claims`) is rejected. With no hint, nothing is sent. Configured hints and their resolved parameter name
+are public in `/v1/auth/config`; do not put secrets in them.
 
 An optional actor domain strips a matching `@domain` suffix (case-insensitive), refusing other domains.
 With `auth.require_email_verified: true`, the verified JWT must contain the literal JSON boolean
@@ -31,7 +80,11 @@ check Slack's own confirmation field. An auth-off instance cannot send notices o
 
 Actor storage and authorization matching are exact, including case. OIDC mapping lowercases ASCII
 `A`–`Z` in bare email-shaped actor claims before optional domain stripping, including claims such as
-`preferred_username`. Non-email usernames retain their case. Azure Boards and Notion intake apply
+`preferred_username`. Bare email-shaped selected actor claims must be unique without regard to
+ASCII case. On a provider with case-sensitive usernames, choosing an email-shaped
+`preferred_username` could otherwise merge two distinct accounts into one actor. Select a claim
+whose uniqueness satisfies this requirement. Non-email usernames retain their case. Azure Boards
+and Notion intake apply
 the same normalization to provider-derived bare email owners (for Azure Boards, `uniqueName` or its
 `displayName` fallback; for Notion, `--owner-property`). Non-ASCII
 characters are preserved, and non-email identities and explicit `--owner` values pass through unchanged.
@@ -45,17 +98,28 @@ Raw mixed-case actors still fail Slack validation as `invalid-actor`.
 Existing mixed-case items have no blanket migration. For Azure Boards and Notion, authorized intake
 updates changed explicit source owners on listed open items (Ready, Shelved, Planning, Executing,
 AwaitingRelease and Releasing), moving the approver and eligible open asks addressed to the old owner.
-After a manual or driver transfer, a report equal to the normalized last source owner updates only
-`SourceOwner`; it preserves the transferred owner, approver and asks. A genuinely different source
+After a manual or driver transfer, while the owner differs from the exact current source spelling,
+a report equal to the normalized last source owner updates only `SourceOwner`; it preserves the
+transferred owner, ownership flags, approver and asks. A genuinely different source
 owner still wins. Incoming still-defaulted reports and unlisted items do not migrate ownership;
 unauthorized intake keeps the existing owner. Replay does not rewrite old logs. A lowercase caller who
 does not exactly match a stored mixed-case owner cannot transfer it based on case similarity: an instance operator must run
 `metronome owner ITEM WHO`, or authorized intake must report the changed explicit source owner.
 
+If an operator transfers an item back to the exact current mixed-case `SourceOwner` spelling
+before intake normalizes it, `SetOwner` retains that exact input. The next authorized lowercase
+source report uses `item_owner_changed`: it updates `Owner`, `SourceOwner`, the old-owner approver
+and eligible open asks, restores `OwnerFromSource=true`, and preserves `OwnerDriven`. After a manual
+transfer with `OwnerDriven=false`, this allows a later eligible `owner_on_claim: driver` transfer;
+a prior driver transfer remains consumed. A different explicit spelling is preserved. Once
+`SourceOwner` is already lowercase, a later manual transfer to the old mixed-case spelling is left
+alone by an unchanged source report. This boundary uses the current `SourceOwner`, not its history.
+
 This mapping change can break exact matches to existing mixed-case configured owners, operators,
 members, collaborators, approvers and `run_as`. Align those identities with the lowercase mapped actor
-through supported configuration and management commands; they are not automatically rewritten. With
-authentication off, `METRONOME_ACTOR` and `--as` remain exact and must use the intended lowercase
+through supported configuration and management commands; they are not automatically rewritten.
+When `run_as` represents a signed-in identity, it must exactly match the lowercased sign-in after
+optional `actor_domain` stripping. With authentication off, `METRONOME_ACTOR` and `--as` remain exact and must use the intended lowercase
 spelling for normalized owners. See [upgrade guidance](operations.md#email-owner-and-oidc-upgrade).
 
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.
@@ -90,13 +154,14 @@ result data. Actor, issuer and subject remain visible to readers of the feed. Se
 [proposal audit visibility](proposals.md#audit-events) for where confirmed answers can still appear.
 
 The CLI stores tokens per server in `metronome/credentials` under the user's configuration directory,
-with mode 0600. It refreshes them near expiry; if refresh fails, run `login` again. `logout` deletes the
-local cache but does not revoke tokens at the provider. For CI, supply a bearer in `METRONOME_TOKEN`
+with mode 0600. Login silently refreshes with the cached client ID while it still matches either
+configured CLI client, even after device fallback or when selecting `--no-browser`. Other CLI commands
+refresh near expiry; if refresh fails, run `login` again. `logout` deletes the local cache but does not revoke tokens at the provider. For CI, supply a bearer in `METRONOME_TOKEN`
 instead; it takes precedence over the cache. Use HTTPS (HTTP is only accepted on loopback).
 
 Behind an ingress that already signs users in, let bearer requests through to Metronome unchanged, or
 exclude the relevant API paths from the proxy's browser redirect. Allow `/v1/auth/config` through for
-device sign-in. Metronome validates bearers itself and does not trust proxy identity headers or proxy cookies.
+CLI and board sign-in. Metronome validates bearers itself and does not trust proxy identity headers or proxy cookies.
 
 ## Board sign-in
 
@@ -104,8 +169,8 @@ Set `auth.board_origin` to the board's exact public origin (for example `https:/
 with a lowercase host, no trailing slash, and no explicit default port) and configure the OIDC
 `client_id` for device sign-in. With no board origin, the session endpoints are unavailable and the board's
 existing read authentication is unchanged.
-After an unauthenticated `GET /v1/whoami` (`401`), the board reads `GET /v1/auth/config` once per page and
-offers **Sign in** only if `browser_sessions` is true. That field is true only when OIDC auth is on
+After an unauthenticated `GET /v1/whoami` (`401`), the board reads `GET /v1/auth/config` (normally once
+per page, with a fresh read for restart recovery) and offers **Sign in** only if `browser_sessions` is true. That field is true only when OIDC auth is on
 and `board_origin` is set; `/v1/auth/config` is unavailable when auth is off. With auth off or a proxy
 bearer, the board stays read-only and uses local Me for Mine.
 
@@ -227,12 +292,40 @@ With `board_auto_sign_in: true`, opening the board signed out tries a silent sig
 session is live and the person is an operator or workstream owner, the board signs in without a click;
 otherwise it quietly shows the read-only board (or the sign-in-required view when anonymous reads are off)
 with a Sign in button. Each browser tab remembers in `sessionStorage` that it tried, and also that its user
-signed out or that its session expired or was revoked, so that tab does not try again, even after a
-reload. A new tab starts fresh. If the browser refuses `sessionStorage`, on a read or a write, the tab
-never tries. The tab notes an expiry or revocation only when an open board page notices it: a tab that was
-closed or discarded and is reopened or reloaded after its session expired has no note, so it tries once and,
-while the issuer session lasts, signs in again. If the browser blocks the navigation of a silent attempt, the
-board stays without sign-in controls until the page is reloaded; the reload does not try again.
+signed out or that its session expired or was revoked. Nothing clears these suppression markers, including
+manual sign-in; a new tab starts fresh. Explicit Sign out permanently prevents silent sign-in in that tab.
+This suppression applies only to the current tab: another tab that shares the session cookie and was
+hidden when Sign out occurred can sign in silently again after a server restart.
+If storage reads or writes fail, silent sign-in is refused.
+
+There is one bounded exception for a server restart or standby takeover. With authentication enabled,
+`GET /v1/auth/config` publishes a random, non-secret, 128-bit `instance_id` generated for each API Service.
+It stays stable through startup into readiness. Board-session `GET /v1/whoami` includes the same ID;
+bearer and auth-off identities omit it, and device session polling is unchanged. A tab entering a board
+session records its whoami ID and `session_expires` together in `metronome.session_instance`, without an
+extra config read. Missing or invalid identity metadata invalidates earlier evidence.
+
+On a server `401`, an open session (or a tab reloaded before polling) consumes that record and re-fetches
+config with a new read, sharing only another pending recovery read rather than an ordinary read already
+in flight. Only an unexpired record and a successful fresh response with a different nonempty instance ID
+permit a silent retry, with redirect mode and auto sign-in still enabled and no explicit sign-out.
+Expiry is compared with the fresh server Date, falling back to the client's known server clock offset.
+The tab writes and reads back both its suppression flag and a permanent
+`metronome.auto_sign_in_retry:<id>` marker before posting; each instance can be retried at most once,
+including when replicas flap. Missing evidence, malformed storage, storage refusal or config failure
+refuses recovery. The board briefly shows Sign-in required while checking, before a successful silent
+redirect. Manual Sign in remains available and cancels the check; Sign out cancels it before its request.
+A failed attempt leaves Sign in available and cannot loop across reloads.
+
+A changed ID indicates a process change only: it cannot distinguish a restart from unobserved revocation.
+The callback still verifies tokens, expiry and current operator/workstream-owner eligibility before granting
+access. An actor revoked before a restart may cause one attempt, but cannot acquire a session through it.
+Same-instance expiry or revocation, local expiry timers, `403` and ambiguous session-check failures consume
+the evidence without recovery; a later restart or reload does not revive it. A discarded tab carrying a
+recorded expired session also refuses recovery. Historical tabs without recorded session evidence retain
+the initial-attempt behavior if they have no suppression flag. This does not provide durable sessions,
+global logout or issuer logout. If the browser blocks a silent attempt's navigation, reload restores the
+controls without another attempt.
 
 With `cli_token: id_token`, a board session ends when the ID token expires, so an issuer with short-lived
 ID tokens gives short board sessions.

@@ -275,7 +275,6 @@ func TestBoardCacheVisibleReviewReadUpdates(t *testing.T) {
 			t.Fatal("review-read wrote an event")
 		}
 	}
-	// In-memory notes disappear on a fresh service even at the same log position.
 	svc = api.NewService()
 	svc.Ready(eng, nil)
 	replaced := get(tag)

@@ -332,7 +332,14 @@ func TestDropSliceOtherLifecycleStates(t *testing.T) {
 			if h.slice("I1.1").Status != status {
 				t.Fatal(h.slice("I1.1"))
 			}
-			h.ok(h.eng.DropSlice(ctx(), "pat", "", "I1.1", ""))
+			result := h.ok(h.eng.DropSlice(ctx(), "pat", "", "I1.1", ""))
+			if status == flow.SliceSubmitted {
+				if !reflect.DeepEqual(result.Notes, []string{flow.SubmittedWithoutPRWarning("I1.1", "topic")}) {
+					t.Fatal(result)
+				}
+			} else if status != flow.SlicePROpen && len(result.Notes) != 0 {
+				t.Fatal("non-submitted slice returned a branch warning", result)
+			}
 			sl := h.slice("I1.1")
 			if sl.Status != flow.SliceDropped || sl.HoldsExecute || sl.HoldsReview || sl.Front || !sl.StalledAt.IsZero() || sl.Resume != "" || sl.DroppedReason != "" {
 				t.Fatal(sl)
@@ -568,6 +575,276 @@ func TestDropSliceRetainedPRResultAndMergeObservation(t *testing.T) {
 	}
 }
 
+func TestDropSliceSubmittedWithoutPR(t *testing.T) {
+	if warning := flow.SubmittedWithoutPRWarning("I1.1", ""); warning != "" {
+		t.Fatal(warning)
+	}
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.claim("runner")
+	branch := "example/submitted"
+	h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, branch))
+	status := flow.SliceSubmitted
+	pre := flow.SliceDropPreconditions{ExpectedStatus: &status}
+	result := h.ok(h.eng.DropSliceExpected(ctx(), "pat", "drop-submitted", claim.SliceID, "Refile", pre))
+	if len(result.Notes) != 1 || !strings.Contains(result.Notes[0], claim.SliceID) || !strings.Contains(result.Notes[0], branch) || !strings.Contains(result.Notes[0], "any PR opened from it is not tracked") || !strings.Contains(result.Notes[0], "Inspect GitHub") {
+		t.Fatal(result)
+	}
+	if !strings.Contains(string(result.Events[0].Data), `"submitted_branch":"example/submitted"`) {
+		t.Fatal(result.Events)
+	}
+	h.eng = h.reload()
+	seq := h.eng.LastSeq()
+	retry := h.ok(h.eng.DropSliceExpected(ctx(), "pat", "drop-submitted", claim.SliceID, "Refile", pre))
+	if !retry.Duplicate || !reflect.DeepEqual(result.Events, retry.Events) || !reflect.DeepEqual(result.Notes, retry.Notes) || h.eng.LastSeq() != seq {
+		t.Fatal(retry)
+	}
+	_, err := h.eng.DropSliceExpected(ctx(), "pat", "drop-submitted", claim.SliceID, "Changed", pre)
+	wantCode(t, err, flow.CodeConflict)
+}
+
+func TestDropSliceSubmittedWithoutBranch(t *testing.T) {
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	claim := h.claim("runner")
+	// Historical submission events may omit the branch.
+	data, err := json.Marshal(map[string]string{"run_id": claim.RunID, "reason": flow.CloseSubmitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.store.Append(ctx(), []flow.Event{{ID: "fixture-submitted-without-branch", Type: flow.EvRunClosed, At: h.clock.Now(), Actor: "runner", Data: data}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.eng = h.reload()
+	if sl := h.slice(claim.SliceID); sl.Status != flow.SliceSubmitted || sl.Branch != "" || sl.PR != nil {
+		t.Fatal(sl)
+	}
+	result := h.ok(h.eng.DropSlice(ctx(), "pat", "drop-without-branch", claim.SliceID, "Refile"))
+	if len(result.Notes) != 0 || strings.Contains(string(result.Events[0].Data), `"submitted_branch"`) {
+		t.Fatal("missing branch must not produce a branch warning", result)
+	}
+	h.eng = h.reload()
+	seq := h.eng.LastSeq()
+	retry := h.ok(h.eng.DropSlice(ctx(), "pat", "drop-without-branch", claim.SliceID, "Refile"))
+	if !retry.Duplicate || len(retry.Notes) != 0 || !reflect.DeepEqual(result.Events, retry.Events) || h.eng.LastSeq() != seq {
+		t.Fatal(retry)
+	}
+}
+
+func observeDroppedPR(h *harness, sliceID string) string {
+	h.t.Helper()
+	result := h.ok(h.eng.Claim(ctx(), "runner", "", "runner", "", sliceID))
+	claim, ok := flow.ClaimFrom(result)
+	if !ok {
+		h.t.Fatal(result)
+	}
+	h.ok(h.eng.Submit(ctx(), "runner", "", claim.RunID, "example/dropped"))
+	req := flow.DroppedPRObservation{SliceID: sliceID, Repo: h.slice(sliceID).Repo, Number: 42}
+	h.ok(h.eng.PROpened(ctx(), "github", "", sliceID, req.Repo, req.Number, "sha-dropped"))
+	h.ok(h.eng.DropSlice(ctx(), "pat", "", sliceID, "Refile"))
+	h.ok(h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(req), req))
+	h.eng = h.reload()
+	var id string
+	h.eng.View(func(s *flow.State) {
+		for _, flag := range s.Flags {
+			if flag.DroppedPR != nil && *flag.DroppedPR == req {
+				id = flag.ID
+			}
+		}
+	})
+	if id == "" {
+		h.t.Fatal("missing dropped PR flag")
+	}
+	return id
+}
+
+func seedDroppedPRFlag(h *harness) string {
+	h.t.Helper()
+	const id = "F100"
+	_, err := h.store.Append(ctx(), []flow.Event{{ID: "fixture-dropped-pr", Type: flow.EvFlagRaised, At: h.clock.Now(), Actor: "github", Data: json.RawMessage(`{"flag_id":"F100","subject":{"kind":"item","id":"I1"},"ask":"decide","question":"Reconcile merged PR","owner":"pat","dropped_pr":{"slice_id":"I1.99","repo":"acme/app","number":42}}`)}})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) {
+		flag := s.Flags[id]
+		view := s.FlagView(flag)
+		want := flow.DroppedPRObservation{SliceID: "I1.99", Repo: "acme/app", Number: 42}
+		if view.DroppedPR == nil || *view.DroppedPR != want {
+			h.t.Fatal(view)
+		}
+		view.DroppedPR.Number++
+		if flag.DroppedPR.Number != 42 {
+			h.t.Fatal("flag view aliases state")
+		}
+	})
+	return id
+}
+
+func assertDroppedPRFlagOpen(h *harness, id string) {
+	h.t.Helper()
+	h.eng.View(func(s *flow.State) {
+		flag := s.Flags[id]
+		if flag == nil || flag.DroppedPR == nil || flag.Closed || flag.Answer != "" || flag.AnsweredBy != "" {
+			h.t.Fatal("dropped PR flag must await a person's answer", flag)
+		}
+	})
+}
+
+func resolveDroppedPRFlag(h *harness, id string) {
+	h.t.Helper()
+	h.ok(h.eng.ResolveFlag(ctx(), "pat", "", id, "Reconciled"))
+	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) {
+		flag := s.Flags[id]
+		if !flag.Closed || flag.Answer != "Reconciled" || flag.AnsweredBy != "pat" || !flag.AnsweredAt.Equal(h.clock.Now()) {
+			h.t.Fatal("person's answer did not survive replay", flag)
+		}
+	})
+}
+
+func TestDroppedPRReleaseHold(t *testing.T) {
+	for _, item := range []string{"", "I1"} {
+		h := newHarness(t, nil)
+		h.backlog(1)
+		h.approvedItemAt("I1", 2, 2)
+		flag := observeDroppedPR(h, "I1.2")
+		h.ok(h.eng.PRMerged(ctx(), "github", "", h.claimAndApprove(), ""))
+		req := flow.ReleaseClaimRequest{Runner: "runner", Item: item}
+		seq := h.eng.LastSeq()
+		_, err := h.eng.ClaimRelease(ctx(), "pat", "", req)
+		code := flow.CodeNoWork
+		if item != "" {
+			code = flow.CodeConflict
+		}
+		wantCode(t, err, code)
+		if h.eng.LastSeq() != seq || h.item("I1").ReleaseRunID != "" {
+			t.Fatal("refused release claim allocated a run or appended events")
+		}
+		assertDroppedPRFlagOpen(h, flag)
+		resolveDroppedPRFlag(h, flag)
+		claim, ok := flow.ReleaseClaimFrom(h.ok(h.eng.ClaimRelease(ctx(), "pat", "", req)))
+		if !ok || claim.ItemID != "I1" {
+			t.Fatal(claim)
+		}
+	}
+}
+
+func TestDroppedPRAmendHold(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		item string
+		code flow.ErrorCode
+	}{
+		{name: "anonymous", code: flow.CodeNoWork},
+		{name: "explicit", item: "I1", code: flow.CodeConflict},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.backlog(1)
+			h.ok(h.eng.StartPlan(ctx(), "planner", "", "", "I1"))
+			h.ok(h.eng.ProposePlanWithDecisions(ctx(), "planner", "", "I1", amendSpecs, exampleDecisions(), ""))
+			revision := h.item("I1").ProposalRevision
+			h.ok(h.eng.ApprovePlanDecisions(ctx(), "pat", "", "I1", nil, &revision, nil))
+			flag := observeDroppedPR(h, "I1.2")
+			decideAmend(h, "", 2, "JSON")
+			if it := h.item("I1"); it.Amend == nil || it.Amend.Phase != "queued" {
+				t.Fatal(it)
+			}
+			seq := h.eng.LastSeq()
+			_, err := h.eng.ClaimPlan(ctx(), "planner", "", "runner", "", test.item)
+			wantCode(t, err, test.code)
+			if h.eng.LastSeq() != seq || h.item("I1").PlanRunID != "" || h.item("I1").HoldsPlan {
+				t.Fatal("refused amend claim allocated a run, slot or appended events")
+			}
+			assertDroppedPRFlagOpen(h, flag)
+			resolveDroppedPRFlag(h, flag)
+			claim, _ := claimAmend(h, "planner", "", test.item)
+			if history := handoffRun(h, claim.RunID).PlanHistory; history.Reason != "amend" {
+				t.Fatal(history)
+			}
+		})
+	}
+}
+
+func TestDroppedPRSurvivesBulkClosure(t *testing.T) {
+	for _, action := range []string{"release", "park", "send-back"} {
+		t.Run(action, func(t *testing.T) {
+			var h *harness
+			var timedRun flow.PlanClaim
+			if action == "release" {
+				h = newHarness(t, nil)
+				h.readyRelease(2)
+				result := h.ok(h.eng.ClaimRelease(ctx(), "pat", "", flow.ReleaseClaimRequest{Runner: "runner", Item: "I1"}))
+				flag := seedDroppedPRFlag(h)
+				seq := h.eng.LastSeq()
+				_, err := h.eng.ResolveFlagAsOwner(amendToken(h, result), "pat", "", flag, "Reconciled", "pat")
+				wantCode(t, err, flow.CodeForbidden)
+				if h.eng.LastSeq() != seq {
+					t.Fatal("run token wrote events")
+				}
+			} else {
+				h = amendHarness(t, false, false)
+				decideAmend(h, "", 2, "JSON")
+				if action == "park" {
+					timedRun, _ = claimAmend(h, "planner", "", "I1")
+					h.ok(h.eng.FlagRun(ctx(), "planner", "", timedRun.RunID, flow.AskAnswer, "Which format?", "pat"))
+				}
+				seedDroppedPRFlag(h)
+			}
+			h.ok(h.eng.RaiseFlag(ctx(), "pat", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskDecide, "Ordinary ask", "pat"))
+			switch action {
+			case "release":
+				h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I1"))
+			case "park":
+				h.clock.advance(h.cfg.AskTimeout)
+				h.ok(h.eng.Tick(ctx()))
+				if it := h.item("I1"); it.HoldsPlan || it.Amend == nil || !it.Amend.Front {
+					t.Fatal(it)
+				}
+				h.ok(h.eng.Tick(ctx()))
+			case "send-back":
+				h.ok(h.eng.SendBackPlan(ctx(), "pat", "", "I1", "Refine plan"))
+			}
+			h.eng = h.reload()
+			it := h.item("I1")
+			switch action {
+			case "release":
+				if it.Status != flow.ItemDone || it.HoldsRelease || it.ReleaseRunID != "" {
+					t.Fatal(it)
+				}
+			case "park":
+				if it.Status != flow.ItemExecuting || it.HoldsPlan || it.PlanRunID != "" || it.Amend == nil || it.Amend.Phase != "queued" || !it.Amend.Front || !h.slice("I1.1").AmendHold {
+					t.Fatal(it)
+				}
+			case "send-back":
+				if it.Status != flow.ItemPlanning || it.Amend != nil || it.PlanRunID != "" || len(it.Slices) != 0 {
+					t.Fatal(it)
+				}
+			}
+			if timedRun.RunID != "" {
+				h.eng.View(func(s *flow.State) {
+					if !s.Runs[timedRun.RunID].Closed {
+						t.Fatal("amend run remains open")
+					}
+				})
+			}
+			assertDroppedPRFlagOpen(h, "F100")
+			h.eng.View(func(s *flow.State) {
+				for _, flag := range s.Flags {
+					if flag.DroppedPR == nil && !flag.Closed {
+						t.Fatal(flag)
+					}
+				}
+			})
+			resolveDroppedPRFlag(h, "F100")
+		})
+	}
+}
+
 func TestDroppedPRObservationRefusesActiveArchivedAndRunToken(t *testing.T) {
 	h := newHarness(t, nil)
 	h.workstream("example", flow.PartialLimits{})
@@ -628,8 +905,22 @@ func TestDroppedPRMergeCrossActorReplay(t *testing.T) {
 				t.Fatal("replay wrote events")
 			}
 			h.eng.View(func(s *flow.State) {
-				if observed := s.Slices[sl.ID].DroppedPRMerged; observed == nil || *observed != req {
+				observed := s.Slices[sl.ID].DroppedPRMerged
+				if observed == nil || *observed != req {
 					t.Fatal(observed)
+				}
+				for _, flag := range s.Flags {
+					if flag.DroppedPR == nil {
+						continue
+					}
+					if *flag.DroppedPR != req || flag.DroppedPR == observed {
+						t.Fatal("flag and slice observations must have independent storage", flag)
+					}
+					view := s.FlagView(flag)
+					view.DroppedPR.Number++
+					if *flag.DroppedPR != req || *observed != req {
+						t.Fatal("flag view mutated stored observation", flag, observed)
+					}
 				}
 			})
 			var view flow.Slice

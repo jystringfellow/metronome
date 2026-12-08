@@ -216,7 +216,6 @@ func (s *server) serveBoard(w http.ResponseWriter, r *http.Request, query boardQ
 	if auth := flow.VerifiedAuth(r.Context()); auth != nil {
 		reader = fmt.Sprintf("%q %q %q", auth.Issuer, auth.Subject, r.Header.Get(HeaderActor))
 	}
-	// Board payloads are reader-invariant for a query, but validators are reader-scoped.
 	tag := fmt.Sprintf(`"%x"`, sha256.Sum256(fmt.Appendf(nil, "%x %d %d %d %q %t %q %q %q %q %q %x", s.boardCache.incarnation, entry.version.seq, entry.version.health, entry.version.reviewReads, entry.tip, query.archived, query.workstream, query.group, query.label, encoding, reader, digest)))
 	var vary []string
 	seen := make(map[string]bool)

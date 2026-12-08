@@ -73,7 +73,6 @@ func TestBoardCacheHTTPVersions(t *testing.T) {
 	if changed.Code != 200 || changed.Header().Get("ETag") == tag || !bytes.Equal(initial.Body.Bytes(), changed.Body.Bytes()) {
 		t.Fatal("event did not invalidate")
 	}
-	// Registration and gaps change the loop-health representation without a log event.
 	loop := supervise.Loop{Name: "poll", Every: time.Minute, Round: func(ctx context.Context) error {
 		supervise.ReporterFrom(ctx).SetGaps([]supervise.LoopGap{{Target: "example", ExpiresAt: now.Add(time.Second)}})
 		return nil
@@ -88,7 +87,6 @@ func TestBoardCacheHTTPVersions(t *testing.T) {
 	if changed.Code != 200 {
 		t.Fatal("gap expiry did not invalidate")
 	}
-	// Repeated registration and unknown removals leave the observable report alone.
 	health.Register([]supervise.Loop{loop})
 	health.Unregister("unknown")
 	if get(changed.Header().Get("ETag")).Code != 304 {
@@ -252,8 +250,6 @@ func TestBoardConditionalHTTP(t *testing.T) {
 	}
 }
 
-// All slots can be flights: an overflow query must run without evicting or
-// waiting on an unrelated flight, and must not leave FIFO bookkeeping behind.
 func TestBoardCacheInFlightCapacity(t *testing.T) {
 	cache := newBoardCache()
 	version := boardVersion{seq: 1}

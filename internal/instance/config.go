@@ -370,8 +370,18 @@ func (p Publisher) BatchSize() int {
 
 type Poll struct {
 	Schedule
-	AdoptRepos       []string `json:"adopt_repos"`
-	ReviewPageBudget *int     `json:"review_page_budget"`
+	AdoptRepos            []string `json:"adopt_repos"`
+	ReviewPageBudget      *int     `json:"review_page_budget"`
+	DroppedPRClosedWindow *string  `json:"dropped_pr_closed_window"`
+}
+
+// ClosedWindow returns the validated closed retained-PR polling window.
+func (poll Poll) ClosedWindow() time.Duration {
+	if poll.DroppedPRClosedWindow == nil {
+		return github.DefaultDroppedPRClosedWindow
+	}
+	window, _ := time.ParseDuration(*poll.DroppedPRClosedWindow)
+	return window
 }
 
 func (poll Poll) Budget() int {
@@ -735,6 +745,14 @@ func (cfg Config) Check(data []byte, issues *validation.Issues) {
 		}
 	}
 	if cfg.GitHubPoll != nil {
+		if raw := cfg.GitHubPoll.DroppedPRClosedWindow; raw != nil {
+			window, err := time.ParseDuration(*raw)
+			if err != nil || window <= 0 || window%time.Second != 0 {
+				if issues.Add("github_poll.dropped_pr_closed_window", fmt.Errorf("github_poll: dropped_pr_closed_window must be a positive whole-second Go duration")) {
+					return
+				}
+			}
+		}
 		if cfg.GitHubPoll.Budget() < 1 {
 			if issues.Add("github_poll.review_page_budget", fmt.Errorf("github_poll: review_page_budget must be at least 1")) {
 				return

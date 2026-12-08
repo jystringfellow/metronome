@@ -263,26 +263,47 @@ closes the external PR nor permits further slice PR mutations or re-adoption of 
 CLI/API drop results (including exact retries) and MCP confirmation name the retained PR as recorded open,
 warn that it can still be merged, and qualify that the operation does not check live GitHub state.
 The external PR, labels, approval and comments are untouched; a person must close it if it should not ship.
+When a submitted slice has no recorded PR, CLI/API drop results (including exact retries) name its
+recorded branch and warn that any PR opened from it is not tracked. A person must inspect GitHub separately.
 The GitHub poller reads the exact retained repository/number, including for done or all-dropped items,
 without branch discovery, review, rework or check reconciliation. A confirmed merge raises one persistent
 item-scoped decide flag naming the item, slice and PR for its owner to reconcile shipped code and replacement
-work. Replay exposes the matching observation as `slice.dropped_pr_merged`; once recorded, polling
+work. This flag holds both automatic-selection and explicit-item Release claims and queued amendment
+claims until explicitly answered by a person; run tokens cannot resolve it. Release completion, amend
+parking, plan withdrawal and other bulk ask closure leave it open, even on terminal items.
+Replay exposes the observation as optional `flag.dropped_pr` metadata and the matching observation as
+`slice.dropped_pr_merged`; once recorded, polling
 stops reading that PR or posting merge observations, including after the flag is answered. Duplicate
 acknowledgements emit no poll note. Retries accept any currently authorized operator or configured poller,
 so changing the observer does not conflict. Repeated observations, restarts and retries do not recreate an answered flag. Missing/failed or
 mismatched reads and ownerless items produce diagnostics and retry later; open or closed-unmerged PRs
-produce no merge flag. The observation route requires an operator or configured GitHub poller and fences
+produce no merge flag. Closed-unmerged retained PRs use exponential back-off from 5 minutes, doubling
+to at most 24 hours, with the next read capped at the inactivity window end. Per-instance
+`github_poll.dropped_pr_closed_window` defaults to `168h` (7 days); standalone `metronome github poll`
+accepts `--dropped-pr-closed-window`, also defaulting to `168h`. Both accept positive whole-second Go
+durations. The baseline is the later of GitHub's closed and updated timestamps, clamped to observation
+time if in the future, or the first closed observation when timestamps are absent. Advancing timestamps
+restart the window and back-off; a reopen observed before retirement resets tracking. Only a successful
+still-closed read at or after the deadline retires the PR; lookup errors never retire it. This bound is
+process-local, not preserved across separate one-shot `metronome github poll` runs. A reopen and merge
+after retirement can be missed. Operators can raise the window or restart the poller to permit a fresh
+read; an already-stale closed PR can retire immediately again, so restart does not guarantee continued
+observation after retirement.
+The observation route requires an operator or configured GitHub poller and fences
 the current dropped slice and retained identity. The slice stays dropped; completion, dependencies and
 merge accounting are unchanged. Archived workstream write restrictions still apply.
 The retained PR is terminal for older-first merge ordering. Slice drops publish `slice_dropped` transitions;
 `dropped` transitions are reserved for items, so a partial drop does not release the item claim.
+The payload fields `slice_dropped.retained_pr`, `slice_dropped.submitted_branch` and `flag_raised.dropped_pr`
+are forward-only. Older payloads replay without these fields; older builds may ignore them and lose
+protective behaviour, so successful decoding does not establish safe downgrade compatibility.
 The default HTTP service exposes `POST /v1/slices/{id}/drop` with the same person authorization.
 Unauthenticated requests with sign-in configured require authentication; run tokens and marked browser
 board-action POSTs are refused. There is no browser drop action.
 Publishers acknowledge slice drops without changing external item status, claims, PR links or baseline;
 they also ignore slice-scoped `dropped` records in the same way.
 
-If every slice is dropped, the item becomes dropped: its open plan and release runs and asks close, its
+If every slice is dropped, the item becomes dropped: its open plan and release runs and ordinary asks close, its
 Plan and Release reservations are freed, and a waiting Release slot is filled only if one was freed.
 Item-level `After:` dependencies no longer wait on it. Otherwise only the remaining slices count toward
 approval and merge completion: release-required items enter Release when all remaining slices are approved
@@ -325,14 +346,168 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   ownership still applies. Later snapshots without an exclusion reconcile missing refs normally.
 - ADO profiles may declare allowed child types in `slice_types`; other connector kinds reject it.
   Entries follow work-item-type validation and are case-insensitively unique. This declaration prepares
-  mirroring only: source `slice_type` parameters and child writes remain disabled.
+  mirroring configuration: source `slice_type` parameters remain disabled. Standalone
+  `ado publish --slice-type` enables child writes as described below.
 - ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
   omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
-  clear them. Failed `az` calls classify HTTP 403/429 with fixed codes and bounded stderr capture without
-  exposing stdout, stderr or credentials in errors. Child-only State lookup uses the selected map as a full
-  replacement and falls back from `merged` to `done` only when `merged` is absent. Explicit empty mappings
-  disable writes. Parent State lookup is unchanged. These helpers do not enable child writes; live ADO
-  behavior remains Unverified.
+  clear them. The `az` process classifies explicit HTTP diagnostics from a bounded 64 KiB stderr prefix
+  and returns sanitized status without exposing failed stdout, stderr or credentials. Conflicting
+  statuses and arbitrary login text remain unclassified; live HTTP behavior remains **Unverified**. Child-only State lookup requires a typed map and
+  uses it as a full replacement and falls back from `merged` to `done` only when `merged` is absent.
+  Explicit empty mappings disable writes. Parent State lookup is unchanged; live ADO behavior remains Unverified.
+- Standalone ADO child publishing: `--slice-type TYPE` requires persisted state, a `--slice-lifecycle`
+  feed and exactly one of `--slice-since SEQ` (explicit zero allowed) or `--server-cutover`. Validate the
+  entire batch before any ADO call: positive generation/creation sequence, valid `I1.1` slice identity,
+  and positive server cutover in server mode. Only creation strictly after cutover mirrors; older slice
+  execution and PRs keep parent routing. `--max-children-per-item` is positive, defaults to 10 and counts
+  create attempts across pages by `METRONOME_PUBLISH_ROUND` (per invocation if unset). `--board-url`,
+  falling back to `METRONOME_BOARD_URL`, optionally adds a safe HTTP(S) board Hyperlink.
+  Children have a title capped at 255 UTF-16 code units, Hierarchy-Reverse parent and active generation tag
+  `metronome:slice:INSTANCE:SLICE_ID:gN`. Project-scoped `@project` WIQL looks up active and retired tags
+  before POST, with exact client-side matching. Active matches bind; retired matches suppress replay;
+  `ambiguous_marker` and `marker_elsewhere` forbid POST and candidate writes. An uncertain create stores
+  `create_ambiguous` and a pre-POST durable lookup-only fence; absent lookups never authorize another POST.
+  HTTP 403/429 hold creates (`create_forbidden`/`create_rate_limited`); definite rejection reports
+  `create_failed`. Invalid child State and missing child report `invalid_state` and `child_missing` without
+  parent fallback. Other retries report `lookup_failed`, `child_update_failed` or `retire_failed`.
+  Issues persist in health and loop summaries while other work continues. Child State uses per-type maps
+  with absent-only merged-to-done fallback; PRs belong only to children. Parent claims, assignments,
+  takeovers, claim release and parent-level States remain on parents. Child claim release writes State
+  only when mapped. `slice_updated` edits bound or pending titles; deferred creates coalesce States/PRs.
+  After config/departure housekeeping and before draining, current-page supersession cancels every matching
+  never-attempted create. Unbound superseded history and retired-marker execution do not report
+  `child_missing`; parent ownership effects still apply. Bound and ambiguous work drains normally before
+  current-page retirement runs in record order. Later-page supersession cannot cancel an earlier POST. It retires the child to
+  mapped dropped State and swaps to `metronome:slice-retired:INSTANCE:SLICE_ID:gN`, never deleting it.
+  Invisible uncertain creates remain lookup-only retirement work, independently of later generations.
+  Retirement preserves unrelated relations, including Development-panel PR ArtifactLinks; child PR
+  publication continues to add Hyperlinks.
+  ADO tags and children grow over time. Completed retirements, item done/drop and adopted-away departures
+  prune local work; a newly rejected retirement State remains a health issue after tag-only retirement.
+  Tracking, departure pruning and record filtering consistently use adoption sequence, not slice creation.
+  Departed records are acknowledged without fetching their parents, so unavailable departed items do not
+  block live work. Both direct and deferred retired-marker lookups preserve rejected-State evidence.
+  Deferred work drains previously acknowledged updates before current-page records apply chronologically;
+  bound retries retain all coalesced State/title/PR updates. Transient saturation diagnostics are removed
+  before retrying a drain so diagnostic headroom cannot prevent space-freeing progress. Changing/removing slice type or configuration clears local mirroring, leaving previous
+  remote children open with active markers; empty-input cleanup makes no ADO calls for that cleanup.
+  Legacy cleanup also removes isolated empty or null mirroring fields once, without ADO calls or
+  changes to parent bookkeeping and replay progress. Loop summaries preview up to three retained issues,
+  sharing a bounded, redacted text budget, with remaining issues and overflow counted separately.
+  Health tracks config (environment identity or slice type), refs, pending operations and issues. Pending,
+  ambiguous and retained issues share a 100-operation cap; at most 20 issues are retained, with overflow
+  counted and informational issues yielding space. Whole state, including Items/Completed/health and both
+  possible create outcomes, is checked against 240 KiB before external work. Parent ownership reservations
+  cover both the intermediate checkpoint with old completion keys and the final completed record,
+  comparing string sizes after JSON escaping. A retired-marker lookup clears stale lookup and missing-child
+  issues while preserving rejected-State evidence from a tag-only retirement. Saturation saves completed
+  progress and queue_full/state_budget within the 256 KiB limit and exits nonzero with cursor held. Drain
+  queues or prune multiple departed items before replay for non-destructive recovery; removing slice type
+  destructively discards mirroring on the blocked page. The single-sequence/irreducible active-set ceiling
+  remains 240 KiB. Predecessor links and stored source wiring are follow-ups. Live POST/WIQL and the narrow
+  acceptance/crash/checkpoint plus WIQL-indexing-lag residual remain **Unverified**; fixtures are not live
+  evidence. See [slice children](docs/intake.md#opt-in-slice-children).
+  Child-create preflight lazily reads project/type and required-field metadata once per invocation,
+  before an eligible POST. Missing types and discoverable required caller fields without defaults report
+  `create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. All `System.*`
+  fields are exempt from caller-required preflight checks; the server supplies them. Metadata cannot
+  prove all process rules; live POST, WIQL and metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
+  Titles are truncated to 255 UTF-16 code units without splitting a Unicode character. A definite 400 rejection of a
+  create, such as a title ADO still refuses, reports terminal `create_failed`, not `retry_exhausted`.
+  Supplementary characters count as two units; truncation keeps whole Unicode characters. The live ADO limit remains Unverified.
+
+  Definite create HTTP 4xx other than 401/403/407/408/429, marker conflicts (`marker_elsewhere`,
+  `ambiguous_marker`), and confirmed deleted children (`child_missing`) are terminal per-slice issues.
+  They remain in health and stderr notes and normally leave Pending/Ambiguous without idle retries.
+  An active item's uncertain POST with a marker conflict retains its lookup-only fence and
+  requests reconciliation.
+  While the item is active, a later explicit transition can look up a repaired marker. Incomplete
+  reads remain retryable; queued uncertain POSTs remain lookup-only and never authorize another POST.
+  Item-level `done`/`dropped` reconciles fences before pruning local tracking, retaining unresolved evidence.
+  Children require a matching per-type State map; without one only titles and links are updated.
+  Slice drops (`slice_dropped`, or historical `dropped` with a SliceID) never change parent State,
+  claim, assignment, takeover or publisher baseline, and never attach PR links. Pre-cutover drops
+  make no ADO calls when no other work is due and are durably acknowledged. Before draining,
+  current-page drops cancel queued uncreated children, including definitely-rejected 401/407/403/429
+  holds, and suppress creation for that generation in the batch. Uncertain POST fences remain
+  lookup-only. A later-page drop cannot undo an earlier successful POST. Bound or uncertain children still
+  reconcile and receive only child State updates: explicit per-type `slice_dropped` wins, otherwise
+  `dropped` applies; explicit empty disables the write. A drop retains the active marker and binding;
+  item-level completion remains separate. Exact-generation rejection evidence suppresses `child_missing`;
+  compacted ref-level scopes cannot prove rejection for another slice or generation.
+
+  Only uncertain POST fences consume a fixed allowance of five unsuccessful marker lookups,
+  with no minimum age or per-type limits. They remain lookup-only and never authorize another POST.
+  The POST reservation counts no lookup failure. Pages charge at most once per named publish round
+  (per invocation otherwise); supersession and payload changes preserve the remaining allowance.
+  Retirement fences have no exemption. A marker found on the final lookup binds before exhaustion.
+  Exhaustion leaves a durable `retry_exhausted` issue and may leave an invisible child open remotely.
+  Definite non-hold 4xx rejections of child reads, updates or retirements are isolated as
+  `child_update_failed` or `retire_failed` without further idle retries; confirmed 404 remains
+  `child_missing`. An isolated non-final update retains the child ID for later retirement or item
+  completion, while discarding the rejected title, State and PR payload without idle retries.
+  Metadata may establish an invalid State after an unclassified az exit; remaining title, link or
+  retirement-tag effects must still succeed. HTTP holds, 408 and 5xx failures stay queued.
+  Transient and unclassified failures otherwise retain their queued work.
+  Never-POSTed creates and pending PATCHes survive unclassified, transient, 5xx and incomplete-response
+  failures without exhausting. Their coalesced title, State, PR links and retirement intent stay queued.
+  A prolonged outage may cause `queue_full`, holding the cursor until recovery drains the queue.
+  Backoff and final give-up policy are deferred to I162.
+
+  Caps and held work do not increment failures.
+  HTTP 401/407
+  (`create_auth_required`), 403 (`create_forbidden`) and 429 (`create_rate_limited`) from any child
+  call hold the round losslessly: WIQL, marker batch reads, GET, PATCH, create POST, metadata, and
+  subsidiary State-validation reads. No fallback PATCH follows a credential hold. Holds persist through
+  named-round pages (one invocation without a round ID). Parent read/PATCH failures leave current-page
+  records unacknowledged while preserving checkpointed child progress.
+  Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
+  Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
+  from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
+  bounded 64 KiB stderr prefix and returns status only, never diagnostic text or failed stdout.
+  Conflicting statuses, bare process errors, startup errors and arbitrary login text remain unclassified.
+  An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
+  Synthetic fixtures supply HTTP statuses; live az HTTP-status reporting, POST and WIQL behavior
+  remain **Unverified**.
+
+  Item-level `done`/`dropped` prunes the item's Slices, Pending, Ambiguous, issues, attributable overflow,
+  parent bookkeeping and tracked ref when its terminal record is acknowledged, preserving other items.
+  Completion performs a marker lookup for each uncertain POST or lookup-only retirement fence,
+  even if the named-round drain was already marked complete. A found child receives final effects,
+  or its dropped State and retired marker for retirement. An unseen or otherwise unresolved outcome
+  leaves `completion_unresolved` evidence identifying its generation in health (or bounded issue overflow).
+  This evidence survives terminal pruning and clean rounds without retaining the terminal item's active
+  tracked ref. Automatic departure housekeeping therefore does not normally clear it; an operator
+  can clear it by changing or removing slice_type/config, which also discards active mirroring state.
+  A hold or transient lookup failure keeps completion pending until reconciliation succeeds.
+  Acknowledged completion performs no more idle lookups and never retries a create.
+  On item done, children named in DroppedSlices keep their dropped State rather than receiving done.
+  Transient, 5xx and unclassified terminal read/PATCH failures keep completion unacknowledged and parent
+  ownership retained. Only definite non-hold 4xx final-update rejections may be isolated and pruned.
+  Ordinary terminal diagnostics are removed; unrelated items' diagnostics and overflow remain intact.
+
+  A successful lookup or terminal outcome clears resolved read/PATCH holds. A rejected create's
+  credential/permission/rate-limit diagnostic persists through marker binding, child updates and clean
+  rounds until a later create succeeds, or retirement/completion/departure/config cleanup removes its generation.
+  This distinction also survives issue overflow compaction.
+
+  Pending drains once per `METRONOME_PUBLISH_ROUND` (per invocation when unset), in creation-sequence
+  then natural numeric slice order. A 401/403/407/429 hold lasts through the round's later pages; held ordinary
+  creates defer before WIQL/batch reads. Supersession cancellation still runs on every page.
+  Item done/dropped attempts known children's mapped terminal State and coalesced title/PR effects before
+  pruning. It creates no new children and leaves active markers intact. Definite non-hold 4xx update rejections
+  are isolated and do not survive acknowledgment as retry work. Transient failures and holds leave
+  completion unacknowledged, preserving known-child updates and parent ownership for a later round.
+  Completion checkpoints children in deterministic order one at a time before acknowledging the item
+  or releasing its parent; saturation preserves unfinished bindings and leaves completion unacknowledged. Idle children with no mapped terminal State or staged
+  effects need no reads. Known pending retirements retain their dropped-State and retired-marker behavior
+  during this final attempt; unbound retirement fences receive marker reconciliation.
+  Omitted health issues retain at most 256 compact generation identities, then at most 20 additional
+  ref/adoption/code scopes. Individual resolution and retirement remove attributed identities; departure
+  or whole-code resolution clears aggregate scopes while other items remain tracked. Attribution yields
+  byte space to durable work. Unattributed counts remain
+  conservative until their tracking envelope is cleaned up.
+
 - Item ownership on leaving Ready: each workstream defaults to `owner_on_claim: keep`. With `driver`, a
   planning claim uses the assigner, or the signed-in claimant if there is no assignment. `plan start`
   uses its caller. The transfer happens at most once, while the owner still comes from intake (including a
@@ -364,7 +539,11 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   pass through unchanged. Claim and takeover metadata retain their original identity. No intake domain
   stripping or global stored-actor normalization occurs. OIDC mapping applies the same bare-email
   ASCII normalization to the selected claim before optional domain stripping; non-email usernames
-  keep their case. Authorization and actor matching remain exact. A verified full-email claim,
+  keep their case. The shared helpers live in the stdlib-only `internal/identity` package. Bare
+  email-shaped selected actor claims must be unique without regard to ASCII case. A provider with
+  case-sensitive usernames could otherwise merge two accounts when using an email-shaped
+  `preferred_username`; choose a claim with the required uniqueness. Authorization and actor
+  matching remain exact. A verified full-email claim,
   including one originally in mixed case, matches the normalized owner
   when `actor_domain` is empty. A configured actor domain strips the OIDC suffix while intake retains
   it, so instances must arrange matching formats. Raw mixed-case actors remain invalid for Slack.
@@ -372,10 +551,15 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   updates a changed explicit source owner on any listed open item: Ready, Shelved, Planning, Executing,
   AwaitingRelease or Releasing. The existing owner-change rules move its approver and eligible open
   asks addressed to the old owner without interrupting claims when ownership still comes from the
-  source. After a manual or driver transfer, a report equal to the normalized last source owner
-  updates only SourceOwner through `item_source_owner_normalised`, preserving ownership flags,
-  approvers, asks and active work. Replay checks the previous source value and changes only that
-  field. A genuinely different source owner still wins. Incoming still-defaulted reports and
+  source. After a manual or driver transfer, while Owner differs from the exact current SourceOwner,
+  a report equal to the normalized last source owner updates only SourceOwner through
+  `item_source_owner_normalised`, preserving ownership flags, approvers, asks and active work.
+  Intake notes the normalization and preserved owner; the summary counts it separately as
+  `normalized source owner of N`. Replay requires the item to exist, SourceOwner to equal Previous
+  exactly, and event Owner to equal Previous under ASCII-only case-insensitive comparison. It changes
+  only SourceOwner, without email parsing or normalization; equal spellings are harmless. Unicode
+  folds such as U+212A versus `k` and U+017F versus `s` are not equivalent. A genuinely different
+  source owner still wins. Incoming still-defaulted reports and
   unlisted items do not migrate ownership; unauthorized intake keeps the existing owner. A previously
   defaulted item may acquire a later explicit source owner. Historical logs replay unchanged. A lowercase
   caller who does not exactly match a stored mixed-case owner needs an instance operator running
@@ -383,6 +567,16 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   similarity gives no self-transfer permission. OIDC normalization can break exact matches to mixed-case
   configured owners, operators, members, collaborators, approvers and run identities; operators must
   align those values with the mapped actor. Auth-off actors and explicit `--as` remain exact.
+- Transfer-back normalization: `SetOwner` keeps exact input. If an operator transfers an item back
+  to its exact current mixed-case SourceOwner before intake normalizes it, the next authorized
+  lowercase source report uses `item_owner_changed`. Owner, SourceOwner, the old-owner approver and
+  eligible open asks move to lowercase. This restores OwnerFromSource=true and preserves OwnerDriven:
+  a manual transfer with OwnerDriven=false permits a later eligible driver transfer, while a prior
+  driver transfer remains consumed. Other explicit spellings remain preserved. Once SourceOwner is
+  already lowercase, a later manual transfer to the old mixed-case spelling is left alone by an
+  unchanged source report. This is a current-SourceOwner boundary, not a historical identity migration.
+- When `run_as` represents a signed-in identity, it must exactly match the lowercased sign-in after
+  optional actor-domain stripping; stored configuration is not automatically normalized.
 - An instance operator can adopt listed open refs into a named stored source. Ordinary intake never takes
   over another source's refs. Adoption checks all refs locally, reads the live source once and validates the
   full query response, then rechecks the source revision and ref eligibility. The whole request fails if a
@@ -418,8 +612,8 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Successfully committed issues and overflow appear immediately and persist across clean rounds until
   cleared. Fixed-format per-slice and invalid-State stderr warnings are redacted before bounded summaries.
   See [the publisher contract](docs/intake.md) for fields, cleanup and existing failure semantics.
-  These hooks do not enable ADO slice configuration or child writes; publisher state limits and completed
-  bookkeeping remain unchanged.
+  These hooks support standalone ADO child publishing; stored source `slice_type` wiring remains follow-up
+  work. Completed-record replay remains unchanged; child state uses the bounded contract below.
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
@@ -1230,6 +1424,51 @@ This is the F129(7) exception for the personal native Slack ask preference
 only: operators still configure the instance and control the notify command, and the setting affects
 neither proposal DMs nor the notify-command protocol.
 
+CLI browser sign-in (I167.1): instance-file-only `auth.cli_sign_in` accepts `device` or `code`.
+`auth.cli_code_client_id` selects a separate public code client and implies code when the flow is
+omitted. Explicit code without a separate client reuses `client_id`; client-ID-only configurations
+remain device. Either new CLI setting requires `client_id` so device fallback always remains
+available; explicit device with a code client is invalid. Effective code scopes require `openid`.
+Code client IDs cannot contain spaces or controls and must differ from `board_client_id`, but may
+equal `client_id` or `audience`. Board redirect-only configurations remain valid without `client_id`.
+`/v1/auth/config` advertises the normalized CLI flow and effective code client with optional fields;
+older servers can omit them. It never exposes `board_client_id`.
+
+Fresh CLI code sign-in binds `127.0.0.1` on an ephemeral port and requests authorization code + PKCE
+S256 with independent state and nonce and `http://127.0.0.1:<port>/callback`. Only exact GET callbacks
+can claim the flow; invalid/missing state leaves it pending. A unique code and optional matching
+RFC 9207 issuer are required. The first valid-state callback gets static HTML with no tokens or codes,
+no-store, no-referrer, nosniff and restrictive CSP; the listener closes before exchange. ID tokens
+are required and nonce-verified even when the API bearer is an access token. Tokens use the existing
+0600 cache and refresh silently with the cached client ID while it still matches either configured
+CLI client, regardless of the selected fresh-login flow; whoami confirmation precedes saving.
+Configured `offline_access` is preserved on CLI code requests, while board redirects omit it.
+The issuer's public code client needs standard flow, mandatory PKCE S256 and loopback redirect URIs
+on any port. `auth.client_id` must enable the device authorization grant for fallback and manual use.
+
+`--no-browser` selects device directly with no fallback notice. Otherwise, fresh sign-in prints one
+safe reason and falls back for older/device servers, missing usable code client/authorization endpoint,
+listener bind failure, unsafe URL, unsupported OS, headless Linux, missing launcher/start failure or
+synchronous opener failure. A failed launcher is not invoked again on fallback. macOS open and Linux
+xdg-open retain fire-and-forget launch: once started, later nonzero exit cannot trigger fallback.
+The CLI prints a waiting hint with Ctrl-C and --no-browser and withholds the authorization URL.
+Callback denial, verification failure, parent cancellation, Ctrl-C or the default five-minute timeout
+end sign-in and close the listener. Codes, verifier, state, tokens and launcher diagnostics never
+appear in output, errors or browser HTML. Cached refresh is silent and launches nothing.
+
+Invalid server-advertised hint settings also trigger device fallback with a validation reason.
+The device page can still open because no authorization launch was attempted; unsafe authorization
+URLs suppress browser launch. A sign-in deadline reports that sign-in timed out.
+
+Optional instance-file-only `auth.idp_hint` is forwarded by CLI code and board redirect sign-in,
+including silent redirects. Keycloak issuer paths ending `/realms/<realm>` default to `kc_idp_hint`;
+other issuers require `auth.idp_hint_param` (for example `domain_hint`). Hints cannot be blank or
+contain controls; parameter names must be valid query names, require a hint and cannot be OAuth-owned
+(`response_type`, `response_mode`, `client_id`, `redirect_uri`, `scope`, `state`, `nonce`,
+`code_challenge`, `code_challenge_method`, `prompt`, `code_verifier`, `client_secret`,
+`request`, `request_uri`, `id_token_hint`, `login_hint`, `claims`). No hint is sent
+when unset; configured hints and resolved names are advertised publicly in `/v1/auth/config`.
+
 An instance can opt into board device sign-in by setting `auth.board_origin` in its instance file
 (no serve flag). Use the exact HTTPS origin (HTTP only on loopback), with a lowercase host and no
 path, query, fragment or user info. Omit default ports; other ports must be decimal from 1 to 65535
@@ -1363,19 +1602,49 @@ the same tab and keeps the button disabled as "Signing in…" while the browser 
 response falls back to the device flow. Without `board_client_id` the device flow is unchanged. A
 navigation the browser blocks or cancels leaves the button busy until a reload (a known limit).
 
-Silent sign-in. With `board_auto_sign_in`, a page load whose first `whoami` is `401` tries
+Silent sign-in. With `board_auto_sign_in`, a fresh page load whose first `whoami` is `401` tries
 `{"return_to", "silent": true}` at most once, only after `/v1/auth/config` reported redirect mode with
-auto sign-in, and never after an in-page sign-out or from the `403` path. A per-tab `sessionStorage` flag
-(`metronome.auto_sign_in`) is written before every silent start, on Sign out, on session expiry and on
-revocation, and nothing clears it, so a tab that tried once, or whose user signed out or lost the session,
-never tries again, including across reloads; a new tab starts without it. A storage error, on read or
-write, counts as the flag being set: a silent start is posted only after the flag is written and read back,
-so silent sign-in fails closed. The flag is written on expiry or revocation only when an open page notices
-it; a tab that reloads after its cookie expired while the page was closed or discarded tries once. If the
-browser blocks a silent attempt's navigation, the page stays paused with no sign-in controls until a reload,
-which does not try again (a known limit). A failed silent start (non-`200`, malformed body or an
-invalid URL) falls through to the read-only board, or the sign-in-required view when anonymous reads are
-off, with Sign in available; a failed silent callback returns there through its quiet `303`.
+auto sign-in. A per-tab `sessionStorage` flag (`metronome.auto_sign_in`) is written before every silent
+start, on Sign out, expiry and revocation, and nothing clears it. Ordinarily a tab that tried once or
+lost its session never tries again, including across reloads; a new tab starts without it. A separate
+permanent `metronome.auto_sign_in_signed_out` marker prevents silent attempts after explicit Sign out,
+even following manual sign-in. This suppression is local to the tab: another tab sharing the cookie, hidden
+when Sign out occurred, can sign in silently after a server restart. Silent starts require successful writes
+and exact read-back; storage uncertainty refuses an attempt.
+
+Restart recovery is the bounded exception. Each API Service with authentication enabled generates a fresh
+random, non-secret 128-bit `instance_id`, stable across config requests and Bootstrap-to-Ready transitions.
+`GET /v1/auth/config` publishes it, including with board sessions disabled. Board-session `GET /v1/whoami`
+returns the matching ID; bearer and auth-off identities omit it, and `POST /v1/session/poll` is unchanged.
+Entering a session records only its whoami ID and finite parsed `session_expires` together in
+`metronome.session_instance`, in memory and sessionStorage; absent/invalid metadata invalidates any old
+record and suppresses ordinary initial sign-in. Signed-in landing still makes no config request.
+
+An active-session server `401` may consume that evidence and force a shared fresh config read. A first-load
+`whoami` `401` consumes stored evidence too, so reloading before polling can recover. Recovery requires a
+successful fresh config response from a read started for recovery (or another pending recovery),
+never an ordinary read already in flight, browser sessions, redirect mode, auto sign-in, no explicit sign-out,
+different nonempty recorded/fresh instance IDs, and recorded expiry strictly after the fresh server Date
+(or client time plus known server skew if Date is unavailable). It writes and reads back ordinary suppression
+and a permanent `metronome.auto_sign_in_retry:<id>` marker before posting. One retry per instance permits
+successive restarts but prevents loops, including replica flapping. Missing evidence, invalid records, failed
+storage or config reads refuse recovery; no cached instance ID substitutes for fresh evidence. A failed
+silent start or callback leaves Sign in available without a reload loop. Historical tabs without evidence
+or suppression retain the initial-attempt behavior; a recorded expired session in a discarded tab cannot
+use that behavior to bypass the expiry guard.
+
+A changed ID indicates only a process change, not the absence of revocation. Server authentication and
+callback token/expiry/BoardActor checks remain authoritative: an actor revoked before an unobserved restart
+may trigger one attempt, but the callback refuses a session. Same-instance expiry and revocation, a local
+expiry timer, `403`, non-`401`/exceptional session checks and sign-out invalidate evidence without recovery.
+Later restarts/reloads cannot revive consumed evidence. Sign-in required renders immediately while the
+asynchronous check runs, so there can be a brief flash before silent redirect. Manual Sign in cancels pending
+recovery without aborting shared config; Sign out marks suppression and cancels recovery before its POST.
+Duplicate loss notifications do not cancel a pending check. Device mode and disabled auto sign-in are
+unaffected. This is neither durable sessions nor global/issuer logout. A blocked silent navigation leaves
+the page paused until reload; a failed start (non-`200`, malformed body or invalid URL) and a failed quiet
+callback leave Sign in available.
+
 With `cli_token: id_token` a board session ends when its ID token expires, so a short-lived ID token means
 a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
 sign in again silently while the issuer session lasts, so leave `board_auto_sign_in` off on shared
@@ -1389,9 +1658,11 @@ The board endpoint caches up to 64 normalized query variants per flow, loop-heal
 generation, coalescing concurrent misses for retained entries. It evicts the oldest completed entry;
 when all 64 slots are in flight, additional variants build without retention/coalescing. Events always
 advance validators, including when filtered bytes are unchanged. Only effective health/review-read
-changes invalidate; gap expiry is pruned lazily on reads. Each build captures its exact flow sequence,
-tip event identity, health and review-read versions; older or incomparable builds cannot roll back the
-cache generation. Conditional GET and HEAD use strong ETags scoped to the
+changes invalidate; gap expiry is pruned lazily on reads. Any loop run, including a healthy run
+finding no new work, changes reported timestamps and the board's health version. A 304 requires
+that no loop ran during the poll interval and no other tracked state changed. Each build captures its
+exact flow sequence, tip event identity, health and review-read versions; older or incomparable builds
+cannot roll back the cache generation. Conditional GET and HEAD use strong ETags scoped to the
 service incarnation, reader, query and encoding; eligible readers share the same JSON. gzip is served
 when accepted at positive quality (`gzip;q=0` overrides wildcard permission); encoding-specific tags
 include a payload digest. A new service incarnation changes validators even at the same log position
@@ -2039,3 +2310,54 @@ other active streams remain eligible. Anonymous reads expose archive metadata an
 is not a confidentiality boundary and adds no board-cookie access to run/release history endpoints.
 Both archive events are forward-only; unarchive cannot restore compatibility with older binaries.
 See operations for pre-upgrade backups, rollback and publisher handoff before ref reuse.
+
+## Repository identity changes
+
+An instance operator can record a followed repository's transfer or rename with
+`metronome [--request-id ID] repo rename [--json] FROM TO`, or
+`POST /v1/repos/rename` with `{"from":"acme/app","to":"beta/newapp"}`. The management
+route calls `Engine.RenameRepo` and emits `repo_renamed {from,to}`. Complete owner/name
+pairs are required; case-only moves are invalid (400). Unknown/already-renamed sources and
+already-followed destinations conflict (409). An exact same-actor request-ID retry returns
+200 with the original result and `duplicate: true`; key reuse with different arguments or
+actor conflicts. Workstream ownership alone does not authorize rename. Non-operators,
+run tokens and board sessions receive 403; unauthenticated requests receive 401 when OIDC
+is enabled, including with anonymous reads. No MCP tool exposes this operation.
+
+Before transferring on GitHub, stop external loops and restart the API on a maintenance
+configuration that omits file intake/publish, `github_poll` and affected connector profiles
+(or registered intake commands). Stored sources remain saved but stopped with resolution errors;
+omitted file loops are absent from the new process's health. Confirm external process exit
+separately. Keep dispatch paused. An empty GitHub connector allowlist is invalid.
+If intake records destination-named linked PR references before rename, the destination is
+already followed: rename returns 409 `destination repository is already followed` without
+partial changes. Stop writers and restore the pre-transfer backup with loops disabled before
+retrying; reconcile the GitHub move separately. Do not delete events or force a reverse rename.
+
+Replay rewrites structural repository and issue/PR ref identities, dependencies, stored
+source/publisher targets and cursor keys. Changed stored sources receive a new revision so
+supervision replaces their loops. PR identity, head generation, approvals, review/merge holds
+and item IDs remain continuous. Case-insensitive aliases canonicalize subsequent old-name
+facts and alternate-case destination spellings, including review-read coverage generations.
+Forward chains are supported. Reverse renames (A to B to A) are unsupported because old names
+remain reserved aliases; reusing one would make stale facts ambiguous. Historical event
+payloads and free text are not rewritten.
+
+Rename changes tracker state only. Operators own the GitHub move and all configuration
+updates: connector allowlists, github_owner/App installation (including the configured
+installation ID in limit mode), poll adoption repos, fork mappings, team routes, file-declared
+workstreams/loops and runner remotes. Connector allowlists remain strict: unchanged config
+refuses a renamed stored source and supervision reports a disabled loop in health. Restart
+with updated config to resolve the new stored targets and paired publishers. A transfer does
+not move a project: App-backed pairing requires a project under the destination owner, an
+updated project allowlist and a full-params `source set` to select it, or removal of the project
+selection and loss of that integration. Only a user token authorized for both owners can retain
+the old-owner project; explicit `github_owner` grants no cross-owner permission. Off-log publisher
+state is not migrated; ref-keyed state may cause one duplicate PR-link comment per linked issue
+and repeat assignment or Project Status work once.
+
+`repo_renamed` is **forward-only**: an older binary fails replay with an unknown event type.
+Back up before a rename and upgrade all readers first. Rollback requires stopping writers and
+restoring a pre-rename backup with compatible binary/config, losing subsequent tracker events;
+GitHub and operator configuration must be reconciled separately. Follow the seven-step
+[transfer runbook](docs/operations.md#repository-transfer-or-rename).

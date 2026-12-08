@@ -621,7 +621,11 @@ func TestLoginOpensVerificationPage(t *testing.T) {
 			}
 			run(0, args...)
 			prompt := "To sign in, open " + base + " and enter code EXAMPLE\nOr open " + complete + "\n"
-			wantStderr := prompt
+			fallback := ""
+			if !test.noBrowser {
+				fallback = "Using device sign-in: server does not advertise browser code sign-in.\n"
+			}
+			wantStderr := fallback + prompt
 			if test.openError != nil {
 				wantStderr += "Could not open a browser; open the link above to continue.\n"
 			}
@@ -641,7 +645,7 @@ func TestLoginOpensVerificationPage(t *testing.T) {
 				}
 				return
 			}
-			if !slices.Equal(targets, []string{base}) || !slices.Equal(prompts, []string{prompt}) {
+			if !slices.Equal(targets, []string{base}) || !slices.Equal(prompts, []string{fallback + prompt}) {
 				t.Fatal("expected one launch of the exact base URI after printing both instructions")
 			}
 			if test.openError != nil {

@@ -5,7 +5,10 @@
 `GET /v1/board` and `HEAD /v1/board` share a bounded, in-memory cache of up to 64 normalized
 query variants (`archived`, `workstream`, `group`, `label`) per generation. Flow events, effective
 loop-health changes (including expired gaps), and effective review-read changes invalidate the
-generation. Duplicate/no-op reports do not invalidate it. Concurrent misses for the same retained
+generation. Duplicate/no-op review-read writes and unchanged health reports do not invalidate it.
+Any loop run changes the board's health version, including a healthy run finding no new work,
+because its reported timestamps change. A `304` happens only when no loop ran during the poll
+interval and no other tracked state changed. Concurrent misses for the same retained
 variant share one projection and JSON serialization; gzip is generated once when first requested.
 The oldest completed entry is evicted first. If all 64 entries are still building, additional variants
 are built without being retained or coalesced.
@@ -135,14 +138,32 @@ remote drops count toward dispatcher `--max-failures`. Operators must inspect an
 Dropping neither closes nor merges the retained external PR, nor changes its comments, labels or approvals.
 CLI/API results and MCP confirmation name its recorded open state and warn that it can still be merged;
 the drop operation does not check live GitHub state. Close the PR on GitHub if it should not ship.
+If a submitted slice has no recorded PR, CLI/API drop results and exact retries name its branch and warn
+that any PR opened from it is not tracked. Inspect GitHub and close any such PR if it should not ship.
 The poller reads that exact retained repository/number even after the item is done or all-dropped. A
 confirmed merge raises one persistent item decide flag naming the slice and PR. The owner must reconcile
 shipped code and any replacement work. The slice view retains `dropped_pr_merged` from event replay.
+The flag holds both automatic and explicit-item Release claims and queued amend claims until a person
+answers it. Run tokens cannot answer it. Release completion, amend parking, plan withdrawal and other
+bulk cleanup close ordinary asks but leave this reconciliation flag open, including on terminal items.
 Once that merge is recorded, polling stops GitHub reads and observation POSTs for the PR; duplicate
 acknowledgements emit no additional poll note. Authorized operators and the configured poller can replay
 the same observation across observer changes. Retries and restarts do not recreate an answered flag.
 Open and closed-unmerged PRs raise no merge flag; failed, missing or mismatched reads and ownerless work
-produce diagnostics and retry later. This observation never undoes the drop, satisfies prerequisites,
+produce diagnostics and retry later.
+Closed-unmerged retained PRs use exponential back-off from 5 minutes, doubling to at most 24 hours,
+with the next read capped at the inactivity window end. Per-instance
+`github_poll.dropped_pr_closed_window` defaults to `168h` (7 days); standalone `metronome github poll`
+accepts `--dropped-pr-closed-window`, also defaulting to `168h`. Both accept positive whole-second Go
+durations. The baseline is the later of GitHub's closed and updated timestamps, clamped to observation
+time if in the future, or the first closed observation when timestamps are absent. Advancing timestamps
+restart the window and back-off; a reopen observed before retirement resets tracking. Only a successful
+still-closed read at or after the deadline retires the PR; lookup errors never retire it. This bound is
+process-local, not preserved across separate one-shot `metronome github poll` runs. A reopen and merge
+after retirement can be missed. Operators can raise the window or restart the poller to permit a fresh
+read; an already-stale closed PR can retire immediately again, so restart does not guarantee continued
+observation after retirement.
+This observation never undoes the drop, satisfies prerequisites,
 changes completion accounting or resumes review/rework. Archived workstream write restrictions still apply.
 
 Use `metronome slice drop ID [--reason TEXT]` or confirmed person-only MCP `drop_slice` to drop a slice.
@@ -441,6 +462,38 @@ loops after verifying the restore.
 For a configuration-managed instance, verify the restore without `--config` first, then stop and restart
 with `--config` to resume the loops.
 
+## ADO child publisher permission holds
+
+A 403 on one child's area path holds all child operations for that publish round, including later
+pages. It can repeat every round and fill the durable queue (`queue_full`), holding the cursor and
+parent publishing on the blocked page. Correct the access or area-path rule, then let pending work
+drain and replay the page. Holds consume no failed rounds. Uncertain active creates use bounded
+marker-only reconciliation, including invisible superseded-child retirement. Five unsuccessful
+lookup rounds release capacity with `retry_exhausted`; there is no minimum age. Supersession preserves
+the remaining lookup allowance while the item is active. Item-level `done`/`dropped` performs marker
+reconciliation for uncertain POSTs and lookup-only retirements, finalizing or retiring visible children.
+A completed lookup with an unresolved outcome leaves persistent `completion_unresolved` health evidence
+after terminal pruning. This evidence does not retain an active tracked ref, so automatic departure
+housekeeping does not normally clear it. Changing or removing slice_type/config clears it and also
+discards active mirroring state.
+A transient, 5xx or unclassified completion lookup or terminal update failure holds completion and parent ownership for retry;
+only definite non-hold 4xx final-update rejections may be isolated. Children of DroppedSlices keep their
+dropped State on item done. Acknowledged completion performs no later lookups. No lookup miss allows POST.
+
+Definite non-hold 4xx child read/update/retirement rejections become isolated per-slice issues
+without further idle retries. Never-POSTed creates and pending PATCHes stay queued through ordinary
+outages without exhausting.
+Persistent opaque POST errors use the lookup-only fence; more than 100 unresolved operations can
+saturate the queue and hold the cursor. Fixing a rule alone does not authorize uncertain reposts.
+The `az` process classifies explicit HTTP status from a bounded 64 KiB stderr prefix, returning only
+sanitized status. Failed stdout and stderr text are never exposed. Startup failures, arbitrary login
+text and conflicting statuses remain unclassified. Live POST/WIQL behavior remains **Unverified**.
+
+For non-destructive recovery, drain `queue_full` after fixing access; for `state_budget`, prune multiple
+items through AdoptedAway housekeeping before replay. The irreducible active-state ceiling is 240 KiB.
+Removing slice type is a destructive escape hatch: it discards local mirroring work on the blocked
+page and leaves existing remote children open with active markers. Inspect those children separately.
+
 ## Retiring a workstream and rollback
 
 Leave a workstream idle when you expect to resume its existing queue. Archive it when it is retired:
@@ -504,11 +557,28 @@ off, use the intended lowercase `METRONOME_ACTOR` or `--as` for newly normalized
 
 Authorized intake migrates source-owned mixed-case owners on listed open items, including Notion
 items, moving eligible approvers and open asks. After a manual or driver transfer, a case-only
-normalization of the last source owner changes only `SourceOwner`, preserving the transfer and asks.
+normalization of the last source owner changes only `SourceOwner`, preserving the transfer,
+ownership flags and asks, while the current owner differs from the exact current source spelling.
 Ready, Shelved, Planning, Executing, AwaitingRelease and Releasing are eligible. Incoming defaulted
 reports, unlisted items and unauthorized intake do not migrate owners. There is no blanket rewrite
 of old logs or identities. A lowercase caller unable to match a stored mixed-case owner needs an
 instance operator to run `metronome owner ITEM WHO`.
+
+If an operator transfers an item back to the exact current mixed-case `SourceOwner` spelling
+before intake normalizes it, `SetOwner` retains that exact input. The next authorized lowercase
+source report uses `item_owner_changed`: it updates `Owner`, `SourceOwner`, the old-owner approver
+and eligible open asks, restores `OwnerFromSource=true`, and preserves `OwnerDriven`. After a manual
+transfer with `OwnerDriven=false`, this allows a later eligible `owner_on_claim: driver` transfer;
+a prior driver transfer remains consumed. A different explicit spelling is preserved. Once
+`SourceOwner` is already lowercase, a later manual transfer to the old mixed-case spelling is left
+alone by an unchanged source report. This boundary uses the current `SourceOwner`, not its history.
+
+When `run_as` represents a signed-in identity, it must exactly match the lowercased sign-in after
+optional domain stripping. Per-person state does not automatically follow a changed mixed-case
+identity: notification rules, person settings, handoffs and assignments remain tied to the old
+spelling. Review and recreate or reassign that state through supported commands where needed.
+Moving asks closes other people's pending proposals on those asks as stale; they must propose again
+for the new addressee.
 
 External `team_notify` routing must account for lowercase provider-derived `item_owner` and
 `source_owner` payload values. A transferred `item_owner` retains its explicit spelling.
@@ -517,3 +587,91 @@ The new `item_source_owner_normalised` event is a forward-only log boundary: old
 replay it. Back up before upgrading. To roll back after this event is written, stop the writer and
 restore a pre-upgrade database backup using the existing restore procedure; do not run an older
 binary against the upgraded log.
+
+## Repository transfer or rename
+
+Back up before recording a rename. `repo_renamed {from,to}` is a **forward-only** event:
+older binaries fail replay with an unknown event type. Upgrade every reader before using it.
+The command records a move already made on GitHub; it does not transfer a repository or change
+operator configuration or permissions. Follow these seven steps:
+
+1. Pause dispatch and wait until no slice is submitted without a recorded PR. Take and verify a
+   pre-rename database backup and save the instance configuration and stored source selections.
+   Keep dispatch paused through every maintenance restart, including file-declared and external
+   dispatchers; do not restore their schedules until step 7.
+2. Stop all intake, publisher and poller writers **before** transferring, while keeping the
+   API available for step 4:
+   - For external CLI loops, stop their terminal processes or process-supervisor units, disable
+     automatic restart, and wait for children and in-flight provider calls to exit. These loops
+     do not appear in service loop health; confirm exit in their terminals or supervisor.
+   - For service-hosted loops, gracefully stop the service and wait for its children to exit.
+     Restart the same database/API with a temporary maintenance configuration: omit `github_poll`,
+     affected workstream `intake` and `publish` declarations, and any manager accessing the moving
+     repository. Temporarily remove affected connector profiles and any registered intake commands
+     used by affected stored sources. Preserve workstreams, stored sources, cursors, authentication
+     and operators. There is no stored-source pause command; `source remove` is unnecessary.
+     Do not just empty a GitHub profile's `repos`: validation requires a nonempty allowlist.
+   - Inspect `metronome board --json` or `GET /v1/board` after restart. Each affected
+     `stored source WS/NAME` and paired `stored publish WS/NAME` must show `state: stopped`
+     with a command-not-registered error. Omitted file intake/publish and `github_poll` entries
+     must be absent from this new process's health, not healthy or running. Health is process-local;
+     it does not prove that an external process has exited.
+   Wait for these checks and `/readyz` readiness before step 3. Prevent manual source runs and
+   other intake/publisher/poller writes throughout this window.
+3. Transfer or rename the repository on GitHub only after shutdown is confirmed.
+4. As an instance operator, record the move:
+   `metronome --request-id transfer-example repo rename acme/app beta/newapp`.
+   Add `--json` for the result as JSON. The HTTP equivalent is
+   `POST /v1/repos/rename` with `{"from":"acme/app","to":"beta/newapp"}` and an
+   `Idempotency-Key` header. Exact retries return the original result with
+   `duplicate: true`; reusing the key for different arguments or an actor returns 409.
+   If intake already recorded destination-named linked PR refs before this command, it returns
+   409 `destination repository is already followed`, without partially renaming or merging
+   identities. This is why step 2 must finish before the transfer: intake can learn GitHub's
+   new PR name immediately, and project ranks can disappear while using the old repo filter.
+   If this happens, stop writers and restore the verified pre-transfer backup and compatible
+   configuration, keeping loops disabled; reconcile GitHub's completed transfer separately and
+   retry step 4 on the restored tracker. Do not force the rename, delete events or reverse it.
+5. Before restarting, update configuration **by hand**: connector `repos` allowlists,
+   `github_owner`, `github_poll.adopt_repos`, `forks` mappings and team routes. Update
+   file-declared workstream repos, teams and loop flags wherever applicable. When the owner
+   changes, install/authorize the GitHub App on the new owner and select that owner; in limit
+   mode also update `METRONOME_GITHUB_APP_INSTALLATION_ID` to the new installation.
+   A repository transfer does not move its project. With GitHub App tokens, move or recreate
+   the project under the new owner, authorize it in the App installation, update connector
+   `projects` allowlists and re-point the stored source. Otherwise remove the project selection
+   and accept loss of project pairing, ranking and Status integration. Only a user token with
+   access to both owners can retain the old-owner project; explicit `github_owner` does not
+   grant cross-owner access.
+
+   Restore updated profiles and restart the service while old-project source selections remain
+   refused. Then update each affected source before considering maintenance complete.
+   `source set --param` replaces the entire params map: include all intended selections, for example
+   `metronome source set default incoming --param repo=beta/newapp --param owner=pat --param project=beta/3 --param rank_field=Rank --param comment_claims=write`.
+   Omit `comment_claims` for ordinary project Status publishing. GitHub intake identity survives
+   a project change, but the publisher target/cursor can change. Restore file loop declarations
+   with updated flags and restart the service again; keep dispatch paused. Restart external loops
+   with new `--repo`/`--adopt-repo` and project flags. Update runner Git remotes. Unchanged connector allowlists refuse the destination and disable renamed stored
+   loops with a visible loop-health error; rename never broadens authorization.
+6. Check one complete intake, publisher and poller round. Inspect loop health and poll errors,
+   duplicate `item_added` events, missing ranks and missing Project Status updates. The GitHub
+   publisher's off-log state is keyed by ref and is not migrated: it may post one duplicate
+   PR-link comment per linked issue and redo assign or status work once after a rename.
+   Later rounds deduplicate normally under the new ref. Comment-claim publishers intentionally
+   do not update Project Status.
+7. Resume dispatch after those checks succeed.
+
+Old repository names remain case-insensitive aliases, including through forward chains
+(`acme/app` to `beta/newapp` to `example/app`). Stale old-name intake and poll facts, and
+alternate-case destination facts, resolve to the new identities without replacing PRs or
+clearing approvals and holds. Reverse renames (`A` to `B` to `A`) are unsupported: earlier
+names stay reserved to keep stale facts unambiguous. A followed destination also conflicts.
+The operation is available only to instance operators through HTTP/CLI, never through MCP,
+run tokens or board sessions. With OIDC enabled, unauthenticated writes return 401;
+non-operators and the refused credential types return 403.
+
+To roll back, stop all writers and restore the pre-rename backup with its compatible binary
+and configuration. This loses tracker events recorded after the backup. Reconcile the GitHub
+repository, App installation, configuration and runner remotes separately. Do not delete the
+rename event or start an older binary against the renamed log; another rename cannot restore
+old-binary compatibility.

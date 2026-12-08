@@ -77,7 +77,7 @@ func (a *app) serviceAuth(ctx context.Context, cfg *instance.Auth) api.AuthOptio
 		BoardClientID:      cfg.BoardClientID,
 		BoardAutoSignIn:    cfg.BoardAutoSignIn,
 		BoardIDVerifier:    board,
-		Config:             api.AuthConfig{Issuer: cfg.Issuer, Audience: cfg.Audience, ClientID: cfg.ClientID, Scopes: cfg.Scopes, CLIToken: cfg.CLIToken, BrowserSessions: cfg.BoardOrigin != ""},
+		Config:             api.AuthConfig{CLISignIn: cfg.CLISignIn, CLICodeClientID: cfg.CLICodeClientID, IDPHint: cfg.IDPHint, IDPHintParam: cfg.IDPHintParam, Issuer: cfg.Issuer, Audience: cfg.Audience, ClientID: cfg.ClientID, Scopes: cfg.Scopes, CLIToken: cfg.CLIToken, BrowserSessions: cfg.BoardOrigin != ""},
 		AnonymousReads:     cfg.AnonymousReads,
 		BoardOrigin:        cfg.BoardOrigin,
 		BoardSignInTimeout: cfg.BoardSignInDuration(),

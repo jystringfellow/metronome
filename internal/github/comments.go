@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -620,7 +621,7 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			continue
 		}
 		requestID := fmt.Sprintf("github:%s:%s#%d:review:%s", sl.ID, snap.Repo, snap.Number, verdict.ID)
-		if slices.Contains(sl.ReviewRequestIDs, requestID+"/0") {
+		if reviewAlreadyActedOn(sl, verdict.ID) {
 			notes = append(notes, "change request from "+verdict.Author+" was already acted on; waiting for another review")
 			continue
 		}
@@ -758,4 +759,18 @@ func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity 
 		}
 	}
 	return entries, bareCommand, nil
+}
+
+func reviewAlreadyActedOn(sl flow.Slice, reviewID string) bool {
+	return slices.ContainsFunc(sl.ReviewRequestIDs, func(id string) bool {
+		separator := strings.LastIndexByte(id, '/')
+		if separator <= 0 {
+			return false
+		}
+		if _, err := strconv.Atoi(id[separator+1:]); err != nil {
+			return false
+		}
+		requestID := id[:separator]
+		return strings.HasPrefix(requestID, "github:"+sl.ID+":") && strings.HasSuffix(requestID, ":review:"+reviewID)
+	})
 }

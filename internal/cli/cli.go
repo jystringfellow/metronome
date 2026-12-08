@@ -66,9 +66,15 @@ Service:
   slack check --config FILE --email ADDR  check Socket Mode and send and edit a test DM if eligible
 
 Sign-in:
-  login [--server URL] [--no-browser]  sign in using the provider's device flow
-                                      opens the verification page when possible (macOS open, Linux xdg-open)
-                                      use metronome login --server URL --no-browser for manual sign-in
+  login [--server URL] [--no-browser]  sign in through browser PKCE, with device-flow fallback
+                                      auth.cli_sign_in: code opts in; auth.cli_code_client_id selects a separate client
+                                      public standard-flow client: PKCE S256 required, loopback redirect on any port
+                                      auth.client_id must enable device authorization for --no-browser and fallback
+                                      fallback: older/device server, unusable endpoint, bind or synchronous launch failure
+                                      macOS open / Linux xdg-open; unsupported OS, no display or missing launcher falls back
+                                      once launch starts, later failure waits for callback, Ctrl-C or 5-minute timeout
+                                      waiting hint omits the authorization URL; --no-browser uses the printed link/code
+                                      auth.idp_hint uses kc_idp_hint on Keycloak; others require auth.idp_hint_param
   logout [--server URL]                remove this server's cached credentials
   METRONOME_TOKEN                      use a supplied bearer instead of cached credentials
   METRONOME_RUN_TOKEN                  set by run and dispatch for report, ask --run, submit, drop and plan propose --run
@@ -82,6 +88,9 @@ Looking:
   criteria revise ITEM|SLICE --revision N --reason TEXT [--criterion TEXT | --file FILE]
                                 owner-only acceptance criteria revision
   events [--after SEQ]            the event log
+
+Repositories:
+  repo rename [--json] FROM TO    operator-only; record a repository transfer or rename (back up first)
 
 Workstreams:
   workstream create NAME [--ready N --plan N --execute N --review N --release N]
@@ -206,7 +215,7 @@ GitHub:
                          file marked Open bullets as issues under a backlog manager; see docs/manager.md
   github flakes --repo OWNER/NAME --assignee LOGIN [--project OWNER/N] [--min-flips 2] [--days 7] [--exclude-workflow release]...
                          file suspected flaky Actions checks as issues under a backlog manager; see docs/manager.md
-  github poll [--every 1m] [--review-page-budget 50] [--adopt-repo OWNER/NAME]...  page PR activity and record review rework and replies
+  github poll [--every 1m] [--review-page-budget 50] [--dropped-pr-closed-window 168h] [--adopt-repo OWNER/NAME]...  page PR activity and record review rework and replies
       budget caps GraphQL calls per review read, including the first page; minimum 1
       on tracked PRs, capture first-page commands before PR opening, checks and conflict/behind rework; later-page commands follow them
       review entry waits for complete, settled activity; incomplete reads hold verdicts, same-head approval recovery and new asks
@@ -252,6 +261,8 @@ type app struct {
 	self               []string
 	prOpener           github.PROpener
 	openBrowser        func(string) error
+	listenLoopback     func() (net.Listener, error)
+	loginTimeout       time.Duration
 	random             func() float64
 	childURL           string
 	group              bool
@@ -288,25 +299,27 @@ type app struct {
 }
 
 type Deps struct {
-	Self          []string
-	ConfigDir     string
-	PROpener      github.PROpener
-	OpenBrowser   func(url string) error
-	Random        func() float64
-	Getenv        func(string) string
-	HTTP          *http.Client
-	GitHub        github.Source
-	PullRequests  github.PRSource
-	ChangedFiles  github.ChangedFilesSource
-	Issues        github.IssueSource
-	Boards        ado.Source
-	ADOPublisher  ado.Publisher
-	NotionBaseURL string
-	Projects      github.ProjectBoard
-	Stdin         io.Reader
-	Terminal      func() bool
-	Now           func() time.Time
-	Wait          func(context.Context, time.Duration) error
+	Self           []string
+	ConfigDir      string
+	PROpener       github.PROpener
+	OpenBrowser    func(url string) error
+	ListenLoopback func() (net.Listener, error)
+	LoginTimeout   time.Duration
+	Random         func() float64
+	Getenv         func(string) string
+	HTTP           *http.Client
+	GitHub         github.Source
+	PullRequests   github.PRSource
+	ChangedFiles   github.ChangedFilesSource
+	Issues         github.IssueSource
+	Boards         ado.Source
+	ADOPublisher   ado.Publisher
+	NotionBaseURL  string
+	Projects       github.ProjectBoard
+	Stdin          io.Reader
+	Terminal       func() bool
+	Now            func() time.Time
+	Wait           func(context.Context, time.Duration) error
 
 	SlackTransport http.RoundTripper
 	Handoff        func(secretenv.Snapshot) error
@@ -356,6 +369,12 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.Wait == nil {
 		deps.Wait = waitDelay
 	}
+	if deps.ListenLoopback == nil {
+		deps.ListenLoopback = func() (net.Listener, error) { return net.Listen("tcp4", "127.0.0.1:0") }
+	}
+	if deps.LoginTimeout <= 0 {
+		deps.LoginTimeout = 5 * time.Minute
+	}
 	if deps.OpenBrowser == nil {
 		deps.OpenBrowser = browserOpener(runtime.GOOS, os.Environ)
 	}
@@ -377,7 +396,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 			return 2
 		}
 	}
-	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser,
+	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser, listenLoopback: deps.ListenLoopback, loginTimeout: deps.LoginTimeout,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}, secretHandoff: deps.Handoff, received: deps.Received}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {
@@ -526,6 +545,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.manage(ctx, args)
 	case "publish":
 		return a.publish(ctx, args)
+	case "repo":
+		return a.repo(ctx, args)
 	case "workstream":
 		return a.workstream(ctx, args)
 	case "source", "dispatcher":
@@ -1990,6 +2011,7 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	fs := newFlags("github poll")
 	every := fs.Duration("every", 0, "")
 	budget := fs.Int("review-page-budget", github.DefaultReviewPageBudget, "")
+	closedWindow := fs.Duration("dropped-pr-closed-window", github.DefaultDroppedPRClosedWindow, "")
 	var repos []string
 	fs.Func("adopt-repo", "", func(value string) error {
 		if !github.ValidRepo(value) {
@@ -2007,7 +2029,10 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	if *budget < 1 {
 		return usagef("--review-page-budget must be at least 1")
 	}
-	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{})
+	if *closedWindow <= 0 || *closedWindow%time.Second != 0 {
+		return usagef("--dropped-pr-closed-window must be a positive whole-second Go duration")
+	}
+	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{}, *closedWindow, &github.DroppedPRTracker{})
 	if *every == 0 {
 		return a.pollOnce(ctx, p)
 	}
@@ -2035,9 +2060,9 @@ func withReviewBudget[T any](source T, budget int) T {
 	return source
 }
 
-func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands) github.Poller {
+func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, closedWindow time.Duration, droppedPRs *github.DroppedPRTracker) github.Poller {
 	source := withReviewBudget(a.prs, budget)
-	return github.Poller{BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
+	return github.Poller{DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
 		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped}
 }
 

@@ -181,6 +181,8 @@ func (e *Engine) CriteriaPRSynced(ctx context.Context, actor, requestID string, 
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	req.Repo = e.state.CanonicalRepo(req.Repo)
+
 	authorize := func(who string) error {
 		if who == "" || (!e.cfg.isOperator(who) && who != e.cfg.CriteriaSyncActor) {
 			return fail(CodeForbidden, "only an operator or the configured GitHub poller can acknowledge criteria sync")

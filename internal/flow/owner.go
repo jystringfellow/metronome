@@ -3,6 +3,8 @@ package flow
 import (
 	"context"
 	"slices"
+
+	"github.com/jystringfellow/metronome/internal/identity"
 )
 
 func (e *Engine) SetOwner(ctx context.Context, actor, requestID, itemID, owner string) (Result, error) {
@@ -128,7 +130,7 @@ func (s *State) applySourceOwnerNormalisation(p itemSourceOwnerNormalised) error
 	if it == nil {
 		return errUnknown("item", p.ItemID)
 	}
-	if it.SourceOwner != p.Previous || p.Owner == p.Previous || p.Owner != NormaliseEmailOwner(p.Previous) {
+	if it.SourceOwner != p.Previous || !identity.EqualASCIICase(p.Owner, p.Previous) {
 		return fail(CodeConflict, "item %s source owner normalization does not match %s", it.ID, it.SourceOwner)
 	}
 	it.SourceOwner = p.Owner

@@ -231,6 +231,7 @@ func intakeSummary(res flow.Result) string {
 	for _, change := range []struct{ event, verb string }{
 		{flow.EvItemUpdated, "updated"}, {flow.EvItemUnlisted, "unlisted"}, {flow.EvItemRestored, "restored"},
 		{flow.EvItemShelved, "shelved"}, {flow.EvItemOwnerChanged, "changed owner of"},
+		{flow.EvItemSourceOwnerNormalised, "normalized source owner of"},
 	} {
 		if n := counts[change.event]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", change.verb, n))

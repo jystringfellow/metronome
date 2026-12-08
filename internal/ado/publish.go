@@ -24,6 +24,11 @@ type PublishOptions struct {
 	Mapping                                     map[string]string
 	TypeMapping                                 map[string]map[string]string
 	TakeAssigned                                []string
+	SliceType, BoardURL, RoundID, Config        string
+	ConfigSet, SliceSinceSet, ServerCutover     bool
+	SliceSince                                  int64
+	MaxChildrenPerItem                          int
+	AdoptedAway                                 map[string]int64
 }
 
 func ValidStateMapType(name string) bool {
@@ -53,7 +58,7 @@ func (options PublishOptions) targetState(itemType, transition string) string {
 
 // childTargetState uses the selected map as a full replacement, including empty maps.
 func (options PublishOptions) childTargetState(childType, transition string) string {
-	mapping := options.Mapping
+	var mapping map[string]string
 	for name, typed := range options.TypeMapping {
 		if strings.EqualFold(name, childType) {
 			mapping = typed
@@ -61,6 +66,9 @@ func (options PublishOptions) childTargetState(childType, transition string) str
 		}
 	}
 	state, present := mapping[transition]
+	if transition == "slice_dropped" && !present {
+		return mapping["dropped"]
+	}
 	if transition == "merged" && !present {
 		return mapping["done"]
 	}
@@ -72,8 +80,18 @@ var sliceIDPattern = regexp.MustCompile(`^I[1-9][0-9]*\.[1-9][0-9]*$`)
 func validSliceID(id string) bool { return sliceIDPattern.MatchString(id) }
 
 func childTitle(title string) string {
-	runes := []rune(title)
-	return string(runes[:min(len(runes), 255)])
+	count := 0
+	for i, r := range title {
+		units := 1
+		if r > 0xffff {
+			units = 2
+		}
+		if count+units > 255 {
+			return title[:i]
+		}
+		count += units
+	}
+	return title
 }
 
 type workItemTypeKey struct{ project, name string }
@@ -81,6 +99,11 @@ type workItemTypeKey struct{ project, name string }
 type workItemTypes map[workItemTypeKey]workItemTypeInfo
 
 func (az AZ) invalidState(ctx context.Context, options PublishOptions, types workItemTypes, item WorkItem, target string, stateOnly bool) bool {
+	invalid, _ := az.checkInvalidState(ctx, options, types, item, target, stateOnly)
+	return invalid
+}
+
+func (az AZ) checkInvalidState(ctx context.Context, options PublishOptions, types workItemTypes, item WorkItem, target string, stateOnly bool) (bool, error) {
 	var info workItemTypeInfo
 	for key, cached := range types {
 		if strings.EqualFold(key.project, item.Project) && strings.EqualFold(key.name, item.Type) {
@@ -92,12 +115,12 @@ func (az AZ) invalidState(ctx context.Context, options PublishOptions, types wor
 		var err error
 		info, err = az.workItemType(ctx, options.Org, item.Project, item.Type)
 		if err != nil || ctx.Err() != nil {
-			return false
+			return false, err
 		}
 		types[workItemTypeKey{item.Project, item.Type}] = info
 	}
 	if !slices.ContainsFunc(info.States, func(state struct{ Name string }) bool { return strings.EqualFold(state.Name, target) }) {
-		return true
+		return true, nil
 	}
 	for from, transitions := range info.Transitions {
 		if from == "" || !strings.EqualFold(from, item.State) {
@@ -105,17 +128,17 @@ func (az AZ) invalidState(ctx context.Context, options PublishOptions, types wor
 		}
 		for _, transition := range transitions {
 			if strings.EqualFold(transition.To, target) {
-				return false
+				return false, nil
 			}
 		}
 		if !stateOnly {
-			return true
+			return true, nil
 		}
 		fresh, err := az.WorkItems(ctx, options.Org, item.Project, []int{item.ID})
 		return err == nil && ctx.Err() == nil && len(fresh) == 1 && fresh[0].ID == item.ID && fresh[0].Rev == item.Rev &&
-			strings.EqualFold(fresh[0].Project, item.Project) && strings.EqualFold(fresh[0].State, item.State)
+			strings.EqualFold(fresh[0].Project, item.Project) && strings.EqualFold(fresh[0].State, item.State), err
 	}
-	return false
+	return false, nil
 }
 
 type Publisher interface {
@@ -147,9 +170,19 @@ type publishedItem struct {
 }
 
 type publishState struct {
-	Items     map[string]publishedItem `json:"items"`
-	Seq       int64                    `json:"seq,omitempty"`
-	Completed []string                 `json:"completed,omitempty"`
+	Failure         string                   `json:"failure,omitempty"`
+	SliceType       string                   `json:"slice_type,omitempty"`
+	Config          string                   `json:"config,omitempty"`
+	Slices          map[string]sliceWork     `json:"slices,omitempty"`
+	Pending         map[string]sliceWork     `json:"pending,omitempty"`
+	Ambiguous       map[string]sliceWork     `json:"ambiguous,omitempty"`
+	Round           *sliceRound              `json:"round,omitempty"`
+	MetronomeHealth *mirrorHealth            `json:"metronome_health,omitempty"`
+	Items           map[string]publishedItem `json:"items"`
+	Seq             int64                    `json:"seq,omitempty"`
+	Completed       []string                 `json:"completed,omitempty"`
+
+	mirrorFieldsPresent bool
 }
 
 func loadPublishState(path string) (publishState, error) {
@@ -164,6 +197,16 @@ func loadPublishState(path string) (publishState, error) {
 		}
 		if err := json.Unmarshal(data, &state); err != nil {
 			return state, err
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return state, err
+		}
+		for _, key := range []string{"slice_type", "config", "slices", "pending", "ambiguous", "round", "metronome_health"} {
+			if _, exists := fields[key]; exists {
+				state.mirrorFieldsPresent = true
+				break
+			}
 		}
 	}
 	if state.Items == nil {
@@ -225,6 +268,15 @@ func (az AZ) Publish(ctx context.Context, options PublishOptions, input io.Reade
 	state, err := loadPublishState(options.StateFile)
 	if err != nil {
 		return err
+	}
+	if options.SliceType != "" {
+		return az.publishSlices(ctx, options, state, input, out, notes)
+	}
+	if state.mirrorFieldsPresent || state.Failure != "" || state.SliceType != "" || state.Config != "" || state.Slices != nil || state.Pending != nil || state.Ambiguous != nil || state.Round != nil || state.MetronomeHealth != nil {
+		state.resetMirror()
+		if err := savePublishState(options.StateFile, state); err != nil {
+			return err
+		}
 	}
 	if options.StateFile == "" {
 		fmt.Fprintln(notes, "publisher state is not persisted; use metronome publish")
@@ -465,6 +517,9 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, types wo
 	if len(ops) != 0 {
 		updated, err := az.patch(ctx, options, item, ops, addedLink)
 		if err != nil {
+			if roundHoldCode(err) != "" {
+				return item, entry, err
+			}
 			var exit *azExitError
 			if stateOp < 0 || item.Type == "" || ctx.Err() != nil || !errors.As(err, &exit) ||
 				!az.invalidState(ctx, options, types, item, target, len(ops) == 1) || ctx.Err() != nil {

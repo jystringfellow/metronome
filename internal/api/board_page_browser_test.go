@@ -89,7 +89,6 @@ func TestBoardPageConditionalPoll(t *testing.T) {
 	})()`)
 	unchanged := func(clearing bool) {
 		page.eval(`window.pollReads = []; window.pollMutations = []; true`)
-		// Wait for the real five-second poll; do not trigger a visibility refresh.
 		page.waitFor(`window.pollReads.some(r => r.url === '/v1/board' && r.status === 304 && r.tag && r.body === '')`)
 		page.check(`!window.pollReads.some(r => r.url.startsWith('/v1/events')) && document.querySelector('#updated').textContent === window.savedUpdated && document.querySelector('[data-id="I1"]').closest('article') === window.savedCard`)
 		if !clearing {

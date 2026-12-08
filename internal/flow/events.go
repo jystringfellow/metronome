@@ -534,6 +534,8 @@ func (s *State) apply(e Event) error {
 			p.Settings.TrustedBots = []string{}
 		}
 		return replaySettings(reviewFields, &ws.OwnReview, &ws.stored.review, DefaultReviewSettings(), p.Settings, p.Own)
+	case EvRepoRenamed:
+		return s.applyRepoRenamed(e)
 	case EvWorkstreamArchived, EvWorkstreamUnarchived:
 		return s.applyArchive(e)
 	case EvWorkstreamCreated, EvWorkstreamLimitsSet:
@@ -1010,6 +1012,10 @@ func (s *State) apply(e Event) error {
 		s.Flags[p.FlagID] = &Flag{
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
 			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt, CriteriaRevision: p.CriteriaRevision,
+		}
+		if p.DroppedPR != nil {
+			observation := *p.DroppedPR
+			s.Flags[p.FlagID].DroppedPR = &observation
 		}
 		s.slackAskOwners[p.FlagID] = []slackAskOwner{{person: p.Owner, seq: e.Seq}}
 		if p.Subject.Kind == SubjectItem && p.Ask == AskApprove && s.lastEvent.Type == EvPlanProposed {

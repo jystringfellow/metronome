@@ -337,8 +337,6 @@ func TestMCPFinishReleaseConfirmation(t *testing.T) {
 				case "verify replaced":
 					test.conflict = true
 					test.form = func() error {
-						// Raise the replacement through the engine so board caches see
-						// a new state version, then wire the synthetic sign-off fixture.
 						if _, err := engine.RaiseFlag(ctx, "releaser", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskVerify, "Verify replacement report", "pat"); err != nil {
 							return err
 						}

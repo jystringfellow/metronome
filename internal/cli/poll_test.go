@@ -271,3 +271,24 @@ func TestGitHubPollReviewPageBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubPollDroppedPRClosedWindowFlag(t *testing.T) {
+	e := newEnv(t)
+	for _, value := range []string{"168h", "1s", "1000ms", "1.5m"} {
+		if out, code := e.poll(branchPRs{}, "--dropped-pr-closed-window", value); code != 0 {
+			t.Fatal(value, code, out)
+		}
+	}
+	for _, args := range [][]string{
+		{"--dropped-pr-closed-window"}, {"--dropped-pr-closed-window", "bad"}, {"--dropped-pr-closed-window", ""},
+		{"--dropped-pr-closed-window", "0s"}, {"--dropped-pr-closed-window", "-1s"}, {"--dropped-pr-closed-window", "1ms"}, {"--dropped-pr-closed-window", "1500ms"}, {"--dropped-pr-closed-window", "999999999999999h"},
+	} {
+		if out, code := e.poll(branchPRs{}, args...); code != 2 || !strings.Contains(out, "dropped-pr-closed-window") {
+			t.Fatal(args, code, out)
+		}
+	}
+	var out bytes.Buffer
+	if code := cli.Run(t.Context(), []string{"help"}, &out, &out); code != 0 || !strings.Contains(out.String(), "--dropped-pr-closed-window 168h") {
+		t.Fatal(code, out.String())
+	}
+}

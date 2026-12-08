@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/identity"
 )
 
 type BacklogItem struct {
@@ -114,6 +116,8 @@ func (e *Engine) SetWorkstreamLimits(ctx context.Context, actor, requestID, name
 
 func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream string, items []BacklogItem) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		items = d.s.canonicalBacklog(items)
+
 		if workstream == "" {
 			workstream = DefaultWorkstream
 		}
@@ -321,6 +325,9 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 		}
 	}
 	return e.executeLocked(ctx, actor, requestID, func(d *decider) error {
+		items = d.s.canonicalBacklog(items)
+		ignoredRefs = d.s.canonicalRefs(ignoredRefs)
+
 		if workstream == "" {
 			return fail(CodeInvalid, "intake needs a workstream")
 		}
@@ -378,8 +385,9 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 					switch {
 					case !d.cfg.mayApplySourceOwner(d.actor):
 						d.note("%s (%s): the source names owner %s; only the instance's intake or an operator can change owners; kept %s", it.Ref, it.ID, bi.Owner, it.Owner)
-					case !it.OwnerFromSource && bi.Owner == NormaliseEmailOwner(it.SourceOwner):
+					case !it.OwnerFromSource && it.Owner != it.SourceOwner && bi.Owner == identity.NormaliseEmailOwner(it.SourceOwner):
 						d.emit(EvItemSourceOwnerNormalised, itemSourceOwnerNormalised{ItemID: it.ID, Previous: it.SourceOwner, Owner: bi.Owner})
+						d.note("%s (%s): source owner normalized from %s to %s; kept %s", it.Ref, it.ID, it.SourceOwner, bi.Owner, it.Owner)
 					case it.SourceOwner == "":
 						d.changeOwner(it, bi.Owner, true, false)
 						d.note("%s (%s): the source assigned owner %s; previous owner was %s", it.Ref, it.ID, bi.Owner, it.Owner)
@@ -668,6 +676,8 @@ func (e *Engine) ProposePlan(ctx context.Context, actor, requestID, itemID strin
 
 func (e *Engine) ProposePlanWithDecisions(ctx context.Context, actor, requestID, itemID string, slices []SliceSpec, decisions []PlanDecision, approver string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		slices = d.s.canonicalSpecs(slices)
+
 		if it := d.s.Items[itemID]; it != nil && it.AmendPending() {
 			if d.runGrant.RunID != "" || actor != it.Owner || it.Amend.ProposedBy != actor || it.Amend.Source == proposalRun || approver == "" || approver == actor {
 				return fail(CodeForbidden, "only the owner who proposed the amend without a run token can replace it by naming another approver")
@@ -1041,6 +1051,9 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 			return Result{}, err
 		}
 		if flag := e.state.Flags[flagID]; flag != nil && flag.Subject.Kind == SubjectItem {
+			if flag.DroppedPR != nil {
+				return Result{}, fail(CodeForbidden, "a run token cannot resolve dropped PR merge flags")
+			}
 			if item := e.state.Items[flag.Subject.ID]; item != nil && item.ReleaseSignoff == flagID {
 				return Result{}, fail(CodeForbidden, "a run token cannot sign off releases")
 			}
@@ -1229,7 +1242,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 		}
 		pushRepo := chosen.PushRepo
 		if pushRepo == "" {
-			pushRepo = d.cfg.Forks[strings.ToLower(chosen.Repo)]
+			pushRepo = d.s.CanonicalRepo(d.cfg.Forks[strings.ToLower(chosen.Repo)])
 		}
 		if pushRepo == "" {
 			pushRepo = chosen.Repo
@@ -1317,6 +1330,8 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 
 func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch string, replies []ReviewReply, live LiveReplies) (Result, error) {
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
+		live.Repo = d.s.CanonicalRepo(live.Repo)
+
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
@@ -1419,6 +1434,8 @@ func (d *decider) releaseRun(run *Run, via, itemID, handoffID, note string) {
 
 func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl := d.s.Slices[sliceID]
 		if sl == nil {
 			return errUnknown("slice", sliceID)
@@ -1483,6 +1500,8 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 
 func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, by, reworkEvent string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err
@@ -1577,6 +1596,8 @@ func (e *Engine) ReadyForReviewAt(ctx context.Context, actor, requestID, sliceID
 
 func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, gen *int) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err
@@ -1686,6 +1707,8 @@ func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by str
 
 func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by string, pr MergedPR, merge MergeDetails) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		pr.Repo = d.s.CanonicalRepo(pr.Repo)
+
 		if merge.MergeCommit != "" && !mergeCommitSHA.MatchString(merge.MergeCommit) {
 			return fail(CodeInvalid, "merge commit must be a 40-hex SHA")
 		}
@@ -2062,7 +2085,7 @@ func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string
 
 func (d *decider) closeOpenFlags(subject Subject, ask AskType, answer string) {
 	for _, f := range d.s.openFlagsFor(subject) {
-		if d.closedFlags[f.ID] || (ask != "" && f.Ask != ask) {
+		if f.DroppedPR != nil || d.closedFlags[f.ID] || (ask != "" && f.Ask != ask) {
 			continue
 		}
 		d.markClosed(f.ID)
