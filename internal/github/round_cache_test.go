@@ -15,6 +15,96 @@ import (
 
 type roundTransport func(*http.Request) (*http.Response, error)
 
+func TestMergeReconsiderationKeyChanges(t *testing.T) {
+	for _, change := range []string{"ask", "generation", "owner", "approver", "tier", "slice approvers", "sibling checks", "sibling reviews"} {
+		t.Run(change, func(t *testing.T) {
+			poller := Poller{ReviewCache: &ReviewCache{}}
+			item := flow.Item{ID: "item", Owner: "pat", Approver: "sam", PlanConfirmedTier: true, ConfirmedTier: 1}
+			sl := flow.Slice{ID: "slice", ItemID: item.ID, Status: flow.SliceApproved, MergeAsk: &flow.Flag{ID: "ask"}, PR: &flow.PR{Repo: "acme/app", Number: 1, HeadSHA: "head"}}
+			sibling := flow.Slice{ID: "sibling", ItemID: item.ID, Status: flow.SliceApproved, PR: &flow.PR{Repo: "acme/app", Number: 2, HeadSHA: "head", ChecksGreen: true}}
+			board := api.Board{Slices: []flow.Slice{sl, sibling}}
+			snapshot := &Snapshot{Repo: "acme/app", Number: 1, HeadSHA: "head"}
+			siblingSnapshot := &Snapshot{Repo: "acme/app", Number: 2, HeadSHA: "head"}
+			poller.observeReviews(sibling.ID, siblingSnapshot)
+			key := func() string {
+				board.Slices[0] = sl
+				return poller.reconsiderationKey(sl, board, item, flow.MergeSettings{}, flow.ReviewSettings{}, snapshot)
+			}
+			before := key()
+			if key() != before {
+				t.Fatal("unstable key")
+			}
+			switch change {
+			case "ask":
+				sl.MergeAsk.ID = "new-ask"
+			case "generation":
+				sl.AutoMergeHoldGen++
+			case "owner":
+				item.Owner = "lee"
+			case "approver":
+				item.Approver = "lee"
+			case "tier":
+				item.ConfirmedTier++
+			case "slice approvers":
+				sl.Approvers = []string{"lee"}
+			case "sibling checks":
+				board.Slices[1].PR.ChecksGreen = false
+			case "sibling reviews":
+				siblingSnapshot.Reviews = []Review{{ID: "review", State: ReviewApproved}}
+				poller.observeReviews(sibling.ID, siblingSnapshot)
+			}
+			if key() == before {
+				t.Fatal("change did not invalidate key", change)
+			}
+		})
+	}
+}
+
+func TestMergeReconsiderationPostOutcomes(t *testing.T) {
+	for _, outcome := range []string{"duplicate", "conflict", "error", "events", "empty"} {
+		t.Run(outcome, func(t *testing.T) {
+			now := time.Now()
+			cache := &ReviewCache{}
+			before := mergeReconsideration{key: "key", delay: time.Minute, next: now}
+			cache.reconsiderations.Store("slice", before)
+			poller := Poller{ReviewCache: cache, Now: func() time.Time { return now }, Client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: roundTransport(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				result := flow.Result{}
+				switch outcome {
+				case "duplicate":
+					result.Duplicate = true
+					result.Events = []flow.Event{{Type: flow.EvAutoMergeHoldStarted}}
+				case "conflict":
+					rec.WriteHeader(http.StatusConflict)
+				case "error":
+					rec.WriteHeader(http.StatusInternalServerError)
+				case "events":
+					result.Events = []flow.Event{{Type: flow.EvAutoMergeHoldStarted}}
+				}
+				_ = json.NewEncoder(rec).Encode(result)
+				return rec.Result(), nil
+			})}}}
+			res := poller.newPollResult()
+			poller.recordActions(t.Context(), []Action{{Event: "merge-ready", RequestID: "request", Request: api.GitHubRequest{SliceID: "slice", Success: true}, reconsiderationKey: "key"}}, &res)
+			value, exists := cache.reconsiderations.Load("slice")
+			switch outcome {
+			case "events":
+				if exists {
+					t.Fatal(value)
+				}
+			case "empty":
+				if !exists || value != (mergeReconsideration{key: "key", delay: 2 * time.Minute, next: now.Add(2 * time.Minute)}) {
+					t.Fatal(value)
+				}
+			default:
+				if !exists || value != before {
+					t.Fatal(value)
+				}
+			}
+		})
+	}
+}
+
 func (f roundTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type cacheReviews struct {

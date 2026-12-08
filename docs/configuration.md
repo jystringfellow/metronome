@@ -491,6 +491,9 @@ for chart checks and image upgrades.
   including through inheritance. A cancelled hold can restart on the same head with a fresh delay.
   Ready polls reconsider existing manual asks on opted-in confirmed tiers when live sibling reviews or
   repository scope improve. This never extends an active hold or removes a head's manual-expiry fallback.
+  Clean no-event denials back off live approval rechecks on unchanged inputs from one minute to one
+  hour. Changed inputs allow immediate reconsideration, and periodic checks recover permission grants.
+  Review readiness checks and unready ask withdrawal continue; verifier errors retry without backoff.
   The board shows the countdown, provenance and signed-in Veto reason action. Veto queues branch-bound
   rework and survives new heads. Only an authorized explicit clear or a live verified write-access human
   approval clears it; a human override keeps that head manual. Interim: due holds fall back to a manual

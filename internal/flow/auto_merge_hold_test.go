@@ -325,6 +325,40 @@ func TestAutoMergeHoldCancellations(t *testing.T) {
 	}
 }
 
+func TestAutoMergeHoldCombinedInheritance(t *testing.T) {
+	h, id := autoHoldHarness(t)
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{TrustedBots: new([]string{"example"})}))
+	readyHold(h, id)
+	before := projected(h, id)
+	if before.AutoMergeHold == nil || before.AutoMergeHoldGen != 1 || before.AutoMergeHoldAsk == nil {
+		t.Fatal(before)
+	}
+	result := h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"merge.auto_tiers", "review.trusted_bots"}))
+	count := 0
+	const reason = "merge policy eligibility changed"
+	for _, event := range result.Events {
+		if event.Type == flow.EvAutoMergeHoldCancelled {
+			count++
+			var data struct {
+				SliceID string `json:"slice_id"`
+				Reason  string `json:"reason"`
+			}
+			if err := json.Unmarshal(event.Data, &data); err != nil || data.SliceID != id || data.Reason != reason {
+				t.Fatal(data, err)
+			}
+		}
+	}
+	if got := projected(h, id); count != 1 || got.AutoMergeHoldGen != 2 || got.AutoMergeHold != nil || got.AutoMergeHoldAsk != nil {
+		t.Fatal(count, got)
+	}
+	h.eng.View(func(s *flow.State) {
+		if ask := s.Flags[before.AutoMergeHoldAsk.ID]; !ask.Closed || ask.Answer != reason {
+			t.Fatal(ask)
+		}
+	})
+	identicalReplay(h, id)
+}
+
 func TestAutoMergeHoldWaitsForSiblingChecksRerun(t *testing.T) {
 	calls := 0
 	verifier := approvalVerifierFunc(func(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {

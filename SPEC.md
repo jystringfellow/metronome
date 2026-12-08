@@ -1855,8 +1855,9 @@ Replay preserves this reservation, including for earlier hold events.
 If another slice claimed the freed capacity, Review usage can exceed its limit; existing holders stay
 held and further allocations wait for capacity. Cancelled holds advance a generation so the same head
 can enter a fresh hold.
-Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, drop/park,
+Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, slice drop/park,
 merge and review or eligibility-changing merge settings cancel unattempted holds.
+DropPlan applies only to items still in planning and cannot encounter an active auto-merge hold.
 Polling continues to evaluate trusted current-head change requests after approval. With complete review
 evidence and request-changes rework enabled, a qualifying request withdraws approval, queues rework with
 its feedback and cancels every auto-merge hold of the item, including sibling holds.
@@ -1865,6 +1866,10 @@ On opted-in confirmed tiers, ready polling reconsiders an existing manual merge 
 live approval evidence after structural rejection checks. It can become a hold when missing sibling
 reviews arrive or the last unmerged foreign-repository sibling merges. An active hold keeps its original deadline; a head pinned to manual
 merge by expiry or human veto override remains manual.
+When a ready poll receives a clean no-event denial, unchanged inputs delay further live approval
+checks with exponential backoff from one minute to one hour. Changed PR, review, policy, ask or
+sibling observations permit immediate reconsideration; periodic retries recover permission grants.
+Review readiness checks continue, unready states withdraw the manual ask, and verifier errors retry.
 
 Same-head green recovery re-evaluates a kept approval against current policy. A kept human approval
 requires a fresh matching current-head APPROVED GitHub review by a User with current write access.
