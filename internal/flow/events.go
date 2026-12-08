@@ -264,6 +264,7 @@ type flagRef struct {
 }
 
 type sliceClaimed struct {
+	GitHubLogin    string          `json:"github_login,omitempty"`
 	ReviewSettings *ReviewSettings `json:"review_settings,omitempty"`
 	PushRepo       string          `json:"push_repo,omitempty"`
 	Dispatcher     *DispatcherRef  `json:"dispatcher,omitempty"`
@@ -330,6 +331,7 @@ type prApproved struct {
 }
 
 type prChangesRequested struct {
+	RunnerNotes     []ReviewComment `json:"runner_notes,omitempty"`
 	Comments        []ReviewComment `json:"comments,omitempty"`
 	SliceID         string          `json:"slice_id"`
 	By              string          `json:"by"`
@@ -1148,7 +1150,12 @@ func (s *State) apply(e Event) error {
 		} else if sl.PushRepo == "" {
 			sl.PushRepo = sl.Repo
 		}
-		s.Runs[p.RunID] = &Run{ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl, p.ReviewSettings), CriteriaRevision: sl.CriteriaRevision, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
+		login, _ := NormalizeGitHubLogin(p.GitHubLogin)
+		if p.GitHubLogin == "" {
+			login, _ = NormalizeGitHubLogin(p.RunAs)
+		}
+		sl.RunWindows = append(sl.RunWindows, RunWindow{RunID: p.RunID, Login: login, Start: e.At})
+		s.Runs[p.RunID] = &Run{GitHubLogin: login, ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl, p.ReviewSettings), CriteriaRevision: sl.CriteriaRevision, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
 		carried := map[string]bool{}
 		for _, cmd := range s.Runs[p.RunID].History.ReviewCommands {
 			carried[cmd.CommandID] = true
@@ -1203,6 +1210,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("run", p.RunID)
 		}
 		r.Closed, r.ClosedReason = true, p.Reason
+		r.ClosedAt = e.At
 		if p.Note != "" {
 			r.LastNote = p.Note
 		}
@@ -1249,6 +1257,15 @@ func (s *State) apply(e Event) error {
 			break
 		}
 		sl := s.Slices[r.SliceID]
+		for i := range sl.RunWindows {
+			if sl.RunWindows[i].RunID == r.ID {
+				if p.Reason == CloseSubmitted {
+					sl.RunWindows[i].AwaitingHead = true
+				} else {
+					sl.RunWindows[i].End = e.At
+				}
+			}
+		}
 		sl.RunID = ""
 		sl.Version++
 		if p.Reason == CloseSubmitted {
@@ -1268,6 +1285,7 @@ func (s *State) apply(e Event) error {
 		case CloseSubmitted:
 			sl.clearKeptApproval()
 			sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
+			sl.RunnerNotes = nil
 			sl.clearReviewOverflow()
 			sl.Status, sl.Branch, sl.Rework = SliceSubmitted, p.Branch, false
 			sl.SubmittedAt = e.At
@@ -1336,6 +1354,11 @@ func (s *State) apply(e Event) error {
 		sl := s.Slices[p.SliceID]
 		if sl == nil {
 			return errUnknown("slice", p.SliceID)
+		}
+		for i := range sl.RunWindows {
+			if sl.RunWindows[i].AwaitingHead {
+				sl.RunWindows[i].End, sl.RunWindows[i].AwaitingHead = e.At, false
+			}
 		}
 		first, head := e.At, e.At
 		if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number || sl.PR.HeadSHA != p.HeadSHA {
@@ -1421,6 +1444,7 @@ func (s *State) apply(e Event) error {
 		sl.Status, sl.HoldsReview = SlicePROpen, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
+		sl.RunnerNotes = nil
 		sl.clearReviewOverflow()
 		sl.Resume, sl.ReworkReason, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", ""
 		sl.Version++
@@ -1446,6 +1470,7 @@ func (s *State) apply(e Event) error {
 		sl.Status, sl.HoldsExecute, sl.HoldsReview = SliceInReview, false, true
 		sl.Rework, sl.Front, sl.StalledAt = false, false, time.Time{}
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
+		sl.RunnerNotes = nil
 		sl.clearReviewOverflow()
 		sl.Resume, sl.ReworkReason, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", ""
 		sl.Version++
@@ -1562,6 +1587,7 @@ func (s *State) apply(e Event) error {
 			sl.Resume, sl.ReworkReason = p.Reason, p.Reason
 			sl.FailedHead, sl.ChangesRequestedBy = p.HeadSHA, ""
 			sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = nil, "", ""
+			sl.RunnerNotes = nil
 			sl.clearReviewOverflow()
 			sl.ReworkAt = e.At
 			sl.Version++
@@ -1586,6 +1612,7 @@ func (s *State) apply(e Event) error {
 		sl.ChangesRequestedBy, sl.FailedHead = p.By, ""
 		sl.ReworkAt = e.At
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = p.Comments, "changes_requested", p.By
+		sl.RunnerNotes = slices.Clone(p.RunnerNotes)
 		sl.setReviewOverflow(p.Overflow, p.OverflowOmitted)
 		sl.ReviewRequestIDs = append(sl.ReviewRequestIDs, e.ID)
 		sl.Version++
@@ -1633,6 +1660,7 @@ func (s *State) apply(e Event) error {
 		sl.FailedHead, sl.ChangesRequestedBy = "", ""
 		sl.ReworkAt = e.At
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = p.Comments, p.Trigger, p.By
+		sl.RunnerNotes = slices.Clone(p.RunnerNotes)
 		sl.setReviewOverflow(p.Overflow, p.OverflowOmitted)
 		sl.Version++
 	case EvReviewRepliesSubmitted:
@@ -1732,6 +1760,7 @@ func (s *State) apply(e Event) error {
 		sl.StalledAt, sl.ReworkAt = time.Time{}, time.Time{}
 		sl.Resume, sl.ReworkReason, sl.ReworkEvent, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", "", ""
 		sl.ReviewTrigger, sl.ReworkBy, sl.ReviewComments = "", "", nil
+		sl.RunnerNotes = nil
 		sl.clearKeptApproval()
 		sl.clearReviewOverflow()
 		sl.resetReworkMarks()

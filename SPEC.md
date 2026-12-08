@@ -1057,6 +1057,37 @@ for replanning, not active answers on the board or in MCP; this history retires 
 - Rollout or monitor breach: rolls back through the expedite lane, becomes a backlog item, and holds its Release slot until rolled back. Decided by on-call.
 - Lease expires: the run is closed and the slice becomes stalled, keeping its Execute slot and Review reservation until another runner claims it or the stall timeout parks it. Automatic.
 
+### Runner identity and reply conventions
+
+Execution claims optionally record `github_login`, supplied by `--github-login` on next/run/dispatch,
+the execution profile stage, MCP next_work, or the claim API. Explicit values override
+`METRONOME_GITHUB_LOGIN`. Normalize case and a terminal `[bot]`; reject invalid GitHub login
+syntax or more than 39 characters. Without an explicit login, use claim-time `run_as` only when
+it itself matches that syntax. Never infer from an email or claim actor. Missing usable identity
+excludes nobody. This metadata is caller-supplied, not verified GitHub identity linkage, and fixed
+at claim time. Run tokens cannot create claims; submit never accepts `github_login`.
+
+Replay derives each slice's run windows from claim, run-close and PR-opened events. A matching
+login's comments from claim time truncated to whole seconds through close time are self-comments;
+both boundaries are inclusive. Submitted runs await the next recorded PR head, including the same
+SHA, to end their windows. Other closes end them immediately. Other reviewers and comments strictly
+after a window still count. Self-comments are excluded before trust checks from feedback, commands,
+settlement and live reply pages. Author/viewer replies can still answer another reviewer's thread;
+missing timestamps and incomplete reads retain their existing fail-closed behavior.
+
+Review rework and Request changes events carry optional `runner_notes`. Subsequent briefs expose
+`history.runner_notes` as an array (empty when absent in legacy logs), separate from actionable
+`review_comments`, commands and pending replies. Notes retain individual comment IDs, including
+in mixed-author threads, before feedback cutoff filtering; they are ordered newest first, then by ID,
+and capped at 100 entries and 8 KiB of quoted text per entry. Notes alone never cause rework.
+Metronome's own replies and criteria notices, blank bodies and comments without IDs are excluded.
+Their IDs cannot be submitted as reply targets. Stored claim history is stable across replay.
+
+Runners report outcomes through the replies file rather than direct GitHub comments. A true entry's
+note explains “answered, no change needed” on an unchanged head, or “fixed” on a new head; a false
+entry's reason records what remains unresolved. The poller owns posting and thread resolution.
+The existing triggers, review-status scope and approval policies are unchanged by these conventions.
+
 ### Review command tracking
 
 - For every command trigger, `reviewTrigger` skips live commands already seen and recorded commands
@@ -1139,7 +1170,12 @@ for replanning, not active answers on the board or in MCP; this history retires 
   counted activity, then ascending ID. The brief reports commands left for a later brief and other entries omitted
   by the cap separately. The rework event keeps a second bounded page for the same PR. Runners can reply
   using IDs from either stored page; only explicitly reported entries receive a reply on page two. If the
-  submitted head is unchanged, pending replies are posted as unaddressed and no threads are resolved.
+  submitted head is unchanged, `addressed: true` with a nonblank `note` is an answered outcome:
+  the poller quotes the note with reply-only wording and resolves review threads. On a changed head,
+  addressed replies retain commit-SHA wording. Explicit `addressed: false` with a meaningful `reason`
+  preserves that reason on either head. Unreported entries, blank-note addressed entries and blank or
+  missing reasons on an unchanged head become unaddressed with `run pushed no new commit`, without
+  resolving threads. Conversation/review replies are grouped and marked handled.
   Claims eligible for live feedback persist their effective review settings; legacy claims without the snapshot
   retain replay-time resolution of inherited defaults. Unknown reply IDs reject submission without recording replies,
   listing at most 20 unknown IDs in submission order with quoted tokens capped at 100 bytes and a remaining count.

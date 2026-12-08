@@ -41,6 +41,7 @@ const (
 
 type runOptions struct {
 	runner, stage, workstream, prBase string
+	githubLogin                       string
 	every, poll                       time.Duration
 	openPR, draft, remote, assigned   bool
 	args                              []string
@@ -57,6 +58,7 @@ type runResult struct {
 }
 
 func (options *runOptions) flags(fs *flag.FlagSet) {
+	fs.StringVar(&options.githubLogin, "github-login", os.Getenv("METRONOME_GITHUB_LOGIN"), "GitHub login used by the execution run")
 	fs.StringVar(&options.runner, "runner", "", "")
 	fs.BoolVar(&options.assigned, "assigned", false, "")
 	fs.StringVar(&options.stage, "stage", "execute", "")
@@ -77,6 +79,9 @@ func (a *app) parseRun(fs *flag.FlagSet, options *runOptions, args []string) err
 	options.flags(fs)
 	options.args = args[separator+1:]
 	if err := parse(fs, args[:separator], 0); err != nil {
+		return err
+	}
+	if _, err := flow.NormalizeGitHubLogin(options.githubLogin); err != nil {
 		return err
 	}
 	if options.runner == "" {
@@ -119,7 +124,7 @@ func (a *app) run(ctx context.Context, args []string) error {
 	if err := a.resolveRunnerActor(ctx); err != nil {
 		return err
 	}
-	b, err := a.claimWork(ctx, options.stage, options.runner, *slice, options.workstream, *item, options.assigned)
+	b, err := a.claimWork(ctx, options.stage, options.runner, *slice, options.workstream, *item, options.assigned, options.githubLogin)
 	if err != nil {
 		if b.Claim.RunID != "" {
 			a.closeRun(ctx, b.Claim.RunID, "", "brief could not be read")

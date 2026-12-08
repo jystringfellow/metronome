@@ -343,12 +343,13 @@ type getBriefInput struct {
 }
 
 type nextWorkInput struct {
-	Stage      string `json:"stage,omitempty" jsonschema:"execute (default) to claim a slice, or plan to claim an item for planning"`
-	Workstream string `json:"workstream,omitempty" jsonschema:"only this workstream"`
-	Slice      string `json:"slice,omitempty" jsonschema:"claim this slice (execute only)"`
-	Item       string `json:"item,omitempty" jsonschema:"claim this item for planning (plan only)"`
-	Assigned   bool   `json:"assigned,omitempty" jsonschema:"only work assigned to this runner"`
-	RequestID  string `json:"request_id,omitempty" jsonschema:"makes the call safe to repeat"`
+	GitHubLogin *string `json:"github_login,omitempty" jsonschema:"optional execution run GitHub login; defaults to METRONOME_GITHUB_LOGIN"`
+	Stage       string  `json:"stage,omitempty" jsonschema:"execute (default) to claim a slice, or plan to claim an item for planning"`
+	Workstream  string  `json:"workstream,omitempty" jsonschema:"only this workstream"`
+	Slice       string  `json:"slice,omitempty" jsonschema:"claim this slice (execute only)"`
+	Item        string  `json:"item,omitempty" jsonschema:"claim this item for planning (plan only)"`
+	Assigned    bool    `json:"assigned,omitempty" jsonschema:"only work assigned to this runner"`
+	RequestID   string  `json:"request_id,omitempty" jsonschema:"makes the call safe to repeat"`
 }
 
 type runInput struct {
@@ -657,7 +658,11 @@ func (s *mcpSession) nextWork(ctx context.Context, _ *mcp.CallToolRequest, in ne
 		return s.fail(err)
 	}
 	defer unlock()
-	b, err := s.call(in.RequestID).claimWork(ctx, stage, s.runner, in.Slice, in.Workstream, in.Item, in.Assigned)
+	login := os.Getenv("METRONOME_GITHUB_LOGIN")
+	if in.GitHubLogin != nil {
+		login = *in.GitHubLogin
+	}
+	b, err := s.call(in.RequestID).claimWork(ctx, stage, s.runner, in.Slice, in.Workstream, in.Item, in.Assigned, login)
 	if b.Claim.RunID != "" {
 		s.hold(b)
 	}

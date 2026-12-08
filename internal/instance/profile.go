@@ -25,6 +25,7 @@ type ProfileStages struct {
 }
 
 type ProfileStage struct {
+	GitHubLogin *string  `json:"github_login,omitempty"`
 	Command     []string `json:"command"`
 	Workstream  string   `json:"workstream"`
 	Assigned    bool     `json:"assigned"`
@@ -224,7 +225,7 @@ func (p Profile) Dispatchers() []Dispatcher {
 	} {
 		if s := entry.stage; s != nil {
 			dispatchers = append(dispatchers, Dispatcher{
-				Schedule: Schedule{Every: s.Every}, Runner: p.Runner, Stage: entry.name, Command: s.Command,
+				GitHubLogin: s.GitHubLogin, Schedule: Schedule{Every: s.Every}, Runner: p.Runner, Stage: entry.name, Command: s.Command,
 				Assigned: s.Assigned, Concurrency: s.Concurrency, Idle: s.Idle, MaxIdle: s.MaxIdle,
 				MaxFailures: s.MaxFailures, Remote: s.Remote, Poll: s.Poll,
 				OpenPR: s.OpenPR, PRBase: s.PRBase, Draft: s.Draft,
