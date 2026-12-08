@@ -106,7 +106,21 @@ func TestServeResumesRemoteRun(t *testing.T) {
 			}
 			waitFor(t, func() bool { return fileExists(filepath.Join(dir, "status-blocked")) })
 			if origin == "stored" {
+				runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--link-template", "https://example.com/tasks/{task}")
+				var board api.Board
+				if err := client.Get(t.Context(), "/v1/board", &board); err != nil || len(board.Runs) != 1 || board.Runs[0].RemoteURL != "https://example.com/tasks/T1" {
+					t.Fatalf("live link: %+v %v", board.Runs, err)
+				}
 				runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--runner", "builder")
+				var definitions []flow.StoredDispatcher
+				listed := runLoopCLI(t, client, 0, "dispatcher", "list", "default", "--json")
+				if err := json.Unmarshal([]byte(listed), &definitions); err != nil || len(definitions) != 1 || definitions[0].LinkTemplate != "https://example.com/tasks/{task}" {
+					t.Fatalf("absent flag cleared template: %s %v", listed, err)
+				}
+				runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--link-template", "")
+				if run := remoteRestartRun(t, client, "R1"); run.Closed {
+					t.Fatal("template update released live run")
+				}
 			}
 			runLoopCLI(t, client, 0, "dispatcher", "pause", "default", "build")
 			stop()

@@ -68,18 +68,19 @@ type SourcePatch struct {
 }
 
 type DispatcherSettings struct {
-	Runner      string `json:"runner"`
-	Stage       string `json:"stage"`
-	Assigned    bool   `json:"assigned"`
-	Concurrency int    `json:"concurrency"`
-	Remote      bool   `json:"remote"`
-	Poll        string `json:"poll"`
-	Idle        string `json:"idle"`
-	MaxIdle     string `json:"max_idle"`
-	MaxFailures int    `json:"max_failures"`
-	OpenPR      bool   `json:"open_pr"`
-	PRBase      string `json:"pr_base"`
-	Draft       bool   `json:"draft"`
+	LinkTemplate string `json:"link_template,omitempty"`
+	Runner       string `json:"runner"`
+	Stage        string `json:"stage"`
+	Assigned     bool   `json:"assigned"`
+	Concurrency  int    `json:"concurrency"`
+	Remote       bool   `json:"remote"`
+	Poll         string `json:"poll"`
+	Idle         string `json:"idle"`
+	MaxIdle      string `json:"max_idle"`
+	MaxFailures  int    `json:"max_failures"`
+	OpenPR       bool   `json:"open_pr"`
+	PRBase       string `json:"pr_base"`
+	Draft        bool   `json:"draft"`
 }
 
 func DefaultDispatcherSettings() DispatcherSettings {
@@ -102,6 +103,7 @@ func (d DispatcherSettings) Check(every string, executable bool, issues *validat
 		invalid bool
 		reason  string
 	}{
+		{"link_template", ValidateLinkTemplate(d.LinkTemplate) != nil, "invalid link template"},
 		{"runner", strings.TrimSpace(d.Runner) == "" || strings.ContainsFunc(d.Runner, unicode.IsControl), "runner must be nonempty without control characters"},
 		{"stage", d.Stage != "execute" && d.Stage != "plan" && d.Stage != "release", "stage must be execute, plan or release"},
 		{"command", !executable, "command must have a nonempty executable"},
@@ -131,6 +133,7 @@ func DefaultDispatcherSpec() DispatcherSpec {
 }
 
 type DispatcherPatch struct {
+	LinkTemplate *string `json:"link_template,omitempty"`
 	SourcePatch
 	Runner      *string `json:"runner,omitempty"`
 	Stage       *string `json:"stage,omitempty"`
@@ -160,6 +163,7 @@ func (p SourcePatch) apply(s *SourceSpec) {
 
 func (p DispatcherPatch) Apply(d *DispatcherSpec) {
 	p.SourcePatch.apply(&d.SourceSpec)
+	assign(&d.LinkTemplate, p.LinkTemplate)
 	assign(&d.Runner, p.Runner)
 	assign(&d.Stage, p.Stage)
 	assign(&d.Assigned, p.Assigned)
@@ -324,7 +328,11 @@ func (s *State) applyManagement(ev Event) error {
 		if ws.Dispatchers[p.Name] == nil {
 			delete(ws.Paused, p.Name)
 		}
-		ws.Dispatchers[p.Name] = &StoredDispatcher{DispatcherSpec: p.DispatcherSpec, Revision: ev.Seq}
+		revision := ev.Seq
+		if prev := ws.Dispatchers[p.Name]; prev != nil && sameDispatcherExecution(prev.DispatcherSpec, p.DispatcherSpec) {
+			revision = prev.Revision
+		}
+		ws.Dispatchers[p.Name] = &StoredDispatcher{DispatcherSpec: p.DispatcherSpec, Revision: revision}
 	case EvSourceRemoved:
 		delete(ws.Sources, ref.Name)
 	case EvDispatcherRemoved:
@@ -585,7 +593,7 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 	}
 	if old == nil || old.DispatcherSettings != spec.DispatcherSettings || !sameSource(old.SourceSpec, spec.SourceSpec) {
 		d.emit(EvDispatcherSet, dispatcherSet{Workstream: ws, DispatcherSpec: spec})
-		if old != nil {
+		if old != nil && !sameDispatcherExecution(old.DispatcherSpec, spec) {
 			d.releaseDispatcherRuns(ws, spec.Name, old.Revision, "dispatcher definition changed")
 		}
 	}
@@ -698,4 +706,10 @@ func (e *Engine) checkDispatcherRevision(ctx context.Context, workstream string)
 		}
 	}
 	return nil
+}
+
+// sameDispatcherExecution excludes presentation settings from execution identity.
+func sameDispatcherExecution(a, b DispatcherSpec) bool {
+	a.LinkTemplate, b.LinkTemplate = "", ""
+	return sameSource(a.SourceSpec, b.SourceSpec) && a.DispatcherSettings == b.DispatcherSettings
 }

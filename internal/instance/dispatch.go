@@ -9,6 +9,7 @@ import (
 )
 
 type Dispatcher struct {
+	LinkTemplate string `json:"link_template,omitempty"`
 	Schedule
 	Name        string   `json:"name"`
 	Runner      string   `json:"runner"`
@@ -35,7 +36,7 @@ func NewDispatcher(spec flow.DispatcherSpec, cmd RegisteredCommand) Dispatcher {
 		Schedule: Schedule{Every: spec.Every, Actor: cmd.Actor}, Name: spec.Name, Command: cmd.Command,
 		Runner: spec.Runner, Stage: spec.Stage, Assigned: spec.Assigned, Concurrency: spec.Concurrency,
 		Idle: spec.Idle, MaxIdle: spec.MaxIdle, MaxFailures: spec.MaxFailures, Remote: spec.Remote,
-		Poll: spec.Poll, OpenPR: spec.OpenPR, PRBase: spec.PRBase, Draft: spec.Draft,
+		LinkTemplate: spec.LinkTemplate, Poll: spec.Poll, OpenPR: spec.OpenPR, PRBase: spec.PRBase, Draft: spec.Draft,
 	}
 }
 func (dispatcher *Dispatcher) UnmarshalJSON(data []byte) error {
@@ -56,7 +57,7 @@ func (dispatcher Dispatcher) check(issues *validation.Issues) {
 	settings := flow.DispatcherSettings{
 		Runner: dispatcher.Runner, Stage: dispatcher.Stage, Assigned: dispatcher.Assigned, Concurrency: dispatcher.Concurrency,
 		Idle: dispatcher.Idle, MaxIdle: dispatcher.MaxIdle, MaxFailures: dispatcher.MaxFailures, Remote: dispatcher.Remote,
-		Poll: dispatcher.Poll, OpenPR: dispatcher.OpenPR, PRBase: dispatcher.PRBase, Draft: dispatcher.Draft,
+		LinkTemplate: dispatcher.LinkTemplate, Poll: dispatcher.Poll, OpenPR: dispatcher.OpenPR, PRBase: dispatcher.PRBase, Draft: dispatcher.Draft,
 	}
 	settings.Check(dispatcher.Every, len(dispatcher.Command) != 0 && dispatcher.Command[0] != "", issues)
 }

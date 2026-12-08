@@ -131,7 +131,7 @@ Workstreams:
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
   source list WORKSTREAM [--json] | source remove WORKSTREAM NAME
   source adopt WORKSTREAM NAME [--dry-run] [--json] REF...
-  dispatcher add|set WORKSTREAM NAME [--command REG] [--runner ID] [--param KEY=VALUE ... | --no-params]
+  dispatcher add|set WORKSTREAM NAME [--command REG] [--runner ID] [--link-template URL] [--param KEY=VALUE ... | --no-params]
              [--stage execute|plan|release] [--assigned] [--concurrency N] [--idle D] [--max-idle D] [--max-failures N]
              [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft]
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME

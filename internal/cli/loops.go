@@ -180,6 +180,7 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 	})
 	dispatchPatch := func() flow.DispatcherPatch { return flow.DispatcherPatch{} }
 	if kind == "dispatcher" {
+		linkTemplate := loopFlag(fs, fs.String, "link-template")
 		runner := loopFlag(fs, fs.String, "runner")
 		stage := loopFlag(fs, fs.String, "stage")
 		assigned := loopFlag(fs, fs.Bool, "assigned")
@@ -194,7 +195,7 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		draft := loopFlag(fs, fs.Bool, "draft")
 		dispatchPatch = func() flow.DispatcherPatch {
 			return flow.DispatcherPatch{
-				Runner: runner(), Stage: stage(), Assigned: assigned(), Concurrency: concurrency(),
+				LinkTemplate: linkTemplate(), Runner: runner(), Stage: stage(), Assigned: assigned(), Concurrency: concurrency(),
 				Remote: remote(), Poll: poll(), Idle: idle(), MaxIdle: maxIdle(), MaxFailures: maxFailures(),
 				OpenPR: openPR(), PRBase: prBase(), Draft: draft(),
 			}

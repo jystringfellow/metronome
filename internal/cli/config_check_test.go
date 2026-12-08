@@ -772,3 +772,21 @@ func TestConfigCheckCLISignInParity(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigCheckDispatcherLinkTemplate(t *testing.T) {
+	clearCheckApp(t)
+	clearSecretTestEnv(t)
+	for _, raw := range []string{"", "https://example.com/{task}?run={run}&slice={slice}", "http://localhost:8080/{task}", "http://example.com/private-template", "https://example.com/#", "https://{task}/"} {
+		encoded, _ := json.Marshal(raw)
+		body := checkFixture(`"workstreams":[{"name":"default","dispatch":[{"name":"build","runner":"runner","command":["true"],"link_template":` + string(encoded) + `}]}]`)
+		code, out, errout := checkRun(t, writeCheckFile(t, body))
+		valid := raw == "" || strings.HasPrefix(raw, "https://example.com/{") || strings.HasPrefix(raw, "http://localhost")
+		if valid {
+			if code != 0 {
+				t.Fatalf("valid config: %d %s %s", code, out, errout)
+			}
+		} else if code != 3 || !strings.Contains(out+errout, "workstreams.0.dispatch.0.link_template") || strings.Contains(out+errout, raw) {
+			t.Fatalf("invalid diagnostic: %d %s %s", code, out, errout)
+		}
+	}
+}

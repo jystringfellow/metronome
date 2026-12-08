@@ -124,11 +124,12 @@ func (cfg Config) compileCommands(issues *validation.Issues) map[string]register
 }
 
 type LoopRegistry struct {
-	githubApp  bool
-	commands   map[string]registered
-	connectors map[string]Connector
-	file       map[string]string
-	redact     func(string) string
+	linkTemplates map[string]string
+	githubApp     bool
+	commands      map[string]registered
+	connectors    map[string]Connector
+	file          map[string]string
+	redact        func(string) string
 }
 
 func (cfg Config) LoopPolicy(redact func(string) string, githubApp ...bool) (*LoopRegistry, error) {
@@ -156,15 +157,17 @@ func (cfg Config) CheckLoopPolicy(redact func(string) string, status AppStatus, 
 		return nil
 	}
 	file := map[string]string{}
+	linkTemplates := map[string]string{}
 	for _, ws := range cfg.Workstreams {
 		for _, p := range ws.Publish {
 			file[ws.Name+"/"+p.Name] = "publish"
 		}
 		for _, d := range ws.Dispatch {
 			file[ws.Name+"/"+d.Name] = "dispatch"
+			linkTemplates[ws.Name+"/"+d.Name] = d.LinkTemplate
 		}
 	}
-	p := &LoopRegistry{githubApp: status == AppActive, commands: commands, file: file, redact: redact, connectors: map[string]Connector{}}
+	p := &LoopRegistry{linkTemplates: linkTemplates, githubApp: status == AppActive, commands: commands, file: file, redact: redact, connectors: map[string]Connector{}}
 	httpTokens := map[string]bool{}
 	for index, connector := range cfg.Connectors {
 		path := validation.Path("connectors", index)
@@ -253,4 +256,8 @@ func (p *LoopRegistry) Resolve(ws, name, kind, command string, params map[string
 		return RegisteredCommand{}, fmt.Errorf("use source resolution for connectors")
 	}
 	return p.commands[command].RegisteredCommand, nil
+}
+
+func (p *LoopRegistry) FileDispatcherLinkTemplate(ws, name string) string {
+	return p.linkTemplates[ws+"/"+name]
 }
