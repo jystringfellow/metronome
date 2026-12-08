@@ -967,13 +967,17 @@ func (s *server) buildBoard(query boardQueryKey) (*boardEntry, error) {
 		for _, r := range st.Runs {
 			if r.Stage == "release" {
 				if keptItems[r.ItemID] && !r.Closed {
-					b.ReleaseRuns = append(b.ReleaseRuns, *r)
+					copy := *r
+					copy.RemoteURL = st.RemoteRunURL(s.eng.Config(), r)
+					b.ReleaseRuns = append(b.ReleaseRuns, copy)
 				}
 				continue
 			}
 			if r.Stage == "plan" {
 				if keptItems[r.ItemID] && !r.Closed {
-					b.PlanRuns = append(b.PlanRuns, *r)
+					copy := *r
+					copy.RemoteURL = st.RemoteRunURL(s.eng.Config(), r)
+					b.PlanRuns = append(b.PlanRuns, copy)
 				}
 				continue
 			}
@@ -981,7 +985,9 @@ func (s *server) buildBoard(query boardQueryKey) (*boardEntry, error) {
 				continue
 			}
 			if !r.Closed {
-				b.Runs = append(b.Runs, *r)
+				copy := *r
+				copy.RemoteURL = st.RemoteRunURL(s.eng.Config(), r)
+				b.Runs = append(b.Runs, copy)
 			}
 		}
 		for _, f := range st.Flags {

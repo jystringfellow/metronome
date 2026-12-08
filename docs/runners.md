@@ -1530,13 +1530,13 @@ Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --com
 as standalone dispatch: remote polling is available for every stage, and `--open-pr` requires execute. Add and set use the same
 assignment, concurrency, lease interval, remote polling, backoff and PR flags as standalone dispatch.
 `--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
-registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
+registered actor makes claims. Changing execution fields or removing a definition stops new claims from that revision.
 As on service shutdown, Metronome sends SIGTERM to local child process groups and waits for the
 commands to exit; the configuration change itself does not force-kill them. A later heartbeat observing
 the stored revision's released run can independently trigger the server-closed SIGKILL deadline.
 The tracker releases recorded runs of the replaced or removed stored revision in the same command,
-with a note naming the task. Remote work may still need cancellation at its platform. Changing a stopped definition
-restarts it; an unchanged set does not.
+with a note naming the task. Remote work may still need cancellation at its platform. Changing execution
+fields on a stopped definition restarts it; an unchanged set or template-only update does not.
 
 To drain a hosted dispatcher without stopping its children, run `metronome dispatcher pause WS NAME`.
 Workstream owners and instance operators can pause or resume file and stored dispatchers.
@@ -1560,6 +1560,58 @@ reads return not found).
 
 Older binaries cannot replay pause or resume events; [rollback](operations.md#staging-and-rolling-back-runtime-loop-management)
 requires restoring a pre-upgrade backup.
+Even a template-only dispatcher update requires that backup: older binaries bump the dispatcher
+revision when replaying its dispatcher-set event and stop resuming recorded remote runs. Reverting
+the template does not remove the event; restore the pre-upgrade backup before starting the older
+binary, discarding subsequent writes.
+
+### Remote task links
+
+Workstream owners and instance operators can set or clear a stored dispatcher's template; non-owners
+and run tokens cannot add or set dispatcher definitions, including template-only changes.
+
+```sh
+metronome dispatcher add default build --command worker --runner builder --link-template 'https://runner.example.com/tasks/{task}?run={run}'
+metronome dispatcher set default build --link-template 'https://runner.example.com/tasks/{task}'
+metronome dispatcher set default build --link-template ''
+```
+
+Dispatchers accept an optional `link_template`, for example
+`https://runner.example.com/tasks/{task}?run={run}`. It is allowed with or without remote mode;
+a link requires a recorded remote task. Templates support `{task}`, `{run}` and `{slice}` only
+in the path or query, never in the scheme, host or port. HTTPS is required except for loopback
+HTTP (localhost or a loopback IP). Userinfo, fragments (even a trailing `#`), raw whitespace,
+invalid UTF-8 (including raw bytes in instance files), control characters, malformed or unknown
+placeholders and unsafe static paths are refused.
+Static paths cannot contain traversal segments, encoded slashes or percent signs, double slashes,
+backslashes, question marks, hashes or semicolons.
+
+Stored non-empty templates are limited to 2048 bytes and screened before saving for run tokens,
+credential redaction, the configured identity checker and temporary run directory paths. Unsafe or
+oversized writes are refused as invalid input without exposing the value.
+
+Placeholder values use path escaping in the path and query percent-encoding in the query, including
+`&`, `=`, `+`, `/`, `?`, `#` and `%`, with spaces encoded as `%20`. Values cannot change the host
+or introduce query parameters. Missing tasks or templates omit the link; `{slice}` also omits it
+for item-scoped plan and release runs. Links containing run tokens, redacted secrets or temporary
+run directory paths are omitted, including credentials assembled during expansion. The private
+status command is never used in a link. The supervised dispatcher also declines resumable recording
+if task references or status arguments contain a `metronome-run-` path under the native temporary
+directory or `/tmp`, even when it differs from the current run directory. It continues polling
+without recording the task and hides unsafe task references in diagnostics.
+A link is also omitted if any expanded path segment decodes once to `.` or `..`, including encoded
+dots assembled with placeholder values.
+
+`GET /v1/board` returns output-only `remote_url` on open runs in `runs`, `plan_runs` and
+`release_runs`. Ordinary `GET /v1/runs/{id}` responses and remote task event schemas are unchanged.
+Anyone allowed to read the board, including anonymous readers when `anonymous_reads` is enabled,
+can see the destination link. The destination must enforce its own access control; templates and
+task references must contain no credentials.
+
+Template-only stored dispatcher updates emit `workstream_dispatcher_set` for audit while keeping
+the execution Revision across replay. They do not release recorded runs or restart active or stopped
+dispatchers, and board links change immediately. Execution field changes still advance Revision,
+release recorded runs and replace the supervised loop. File template edits take effect on service restart.
 
 ### Runner profiles
 
@@ -1784,7 +1836,7 @@ For each status call, exit zero and write one line:
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
 | Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |
 | Service resumes a recorded run | Renew with a resume note and poll without submitting again. | As for the eventual status |
-| Stored dispatcher is replaced or removed | Release its recorded runs with a note; the remote task is not cancelled. An unchanged set does not release them. | — |
+| Stored dispatcher execution fields change, or it is removed | Release its recorded runs with a note; the remote task is not cancelled. Unchanged and template-only sets keep runs and do not restart active or stopped loops. | — |
 
 Each status call has one minute to finish, then gets SIGTERM and five seconds before a forced kill.
 Before dropping on platform failure, cancellation, interruption or repeated status errors, the wrapper
