@@ -2028,6 +2028,16 @@ actor conflicts. Workstream ownership alone does not authorize rename. Non-opera
 run tokens and board sessions receive 403; unauthenticated requests receive 401 when OIDC
 is enabled, including with anonymous reads. No MCP tool exposes this operation.
 
+Before transferring on GitHub, stop external loops and restart the API on a maintenance
+configuration that omits file intake/publish, `github_poll` and affected connector profiles
+(or registered intake commands). Stored sources remain saved but stopped with resolution errors;
+omitted file loops are absent from the new process's health. Confirm external process exit
+separately. Keep dispatch paused. An empty GitHub connector allowlist is invalid.
+If intake records destination-named linked PR references before rename, the destination is
+already followed: rename returns 409 `destination repository is already followed` without
+partial changes. Stop writers and restore the pre-transfer backup with loops disabled before
+retrying; reconcile the GitHub move separately. Do not delete events or force a reverse rename.
+
 Replay rewrites structural repository and issue/PR ref identities, dependencies, stored
 source/publisher targets and cursor keys. Changed stored sources receive a new revision so
 supervision replaces their loops. PR identity, head generation, approvals, review/merge holds
@@ -2042,7 +2052,11 @@ updates: connector allowlists, github_owner/App installation (including the conf
 installation ID in limit mode), poll adoption repos, fork mappings, team routes, file-declared
 workstreams/loops and runner remotes. Connector allowlists remain strict: unchanged config
 refuses a renamed stored source and supervision reports a disabled loop in health. Restart
-with updated config to resolve the new stored targets and paired publishers. Off-log publisher
+with updated config to resolve the new stored targets and paired publishers. A transfer does
+not move a project: App-backed pairing requires a project under the destination owner, an
+updated project allowlist and a full-params `source set` to select it, or removal of the project
+selection and loss of that integration. Only a user token authorized for both owners can retain
+the old-owner project; explicit `github_owner` grants no cross-owner permission. Off-log publisher
 state is not migrated; ref-keyed state may cause one duplicate PR-link comment per linked issue
 and repeat assignment or Project Status work once.
 

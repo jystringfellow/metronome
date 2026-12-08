@@ -83,8 +83,10 @@ Looking:
                                 owner-only acceptance criteria revision
   events [--after SEQ]            the event log
 
-Workstreams:
+Repositories:
   repo rename [--json] FROM TO    operator-only; record a repository transfer or rename (back up first)
+
+Workstreams:
   workstream create NAME [--ready N --plan N --execute N --review N --release N]
   workstream set NAME --LIMIT N    change one or more stage limits
   workstream set NAME --adopt-label LABEL    set or clear a PR adoption label

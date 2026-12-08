@@ -141,8 +141,9 @@ func TestRepoRenameGitHubAppChildOwner(t *testing.T) {
 				if limit {
 					a = makeApp("22")
 				}
+				check(a, owner, []string{"metronome", "github", "issues", "--repo=beta/newapp", "--project=beta/3"}, githubapp.ReadOnly, "fixture-beta-read")
+				check(a, owner, []string{"metronome", "github", "publish", "--repo=beta/newapp", "--project=beta/3"}, githubapp.Full, "fixture-beta-full")
 				check(a, resolved.Intake.GitHubOwner, append([]string{"metronome"}, resolved.Intake.Command...), githubapp.ReadOnly, "fixture-beta-read")
-				// Exercise the paired publisher path, including projectless owner inference.
 				args := append([]string{"sh", "-ec", `test "$GH_TOKEN" = fixture-beta-full; test "$METRONOME_PUBLISHER_REPO" = beta/newapp; test "${METRONOME_GITHUB_APP_PRIVATE_KEY-unset}" = unset; cat >/dev/null`}, resolved.Publish...)
 				if _, committed, err := a.publishBatch(t.Context(), "/publisher", api.PublishBatch{Transitions: []flow.Transition{{Seq: 1}}}, owner, "", args, publishOptions{provider: resolved.Provider, repo: resolved.PublishRepo}); err != nil || !committed {
 					t.Fatal(committed, err)

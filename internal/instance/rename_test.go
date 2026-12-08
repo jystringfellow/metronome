@@ -17,7 +17,7 @@ func TestRepoRenameStoredTargetsAuthorization(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			registry := func(repo, owner string) *LoopRegistry {
 				t.Helper()
-				cfg, err := Decode([]byte(`{"version":1,"connectors":[{"name":"issues","kind":"github","instance":"hosted","assignee":"pat","claim_login":"example-app[bot]","publish":true,"repos":["` + repo + `"],"github_owner":"` + owner + `","projects":["acme/3"]}]}`))
+				cfg, err := Decode([]byte(`{"version":1,"connectors":[{"name":"issues","kind":"github","instance":"hosted","assignee":"pat","claim_login":"example-app[bot]","publish":true,"repos":["` + repo + `"],"github_owner":"` + owner + `","projects":["` + owner + `/3"]}]}`))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -71,7 +71,6 @@ func TestRepoRenameStoredTargetsAuthorization(t *testing.T) {
 			if got := old.SourceStateMap("default", source); got.Fallback != nil {
 				t.Fatal(got)
 			}
-			// The old configuration still authorizes its original spelling only.
 			if _, err := old.ResolveSource("default", source.Name, source.Command, params); err != nil {
 				t.Fatal(err)
 			}
@@ -80,6 +79,14 @@ func TestRepoRenameStoredTargetsAuthorization(t *testing.T) {
 			eng, err = flow.NewEngine(t.Context(), cfg, storage, nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if strings.Contains(mode, "project") {
+				if _, err := updated.ResolveSource("default", source.Name, source.Command, source.Params); err == nil {
+					t.Fatal("old project remained authorized")
+				}
+				params = maps.Clone(source.Params)
+				params["project"] = "beta/3"
+				ok(eng.SetSource(t.Context(), "operator", "", "default", source.Name, flow.SourcePatch{Params: &params}))
 			}
 			eng.View(func(st *flow.State) { source = *st.Workstreams["default"].Sources["incoming"] })
 			resolved, err := updated.ResolveSource("default", source.Name, source.Command, source.Params)

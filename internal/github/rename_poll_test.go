@@ -51,7 +51,6 @@ func TestRepoRenameInFlightPollAndIntake(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			storage := store.NewMemory()
 			poll := newCommandPollWithStore(t, mode != "review hold", flow.PartialReviewSettings{}, storage)
-			// Retain the one service instance that owns process-local review-read coverage.
 			poll.handler = api.Handler(poll.engine)
 			if mode == "review hold" {
 				poll.startReviewHold()
@@ -67,7 +66,6 @@ func TestRepoRenameInFlightPollAndIntake(t *testing.T) {
 				pages.threads, pages.reviews = 2, 100
 				poll.poller.Reviews = github.GH{Run: pages.run, ReviewPageBudget: 1}
 			}
-			// Stale intake contains a tracked PR and separate ranked Ready issues.
 			issues := []github.Issue{
 				{Number: 1, Title: "Example", Body: "Example work\n\nMetronome: ACME-1"},
 				{Number: 2, Title: "Second", Body: "Second work\n\n## Acceptance criteria\n- Keep this criterion"},
@@ -98,13 +96,11 @@ func TestRepoRenameInFlightPollAndIntake(t *testing.T) {
 				}
 			}
 			poll.poller.Source = source
-			// Once has already read the old board when the source callback records the move.
 			result, err := poll.poller.Once(t.Context())
 			if err != nil || mode != "incomplete reviews" && len(result.Errors) != 0 {
 				t.Fatal(result, err)
 			}
 			intake("acme/app", map[int]float64{2: 1, 3: 2})
-			current := slice(t, poll.engine)
 			want := before
 			want.Repo = "beta/newapp"
 			want.PushRepo = "beta/newapp"
@@ -112,9 +108,14 @@ func TestRepoRenameInFlightPollAndIntake(t *testing.T) {
 			if want.ReviewHold != nil {
 				want.ReviewHold.Repo = "beta/newapp"
 			}
-			if current.PR.Number != before.PR.Number || current.PR.HeadSHA != before.PR.HeadSHA || !current.PR.HeadSeenAt.Equal(before.PR.HeadSeenAt) || current.PR.ApprovedSHA != before.PR.ApprovedSHA || current.PR.ApprovedBy != before.PR.ApprovedBy || current.Status != before.Status || current.HoldsExecute != before.HoldsExecute || !reflect.DeepEqual(current.ReviewHold, want.ReviewHold) {
-				t.Fatal(before, current)
+			assertSlice := func() {
+				t.Helper()
+				current := slice(t, poll.engine)
+				if current.Repo != want.Repo || current.PushRepo != want.PushRepo || !reflect.DeepEqual(current.PR, want.PR) || current.Status != want.Status || current.HoldsExecute != want.HoldsExecute || !reflect.DeepEqual(current.ReviewHold, want.ReviewHold) || !reflect.DeepEqual(current.MergeHold, want.MergeHold) {
+					t.Fatal(want, current)
+				}
 			}
+			assertSlice()
 			for _, ev := range poll.engine.EventsAfter(seq, 0) {
 				if ev.Type != flow.EvRepoRenamed {
 					t.Fatalf("stale poll/intake changed tracked state: %s %s", ev.Type, ev.Data)
@@ -130,7 +131,6 @@ func TestRepoRenameInFlightPollAndIntake(t *testing.T) {
 			if mode == "incomplete reviews" && board.ReviewReads["I1.1"].Repo != "beta/newapp" {
 				t.Fatal(board.ReviewReads, result)
 			}
-			// Restart from the event log and use only destination spelling.
 			cfg := operatedConfig()
 			cfg.CriteriaSyncActor = "github"
 			poll.engine, err = flow.NewEngine(t.Context(), cfg, storage, func() time.Time { return poll.clock })
@@ -146,6 +146,7 @@ func TestRepoRenameInFlightPollAndIntake(t *testing.T) {
 				t.Fatal(err)
 			}
 			intake("beta/newapp", ranks)
+			seq = poll.engine.LastSeq()
 			result, err = poll.poller.Once(t.Context())
 			if err != nil || mode != "incomplete reviews" && len(result.Errors) != 0 {
 				t.Fatal(result, err)
@@ -155,6 +156,13 @@ func TestRepoRenameInFlightPollAndIntake(t *testing.T) {
 			}
 			if len(board.Items) != 3 {
 				t.Fatal(board.Items)
+			}
+			assertSlice()
+			for _, ev := range poll.engine.EventsAfter(seq, 0) {
+				t.Fatalf("restarted poll changed tracked state: %s %s", ev.Type, ev.Data)
+			}
+			if mode == "incomplete reviews" && (len(result.Errors) == 0 || board.ReviewReads["I1.1"].Repo != "beta/newapp") {
+				t.Fatal(board.ReviewReads, result)
 			}
 			byRef := map[string]flow.Item{}
 			for _, it := range board.Items {
@@ -200,6 +208,28 @@ func TestRepoRenameInFlightMergeHold(t *testing.T) {
 		if ev.Type != flow.EvRepoRenamed {
 			t.Fatal(ev.Type, string(ev.Data))
 		}
+	}
+	keys := make([]string, 0, len(f.branch))
+	for key := range f.branch {
+		keys = append(keys, key)
+	}
+	for _, key := range keys {
+		snap := f.branch[key]
+		delete(f.branch, key)
+		snap.Repo = "beta/newapp"
+		f.branch[strings.Replace(key, "acme/app", "beta/newapp", 1)] = snap
+	}
+	seq = f.engine.LastSeq()
+	result = f.run(t, "I2.1")
+	if len(result.Errors) != 0 {
+		t.Fatal(result)
+	}
+	current = f.view("I2.1")
+	if current.Repo != "beta/newapp" || current.PR.Repo != "beta/newapp" || current.PR.HeadSHA != before.PR.HeadSHA || !current.PR.HeadSeenAt.Equal(before.PR.HeadSeenAt) || current.PR.ApprovedBy != before.PR.ApprovedBy || current.PR.ApprovedSHA != before.PR.ApprovedSHA || current.PR.Number != before.PR.Number || current.Status != before.Status || current.HoldsExecute != before.HoldsExecute || !reflect.DeepEqual(current.MergeHold, &want) || !reflect.DeepEqual(current.ReviewHold, before.ReviewHold) {
+		t.Fatal(before, current)
+	}
+	for _, ev := range f.engine.EventsAfter(seq, 0) {
+		t.Fatalf("destination poll changed tracked state: %s %s", ev.Type, ev.Data)
 	}
 }
 
@@ -269,7 +299,7 @@ func TestRepoRenameRestartedPublisher(t *testing.T) {
 	if err := os.WriteFile(statePath, []byte(`{"issues":{"acme/app#1":{"status":"In progress","assigned":"pat","linked":["acme/app#7"]}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	options := github.PublishOptions{Project: github.Project{Owner: "acme", Number: 3}, Field: "Status", Instance: "hosted", Assignee: "pat", Repo: "beta/newapp", StateFile: statePath, Mapping: github.DefaultMapping()}
+	options := github.PublishOptions{Project: github.Project{Owner: "beta", Number: 3}, Field: "Status", Instance: "hosted", Assignee: "pat", Repo: "beta/newapp", StateFile: statePath, Mapping: github.DefaultMapping()}
 	var out, notes bytes.Buffer
 	if err := gh.Publish(t.Context(), options, bytes.NewReader(input.Bytes()), &out, &notes); err != nil || notes.Len() != 0 {
 		t.Fatal(out.String(), notes.String(), err)

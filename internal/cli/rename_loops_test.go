@@ -29,7 +29,6 @@ func TestRepoRenameStoredLoopsRestart(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Real built-in provider children run against an isolated GitHub CLI fixture.
 			write("gh", `#!/bin/sh
 case "$*" in
  *closedByPullRequestsReferences*) printf '%s' '{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}';;
@@ -93,13 +92,41 @@ esac
 			}
 			waitFor(t, healthy)
 			before := board()
-			// Leave a transition for the restarted paired publisher to process.
 			if err := client.Post(t.Context(), "/v1/plan/start", "", api.PlanStartRequest{Workstream: "default", ItemID: "I1"}, nil); err != nil {
 				t.Fatal(err)
 			}
+			stop()
+			roundsBeforeMaintenance, err := os.ReadFile(filepath.Join(dir, "rounds"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(data, "connectors")
+			client, log, stop = startStoredLoopService(t, db, config, data, deps)
+			client.Actor = "operator"
+			waitServeReady(t, client)
+			waitFor(t, func() bool {
+				b := board()
+				if len(b.Loops) != wantLoops {
+					return false
+				}
+				for _, loop := range b.Loops {
+					if loop.State != "stopped" || !strings.Contains(loop.LastError, "not registered") {
+						return false
+					}
+				}
+				return true
+			})
 			if err := client.Post(t.Context(), "/v1/repos/rename", "transfer", api.RepoRenameRequest{From: "acme/app", To: "beta/newapp"}, nil); err != nil {
 				t.Fatal(err)
 			}
+			stop()
+			roundsAfterMaintenance, err := os.ReadFile(filepath.Join(dir, "rounds"))
+			if err != nil || !bytes.Equal(roundsBeforeMaintenance, roundsAfterMaintenance) {
+				t.Fatal("provider ran in maintenance", err)
+			}
+			data["connectors"] = []instance.Connector{profile}
+			client, log, stop = startStoredLoopService(t, db, config, data, deps)
+			client.Actor = "operator"
 			waitFor(t, func() bool {
 				b := board()
 				if len(b.Loops) != wantLoops {
@@ -126,20 +153,27 @@ esac
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Updating the operator's configuration requires a service restart.
 			profile.Repos = []string{"beta/newapp"}
 			profile.GitHubOwner = "beta"
+			profile.Projects = []string{"beta/3"}
 			data["connectors"] = []instance.Connector{profile}
 			fixtures("beta/newapp")
 			client, log, stop = startStoredLoopService(t, db, config, data, deps)
 			client.Actor = "operator"
+			if strings.Contains(mode, "project") {
+				setArgs := []string{"source", "set", "default", "incoming", "--param", "repo=beta/newapp", "--param", "owner=owner", "--param", "project=beta/3", "--param", "rank_field=Rank"}
+				if strings.Contains(mode, "comment") {
+					setArgs = append(setArgs, "--param", "comment_claims=write")
+				}
+				runLoopCLI(t, client, 0, setArgs...)
+			}
 			waitFor(t, healthy)
 			after := board()
 			if after.Items[0].ID != before.Items[0].ID || after.Items[0].Ref != "beta/newapp#1" {
 				t.Fatal(after.Items, log.String())
 			}
 			var sources []api.SourceView
-			if err := client.Get(t.Context(), "/v1/workstreams/default/sources", &sources); err != nil || len(sources) != 1 || sources[0].Params["repo"] != "beta/newapp" || sources[0].Revision != disabled.Loops[0].Revision {
+			if err := client.Get(t.Context(), "/v1/workstreams/default/sources", &sources); err != nil || len(sources) != 1 || sources[0].Params["repo"] != "beta/newapp" || sources[0].Revision < disabled.Loops[0].Revision || strings.Contains(mode, "project") && (sources[0].Params["project"] != "beta/3" || sources[0].Revision == disabled.Loops[0].Revision) {
 				t.Fatal(sources, err)
 			}
 			var events []flow.Event
@@ -182,4 +216,47 @@ esac
 			}
 		})
 	}
+}
+
+func TestRepoRenameMaintenanceFileLoops(t *testing.T) {
+	dir := t.TempDir()
+	ws := map[string]any{
+		"name": "default", "owners": []string{"operator"},
+		"intake":  map[string]any{"every": "1h", "command": []string{"printf", "%s", `{"items":[{"ref":"acme/app#1","title":"Work","owner":"operator"}]}`}},
+		"publish": []any{map[string]any{"name": "issues", "every": "1h", "command": []string{"sh", "-c", "cat >/dev/null"}}},
+	}
+	data := map[string]any{"version": 1, "actor": "operator", "operators": []string{"operator"}, "workstreams": []any{ws}, "github_poll": map[string]any{"every": "1h"}}
+	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+	client, _, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+	client.Actor = "operator"
+	waitFor(t, func() bool {
+		var b api.Board
+		if err := client.Get(t.Context(), "/v1/board", &b); err != nil {
+			t.Fatal(err)
+		}
+		if len(b.Loops) != 3 || len(b.Items) != 1 {
+			return false
+		}
+		for _, loop := range b.Loops {
+			if loop.State != "healthy" {
+				return false
+			}
+		}
+		return true
+	})
+	stop()
+	delete(ws, "intake")
+	delete(ws, "publish")
+	delete(data, "github_poll")
+	client, _, stop = startStoredLoopService(t, db, config, data, cli.Deps{})
+	client.Actor = "operator"
+	waitServeReady(t, client)
+	var b api.Board
+	if err := client.Get(t.Context(), "/v1/board", &b); err != nil || len(b.Loops) != 0 {
+		t.Fatal(b.Loops, err)
+	}
+	if err := client.Post(t.Context(), "/v1/repos/rename", "transfer", api.RepoRenameRequest{From: "acme/app", To: "beta/newapp"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	stop()
 }

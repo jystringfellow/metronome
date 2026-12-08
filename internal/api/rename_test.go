@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -72,7 +73,6 @@ func TestRepoRenameAPI(t *testing.T) {
 	post("other-operator", "transfer", body, 409)
 	post("operator", "transfer", `{"from":"beta/newapp","to":"next/app"}`, 409)
 	post("operator", "", body, 409)
-	// Old names stay reserved aliases: reversing would make stale facts ambiguous.
 	post("operator", "", `{"from":"beta/newapp","to":"acme/app"}`, 409)
 	eng, err = flow.NewEngine(t.Context(), cfg, storage, nil)
 	if err != nil {
@@ -155,14 +155,19 @@ func TestRepoRenameReviewReadCanonicalGeneration(t *testing.T) {
 		}
 	}
 	for _, change := range []func(*api.ReviewReadRequest){
+		func(r *api.ReviewReadRequest) { r.Repo = "other/app" },
 		func(r *api.ReviewReadRequest) { r.Number++ },
 		func(r *api.ReviewReadRequest) { r.HeadSHA = "stale" },
 		func(r *api.ReviewReadRequest) { r.HeadSeenAt = r.HeadSeenAt.Add(-time.Second) },
 	} {
+		before := getReviewReadBoard(t, client).ReviewReads[req.SliceID]
 		stale := req
 		change(&stale)
 		if err := client.Post(t.Context(), reviewReadPath, "", stale, nil); flow.CodeOf(err) != flow.CodeConflict {
 			t.Fatal(err)
+		}
+		if after := getReviewReadBoard(t, client).ReviewReads[req.SliceID]; !reflect.DeepEqual(before, after) {
+			t.Fatal("rejected generation changed coverage", before, after)
 		}
 	}
 	req.Parts = []api.ReviewReadPart{{Part: "activity.comments", Complete: true, ObservedAt: req.HeadSeenAt.Add(time.Second)}}
@@ -172,4 +177,44 @@ func TestRepoRenameReviewReadCanonicalGeneration(t *testing.T) {
 	if len(getReviewReadBoard(t, client).ReviewReads) != 0 {
 		t.Fatal("completion did not clear note")
 	}
+}
+
+func TestRepoRenameDestinationPRRecordedBeforeRename(t *testing.T) {
+	eng, _ := boardEngine(t)
+	client := &api.Client{BaseURL: "http://example.com", Actor: "operator", HTTP: api.LocalHTTP(api.Handler(eng))}
+	items := []flow.BacklogItem{{Ref: "acme/app#1", Title: "Work", Owner: "operator"}}
+	intake := func() {
+		t.Helper()
+		if err := client.Post(t.Context(), "/v1/backlog/intake", "", api.IntakeRequest{Workstream: "default", Items: &items}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	intake()
+	seq := eng.LastSeq()
+	items[0].PRs = []string{"beta/newapp#7"}
+	intake()
+	updated := false
+	for _, ev := range eng.EventsAfter(seq, 0) {
+		if ev.Type == flow.EvItemUpdated {
+			updated = true
+		}
+	}
+	if !updated {
+		t.Fatal("destination PR was not recorded through item_updated")
+	}
+	var before flow.Item
+	eng.View(func(st *flow.State) { before = *st.Items["I1"] })
+	seq = eng.LastSeq()
+	err := client.Post(t.Context(), "/v1/repos/rename", "transfer", api.RepoRenameRequest{From: "acme/app", To: "beta/newapp"}, nil)
+	if flow.CodeOf(err) != flow.CodeConflict || !strings.Contains(err.Error(), "destination repository is already followed") {
+		t.Fatal(err)
+	}
+	if eng.LastSeq() != seq {
+		t.Fatal("rejected rename wrote events")
+	}
+	eng.View(func(st *flow.State) {
+		if !reflect.DeepEqual(before, *st.Items["I1"]) || st.Items["I1"].Ref != "acme/app#1" || !reflect.DeepEqual(st.Items["I1"].PRs, []string{"beta/newapp#7"}) || st.CanonicalRepo("acme/app") != "acme/app" {
+			t.Fatal(st.Items["I1"])
+		}
+	})
 }

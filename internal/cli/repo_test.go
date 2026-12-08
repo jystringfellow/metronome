@@ -70,7 +70,7 @@ func TestRepoRenameCLIUsage(t *testing.T) {
 			t.Fatal(args, text, code)
 		}
 	}
-	if text := e.ok("operator", "help"); !strings.Contains(text, "repo rename [--json] FROM TO") {
+	if text := e.ok("operator", "help"); !strings.Contains(text, "Repositories:\n  repo rename [--json] FROM TO") {
 		t.Fatal("rename missing from help")
 	}
 }
