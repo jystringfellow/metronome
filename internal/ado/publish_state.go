@@ -16,6 +16,7 @@ const mirrorStateBudget = 240 * 1024
 const mirrorOperationCap = 100
 const mirrorIssueCap = 20
 const mirrorRetryLimit = 5
+const mirrorUnresolvedRounds = 20
 
 type sliceWork struct {
 	Failures    int      `json:"failures,omitempty"`
@@ -50,6 +51,8 @@ func (w sliceWork) markers(instance string) (string, string) {
 }
 
 type mirrorIssue struct {
+	Rounds     int    `json:"rounds,omitempty"`
+	AgeRound   string `json:"age_round,omitempty"`
 	CreateHold bool   `json:"create_hold,omitempty"`
 	Key        string `json:"key"`
 	Code       string `json:"code"`
@@ -58,6 +61,8 @@ type mirrorIssue struct {
 	Adopted    int64  `json:"adopted,omitempty"`
 }
 type omittedIssue struct {
+	Rounds     int    `json:"rounds,omitempty"`
+	AgeRound   string `json:"age_round,omitempty"`
 	CreateHold bool   `json:"create_hold,omitempty"`
 	Completing int    `json:"completing,omitempty"`
 	Count      int    `json:"count,omitempty"`
@@ -69,7 +74,10 @@ type omittedIssue struct {
 func issueDigest(key string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(key)))[:16] }
 
 type mirrorHealth struct {
-	Omitted map[string]omittedIssue `json:"omitted,omitempty"`
+	UnresolvedOverflow         int                     `json:"unresolved_overflow,omitempty"`
+	UnresolvedOverflowRounds   int                     `json:"unresolved_overflow_rounds,omitempty"`
+	UnresolvedOverflowAgeRound string                  `json:"unresolved_overflow_age_round,omitempty"`
+	Omitted                    map[string]omittedIssue `json:"omitted,omitempty"`
 
 	HasPending     bool             `json:"has_pending,omitempty"`
 	Config         string           `json:"config,omitempty"`
@@ -186,7 +194,7 @@ func (s *publishState) prune(ref string, departure int64) {
 		for key, i := range s.MetronomeHealth.Omitted {
 			if i.Ref == ref && ((departure == 0 && i.Code != "completion_unresolved") || departure > 0 && i.Adopted < departure) {
 				delete(s.MetronomeHealth.Omitted, key)
-				s.MetronomeHealth.IssuesOverflow -= max(i.Count, 1)
+				s.MetronomeHealth.IssuesOverflow = max(0, s.MetronomeHealth.IssuesOverflow-max(i.Count, 1))
 			}
 		}
 	}
@@ -216,7 +224,7 @@ func (s *publishState) clearIssue(key, code string) {
 	for digest, i := range s.MetronomeHealth.Omitted {
 		if (key == "" || strings.HasPrefix(digest, issueDigest(key)+"/")) && (code == "" || i.Code == code) {
 			delete(s.MetronomeHealth.Omitted, digest)
-			s.MetronomeHealth.IssuesOverflow -= max(i.Count, 1)
+			s.MetronomeHealth.IssuesOverflow = max(0, s.MetronomeHealth.IssuesOverflow-max(i.Count, 1))
 		}
 	}
 }
@@ -280,6 +288,9 @@ func (s *publishState) reportIssue(w sliceWork, code string, notes io.Writer, cr
 		return
 	}
 	i := mirrorIssue{CreateHold: createHold, Key: w.key(), Code: code, Summary: "slice " + w.SliceID + ": " + code, Ref: w.Ref, Adopted: w.Adopted}
+	if code == "completion_unresolved" {
+		i.AgeRound = s.unresolvedRound()
+	}
 	if len(h.Issues) >= mirrorIssueCap || len(s.Pending)+len(s.Ambiguous)+len(h.Issues) >= mirrorOperationCap {
 		s.omit(i)
 		return
@@ -319,6 +330,9 @@ func (s *publishState) check() string {
 			if len(data) <= mirrorStateBudget {
 				break
 			}
+			if i := h.Omitted[key]; i.Code == "completion_unresolved" {
+				s.loseUnresolved(max(i.Count, 1))
+			}
 			delete(h.Omitted, key)
 			s.health()
 		}
@@ -344,7 +358,7 @@ func (s *publishState) omit(i mirrorIssue) {
 	if h.Omitted == nil {
 		h.Omitted = map[string]omittedIssue{}
 	}
-	entry := omittedIssue{CreateHold: i.CreateHold, Ref: i.Ref, Adopted: i.Adopted, Code: i.Code}
+	entry := omittedIssue{Rounds: i.Rounds, AgeRound: i.AgeRound, CreateHold: i.CreateHold, Ref: i.Ref, Adopted: i.Adopted, Code: i.Code}
 	identities, scopes := 0, 0
 	for key := range h.Omitted {
 		if strings.HasPrefix(key, "scope:") {
@@ -358,15 +372,24 @@ func (s *publishState) omit(i mirrorIssue) {
 		digest = "scope:" + issueDigest(i.Ref+"/"+strconv.FormatInt(i.Adopted, 10)) + "/" + i.Code
 		prior, exists = h.Omitted[digest]
 		if !exists && scopes >= 20 {
+			if i.Code == "completion_unresolved" {
+				s.loseUnresolved(1)
+			}
 			return
 		}
 		entry.CreateHold = entry.CreateHold || prior.CreateHold
 		entry.Count = prior.Count + 1
 		entry.Completing = prior.Completing
+		if i.Code == "completion_unresolved" {
+			entry.Rounds, entry.AgeRound = 0, s.unresolvedRound()
+		}
 	}
 	h.Omitted[digest] = entry
 	data, _ := json.Marshal(s)
 	if len(data) > mirrorStateBudget-2048 {
+		if i.Code == "completion_unresolved" {
+			s.loseUnresolved(1)
+		}
 		if exists {
 			h.Omitted[digest] = prior
 		} else {
@@ -382,15 +405,23 @@ func (s *publishState) clearReservation(w sliceWork) {
 		return
 	}
 	_, attributed := h.Omitted[issueDigest(key)+"/create_ambiguous"]
-	if !attributed && !hasMirrorIssue(*s, key, "create_ambiguous") && h.IssuesOverflow > 0 {
-		h.IssuesOverflow--
+	if !attributed && !hasMirrorIssue(*s, key, "create_ambiguous") {
 		scope := "scope:" + issueDigest(w.Ref+"/"+strconv.FormatInt(w.Adopted, 10)) + "/create_ambiguous"
 		if i, ok := h.Omitted[scope]; ok {
+			h.IssuesOverflow = max(0, h.IssuesOverflow-1)
 			if i.Count <= 1 {
 				delete(h.Omitted, scope)
 			} else {
 				i.Count--
 				h.Omitted[scope] = i
+			}
+		} else {
+			attributedCount := h.UnresolvedOverflow
+			for _, i := range h.Omitted {
+				attributedCount += max(i.Count, 1)
+			}
+			if h.IssuesOverflow > attributedCount {
+				h.IssuesOverflow--
 			}
 		}
 	}
@@ -484,4 +515,96 @@ func (s publishState) rejectedCreate(w sliceWork) bool {
 		}
 	}
 	return false
+}
+
+func (s *publishState) unresolvedRound() string {
+	if s.Round != nil && s.Round.ID != "" {
+		return issueDigest(s.Round.ID)
+	}
+	return ""
+}
+func (s *publishState) loseUnresolved(count int) {
+	h := s.MetronomeHealth
+	h.UnresolvedOverflow += count
+	h.UnresolvedOverflowRounds, h.UnresolvedOverflowAgeRound = 0, s.unresolvedRound()
+}
+func (s *publishState) ageUnresolved(roundID string) {
+	h := s.MetronomeHealth
+	if h == nil {
+		return
+	}
+	marker := ""
+	if roundID != "" {
+		marker = issueDigest(roundID)
+	}
+	age := func(rounds *int, previous *string) bool {
+		if marker != "" && *previous == marker {
+			return false
+		}
+		*rounds++
+		*previous = marker
+		return *rounds >= mirrorUnresolvedRounds
+	}
+	kept := h.Issues[:0]
+	for _, i := range h.Issues {
+		if i.Code != "completion_unresolved" || !age(&i.Rounds, &i.AgeRound) {
+			kept = append(kept, i)
+		}
+	}
+	h.Issues = kept
+	for key, i := range h.Omitted {
+		if i.Code != "completion_unresolved" {
+			continue
+		}
+		if age(&i.Rounds, &i.AgeRound) {
+			delete(h.Omitted, key)
+			h.IssuesOverflow = max(0, h.IssuesOverflow-max(i.Count, 1))
+		} else {
+			h.Omitted[key] = i
+		}
+	}
+	if h.UnresolvedOverflow > 0 && age(&h.UnresolvedOverflowRounds, &h.UnresolvedOverflowAgeRound) {
+		h.IssuesOverflow = max(0, h.IssuesOverflow-h.UnresolvedOverflow)
+		h.UnresolvedOverflow, h.UnresolvedOverflowRounds, h.UnresolvedOverflowAgeRound = 0, 0, ""
+	}
+}
+
+func (s *publishState) completeExhausted(ref string, adopted int64) {
+	h := s.MetronomeHealth
+	if h == nil {
+		return
+	}
+	for n := range h.Issues {
+		i := &h.Issues[n]
+		if i.Ref == ref && i.Adopted <= adopted && i.Code == "retry_exhausted" {
+			i.Code = "completion_unresolved"
+			i.Summary = strings.ReplaceAll(i.Summary, "retry_exhausted", "completion_unresolved")
+			i.Rounds, i.AgeRound = 0, s.unresolvedRound()
+		}
+	}
+	for key, i := range h.Omitted {
+		if i.Ref != ref || i.Adopted > adopted || i.Code != "retry_exhausted" {
+			continue
+		}
+		delete(h.Omitted, key)
+		next := strings.TrimSuffix(key, "/retry_exhausted") + "/completion_unresolved"
+		i.Code, i.Completing = "completion_unresolved", 0
+		i.Rounds, i.AgeRound = 0, s.unresolvedRound()
+		if prior, ok := h.Omitted[next]; ok {
+			i.Count = max(i.Count, 1) + max(prior.Count, 1)
+		}
+		h.Omitted[next] = i
+	}
+}
+
+func (s *publishState) unresolved(w sliceWork, reason string, notes io.Writer) {
+	s.clearIssue(w.key(), "")
+	s.issue(w, "completion_unresolved", notes)
+	for n := range s.MetronomeHealth.Issues {
+		i := &s.MetronomeHealth.Issues[n]
+		if i.Key == w.key() && i.Code == "completion_unresolved" {
+			i.Summary = "slice " + w.SliceID + ": " + reason + " completion_unresolved"
+			i.Rounds, i.AgeRound = 0, s.unresolvedRound()
+		}
+	}
 }

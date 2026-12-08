@@ -215,3 +215,8 @@ func roundHoldCode(err error) string {
 	}
 	return ""
 }
+
+func conflictStatus(err error) bool {
+	var exit *azExitError
+	return errors.As(err, &exit) && (exit.StatusCode == 409 || exit.StatusCode == 412)
+}

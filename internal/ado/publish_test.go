@@ -572,3 +572,53 @@ func TestADOPublishSkipsAndFailures(t *testing.T) {
 		t.Fatal(notes, err)
 	}
 }
+
+func TestADOParentPatchConflictRetriesRound(t *testing.T) {
+	for _, status := range []int{409, 412} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			options := publishOptions(t, `{"items":{}}`)
+			options.Mapping["claimed"] = "Invalid"
+			reads, metadata, patches := 0, 0, 0
+			az := AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				switch args[7] {
+				case "workitemtypes":
+					metadata++
+					return []byte(featureMetadata), nil
+				case "workitemsbatch":
+					reads++
+					return []byte(`{"count":1,"value":[` + typedFixtureItem(12, reads+2, "New", "export", "Feature") + `]}`), nil
+				case "workitems":
+					patches++
+					data, err := os.ReadFile(args[slices.Index(args, "--in-file")+1])
+					if err != nil {
+						t.Fatal(err)
+					}
+					var ops []patchOp
+					if err := json.Unmarshal(data, &ops); err != nil {
+						t.Fatal(err)
+					}
+					if len(ops) != 4 || ops[0].Path != "/rev" || ops[0].Value != float64(reads+2) || ops[3].Path != "/fields/System.State" || ops[3].Value != "Invalid" {
+						t.Fatal("missing original State or fresh revision", string(data))
+					}
+					if patches == 1 {
+						return nil, &exec.ExitError{Stderr: []byte(fmt.Sprintf("HTTP %d stderr-sentinel", status))}
+					}
+					return []byte(fixtureItem(reads+3, "acme", "Invalid", options.Assignee, "export; "+claimTag, "")), nil
+				default:
+					t.Fatal("unexpected probe", args)
+					return nil, nil
+				}
+			}}
+			out, notes, err := publishRound(t, az, options, claimRecord)
+			state, loadErr := loadPublishState(options.StateFile)
+			if err == nil || !strings.Contains(err.Error(), "the round will be retried") || strings.Contains(err.Error(), "sentinel") || loadErr != nil || reads != 1 || metadata != 0 || patches != 1 || state.Seq != 0 || len(state.Items) != 0 || len(state.Completed) != 0 || out != "" || notes != "" {
+				t.Fatal(err, loadErr, reads, metadata, patches, state, out, notes)
+			}
+			out, notes, err = publishRound(t, az, options, claimRecord)
+			state, loadErr = loadPublishState(options.StateFile)
+			if err != nil || loadErr != nil || reads != 2 || metadata != 0 || patches != 2 || !state.completed(flow.Transition{Seq: 1, ItemID: "I3", SliceID: "I3.1", Transition: "claimed"}) || state.Items["AB#12"].State != "Invalid" || !strings.Contains(out, "set AB#12 Invalid") || notes != "" {
+				t.Fatal(err, loadErr, reads, metadata, patches, state, out, notes)
+			}
+		})
+	}
+}
