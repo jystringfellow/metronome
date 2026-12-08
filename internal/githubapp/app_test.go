@@ -72,6 +72,14 @@ func loadFixture(t *testing.T, vars map[string]string) *Source {
 	return s
 }
 
+func TestWithoutDispatchTokens(t *testing.T) {
+	base := []string{"METRONOME_GITHUB_TOKEN=example", "METRONOME_GITHUB_TOKEN_ERROR=example", "metronome_github_token_acme=example", "GH_TOKEN=example", "METRONOME_GITHUB_TOKENOTHER=example"}
+	want := []string{"GH_TOKEN=example", "METRONOME_GITHUB_TOKENOTHER=example"}
+	if got := WithoutDispatchTokens(base); !reflect.DeepEqual(got, want) {
+		t.Fatal("unexpected filtered environment")
+	}
+}
+
 func TestLoad(t *testing.T) {
 	if s, err := Load(func(string) string { return "" }, nil); s != nil || err != nil {
 		t.Fatal("empty configuration")

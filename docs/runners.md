@@ -1043,8 +1043,9 @@ The default is five minutes. The global `--request-id` applies only to the claim
 
 The wrapper claims as `next` does, prints the text brief to stderr and starts the command. The command keeps
 stdin, stdout and stderr. With a run token, output is streamed through a redaction filter. Metronome's
-own messages go to stderr. The command inherits the environment with these overrides. For a dispatcher
-hosted by `serve`, that environment contains none of the captured DB URL, HTTP or Notion bearer values,
+own messages go to stderr. The command inherits the environment with these overrides, except that
+`METRONOME_GITHUB_TOKEN` and names starting with `METRONOME_GITHUB_TOKEN_` are stripped.
+For a dispatcher hosted by `serve`, that environment contains none of the captured DB URL, HTTP or Notion bearer values,
 or GitHub App settings. Ambient `GH_TOKEN`, `GITHUB_TOKEN` and their enterprise variants still reach
 runners; minted App tokens do not. This is an inheritance rule, not same-UID sandboxing. See
 [startup secret handling](operations.md#startup-secret-handling) for the guarantee and its limits.

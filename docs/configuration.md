@@ -9,7 +9,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 
 Database environment names cannot use reserved process/runtime variables. In particular,
 `METRONOME_PUBLISH_ROUND`, `METRONOME_PUBLISHER_ADOPTED_AWAY`, `METRONOME_PUBLISHER_CONFIG` and
-`METRONOME_BOARD_URL` are reserved, including case variants. Custom names such as `METRONOME_DB` remain valid.
+`METRONOME_BOARD_URL` are reserved, as are `METRONOME_GITHUB_TOKEN` and names starting with
+`METRONOME_GITHUB_TOKEN_`, including case variants. Custom names such as `METRONOME_DB` remain valid.
 
 For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--drain-delay 3s`.
 Durations must be nonnegative; standby is not supported with SQLite. During `taking_over`, the

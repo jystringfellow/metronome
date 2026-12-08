@@ -589,6 +589,18 @@ func WithoutCredentials(base []string) []string {
 	return env
 }
 
+func WithoutDispatchTokens(base []string) []string {
+	var env []string
+	for _, entry := range base {
+		name, _, _ := strings.Cut(entry, "=")
+		name = strings.ToUpper(name)
+		if name != "METRONOME_GITHUB_TOKEN" && !strings.HasPrefix(name, "METRONOME_GITHUB_TOKEN_") {
+			env = append(env, entry)
+		}
+	}
+	return env
+}
+
 func Environ(base []string, token string, enterprise bool) []string {
 	env := append(WithoutCredentials(base), "GH_TOKEN="+token)
 	if enterprise {

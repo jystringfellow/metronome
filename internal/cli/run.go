@@ -279,7 +279,7 @@ func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _
 		}
 		env = append(env, "METRONOME_SUMMARY_FILE="+files.summary.Name(), "METRONOME_STAGE=execute", "METRONOME_ITEM_ID="+b.Item.ID)
 	}
-	return files, a.extendChildEnv(env), cleanup, nil
+	return files, githubapp.WithoutDispatchTokens(a.extendChildEnv(env)), cleanup, nil
 }
 
 func (a *app) finishRunPR(ctx context.Context, b brief, options runOptions, files runFiles, result *runResult, runErr *error) {

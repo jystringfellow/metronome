@@ -780,7 +780,9 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   nonblank bearer of at least eight bytes. `config check` rejects shorter configured bearers with a
   fixed readable diagnostic, independent of short-bearer masking in runtime health.
   Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
-  restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
+  restored only for eligible GitHub consumers, registered commands and runners, not notify.
+  Database environment names reserve `METRONOME_GITHUB_TOKEN` and the `METRONOME_GITHUB_TOKEN_` prefix,
+  including case variants. Child environments strip inherited variables in that namespace. The handoff does not protect
   from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
   a nonparticipating executable swapped after the macOS replacement check, or container `tini` keeping injected
   secrets in `/proc/1/environ` (account for the same-UID access or mount secrets as files). Standalone intake, poll
