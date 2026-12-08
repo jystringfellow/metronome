@@ -15,7 +15,7 @@ import (
 )
 
 func TestLiveAutoMergeApprovalRequiresMatchingGitHubReview(t *testing.T) {
-	for _, mode := range []string{"valid human", "valid delegate", "absent", "wrong head", "wrong author", "unknown type", "changes requested", "old changes requested", "unsettled hold", "unsettled approval", "dismissed", "superseded", "incomplete", "permission error", "read only", "required reviewer missing", "human required reviewer missing", "human required reviewer stale", "human required reviewer present", "human override before required review"} {
+	for _, mode := range []string{"valid human", "valid delegate", "absent", "missing review ID", "wrong head", "wrong author", "unknown type", "changes requested", "old changes requested", "unsettled hold", "unsettled approval", "dismissed", "superseded", "incomplete", "activity head changed", "activity gap", "activity error", "permission error", "read only", "required reviewer missing", "human required reviewer missing", "human required reviewer stale", "human required reviewer present", "human override before required review"} {
 		t.Run(mode, func(t *testing.T) {
 			author := github.Author{Login: "pat", Person: true}
 			activity := &github.Activity{HeadSHA: "head", Viewer: "poller", ReviewBodies: []github.ReviewBody{{Comment: github.Comment{ID: "review-1", Author: author, CreatedAt: time.Now()}, State: github.ReviewApproved, CommitSHA: "head"}}}
@@ -36,6 +36,8 @@ func TestLiveAutoMergeApprovalRequiresMatchingGitHubReview(t *testing.T) {
 				activity.Threads = []github.Thread{{Comments: []github.Comment{{ID: "thread", Author: author, CreatedAt: time.Now()}}}}
 			case "absent":
 				activity.ReviewBodies = nil
+			case "missing review ID":
+				activity.ReviewBodies[0].ID = ""
 			case "wrong head":
 				activity.ReviewBodies[0].CommitSHA = "old-head"
 			case "wrong author":
@@ -54,6 +56,12 @@ func TestLiveAutoMergeApprovalRequiresMatchingGitHubReview(t *testing.T) {
 				activity.ReviewBodies = append(activity.ReviewBodies, later)
 			case "incomplete":
 				activity.Truncated = true
+			case "activity head changed":
+				activity.HeadSHA = "new-head"
+			case "activity gap":
+				activity.Gaps = []github.Gap{{Part: "reviews"}}
+			case "activity error":
+				reviews.activityErr = errors.New("activity unavailable")
 			case "permission error":
 				reviews.err = errors.New("permission unavailable")
 			case "read only":
@@ -81,7 +89,7 @@ func TestLiveAutoMergeApprovalRequiresMatchingGitHubReview(t *testing.T) {
 			if (err == nil) != valid || (got.ReviewID != "") != valid {
 				t.Fatal(got, err)
 			}
-			denied := !valid && mode != "incomplete" && mode != "permission error"
+			denied := !valid && mode != "incomplete" && mode != "activity head changed" && mode != "activity gap" && mode != "activity error" && mode != "permission error"
 			if errors.Is(err, flow.ErrApprovalDenied) != denied {
 				t.Fatal("incorrect evidence error classification", err)
 			}

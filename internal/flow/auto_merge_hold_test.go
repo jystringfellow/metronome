@@ -1159,6 +1159,45 @@ func TestAutoMergeApprovalLookupRetries(t *testing.T) {
 	}
 }
 
+func TestAutoMergeActiveHoldApprovalLookupRetries(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		t.Run(fmt.Sprint(denied), func(t *testing.T) {
+			h, id := autoHoldHarness(t)
+			readyHold(h, id)
+			before := projected(h, id)
+			h.cfg.ApprovalVerifier = approvalVerifierFunc(func(context.Context, flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+				if denied {
+					return flow.ApprovalEvidence{}, fmt.Errorf("review withdrawn: %w", flow.ErrApprovalDenied)
+				}
+				return flow.ApprovalEvidence{}, errors.New("GitHub unavailable")
+			})
+			h.eng = h.reload()
+			call := func() (flow.Result, error) {
+				pr := h.slice(id).PR
+				return h.eng.MergeReadiness(ctx(), "github", "retry-active-hold", id, pr.Repo, pr.Number, pr.HeadSHA, "", true, "")
+			}
+			seq := h.eng.LastSeq()
+			_, err := call()
+			if denied {
+				if got := projected(h, id); err != nil || got.AutoMergeHold != nil || got.AutoMergeHoldAsk != nil || got.MergeAsk == nil || got.AutoMergeHoldGen != before.AutoMergeHoldGen+1 {
+					t.Fatal("denied approval did not cancel hold into manual merge", got, err)
+				}
+			} else {
+				if err == nil || h.eng.LastSeq() != seq || h.eng.Seen("retry-active-hold") || !reflect.DeepEqual(before, projected(h, id)) {
+					t.Fatal("unavailable evidence changed the active hold", err)
+				}
+				h.cfg.ApprovalVerifier = approvalVerifierFunc(verifiedApproval)
+				h.eng = h.reload()
+				result := h.ok(call())
+				if len(result.Events) != 0 || !reflect.DeepEqual(before, projected(h, id)) {
+					t.Fatal("recovered lookup restarted the hold or extended its deadline")
+				}
+			}
+			identicalReplay(h, id)
+		})
+	}
+}
+
 func TestClearAutoMergeVetoRefusesArchivedWorkstream(t *testing.T) {
 	for _, clearFirst := range []bool{false, true} {
 		t.Run(fmt.Sprint(clearFirst), func(t *testing.T) {

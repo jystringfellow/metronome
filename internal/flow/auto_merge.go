@@ -19,8 +19,6 @@ const (
 	ResumeAutoMergeVeto      = "auto_merge_veto"
 )
 
-// ErrApprovalDenied means evidence or configuration denies approval eligibility.
-// Other verifier errors leave eligibility unknown and may be retried.
 var ErrApprovalDenied = errors.New("approval denied")
 
 type ApprovalVerifier interface {
