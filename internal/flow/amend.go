@@ -276,6 +276,7 @@ func (d *decider) validateAmend(it *Item, patch []SliceSpec) error {
 }
 
 func (d *decider) proposeAmend(it *Item, patch []SliceSpec, decisions []PlanDecision, approver, source, runID string) error {
+	patch = d.s.canonicalSpecs(patch)
 	if len(decisions) != 0 {
 		return fail(CodeInvalid, "an amend cannot propose new decisions")
 	}

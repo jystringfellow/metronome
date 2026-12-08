@@ -439,6 +439,8 @@ func (f *Flag) answerTimedOut(now time.Time) bool {
 }
 
 type State struct {
+	repoRenames map[string]string
+	repoTargets map[string]string
 	defaults    *settingDefaults
 	byRef       map[string]string
 	adoptedFrom map[sourceProvenance]map[string]int64
@@ -476,6 +478,8 @@ func NewState() *State {
 	defaults := &settingDefaults{builtInLimits: DefaultConfig().Limits.Stages()}
 	return &State{
 		defaults:       defaults,
+		repoRenames:    map[string]string{},
+		repoTargets:    map[string]string{},
 		byRef:          map[string]string{},
 		adoptedFrom:    map[sourceProvenance]map[string]int64{},
 		Publishers:     map[string]PublisherCursor{},

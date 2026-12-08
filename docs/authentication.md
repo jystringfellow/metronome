@@ -16,10 +16,59 @@ metronome --server https://metronome.example.com board
 metronome logout --server https://metronome.example.com
 ```
 
-On fresh sign-in, `login` prints the verification link and code, then tries to open the base link with
-`open` on macOS or `xdg-open` on Linux. The launcher does not receive Metronome credentials, and launch
-failures do not affect sign-in. If no browser opens, use the printed link and code. To skip the launch
-on a machine without a browser or to sign in from another device, run `metronome login --server URL --no-browser`.
+By default, existing `client_id`-only servers use device sign-in: `login` prints the
+verification link and code and tries to open the base link. With the instance-file setting
+`auth.cli_sign_in: "code"`, `login` opens the browser for authorization code + PKCE S256
+sign-in with no code to type. It binds only `127.0.0.1` on an ephemeral port and redirects to
+`http://127.0.0.1:<port>/callback`. It checks state, the optional issuer response parameter,
+and the ID token's nonce before confirming the API identity and storing credentials. The
+first valid-state callback receives a static page containing no codes or tokens; the listener
+closes before token exchange. Unrelated paths, non-GET requests and invalid state do not
+complete sign-in. Ctrl-C, cancellation and the five-minute timeout close the listener too.
+
+Code sign-in reuses `auth.client_id`, or set `auth.cli_code_client_id` to a separate public
+client (setting it without `cli_sign_in` also selects code). Register the code client with
+standard authorization code flow enabled, **PKCE S256 required**, no client secret, and
+loopback redirect URIs accepting **any port** on `127.0.0.1` with path `/callback`.
+Keep the **device authorization grant enabled on `auth.client_id`** for `--no-browser` and
+fallback, even when using a separate code client. Both clients need refresh enabled if desired.
+Effective code scopes must include `openid`; configured `offline_access` is preserved for CLI
+code requests, while board redirect requests omit it. Configure the selected API bearer
+(`cli_token`) with the service audience and actor claim. If using `id_token`, the code client's
+ID must match the service audience. The code client may equal `client_id` or `audience`, but
+must differ from the board client, whose tokens are excluded from API bearers.
+
+`/v1/auth/config` advertises `cli_sign_in` (`device` or `code`) and the effective
+`cli_code_client_id` for code flow. The board client remains private. Without `--no-browser`,
+fresh sign-in falls back to device flow with one reason line when an older server omits these
+fields, a current server selects device, the code client or usable authorization endpoint is
+missing, the listener cannot bind, or browser launch fails synchronously. This includes an
+unsupported OS, Linux without `DISPLAY`/`WAYLAND_DISPLAY`, a missing launcher/start failure,
+an unsafe authorization URL, or a failed browser opener. Launcher diagnostics are never printed,
+and a failed launch is not attempted again during device fallback. Other fallback cases can
+still open the device verification page. `--no-browser` selects device flow directly without
+a fallback notice or launch; use it on a machine without a browser or to sign in on another device.
+Successful cached refresh stays silent and does not launch a browser.
+
+The CLI uses `open` on macOS and `xdg-open` on Linux, strips credentials from the child
+environment and discards launcher output. Once the launcher starts, an asynchronous nonzero exit
+cannot trigger fallback: the CLI prints a secret-free waiting hint mentioning Ctrl-C and
+`--no-browser`, **without the authorization URL**, then waits for the callback, cancellation or
+timeout. Consent denial and ID-token verification errors end sign-in rather than falling back.
+
+Invalid server-advertised hint settings also trigger device fallback with a validation reason.
+The device page can still open because no authorization launch was attempted; unsafe authorization
+URLs suppress browser launch. A sign-in deadline reports that sign-in timed out.
+
+Optionally set instance-file `auth.idp_hint` to select an upstream identity provider for both
+CLI code sign-in and board redirect sign-in (interactive and silent). Issuer paths ending in
+`/realms/<realm>` (including `/auth/realms/<realm>`) default to `kc_idp_hint`. Other issuers
+require `auth.idp_hint_param`, such as `domain_hint`; Keycloak can also override the name.
+Hints must not be blank or contain controls. A parameter without a hint, an invalid query parameter
+name, or an OAuth-owned name (`response_type`, `response_mode`, `client_id`, `redirect_uri`, `scope`,
+`state`, `nonce`, `code_challenge`, `code_challenge_method`, `prompt`, `code_verifier`, `client_secret`,
+`request`, `request_uri`, `id_token_hint`, `login_hint`, `claims`) is rejected. With no hint, nothing is sent. Configured hints and their resolved parameter name
+are public in `/v1/auth/config`; do not put secrets in them.
 
 An optional actor domain strips a matching `@domain` suffix (case-insensitive), refusing other domains.
 With `auth.require_email_verified: true`, the verified JWT must contain the literal JSON boolean
@@ -90,13 +139,14 @@ result data. Actor, issuer and subject remain visible to readers of the feed. Se
 [proposal audit visibility](proposals.md#audit-events) for where confirmed answers can still appear.
 
 The CLI stores tokens per server in `metronome/credentials` under the user's configuration directory,
-with mode 0600. It refreshes them near expiry; if refresh fails, run `login` again. `logout` deletes the
-local cache but does not revoke tokens at the provider. For CI, supply a bearer in `METRONOME_TOKEN`
+with mode 0600. Login silently refreshes with the cached client ID while it still matches either
+configured CLI client, even after device fallback or when selecting `--no-browser`. Other CLI commands
+refresh near expiry; if refresh fails, run `login` again. `logout` deletes the local cache but does not revoke tokens at the provider. For CI, supply a bearer in `METRONOME_TOKEN`
 instead; it takes precedence over the cache. Use HTTPS (HTTP is only accepted on loopback).
 
 Behind an ingress that already signs users in, let bearer requests through to Metronome unchanged, or
 exclude the relevant API paths from the proxy's browser redirect. Allow `/v1/auth/config` through for
-device sign-in. Metronome validates bearers itself and does not trust proxy identity headers or proxy cookies.
+CLI and board sign-in. Metronome validates bearers itself and does not trust proxy identity headers or proxy cookies.
 
 ## Board sign-in
 

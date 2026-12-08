@@ -123,6 +123,8 @@ type reviewHoldRecorded struct {
 
 func (e *Engine) RecordReviewHold(ctx context.Context, actor, requestID string, req RecordReviewHoldRequest) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		req.Repo = d.s.CanonicalRepo(req.Repo)
+
 		sl := d.s.Slices[req.SliceID]
 		if sl == nil || !sl.onReviewHoldHead(req.Repo, req.Number, req.Head) || sl.ReviewHoldGen != req.Gen {
 			return fail(CodeConflict, "slice %s review hold target or generation changed", req.SliceID)
@@ -175,6 +177,8 @@ func (e *Engine) RecordReviewHold(ctx context.Context, actor, requestID string, 
 
 func (e *Engine) HoldAskNeeded(ctx context.Context, actor, requestID string, req HoldAskRequest) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		req.Repo = d.s.CanonicalRepo(req.Repo)
+
 		sl := d.s.Slices[req.SliceID]
 		if sl == nil || !sl.onReviewHoldHead(req.Repo, req.Number, req.Head) || sl.ReviewHoldGen != req.Gen {
 			return fail(CodeConflict, "slice %s review hold target or generation changed", req.SliceID)
@@ -224,6 +228,8 @@ func (d *decider) closeWorkstreamReplyAsks(workstream string) {
 
 func (e *Engine) ClearReviewHold(ctx context.Context, actor, requestID string, req ClearReviewHoldRequest) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		req.Repo = d.s.CanonicalRepo(req.Repo)
+
 		sl := d.s.Slices[req.SliceID]
 		if sl == nil {
 			return fail(CodeNotFound, "unknown slice %s", req.SliceID)
