@@ -75,6 +75,11 @@ and confirming the old binary rejects a disposable copy of the newer log. Stop t
 restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.
 Verify readiness and board state before reopening traffic. Never point both versions at the same live log.
 
+Even a template-only dispatcher update requires a pre-upgrade backup for rollback. Older binaries
+can replay that dispatcher-set event but bump the dispatcher revision, so they stop resuming recorded
+remote runs. Reverting the template does not remove the event. Restore the pre-upgrade backup before
+starting the older binary; this discards subsequent writes.
+
 The `waits_notified`, `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened` and
 `team_notice_state_updated` events are also forward-only, including the staged fields on `pr_ended`.
 Older binaries cannot replay these events, including once changed team notice state has committed.

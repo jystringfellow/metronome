@@ -55,8 +55,6 @@ func TestDispatcherTemplateReconcilePreservesLifecycle(t *testing.T) {
 				super := supervise.New(ctx, supervise.Options{Health: health, Out: output, Err: output})
 				const name = "stored dispatch default/build"
 				defer super.Stop(name)
-				// Model a live child or a loop self-stopped at its failure limit, then
-				// reconcile real stored edits synchronously against that supervised entry.
 				rounds := 0
 				super.Start(supervise.Loop{Name: name, Revision: revision, Origin: "stored", Every: time.Minute, Round: func(ctx context.Context) error {
 					rounds++

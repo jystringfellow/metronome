@@ -643,6 +643,10 @@ control characters, malformed or unknown placeholders and unsafe static paths ar
 Static paths cannot contain traversal segments, encoded slashes or percent signs, double slashes,
 backslashes, question marks, hashes or semicolons.
 
+Stored non-empty templates are limited to 2048 bytes and screened before saving for run tokens,
+credential redaction, the configured identity checker and temporary run directory paths. Unsafe or
+oversized writes are refused as invalid input without exposing the value.
+
 Placeholder values use path escaping in the path and query percent-encoding in the query, including
 `&`, `=`, `+`, `/`, `?`, `#` and `%`, with spaces encoded as `%20`. Values cannot change the host
 or introduce query parameters. Missing tasks or templates omit the link; `{slice}` also omits it

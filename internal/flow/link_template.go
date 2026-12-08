@@ -13,7 +13,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
-// DispatcherLinkTemplates optionally supplies links for file-defined dispatchers.
 type DispatcherLinkTemplates interface {
 	FileDispatcherLinkTemplate(workstream, name string) string
 }
@@ -28,7 +27,6 @@ func linkOrigin(u *url.URL) bool {
 	return host != "" && u.User == nil && (u.Scheme == "https" || u.Scheme == "http" && (host == "localhost" || ip.IsLoopback()))
 }
 
-// linkPlaceholders scans once so values containing braces are never re-expanded.
 func linkPlaceholders(raw string, value func(string) string) (string, bool) {
 	var out strings.Builder
 	for len(raw) > 0 {
@@ -54,7 +52,6 @@ func linkPlaceholders(raw string, value func(string) string) (string, bool) {
 }
 
 func staticLink(raw string) (*url.URL, bool) {
-	// Braces must follow the entire authority, even when no path is present.
 	scheme := strings.Index(raw, "://")
 	if scheme < 0 {
 		return nil, false
@@ -74,7 +71,6 @@ func staticLink(raw string) (*url.URL, bool) {
 	return u, err == nil
 }
 
-// ValidateLinkTemplate validates static URL syntax without returning operator input.
 func ValidateLinkTemplate(raw string) error {
 	if raw == "" {
 		return nil
@@ -104,8 +100,6 @@ func safeLinkValue(cfg Config, value string) bool {
 		!strings.Contains(value, filepath.Join(filepath.Clean(os.TempDir()), "metronome-run-")) && !strings.Contains(value, "/tmp/metronome-run-")
 }
 
-// RemoteRunURL builds a board-only link from recorded task attribution. Failure
-// omits the link; private status commands are never used as link input.
 func (s *State) RemoteRunURL(cfg Config, run *Run) string {
 	if run == nil || run.Closed || run.RemoteTask == "" || run.Dispatcher == nil {
 		return ""
@@ -157,8 +151,6 @@ func (s *State) RemoteRunURL(cfg Config, run *Run) string {
 	if err != nil || !linkOrigin(u) || u.Scheme != expected.Scheme || u.Host != expected.Host || u.Fragment != "" || strings.Contains(expanded, "#") || !linkText(expanded) || !safeLinkValue(cfg, expanded) {
 		return ""
 	}
-	// Decode each segment once to catch encoded dots assembled with values.
-	// Splitting before decoding preserves escaped task slashes as segment data.
 	for _, segment := range strings.Split(u.EscapedPath(), "/") {
 		decoded, err := url.PathUnescape(segment)
 		if err != nil || decoded == "." || decoded == ".." {

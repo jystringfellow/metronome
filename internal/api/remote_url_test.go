@@ -132,7 +132,6 @@ func TestBoardRemoteURL(t *testing.T) {
 					t.Fatalf("ordinary run changed: %s %v", raw, err)
 				}
 			}
-			// Complete execution so the same attribution can be checked on release runs.
 			must(eng.Submit(ctx, "pat", "", execute.RunID, "example/finished"))
 			must(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 7, "head"))
 			must(eng.PRMerged(ctx, "github", "", "I1.1", "pat"))
@@ -155,7 +154,6 @@ func TestBoardRemoteURL(t *testing.T) {
 					t.Fatalf("item-scoped run expanded slice: %s", missingSlice.Body)
 				}
 			}
-			// Read-time omission also protects values restored from old event logs.
 			if origin == "stored" {
 				for _, test := range []struct{ task, template string }{
 					{"captured-secret", file.LinkTemplate},
@@ -236,7 +234,6 @@ func TestDispatcherLinkTemplateAuthorization(t *testing.T) {
 				path += "/build"
 				body = map[string]string{"link_template": ""}
 			}
-			// Each successful actor gets a distinct dispatcher for collection writes.
 			if token == "operator-login" {
 				if clear {
 					path = "/v1/workstreams/default/dispatchers/other"
@@ -257,6 +254,81 @@ func TestDispatcherLinkTemplateAuthorization(t *testing.T) {
 			if want == 403 && len(eng.EventsAfter(0, 1000)) != before {
 				t.Fatal("denied write emitted event")
 			}
+		}
+	}
+}
+
+func TestDispatcherLinkTemplateRejectsSecretsBeforeStorage(t *testing.T) {
+	ctx := t.Context()
+	storage := store.NewMemory()
+	cfg := operatedConfig()
+	cfg.SafeIdentity = func(v string) bool { return !strings.Contains(v, "captured-secret") && !flow.HoldsRunToken(v) }
+	registry, err := (instance.Config{Commands: []instance.RegisteredCommand{{Name: "worker", Kind: "dispatch", Command: []string{"true"}}}}).LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Loops = registry
+	eng, err := flow.NewEngine(ctx, cfg, storage, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner, spec.LinkTemplate = "build", "worker", "runner", "https://example.com/{task}"
+	if _, err := eng.AddDispatcher(ctx, "operator", "", "default", spec); err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService(api.AuthOptions{Authenticator: ruleAuthenticator{"operator-login": "operator"}, AnonymousReads: true})
+	svc.Ready(eng, storage)
+	for _, marker := range []string{"mrt_R1_" + strings.Repeat("a", 43), "captured-secret"} {
+		for _, set := range []bool{false, true} {
+			template := "https://example.com/" + marker + "/{task}"
+			path := "/v1/workstreams/default/dispatchers"
+			spec.Name, spec.LinkTemplate = "refused", template
+			var body any = spec
+			if set {
+				path += "/build"
+				body = flow.DispatcherPatch{LinkTemplate: &template}
+			}
+			encoded, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := eng.LastSeq()
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(encoded)))
+			req.Header.Set("Authorization", "Bearer operator-login")
+			res := httptest.NewRecorder()
+			svc.ServeHTTP(res, req)
+			if res.Code != http.StatusBadRequest || eng.LastSeq() != before {
+				t.Fatalf("unsafe write: status %d, sequence %d -> %d", res.Code, before, eng.LastSeq())
+			}
+			var failure flow.Error
+			if err := json.Unmarshal(res.Body.Bytes(), &failure); err != nil || failure.Code != flow.CodeInvalid {
+				t.Fatal("expected invalid-input response")
+			}
+			responses := []string{res.Body.String()}
+			for _, readPath := range []string{"/v1/events", "/v1/workstreams", "/v1/workstreams/default/dispatchers"} {
+				read := httptest.NewRecorder()
+				readRequest := httptest.NewRequest(http.MethodGet, readPath, nil)
+				if readPath == "/v1/workstreams/default/dispatchers" {
+					readRequest.Header.Set("Authorization", "Bearer operator-login")
+				}
+				svc.ServeHTTP(read, readRequest)
+				if read.Code != http.StatusOK {
+					t.Fatalf("read %s: %d", readPath, read.Code)
+				}
+				responses = append(responses, read.Body.String())
+			}
+			for _, response := range responses {
+				if strings.Contains(response, template) || strings.Contains(response, marker) {
+					t.Fatal("rejected template exposed in response")
+				}
+			}
+			eng.View(func(s *flow.State) {
+				dispatchers := s.Workstreams["default"].Dispatchers
+				if len(dispatchers) != 1 || dispatchers["build"].LinkTemplate != "https://example.com/{task}" {
+					t.Fatal("rejected write changed dispatcher state")
+				}
+			})
 		}
 	}
 }

@@ -330,7 +330,6 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
-	// RemoteURL is populated only on board response copies.
 	RemoteURL        string          `json:"remote_url,omitempty"`
 	CriteriaRevision int64           `json:"criteria_revision"`
 	Dispatcher       *DispatcherRef  `json:"-"`

@@ -99,7 +99,6 @@ func TestRemoteRunURL(t *testing.T) {
 	if s.RemoteRunURL(cfg, run) != "" {
 		t.Fatal("assembled run token exposed")
 	}
-	// Neither input contains the captured secret; only the expansion does.
 	run.RemoteTask = "secret"
 	d.LinkTemplate = "https://example.com/captured-{task}"
 	if s.RemoteRunURL(cfg, run) != "" {
@@ -286,4 +285,96 @@ func TestTemplateUpdatePreservesEveryStage(t *testing.T) {
 			t.Fatalf("lost %s run", stage)
 		}
 	}
+}
+
+func TestStoredLinkTemplateSafety(t *testing.T) {
+	prefix := "https://example.com/{task}?value="
+	for _, test := range []struct {
+		name, value string
+		valid       bool
+	}{
+		{"ordinary", "ordinary", true},
+		{"run token", "mrt_R1_" + strings.Repeat("a", 43), false},
+		{"credential", "ghp_" + strings.Repeat("a", 36), false},
+		{"identity", "captured-secret", false},
+		{"temporary directory", filepath.Join(filepath.Clean(os.TempDir()), "metronome-run-private"), false},
+		{"fallback directory", "/tmp/metronome-run-private", false},
+		{"byte limit", strings.Repeat("a", 2048-len(prefix)), true},
+		{"over byte limit", strings.Repeat("a", 2049-len(prefix)), false},
+		{"multibyte limit", strings.Repeat("a", 2046-len(prefix)) + "é", true},
+		{"multibyte over limit", strings.Repeat("a", 2047-len(prefix)) + "é", false},
+	} {
+		for _, set := range []bool{false, true} {
+			t.Run(test.name+map[bool]string{false: "/add", true: "/set"}[set], func(t *testing.T) {
+				h := newHarness(t, func(cfg *flow.Config) {
+					cfg.Loops = loopTestPolicy{}
+					cfg.SafeIdentity = func(v string) bool { return !strings.Contains(v, "captured-secret") }
+				})
+				spec := flow.DefaultDispatcherSpec()
+				spec.Name, spec.Command, spec.Runner, spec.LinkTemplate = "build", "worker", "runner", prefix+"safe"
+				var revision int64
+				if set {
+					revision = h.ok(h.eng.AddDispatcher(ctx(), "operator", "", "default", spec)).Events[0].Seq
+				}
+				before := h.eng.LastSeq()
+				template := prefix + test.value
+				var err error
+				if set {
+					_, err = h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{LinkTemplate: &template})
+				} else {
+					spec.LinkTemplate = template
+					_, err = h.eng.AddDispatcher(ctx(), "operator", "", "default", spec)
+				}
+				if test.valid {
+					if err != nil {
+						t.Fatal(err)
+					}
+					h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{}))
+					h.reload().View(func(s *flow.State) {
+						if s.Workstreams["default"].Dispatchers["build"].LinkTemplate != template {
+							t.Fatal("omitted patch changed template")
+						}
+					})
+					empty := ""
+					h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{LinkTemplate: &empty}))
+					return
+				}
+				wantCode(t, err, flow.CodeInvalid)
+				if strings.Contains(err.Error(), template) || strings.Contains(err.Error(), test.value) || h.eng.LastSeq() != before {
+					t.Fatal("unsafe write leaked input or appended event")
+				}
+				h.reload().View(func(s *flow.State) {
+					d := s.Workstreams["default"].Dispatchers["build"]
+					if !set && d != nil || set && (d == nil || d.Revision != revision || d.LinkTemplate != prefix+"safe") {
+						t.Fatal("rejected write changed stored dispatcher")
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestStoredUnsafeLinkTemplateCanOnlyBeCleared(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.Loops = loopTestPolicy{}
+		cfg.SafeIdentity = func(v string) bool { return !strings.Contains(v, "captured-secret") }
+	})
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner = "build", "worker", "runner"
+	h.ok(h.eng.AddDispatcher(ctx(), "operator", "", "default", spec))
+	h.eng.View(func(s *flow.State) {
+		s.Workstreams["default"].Dispatchers["build"].LinkTemplate = "https://example.com/captured-secret/{task}"
+	})
+	before := h.eng.LastSeq()
+	_, err := h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Runner: new("other")})
+	wantCode(t, err, flow.CodeInvalid)
+	if h.eng.LastSeq() != before || strings.Contains(err.Error(), "captured-secret") {
+		t.Fatal("unsafe effective template was persisted or exposed")
+	}
+	h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{LinkTemplate: new("")}))
+	h.reload().View(func(s *flow.State) {
+		if s.Workstreams["default"].Dispatchers["build"].LinkTemplate != "" {
+			t.Fatal("unsafe template not cleared")
+		}
+	})
 }

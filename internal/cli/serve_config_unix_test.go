@@ -134,7 +134,6 @@ func TestServeStoredDispatcher(t *testing.T) {
 		return fileExists(filepath.Join(dir, "polls")) && client.Get(ctx, "/v1/board", &board) == nil &&
 			len(board.Loops) == 1 && board.Loops[0].State == "stopped"
 	})
-	// A presentation edit must not restart a loop stopped at its failure limit.
 	oldRevision := board.Loops[0].Revision
 	runLoopCLI(t, client, 0, "dispatcher", "set", "default", "remote", "--link-template", "https://example.com/{task}")
 	runLoopCLI(t, client, 0, "dispatcher", "set", "default", "remote", "--link-template", "")

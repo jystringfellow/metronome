@@ -585,6 +585,9 @@ func (e *Engine) SetDispatcher(ctx context.Context, actor, requestID, ws, name s
 }
 
 func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDispatcher) error {
+	if spec.LinkTemplate != "" && (len(spec.LinkTemplate) > 2048 || !safeLinkValue(d.cfg, spec.LinkTemplate)) {
+		return fail(CodeInvalid, "invalid link template")
+	}
 	if err := spec.DispatcherSettings.Validate(spec.Every, spec.Command != ""); err != nil {
 		return fail(CodeInvalid, "%s", err)
 	}
@@ -708,7 +711,6 @@ func (e *Engine) checkDispatcherRevision(ctx context.Context, workstream string)
 	return nil
 }
 
-// sameDispatcherExecution excludes presentation settings from execution identity.
 func sameDispatcherExecution(a, b DispatcherSpec) bool {
 	a.LinkTemplate, b.LinkTemplate = "", ""
 	return sameSource(a.SourceSpec, b.SourceSpec) && a.DispatcherSettings == b.DispatcherSettings
