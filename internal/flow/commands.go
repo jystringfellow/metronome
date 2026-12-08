@@ -1685,15 +1685,15 @@ func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, 
 			return fail(CodeConflict, "approval is for %s but the PR head is %s", headSHA, sl.PR.HeadSHA)
 		}
 
+		if sl.AutoMergeVeto != nil && verificationErr != nil && !errors.Is(verificationErr, ErrApprovalDenied) {
+			return fmt.Errorf("verify approval (retry): %w", verificationErr)
+		}
 		ws := d.s.Workstreams[sl.Workstream]
 		kind, allowed := ws.MergeSettings().ApprovalKind(*d.s.Items[sl.ItemID], ws.ReviewSettings(), sl.Approvers, by, authorType, canWrite)
 		if !allowed {
 			return fail(CodeConflict, "%s is not eligible to approve slice %s", by, sl.ID)
 		}
 		if sl.AutoMergeVeto != nil {
-			if verificationErr != nil && !errors.Is(verificationErr, ErrApprovalDenied) {
-				return fmt.Errorf("verify approval (retry): %w", verificationErr)
-			}
 			if fence != string(approvalSnapshotJSON(d.s, sliceID)) || len(evidence) != 1 || evidence[0].Kind != "human" {
 				return fail(CodeConflict, "standing veto requires a verified GitHub human approval")
 			}

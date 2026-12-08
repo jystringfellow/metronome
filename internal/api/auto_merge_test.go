@@ -279,6 +279,7 @@ func TestAutoMergeVetoAndClearAPIAuthority(t *testing.T) {
 			if retry := post(actor, path, "veto-1", body, http.StatusOK); !retry.Duplicate || !reflect.DeepEqual(veto.Events, retry.Events) {
 				t.Fatal("veto retry did not return original events", veto, retry)
 			}
+			post(actor, path, "veto-1", `{"reason":"A different reason"}`, http.StatusConflict)
 			clear := post(actor, path+"/clear", "clear-1", `{}`, http.StatusOK)
 			if len(clear.Events) != 1 || clear.Events[0].Type != flow.EvAutoMergeVetoCleared {
 				t.Fatal("clear did not record its lifecycle event", clear)
@@ -303,7 +304,7 @@ func (f autoMergeVerifierFunc) VerifyApproval(ctx context.Context, scope flow.Ap
 }
 
 func TestAutoMergeApprovalOutageAPI(t *testing.T) {
-	for _, command := range []string{"merge-ready", "approved"} {
+	for _, command := range []string{"merge-ready", "approved", "approved without caller evidence"} {
 		t.Run(command, func(t *testing.T) {
 			unavailable := false
 			cfg := operatedConfig()
@@ -321,23 +322,31 @@ func TestAutoMergeApprovalOutageAPI(t *testing.T) {
 			ok := boardRequireResult(t)
 			ok(eng.MergeReadiness(t.Context(), "github", "", "I1.1", "example/app", 1, "head", "", false, "retry"))
 			head := "head"
-			if command == "approved" {
+			if command != "merge-ready" {
 				ok(eng.VetoAutoMerge(t.Context(), "pat", "", "I1.1", "Please revise"))
 				head = "new-head"
 				ok(eng.ReworkFixed(t.Context(), "github", "", "I1.1", "example/app", 1, head, "runner"))
+			}
+			if command == "approved without caller evidence" {
+				ok(eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{}), Approvers: new([]string{"pat"})}))
 			}
 			unavailable = true
 			server := httptest.NewServer(api.Handler(eng))
 			defer server.Close()
 			client := api.Client{BaseURL: server.URL, Actor: "github"}
 			req := api.GitHubRequest{SliceID: "I1.1", Repo: "example/app", Number: 1, HeadSHA: head, Success: true, By: "pat", AuthorType: "User", AuthorCanWrite: true}
+			path := "/v1/github/" + command
+			if command == "approved without caller evidence" {
+				path, req.AuthorCanWrite = "/v1/github/approved", false
+			}
 			before := eng.LastSeq()
-			err = client.Post(t.Context(), "/v1/github/"+command, "retry", req, nil)
+			err = client.Post(t.Context(), path, "retry", req, nil)
 			if flow.CodeOf(err) != "internal" || eng.LastSeq() != before || eng.Seen("retry") {
 				t.Fatal("outage must retry without events", err)
 			}
 			unavailable = false
-			if err = client.Post(t.Context(), "/v1/github/"+command, "retry", req, nil); err != nil {
+			req.AuthorCanWrite = true
+			if err = client.Post(t.Context(), path, "retry", req, nil); err != nil {
 				t.Fatal(err)
 			}
 		})

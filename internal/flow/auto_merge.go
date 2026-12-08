@@ -349,11 +349,11 @@ func (e *Engine) ClearAutoMergeVeto(ctx context.Context, actor, requestID, id st
 		if err := archivedConflict(d.s.Workstreams[sl.Workstream]); err != nil {
 			return err
 		}
-		if sl.AutoMergeVeto == nil {
-			return nil
-		}
 		if sl.Status == SliceMerged {
 			return fail(CodeConflict, "PR already merged")
+		}
+		if sl.AutoMergeVeto == nil {
+			return nil
 		}
 		d.emit(EvAutoMergeVetoCleared, autoMergeEvent{SliceID: id})
 		return nil

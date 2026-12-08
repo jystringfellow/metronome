@@ -1421,6 +1421,8 @@ Structural eligibility for the entire unmerged sibling set is checked before any
 Unknown approval evidence at hold start or veto override returns a retryable error without events;
 a definite denial falls back to manual merge or refuses the override. A missing approval verifier is
 unavailable evidence and must retry.
+On a veto override, a live lookup outage remains retryable even when caller-supplied approval
+metadata cannot establish eligibility; it cannot turn unknown GitHub evidence into a denial.
 Every unmerged sibling must have recorded green checks, including while an approved head awaits a rerun;
 preserved approval alone cannot restart a cancelled hold.
 The tracker re-reads the latest current-head GitHub approval for every eligible sibling, including its
@@ -1458,7 +1460,9 @@ through `POST /v1/slices/{id}/auto-merge/veto`; run tokens are refused. Veto rev
 rework on the recorded PR branch with the reason in the execution brief. The veto survives new heads.
 Only the same authorized roles using `/auto-merge/veto/clear`, or a live verified write-access human
 GitHub approval, clear it. Recording the PR merge also clears the veto in the same event batch.
-Archived workstreams refuse explicit clear. Explicit clear does not restore approval. Human override requires manual
+Archived workstreams refuse explicit clear. Fresh explicit clear requests on merged slices return
+`409 Conflict`, even though merge already cleared the veto, without recording events.
+Explicit clear does not restore approval. Human override requires manual
 merge on that head, even if the auto tier policy is still enabled. Unsettled review threads do not prevent
 a verified human from clearing the veto through approval; they still block merge readiness. Delegates
 are skipped while vetoed.

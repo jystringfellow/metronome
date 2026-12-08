@@ -390,12 +390,16 @@ Run tokens cannot veto or clear. Veto withdraws approval and queues `auto_merge_
 reason is in `history.auto_merge_veto_reason`; submit the recorded PR branch. New heads do not clear
 the veto. Explicit clear restores no approval; a real write-access human GitHub approval can also clear
 it and requests manual merge on that head, even after the auto tier setting is removed. Delegates
-cannot override a veto. Recording the PR merge clears its veto. Archived workstreams refuse explicit
-clear. Board Veto controls appear for signed-in item owners, item/slice approvers and workstream owners.
+cannot override a veto. Recording the PR merge clears its veto. A fresh `merge veto --clear` on a merged
+slice is refused with `409 Conflict` without recording events, even when no veto remains.
+Archived workstreams refuse explicit clear. Board Veto controls appear for signed-in item owners,
+item/slice approvers and workstream owners.
 The reason accompanies the actual next step; merged slices show no active veto or hold. Approval lookup
 outages at hold start or human override retry without recording events or raising a manual merge ask.
 A missing approval verifier also returns a retryable error, preserving any hold or veto until verification
 is available.
+On veto overrides, unavailable live evidence remains retryable even if the submitted approval metadata
+does not establish write access. Retrying still requires a real eligible GitHub approval.
 
 Interim expiry is manual: the poller observes `expires_at`, closes the hold into a merge ask and pins
 that head to manual merge. No GitHub merge write occurs until Slice 3. Repeated head observations do

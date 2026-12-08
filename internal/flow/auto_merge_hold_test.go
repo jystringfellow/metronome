@@ -231,6 +231,55 @@ func TestAutoMergeHoldEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoMergeHoldRequiresLiveSiblingApproval(t *testing.T) {
+	for _, unavailable := range []bool{false, true} {
+		t.Run(fmt.Sprint("unavailable=", unavailable), func(t *testing.T) {
+			var checked []string
+			missing := true
+			verifier := approvalVerifierFunc(func(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+				checked = append(checked, scope.Slice.ID)
+				if missing && scope.Slice.ID == "I1.2" {
+					if unavailable {
+						return flow.ApprovalEvidence{}, errors.New("GitHub unavailable")
+					}
+					return flow.ApprovalEvidence{}, flow.ErrApprovalDenied
+				}
+				return verifiedApproval(ctx, scope)
+			})
+			h, id := approvedHoldSiblings(t, "human", verifier)
+			pr := h.slice(id).PR
+			call := func() (flow.Result, error) {
+				return h.eng.MergeReadiness(ctx(), "github", "sibling-ready", id, pr.Repo, pr.Number, pr.HeadSHA, "", true, "")
+			}
+			seq := h.eng.LastSeq()
+			_, err := call()
+			if !reflect.DeepEqual(checked, []string{"I1.1", "I1.2"}) {
+				t.Fatal("not every sibling approval was verified", checked)
+			}
+			got := projected(h, id)
+			if got.AutoMergeHold != nil || got.AutoMergeHoldAsk != nil || projected(h, "I1.2").AutoMergeHold != nil {
+				t.Fatal("recorded sibling approval started a hold without live evidence")
+			}
+			if unavailable {
+				if err == nil || h.eng.LastSeq() != seq || h.eng.Seen("sibling-ready") || got.MergeAsk != nil {
+					t.Fatal("unavailable sibling evidence changed readiness", got, err)
+				}
+				identicalReplay(h, id)
+				h.eng = h.reload()
+				missing = false
+				h.ok(call())
+				if hold := projected(h, id).AutoMergeHold; hold == nil || len(hold.Approvals) != 2 {
+					t.Fatal("same-ID retry did not capture both live approvals", hold)
+				}
+			} else if err != nil || got.MergeAsk == nil {
+				t.Fatal("denied sibling approval did not fall back to manual merge", got, err)
+			}
+			identicalReplay(h, id)
+		})
+	}
+}
+
 func TestAutoMergeHoldCancellations(t *testing.T) {
 	for _, test := range []string{"unready", "failed checks", "head", "rework", "review settings", "merge settings", "inherit settings", "merged", "parked", "PR replaced"} {
 		t.Run(test, func(t *testing.T) {
@@ -1095,6 +1144,14 @@ func TestAutoMergeVetoMergeClearsWithReplay(t *testing.T) {
 			h.ok(h.eng.PRMerged(ctx(), "github", "", id, "pat"))
 			if h.eng.LastSeq() != before {
 				t.Fatal("repeat merge wrote events")
+			}
+			merged := projected(h, id)
+			for _, key := range []string{"clear-merged-1", "clear-merged-2"} {
+				_, err := h.eng.ClearAutoMergeVeto(ctx(), "pat", key, id)
+				wantCode(t, err, flow.CodeConflict)
+				if h.eng.LastSeq() != before || h.eng.Seen(key) || !reflect.DeepEqual(merged, projected(h, id)) {
+					t.Fatal("refused clear changed the merged slice or consumed its request ID")
+				}
 			}
 			readyHold(h, "I1.2")
 			if projected(h, "I1.2").AutoMergeHold == nil {
