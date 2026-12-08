@@ -95,16 +95,15 @@ func (c *Connector) UnmarshalJSON(data []byte) error {
 }
 
 type ResolvedSource struct {
-	Intake        RegisteredCommand
-	Publish       []string
-	PublishRepo   string
-	Target        string
-	PublishTarget string
-	Provider      string
-	TokenEnv      string
-	StateMap      map[string]string
-	TypeStateMaps map[string]map[string]string
-	// SliceLifecycle asks the paired publisher for slice lifecycle records.
+	Intake         RegisteredCommand
+	Publish        []string
+	PublishRepo    string
+	Target         string
+	PublishTarget  string
+	Provider       string
+	TokenEnv       string
+	StateMap       map[string]string
+	TypeStateMaps  map[string]map[string]string
 	SliceLifecycle bool
 }
 
@@ -604,8 +603,6 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 				}
 			}
 		}
-		// slice_type changes only the publisher flags, never Target or PublishTarget, so changing or
-		// removing it keeps Ready items and the publisher cursor.
 		if sliceType != "" {
 			resolved.Publish = append(resolved.Publish, "--slice-type="+sliceType, "--server-cutover")
 			resolved.SliceLifecycle = true
