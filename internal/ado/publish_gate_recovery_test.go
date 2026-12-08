@@ -35,7 +35,6 @@ func TestMirrorOrdinaryStateSurvivesOutage(t *testing.T) {
 			}
 			patches := len(m.patches[101])
 			m.failChildPatch = false
-			// Unmapped slice transitions must not revive the exhausted State either.
 			s = runMirror(t, m, o, mirrorRecord(3, 1, "merged"))
 			s = runMirror(t, m, o, flow.Transition{Seq: 4, ItemID: r.ItemID, Ref: r.Ref, Transition: completion})
 			if len(s.Slices)+len(s.Pending) != 0 || len(m.patches[101]) != patches+1 || m.posts != 1 || m.items[101]["fields"].(map[string]any)["System.State"] != "Doing" {
@@ -97,7 +96,6 @@ func TestMirrorCompletionPrunesScopesAfterWorkFinishes(t *testing.T) {
 			if scopeCount == 0 {
 				t.Fatal("fixture has no aggregate scopes")
 			}
-			// Exercise finishItem before the next drain can reconcile its pending work.
 			s.Round.Drained = true
 			storeMirrorState(t, o, s)
 			done := flow.Transition{Seq: 2, ItemID: r.ItemID, Ref: r.Ref, Transition: "done"}
@@ -188,7 +186,6 @@ func TestMirrorTerminalOutcomesClearOnlyTheirHolds(t *testing.T) {
 			p := retryPublisher(t, m.az(), o, publishState{})
 			w := workFor(mirrorRecord(1, 1, "slice_created"))
 			other := workFor(mirrorRecord(2, 2, "slice_created"))
-			// Occupy displayed issue slots so some hold diagnostics are compacted too.
 			for i := 1; i <= 20; i++ {
 				issue := other
 				issue.SliceID = fmt.Sprintf("I3.%d", i+10)
@@ -231,8 +228,6 @@ func TestMirrorCompletionPrunesNewOmittedRetirementIssue(t *testing.T) {
 	s.Pending[w.key()] = w
 	o.TypeMapping["Task"]["dropped"] = "Invalid"
 	m.invalid = true
-	// Other items occupy the displayed and individual omission slots. Both the old
-	// and newly rejected retirement States share the completed item's scope, which is pruned.
 	for _, ref := range []string{"AB#13", r.Ref} {
 		for i := 1; i <= 300; i++ {
 			issue := workFor(r)

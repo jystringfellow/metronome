@@ -182,7 +182,6 @@ type publishState struct {
 	Seq             int64                    `json:"seq,omitempty"`
 	Completed       []string                 `json:"completed,omitempty"`
 
-	// Presence survives decoding empty/null fields so legacy cleanup runs once.
 	mirrorFieldsPresent bool
 }
 

@@ -22,8 +22,6 @@ func TestMirrorCreateHoldSurvivesMarkerRecovery(t *testing.T) {
 				}
 				m.hold = status
 				runMirror(t, m, o, r)
-				// Another publisher has made the child visible. A successful lookup
-				// proves identity, but does not prove create permission recovered.
 				m.hold = 0
 				other := mirrorOptions(t)
 				runMirror(t, m, other, r)

@@ -51,14 +51,12 @@ func TestMirrorTerminalCleanupPrunesHeldAggregateDiagnostics(t *testing.T) {
 			if s.completed(done) || len(s.Pending)+len(s.Ambiguous) != 1 || !s.MetronomeHealth.HasPending {
 				t.Fatal("held completion lost", s)
 			}
-			// A repeated hold cannot acknowledge completion or lose its work.
 			if _, _, err := publishRound(t, az, o, mirrorInput(done)); err == nil {
 				t.Fatal("repeated hold acknowledged")
 			}
 			s = runMirror(t, m, o, done)
 			assertMirrorItemPruned(t, s, r.Ref)
 			calls := m.calls
-			// Neither repeated holds nor later marker visibility revive terminal work.
 			for i := 0; i < 2; i++ {
 				if _, _, err := publishRound(t, az, o, ""); err != nil {
 					t.Fatal(err)
@@ -114,8 +112,6 @@ func TestMirrorTerminalCleanupPrunesDeferredRetirementScopes(t *testing.T) {
 	s.Pending[w.key()] = w
 	o.TypeMapping["Task"]["dropped"] = "Invalid"
 	m.invalid = true
-	// Fill individual issue identities with another item, forcing every old and
-	// new rejection on this item into the same aggregate scope.
 	for _, ref := range []string{"AB#13", r.Ref} {
 		for i := 1; i <= 300; i++ {
 			issue := workFor(r)

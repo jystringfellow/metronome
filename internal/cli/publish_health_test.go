@@ -463,7 +463,7 @@ func TestPublisherRetainedIssueSummariesAfterCleanRoundAndRestart(t *testing.T) 
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, err
 			})
 			a := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: transport}}, out: &out, errOut: &notes}
-			for _, rounds := range []int{2, 1} { // A clean publish, an idle round, then a fresh supervisor.
+			for _, rounds := range []int{2, 1} {
 				health := supervise.NewHealth(nil, nil)
 				round := 0
 				supervise.Run(t.Context(), []supervise.Loop{{Name: "publish", Every: time.Hour, Round: func(ctx context.Context) error {

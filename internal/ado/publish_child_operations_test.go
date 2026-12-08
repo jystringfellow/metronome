@@ -41,7 +41,6 @@ func TestMirrorPermanentCreateFailuresNeverQueue(t *testing.T) {
 			if m.calls != before || !hasMirrorIssue(s, workFor(records[0]).key(), "create_failed") {
 				t.Fatal(s, m.calls, before)
 			}
-			// Parent ownership still progresses despite permanent child failures.
 			runMirror(t, m, o, mirrorRecord(331, 1, "claimed"))
 			if m.items[12]["fields"].(map[string]any)["System.AssignedTo"] == nil {
 				t.Fatal(m.items[12])
@@ -311,7 +310,6 @@ func TestMirrorOverflowCleanupWithOtherRefRetained(t *testing.T) {
 	if s.MetronomeHealth.IssuesOverflow != 310 {
 		t.Fatal(s.MetronomeHealth)
 	}
-	// A repaired explicit transition removes its omitted diagnostic.
 	create := mirrorRecord(332, 45, "slice_created")
 	s = runMirror(t, m, o, create)
 	if s.MetronomeHealth.IssuesOverflow != 309 {
@@ -460,7 +458,7 @@ func TestMirrorTitleUTF16Boundaries(t *testing.T) {
 					t.Fatalf("childTitle: got %q, want %q", got, want)
 				}
 				if length == 0 {
-					return // Blank titles are rejected separately by create preflight.
+					return
 				}
 				for _, deferred := range []bool{false, true} {
 					m := newMirrorServer(t)
@@ -492,7 +490,7 @@ func TestMirrorTitleUTF16Boundaries(t *testing.T) {
 					got := m.items[id]["fields"].(map[string]any)["System.Title"].(string)
 					wantPosts := 1
 					if deferred {
-						wantPosts = 3 // Two rejected attempts, then the successful create.
+						wantPosts = 3
 					}
 					if got != wantUpdate || !utf8.ValidString(got) || m.posts != wantPosts {
 						t.Fatalf("updated title: got %q, want %q; posts=%d", got, wantUpdate, m.posts)

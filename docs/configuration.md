@@ -754,7 +754,8 @@ before an eligible POST. Missing types and discoverable required caller fields w
 `create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. All `System.*`
 fields are exempt from caller-required preflight checks; the server supplies them. Metadata cannot
 prove all process rules; live POST, WIQL and metadata behavior remain **Unverified**. Empty or blank titles report terminal `create_failed`.
-Titles are truncated to 255 UTF-16 code units without splitting a Unicode character.
+Titles are truncated to 255 UTF-16 code units without splitting a Unicode character. A definite 400 rejection of a
+create, such as a title ADO still refuses, reports terminal `create_failed`, not `retry_exhausted`.
 Supplementary characters count as two units; truncation keeps whole Unicode characters. The live ADO limit remains Unverified.
 
 Definite create HTTP 4xx other than 401/403/407/408/429, marker conflicts (`marker_elsewhere`,

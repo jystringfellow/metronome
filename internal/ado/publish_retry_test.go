@@ -13,7 +13,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-// azReason supplies an explicit HTTP outcome from the synthetic transport.
 func azReason(reason string) error {
 	return newAZExit(1, map[string]int{"Bad Request": 400, "Unauthorized": 401, "Forbidden": 403, "Not Found": 404, "Proxy Authentication Required": 407, "Conflict": 409, "Precondition Failed": 412, "TooManyRequests": 429}[reason])
 }
@@ -306,7 +305,6 @@ func TestMirrorCredentialsHoldAndRecover(t *testing.T) {
 					}
 				}
 				held = false
-				// Hold remains effective on later pages in the same round.
 				if _, _, err := publishRound(t, az, o, mirrorInput(mirrorRecord(3, 3, "slice_created"))); err != nil {
 					t.Fatal(err)
 				}
@@ -349,7 +347,6 @@ func TestMirrorCompletionRecordsInvisiblePOST(t *testing.T) {
 					t.Fatal("terminal item still polls", calls, m.calls)
 				}
 				m.hidden, m.uncertain = false, false
-				// A later generation cannot revive the discarded fence.
 				next := mirrorRecord(4, 1, "slice_created")
 				next.PlanGen = 2
 				s = runMirror(t, m, o, next)
@@ -379,7 +376,6 @@ func TestMirrorTerminalCleanupHonorsRateLimitAcrossPages(t *testing.T) {
 					az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 						if slices.Contains(args, "workitems") && slices.Contains(args, "PATCH") && (slices.Contains(args, "id=101") || slices.Contains(args, "id=102")) {
 							patches++
-							// Checkpoint the first child's success before holding the second.
 							if patches > 1 || carried {
 								return nil, azReason(reason)
 							}
@@ -693,7 +689,6 @@ func TestMirrorChildReadRateLimitHoldsWithoutFailures(t *testing.T) {
 						t.Fatal(w)
 					}
 				}
-				// Later pages cannot issue child reads while the round is held.
 				if _, _, err := publishRound(t, az, o, ""); err != nil {
 					t.Fatal(err)
 				}

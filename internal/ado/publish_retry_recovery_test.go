@@ -93,7 +93,6 @@ func TestMirrorHoldsEveryChildCall(t *testing.T) {
 				if childCalls != calls {
 					t.Fatal("hold ignored")
 				}
-				// A fresh invocation retries the same work, without creating a duplicate.
 				if _, _, err := publishRound(t, m.az(), o, ""); err != nil {
 					t.Fatal(err)
 				}
@@ -162,7 +161,6 @@ func TestMirrorAllCallsUnauthorizedOutageRecoversLosslessly(t *testing.T) {
 			}
 		}
 	}
-	// A parent batch failure cannot acknowledge new input, even after the drain was held.
 	event := mirrorRecord(6, 6, "slice_created")
 	if _, _, err := publishRound(t, az, o, mirrorInput(event)); err == nil {
 		t.Fatal("parent read should fail")
@@ -326,7 +324,6 @@ func TestMirrorCoalescingPreservesUncertainLookupAllowance(t *testing.T) {
 		if next.Failures != w.Failures || next.FailedRound != w.FailedRound || !next.Attempted || !next.LookupOnly {
 			t.Fatal(mode, next)
 		}
-		// The next failed lookup consumes the remaining allowance.
 		p.state.Pending[w.key()] = w
 		if err := p.failedWork(next, "lookup_failed"); err != nil {
 			t.Fatal(err)

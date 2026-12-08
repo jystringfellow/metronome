@@ -221,7 +221,6 @@ func (a *app) publishRoute(ctx context.Context, path, owner, permissions string,
 	health := readPublisherHealth(state)
 	if len(health.Issues) > 0 || health.IssuesOverflow > 0 {
 		text := "publisher issues"
-		// Share the bounded preview so one retained failure cannot hide the next.
 		shown := min(len(health.Issues), 3)
 		previews := make([]string, 0, shown)
 		for _, issue := range health.Issues[:shown] {

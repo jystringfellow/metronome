@@ -50,7 +50,6 @@ func TestMirrorSliceDropsNeverAffectParent(t *testing.T) {
 				drop := mirrorRecord(2, 1, spelling)
 				drop.PR = &flow.TransitionPR{Repo: "acme/app", Number: 7}
 				drop.Takeover = &flow.Takeover{Assignee: "pat@example.com", State: "Active"}
-				// Cancel the pending create before draining, even within the capped round.
 				if mode == "pending" {
 					o.RoundID = "drop"
 					s.initMirror(o)
@@ -110,7 +109,6 @@ func TestMirrorOpaqueQueueSaturationDrainsWithoutDuplicatePOST(t *testing.T) {
 	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 		if slices.Contains(args, "workitems") && slices.Contains(args, "POST") {
 			m.posts++
-			// The lookup fence must be durable before the uncertain external effect.
 			if len(mirrorState(t, o).Ambiguous) == 0 {
 				t.Fatal("POST without reservation")
 			}
@@ -144,7 +142,6 @@ func TestMirrorOpaqueQueueSaturationDrainsWithoutDuplicatePOST(t *testing.T) {
 	if m.posts != 101 || len(s.Pending)+len(s.Ambiguous) != 0 || s.Failure != "" {
 		t.Fatal(m.posts, s)
 	}
-	// Terminal evidence must not obstruct subsequent parent completion and unrelated claims.
 	done := flow.Transition{Seq: 102, ItemID: "I3", Ref: "AB#12", Transition: "done"}
 	other := flow.Transition{Seq: 103, ItemID: "I4", Ref: "AB#13", Transition: "claimed"}
 	if _, _, err := publishRound(t, az, o, mirrorInput(done, other)); err != nil {
@@ -181,7 +178,6 @@ func TestMirrorLookupAllowanceRoundBoundaries(t *testing.T) {
 			if s.Ambiguous[w.key()].Failures != want {
 				t.Fatal(s)
 			}
-			// Same-round pages cannot spend the allowance.
 			if named {
 				s = runMirror(t, m, o)
 				if s.Ambiguous[w.key()].Failures != 1 {
@@ -406,7 +402,6 @@ func TestMirrorDroppedDeferredCreatesCanceledBeforeDrain(t *testing.T) {
 					if _, queued := s.Pending[workFor(create).key()]; queued || hasMirrorIssue(s, workFor(create).key(), "child_missing") {
 						t.Fatal(s)
 					}
-					// A definite hold on the other slice may retry once; this one must never POST.
 					want := posts
 					if mode != "cap" {
 						want++
@@ -420,7 +415,6 @@ func TestMirrorDroppedDeferredCreatesCanceledBeforeDrain(t *testing.T) {
 				if len(m.patches[12]) != 0 {
 					t.Fatal("drop wrote parent", m.patches[12])
 				}
-				// Reapproval of the same slice ID is independent of its dropped generation.
 				next := mirrorRecord(4, 2, "slice_created")
 				next.PlanGen, next.SliceCreatedSeq = 2, 4
 				o.RoundID = "gen2"
@@ -502,7 +496,6 @@ func TestMirrorDropCancelsDirectlyRejectedCreateBeforeDrain(t *testing.T) {
 				if !queued || !w.Attempted || w.ID != 0 || w.LookupOnly || w.Retire || len(s.Ambiguous) != 0 || m.posts != 1 {
 					t.Fatal("fixture did not directly reject the queued create", s, m.posts)
 				}
-				// Sign-in/access/rate limiting recovers before this round's drain.
 				o.RoundID = "drop"
 				drop := mirrorRecord(2, 1, spelling)
 				s = runMirror(t, m, o, create, drop)
@@ -543,7 +536,6 @@ func TestMirrorDropRetainsBoundFinalizationEffects(t *testing.T) {
 	}
 }
 
-// Retirement must retain Development-panel relations introduced by artifact intake.
 func TestMirrorRetirementPreservesArtifactRelations(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
 	create := mirrorRecord(1, 1, "slice_created")

@@ -630,3 +630,37 @@ func TestMirrorInvalidStateDoesNotMaskHTTPHold(t *testing.T) {
 		})
 	}
 }
+
+func TestMirrorDefiniteCreateRejectionIsNotExhaustion(t *testing.T) {
+	m, o := newMirrorServer(t), mirrorOptions(t)
+	posts := 0
+	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "POST") && slices.Contains(args, "workitems") {
+			posts++
+			return nil, &exec.ExitError{Stderr: []byte("ERROR: Bad Request HTTP 400 secret-sentinel")}
+		}
+		return m.run(ctx, args...)
+	}}
+	r := mirrorRecord(1, 1, "slice_created")
+	r.SliceTitle = strings.Repeat("😀", 300)
+	_, notes, err := publishRound(t, az, o, mirrorInput(r))
+	if err != nil {
+		t.Fatal(err, notes)
+	}
+	for seq := int64(2); seq <= 8; seq++ {
+		if _, notes, err = publishRound(t, az, o, mirrorInput(mirrorRecord(seq, 1, "claimed"))); err != nil {
+			t.Fatal(err, notes)
+		}
+	}
+	if strings.Contains(notes, "secret-sentinel") {
+		t.Fatal(notes)
+	}
+	s := mirrorState(t, o)
+	codes := []string{}
+	for _, issue := range s.MetronomeHealth.Issues {
+		codes = append(codes, issue.Code)
+	}
+	if !slices.Contains(codes, "create_failed") || slices.Contains(codes, "retry_exhausted") || len(s.Pending) != 0 || posts != 1 {
+		t.Fatal(codes, s.Pending, posts)
+	}
+}

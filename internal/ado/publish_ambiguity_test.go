@@ -45,7 +45,6 @@ func TestMirrorUncertainRetirementExhaustsReconciliation(t *testing.T) {
 					m.hidden = false
 					m.items[101]["fields"].(map[string]any)["System.WorkItemType"] = "Other"
 				}
-				// Repeated supersession cannot replenish the fence.
 				event := mirrorRecord(int64(round+1), 1, "slice_superseded")
 				s = publish(fmt.Sprint(round), event)
 				if round < mirrorRetryLimit {
@@ -205,7 +204,6 @@ func TestMirrorReconciledRetirementStartsFreshRetryWindow(t *testing.T) {
 			if w.ID != 101 || !w.Retire || w.Failures != 0 || !s.MetronomeHealth.HasPending || !hasMirrorIssue(s, oldKey, "retire_failed") || hasMirrorIssue(s, oldKey, "retry_exhausted") || retirementAttempts != 1 {
 				t.Fatal("reconciled retirement inherited lookup failures", w, s, retirementAttempts)
 			}
-			// Reload the durable binding and retry without another creation or lookup history.
 			rejectRetirement = false
 			s = publish()
 			if len(s.Pending)+len(s.Ambiguous) != 0 || len(s.Slices) != 1 || s.Slices[nextKey].ID != 102 || retirementAttempts != 2 || m.posts != 2 || len(m.patches[102]) != nextPatches {

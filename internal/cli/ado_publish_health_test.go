@@ -21,13 +21,10 @@ import (
 	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
-// adoHTTPError is an explicit synthetic transport outcome, never parsed stderr.
-type adoHTTPError int
+func adoHTTPError(status int) error {
+	return &exec.ExitError{Stderr: []byte(fmt.Sprintf("ERROR: secret-sentinel HTTP %d", status))}
+}
 
-func (e adoHTTPError) Error() string       { return "synthetic HTTP error secret-sentinel" }
-func (e adoHTTPError) HTTPStatusCode() int { return int(e) }
-
-// This helper exercises the actual publisher subprocess/state boundary without live ADO writes.
 func TestADOMirrorHealthProcess(t *testing.T) {
 	mode := os.Getenv("METRONOME_TEST_ADO_HEALTH")
 	if mode == "" {

@@ -12,12 +12,10 @@ import (
 	"unicode/utf8"
 )
 
-// ValidSliceType applies the connector child-type constraints to standalone publishing.
 func ValidSliceType(name string) bool {
 	return ValidStateMapType(name) && utf8.ValidString(name) && len(name) <= 256 && !strings.HasPrefix(name, "-") && !strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
-// ValidateBoardURL rejects URLs whose interpretation could change when joined to an item path.
 func ValidateBoardURL(value string) error {
 	if value == "" {
 		return nil
@@ -53,7 +51,6 @@ func (az AZ) CreateWorkItem(ctx context.Context, org, project, itemType string, 
 	return item, nil
 }
 
-// findSlice queries both generations of marker. WIQL CONTAINS is only a candidate filter.
 func (az AZ) findSlice(ctx context.Context, o PublishOptions, work sliceWork) (WorkItem, bool, string, error) {
 	active, retired := work.markers(o.Instance)
 	literal := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

@@ -20,8 +20,8 @@ import (
 
 type AZ struct {
 	artifactTimeout time.Duration
-	// Run overrides the az subprocess. Failed process diagnostics are bounded and
-	// classified as HTTP status only; output and original errors are never exposed.
+	// Run replaces the az subprocess. An *exec.ExitError's Stderr is classified, bounded, into an HTTP status
+	// like runAZ's; the error text is never returned.
 	Run func(ctx context.Context, args ...string) ([]byte, error)
 }
 
@@ -181,11 +181,8 @@ func (az AZ) invoke(ctx context.Context, org, project, resource string, route, q
 		status := "failed"
 		var classified *azExitError
 		var exit *exec.ExitError
-		var httpStatus interface{ HTTPStatusCode() int }
 		if errors.As(err, &classified) {
 			classified = newAZExit(classified.ExitCode, classified.StatusCode)
-		} else if errors.As(err, &httpStatus) && httpStatus.HTTPStatusCode() >= 400 && httpStatus.HTTPStatusCode() <= 599 {
-			classified = newAZExit(1, httpStatus.HTTPStatusCode())
 		} else if errors.As(err, &exit) {
 			classified = newAZExit(exit.ExitCode(), classifyAZStatus(exit.Stderr[:min(len(exit.Stderr), maxAZStderr)]))
 		}

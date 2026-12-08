@@ -17,7 +17,6 @@ import (
 
 var queriedTagLiteral = regexp.MustCompile(`(?i)\[System.Tags\] CONTAINS '((?:''|[^'])*)'`)
 
-// mirrorServer models the recorded ADO shapes, not live WIQL indexing guarantees.
 type mirrorServer struct {
 	t                                              *testing.T
 	items                                          map[int]map[string]any
@@ -314,7 +313,6 @@ func TestMirrorCreationRoutingAndRetirement(t *testing.T) {
 	if len(s.Slices) != 0 || !strings.Contains(child["fields"].(map[string]any)["System.Tags"].(string), "metronome:slice-retired:") {
 		t.Fatal(s, child)
 	}
-	// Empty-state replay finds the retired marker and never POSTs.
 	if err := os.WriteFile(o.StateFile, []byte(`{"items":{}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +340,6 @@ func TestMirrorAmbiguousSupersession(t *testing.T) {
 	next := mirrorRecord(3, 1, "slice_created")
 	next.PlanGen = 2
 	next.SliceCreatedSeq = 3
-	// Hide only gen-1 by temporarily removing it from lookup candidates.
 	s = runMirror(t, m, o, next)
 	if m.posts != 2 {
 		t.Fatal(s, m.posts)
@@ -463,8 +460,6 @@ func TestMirrorQueueSaturationDrainsWithoutLostCreates(t *testing.T) {
 	if s.Failure != "queue_full" || len(s.Pending)+len(s.Ambiguous)+len(s.MetronomeHealth.Issues) > mirrorOperationCap {
 		t.Fatal(s.Failure, s.MetronomeHealth)
 	}
-	// Replaying while the hold persists must retain every queued identity and
-	// leave the records beyond the cap unacknowledged for the next replay.
 	_, _, err = publishRound(t, m.az(), o, mirrorInput(records...))
 	s = mirrorState(t, o)
 	if err == nil || !strings.Contains(err.Error(), "queue_full") || len(s.Pending) != 100 || s.Seq != 100 || m.posts != 2 {
@@ -492,7 +487,6 @@ func TestMirrorWholeStateSaturationAndDepartureRecovery(t *testing.T) {
 	records := make([]flow.Transition, 500)
 	for i := range records {
 		r := mirrorRecord(int64(i+1), i+1, "slice_created")
-		// Long but valid numeric identities make the whole-state boundary affordable to exercise.
 		r.SliceID = "I3." + strings.Repeat("9", 220) + strconv.Itoa(i+1)
 		if i%2 == 1 {
 			r.Ref = "AB#13"
@@ -514,7 +508,6 @@ func TestMirrorWholeStateSaturationAndDepartureRecovery(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "state_budget") || m.posts != posted || replayed.Seq != s.Seq || len(replayed.Slices) != len(s.Slices) {
 		t.Fatal("saturated replay lost progress or POSTed", err, m.posts, replayed.Seq, len(replayed.Slices))
 	}
-	// Local departure pruning frees space without touching the remote children.
 	o.AdoptedAway = map[string]int64{"AB#12": 1000}
 	before := m.calls
 	s = runMirror(t, m, o)
@@ -563,7 +556,6 @@ func TestMirrorHousekeepingAndIssueBound(t *testing.T) {
 	if m.calls != before || s.SliceType != "" || s.MetronomeHealth != nil {
 		t.Fatal(s, m.calls)
 	}
-	// Mirroring removal recognizes even isolated mirroring-only fields.
 	for _, state := range []string{`{"slice_type":"Task"}`, `{"config":"x"}`, `{"slices":{}}`, `{"pending":{}}`, `{"ambiguous":{}}`, `{"round":{"id":"x"}}`, `{"metronome_health":{"issues_overflow":1}}`} {
 		if err := os.WriteFile(o.StateFile, []byte(state), 0600); err != nil {
 			t.Fatal(err)
@@ -677,7 +669,6 @@ func TestMirrorDefiniteFailureAndRetirementRetry(t *testing.T) {
 	runMirror(t, m, o, a)
 	s = mirrorState(t, o)
 	w := s.Slices[workFor(a).key()]
-	// Fail one retirement PATCH; it must remain durable even without another lifecycle event.
 	real := m.az()
 	failed := false
 	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {

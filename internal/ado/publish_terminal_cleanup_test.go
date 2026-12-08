@@ -59,7 +59,6 @@ func TestMirrorTerminalItemPrunesInvisibleCreate(t *testing.T) {
 				s.initMirror(o)
 				otherItem := publishedItem{State: "New", Baseline: "metronome"}
 				s.Items[other.Ref] = otherItem
-				// Cover stored issues, individual overflow and aggregate scopes.
 				for i := 0; i < mirrorIssueCap+260; i++ {
 					w := workFor(created)
 					w.SliceID = fmt.Sprintf("I3.%d", i+10)
@@ -101,7 +100,6 @@ func TestMirrorTerminalItemPrunesInvisibleCreate(t *testing.T) {
 					t.Fatal("terminal parent release or progress lost", fields, s)
 				}
 				calls := m.calls
-				// Visibility after terminal cleanup must not restart reconciliation.
 				m.hidden = false
 				runMirror(t, m, o)
 				runMirror(t, m, o, created, done)

@@ -63,8 +63,6 @@ func TestADOMirrorTerminalCleanupAcrossProcesses(t *testing.T) {
 			if string(state["seq"]) != "102" {
 				t.Fatal("completion progress lost", state)
 			}
-			// The preflight fixture fails on any az invocation. Both a fresh idle
-			// process and retained-state replay must leave the terminal item alone.
 			publish("preflight")
 			publish("preflight", created, done)
 		})

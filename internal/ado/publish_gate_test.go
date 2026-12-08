@@ -169,7 +169,6 @@ func TestMirrorOmittedScopeSurvivesByteBoundary(t *testing.T) {
 	if !ok || prior.Count != 2 {
 		t.Fatal(h.Omitted)
 	}
-	// Increment 9 -> 10 costs one serialized byte, crossing the attribution ceiling.
 	prior.Count = 9
 	h.Omitted[scope] = prior
 	h.IssuesOverflow = 265
@@ -187,7 +186,6 @@ func TestMirrorOmittedScopeSurvivesByteBoundary(t *testing.T) {
 		t.Fatal(h.IssuesOverflow)
 	}
 	s.prune("AB#12", 1)
-	// Only the new un-attributed issue remains after all prior scopes are pruned.
 	if h.IssuesOverflow != 1 {
 		t.Fatal(h.IssuesOverflow)
 	}

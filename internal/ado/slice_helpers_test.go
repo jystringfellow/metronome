@@ -175,7 +175,6 @@ exit 7
 			t.Fatal("raw cause exposed")
 		}
 	}
-	// Even an injected raw process error carries no established HTTP status.
 	exit := &exec.ExitError{Stderr: []byte("HTTP 429 stderr-sentinel")}
 	_, err := (AZ{Run: func(context.Context, ...string) ([]byte, error) { return []byte("stdout-sentinel"), exit }}).invoke(t.Context(), "", "", "wiql", nil, nil, "GET", "", nil)
 	var classified *azExitError

@@ -101,7 +101,6 @@ func TestMirrorDepartureUsesAdoptionWatermarkEverywhere(t *testing.T) {
 	if m.calls != before {
 		t.Fatal("idle departure kept requesting provider work")
 	}
-	// Equality leaves every retained category at a watermark that does not request housekeeping.
 	o.AdoptedAway = nil
 	r.Seq = 31
 	r.PlanGen = 2
@@ -318,7 +317,6 @@ func TestMirrorSpaceFreeingCompletionAndLifecycleReservation(t *testing.T) {
 			r := mirrorRecord(1, 1, "slice_created")
 			s := runMirror(t, m, o, r)
 			s.Items["AB#12"] = publishedItem{Linked: []string{"padding"}}
-			// Fill with accounted parent bookkeeping, leaving less than a synthetic parent would need.
 			s.Seq = 2
 			s.Completed = []string{"I3//a"}
 			s.health()
@@ -351,7 +349,7 @@ func TestMirrorQueueFullHeadroomCanDrainNearByteBudget(t *testing.T) {
 	s.initMirror(o)
 	for i := 1; i <= mirrorOperationCap; i++ {
 		w := workFor(mirrorRecord(int64(i), i, "slice_created"))
-		w.Failures = 1 // Include persisted retry metadata in the near-budget fixture.
+		w.Failures = 1
 		w.FailedRound = issueDigest("previous")
 		w.Title = strings.Repeat("界", 255)
 		if i == 1 {
@@ -393,7 +391,6 @@ func TestMirrorSupersededHistoryHasNoMissingChild(t *testing.T) {
 			if deferred {
 				o.RoundID = "first"
 				o.MaxChildrenPerItem = 1
-				// Spend the first round's allowance on another slice.
 				runMirror(t, m, o, mirrorRecord(1, 2, "slice_created"), created)
 				o.RoundID = "second"
 			}
@@ -456,7 +453,6 @@ func TestMirrorAmbiguousSupersedeDrainsNearByteBudget(t *testing.T) {
 	s.health()
 	data, _ := json.Marshal(s)
 	entry := s.Items["AB#13"]
-	// Reserve room for the first counted lookup/PATCH failure metadata.
 	entry.Linked[0] = strings.Repeat("x", mirrorStateBudget-len(data)+len("padding")-128)
 	s.Items["AB#13"] = entry
 	storeMirrorState(t, o, s)
@@ -488,7 +484,6 @@ func TestMirrorParentIntermediateCommitReservedBeforePatch(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		s.Completed = append(s.Completed, strings.Repeat("x", 100)+strings.Repeat("y", i))
 	}
-	// A tracked unrelated child keeps the mirror envelope stable during housekeeping.
 	w := workFor(mirrorRecord(1, 2, "slice_created"))
 	w.ID = 102
 	s.Slices[w.key()] = w
@@ -515,12 +510,11 @@ func TestMirrorParentReservationUsesSerializedStringSize(t *testing.T) {
 	r := mirrorRecord(1, 1, "slice_created")
 	s := runMirror(t, m, o, r)
 	oldState := strings.Repeat("x", 32)
-	o.Mapping["claimed"] = strings.Repeat("<", 8) // JSON escapes each rune as six bytes.
+	o.Mapping["claimed"] = strings.Repeat("<", 8)
 	m.items[12]["fields"].(map[string]any)["System.State"] = oldState
 	s.Items["AB#12"] = publishedItem{State: oldState, Baseline: "metronome"}
 	s.Items["AB#13"] = publishedItem{Linked: []string{"padding"}}
 	event := flow.Transition{Seq: 2, ItemID: "I3", Ref: "AB#12", Transition: "claimed"}
-	// The old raw-length reservation fits, but the actual escaped State does not.
 	candidate := clonePublishState(s)
 	entry := candidate.Items["AB#12"]
 	entry.Assigned = o.Assignee
@@ -712,7 +706,7 @@ func TestMirrorDepartedRecordsAreNotFetched(t *testing.T) {
 			s.issue(w, "create_failed", nil)
 			storeMirrorState(t, o, s)
 			o.AdoptedAway = map[string]int64{departed.Ref: 10}
-			delete(m.items, 12) // A departed parent may no longer exist or be readable.
+			delete(m.items, 12)
 			calls, departedReads := 0, 0
 			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 				calls++
