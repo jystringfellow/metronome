@@ -415,13 +415,18 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   sequence counts as pre-cutover) becomes a `System.LinkTypes.Dependency-Reverse` relation on the
   successor child pointing to the predecessor child's work item URL. The binding records the predecessor
   child IDs Metronome added; only those are ever removed, and a matching link a person added is never
-  recorded or removed. Pre-cutover targets are neither linked nor queued. While a predecessor child is still
+  recorded or removed. Ownership is recorded only after a successful add PATCH; recorded desired IDs
+  absent on a live read are durably cleared before a replacement PATCH. If ADO accepts an add but the
+  response is lost or the process crashes before committing ownership, the link remains unowned and
+  is left alone on amendment. Pre-cutover targets are neither linked nor queued. While a predecessor child is still
   queued for creation, the successor keeps link-only work in Pending, counted toward the shared 100-operation
   and 240 KiB caps, and links once both children are bound; a predecessor that can no longer bind is dropped.
   Link changes are fenced in Pending before each PATCH. Obsolete recorded links are removed after a fresh
   `$expand=relations` read, in descending relation index order, before any link is added: across every
   same-sequence `slice_updated` record, and across the startup drain, so a reversed edge never coexists with
-  its replacement. A child the fresh read shows in another project, type or parent ends as `marker_elsewhere`
+  its replacement. A removal left pending for retry pauses additions only for that item's generation
+  until a later run; terminal removal failures do not pause additions. Global round holds still apply.
+  A child the fresh read shows in another project, type or parent ends as `marker_elsewhere`
   with its relations untouched. Each add is one PATCH. 401/403/407/429 hold the round; 404 reports `child_missing`;
   timeouts, 409/412 revision conflicts, 5xx and unclassified failures keep the work pending. Any other
   rejection, such as an opposite link added by hand, isolates `link_failed` on that slice without failing the

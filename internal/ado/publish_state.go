@@ -35,11 +35,9 @@ type sliceWork struct {
 	Attempted   bool     `json:"attempted,omitempty"`
 	Finalize    bool     `json:"finalize,omitempty"`
 	LookupOnly  bool     `json:"lookup_only,omitempty"`
-	// Predecessors lists, on a binding, the predecessor child IDs whose Dependency-Reverse links Metronome
-	// added. Only these links are ever removed; a link a person added is never recorded.
+	// Only acknowledged adds confer ownership.
 	Predecessors []int `json:"predecessors,omitempty"`
-	// After lists, on pending work, the post-cutover predecessor slice IDs. SyncLinks marks After as
-	// authoritative, so an empty After means the slice has no predecessors.
+	// SyncLinks distinguishes an empty desired set from no link update.
 	After     []string `json:"after,omitempty"`
 	SyncLinks bool     `json:"sync_links,omitempty"`
 }

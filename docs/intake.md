@@ -1132,7 +1132,10 @@ sequence, is pre-cutover: no link is added or queued for it.
 
 - **Ownership.** The successor's binding records the predecessor child IDs Metronome added
   (`predecessors`). Only those links are ever removed. A matching Dependency-Reverse link a person added
-  is left alone and never recorded, and links to other work items are never touched.
+  is left alone and never recorded, and links to other work items are never touched. IDs are recorded
+  only after a successful add PATCH. A recorded desired ID absent on a live read is durably cleared
+  before replacement. If ADO accepts an add but the response is lost or the process crashes before
+  ownership is committed, the link remains unowned and is left alone on amendment.
 - **Deferral.** If a predecessor child is still queued for creation or lookup, the successor keeps
   link-only work in Pending (counted toward the 100-operation and 240 KiB caps like other work) and adds
   the link once both children are bound: later in the same run when the predecessor binds then, otherwise in
@@ -1140,11 +1143,13 @@ sequence, is pre-cutover: no link is added or queued for it.
   a replay after `queue_full`, is waited on. A predecessor that can no longer bind, such as
   a rejected create or a retired slice, is dropped rather than waited on.
 - **Ordering.** Link changes are fenced in Pending before each PATCH, so a crash leaves them to the next
-  drain, which re-adds a recorded link that ADO does not show. Obsolete recorded links are removed first,
+  drain. Obsolete recorded links are removed first,
   in one PATCH of `remove /relations/<index>` operations in descending index order after a fresh
   `$expand=relations` read. Across every `slice_updated` record of one sequence, and across the startup
   drain, all removals run before any add, so an amend that reverses an edge never adds the new edge
-  while the old one remains. Each add is its own PATCH guarded by `test /rev`.
+  while the old one remains. A removal left pending for retry pauses adds only for that item's generation
+  until a later run; terminal failures do not pause adds. Global round holds still apply.
+  Each add is its own PATCH guarded by `test /rev`.
 - **Failures.** 401/403/407/429 hold the round and 404 reports `child_missing`. A child the fresh read shows
   in another project, of another type or under another parent ends as `marker_elsewhere` and keeps its
   relations. Timeouts, 409/412 revision conflicts, 5xx and unclassified failures keep the link work pending as
