@@ -227,3 +227,30 @@ func TestIntakeAPIRequiresAnArrayAndRespectsClaims(t *testing.T) {
 		t.Fatal("claimed item added")
 	}
 }
+
+func TestOneShotIntakeReportsSourceOwnerNormalisation(t *testing.T) {
+	cfg := flow.DefaultConfig()
+	cfg.IntakeActors = []string{"intake"}
+	cfg.Operators = []string{"operator"}
+	e := newEnvWithConfig(t, store.NewMemory(), nil, cfg)
+	items := []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "Pat.Lee@example.com"}}
+	source := e.file("source.json", api.BacklogRequest{Items: items})
+	args := []string{"intake", "--workstream", "default", "--", "cat", source}
+	e.ok("intake", args...)
+	e.ok("operator", "owner", "I1", "sam@example.com")
+	items[0].Owner = "pat.lee@example.com"
+	e.file("source.json", api.BacklogRequest{Items: items})
+	out := e.ok("intake", args...)
+	for _, want := range []string{
+		"\titem_source_owner_normalised\t", `"item_id":"I1"`,
+		`"owner":"pat.lee@example.com"`, `"previous":"Pat.Lee@example.com"`,
+		"note ACME-1 (I1): source owner normalized from Pat.Lee@example.com to pat.lee@example.com; kept sam@example.com",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+	if got := e.board().Items[0].Owner; got != "sam@example.com" {
+		t.Fatalf("owner changed to %q", got)
+	}
+}

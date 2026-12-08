@@ -364,7 +364,11 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   pass through unchanged. Claim and takeover metadata retain their original identity. No intake domain
   stripping or global stored-actor normalization occurs. OIDC mapping applies the same bare-email
   ASCII normalization to the selected claim before optional domain stripping; non-email usernames
-  keep their case. Authorization and actor matching remain exact. A verified full-email claim,
+  keep their case. The shared helpers live in the stdlib-only `internal/identity` package. Bare
+  email-shaped selected actor claims must be unique without regard to ASCII case. A provider with
+  case-sensitive usernames could otherwise merge two accounts when using an email-shaped
+  `preferred_username`; choose a claim with the required uniqueness. Authorization and actor
+  matching remain exact. A verified full-email claim,
   including one originally in mixed case, matches the normalized owner
   when `actor_domain` is empty. A configured actor domain strips the OIDC suffix while intake retains
   it, so instances must arrange matching formats. Raw mixed-case actors remain invalid for Slack.
@@ -372,10 +376,15 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   updates a changed explicit source owner on any listed open item: Ready, Shelved, Planning, Executing,
   AwaitingRelease or Releasing. The existing owner-change rules move its approver and eligible open
   asks addressed to the old owner without interrupting claims when ownership still comes from the
-  source. After a manual or driver transfer, a report equal to the normalized last source owner
-  updates only SourceOwner through `item_source_owner_normalised`, preserving ownership flags,
-  approvers, asks and active work. Replay checks the previous source value and changes only that
-  field. A genuinely different source owner still wins. Incoming still-defaulted reports and
+  source. After a manual or driver transfer, while Owner differs from the exact current SourceOwner,
+  a report equal to the normalized last source owner updates only SourceOwner through
+  `item_source_owner_normalised`, preserving ownership flags, approvers, asks and active work.
+  Intake notes the normalization and preserved owner; the summary counts it separately as
+  `normalized source owner of N`. Replay requires the item to exist, SourceOwner to equal Previous
+  exactly, and event Owner to equal Previous under ASCII-only case-insensitive comparison. It changes
+  only SourceOwner, without email parsing or normalization; equal spellings are harmless. Unicode
+  folds such as U+212A versus `k` and U+017F versus `s` are not equivalent. A genuinely different
+  source owner still wins. Incoming still-defaulted reports and
   unlisted items do not migrate ownership; unauthorized intake keeps the existing owner. A previously
   defaulted item may acquire a later explicit source owner. Historical logs replay unchanged. A lowercase
   caller who does not exactly match a stored mixed-case owner needs an instance operator running
@@ -383,6 +392,16 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   similarity gives no self-transfer permission. OIDC normalization can break exact matches to mixed-case
   configured owners, operators, members, collaborators, approvers and run identities; operators must
   align those values with the mapped actor. Auth-off actors and explicit `--as` remain exact.
+- Transfer-back normalization: `SetOwner` keeps exact input. If an operator transfers an item back
+  to its exact current mixed-case SourceOwner before intake normalizes it, the next authorized
+  lowercase source report uses `item_owner_changed`. Owner, SourceOwner, the old-owner approver and
+  eligible open asks move to lowercase. This restores OwnerFromSource=true and preserves OwnerDriven:
+  a manual transfer with OwnerDriven=false permits a later eligible driver transfer, while a prior
+  driver transfer remains consumed. Other explicit spellings remain preserved. Once SourceOwner is
+  already lowercase, a later manual transfer to the old mixed-case spelling is left alone by an
+  unchanged source report. This is a current-SourceOwner boundary, not a historical identity migration.
+- When `run_as` represents a signed-in identity, it must exactly match the lowercased sign-in after
+  optional actor-domain stripping; stored configuration is not automatically normalized.
 - An instance operator can adopt listed open refs into a named stored source. Ordinary intake never takes
   over another source's refs. Adoption checks all refs locally, reads the live source once and validates the
   full query response, then rechecks the source revision and ref eligibility. The whole request fails if a

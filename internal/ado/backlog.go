@@ -12,6 +12,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/identity"
 )
 
 type Result struct {
@@ -204,7 +205,7 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 				backlog.Owner = ""
 			}
 		}
-		backlog.Owner = flow.NormaliseEmailOwner(backlog.Owner)
+		backlog.Owner = identity.NormaliseEmailOwner(backlog.Owner)
 		if backlog.Owner == "" {
 			backlog.Owner, backlog.OwnerDefaulted = owner, true
 		}

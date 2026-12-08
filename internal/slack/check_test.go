@@ -18,6 +18,7 @@ func TestCheckSlackIdentityAndDM(t *testing.T) {
 		name, email, old, replacement, expected string
 	}{
 		{name: "eligible", email: address, expected: "test DM: sent and updated"},
+		{name: "unicode uppercase input", email: "pat.K@example.com", expected: "exact lowercase email address"},
 		{name: "uppercase input", email: "Pat@example.com", expected: "exact lowercase email address"},
 		{name: "display name", email: "pat <pat@example.com>", expected: "exact lowercase email address"},
 		{name: "outside domain", email: "pat@example.net", expected: "exact lowercase email address"},
