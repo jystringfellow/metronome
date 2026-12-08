@@ -345,9 +345,12 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   refs nor shelve, unlist or report missing-source notes for tracked exclusions. Ordinary source and target
   ownership still applies. Later snapshots without an exclusion reconcile missing refs normally.
 - ADO profiles may declare allowed child types in `slice_types`; other connector kinds reject it.
-  Entries follow work-item-type validation and are case-insensitively unique. This declaration prepares
-  mirroring configuration: source `slice_type` parameters remain disabled. Standalone
-  `ado publish --slice-type` enables child writes as described below.
+  Entries follow work-item-type validation and are case-insensitively unique. A stored ADO source may set
+  the `slice_type` parameter only to an exact (case-sensitive) entry of its profile's `slice_types`. It
+  appends `--slice-type=<type>` and `--server-cutover` to the paired publisher and requests slice
+  lifecycle batches, but leaves the intake and publisher targets unchanged, so changing or removing it
+  neither shelves Ready items nor resets the publisher cursor. Standalone `ado publish --slice-type`
+  enables the same child writes as described below.
 - ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
   omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
   clear them. The `az` process classifies explicit HTTP diagnostics from a bounded 64 KiB stderr prefix
@@ -404,9 +407,28 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   progress and queue_full/state_budget within the 256 KiB limit and exits nonzero with cursor held. Drain
   queues or prune multiple departed items before replay for non-destructive recovery; removing slice type
   destructively discards mirroring on the blocked page. The single-sequence/irreducible active-set ceiling
-  remains 240 KiB. Predecessor links and stored source wiring are follow-ups. Live POST/WIQL and the narrow
+  remains 240 KiB. Live POST/WIQL and the narrow
   acceptance/crash/checkpoint plus WIQL-indexing-lag residual remain **Unverified**; fixtures are not live
   evidence. See [slice children](docs/intake.md#opt-in-slice-children).
+  Predecessor links: `slice_created` and `slice_updated` name the slice's sibling `SliceAfter`
+  predecessors. Each post-cutover predecessor (`SliceAfterSeq` above the cutover; a missing or zero
+  sequence counts as pre-cutover) becomes a `System.LinkTypes.Dependency-Reverse` relation on the
+  successor child pointing to the predecessor child's work item URL. The binding records the predecessor
+  child IDs Metronome added; only those are ever removed, and a matching link a person added is never
+  recorded or removed. Pre-cutover targets are neither linked nor queued. While a predecessor child is still
+  queued for creation, the successor keeps link-only work in Pending, counted toward the shared 100-operation
+  and 240 KiB caps, and links once both children are bound; a predecessor that can no longer bind is dropped.
+  Link changes are fenced in Pending before each PATCH. Obsolete recorded links are removed after a fresh
+  `$expand=relations` read, in descending relation index order, before any link is added: across every
+  same-sequence `slice_updated` record, and across the startup drain, so a reversed edge never coexists with
+  its replacement. A child the fresh read shows in another project, type or parent ends as `marker_elsewhere`
+  with its relations untouched. Each add is one PATCH. 401/403/407/429 hold the round; 404 reports `child_missing`;
+  timeouts, 409/412 revision conflicts, 5xx and unclassified failures keep the work pending. Any other
+  rejection, such as an opposite link added by hand, isolates `link_failed` on that slice without failing the
+  batch or holding the cursor. It clears on a later clean link sync, merge, supersession, retirement,
+  item completion or a slice type/config change. Item completion does not sync links. Live
+  Dependency-Reverse add and index-based remove behaviour, rejection status codes, and whether PATCH
+  responses include relations remain **Unverified**.
   Child-create preflight lazily reads project/type and required-field metadata once per invocation,
   before an eligible POST. Missing types and discoverable required caller fields without defaults report
   `create_config`; unavailable or malformed metadata reports retryable `preflight_failed`. All `System.*`
@@ -612,8 +634,13 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Successfully committed issues and overflow appear immediately and persist across clean rounds until
   cleared. Fixed-format per-slice and invalid-State stderr warnings are redacted before bounded summaries.
   See [the publisher contract](docs/intake.md) for fields, cleanup and existing failure semantics.
-  These hooks support standalone ADO child publishing; stored source `slice_type` wiring remains follow-up
-  work. Completed-record replay remains unchanged; child state uses the bounded contract below.
+  These hooks support standalone ADO child publishing and stored ADO sources with `slice_type`: the paired
+  publisher requests lifecycle batches, receives `METRONOME_BOARD_URL` from the instance `board_url` when
+  set, and checks health config `slice_type=<type>;since=<slice_mirror_since>` (empty without
+  `slice_type`). Removing or changing the type, or setting it again with a new mirror start, therefore runs
+  one idle round that discards the stale mirror state with the cursor unchanged; existing children stay
+  open with their active markers. Completed-record replay remains unchanged; child state uses the bounded
+  contract below.
 - Replacing a stored GitHub or Azure source cancels its built-in commands so they can stop and wait for
   their provider calls before the replacement runs. A canceled publish round does not advance its cursor.
 - Azure Boards State mapping: `ado` profiles may replace the `--process` preset with a flat `state_map`;
