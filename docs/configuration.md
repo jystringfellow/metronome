@@ -350,7 +350,9 @@ for chart checks and image upgrades.
   ignoring case and surrounding whitespace, at most 50 characters, with no comma.
 - `run_as`: opaque team-owned identity for new claims. Omit it to leave the setting alone; `""` clears
   it. Workstreams can share an identity. Use at most 256 UTF-8 bytes, without control characters or
-  surrounding whitespace. See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
+  surrounding whitespace. When representing a signed-in identity, `run_as` must exactly match the
+  lowercased sign-in after optional `actor_domain` stripping. It is not normalized automatically.
+  See [the remote runner contract](runners.md#run-on-a-remote-execution-platform).
 - `owner_on_claim`: `keep` (default) or `driver`. Omit it to keep the stored setting; specify `keep` to turn
   off a stored `driver`. Set it at runtime with `metronome workstream set NAME --owner-on-claim driver|keep`
   or `POST /v1/workstreams/{name}/owner-on-claim` with `{"owner_on_claim":"driver"}`. It is workstream-only,

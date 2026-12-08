@@ -80,7 +80,11 @@ check Slack's own confirmation field. An auth-off instance cannot send notices o
 
 Actor storage and authorization matching are exact, including case. OIDC mapping lowercases ASCII
 `A`–`Z` in bare email-shaped actor claims before optional domain stripping, including claims such as
-`preferred_username`. Non-email usernames retain their case. Azure Boards and Notion intake apply
+`preferred_username`. Bare email-shaped selected actor claims must be unique without regard to
+ASCII case. On a provider with case-sensitive usernames, choosing an email-shaped
+`preferred_username` could otherwise merge two distinct accounts into one actor. Select a claim
+whose uniqueness satisfies this requirement. Non-email usernames retain their case. Azure Boards
+and Notion intake apply
 the same normalization to provider-derived bare email owners (for Azure Boards, `uniqueName` or its
 `displayName` fallback; for Notion, `--owner-property`). Non-ASCII
 characters are preserved, and non-email identities and explicit `--owner` values pass through unchanged.
@@ -94,17 +98,28 @@ Raw mixed-case actors still fail Slack validation as `invalid-actor`.
 Existing mixed-case items have no blanket migration. For Azure Boards and Notion, authorized intake
 updates changed explicit source owners on listed open items (Ready, Shelved, Planning, Executing,
 AwaitingRelease and Releasing), moving the approver and eligible open asks addressed to the old owner.
-After a manual or driver transfer, a report equal to the normalized last source owner updates only
-`SourceOwner`; it preserves the transferred owner, approver and asks. A genuinely different source
+After a manual or driver transfer, while the owner differs from the exact current source spelling,
+a report equal to the normalized last source owner updates only `SourceOwner`; it preserves the
+transferred owner, ownership flags, approver and asks. A genuinely different source
 owner still wins. Incoming still-defaulted reports and unlisted items do not migrate ownership;
 unauthorized intake keeps the existing owner. Replay does not rewrite old logs. A lowercase caller who
 does not exactly match a stored mixed-case owner cannot transfer it based on case similarity: an instance operator must run
 `metronome owner ITEM WHO`, or authorized intake must report the changed explicit source owner.
 
+If an operator transfers an item back to the exact current mixed-case `SourceOwner` spelling
+before intake normalizes it, `SetOwner` retains that exact input. The next authorized lowercase
+source report uses `item_owner_changed`: it updates `Owner`, `SourceOwner`, the old-owner approver
+and eligible open asks, restores `OwnerFromSource=true`, and preserves `OwnerDriven`. After a manual
+transfer with `OwnerDriven=false`, this allows a later eligible `owner_on_claim: driver` transfer;
+a prior driver transfer remains consumed. A different explicit spelling is preserved. Once
+`SourceOwner` is already lowercase, a later manual transfer to the old mixed-case spelling is left
+alone by an unchanged source report. This boundary uses the current `SourceOwner`, not its history.
+
 This mapping change can break exact matches to existing mixed-case configured owners, operators,
 members, collaborators, approvers and `run_as`. Align those identities with the lowercase mapped actor
-through supported configuration and management commands; they are not automatically rewritten. With
-authentication off, `METRONOME_ACTOR` and `--as` remain exact and must use the intended lowercase
+through supported configuration and management commands; they are not automatically rewritten.
+When `run_as` represents a signed-in identity, it must exactly match the lowercased sign-in after
+optional `actor_domain` stripping. With authentication off, `METRONOME_ACTOR` and `--as` remain exact and must use the intended lowercase
 spelling for normalized owners. See [upgrade guidance](operations.md#email-owner-and-oidc-upgrade).
 
 The signed-in actor replaces the `$USER` fallback. An explicit `--as` or `METRONOME_ACTOR` must match.

@@ -516,11 +516,28 @@ off, use the intended lowercase `METRONOME_ACTOR` or `--as` for newly normalized
 
 Authorized intake migrates source-owned mixed-case owners on listed open items, including Notion
 items, moving eligible approvers and open asks. After a manual or driver transfer, a case-only
-normalization of the last source owner changes only `SourceOwner`, preserving the transfer and asks.
+normalization of the last source owner changes only `SourceOwner`, preserving the transfer,
+ownership flags and asks, while the current owner differs from the exact current source spelling.
 Ready, Shelved, Planning, Executing, AwaitingRelease and Releasing are eligible. Incoming defaulted
 reports, unlisted items and unauthorized intake do not migrate owners. There is no blanket rewrite
 of old logs or identities. A lowercase caller unable to match a stored mixed-case owner needs an
 instance operator to run `metronome owner ITEM WHO`.
+
+If an operator transfers an item back to the exact current mixed-case `SourceOwner` spelling
+before intake normalizes it, `SetOwner` retains that exact input. The next authorized lowercase
+source report uses `item_owner_changed`: it updates `Owner`, `SourceOwner`, the old-owner approver
+and eligible open asks, restores `OwnerFromSource=true`, and preserves `OwnerDriven`. After a manual
+transfer with `OwnerDriven=false`, this allows a later eligible `owner_on_claim: driver` transfer;
+a prior driver transfer remains consumed. A different explicit spelling is preserved. Once
+`SourceOwner` is already lowercase, a later manual transfer to the old mixed-case spelling is left
+alone by an unchanged source report. This boundary uses the current `SourceOwner`, not its history.
+
+When `run_as` represents a signed-in identity, it must exactly match the lowercased sign-in after
+optional domain stripping. Per-person state does not automatically follow a changed mixed-case
+identity: notification rules, person settings, handoffs and assignments remain tied to the old
+spelling. Review and recreate or reassign that state through supported commands where needed.
+Moving asks closes other people's pending proposals on those asks as stale; they must propose again
+for the new addressee.
 
 External `team_notify` routing must account for lowercase provider-derived `item_owner` and
 `source_owner` payload values. A transferred `item_owner` retains its explicit spelling.

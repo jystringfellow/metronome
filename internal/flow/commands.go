@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jystringfellow/metronome/internal/identity"
 )
 
 type BacklogItem struct {
@@ -383,8 +385,9 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 					switch {
 					case !d.cfg.mayApplySourceOwner(d.actor):
 						d.note("%s (%s): the source names owner %s; only the instance's intake or an operator can change owners; kept %s", it.Ref, it.ID, bi.Owner, it.Owner)
-					case !it.OwnerFromSource && bi.Owner == NormaliseEmailOwner(it.SourceOwner):
+					case !it.OwnerFromSource && it.Owner != it.SourceOwner && bi.Owner == identity.NormaliseEmailOwner(it.SourceOwner):
 						d.emit(EvItemSourceOwnerNormalised, itemSourceOwnerNormalised{ItemID: it.ID, Previous: it.SourceOwner, Owner: bi.Owner})
+						d.note("%s (%s): source owner normalized from %s to %s; kept %s", it.Ref, it.ID, it.SourceOwner, bi.Owner, it.Owner)
 					case it.SourceOwner == "":
 						d.changeOwner(it, bi.Owner, true, false)
 						d.note("%s (%s): the source assigned owner %s; previous owner was %s", it.Ref, it.ID, bi.Owner, it.Owner)

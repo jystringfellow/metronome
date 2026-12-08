@@ -1555,7 +1555,9 @@ responsibilities, not built-in sandbox support.
 Use `--remote` when the submit command returns before the task finishes. Keep the wrapper running:
 it owns the claim, renews the lease during submission and polling, and closes the run. The team chooses
 the platform identity with `metronome workstream set default --run-as svc-example` (`--run-as ''` clears
-it). Workstreams may share an identity. The string is not a credential and grants no permissions in
+it). Workstreams may share an identity. When `run_as` represents a signed-in identity, it must
+exactly match the lowercased sign-in after optional `actor_domain` stripping; configuration is not
+automatically normalized. The string is not a credential and grants no permissions in
 Metronome. The adapter and the platform are responsible for authentication and authorization.
 For assigned items, the adapter receives the assigner's identity in `METRONOME_RUN_AS` instead of the
 workstream identity. Pass it to the platform as attribution, not as a credential.

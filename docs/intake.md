@@ -350,14 +350,27 @@ There is no blanket migration of existing mixed-case owners, including for Notio
 updates a changed explicit source owner on any listed open item: Ready, Shelved, Planning, Executing,
 AwaitingRelease or Releasing. It moves the approver and eligible open asks addressed to the old owner
 under the existing owner-change rules while ownership still comes from the source. After a manual or
-driver transfer, a report equal to the normalized last source owner updates only `SourceOwner`,
-preserving the owner, approver, asks and active work. A genuinely different source owner still wins.
+driver transfer, while the current owner differs from the exact current source spelling, a report
+equal to the normalized last source owner updates only `SourceOwner` through
+`item_source_owner_normalised`, preserving the owner, ownership flags, approver, asks and active work.
+Intake adds a note naming the source spellings and preserved owner; scheduled intake reports
+`normalized source owner of N` even when that is its only change. A genuinely different source
+owner still wins.
 Incoming still-defaulted reports and unlisted items do not migrate ownership; unauthorized intake
 keeps the existing owner. A previously defaulted item can
 still acquire a later explicit source owner. Historical logs replay unchanged. A lowercase signed-in
 caller who does not exactly match a stored mixed-case owner cannot self-transfer by case similarity;
 an instance operator must run `metronome owner ITEM WHO`, or authorized intake must report the changed
 explicit source owner. See [authentication](authentication.md) for actor format requirements.
+
+If an operator transfers an item back to the exact current mixed-case `SourceOwner` spelling
+before intake normalizes it, `SetOwner` retains that exact input. The next authorized lowercase
+source report uses `item_owner_changed`: it updates `Owner`, `SourceOwner`, the old-owner approver
+and eligible open asks, restores `OwnerFromSource=true`, and preserves `OwnerDriven`. After a manual
+transfer with `OwnerDriven=false`, this allows a later eligible `owner_on_claim: driver` transfer;
+a prior driver transfer remains consumed. A different explicit spelling is preserved. Once
+`SourceOwner` is already lowercase, a later manual transfer to the old mixed-case spelling is left
+alone by an unchanged source report. This boundary uses the current `SourceOwner`, not its history.
 
 Changes to value, tier or slices on existing Ready or restored items are reported rather than applied.
 Shelved items retain the reason and claimant recorded when shelved,
