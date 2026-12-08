@@ -221,7 +221,6 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 				sliceLifecycle: resolved.SliceLifecycle,
 			}
 			if resolved.Provider == "ado" {
-				// Empty config must still trigger mirror-state housekeeping.
 				options.checkHealthConfig = true
 				if sliceType := spec.Params["slice_type"]; sliceType != "" {
 					options.healthConfig = fmt.Sprintf("slice_type=%s;since=%d", sliceType, entry.source.SliceMirrorSince)

@@ -699,3 +699,92 @@ func TestRequestChangesAlreadyActedOnAfterRename(t *testing.T) {
 		}
 	}
 }
+
+func TestCoveredThreadsPriorityAndMixedCommandOverflow(t *testing.T) {
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	settings := flow.DefaultReviewSettings()
+	settings.Trust = "logins"
+	settings.Logins = []string{"sam", "rev"}
+	snap := &Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head"}
+	sl := flow.Slice{ID: "I1.1", PR: &flow.PR{Repo: snap.Repo, Number: 7, HeadSeenAt: at.Add(-time.Hour), FirstSeenAt: at.Add(-time.Hour)}}
+	sl.ReviewCommands = []flow.RecordedCommand{{HistoryCommand: flow.HistoryCommand{CommandID: "recorded", EntryID: "recorded", Kind: "conversation", Author: "sam", CreatedAt: at.Add(time.Minute)}, Repo: snap.Repo, Number: 7}}
+	activity := &Activity{Viewer: "viewer", Author: Author{Login: "owner"}}
+	for i := 0; i < 230; i++ {
+		id := fmt.Sprintf("covered-%03d", i)
+		opener := Comment{ID: id + "-open", URL: "https://example.com/" + id, Author: Author{Login: "sam", Person: true}, Body: "counted opener", CreatedAt: at}
+		reply := opener
+		reply.ID = id + "-reply"
+		reply.Author.Login = "rev"
+		reply.Body = "counted reply"
+		reply.CreatedAt = at.Add(time.Second)
+		untrusted := reply
+		untrusted.Author.Login = "outsider"
+		untrusted.Body = "untrusted reply must not enter brief"
+		untrusted.CreatedAt = at.Add(2 * time.Second)
+		activity.Threads = append(activity.Threads, Thread{ID: id, Path: "app.go", Line: 12, Outdated: true, Comments: []Comment{untrusted, reply, opener}})
+	}
+	for i := 0; i < flow.ReviewPageLimit; i++ {
+		activity.Conversation = append(activity.Conversation, Comment{ID: fmt.Sprintf("ordinary-%03d", i), Author: Author{Login: "rev", Person: true}, Body: "ordinary feedback", CreatedAt: at.Add(90 * time.Second)})
+	}
+	live := Comment{ID: "live", Body: "/metronome fix\nnew in-thread command", Author: Author{Login: "rev", Person: true}, CreatedAt: at.Add(2 * time.Minute)}
+	activity.Threads = append(activity.Threads, Thread{ID: "new-command-thread", Comments: []Comment{live}})
+	action, notes, _, err := ReviewTrigger(sl, settings, activity, snap, at.Add(time.Hour), nil)
+	if err != nil || action == nil || action.Request.By != "rev" || action.Request.Trigger != "command" {
+		t.Fatal(action, err)
+	}
+	if len(action.Request.Comments) != 100 || len(action.Request.Overflow) != 100 || action.Request.OverflowOmitted != 131 || !strings.Contains(strings.Join(notes, "\n"), "231 additional review comments omitted") {
+		t.Fatal(action.Request, notes)
+	}
+	for _, page := range [][]flow.ReviewComment{action.Request.Comments, action.Request.Overflow} {
+		for _, entry := range page {
+			if !strings.HasPrefix(entry.ID, "covered-") || entry.Author != "sam" || entry.Path != "app.go" || entry.Line != 12 || entry.URL != "https://example.com/"+entry.ID || !entry.CreatedAt.Equal(at) || entry.Text != "sam: counted opener\nrev: counted reply" {
+				t.Fatal(entry)
+			}
+		}
+	}
+}
+
+func TestCommandTriggersSkipConsumedCommands(t *testing.T) {
+	for _, kind := range []string{"thread", "conversation", "review"} {
+		for _, recorded := range []bool{false, true} {
+			for _, state := range []string{"eligible", "seen", "handled", "acted on"} {
+				t.Run(fmt.Sprintf("%s/recorded=%t/%s", kind, recorded, state), func(t *testing.T) {
+					_, sl, snap := commandGapFixture()
+					sl.PR.Repo, sl.PR.Number = snap.Repo, snap.Number
+					command := gapFixtureComment("fix", "/metronome fix", sl.PR.HeadSeenAt.Add(time.Minute))
+					activity := &Activity{Visibility: "PRIVATE"}
+					if recorded {
+						sl.ReviewCommands = []flow.RecordedCommand{{HistoryCommand: flow.HistoryCommand{CommandID: command.ID, EntryID: command.ID, Kind: kind, CreatedAt: command.CreatedAt}, Repo: snap.Repo, Number: snap.Number}}
+					} else {
+						switch kind {
+						case "thread":
+							activity.Threads = []Thread{{ID: "T1", Comments: []Comment{command}}}
+						case "conversation":
+							activity.Conversation = []Comment{command}
+						case "review":
+							activity.ReviewBodies = []ReviewBody{{Comment: command}}
+						}
+					}
+					switch state {
+					case "seen":
+						sl.CommandTracking = &flow.CommandTracking{Seen: []string{command.ID}}
+					case "handled":
+						sl.ReviewHandled = []string{command.ID}
+					case "acted on":
+						sl.ReviewRequestIDs = []string{"github:I1.1:acme/app#7:review:fix/1"}
+					}
+					settings := flow.DefaultReviewSettings()
+					settings.QuietSeconds = 0
+					action, _, skipped, err := ReviewTrigger(sl, settings, activity, snap, command.CreatedAt, nil)
+					want := state == "eligible" || (recorded && state == "seen")
+					if err != nil || (action != nil) != want || len(skipped) != 0 {
+						t.Fatal(action, skipped, err)
+					}
+					if action != nil && action.Request.Trigger != "command" {
+						t.Fatal(action)
+					}
+				})
+			}
+		}
+	}
+}

@@ -54,7 +54,6 @@ func (o PublishOptions) mirrored(r flow.Transition) bool {
 	return r.SliceID != "" && r.SliceCreatedSeq > cutover
 }
 
-// Missing creation sequences count as pre-cutover.
 func (o PublishOptions) predecessors(r flow.Transition) []string {
 	cutover := o.SliceSince
 	if o.ServerCutover {
@@ -210,7 +209,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	if o.RoundID != "" && p.state.Round.Drained {
 		keys = nil
 	}
-	// Saturated batches may replay creations after the drain.
 	p.upcoming = map[string]bool{}
 	for _, r := range records {
 		if r.Transition == flow.TransitionSliceCreated && !r.Superseded && !p.state.completed(r) && o.mirrored(r) && o.AdoptedAway[r.Ref] <= r.AdoptedSeq {
@@ -223,7 +221,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			completing[r.Ref] = true
 		}
 	}
-	// Remove before adding across the drain to avoid cycles on edge reversal.
 	for _, key := range keys {
 		w, ok := p.state.Pending[key]
 		if p.state.Round.RateLimited {

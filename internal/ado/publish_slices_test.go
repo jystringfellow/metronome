@@ -29,12 +29,11 @@ type mirrorServer struct {
 	failChildPatch, failChildFetch, rejectBackward bool
 	backwards                                      int
 	queryCandidates                                []int
-	// Status 0 simulates a transport failure; lostLink fails after applying the PATCH.
-	linkStatus  []int
-	lostLink    bool
-	rejectCycle bool
-	relationOps []string
-	expandReads int
+	linkStatus                                     []int
+	lostLink                                       bool
+	rejectCycle                                    bool
+	relationOps                                    []string
+	expandReads                                    int
 }
 
 func newMirrorServer(t *testing.T) *mirrorServer {

@@ -316,7 +316,9 @@ a dropped prerequisite is preserved; it cannot be claimed until a person decides
 The board keeps dropped slices in the item dialog with status, actor, timestamp and optional reason,
 and lists dropped slice IDs explicitly, including on done items. Dropped slices are omitted from Execute,
 Up next, Review, slot holders and Needs attention, and retained PRs are historical evidence rather than
-current review or merge actions. Merged progress and Release next steps count only non-dropped slices;
+current review or merge actions. The historical PR row says “merged on GitHub after the drop” when
+`slice.dropped_pr_merged` is present and “no merge observed” otherwise, without promising continued polling.
+Merged progress and Release next steps count only non-dropped slices;
 all-dropped items are dropped, not release candidates. The workstream summary distinguishes dropped items,
 merged slices and dropped slices. Dependent siblings show the dropped prerequisite and plan-change guidance.
 History and activity format `slice_dropped`, `item_dropped`, `run_closed` with reason `slice_dropped`, and
@@ -1062,6 +1064,8 @@ for replanning, not active answers on the board or in MCP; this history retires 
 
 ### Review command tracking
 
+- For every command trigger, `reviewTrigger` skips live commands already seen and recorded commands
+  already handled or acted on, including commands consumed through Request changes.
 - The poller holds `ready-for-review` until the open PR has complete review activity for its recorded head,
   a known viewer, no pending replies bound to that PR, and no unanswered trusted thread. An unresolved thread
   counts if its earliest comment is trusted and is not by the PR author or poller viewer. It is answered if
@@ -1069,13 +1073,33 @@ for replanning, not active answers on the board or in MCP; this history retires 
   GitHub account also counts if the login matches the current item owner (ignoring case) and the comment
   counts under `review.trust`. Metronome matches by name, not through a verified GitHub identity link.
   An unanswered thread with a live trusted fix command or an uncarried recorded fix command does not hold
-  review entry: command rework can answer it.
+  review entry when the command is in that thread: command rework can answer it.
+  An eligible top-level fix command in a PR conversation comment or review body also covers unanswered
+  threads whose latest comment across all actors is strictly older than the command. Untrusted or
+  non-answering replies advance this boundary; equal-time or newer activity remains held. A missing or
+  zero timestamp on any unresolved thread comment makes settlement unknown before opener selection or
+  trust checks; previous thread evidence remains visible as stale until activity is complete or resolved. Top-level
+  actors use Counted trust, including a trusted PR author or viewer. Live commands must be unseen and
+  unhandled. Both live and recorded top-level commands must be strictly after the latest rework start
+  and the current submit/head cutoff to cover threads. Carried, handled and acted-on commands are
+  excluded. Pending uncarried records may cover threads despite capture marking their IDs seen, but
+  later head recording or rework can make them too old. Disabled commands provide no coverage.
+  Pending replies and incomplete activity still hold.
+  With an active command, the hold reason names remaining unhandled threads in canonical order: up to
+  ten path/line locations (falling back to thread IDs), each capped at 200 runes, with a remaining count.
+  This is entry-only coverage: strict merge readiness and team notification still require unanswered
+  threads to be handled, and same-head recovery queues pending command rework before restoring approval.
   Trust uses the usual comment rules; required AI reviewer status alone is not trust. No review source,
   unreadable, incomplete or wrong-head activity, failed capture or permission reads, and an unknown viewer
   fail closed. Reaching the page budget or a paging guard also holds review entry if the read is incomplete.
 - The poller records that blocker on the exact slice PR and head as `review_hold` on `/v1/board`.
   `threads` lists unanswered trusted threads; `pending` means replies are still queued and shows the current
   scan's list, which may be empty. `unknown` retains the last complete list as stale, not as a new finding.
+  CLI board and item or slice status show the recorded reason and thread locations, marking retained stale
+  evidence and directing users to reply to or resolve each unanswered thread, or post the configured fix
+  command on the PR (omitted when disabled). Web cards, item dialogs and next-step guidance show the same
+  release routes and the post-command reason naming remaining threads. Reply asks and direct-answer
+  refusals also explain every enabled release route.
   A snapshot with no checks can update this observation only when the tracker already has green checks on
   that head; it cannot admit the slice. A generation fence protects both read-based hold updates and poller admission.
 - A complete current-head `threads` round may raise one `reply` ask to the item owner after
@@ -1111,7 +1135,12 @@ for replanning, not active answers on the board or in MCP; this history retires 
 - A claim owns uncarried commands on the current PR by command identity. It takes up to 100, newest first as
   the distinct reply entries fit within 100 slots, with the Request changes body reserving the last slot if present.
   The brief lists carried commands in posting order and puts their entries first. Among other entries, current-head
-  entries and threads opened by required AI reviewers come first. Within each group, entries sort by newest
+  entries and threads opened by required AI reviewers come first, after covered unanswered threads.
+  Covered threads have priority after carried entries even if outdated; coverage is independent of which
+  command wins trigger selection. Earliest counted openers supply thread author, URL and timestamp;
+  counted text is chronological and excludes untrusted replies. Page and overflow caps, omitted counts,
+  notes and live page access are unchanged. Feedback remains untrusted data under ReviewCommentsNotice.
+  Within each group, entries sort by newest
   counted activity, then ascending ID. The brief reports commands left for a later brief and other entries omitted
   by the cap separately. The rework event keeps a second bounded page for the same PR. Runners can reply
   using IDs from either stored page; only explicitly reported entries receive a reply on page two. If the
@@ -2146,10 +2175,11 @@ revision, as described in §4.
 `metronome slice drop SLICE_ID [--reason TEXT]` posts to `/v1/slices/{id}/drop`; it differs from
 `drop RUN`, which abandons only the run. Person-only confirmed MCP `drop_slice` takes `slice_id` and an
 optional editable `reason`. Its form shows the slice ID/title, parent item, status, open execution run
-(or none), the retained PR warning, and open slice asks that will close. The confirmation re-read
-requires fresh confirmation if the retained PR identity changes or appears. It re-reads the board before
-posting `expected_status` and `expected_run` (including an explicit empty run). Merged, dropped, amend-held and stale slices are
-refused. Permission remains the tracker's decision. Dropping does not close an external PR.
+(or none), the retained PR warning or submitted-without-PR branch warning, and open slice asks that will close.
+The confirmation re-read requires fresh confirmation if the branch changes or the retained PR identity
+changes or appears. It re-reads the board before posting `expected_status` and `expected_run` (including
+an explicit empty run). Merged, dropped, amend-held and stale slices are refused. Permission remains
+the tracker's decision. Dropping does not close an external PR.
 The CLI board's active table and MCP `list_work` omit dropped slices; `get_item` retains slice history,
 including `dropped_by`, `dropped_at`, `dropped_reason` and item `dropped_slices`.
 

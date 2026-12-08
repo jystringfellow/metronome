@@ -603,7 +603,6 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 				}
 			}
 		}
-		// Mirror configuration must not change source identity or cursor.
 		if sliceType != "" {
 			resolved.Publish = append(resolved.Publish, "--slice-type="+sliceType, "--server-cutover")
 			resolved.SliceLifecycle = true

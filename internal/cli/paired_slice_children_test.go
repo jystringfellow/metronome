@@ -257,7 +257,6 @@ func (h *pairedADOHarness) publishRevision() int64 {
 	return 0
 }
 
-// Do not send events to the replaced loop revision.
 func (h *pairedADOHarness) waitHealthyAfter(revision int64) {
 	h.t.Helper()
 	waitFor(h.t, func() bool {

@@ -121,7 +121,6 @@ func (p *slicePublisher) syncLinks(w sliceWork, item WorkItem) error {
 		if p.state.Round.RateLimited {
 			return p.deferWork(work)
 		}
-		// Fence link work before checkpointing stale ownership or issuing a PATCH.
 		p.state.Pending[key] = work
 		if err := p.commit(); err != nil {
 			return err

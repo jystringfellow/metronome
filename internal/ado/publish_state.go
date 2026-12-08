@@ -19,27 +19,25 @@ const mirrorRetryLimit = 5
 const mirrorUnresolvedRounds = 20
 
 type sliceWork struct {
-	Failures    int      `json:"failures,omitempty"`
-	FailedRound string   `json:"failed_round,omitempty"`
-	Ref         string   `json:"ref"`
-	ItemID      string   `json:"item"`
-	SliceID     string   `json:"slice"`
-	Gen         int      `json:"gen"`
-	Created     int64    `json:"created"`
-	Adopted     int64    `json:"adopted,omitempty"`
-	ID          int      `json:"id,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	State       string   `json:"state,omitempty"`
-	Links       []string `json:"links,omitempty"`
-	Retire      bool     `json:"retire,omitempty"`
-	Attempted   bool     `json:"attempted,omitempty"`
-	Finalize    bool     `json:"finalize,omitempty"`
-	LookupOnly  bool     `json:"lookup_only,omitempty"`
-	// Only acknowledged adds confer ownership.
-	Predecessors []int `json:"predecessors,omitempty"`
-	// SyncLinks distinguishes an empty desired set from no link update.
-	After     []string `json:"after,omitempty"`
-	SyncLinks bool     `json:"sync_links,omitempty"`
+	Failures     int      `json:"failures,omitempty"`
+	FailedRound  string   `json:"failed_round,omitempty"`
+	Ref          string   `json:"ref"`
+	ItemID       string   `json:"item"`
+	SliceID      string   `json:"slice"`
+	Gen          int      `json:"gen"`
+	Created      int64    `json:"created"`
+	Adopted      int64    `json:"adopted,omitempty"`
+	ID           int      `json:"id,omitempty"`
+	Title        string   `json:"title,omitempty"`
+	State        string   `json:"state,omitempty"`
+	Links        []string `json:"links,omitempty"`
+	Retire       bool     `json:"retire,omitempty"`
+	Attempted    bool     `json:"attempted,omitempty"`
+	Finalize     bool     `json:"finalize,omitempty"`
+	LookupOnly   bool     `json:"lookup_only,omitempty"`
+	Predecessors []int    `json:"predecessors,omitempty"`
+	After        []string `json:"after,omitempty"`
+	SyncLinks    bool     `json:"sync_links,omitempty"`
 }
 
 func (w sliceWork) key() string { return w.Ref + "/" + w.SliceID + "/g" + strconv.Itoa(w.Gen) }
