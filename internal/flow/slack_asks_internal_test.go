@@ -77,6 +77,12 @@ func TestSlackTickInvalidationParity(t *testing.T) {
 						if answer {
 							s.Flags["answer"] = &Flag{ID: "answer", Subject: subject, Ask: AskAnswer, TimeoutAt: boundary}
 						}
+						if subject.Kind == SubjectItem && flagSet == 2 {
+							s.Flags["dropped-pr"] = &Flag{ID: "dropped-pr", Subject: subject, Ask: AskDecide, Owner: "pat", DroppedPR: &DroppedPRObservation{SliceID: "I1.2", Repo: "acme/app", Number: 42}}
+							if s.tickWouldCloseFlag(s.Flags["dropped-pr"], now, cfg) {
+								t.Fatal("tick would close dropped PR flag")
+							}
+						}
 						before, err := json.Marshal(s)
 						if err != nil {
 							t.Fatal(err)

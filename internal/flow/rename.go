@@ -261,6 +261,11 @@ func (s *State) visitRepoFields(visit func(*string, repoFieldKind), seq int64) {
 			visit(&sl.mergeHoldHandoff.Repo, repoIdentity)
 		}
 	}
+	for _, f := range s.Flags {
+		if f.DroppedPR != nil {
+			visit(&f.DroppedPR.Repo, repoIdentity)
+		}
+	}
 	for _, run := range s.Runs {
 		if run.History.PR != nil {
 			visit(&run.History.PR.Repo, repoIdentity)

@@ -1013,6 +1013,10 @@ func (s *State) apply(e Event) error {
 			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
 			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt, CriteriaRevision: p.CriteriaRevision,
 		}
+		if p.DroppedPR != nil {
+			observation := *p.DroppedPR
+			s.Flags[p.FlagID].DroppedPR = &observation
+		}
 		s.slackAskOwners[p.FlagID] = []slackAskOwner{{person: p.Owner, seq: e.Seq}}
 		if p.Subject.Kind == SubjectItem && p.Ask == AskApprove && s.lastEvent.Type == EvPlanProposed {
 			var plan planProposed

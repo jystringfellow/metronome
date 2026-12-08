@@ -67,7 +67,7 @@ func TestRenameStructuredStateInventory(t *testing.T) {
 	s.byRef[ref] = "I1"
 	s.Slices["I1.1"] = &Slice{ID: "I1.1", ItemID: "I1", Workstream: "default", Status: SlicePROpen, Repo: from, PushRepo: from, Notes: from, Criteria: []string{from}, DroppedPRMerged: &DroppedPRObservation{SliceID: "I1.1", Repo: from, Number: 7}, PR: &PR{Repo: from, Number: 7, HeadSHA: "abc", ApprovedSHA: "abc", ApprovedBy: "rev"}, Adopted: &AdoptedPR{Repo: from, Number: 7}, AfterItems: []string{ref}, WaitsOnItems: []string{ref}, ItemDependencies: deps(), CommandTracking: &CommandTracking{Repo: from, Number: 7}, ReviewCommands: []RecordedCommand{{Repo: from, Number: 7, HistoryCommand: HistoryCommand{URL: "https://github.com/acme/app/pull/7", Text: from}}}, ReviewOverflowPR: &HistoryPR{Repo: from, Number: 7}, PendingReplies: []PendingReplies{{Repo: from, Number: 7}}, PendingCriteriaSync: []PendingCriteriaSync{{Repo: from, Number: 7}}, ReviewHold: &ReviewHold{Repo: from, Number: 7, Head: "abc", Kind: ReviewHoldThreads, Threads: []HeldThread{{ID: "thread", URL: "https://github.com/acme/app/pull/7"}}}, MergeHold: &MergeHold{Repo: from, PRNumber: 7, HeadSHA: "abc", HeldAt: now, ExpiresAt: now.Add(time.Hour)}, mergeHoldHandoff: &MergeHold{Repo: from}, ReviewComments: []ReviewComment{{URL: "https://github.com/acme/app/pull/7", Text: from}}, ReviewRequestIDs: []string{"github:I1.1:acme/app#7:review:R1/0"}}
 	s.Runs["R1"] = &Run{ID: "R1", Closed: true, History: SliceHistory{PR: &HistoryPR{Repo: from}, reviewScope: &ReviewScope{Repo: from}, Asks: []HistoryAsk{{Question: from, Answer: from}}, ReviewCommands: []HistoryCommand{{URL: "https://github.com/acme/app/pull/7", Text: from}}, ReviewComments: []ReviewComment{{URL: "https://github.com/acme/app/pull/7", Text: from}}}, PlanHistory: PlanHistory{Baseline: []BaselineSlice{{SliceSpec: spec()}}, Asks: []HistoryAsk{{Question: from}}}}
-	s.Flags["F1"] = &Flag{ID: "F1", Closed: true, Question: from, Answer: from}
+	s.Flags["F1"] = &Flag{ID: "F1", Closed: true, Question: from, Answer: from, DroppedPR: &DroppedPRObservation{SliceID: "I1.1", Repo: from, Number: 7}}
 	params := map[string]string{"repo": from, "project": "acme/3"}
 	source := &StoredSource{SourceSpec: SourceSpec{Name: "source", Params: params}, Target: target, PublishTarget: target, Paired: true, Revision: 1}
 	untouchedSource := &StoredSource{SourceSpec: SourceSpec{Name: "other", Params: map[string]string{"repo": "Acme/App-Extra"}}, Target: "github acme/app-extra", Revision: 1}
@@ -301,7 +301,7 @@ func renameFieldClassification() map[string]string {
 		"traverse": `
 			AutoApproval.Gate{struct} BaselineSlice.SliceSpec{struct} CriteriaChange.Target{struct}
 			CriteriaMetadata.CriteriaHistory[]{struct} DispatcherSpec.DispatcherSettings{struct} DispatcherSpec.SourceSpec{struct}
-			Event.Auth{struct} Flag.Subject{struct} Handoff.Previous{value}{struct}
+			Event.Auth{struct} Flag.DroppedPR{struct} Flag.Subject{struct} Handoff.Previous{value}{struct}
 			Item.Amend{struct} Item.ApprovalOverrides[]{struct} Item.Assignment{struct}
 			Item.AutoApproval{struct} Item.CriteriaMetadata{struct} Item.Decisions[]{struct}
 			Item.Dependencies[]{struct} Item.LastRelease{struct} Item.PRObserved[]{struct}

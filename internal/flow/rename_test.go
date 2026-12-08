@@ -586,6 +586,11 @@ func TestRenameDroppedPRObservationAndRetry(t *testing.T) {
 					if len(s.Flags) != 1 {
 						t.Fatal("duplicate reconciliation flags", s.Flags)
 					}
+					for _, flag := range s.Flags {
+						if flag.DroppedPR == nil || flag.DroppedPR.Repo != "Acme/NewApp" || !reflect.DeepEqual(flag.DroppedPR, s.Slices[req.SliceID].DroppedPRMerged) {
+							t.Fatal("flag and slice observations must use the canonical repository", flag.DroppedPR, s.Slices[req.SliceID].DroppedPRMerged)
+						}
+					}
 				})
 				for _, repo := range []string{"acme/app", "Acme/NewApp", "ACME/NEWAPP"} {
 					alias := req
