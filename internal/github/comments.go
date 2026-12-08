@@ -597,7 +597,7 @@ func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 		}
 	}
 	consider := func(comment Comment, kind string, matched, quiet bool) bool {
-		if matched && !owned[comment.ID] && (sl.CommandTracking == nil || !slices.Contains(sl.CommandTracking.Seen, comment.ID)) && comment.CreatedAt.After(sl.ReworkAt) && !slices.Contains(sl.ReviewHandled, comment.ID) {
+		if matched && !owned[comment.ID] && (sl.CommandTracking == nil || !slices.Contains(sl.CommandTracking.Seen, comment.ID)) && comment.CreatedAt.After(sl.ReworkAt) && !slices.Contains(sl.ReviewHandled, comment.ID) && !reviewAlreadyActedOn(sl, comment.ID) {
 			if !comment.CreatedAt.After(floor) {
 				if !recorded[comment.ID] {
 					skipped = append(skipped, SkippedCommand{SliceID: sl.ID, Kind: kind, ID: comment.ID, URL: comment.URL, Author: comment.Author.Login, CreatedAt: comment.CreatedAt, Cutoff: cutoff, CutoffAt: floor})

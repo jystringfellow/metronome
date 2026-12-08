@@ -55,7 +55,7 @@ func (counts AskCounts) String() string {
 
 var askEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "`", "｀", "*", "＊", "_", "＿", "~", "～")
 
-func askText(text string, limit int) string {
+func askCleanText(text string, limit int) string {
 	text = flow.RedactRunTokens(githubapp.Redact(text))
 	text = strings.Join(strings.Fields(strings.Map(func(char rune) rune {
 		if unicode.IsControl(char) || unicode.Is(unicode.Cf, char) {
@@ -67,30 +67,54 @@ func askText(text string, limit int) string {
 	if len(runes) > limit {
 		text = string(runes[:limit-1]) + "…"
 	}
-	return askEscaper.Replace(text)
+	return text
 }
+
+func askText(text string, limit int) string { return askEscaper.Replace(askCleanText(text, limit)) }
 
 func askMessage(board *url.URL, ask flow.SlackAsk) string {
 	if ask.Action == "approve" && ask.Op == flow.SlackAskPost {
 		return approvalMessage(board, ask)
 	}
 	flag := askText(ask.FlagID, 80)
+	status := ""
 	if ask.Op == flow.SlackAskMove {
 		if ask.NextOwner == "" {
-			return "Metronome ask " + flag + ": No longer assigned."
+			status = "No longer assigned"
+		} else {
+			status = "Moved to " + askText(ask.NextOwner, 160)
 		}
-		return "Metronome ask " + flag + ": Moved to " + askText(ask.NextOwner, 160) + "."
 	}
 	if ask.Op == flow.SlackAskClose {
-		status := ask.Resolution
+		status = ask.Resolution
 		if ask.Resolver != "" {
 			status += " by " + askText(ask.Resolver, 160)
 		}
-		return "Metronome ask " + flag + ": " + status + "."
+	}
+	if status != "" {
+		status += "."
+	}
+	if ask.Op == flow.SlackAskDisable && (ask.PlanRevision > 0 || ask.AmendRevision > 0) {
+		status = "Buttons disabled — review on the board."
+	}
+	if status != "" && ask.ItemID == "" {
+		return "Metronome ask " + flag + ": " + status
 	}
 	link := *board
 	link.Path = strings.TrimRight(link.Path, "/") + "/items/" + ask.ItemID
 	link.RawPath = strings.TrimRight(board.EscapedPath(), "/") + "/items/" + url.PathEscape(ask.ItemID)
+	escapedLink := strings.NewReplacer("&", "&amp;", "<", "%3C", ">", "%3E", "|", "%7C").Replace(link.String())
+	if status != "" && (ask.PlanRevision > 0 || ask.AmendRevision > 0) {
+		kind, revision := "Plan", ask.PlanRevision
+		if ask.AmendRevision > 0 {
+			kind, revision = "Amend", ask.AmendRevision
+		}
+		suffix := "Review on the board."
+		if len(escapedLink) < 500 {
+			suffix = "<" + escapedLink + "|Open on the board>"
+		}
+		return fmt.Sprintf("%s\nMetronome: %s — %s\n%s revision %d.\n%s", status, askText(ask.Ref, 60), askText(ask.Title, 60), kind, revision, suffix)
+	}
 	hint := "Answer with `metronome answer " + flag + ` "your answer"` + "`."
 	switch {
 	case ask.Signoff:
@@ -105,6 +129,9 @@ func askMessage(board *url.URL, ask flow.SlackAsk) string {
 	subject := "item-level"
 	if ask.SliceID != "" {
 		subject = "slice " + askText(ask.SliceID, 80)
+	}
+	if status != "" {
+		return fmt.Sprintf("%s\nMetronome: %s — %s (%s, %s ask %s)\n%s\n<%s|Open on the board>", status, askText(ask.Ref, 160), askText(ask.Title, 160), subject, ask.Ask, flag, askText(ask.Question, askPreviewSize), escapedLink)
 	}
 	return fmt.Sprintf("Metronome: %s — %s (%s, %s ask %s)\n%s\n%s <%s|Open on the board>",
 		askText(ask.Ref, 160), askText(ask.Title, 160), subject, ask.Ask, flag,
@@ -175,6 +202,15 @@ func (sender *AskSender) write(ctx, phaseCtx context.Context, eng *flow.Engine, 
 	}
 	buttons := dmButtons{}
 	message := flow.SlackAskMessage{SlackAskSpan: ask.SlackAskSpan, Op: ask.Op, SlackAskCoordinates: coords}
+	if ask.Op == flow.SlackAskPost {
+		limit := 160
+		if ask.Action == "approve" {
+			limit = 60
+			message.PlanRevision, message.AmendRevision = ask.PlanRevision, ask.AmendRevision
+		}
+		ref, title := askCleanText(ask.Ref, limit), askCleanText(ask.Title, limit)
+		message.PostedRef, message.PostedTitle = &ref, &title
+	}
 	if ask.Op == flow.SlackAskPost && (ask.Action == "approve" || ask.Action == "answer") && sender.client.buttons.Load() {
 		buttons = dmButtons{value: fmt.Sprintf("%s:%d", ask.FlagID, ask.OwnedSeq), askApproval: ask.Action == "approve", askAnswer: ask.Action == "answer"}
 		tier := ask.Tier

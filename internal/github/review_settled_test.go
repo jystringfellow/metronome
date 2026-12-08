@@ -2,6 +2,7 @@ package github
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -301,7 +302,7 @@ func TestTopLevelFixReviewEntryCoverage(t *testing.T) {
 	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	for _, kind := range []string{"conversation", "review"} {
 		for _, recorded := range []bool{false, true} {
-			for _, scenario := range []string{"covered", "equal", "later", "zero opener timestamp", "zero reply timestamp", "zero untrusted reply timestamp", "untrusted reply", "trusted non-answering reply", "author command", "untrusted command", "disabled", "carried", "handled", "seen", "rework", "cutoff", "acted review", "pending", "incomplete", "permission"} {
+			for _, scenario := range []string{"covered", "equal", "later", "zero opener timestamp", "zero reply timestamp", "zero untrusted reply timestamp", "untrusted reply", "trusted non-answering reply", "author command", "untrusted command", "disabled", "zero command timestamp", "carried", "handled", "seen", "rework", "cutoff", "acted review", "pending", "incomplete", "permission"} {
 				t.Run(kind+"/"+scenario+map[bool]string{true: "/recorded", false: "/live"}[recorded], func(t *testing.T) {
 					settings := flow.DefaultReviewSettings()
 					settings.Trust, settings.Logins = "logins", []string{"sam", "pat"}
@@ -345,6 +346,9 @@ func TestTopLevelFixReviewEntryCoverage(t *testing.T) {
 					case "untrusted command":
 						command.Author.Login = "outsider"
 						covered = false
+					case "zero command timestamp":
+						command.CreatedAt = time.Time{}
+						covered = false
 					case "disabled":
 						settings.Command = ""
 						covered = false
@@ -373,7 +377,6 @@ func TestTopLevelFixReviewEntryCoverage(t *testing.T) {
 						activity.ReviewBodies = []ReviewBody{{Comment: command}}
 					}
 					if recorded || scenario == "carried" {
-						// Recorded commands have already passed trust at capture time.
 						if scenario == "untrusted command" || scenario == "permission" {
 							return
 						}
@@ -390,10 +393,8 @@ func TestTopLevelFixReviewEntryCoverage(t *testing.T) {
 						covered = recorded
 					case "rework":
 						sl.ReworkAt = command.CreatedAt
-						covered = recorded
 					case "cutoff":
 						sl.PR.HeadSeenAt = command.CreatedAt
-						covered = recorded
 					case "acted review":
 						sl.ReviewRequestIDs = []string{"github:I1.1:acme/app#7:review:fix/1"}
 					}
@@ -447,7 +448,6 @@ func TestReviewEntryCoverageIsLazyAndFailsClosed(t *testing.T) {
 	if err != nil || got.Reason != flow.ReviewThreadsReason {
 		t.Fatal(got, err)
 	}
-	// A later permission failure is irrelevant without active top-level coverage.
 	later := opener
 	later.Author.Login = "unknown"
 	activity.Threads = append(activity.Threads, Thread{ID: "second", Comments: []Comment{later}})
@@ -463,5 +463,55 @@ func TestReviewEntryCoverageIsLazyAndFailsClosed(t *testing.T) {
 	got, err = ReviewEntrySettled(settings, flow.Slice{}, "", snap, read, permission)
 	if err == nil || got.Readiness != ReadinessUnknown {
 		t.Fatal(got, err)
+	}
+}
+
+func TestTopLevelFixLifecycleFloors(t *testing.T) {
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, kind := range []string{"conversation", "review"} {
+		for _, recorded := range []bool{false, true} {
+			for _, boundary := range []string{"rework", "head", "submit", "submit after head", "other PR"} {
+				for _, offset := range []time.Duration{-time.Second, 0, time.Second} {
+					t.Run(fmt.Sprintf("%s/recorded=%t/%s/%s", kind, recorded, boundary, offset), func(t *testing.T) {
+						snap := &Snapshot{Repo: "acme/app", Number: 7, State: PROpen, HeadSHA: "head"}
+						sl := flow.Slice{PR: &flow.PR{Repo: snap.Repo, Number: snap.Number, HeadSeenAt: at}}
+						switch boundary {
+						case "rework":
+							sl.ReworkAt = at
+							sl.PR.HeadSeenAt = at.Add(-time.Minute)
+						case "submit":
+							sl.PR.CommandsFrom = at
+							sl.PR.HeadSeenAt = at.Add(time.Minute)
+						case "submit after head":
+							sl.PR.CommandsFrom = at.Add(time.Minute)
+						case "other PR":
+							sl.PR.Number++
+							sl.PR.HeadSeenAt = at.Add(time.Hour)
+							sl.ReworkAt = at
+						}
+						command := gapFixtureComment("fix", "/metronome fix", at.Add(offset))
+						activity := &Activity{Visibility: "PRIVATE", HeadSHA: "head", Viewer: "viewer", Threads: []Thread{{ID: "T1", Path: "app.go", Line: 12, Comments: []Comment{gapFixtureComment("opener", "Please add tests", at.Add(-time.Hour))}}}}
+						if recorded {
+							sl.ReviewCommands = []flow.RecordedCommand{{HistoryCommand: flow.HistoryCommand{CommandID: command.ID, EntryID: command.ID, Kind: kind, CreatedAt: command.CreatedAt}, Repo: snap.Repo, Number: snap.Number}}
+							sl.CommandTracking = &flow.CommandTracking{Seen: []string{command.ID}}
+						} else if kind == "conversation" {
+							activity.Conversation = []Comment{command}
+						} else {
+							activity.ReviewBodies = []ReviewBody{{Comment: command}}
+						}
+						read := &ActivityRead{Activity: activity, stage: readFull}
+						settings := flow.DefaultReviewSettings()
+						got, err := ReviewEntrySettled(settings, sl, "", snap, read, nil)
+						threads, threadErr := UnansweredThreads(settings, sl, "", snap, read, nil)
+						if err != nil || threadErr != nil || (got.Readiness == ReadinessReady) != (offset > 0) || len(threads) != map[bool]int{true: 0, false: 1}[offset > 0] {
+							t.Fatal(got, threads, err, threadErr)
+						}
+						if offset <= 0 && got.Reason != flow.ReviewThreadsReason {
+							t.Fatal(got)
+						}
+					})
+				}
+			}
+		}
 	}
 }

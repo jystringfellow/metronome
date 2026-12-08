@@ -615,9 +615,13 @@ make a bot trusted.
 
 Live top-level commands must pass the usual comment trust rules, strictly follow the rework and
 submit/head cutoff, and be unseen and unhandled. The trusted PR author or poller viewer may issue one.
-Carried or already acted-on commands cannot release a new hold. An uncarried recorded command remains
-eligible while awaiting action even though capture has marked its ID seen; later head recording or
-unrelated rework does not retroactively move its capture cutoff. Disabling the command disables this coverage.
+Carried or already acted-on commands cannot release a new hold. Both live and recorded top-level commands
+must be strictly newer than the latest rework start and the current submit/head cutoff to cover threads.
+An uncarried recorded command may remain eligible even though capture has marked its ID seen; later head
+recording or rework can make it too old.
+For every command trigger, `reviewTrigger` skips live commands already seen and recorded commands
+already handled or acted on, including commands consumed through Request changes. Disabling the command
+disables this coverage.
 
 If any comment in an unresolved thread has a missing or zero timestamp, settlement stays unknown,
 regardless of the comment's author or trust. Metronome cannot establish the opener or reply order;

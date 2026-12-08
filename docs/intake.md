@@ -854,7 +854,8 @@ Paired batches with a positive stored mirror cutover report `slice_cutover`, the
 `slice_mirror_since` and the item's source adoption sequence. Standalone batches leave it zero (omitted).
 Only slices with `slice_created_seq > slice_cutover` qualify for paired child mirroring;
 older slices remain pre-cutover and keep routing to the parent. Standalone `ado publish` supports child
-mirroring through `--slice-type`; stored source `slice_type` wiring remains a follow-up.
+mirroring through `--slice-type`; a stored ADO source enables it with the `slice_type` parameter (see
+[Azure slice children](configuration.md#azure-slice-children)).
 Changing or removing mirroring configuration does not change intake/publish
 targets or Ready items. Children already created under
 an old configuration remain open with their active markers; they are not automatically retired.
@@ -1091,14 +1092,15 @@ with zero ADO calls and no changes to parent bookkeeping or replay progress.
 
 Local bindings, pending work, ambiguous entries and issues are pruned on item done/dropped, completed
 retirement, adopted-away departures newer than their adoption watermark, and slice type/configuration changes
-or removal. Departure and configuration cleanup also works on empty stdin without provider calls for
-that cleanup. Changing or removing `slice_type`/`--slice-type` leaves previously mirrored children open
-with active markers. `metronome_health.config` uses `METRONOME_PUBLISHER_CONFIG` when supplied (including
-explicit empty), otherwise the slice type; `tracked_refs`, local pruning and record filtering all use the
-same adoption sequence (zero for the original source), not the slice creation sequence. Equal or older
-departures leave retained work in place without repeatedly requesting idle housekeeping. Departed records
-are acknowledged without reading their ADO parents; deleted or inaccessible departed items cannot block
-live items. Deferred lookup retries preserve retirement `invalid_state` evidence when a retired marker appears.
+or removal. Departure and configuration cleanup also works on empty stdin without provider calls for that
+cleanup. Changing or removing `slice_type`/`--slice-type`, on a stored source as on a standalone publisher,
+leaves previously mirrored children open with active markers. `metronome_health.config` uses
+`METRONOME_PUBLISHER_CONFIG` when supplied (including explicit empty), otherwise the slice type;
+`tracked_refs`, local pruning and record filtering all use the same adoption sequence (zero for the original
+source), not the slice creation sequence. Equal or older departures leave retained work in place without
+repeatedly requesting idle housekeeping. Departed records are acknowledged without reading their ADO parents;
+deleted or inaccessible departed items cannot block live items. Deferred lookup retries preserve retirement
+`invalid_state` evidence when a retired marker appears.
 
 Pending and ambiguous operations plus retained issues share a 100-operation cap. At most 20 informational
 issues are stored; excess issues count in `issues_overflow`, and issues yield operation/byte space to durable
@@ -1118,13 +1120,48 @@ coalesced links, titles and States. Non-destructive
 recovery drains queues once a hold lifts, or prunes departed items through
 `METRONOME_PUBLISHER_ADOPTED_AWAY` to release space before replay. A single sequence or irreducible active
 set can still exceed 240 KiB. Removing slice type is a **destructive escape hatch** that discards mirroring
-for the blocked page; it is not equivalent to draining or pruning. Predecessor links and stored source
-`slice_type` configuration are follow-up work.
+for the blocked page; it is not equivalent to draining or pruning.
+
+#### Predecessor links
+
+`slice_created` and `slice_updated` carry the slice's sibling predecessors in `slice_after` and their
+creation sequences in `slice_after_seq`. Each predecessor created after cutover (`slice_after_seq` above
+the cutover) becomes a `System.LinkTypes.Dependency-Reverse` relation on the successor child pointing to the
+predecessor child's work item URL. A predecessor created at or before cutover, or with a missing or zero
+sequence, is pre-cutover: no link is added or queued for it.
+
+- **Ownership.** The successor's binding records the predecessor child IDs Metronome added
+  (`predecessors`). Only those links are ever removed. A matching Dependency-Reverse link a person added
+  is left alone and never recorded, and links to other work items are never touched.
+- **Deferral.** If a predecessor child is still queued for creation or lookup, the successor keeps
+  link-only work in Pending (counted toward the 100-operation and 240 KiB caps like other work) and adds
+  the link once both children are bound: later in the same run when the predecessor binds then, otherwise in
+  a later round. A predecessor whose `slice_created` record is still unprocessed in the batch, including on
+  a replay after `queue_full`, is waited on. A predecessor that can no longer bind, such as
+  a rejected create or a retired slice, is dropped rather than waited on.
+- **Ordering.** Link changes are fenced in Pending before each PATCH, so a crash leaves them to the next
+  drain, which re-adds a recorded link that ADO does not show. Obsolete recorded links are removed first,
+  in one PATCH of `remove /relations/<index>` operations in descending index order after a fresh
+  `$expand=relations` read. Across every `slice_updated` record of one sequence, and across the startup
+  drain, all removals run before any add, so an amend that reverses an edge never adds the new edge
+  while the old one remains. Each add is its own PATCH guarded by `test /rev`.
+- **Failures.** 401/403/407/429 hold the round and 404 reports `child_missing`. A child the fresh read shows
+  in another project, of another type or under another parent ends as `marker_elsewhere` and keeps its
+  relations. Timeouts, 409/412 revision conflicts, 5xx and unclassified failures keep the link work pending as
+  `child_update_failed`. Any other rejection, such as an opposite link someone added by hand, reports
+  `link_failed` on that slice in `metronome_health.issues` without failing the batch or holding the cursor;
+  the run does not retry that link. `link_failed` clears on a later link sync for the slice without
+  rejections, on `merged`, supersession or retirement, on item done/dropped, and on a slice type or
+  configuration change.
+- Item completion (done/dropped) sends final States only and does not change links.
 
 **Unverified:** live create POST, WIQL marker indexing and exact Azure response behavior are covered by
-recorded-shape fixtures only. WIQL itself uses POST but is a lookup, not a create attempt. The durable
-fence protects retries after uncertainty; a process crash between provider acceptance and an externally
-durable publisher checkpoint combined with WIQL indexing lag remains an unverified residual window.
+recorded-shape fixtures only. So are live Dependency-Reverse adds and index-based removes (including a
+`remove` operation that carries a null `value`), the status ADO returns for a cycle or opposite-link rejection
+and for a `test /rev` conflict, and whether link PATCH responses include relations. WIQL itself uses POST but
+is a lookup, not a create attempt. The durable fence protects retries after uncertainty; a process crash
+between provider acceptance and an externally durable publisher checkpoint combined with WIQL indexing lag
+remains an unverified residual window.
 
 Child-create preflight lazily reads project/type and required-field metadata once per invocation,
 before an eligible POST. Missing types and discoverable required caller fields without defaults report

@@ -240,3 +240,59 @@ func TestSlackAskReceiptTierDecoding(t *testing.T) {
 		})
 	}
 }
+
+func TestSlackAskPostedFieldPresence(t *testing.T) {
+	base := `{"flag_id":"F1","person":"pat","owned_seq":1,"op":"post","team_id":"T1","channel":"D1","ts":"1.1"`
+	for _, test := range []struct {
+		fields string
+		valid  bool
+		ref    *string
+	}{
+		{`}`, true, nil},
+		{`,"posted_ref":""}`, true, new(string)},
+		{`,"posted_ref":null}`, false, nil},
+		{`,"posted_ref":"` + string([]byte{0xff}) + `"}`, false, nil},
+	} {
+		data := json.RawMessage(base + test.fields)
+		receipt, err := decodeSlackReceipt[SlackAskMessage](data)
+		if (err == nil) != test.valid || (test.valid && !reflect.DeepEqual(receipt.PostedRef, test.ref)) {
+			t.Fatalf("%q: %+v %v", data, receipt, err)
+		}
+	}
+}
+
+func TestSlackAskCloseOutcomeWording(t *testing.T) {
+	for _, reason := range []string{"PR merged", "PR closed", "PR closed without merging", "PR approved", "PR changes requested", "review rework requested", "PR checks failed"} {
+		for _, kind := range []AskType{AskReview, AskMerge, AskAnswer, AskApprove} {
+			for _, resolution := range []flagResolution{flagClosedWithoutAnswer, flagAnswered} {
+				s := NewState()
+				flag := &Flag{ID: "F1", Ask: kind, Closed: true, Answer: reason, AnsweredBy: "github", resolution: resolution}
+				s.slackAskOwners[flag.ID] = []slackAskOwner{{person: "pat", seq: 1, post: SlackAskCoordinates{Team: "T1", Channel: "D1", TS: "1.1"}}}
+				want, resolver := "Closed without answer", "github"
+				if resolution == flagAnswered {
+					want = "Answered"
+				} else if kind == AskReview || kind == AskMerge {
+					switch reason {
+					case "PR merged":
+						want, resolver = "Closed: PR merged", ""
+					case "PR closed", "PR closed without merging":
+						want, resolver = "Closed: PR closed", ""
+					case "PR approved", "PR changes requested", "review rework requested":
+						if kind == AskReview {
+							want, resolver = "Closed: review submitted", ""
+						}
+					}
+				}
+				view, ok := s.slackAsk(flag, 0, time.Now())
+				if !ok || view.Resolution != want || view.Resolver != resolver || view.Question != "" {
+					t.Fatalf("%s %s %s: %+v", reason, kind, resolution, view)
+				}
+				flag.Outcome = "timed_out"
+				view, ok = s.slackAsk(flag, 0, time.Now())
+				if !ok || view.Resolution != "Timed out" || view.Resolver != "" {
+					t.Fatal(view)
+				}
+			}
+		}
+	}
+}

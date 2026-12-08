@@ -11,6 +11,59 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+func TestHealthVersion(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := NewHealth(func() time.Time { return now }, nil)
+	loop := Loop{Name: "poll"}
+	reporter := &Reporter{health: health, name: loop.Name, generation: health.register(loop)}
+	version := health.Version()
+	health.register(loop)
+	health.Unregister("unknown")
+	reporter.MergeHoldCount(0)
+	if health.Version() != version {
+		t.Fatal("no-op changed version")
+	}
+	reporter.MergeHoldCount(1)
+	if health.Version() != version+1 {
+		t.Fatal("effective update did not change version")
+	}
+	reporter.SetGaps([]LoopGap{{Target: "first", ExpiresAt: now.Add(time.Second)}, {Target: "second", ExpiresAt: now.Add(2 * time.Second)}})
+	version = health.Version()
+	for remaining := 1; remaining >= 0; remaining-- {
+		now = now.Add(time.Second)
+		version++
+		got, report := health.SnapshotWithVersion()
+		if got != version || len(report.Loops[0].Gaps) != remaining || health.Version() != version {
+			t.Fatalf("expiry: %d %+v", got, report)
+		}
+	}
+	health.Unregister(loop.Name)
+	if health.Version() != version+1 {
+		t.Fatal("unregister did not change version")
+	}
+}
+
+func TestHealthVersionAdvancesOnNoWorkRun(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := NewHealth(func() time.Time { return now }, nil)
+	loop := Loop{Name: "poll"}
+	reporter := &Reporter{health: health, name: loop.Name, generation: health.register(loop), ctx: t.Context(), now: health.now}
+	reporter.Succeeded("no new work")
+	version, before := health.SnapshotWithVersion()
+	now = now.Add(time.Second)
+	reporter.Succeeded("no new work")
+	got, after := health.SnapshotWithVersion()
+	if got != version+1 || !after.Loops[0].LastRunAt.Equal(now) || !after.Loops[0].LastSuccessAt.Equal(now) {
+		t.Fatalf("no-work run: version %d -> %d, report %+v", version, got, after)
+	}
+	if after.Loops[0].Summary != before.Loops[0].Summary || after.Loops[0].State != before.Loops[0].State {
+		t.Fatalf("no-work run changed status: before %+v, after %+v", before, after)
+	}
+	if health.Version() != got {
+		t.Fatal("unchanged read advanced health version")
+	}
+}
+
 func TestLoopHealthUnroutable(t *testing.T) {
 	health := NewHealth(nil, func(text string) string { return strings.ReplaceAll(text, "private", "[redacted]") })
 	if got := health.Sanitize("private\u2028a\u2029b mrt_R1_" + strings.Repeat("a", 43)); got != "[redacted] a b [redacted]" {
@@ -213,5 +266,47 @@ func TestSnapshotGapAndUnroutableIsolation(t *testing.T) {
 	data, err := json.Marshal(got)
 	if err != nil || got.State != "stopped" || got.Gaps != nil || strings.Contains(string(data), `"gaps"`) || got.Unroutable.Count != 2 || got.Unroutable.PRs[0].Reason != "No owning team" {
 		t.Fatalf("expiry affected durable preview: %s, %v", data, err)
+	}
+}
+
+func TestHealthGapVersionsAndSnapshotIsolation(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := NewHealth(func() time.Time { return now }, nil)
+	first := &Reporter{health: health, name: "first", generation: health.register(Loop{Name: "first"})}
+	second := &Reporter{health: health, name: "second", generation: health.register(Loop{Name: "second"})}
+	first.SetGaps([]LoopGap{{Target: "earliest", ExpiresAt: now.Add(time.Second)}})
+	gaps := []LoopGap{{Target: "permanent"}, {Target: "later", ExpiresAt: now.Add(2 * time.Second)}}
+	second.SetGaps(gaps)
+	version := health.Version()
+	second.SetGaps(gaps)
+	if health.Version() != version {
+		t.Fatal("identical gap report invalidated")
+	}
+	_, snapshot := health.SnapshotWithVersion()
+	snapshot.Loops[1].Gaps[0].Target = "mutated snapshot"
+	if health.Snapshot().Loops[1].Gaps[0].Target == "mutated snapshot" {
+		t.Fatal("snapshot aliases gaps")
+	}
+	health.Unregister("first")
+	version++
+	now = now.Add(time.Second)
+	if health.Version() != version {
+		t.Fatal("removed loop's gap deadline invalidated")
+	}
+	first.SetGaps(gaps)
+	if health.Version() != version {
+		t.Fatal("stale reporter invalidated")
+	}
+	now = now.Add(time.Second)
+	if health.Version() != version+1 {
+		t.Fatal("Version did not prune at the exact deadline")
+	}
+	version, snapshot = health.SnapshotWithVersion()
+	if len(snapshot.Loops[0].Gaps) != 1 || snapshot.Loops[0].Gaps[0].Target != "permanent" {
+		t.Fatal("non-expiring gap lost", snapshot)
+	}
+	now = now.Add(time.Hour)
+	if health.Version() != version {
+		t.Fatal("repeated reads invalidated permanent gap")
 	}
 }

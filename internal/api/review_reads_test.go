@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -210,5 +211,75 @@ func TestReviewReadValidationAndBootstrap(t *testing.T) {
 	client.HTTP = api.LocalHTTP(api.Handler(eng))
 	if board := getReviewReadBoard(t, client); len(board.ReviewReads) != 0 {
 		t.Fatal("new handler retained process-local notes", board.ReviewReads)
+	}
+}
+
+func TestBoardCacheVisibleReviewReadUpdates(t *testing.T) {
+	eng, _ := humanReviewFixture(t)
+	svc := api.NewService()
+	svc.Ready(eng, nil)
+	client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: api.LocalHTTP(svc)}
+	req := reviewReadRequest(getReviewReadBoard(t, client).Slices[0])
+	get := func(tag string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/v1/board", nil)
+		r.Header.Set("If-None-Match", tag)
+		res := httptest.NewRecorder()
+		svc.ServeHTTP(res, r)
+		return res
+	}
+	tag := get("").Header().Get("ETag")
+	seq := eng.LastSeq()
+	builds, _ := api.BoardCacheCounts(svc)
+	partial := api.ReviewReadPart{Part: "activity.comments", Read: 1, Total: 3, Reason: "not reached", ObservedAt: req.HeadSeenAt}
+	for _, step := range []struct {
+		part             api.ReviewReadPart
+		changed, visible bool
+	}{
+		{partial, true, true}, {partial, false, true},
+		{api.ReviewReadPart{Part: "snapshot.reviews", Complete: true, ObservedAt: req.HeadSeenAt}, false, true},
+		{api.ReviewReadPart{Part: "activity.comments", Read: 2, Total: 3, Reason: "not reached", ObservedAt: req.HeadSeenAt.Add(time.Second)}, true, true},
+		{partial, false, true},
+		{api.ReviewReadPart{Part: "activity.comments", Complete: true, ObservedAt: req.HeadSeenAt.Add(2 * time.Second)}, true, false},
+		{api.ReviewReadPart{Part: "activity.comments", Complete: true, ObservedAt: req.HeadSeenAt.Add(3 * time.Second)}, false, false},
+		{api.ReviewReadPart{Part: "activity.comments", Read: 2, Total: 3, Reason: "not reached", ObservedAt: req.HeadSeenAt.Add(4 * time.Second)}, true, true},
+	} {
+		req.Parts = []api.ReviewReadPart{step.part}
+		if err := client.Post(t.Context(), reviewReadPath, "review-read", req, nil); err != nil {
+			t.Fatal(err)
+		}
+		response := get(tag)
+		if step.changed {
+			builds++
+			if response.Code != 200 || response.Header().Get("ETag") == tag {
+				t.Fatal("visible review-read did not invalidate")
+			}
+			var board api.Board
+			if err := json.Unmarshal(response.Body.Bytes(), &board); err != nil {
+				t.Fatal(err)
+			}
+			_, visible := board.ReviewReads[req.SliceID]
+			if visible != step.visible {
+				t.Fatalf("review-read visibility = %v", visible)
+			}
+			if visible && !board.ReviewReads[req.SliceID].Parts[0].ObservedAt.Equal(step.part.ObservedAt) {
+				t.Fatal("cached old observation")
+			}
+			tag = response.Header().Get("ETag")
+		} else if response.Code != 304 || response.Body.Len() != 0 {
+			t.Fatal("no-op invalidated", response.Code)
+		}
+		if got, serialized := api.BoardCacheCounts(svc); got != builds || serialized != builds {
+			t.Fatalf("build/serialize %d/%d want %d", got, serialized, builds)
+		}
+		if eng.LastSeq() != seq {
+			t.Fatal("review-read wrote an event")
+		}
+	}
+	svc = api.NewService()
+	svc.Ready(eng, nil)
+	replaced := get(tag)
+	var board api.Board
+	if replaced.Code != 200 || replaced.Header().Get("ETag") == tag || json.Unmarshal(replaced.Body.Bytes(), &board) != nil || len(board.ReviewReads) != 0 || eng.LastSeq() != seq {
+		t.Fatal("service replacement reused a review-read validator")
 	}
 }

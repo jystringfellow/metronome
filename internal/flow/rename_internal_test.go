@@ -373,6 +373,7 @@ func renameFieldClassification() map[string]string {
 			EventAuth.Issuer EventAuth.Request EventAuth.RunToken EventAuth.Subject
 			PublisherCursor.State{bytes} State.repoRenames{key} State.seen{key} State.teamNoticeState
 			Proposal.Args{bytes}
+			slackAskOwner.postedRef slackAskOwner.fallbackRef
 		`,
 		"authored": `
 			CriteriaChange.Criteria[] CriteriaChange.PreviousCriteria[] CriteriaChange.Reason CriteriaMetadata.CriteriaRevisedReason
@@ -390,6 +391,7 @@ func renameFieldClassification() map[string]string {
 			Slice.Title SliceSpec.Criteria[] SliceSpec.Notes SliceSpec.Title
 			PartialReviewSettings.Command PartialReviewSettings.PRFooter PartialReviewSettings.ReplyFooter ReviewSettings.Command
 			ReviewSettings.PRFooter ReviewSettings.ReplyFooter Run.LastNote
+			slackAskOwner.postedTitle slackAskOwner.fallbackTitle
 		`,
 		"metadata": `
 			AdoptedPR.Author AdoptedPR.Branch Assignment.By Assignment.Issuer
@@ -399,7 +401,7 @@ func renameFieldClassification() map[string]string {
 			DispatcherRef.Origin DispatcherRef.Workstream DispatcherSettings.Idle DispatcherSettings.MaxIdle
 			DispatcherSettings.PRBase DispatcherSettings.Poll DispatcherSettings.Runner DispatcherSettings.Stage
 			DroppedPRObservation.SliceID Flag.AnsweredBy Flag.Ask Flag.ID
-			Flag.Outcome Flag.Owner Flag.resolution Handoff.By
+			Flag.Outcome Flag.Owner Flag.resolution Flag.itemID Handoff.By
 			Handoff.From Handoff.ID Handoff.Items[] Handoff.Previous{key}
 			Handoff.To Handoff.Workstream HeadAttempt.BaseSHA HeadAttempt.HeadSHA
 			HeldThread.ID HeldThread.Path HistoryAsk.AnsweredBy HistoryAsk.ID

@@ -995,7 +995,6 @@ func TestPollTopLevelCommandReleasesHoldAndPrioritizesBrief(t *testing.T) {
 				test.reviews.activity.Threads[0].Outdated = true
 				untrusted := github.Comment{ID: "untrusted", Author: github.Author{Login: "outsider[bot]", Bot: true}, Body: "untrusted reply sentinel", CreatedAt: test.clock.Add(500 * time.Millisecond)}
 				test.reviews.activity.Threads[0].Comments = append(test.reviews.activity.Threads[0].Comments, untrusted)
-				// Newer conversation entries would normally outrank this outdated thread.
 				for i := 0; i < flow.ReviewPageLimit; i++ {
 					comment := test.feedback()
 					comment.ID = fmt.Sprintf("ordinary-%03d", i)
@@ -1008,7 +1007,6 @@ func TestPollTopLevelCommandReleasesHoldAndPrioritizesBrief(t *testing.T) {
 				} else {
 					test.reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: command}}
 				}
-				// Approval must lose to command rework on admission.
 				test.snap.Reviews = []github.Review{{ID: "approval", Author: "rev", State: github.ReviewApproved, CommitSHA: test.snap.HeadSHA, SubmittedAt: test.clock}}
 				out := test.poll("review-command", "ready-for-review", "review-rework")
 				sl := slice(t, test.engine)
@@ -1061,7 +1059,6 @@ func TestPollTopLevelCommandRemainingThreadsAndReplay(t *testing.T) {
 			test.reviews.activity.Conversation = []github.Comment{command}
 			late := test.unansweredThread()
 			late.ID, late.Path = "T2", "later.go"
-			// T2 holds at the equal-time boundary, while the older T1 is covered.
 			late.Comments[0].CreatedAt = command.CreatedAt
 			test.reviews.activity.Threads = append(test.reviews.activity.Threads, late)
 			checkedCaptureReplay := false
@@ -1084,8 +1081,6 @@ func TestPollTopLevelCommandRemainingThreadsAndReplay(t *testing.T) {
 					if err != nil || counted != (actor == "rev") {
 						t.Fatal("unexpected reply trust", counted, err)
 					}
-					// Neither actor is the PR author, viewer, or item owner. Even a counted
-					// reviewer advances the boundary without answering the thread.
 					thread.Comments = append(thread.Comments, reply)
 				}
 				events := []string{}
@@ -1233,8 +1228,6 @@ func TestPollSeenBareTopLevelCommandAfterSubmitDoesNotReleaseHold(t *testing.T) 
 		t.Fatal("bare command should have no separate reply entry", history)
 	}
 	test.submit(run, flow.ReviewReply{Comment: "T1", Addressed: false, Reason: "No change needed"})
-	// The newly observed feedback predates the command, but the bare command has
-	// already been carried through submit without getting a reply entry of its own.
 	thread := test.unansweredThread()
 	thread.ID, thread.Comments[0].ID = "T2", "newly-observed"
 	thread.Comments[0].CreatedAt = command.CreatedAt.Add(-time.Nanosecond)
@@ -1281,8 +1274,6 @@ func TestPollRecordedTopLevelCoverageWithNewerThreadTrigger(t *testing.T) {
 	late.Path = "later.go"
 	test.reviews.activity.Threads = append(test.reviews.activity.Threads, late)
 	test.poll("review-command")
-	// Only the record now supplies top-level coverage. A newer in-thread command
-	// handles the remaining thread and wins trigger selection independently.
 	test.reviews.activity.Conversation = nil
 	for i := 0; i < flow.ReviewPageLimit; i++ {
 		comment := test.feedback()
@@ -1302,21 +1293,64 @@ func TestPollRecordedTopLevelCoverageWithNewerThreadTrigger(t *testing.T) {
 	}
 }
 
-func TestPollPendingTopLevelCommandSurvivesConflictLifecycleFloor(t *testing.T) {
-	test := newCommandPoll(t, true)
-	test.reviews.activity.Threads = []github.Thread{test.unansweredThread()}
-	test.reviews.activity.Conversation = []github.Comment{test.comment("pending", "sam", "")}
-	test.snap.Mergeable = "CONFLICTING"
-	test.poll("review-command", "pr-rework")
-	before := slice(t, test.engine)
-	if len(before.ReviewCommands) != 1 || before.ReviewCommands[0].CreatedAt.After(before.ReworkAt) {
-		t.Fatal(before)
-	}
-	test.clock = test.clock.Add(time.Minute)
-	test.snap.HeadSHA, test.snap.Mergeable = "head-b", "MERGEABLE"
-	test.poll("rework-cleared", "checks", "ready-for-review", "review-rework")
-	if sl := slice(t, test.engine); sl.Status != flow.SliceQueued || sl.ReviewTrigger != "command" || sl.ReworkBy != "sam" || sl.ReviewHold != nil {
-		t.Fatal(sl)
+func TestPollOldRecordedTopLevelCommandKeepsHold(t *testing.T) {
+	for _, kind := range []string{"conversation", "review"} {
+		for _, lifecycle := range []string{"conflict rework", "head cutoff"} {
+			t.Run(kind+"/"+lifecycle, func(t *testing.T) {
+				memory := store.NewMemory()
+				test := newCommandPollWithStore(t, lifecycle == "conflict rework", flow.PartialReviewSettings{}, memory)
+				if lifecycle == "head cutoff" {
+					test.startReviewHold()
+				}
+				test.reviews.activity.Threads = []github.Thread{test.unansweredThread()}
+				command := test.comment("pending", "sam", "")
+				if kind == "conversation" {
+					test.reviews.activity.Conversation = []github.Comment{command}
+				} else {
+					test.reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: command}}
+				}
+				if lifecycle == "conflict rework" {
+					test.snap.Mergeable = "CONFLICTING"
+					test.poll("review-command", "pr-rework")
+				} else {
+					late := test.unansweredThread()
+					late.ID = "T2"
+					late.Comments[0].CreatedAt = command.CreatedAt
+					test.reviews.activity.Threads = append(test.reviews.activity.Threads, late)
+					test.poll("review-command")
+					test.reviews.activity.Threads[1].Resolved = true
+				}
+				if sl := slice(t, test.engine); len(sl.ReviewCommands) != 1 {
+					t.Fatal(sl)
+				}
+				test.reviews.activity.Conversation = nil
+				test.reviews.activity.ReviewBodies = nil
+				test.clock = test.clock.Add(time.Minute)
+				test.snap.HeadSHA, test.snap.Mergeable, test.snap.HeadChecks = "head-b", "MERGEABLE", github.ChecksSuccess
+				if lifecycle == "conflict rework" {
+					test.poll("rework-cleared", "checks")
+				} else {
+					test.poll("pr-opened", "checks")
+					test.poll()
+				}
+				sl := slice(t, test.engine)
+				if sl.Status != flow.SlicePROpen || sl.ReviewHold == nil || sl.ReviewHold.Reason != flow.ReviewThreadsReason || len(sl.ReviewHold.Threads) != 1 || sl.ReviewHold.Threads[0].ID != "T1" || sl.MergeAsk != nil {
+					t.Fatal(sl)
+				}
+				test.engine = assertReviewEntryReplay(test, memory, flow.DefaultReviewSettings())
+				test.poll()
+				fresh := test.comment("fresh", "sam", "")
+				if kind == "conversation" {
+					test.reviews.activity.Conversation = []github.Comment{fresh}
+				} else {
+					test.reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: fresh}}
+				}
+				test.poll("review-command", "ready-for-review", "review-rework")
+				if sl := slice(t, test.engine); sl.Status != flow.SliceQueued || sl.ReviewTrigger != "command" || sl.ReviewHold != nil || sl.MergeAsk != nil {
+					t.Fatal(sl)
+				}
+			})
+		}
 	}
 }
 

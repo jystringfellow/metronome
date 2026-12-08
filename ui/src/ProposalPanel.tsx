@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { PendingAction } from './api';
 import { postAction, requestID, responseMessage } from './session';
 
-export function ProposalPanel({ id, actor, active, updated, refresh, expired }: {
-  id: string; actor?: string; active: boolean; updated?: Date; refresh: () => void; expired: () => void;
+export function ProposalPanel({ id, actor, active, refreshRevision, refresh, expired }: {
+  id: string; actor?: string; active: boolean; refreshRevision: number; refresh: () => void; expired: () => void;
 }) {
   const [proposal, setProposal] = useState<PendingAction>();
   const [loading, setLoading] = useState(true);
@@ -47,7 +47,7 @@ export function ProposalPanel({ id, actor, active, updated, refresh, expired }: 
     }
     void load();
     return () => controller.abort();
-  }, [active, actor, id, path, reload, updated, valid]);
+  }, [active, actor, id, path, reload, refreshRevision, valid]);
 
   const canDecide = active && actor && proposal?.addressee === actor && proposal.status === 'pending' &&
     !proposal.redacted && !!proposal.target && (proposal.kind === 'answer' ? typeof proposal.args?.answer === 'string' :

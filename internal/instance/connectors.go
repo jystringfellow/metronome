@@ -104,6 +104,8 @@ type ResolvedSource struct {
 	TokenEnv      string
 	StateMap      map[string]string
 	TypeStateMaps map[string]map[string]string
+	// SliceLifecycle asks the paired publisher for slice lifecycle records.
+	SliceLifecycle bool
 }
 
 var (
@@ -475,7 +477,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 	case "github":
 		allowed = []string{"repo", "label", "project", "rank_field", "status_field", "owner", "comment_claims"}
 	case "ado":
-		allowed = []string{"project", "query", "wiql", "ready_states", "owner", "take_assigned"}
+		allowed = []string{"project", "query", "wiql", "ready_states", "owner", "take_assigned", "slice_type"}
 	case "http":
 		allowed = []string{"url", "token_env"}
 	case "notion":
@@ -559,6 +561,10 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 				return ResolvedSource{}, fmt.Errorf("ready_states cannot contain empty entries")
 			}
 		}
+		sliceType := params["slice_type"]
+		if sliceType != "" && !slices.Contains(c.SliceTypes, sliceType) {
+			return ResolvedSource{}, fmt.Errorf("slice_type must match one of the connector's slice_types exactly")
+		}
 		if list := params["take_assigned"]; list != "" {
 			for _, person := range strings.Split(list, ",") {
 				if strings.TrimSpace(person) == "" {
@@ -597,6 +603,12 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 					resolved.Publish = append(resolved.Publish, "--map="+name+":"+transition+"="+mapping[transition])
 				}
 			}
+		}
+		// slice_type changes only the publisher flags, never Target or PublishTarget, so changing or
+		// removing it keeps Ready items and the publisher cursor.
+		if sliceType != "" {
+			resolved.Publish = append(resolved.Publish, "--slice-type="+sliceType, "--server-cutover")
+			resolved.SliceLifecycle = true
 		}
 		resolved.Target = fmt.Sprintf("ado %s %s instance=%s", c.Org, project, c.Instance)
 		resolved.PublishTarget = resolved.Target

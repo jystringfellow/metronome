@@ -388,12 +388,8 @@ func (raw rawWorkItem) workItem() (WorkItem, error) {
 		if rel.Rel != "System.LinkTypes.Dependency-Reverse" && rel.Rel != "System.LinkTypes.Hierarchy-Reverse" && rel.Rel != "System.LinkTypes.Hierarchy-Forward" {
 			continue
 		}
-		parsed, err := url.Parse(rel.URL)
-		if err != nil {
-			return WorkItem{}, fmt.Errorf("AB#%d: invalid work item relation URL", raw.ID)
-		}
-		id, err := strconv.Atoi(path.Base(parsed.Path))
-		if err != nil || id <= 0 {
+		id, ok := relationTargetID(rel.URL)
+		if !ok {
 			return WorkItem{}, fmt.Errorf("AB#%d: invalid work item relation URL", raw.ID)
 		}
 		switch rel.Rel {
@@ -406,6 +402,16 @@ func (raw rawWorkItem) workItem() (WorkItem, error) {
 		}
 	}
 	return item, nil
+}
+
+// relationTargetID returns the work item ID at the end of a work item relation URL.
+func relationTargetID(value string) (int, bool) {
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return 0, false
+	}
+	id, err := strconv.Atoi(path.Base(parsed.Path))
+	return id, err == nil && id > 0
 }
 
 func (az AZ) WorkItems(ctx context.Context, org, project string, ids []int) ([]WorkItem, error) {

@@ -29,6 +29,13 @@ type mirrorServer struct {
 	failChildPatch, failChildFetch, rejectBackward bool
 	backwards                                      int
 	queryCandidates                                []int
+	// linkStatus lists the statuses (0 for a failure without one) that successive predecessor link PATCHes
+	// return before any change; lostLink applies the next one and then reports a lost connection.
+	linkStatus  []int
+	lostLink    bool
+	rejectCycle bool
+	relationOps []string
+	expandReads int
 }
 
 func newMirrorServer(t *testing.T) *mirrorServer {
@@ -125,6 +132,9 @@ func (m *mirrorServer) run(_ context.Context, args ...string) ([]byte, error) {
 					if m.items[id] == nil {
 						return nil, newAZExit(1, 404)
 					}
+					if slices.Contains(args, "$expand=relations") {
+						m.expandReads++
+					}
 					return encode(m.items[id])
 				}
 			}
@@ -162,6 +172,9 @@ func (m *mirrorServer) run(_ context.Context, args ...string) ([]byte, error) {
 					}
 				}
 			}
+			if status, ok := m.linkPatch(id, ops); ok {
+				return nil, newAZExit(1, status)
+			}
 			if m.invalid {
 				for _, op := range ops {
 					if op.Path == "/fields/System.State" && op.Value == "Invalid" {
@@ -188,17 +201,85 @@ func (m *mirrorServer) run(_ context.Context, args ...string) ([]byte, error) {
 			}
 			if op.Path == "/relations/-" {
 				item["relations"] = append(item["relations"].([]any), op.Value)
+				if rel, _ := op.Value.(map[string]any); rel["rel"] == dependencyReverse {
+					target, _ := relationTargetID(rel["url"].(string))
+					m.relationOps = append(m.relationOps, fmt.Sprintf("add %d->%d", id, target))
+				}
+			}
+			if index, ok := strings.CutPrefix(op.Path, "/relations/"); ok && op.Op == "remove" {
+				n, _ := strconv.Atoi(index)
+				rels := item["relations"].([]any)
+				rel, _ := rels[n].(map[string]any)
+				target, _ := relationTargetID(rel["url"].(string))
+				m.relationOps = append(m.relationOps, fmt.Sprintf("remove %d->%d at %d", id, target, n))
+				item["relations"] = slices.Delete(slices.Clone(rels), n, n+1)
 			}
 		}
 		item["rev"] = item["rev"].(int) + 1
 		if method == "POST" && m.uncertain {
 			return nil, errors.New("connection lost after POST")
 		}
+		if method == "PATCH" && m.lostLink && slices.ContainsFunc(ops, linkOp) {
+			m.lostLink = false
+			return nil, errors.New("connection lost after PATCH")
+		}
 		return encode(item)
 	}
 	m.t.Fatal(args)
 	return nil, nil
 }
+func linkOp(op patchOp) bool {
+	rel, _ := op.Value.(map[string]any)
+	return op.Op == "remove" && strings.HasPrefix(op.Path, "/relations/") || rel["rel"] == dependencyReverse
+}
+
+// linkPatch fails a predecessor link PATCH as configured, before any change: from linkStatus, with 400 for an
+// out-of-range removal, or with 400 for a cycle when rejectCycle is set.
+func (m *mirrorServer) linkPatch(id int, ops []patchOp) (int, bool) {
+	if !slices.ContainsFunc(ops, linkOp) {
+		return 0, false
+	}
+	if len(m.linkStatus) > 0 {
+		status := m.linkStatus[0]
+		m.linkStatus = m.linkStatus[1:]
+		return status, true
+	}
+	for _, op := range ops {
+		if index, ok := strings.CutPrefix(op.Path, "/relations/"); ok && op.Op == "remove" {
+			if n, err := strconv.Atoi(index); err != nil || n < 0 || n >= len(m.items[id]["relations"].([]any)) {
+				return 400, true
+			}
+		}
+		rel, _ := op.Value.(map[string]any)
+		if m.rejectCycle && rel["rel"] == dependencyReverse {
+			target, _ := relationTargetID(rel["url"].(string))
+			if slices.Contains(m.predecessorsOf(target), id) {
+				return 400, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// predecessorsOf lists the Dependency-Reverse targets of item id in relation order.
+func (m *mirrorServer) predecessorsOf(id int) []int {
+	var ids []int
+	item := m.items[id]
+	if item == nil {
+		return nil
+	}
+	for _, raw := range item["relations"].([]any) {
+		data, _ := json.Marshal(raw)
+		var rel struct{ Rel, URL string }
+		_ = json.Unmarshal(data, &rel)
+		if rel.Rel == dependencyReverse {
+			target, _ := relationTargetID(rel.URL)
+			ids = append(ids, target)
+		}
+	}
+	return ids
+}
+
 func mirrorOptions(t *testing.T) PublishOptions {
 	o := publishOptions(t, `{"items":{}}`)
 	o.SliceType = "Task"

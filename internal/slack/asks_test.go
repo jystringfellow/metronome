@@ -152,13 +152,17 @@ func newAskFixture(t *testing.T) *askFixture {
 }
 
 func newAskFixtureWithStore(t *testing.T, storage flow.Store) *askFixture {
+	return newAskFixtureWithRef(t, storage, "ACME-1")
+}
+
+func newAskFixtureWithRef(t *testing.T, storage flow.Store, ref string) *askFixture {
 	t.Helper()
 	fake := &askSlack{}
 	fixture := &askFixture{test: t, st: &askTestStore{Store: storage}, fake: fake, sender: NewAskSender(fake.client()), now: time.Now(),
 		cfg: instance.Config{BoardURL: "https://board.example.com/nested%20path/", Slack: &instance.Slack{EmailDomains: []string{"example.com"}},
 			Auth: &instance.Auth{ActorClaim: "email", RequireEmailVerified: true}}}
 	fixture.restart()
-	fixture.must(fixture.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat@example.com"}}))
+	fixture.must(fixture.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: ref, Title: "Export", Owner: "pat@example.com"}}))
 	return fixture
 }
 
@@ -268,7 +272,7 @@ func TestSlackAskSenderMoveToNoOwner(t *testing.T) {
 	if counts.Posted != 0 || counts.Updated != 1 || len(counts.Skipped) != 1 || counts.Skipped["no_owner"] != 1 || len(f.fake.writes) != 2 {
 		t.Fatalf("unexpected unassignment delivery: %+v %v", counts, f.fake.writes)
 	}
-	if edit, post := f.fake.writes[1], f.fake.writes[0]; !strings.HasSuffix(edit.text, "No longer assigned.") || edit.channel != post.channel || edit.ts != post.ts {
+	if edit, post := f.fake.writes[1], f.fake.writes[0]; !strings.HasPrefix(edit.text, "No longer assigned.\nMetronome:") || edit.channel != post.channel || edit.ts != post.ts {
 		t.Fatalf("old message was not edited for unassignment: %+v", edit)
 	}
 }
@@ -521,8 +525,8 @@ func TestSlackAskBacklogKeepsAcknowledgementsAtPhaseBoundary(t *testing.T) {
 
 func TestSlackAskCloseResolutionAndWorkspace(t *testing.T) {
 	for _, test := range []struct{ name, resolution, want string }{
-		{"closed", "closed_without_answer", "Closed without answer by operator"},
-		{"legacy", "", "Resolved by operator"},
+		{"closed", "closed_without_answer", "Closed without answer by operator."},
+		{"legacy", "", "Resolved by operator."},
 		{"timeout", "", "Timed out."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -547,7 +551,7 @@ func TestSlackAskCloseResolutionAndWorkspace(t *testing.T) {
 			}
 			f.fake.team = "T123"
 			f.deliver()
-			if len(f.fake.writes) != 2 || !strings.Contains(f.fake.writes[1].text, test.want) || strings.Contains(f.fake.writes[1].text, "never include answer text") {
+			if len(f.fake.writes) != 2 || !strings.HasPrefix(f.fake.writes[1].text, test.want+"\nMetronome:") || strings.Contains(f.fake.writes[1].text, "never include answer text") {
 				t.Fatalf("unexpected resolution edit: %v", f.fake.writes)
 			}
 		})
@@ -578,7 +582,7 @@ func TestSlackAskParkEditsSentSpanAndDoesNotPostExpiredAsk(t *testing.T) {
 		t.Fatalf("expected one park edit and no expired ask post: %+v", counts)
 	}
 	post, edit := f.fake.writes[0], f.fake.writes[1]
-	if edit.method != "chat.update" || edit.channel != post.channel || edit.ts != post.ts || edit.text != "Metronome ask F1: Closed without answer by metronome." {
+	if edit.method != "chat.update" || edit.channel != post.channel || edit.ts != post.ts || !strings.HasPrefix(edit.text, "Closed without answer by metronome.\nMetronome:") {
 		t.Fatalf("wrong park edit: %+v", edit)
 	}
 }
@@ -588,6 +592,61 @@ func TestSlackAskItemLinkEscapesPathSegment(t *testing.T) {
 	text := askMessage(board, flow.SlackAsk{Op: flow.SlackAskPost, ItemID: "I /?", Ask: flow.AskAnswer})
 	if !strings.Contains(text, "<https://board.example.com/a%2Fb/items/I%20%2F%3F|") {
 		t.Fatal(text)
+	}
+}
+
+func TestStandardAskEditEscapingAndFallback(t *testing.T) {
+	board, _ := url.Parse("https://board.example.com/a%2Fb/?query=<x>|&next=2")
+	for _, op := range []string{flow.SlackAskMove, flow.SlackAskClose} {
+		ask := flow.SlackAsk{SlackAskSpan: flow.SlackAskSpan{FlagID: "F1"}, Op: op, ItemID: "I /?<>|&", Ref: "A&", Title: "<title>", Ask: flow.AskAnswer, Question: strings.Repeat("界", askPreviewSize+1), NextOwner: "sam", Resolution: "Answered", Resolver: "pat"}
+		status := "Moved to sam."
+		if op == flow.SlackAskClose {
+			status = "Answered by pat."
+		}
+		want := status + "\nMetronome: A&amp; — &lt;title&gt; (item-level, answer ask F1)\n" + strings.Repeat("界", askPreviewSize-1) + "…\n<https://board.example.com/a%2Fb/items/I%20%2F%3F%3C%3E%7C&amp;?query=%3Cx%3E%7C&amp;next=2|Open on the board>"
+		if got := askMessage(board, ask); got != want {
+			t.Fatalf("got %q\nwant %q", got, want)
+		}
+		ask.ItemID = ""
+		if got := askMessage(board, ask); got != "Metronome ask F1: "+status {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestSlackAskPostedHeaderSurvivesLateReceipt(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprint(pending), func(t *testing.T) {
+			f := newAskFixtureWithRef(t, store.NewMemory(), "acme/app#1")
+			flag := f.raise("")
+			span := f.eng.SlackAsks()[0].SlackAskSpan
+			f.fake.hook = func(method string) {
+				if method != "chat.postMessage" {
+					return
+				}
+				f.fake.hook = nil
+				f.must(f.eng.RenameRepo(t.Context(), "operator", "", "acme/app", "acme/new"))
+				f.must(f.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: "acme/new#1", Title: "Updated", Owner: "pat@example.com"}}))
+				f.st.fail = pending
+			}
+			f.deliver()
+			f.st.fail = false
+			f.deliver()
+			f.restart()
+			receipt, ok := f.eng.SlackAskReceipt(flag, span.OwnedSeq)
+			if !ok || receipt.PostedRef == nil || *receipt.PostedRef != "acme/app#1" || receipt.PostedTitle == nil || *receipt.PostedTitle != "Export" {
+				t.Fatal(receipt)
+			}
+			f.must(f.eng.ResolveFlag(t.Context(), "pat@example.com", "", flag, "private answer"))
+			f.deliver()
+			if len(f.fake.writes) != 2 {
+				t.Fatal(f.fake.writes)
+			}
+			edit := f.fake.writes[1].text
+			if !strings.HasPrefix(edit, "Answered by pat@example.com.\nMetronome: acme/app#1 — Export") || !strings.Contains(edit, "Tell me\n<") || strings.Contains(edit, "Updated") || strings.Contains(edit, "acme/new") || strings.Contains(edit, "private answer") || strings.Contains(edit, "metronome answer") {
+				t.Fatal(edit)
+			}
+		})
 	}
 }
 

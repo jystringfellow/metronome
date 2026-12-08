@@ -37,8 +37,6 @@ func ReviewSettled(settings flow.ReviewSettings, sl flow.Slice, owner string, sn
 	return reviewSettled(settings, sl, owner, snap, read, canWrite, false)
 }
 
-// ReviewEntrySettled allows pending top-level command rework to answer older threads.
-// Merge readiness must continue to use ReviewSettled.
 func ReviewEntrySettled(settings flow.ReviewSettings, sl flow.Slice, owner string, snap *Snapshot, read *ActivityRead, canWrite func(string) (bool, error)) (HumanReviewResult, error) {
 	return reviewSettled(settings, sl, owner, snap, read, canWrite, true)
 }
@@ -130,8 +128,6 @@ func unansweredOpener(thread Thread, settings flow.ReviewSettings, sl flow.Slice
 		return author.Person && !author.Bot && login != "" && login != "ghost" &&
 			!strings.HasSuffix(login, "[bot]") && strings.EqualFold(login, owner)
 	}
-	// Missing times cannot establish the opener or whether a later reply answers it.
-	// Validate before ordering or trust checks so an untrusted reply cannot hide it.
 	for _, comment := range thread.Comments {
 		if comment.CreatedAt.IsZero() {
 			return nil, errThreadTimestamp
@@ -217,6 +213,10 @@ func latestTopLevelFixCommand(settings flow.ReviewSettings, sl flow.Slice, snap 
 	if settings.Command == "" {
 		return time.Time{}, nil
 	}
+	floor := sl.ReworkAt
+	if sl.MatchesPR(snap.Repo, snap.Number) {
+		_, floor, _ = reviewTriggerFloor(sl)
+	}
 	var latest time.Time
 	excluded := map[string]bool{}
 	for _, command := range sl.ReviewCommands {
@@ -228,16 +228,12 @@ func latestTopLevelFixCommand(settings flow.ReviewSettings, sl flow.Slice, snap 
 			excluded[command.EntryID] = true
 			continue
 		}
-		// Capture established eligibility. Pending records survive later lifecycle floors.
 		if (command.Kind == "conversation" || command.Kind == "review") &&
 			!slices.Contains(sl.ReviewHandled, command.CommandID) && !slices.Contains(sl.ReviewHandled, command.EntryID) &&
-			!reviewAlreadyActedOn(sl, command.CommandID) && command.CreatedAt.After(latest) {
+			!reviewAlreadyActedOn(sl, command.CommandID) &&
+			command.CreatedAt.After(sl.ReworkAt) && command.CreatedAt.After(floor) && command.CreatedAt.After(latest) {
 			latest = command.CreatedAt
 		}
-	}
-	floor := sl.ReworkAt
-	if sl.MatchesPR(snap.Repo, snap.Number) {
-		_, floor, _ = reviewTriggerFloor(sl)
 	}
 	consider := func(comment Comment) error {
 		matched, _ := commandBody(comment.Body, settings.Command)

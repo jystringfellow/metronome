@@ -743,3 +743,48 @@ func TestCoveredThreadsPriorityAndMixedCommandOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandTriggersSkipConsumedCommands(t *testing.T) {
+	for _, kind := range []string{"thread", "conversation", "review"} {
+		for _, recorded := range []bool{false, true} {
+			for _, state := range []string{"eligible", "seen", "handled", "acted on"} {
+				t.Run(fmt.Sprintf("%s/recorded=%t/%s", kind, recorded, state), func(t *testing.T) {
+					_, sl, snap := commandGapFixture()
+					sl.PR.Repo, sl.PR.Number = snap.Repo, snap.Number
+					command := gapFixtureComment("fix", "/metronome fix", sl.PR.HeadSeenAt.Add(time.Minute))
+					activity := &Activity{Visibility: "PRIVATE"}
+					if recorded {
+						sl.ReviewCommands = []flow.RecordedCommand{{HistoryCommand: flow.HistoryCommand{CommandID: command.ID, EntryID: command.ID, Kind: kind, CreatedAt: command.CreatedAt}, Repo: snap.Repo, Number: snap.Number}}
+					} else {
+						switch kind {
+						case "thread":
+							activity.Threads = []Thread{{ID: "T1", Comments: []Comment{command}}}
+						case "conversation":
+							activity.Conversation = []Comment{command}
+						case "review":
+							activity.ReviewBodies = []ReviewBody{{Comment: command}}
+						}
+					}
+					switch state {
+					case "seen":
+						sl.CommandTracking = &flow.CommandTracking{Seen: []string{command.ID}}
+					case "handled":
+						sl.ReviewHandled = []string{command.ID}
+					case "acted on":
+						sl.ReviewRequestIDs = []string{"github:I1.1:acme/app#7:review:fix/1"}
+					}
+					settings := flow.DefaultReviewSettings()
+					settings.QuietSeconds = 0
+					action, _, skipped, err := ReviewTrigger(sl, settings, activity, snap, command.CreatedAt, nil)
+					want := state == "eligible" || (recorded && state == "seen")
+					if err != nil || (action != nil) != want || len(skipped) != 0 {
+						t.Fatal(action, skipped, err)
+					}
+					if action != nil && action.Request.Trigger != "command" {
+						t.Fatal(action)
+					}
+				})
+			}
+		}
+	}
+}
