@@ -62,7 +62,7 @@ func TestPostgresStandbyGate(t *testing.T) {
 			case <-time.After(time.Millisecond):
 			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES (3)`); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES (4)`); err != nil {
 			t.Fatal(err)
 		}
 		if err := incumbent.Release(); err != nil {
@@ -72,7 +72,7 @@ func TestPostgresStandbyGate(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = <-done
-		if err == nil || !strings.Contains(err.Error(), "version 3") || StandbyAttempts() != before {
+		if err == nil || !strings.Contains(err.Error(), "version 4") || StandbyAttempts() != before {
 			t.Fatalf("gated version change: %v", err)
 		}
 	})
@@ -211,9 +211,10 @@ func TestPostgresStandbyCheck(t *testing.T) {
 		{name: "foreign", setup: `CREATE TABLE events (seq bigint)`, reject: true},
 		{name: "empty version", setup: metadata, reject: true},
 		{name: "v1", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (1)`, reject: true},
-		{name: "v3", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (3)`, reject: true},
-		{name: "missing events", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (2)`, reject: true},
-		{name: "v2"},
+		{name: "v4", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (4)`, reject: true},
+		{name: "missing events", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (3)`, reject: true},
+		{name: "v2", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (2)`, reject: true},
+		{name: "v3"},
 		{name: "unknown type", reject: true},
 		{name: "later schema"},
 	} {
@@ -222,7 +223,7 @@ func TestPostgresStandbyCheck(t *testing.T) {
 			if tc.name == "no current schema" {
 				url = withoutCurrentSchema(t, url)
 			}
-			if tc.name == "v2" || tc.name == "unknown type" {
+			if tc.name == "v3" || tc.name == "unknown type" {
 				writer := testPostgres(t, url)
 				if tc.name == "unknown type" {
 					if _, err := writer.Append(t.Context(), []flow.Event{sampleEvent("unknown")}); err != nil {
@@ -258,7 +259,7 @@ func TestPostgresStandbyCheck(t *testing.T) {
 			if !tc.reject {
 				admin := adminConnection(t, url)
 				var count int
-				if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('events','metronome_schema')`).Scan(&count); err != nil || count != 2 {
+				if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('events','metronome_schema','skill_blobs','skill_verified_pins')`).Scan(&count); err != nil || count != 4 {
 					t.Fatal(fmt.Sprintf("target tables: %d, %v", count, err))
 				}
 			}
@@ -374,4 +375,34 @@ func withoutCurrentSchema(t *testing.T, dsn string) string {
 	query.Set("search_path", query.Get("search_path")+"_absent")
 	parsed.RawQuery = query.Encode()
 	return parsed.String()
+}
+
+func TestPostgresStandbySkillRelations(t *testing.T) {
+	for _, change := range []string{
+		`DROP TABLE skill_verified_pins`,
+		`DROP TABLE skill_verified_pins; DROP TABLE skill_blobs`,
+		`ALTER TABLE skill_blobs ALTER COLUMN size TYPE integer`,
+		`ALTER TABLE skill_verified_pins ALTER COLUMN verified_at DROP NOT NULL`,
+	} {
+		t.Run(change, func(t *testing.T) {
+			url := pgtest.URL(t)
+			s := testPostgres(t, url)
+			s.Close()
+			admin := adminConnection(t, url)
+			if _, err := admin.Exec(t.Context(), change); err != nil {
+				t.Fatal(err)
+			}
+			before := StandbyAttempts()
+			other, err := OpenPostgresStandby(t.Context(), url, true, nil, nil)
+			if other != nil {
+				other.Close()
+			}
+			if err == nil || StandbyAttempts() != before {
+				t.Fatalf("malformed skill relations accepted: %v", err)
+			}
+			if change == `DROP TABLE skill_verified_pins; DROP TABLE skill_blobs` && err.Error() != "standby: missing skill_blobs table" {
+				t.Fatalf("skill relations were not checked in lock order: %v", err)
+			}
+		})
+	}
 }

@@ -214,7 +214,7 @@ func TestPostgresFenceOnSchemaVersionChange(t *testing.T) {
 	}{
 		{"missing-table", `ALTER TABLE metronome_schema RENAME TO old_version`, `ALTER TABLE old_version RENAME TO metronome_schema`},
 		{"missing-column", `ALTER TABLE metronome_schema RENAME COLUMN version TO old_version`, `ALTER TABLE metronome_schema RENAME COLUMN old_version TO version`},
-		{"missing-version", `DELETE FROM metronome_schema`, `INSERT INTO metronome_schema(version) VALUES (2)`},
+		{"missing-version", `DELETE FROM metronome_schema`, `INSERT INTO metronome_schema(version) VALUES (3)`},
 		{"newer-version", `INSERT INTO metronome_schema(version) VALUES (99)`, `DELETE FROM metronome_schema WHERE version=99`},
 	} {
 		t.Run(change.name, func(t *testing.T) {

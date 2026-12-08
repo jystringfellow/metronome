@@ -24,10 +24,11 @@ var (
 	ErrReleased           = errors.New("PostgreSQL writer lock released")
 )
 
-const postgresVersion = 2
+const postgresVersion = 3
 
 type Postgres struct {
 	mu             sync.Mutex
+	skillLimits    SkillLimits
 	config         *pgx.ConnConfig
 	conn           *pgx.Conn
 	schema         string
@@ -203,6 +204,9 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	if !initial && version != postgresVersion {
 		return ErrFenced
 	}
+	if version < 0 {
+		return errors.New("unsupported negative PostgreSQL schema version")
+	}
 	if version > postgresVersion {
 		return fmt.Errorf("schema version %d is newer than this metronome supports (%d); upgrade metronome", version, postgresVersion)
 	}
@@ -213,7 +217,10 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	if err != nil {
 		return err
 	}
-	if exists && version != 1 {
+	if !exists && (version == 1 || version == 2) {
+		return errors.New("PostgreSQL schema version requires an existing events table")
+	}
+	if exists && version != 1 && version != 2 {
 		return errors.New("PostgreSQL schema has an events table metronome did not create")
 	}
 	if !hasVersionTable {
@@ -225,10 +232,13 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 		if _, err := tx.Exec(ctx, `ALTER TABLE events ADD COLUMN auth text NOT NULL DEFAULT ''`); err != nil {
 			return postgresError("upgrade event table", err)
 		}
-	} else {
+	} else if version == 0 {
 		if _, err := tx.Exec(ctx, `CREATE TABLE events (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '')`); err != nil {
 			return postgresError("create event table", err)
 		}
+	}
+	if _, err := tx.Exec(ctx, postgresSkillsDDL); err != nil {
+		return postgresError("create skill tables", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES ($1)`, postgresVersion); err != nil {
 		return postgresError("record schema version", err)

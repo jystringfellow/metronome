@@ -2160,6 +2160,107 @@ The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.p
 mixed env and file secret settings but does not inspect external injection, referenced contents or sidecars.
 Upgrade to a supporting image before enabling it, accounting for `image.digest` overriding `image.tag`.
 
+### 9.1 Pinned skill ingestion and storage foundation (I155.1)
+
+`internal/skill` supplies ingestion, verification and unpacking; registry/configuration,
+claim hydration, API delivery, runner exports and sandbox binding are later slices. Script
+classification never supplies a sandbox or proves an operator's sandbox assertion.
+
+The canonical digest is `sha256:` followed by lowercase hex. Sort entries by raw UTF-8 path
+bytes, relative to the selected subtree. For each entry hash, in order: uint64 big-endian
+record length, uint64 big-endian path byte length, path bytes, uint32 big-endian Git mode,
+uint64 big-endian content byte length, then exactly those content bytes. Record length
+excludes its own eight bytes and includes all subsequent fields (20 + path length + content
+length). Modes are exactly `100644`, `100755` or `120000` (octal); symlink content is its
+literal target. Directories and tar/gzip metadata are not entries. Check arithmetic overflow.
+
+Tree paths must be nonempty slash-separated relative UTF-8, without NUL, backslash, colon,
+empty, dot or parent components, leading slash, or components ending in a dot or space. Cap path bytes at 4,096 and component bytes at 255.
+Reject duplicates, file/symlink parents, and collisions after Unicode NFC normalization and
+Unicode case folding, including component-prefix collisions. Preserve accepted spelling for
+hashing. Accept only regular files and in-tree symlinks; validate relative targets through
+intermediate symlinks (including case/Unicode aliases) and refuse escapes, ambiguous dot/space-suffixed target components, absolute/drive/UNC targets, cycles and chains requiring more than 40 link resolutions. Gitlinks
+(submodules), escaping links and Git LFS v1 pointer blobs have distinct refusal errors.
+
+Classify a tree as script-bearing if any entry has executable bits, a `scripts/` component,
+a shebang at byte zero (optionally following a UTF-8 BOM), ELF, PE (`MZ`) or Mach-O magic
+(including fat, 64-bit and byte-swapped forms), a Makefile/GNUmakefile or package.json, or
+an extension in this case-insensitive set:
+
+`.py .pyw .pyc .sh .bash .zsh .fish .js .jsx .mjs .cjs .ts .tsx .rb .ps1 .psm1 .psd1
+.bat .cmd .com .jar .class .exe .dll .so .dylib .wasm .pl .pm .php .lua .r .vbs .vbe
+.wsf .msi .scr .app .deb .rpm .bin`.
+
+Also flag `.claude.json`, `.codex.toml`, `opencode.json`, `.mcp.json`, `mcp.json`, `mcp.yaml`, `mcp.yml`, and hook/MCP/settings/config
+paths under `.claude/`, `.codex/`, `.gemini/`, `.cursor/`, `.vscode/`, `.github/hooks/`,
+`.agent/`, `.agents/`, `.kiro/`, `.continue/`, `.roo/` or `.opencode/`, including nested occurrences. Link paths are inspected and the
+reachable regular content is inspected independently. Nothing is executed.
+
+Guidance is warning-only: SKILL.md body over 500 lines or 5,000 estimated tokens, front-matter
+name over 64 Unicode characters, or description over 1,024 Unicode characters. The offline
+token estimate is ceil(body bytes / 4). A final newline terminates a line without adding an
+empty line; a nonempty unterminated last line counts. Front matter starts with `---` on the
+first line and ends at the next standalone `---` line (LF/CRLF and an unterminated final delimiter are accepted); only the following body contributes
+to line/token guidance. Invalid or absent YAML metadata supplies no name/description guidance.
+These checks do not truncate or refuse valid content.
+
+Fetch accepts an explicit HTTPS URL, or credential-free HTTP/file URL, a full 40-character
+commit SHA and a subtree (empty or `.` selects the root). Reject userinfo, control characters,
+query/fragment, opaque/helper URLs and all other schemes before starting Git. `token_env`
+is refused for HTTP/file even when unset. Fetch uses a private bare repository without checkout,
+submodules or filters. Configuration is exclusively `GIT_CONFIG_COUNT/KEY_n/VALUE_n`:
+`http.followRedirects=false`, `protocol.allow=never`, only the validated
+`protocol.<scheme>.allow=always`, empty `credential.helper`, disabled hooks and, when needed,
+`http.<exact-source-url>.extraheader`. Credentials appear only in that scoped config value;
+they never enter argv, URLs or reported Git diagnostics. System/global Git configuration is
+ignored and the minimal child environment excludes inherited Git injection, tracing, askpass,
+SSH/proxy commands and the source-token variable. Fetch has a two-minute default timeout,
+honors caller cancellation, and terminates transport helpers on cancellation.
+
+Inspect `git ls-tree -r -l -z` sizes, types, modes and entry count before reading any blob.
+Stream exact-length `git cat-file --batch` blobs into private spools. Default compressed
+`skill_max_bytes` is 25 MiB; its configured value must be positive. The expanded payload cap
+is four times the compressed cap (100 MiB at the default), with 10,000 entries by default.
+Enforce all caps before/during streaming and on archive close, with no successful partial
+archive or storage. Refusals report observed size/count, limit and up to five largest files.
+When compression exceeds its cap, stop retaining output but finish counting bounded input,
+including tar/gzip trailers, to report the full compressed size.
+
+Store deterministic sorted tar.gz: zero timestamps, uid/gid and user/group names, stable
+gzip fields, regular modes 0644/0755 and symlink mode 0777. `archive_sha256` separately hashes
+the compressed bytes using `sha256:hex`. The validating unpacker enforces compressed,
+expanded payload and entry caps; framing/extended-header expansion also has a hard budget
+of expanded payload cap + 16 KiB per allowed entry + 1 KiB. Validate effective PAX/GNU names,
+complete content lengths, gzip checksum/end, no trailing/multistream data and the canonical
+digest. Refuse hardlinks, directories, devices, FIFOs, special entries, unsafe modes and all
+path/collision/link refusals above. Spool entries privately, create regular files before links
+through a rooted filesystem, refuse symlinked destination parents, and publish a new folder
+only after verification. A failed unpack never publishes a partial folder. Read-only runner
+delivery remains for the delivery slice.
+
+`SkillStorage` is independent of the event-log interface. Memory, SQLite and PostgreSQL store
+`skill_blobs(digest, archive, archive_sha256, size, script_bearing, created_at)` by digest and
+`skill_verified_pins(source_url, path, commit_sha, digest, verified_at)` by the exact four-part
+pin tuple. Timestamps are RFC3339Nano text; archives are BLOB/bytea. Verify incoming blobs
+and all blob reads against archive hash, size, canonical digest and script classification.
+A valid existing blob deduplicates without changing its timestamp/bytes; a corrupt existing
+blob is atomically replaced by valid input. Invalid input never replaces a good row. Pins
+require a verified stored blob; repeated tuples preserve their first timestamp. Memory returns
+defensive copies. Store handles accept explicit verification limits; defaults match ingestion. Reopen and migration callers must use the same configured limits for larger skills. These writes allocate no event sequence. PostgreSQL methods hold the
+shared-connection mutex and check the writer fence/sequence before all skill reads and writes.
+
+PostgreSQL schema v3 adds both tables, with atomic upgrades from empty v0, v1 and v2 under
+the writer/schema gates. **Schema v3 blocks rolling back to v2 binaries**, even before any
+skill is registered. Back up before upgrading; rollback requires restoring a compatible
+pre-upgrade backup with all writers stopped. Standby creates an empty v3 schema but refuses
+existing v2 schemas; it validates and locks both skill relations alongside events/version.
+SQLite adds the tables without an event-schema/version change. `CopySQLite` detects the
+optional tables independently on its read-only source (including legacy databases), copies
+and verifies exact rows even for an already-copied event prefix or complete log, preserves
+unrelated destination rows, and refuses same-key conflicts without overwriting durable state.
+The auxiliary copy is transactional, checks source snapshots/fingerprints for change and is
+safe to retry after interruption; it never uses corrupt-row repair to resolve a copy conflict.
+
 ## 10. Local connector and tool adapters
 
 `metronome workstream collaborators list|add|remove WS [ACTOR]` manages collaborator records;

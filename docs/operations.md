@@ -274,9 +274,13 @@ same-UID threat model or mount credentials as files where supported. Standalone 
 
 ## PostgreSQL
 
-This version upgrades PostgreSQL event schemas from v1 to v2 under the writer lock. The new column
-stores optional authenticated attribution; existing events are unchanged. The upgrade is one-way:
-older Metronome binaries refuse a v2 database. Take a backup before upgrading if you need to roll back.
+This version upgrades PostgreSQL schemas from empty v0, v1 or v2 to **v3** under the writer
+and schema locks. It preserves events/authentication and adds content-addressed `skill_blobs`
+and exact-tuple `skill_verified_pins`. **Schema v3 blocks rollback to v2 binaries**, even if
+no skills have been stored. Take a backup before upgrading. To roll back, stop all writers and
+restore a compatible pre-upgrade backup before starting the older binary; later writes are lost.
+Standby validates both skill tables and refuses an existing v2 schema; upgrade the active writer
+through ordinary startup before using a v3 standby against that database.
 
 Set `METRONOME_DB` to the connection URL using your secret store, and start Metronome with:
 
@@ -288,7 +292,7 @@ Using `--db-env` keeps the URL out of process arguments; Metronome does not prin
 credentials. Give the instance its own database or an existing dedicated schema (set `search_path` in the URL).
 Use a `postgres://` or `postgresql://` URL; keyword/value connection strings and malformed URL schemes
 are rejected rather than interpreted as file paths.
-The database role needs schema USAGE/CREATE and table SELECT/INSERT rights in that schema.
+The database role needs schema USAGE/CREATE and table SELECT/INSERT/UPDATE rights in that schema.
 Standby holder/marker checks work with those schema-only rights; no monitoring role is required. Use a direct or
 session-preserving connection, not transaction pooling. Schema setup is automatic and versioned. Configure
 TLS according to your database provider, for example with `sslmode=verify-full`.
@@ -349,7 +353,7 @@ It tests two successive handoffs, routing failure controls, acknowledged-write d
 SIGKILL and cold replay. By default its restart uses the same binary: this is same-format restart
 evidence, not historical version rollback evidence. Set `METRONOME_TEST_ROLLBACK_BINARY` to an
 absolute path to a designated earlier compatible handoff-capable executable to exercise that
-version with the unchanged config and resulting v2 log; it is never downloaded by the test.
+version with the unchanged config and resulting v3 database; it is never downloaded by the test.
 
 For an actual version rollback, retain the previous image digest and config, verify that both
 versions implement this marker/gate protocol and accept the stored schema and event types, then
@@ -934,3 +938,26 @@ and configuration. This loses tracker events recorded after the backup. Reconcil
 repository, App installation, configuration and runner remotes separately. Do not delete the
 rename event or start an older binary against the renamed log; another rename cannot restore
 old-binary compatibility.
+
+## Skill blob integrity and migration
+
+The I155.1 foundation stores verified deterministic tar.gz skills in the same database as the
+event log. Registry and runner delivery commands arrive in later slices. See
+[SPEC section 9.1](../SPEC.md#91-pinned-skill-ingestion-and-storage-foundation-i1551) for the
+canonical digest, tree rules, script detection and limits. Script detection does not provide a sandbox.
+
+Back up both `skill_blobs` and `skill_verified_pins` along with events and schema metadata.
+Blob reads reverify compressed hash, size, canonical digest and script status; corrupt data fails
+closed. Supplying a valid blob with the same digest repairs a corrupt row atomically, while valid
+rows deduplicate and keep their timestamps. The role therefore needs UPDATE as well as SELECT/INSERT.
+Do not hand-edit blob bytes or script flags to bypass verification.
+
+`migrate-store` reads SQLite without modifying it and independently detects the two optional
+skill tables. Legacy sources with neither table remain supported. It copies and verifies exact
+archive bytes, hashes, sizes, script flags and timestamps and refuses conflicting destination
+rows. Stop every SQLite writer for the copy; source changes prevent a successful result.
+Retry the same command after an interruption: both auxiliary tables are copied even when the
+matching event prefix or the full event log was copied already. Extra durable destination rows
+are retained. A conflict is never silently repaired or overwritten by migration; investigate it
+before retrying against a verified source and destination. Successful event/replay verification
+alone is insufficient to report a successful migration.

@@ -74,6 +74,7 @@ func CopySQLite(ctx context.Context, src string, dst *Postgres) (CopyResult, err
 		return CopyResult{}, err
 	}
 	defer source.Close()
+	source.skillLimits = dst.skillLimits
 	if _, err := flow.NewEngine(ctx, flow.DefaultConfig(), replayLog(events), nil); err != nil {
 		return CopyResult{}, fmt.Errorf("replay source: %w", err)
 	}
@@ -92,6 +93,10 @@ func CopySQLite(ctx context.Context, src string, dst *Postgres) (CopyResult, err
 	}
 	if !prefix {
 		return CopyResult{}, fmt.Errorf("destination already holds %d events that do not match %s; use an empty database", len(loaded), src)
+	}
+	skillsFingerprint, err := copySQLiteSkills(ctx, source, dst)
+	if err != nil {
+		return CopyResult{}, err
 	}
 	dst.mu.Lock()
 	if err = dst.checkSequence(ctx); err == nil {
@@ -126,6 +131,13 @@ func CopySQLite(ctx context.Context, src string, dst *Postgres) (CopyResult, err
 	}
 	if lastSeq != int64(len(events)) {
 		return CopyResult{}, fmt.Errorf("%s gained events during the copy; stop every writer on %s and run migrate-store again", src, src)
+	}
+	currentSkills, err := walkSQLiteSkills(ctx, source, func(SkillBlob) error { return nil }, func(SkillVerifiedPin) error { return nil })
+	if err != nil {
+		return CopyResult{}, err
+	}
+	if skillsFingerprint != currentSkills {
+		return CopyResult{}, errors.New("source skill tables changed during copy; stop every writer and retry")
 	}
 	return CopyResult{Copied: int64(len(events) - len(loaded)), Events: int64(len(events)), LastSeq: lastSeq}, nil
 }
