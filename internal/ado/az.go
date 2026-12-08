@@ -88,7 +88,7 @@ func (b *azStderr) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+([45][0-9]{2}|bad request|unauthorized|forbidden|not found|proxy authentication required|toomanyrequests|too many requests)\b|\b([45][0-9]{2})\s*\((?:bad request|unauthorized|forbidden|not found|proxy authentication required|too many requests|internal server error|service unavailable)\)`)
+var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+([45][0-9]{2}|bad request|unauthorized|forbidden|not found|proxy authentication required|conflict|precondition failed|preconditionfailed|toomanyrequests|too many requests)\b|\b([45][0-9]{2})\s*\((?:bad request|unauthorized|forbidden|not found|proxy authentication required|conflict|precondition failed|preconditionfailed|too many requests|internal server error|service unavailable)\)|\(([45][0-9]{2})\)\s*(?:bad request|unauthorized|forbidden|not found|conflict|precondition failed|preconditionfailed|too many requests)\b`)
 
 func classifyAZStatus(data []byte) int {
 	status := 0
@@ -112,6 +112,10 @@ func classifyAZStatus(data []byte) int {
 				code = 401
 			case "forbidden":
 				code = 403
+			case "conflict":
+				code = 409
+			case "precondition failed", "preconditionfailed":
+				code = 412
 			case "not found":
 				code = 404
 			case "proxy authentication required":

@@ -140,6 +140,41 @@ func TestPatchPreservesOmittedRelations(t *testing.T) {
 }
 
 func TestAZExitStatusRedaction(t *testing.T) {
+	for _, tc := range []struct {
+		diagnostic string
+		want       int
+	}{
+		{"msrest.http_logger: Response status: Forbidden", 403},
+		{"msrest.http_logger: Response status: TooManyRequests", 429},
+		{"unrelated row 429 403", 0}, {"HTTP 403 and HTTP 429", 0},
+		{"HTTP 4030", 0}, {"(403) Forbidden", 403}, {"403 (Forbidden)", 403},
+		{"HTTP 403", 403}, {"HTTP 429", 429},
+		{"HTTP 400", 400}, {"HTTP 404", 404}, {"HTTP 408", 408}, {"HTTP 422", 422}, {"HTTP 500", 500}, {"HTTP 503", 503},
+		{"HTTP 409", 409}, {"HTTP 412", 412},
+		{"msrest.http_logger: Response status: Conflict", 409},
+		{"msrest.http_logger: Response status: Precondition Failed", 412},
+		{"msrest.http_logger: Response status: PreconditionFailed", 412},
+		{"409 (Conflict)", 409}, {"(409) Conflict", 409},
+		{"412 (Precondition Failed)", 412}, {"(412) PreconditionFailed", 412},
+		{"exit status 409", 0}, {"rows: 409 and 412", 0},
+	} {
+		t.Run(tc.diagnostic, func(t *testing.T) {
+			if got := classifyAZStatus([]byte(tc.diagnostic)); got != tc.want {
+				t.Fatal(got, tc.want)
+			}
+			raw := &exec.ExitError{Stderr: []byte(tc.diagnostic + " stderr-sentinel pat-sentinel")}
+			_, err := (AZ{Run: func(context.Context, ...string) ([]byte, error) { return []byte("stdout-sentinel"), raw }}).invoke(t.Context(), "", "", "wiql", nil, nil, "GET", "", nil)
+			var classified *azExitError
+			if !errors.As(err, &classified) || classified.StatusCode != tc.want || strings.Contains(err.Error(), "sentinel") || errors.Unwrap(classified) != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	var bounded azStderr
+	data := []byte(strings.Repeat("x", maxAZStderr) + " HTTP 403")
+	if n, err := bounded.Write(data); n != len(data) || err != nil || len(bounded.data) != maxAZStderr || classifyAZStatus(bounded.data) != 0 {
+		t.Fatal(n, err, len(bounded.data))
+	}
 	if runtime.GOOS == "windows" {
 		t.Skip("requires POSIX sh")
 	}

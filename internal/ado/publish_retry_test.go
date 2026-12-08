@@ -221,7 +221,7 @@ func TestMirrorOnlyUncertainFailuresExhaust(t *testing.T) {
 				}
 			}
 			if mode == "done" || mode == "dropped" {
-				code = "child_update_failed"
+				code = "completion_unresolved"
 			}
 			if m.posts > 1 || !strings.Contains(allNotes, code) || strings.Contains(allNotes, "queue_full") {
 				t.Fatal(m.posts, allNotes)

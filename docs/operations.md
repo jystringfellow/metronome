@@ -429,19 +429,48 @@ parent publishing on the blocked page. Correct the access or area-path rule, the
 drain and replay the page. Holds consume no failed rounds. Uncertain active creates use bounded
 marker-only reconciliation, including invisible superseded-child retirement. Five unsuccessful
 lookup rounds release capacity with `retry_exhausted`; there is no minimum age. Supersession preserves
-the remaining lookup allowance while the item is active. Item-level `done`/`dropped` performs marker
-reconciliation for uncertain POSTs and lookup-only retirements, finalizing or retiring visible children.
-A completed lookup with an unresolved outcome leaves persistent `completion_unresolved` health evidence
-after terminal pruning. This evidence does not retain an active tracked ref, so automatic departure
-housekeeping does not normally clear it. Changing or removing slice_type/config clears it and also
-discards active mirroring state.
-A transient, 5xx or unclassified completion lookup or terminal update failure holds completion and parent ownership for retry;
-only definite non-hold 4xx final-update rejections may be isolated. Children of DroppedSlices keep their
-dropped State on item done. Acknowledged completion performs no later lookups. No lookup miss allows POST.
+the remaining lookup allowance while the item is active.
 
-Definite non-hold 4xx child read/update/retirement rejections become isolated per-slice issues
-without further idle retries. Never-POSTed creates and pending PATCHes stay queued through ordinary
-outages without exhausting.
+Completion performs one marker lookup for each uncertain POST or deferred lookup-only entry,
+including never-attempted unbound slices and lookup-only retirement fences, even if the named-round
+drain was already marked complete. A found child binds and receives final effects; retired matches
+clear tracking. A miss, marker conflict or classified non-hold terminal lookup rejection leaves
+`completion_unresolved` in `metronome_health.issues` (or bounded `omitted` overflow), never another POST.
+Expired uncertain-POST fences (`retry_exhausted`), including identity and ref/adoption/code scope
+omissions, convert to `completion_unresolved` without any ADO lookup or retry.
+
+A bound child's final GET, update PATCH or retirement PATCH that receives a classified non-hold
+terminal 4xx leaves `completion_unresolved` with the slice ID, child ID (`AB#<id>`) and HTTP status.
+A bound `marker_elsewhere` identity mismatch leaves those IDs and that fixed reason without an HTTP
+status. Health never includes raw az diagnostics. Completion stderr notes use `completion_unresolved`
+instead of the active-work `child_update_failed`/`retire_failed` codes. Confirmed 404 remains
+`child_missing` and prunes cleanly; State validation/stripping runs before terminal rejection.
+401/403/407/429 holds, 408, transient, 5xx and unclassified read/PATCH or lookup failures retain
+completion and parent ownership. Ordinary terminal diagnostics prune; unrelated evidence stays intact.
+On item done, children named in DroppedSlices keep their dropped State rather than receiving done.
+Acknowledged completion makes no later child lookup or retry and retains no active tracked ref.
+
+PATCH 409/412 conflicts (including named Conflict and Precondition Failed diagnostics) skip invalid-State
+handling: re-read the child, recheck project/type/parent identity, recompute effects against its fresh
+revision, and retry once in the same round. Already-satisfied effects need no PATCH. A repeated conflict
+keeps work queued and completion/parent ownership held for a later round. Fresh reads use the same
+missing-child, hold, transient and terminal rejection handling as initial reads. State already stripped
+as invalid stays stripped during the retry. Other terminal 4xx do not retry; preflight 409/412
+classification remains `create_config`.
+
+Completion warnings survive pruning and clean rounds, then expire after 20 distinct **active**
+`ado publish` rounds. `METRONOME_PUBLISH_ROUND` deduplicates pages; without it each invocation counts.
+Creation, conversion and merging rounds do not count; merged scopes restart at age zero. Visible issues,
+omitted identities/scopes and `unresolved_overflow` (completion evidence that lost attribution) age
+consistently. Expiry subtracts only their own counts from `issues_overflow`, clamped at zero, and an empty
+mirror envelope clears. Scope-cap/budget drops and evictions preserve their full unresolved counts.
+Legacy counter-only overflow from other saturation remains conservatively counted and never expires.
+Expiry deletes warning evidence without a durable trace and can happen quickly in a busy loop.
+Warnings alone keep HasPending false and TrackedRefs empty: idle ticks do not invoke the publisher,
+so warnings persist indefinitely while idle. Changing/removing slice_type/config also clears warnings
+and destructively discards active mirroring; automatic departure housekeeping normally leaves warnings.
+
+Never-POSTed creates and pending PATCHes stay queued through ordinary outages without exhausting.
 Persistent opaque POST errors use the lookup-only fence; more than 100 unresolved operations can
 saturate the queue and hold the cursor. Fixing a rule alone does not authorize uncertain reposts.
 The `az` process classifies explicit HTTP status from a bounded 64 KiB stderr prefix, returning only
