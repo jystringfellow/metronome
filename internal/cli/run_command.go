@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -269,12 +270,21 @@ func (a *app) confirmSuperseded(ctx context.Context, id string, result *runResul
 // for empty/malformed artifacts. Keep that convention while retaining evidence
 // that an incomplete artifact cannot qualify as a clean superseded completion.
 func validateRunArtifacts(b brief, path, replies string, a *app) error {
+	summary, err := os.ReadFile(filepath.Join(filepath.Dir(path), "summary"))
+	if err == nil {
+		if err = checkArtifact(summary, a.unsafeArtifact); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
 	if b.Plan != nil {
-		_, err := readPlan(path)
+		_, err := readPlan(path, a.unsafeArtifact)
 		return err
 	}
 	if b.Release != nil {
-		_, err := readReleaseReport(path)
+		_, err := readReleaseReport(path, a.unsafeArtifact)
 		return err
 	}
 	data, err := os.ReadFile(path)
@@ -286,7 +296,7 @@ func validateRunArtifacts(b brief, path, replies string, a *app) error {
 		return errors.New("invalid branch file")
 	}
 	if branch != "" {
-		values, err := readReplies(replies)
+		values, err := readReplies(replies, a.unsafeArtifact)
 		if os.IsNotExist(err) {
 			err = nil
 		}

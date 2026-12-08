@@ -12,6 +12,7 @@ const stderrLineLimit = 4 * 1024
 var privateKeyMarker = regexp.MustCompile(`-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----`)
 
 type stderrTail struct {
+	unsafe            func(string) bool
 	token, candidate  string
 	pending           []byte
 	inBlock, disabled bool
@@ -36,7 +37,7 @@ func (tail *stderrTail) Write(data []byte) (int, error) {
 }
 
 func (tail *stderrTail) line(line string) {
-	drop := tail.inBlock || !utf8.ValidString(line) || (tail.token != "" && strings.Contains(line, tail.token))
+	drop := (tail.unsafe != nil && tail.unsafe(line)) || tail.inBlock || !utf8.ValidString(line) || (tail.token != "" && strings.Contains(line, tail.token))
 	for _, marker := range privateKeyMarker.FindAllStringSubmatch(line, -1) {
 		drop = true
 		tail.inBlock = marker[1] == "BEGIN"

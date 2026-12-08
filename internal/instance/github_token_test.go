@@ -1,0 +1,75 @@
+package instance
+
+import (
+	"fmt"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/validation"
+	"strings"
+	"testing"
+)
+
+func TestGitHubTokenConfig(t *testing.T) {
+	for _, surface := range []string{"registered", "file"} {
+		for _, tc := range []struct {
+			token string
+			valid bool
+		}{
+			{`{"permissions":{"actions":"read","contents":"read","checks":"read","deployments":"read","statuses":"read","metadata":"read"}}`, true},
+			{`{"permissions":{"metadata":"read"}}`, true},
+			{`{}`, false}, {`{"permissions":null}`, false}, {`{"permissions":{}}`, false},
+			{`{"permissions":{"actions":"write"}}`, false}, {`{"permissions":{"issues":"read"}}`, false},
+			{`{"permissions":{"actions":"read","actions":"read"}}`, false},
+			{`{"permissions":{"actions":"read"},"permissions":{"contents":"read"}}`, false},
+			{`{"permissions":{"actions":"read"},"extra":true}`, false},
+		} {
+			t.Run(surface+tc.token, func(t *testing.T) {
+				fields := `"commands":[{"name":"build","kind":"dispatch","command":["example"],"github_token":` + tc.token + `}]`
+				if surface == "file" {
+					fields = `"workstreams":[{"name":"example","dispatch":[{"name":"build","runner":"example","command":["example"],"github_token":` + tc.token + `}]}]`
+				}
+				cfg, err := ParseWith([]byte(`{"version":1,"actor":"example",` + fields + `}`))
+				if (err == nil) != tc.valid {
+					t.Fatal("parse result", err)
+				}
+				if !tc.valid {
+					return
+				}
+				for _, status := range []AppStatus{AppActive, AppInactive, AppUnavailable} {
+					issues := &validation.Issues{All: true}
+					cfg.CheckLoopPolicy(nil, status, issues)
+					if (issues.Count() == 0) != (status != AppInactive) {
+						t.Fatal("App status policy", status, issues.First())
+					}
+				}
+				if _, err := cfg.LoopPolicy(nil); err == nil {
+					t.Fatal("default LoopPolicy accepted missing App")
+				}
+			})
+		}
+	}
+	body := `{"version":1,"actor":"example","commands":[{"name":"feed","kind":"intake","command":["example"],"github_token":{"permissions":{"actions":"read"}}}]}`
+	if _, err := ParseWith([]byte(body)); err == nil {
+		t.Fatal("intake accepted github_token")
+	}
+	policy := &GitHubToken{Permissions: map[string]string{"actions": "read"}}
+	if NewDispatcher(flow.DefaultDispatcherSpec(), RegisteredCommand{GitHubToken: policy}).GitHubToken != policy {
+		t.Fatal("declaration not propagated")
+	}
+	for _, name := range []string{"actions", "contents", "checks", "deployments", "statuses", "metadata"} {
+		if _, err := ParseWith([]byte(fmt.Sprintf(`{"version":1,"actor":"example","commands":[{"name":"build","kind":"dispatch","command":["example"],"github_token":{"permissions":{"%s":"read"}}}]}`, name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := DefaultDispatcher()
+	d.Command = []string{"example"}
+	d.GitHubToken = &GitHubToken{Permissions: map[string]string{"contents": "write"}}
+	if d.Validate() == nil {
+		t.Fatal("programmatic invalid declaration accepted")
+	}
+}
+
+func TestProfileRejectsGitHubToken(t *testing.T) {
+	if _, err := ParseProfile(strings.NewReader(`{"version":1,"runner":"example","stages":{"execute":{"command":["example"],"github_token":{"permissions":{"actions":"read"}}}}}`)); err == nil {
+		t.Fatal("profile accepted github_token")
+	}
+}

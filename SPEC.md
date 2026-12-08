@@ -781,6 +781,7 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   fixed readable diagnostic, independent of short-bearer masking in runtime health.
   Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
   restored only for eligible GitHub consumers, registered commands and runners, not notify.
+  Dispatch commands declaring `github_token` instead remove all four ambient GitHub token variables.
   Database environment names reserve `METRONOME_GITHUB_TOKEN` and the `METRONOME_GITHUB_TOKEN_` prefix,
   including case variants. Child environments strip inherited variables in that namespace. The handoff does not protect
   from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
@@ -2092,6 +2093,40 @@ invoked as Metronome's own binary, or through a paired-source GitHub connector, 
 registered intake command without an explicit or inferred GitHub owner gets no GitHub token. In installation-limit
 mode it gets the configured installation's token. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
+
+**Dispatch GitHub tokens.** Registered dispatch commands and file-declared dispatchers may opt into
+`github_token: {"permissions": {"actions": "read"}}`. A configured App is required; preliminary
+configuration parsing defers App presence to the post-loading policy check. Intake commands and
+runner profile stages cannot declare it. Permissions are a nonempty subset of `actions`, `contents`,
+`checks`, `deployments`, `statuses`, `metadata`, each exactly `read`; duplicate keys, unknown fields
+and other levels are refused.
+
+Each local invocation, remote submit and status poll (including resumed runs) mints fresh, uncached
+tokens independently of the Full/ReadOnly installation cache. Scope includes execute `repo` and
+`push_repo`, release merged repositories, or planning workstream repositories, authored slices and
+earlier PR repositories; never `known_repos`. Owner grouping is case-insensitive. Requests send only
+owner-local bare names and exactly the declared permissions. Responses must confirm all requested
+read permissions, allowing only implicit `metadata: read`, and `repository_selection == "selected"`
+with exactly the nonempty requested `full_name` set. Omitted, malformed, extra, missing or wrong-owner
+repositories are refused; supplied `name` and `owner.login` must agree. Installation-limit mode also
+verifies the configured installation's `account.login` before minting, even for identical bare names
+under different owners. Non-dispatch installation-limit behavior is unchanged.
+
+One owner receives `METRONOME_GITHUB_TOKEN`; multiple owners receive
+`METRONOME_GITHUB_TOKEN_<OWNER>` with uppercase alphanumerics and `_` replacing other characters.
+Mapped collisions and suffix `ERROR` fail before minting. `METRONOME_GITHUB_API_URL` is delivered only
+when explicitly configured. Opted-in commands strip all four ambient GitHub token variables;
+commands without the declaration retain their existing behavior. Tokens never enter briefs, tracker
+events, logs, loop diagnostics or submitted artifacts. Exact invocation secrets remain protected through
+output draining and artifact validation even after expiry; credential-bearing task references, status
+arguments, branch/plan/release/reply files and PR summaries are refused.
+
+Delivery is atomic across owners. Any preflight or mint failure still runs the command without token
+variables and with a one-line, secret-free `METRONOME_GITHUB_TOKEN_ERROR`. The total invocation budget
+is ten seconds across owners, with at most two token POST attempts per owner (including one possible
+404 rediscovery), a one-second transient retry delay and no 422 retry, escalation or token fallback.
+Discovery's bounded retries share that deadline. Lease renewal and status polling pace remain independent.
+See [runner contract](docs/runners.md#dispatch-github-tokens) and [App authentication](docs/github-app.md#scoped-dispatch-tokens).
 
 **Offline instance pre-check.** `metronome config check FILE` shares `serve`'s local pre-database
 validation and accepts `--db`, `--db-env`, repeatable `--secret-file`, `--secret-files-only` and

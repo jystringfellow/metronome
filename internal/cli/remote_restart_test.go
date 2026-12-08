@@ -202,6 +202,7 @@ func TestServeRemotePlanRestart(t *testing.T) {
 			}
 			client, firstLog, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
 			seedRemotePlanRestart(t, client)
+
 			waitFor(t, func() bool { return fileExists(filepath.Join(dir, "status-blocked")) })
 			if outcome != "execute-dispatcher" {
 				runLoopCLI(t, client, 0, "dispatcher", "pause", "default", "build")
@@ -597,7 +598,10 @@ func assertRemotePlanEvents(t *testing.T, client api.Client, dir string, wantPro
 
 func assertRemoteRestartSubmitted(t *testing.T, client api.Client, dir, origin string) {
 	t.Helper()
-	waitFor(t, func() bool { return remoteRestartRun(t, client, "R1").Closed })
+	waitFor(t, func() bool {
+		var run flow.Run
+		return client.Get(t.Context(), "/v1/runs/R1", &run) == nil && run.Closed
+	})
 	if run := remoteRestartRun(t, client, "R1"); run.ClosedReason != flow.CloseSubmitted {
 		t.Fatalf("completed run = %+v", run)
 	}
@@ -699,7 +703,10 @@ func TestServeRemoteAdoptionRespectsLowerConcurrency(t *testing.T) {
 		return strings.HasPrefix(remoteRestartRun(t, client, "R1").LastNote, "resumed") && strings.HasPrefix(remoteRestartRun(t, client, "R2").LastNote, "resumed")
 	})
 	writeServeConfig(t, filepath.Join(dir, "R1.done"), "")
-	waitFor(t, func() bool { return remoteRestartRun(t, client, "R1").Closed })
+	waitFor(t, func() bool {
+		var run flow.Run
+		return client.Get(t.Context(), "/v1/runs/R1", &run) == nil && run.Closed
+	})
 	if data, err := os.ReadFile(filepath.Join(dir, "submits")); err != nil || len(strings.Fields(string(data))) != 2 {
 		t.Fatalf("claimed with one adopted run still running: %q, %v", data, err)
 	}
@@ -854,6 +861,23 @@ func TestServeRemotePlanNonResumableDropsOnShutdown(t *testing.T) {
 			}
 			client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
 			seedRemotePlanRestart(t, client)
+			if strings.HasPrefix(refusal, "credential-") {
+				waitFor(t, func() bool {
+					var run flow.Run
+					return client.Get(t.Context(), "/v1/runs/R1", &run) == nil && run.Closed
+				})
+				private = "ghp_" + strings.Repeat("a", 36)
+				if fileExists(filepath.Join(dir, "status-blocked")) || strings.Contains(log.String(), private) {
+					t.Fatal("credential-bearing task was polled or logged")
+				}
+				for _, event := range remoteRestartEvents(t, client) {
+					if event.Type == flow.EvRemoteTaskRecorded || strings.Contains(string(event.Data), private) {
+						t.Fatal("credential-bearing task persisted")
+					}
+				}
+				stop()
+				return
+			}
 			waitFor(t, func() bool { return fileExists(filepath.Join(dir, "status-blocked")) })
 			stop()
 			if refusal != "opt-out" {

@@ -1047,7 +1047,8 @@ own messages go to stderr. The command inherits the environment with these overr
 `METRONOME_GITHUB_TOKEN` and names starting with `METRONOME_GITHUB_TOKEN_` are stripped.
 For a dispatcher hosted by `serve`, that environment contains none of the captured DB URL, HTTP or Notion bearer values,
 or GitHub App settings. Ambient `GH_TOKEN`, `GITHUB_TOKEN` and their enterprise variants still reach
-runners; minted App tokens do not. This is an inheritance rule, not same-UID sandboxing. See
+runners unless the dispatcher declares [github_token](#dispatch-github-tokens), which replaces ambient
+tokens with a fresh scoped App token. This is an inheritance rule, not same-UID sandboxing. See
 [startup secret handling](operations.md#startup-secret-handling) for the guarantee and its limits.
 
 | Variable | Value |
@@ -2173,3 +2174,44 @@ These events are forward-only: unarchive does not make an older binary safe. Bef
 instance declarations and stored loops and finish work/asks. Drain and stop the old publisher before
 ref reuse. See [operations](operations.md#retiring-a-workstream-and-rollback) for backup, rollback and
 handoff requirements; declaring an archived stream makes serve fail startup before configuration writes.
+
+## Dispatch GitHub tokens
+
+Hosted registered dispatch commands and file dispatchers may declare
+`github_token: {"permissions": {"actions": "read"}}` when the instance has a GitHub App.
+Any nonempty subset of `actions`, `contents`, `checks`, `deployments`, `statuses` and
+`metadata` is allowed, with every permission exactly `read`. This is not a standalone `run`
+flag or a runner profile setting.
+
+The token scope comes from the current brief:
+
+| Stage | Repositories |
+| --- | --- |
+| Execute | `slice.repo` and nonempty `slice.push_repo` |
+| Release | Every `prs` entry's repository |
+| Plan | `workstream.repos`, authored `item.slices` repositories and `item.earlier_prs` repositories |
+
+`known_repos` never grants access. Owners are grouped case-insensitively. One owner receives
+`METRONOME_GITHUB_TOKEN`; multiple owners receive `METRONOME_GITHUB_TOKEN_<OWNER>`, uppercased
+with non-alphanumeric characters replaced by `_`. Mapped collisions, including suffix `ERROR`,
+fail before any mint request. `METRONOME_GITHUB_API_URL` is supplied only when explicitly set
+by the instance. Dispatch never inherits token variables in this reserved namespace, which
+also cannot be used as `--db-env`.
+
+A fresh token is minted immediately before each invocation: local command, remote submit and
+every status poll, including after restart. It is never stored in the brief, events or remote
+task. Opting in removes ambient `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and
+`GITHUB_ENTERPRISE_TOKEN`. Commands without `github_token` keep their existing ambient-token
+behavior.
+
+Any validation or minting failure still starts the command with no dispatch token variables
+and `METRONOME_GITHUB_TOKEN_ERROR` containing a one-line, secret-free reason. This includes
+empty repositories, invalid owner mappings, missing installations, limit-mode owner mismatch,
+invalid response permissions/scope, timeouts and HTTP failures. Multi-owner delivery is
+all-or-nothing. Minting uses a ten-second invocation budget and at most two POST attempts per
+owner, without blocking lease renewal or bypassing poll pacing. Installation-limit mode verifies
+both installation owner and returned repository scope; see [GitHub App authentication](github-app.md).
+
+Never print or persist credentials. Output is redacted even without a Metronome run token.
+Credential-bearing branch, plan, release, reply and PR-summary artifacts are refused, as are
+remote task references and status arguments containing credentials.

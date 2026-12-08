@@ -162,6 +162,9 @@ func (a *app) redact(value string) string {
 
 func (a *app) redactWithSecrets(value string, secrets []string) string {
 	value = redactSecrets(value, secrets)
+	for _, token := range a.dispatchSecrets.snapshot() {
+		value = strings.ReplaceAll(value, token, "[redacted]")
+	}
 	if a.credentials != nil {
 		value = a.credentials.redact(value)
 	}

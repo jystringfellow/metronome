@@ -50,9 +50,12 @@ func readHandPlan(path string) (planFile, error) {
 	return plan, err
 }
 
-func readPlan(path string) (planFile, error) {
+func readPlan(path string, checks ...func(string) bool) (planFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
+		return planFile{}, err
+	}
+	if err := checkArtifact(data, checks...); err != nil {
 		return planFile{}, err
 	}
 	data = bytes.TrimSpace(data)
@@ -82,8 +85,8 @@ func readPlan(path string) (planFile, error) {
 }
 
 func (a *app) reportPlanFailure(ctx context.Context, runID string, err error) {
-	fmt.Fprintln(a.errOut, "metronome run: invalid plan:", err)
-	note := err.Error()
+	note := a.redact(err.Error())
+	fmt.Fprintln(a.errOut, "metronome run: invalid plan:", note)
 	if len(note) > 500 {
 		note = strings.ToValidUTF8(note[:500], "")
 	}
@@ -112,6 +115,9 @@ func (a *app) copyPlan(path string) string {
 	}
 	if err != nil {
 		fmt.Fprintln(a.errOut, "could not preserve plan:", err)
+		return ""
+	}
+	if checkArtifact(data, a.unsafeArtifact) != nil {
 		return ""
 	}
 	file, err := os.CreateTemp("", "metronome-plan-*.json")

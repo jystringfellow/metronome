@@ -85,6 +85,8 @@ type Source struct {
 	appID, installationID, apiURL string
 	key                           *rsa.PrivateKey
 	enterprise                    bool
+	explicitAPIURL                bool
+	limitOwner                    *ownerLookup
 	mu                            sync.RWMutex
 	logMu                         sync.Mutex
 	issued                        map[string]time.Time
@@ -145,7 +147,7 @@ func LoadWith(getenv func(string) string, readFile func(string) ([]byte, error),
 	if installation != "" {
 		installation = strconv.FormatUint(number, 10)
 	}
-	return &Source{appID: id, installationID: installation, apiURL: strings.TrimRight(base, "/"), key: private, enterprise: !strings.EqualFold(parsed.Hostname(), "api.github.com"), installations: make(map[installationKey]*installationState), owners: make(map[string]*ownerLookup), issued: make(map[string]time.Time), Now: time.Now, Wait: wait, HTTP: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &Source{appID: id, installationID: installation, apiURL: strings.TrimRight(base, "/"), key: private, enterprise: !strings.EqualFold(parsed.Hostname(), "api.github.com"), explicitAPIURL: getenv("METRONOME_GITHUB_API_URL") != "", installations: make(map[installationKey]*installationState), owners: make(map[string]*ownerLookup), issued: make(map[string]time.Time), Now: time.Now, Wait: wait, HTTP: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func loadKey(key, path string, readFile func(string) ([]byte, error), issues *validation.Issues) *rsa.PrivateKey {
@@ -644,4 +646,12 @@ func (s *Source) Holds(data []byte) bool {
 		}
 	}
 	return false
+}
+
+// APIURL returns the explicitly configured API base, if any.
+func (s *Source) APIURL() string {
+	if s == nil || !s.explicitAPIURL {
+		return ""
+	}
+	return s.apiURL
 }

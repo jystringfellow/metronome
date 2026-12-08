@@ -103,6 +103,9 @@ func TestConfigCheckParity(t *testing.T) {
 		hidden                              string
 		configPrefix                        bool
 	}{
+		{name: "dispatch token no App", body: checkFixture(`"commands":[{"name":"build","kind":"dispatch","command":["example"],"github_token":{"permissions":{"actions":"read"}}}]`), serveMessage: "github_token requires a GitHub App", checkPath: "commands.0.github_token"},
+		{name: "file dispatch token no App", body: checkFixture(`"workstreams":[{"name":"example","dispatch":[{"name":"build","runner":"example","command":["example"],"github_token":{"permissions":{"contents":"read"}}}]}]`), serveMessage: "github_token requires a GitHub App", checkPath: "workstreams.0.dispatch.0.github_token"},
+		{name: "dispatch token malformed App", body: checkFixture(`"commands":[{"name":"build","kind":"dispatch","command":["example"],"github_token":{"permissions":{"actions":"read"}}}]`), setup: func(t *testing.T) { t.Setenv("METRONOME_GITHUB_APP_ID", "123") }, serveMessage: "give exactly one", checkPath: "METRONOME_GITHUB_APP_PRIVATE_KEY"},
 		{name: "db conflict", body: checkBase, flags: []string{"--db", "example.db", "--db-env", "METRONOME_DB"}, serveMessage: "mutually exclusive", checkPath: "--db-env"},
 		{name: "db unset", body: checkBase, flags: []string{"--db-env", "METRONOME_DB"}, serveMessage: "unset or empty", checkPath: "--db-env"},
 		{name: "db reserved Slack", body: checkBase, flags: []string{"--db-env", "METRONOME_SLACK_BOT_TOKEN"}, setup: func(t *testing.T) { t.Setenv("METRONOME_SLACK_BOT_TOKEN", "example-bot-token") }, serveMessage: "reserved --db-env", checkPath: "--db-env"},
@@ -770,5 +773,34 @@ func TestConfigCheckCLISignInParity(t *testing.T) {
 		if code, out, diag := checkRun(t, path); code != 0 {
 			t.Fatalf("valid check=%d %s %s", code, out, diag)
 		}
+	}
+}
+
+func TestConfigCheckDispatchTokenActiveApp(t *testing.T) {
+	clearCheckApp(t)
+	clearSecretTestEnv(t)
+	setCheckApp(t)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(500) }))
+	defer server.Close()
+	t.Setenv("METRONOME_GITHUB_API_URL", server.URL)
+	for _, fields := range []string{
+		`"commands":[{"name":"build","kind":"dispatch","command":["example"],"github_token":{"permissions":{"actions":"read"}}}]`,
+		`"workstreams":[{"name":"example","dispatch":[{"name":"build","runner":"example","command":["example"],"github_token":{"permissions":{"contents":"read"}}}]}]`,
+	} {
+		path := writeCheckFile(t, checkFixture(fields))
+		code, out, stderr := checkRun(t, path)
+		if code != 0 {
+			t.Fatalf("active App rejected: %d %s %s", code, out, stderr)
+		}
+		// An invalid database flag proves serve reached the post-App database check
+		// without opening a database or starting any configured loops.
+		var log bytes.Buffer
+		if code := Run(t.Context(), []string{"serve", "--config", path, "--db", "host=example.com"}, io.Discard, &log); code != 2 || !strings.Contains(log.String(), "expected an SQLite file path") {
+			t.Fatal("serve rejected before App loading", code, log.String())
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("offline configuration check contacted GitHub")
 	}
 }
