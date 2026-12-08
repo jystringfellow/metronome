@@ -16,7 +16,7 @@ func (transport rejectPathTestTransport) RoundTrip(*http.Request) (*http.Respons
 	return nil, nil
 }
 
-func TestClientRejectsUnescapedPathDelimiters(t *testing.T) {
+func TestClientRejectsUnescapedPathDelimitersBeforeSerializationTokenLookupAndDispatch(t *testing.T) {
 	for _, tc := range []struct {
 		method, path, segment string
 	}{
@@ -45,7 +45,6 @@ func TestClientRejectsUnescapedPathDelimiters(t *testing.T) {
 								return "", nil
 							}
 						}
-						// An unmarshalable body also proves validation runs before serialization.
 						err := client.do(context.Background(), tc.method, tc.path, "", make(chan int), nil)
 						delimiter := "?"
 						if strings.Contains(tc.path, "#") {

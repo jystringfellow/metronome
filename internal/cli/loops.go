@@ -15,7 +15,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-// escapePathSegment also protects exact dot segments from ServeMux path cleaning.
 func escapePathSegment(value string) string {
 	switch value {
 	case ".":

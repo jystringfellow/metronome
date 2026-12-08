@@ -16,11 +16,18 @@ import (
 )
 
 func TestPathSegmentBuilders(t *testing.T) {
-	for _, tc := range []struct{ value, encoded string }{
-		{"example", "example"}, {"", ""}, {"AB#123", "AB%23123"}, {"AB?123", "AB%3F123"},
-		{"AB%123", "AB%25123"}, {"AB/123", "AB%2F123"}, {"AB%2F123", "AB%252F123"}, {".", "%2E"}, {"..", "%2E%2E"},
+	for _, tc := range []struct{ name, value, encoded string }{
+		{"example", "example", "example"},
+		{"empty-value-builder-only", "", ""},
+		{"AB#123", "AB#123", "AB%23123"},
+		{"AB?123", "AB?123", "AB%3F123"},
+		{"AB%123", "AB%123", "AB%25123"},
+		{"AB/123", "AB/123", "AB%2F123"},
+		{"AB%2F123", "AB%2F123", "AB%252F123"},
+		{"dot-protected-from-ServeMux-path-cleaning", ".", "%2E"},
+		{"dot-dot-protected-from-ServeMux-path-cleaning", "..", "%2E%2E"},
 	} {
-		t.Run(tc.value, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			if got := escapePathSegment(tc.value); got != tc.encoded {
 				t.Fatalf("segment = %q, want %q", got, tc.encoded)
 			}
@@ -35,7 +42,7 @@ func TestPathSegmentBuilders(t *testing.T) {
 			}
 			if tc.value == "" {
 				return
-			} // Empty values do not name a resource.
+			}
 			mux := http.NewServeMux()
 			calls := 0
 			mux.HandleFunc("GET /v1/workstreams/{name}/dispatchers/{loop}", func(w http.ResponseWriter, r *http.Request) {
@@ -165,12 +172,11 @@ func TestDerivedRunPaths(t *testing.T) {
 			t.Fatalf("result = %+v", result)
 		}
 	})
-	t.Run("recovered-brief-and-heartbeat", func(t *testing.T) {
+	t.Run("recovered-brief-rejected-at-heartbeat-before-remote-polling", func(t *testing.T) {
 		local := pathScriptApp(t, []scriptedPathRequest{
 			{"GET", "/v1/runs/R%23%2F1/brief", api.Brief{Claim: briefClaim{RunID: "R#/1"}}, 0},
 			{"POST", "/v1/runs/R%23%2F1/heartbeat", nil, http.StatusInternalServerError},
 		})
-		// Stop before remote polling: the failed heartbeat must still use the recovered ID.
 		if _, err := local.resumeClaim(t.Context(), flow.RecoverableRun{RunID: "R#/1"}, runOptions{}); err == nil {
 			t.Fatal("expected heartbeat error")
 		}
