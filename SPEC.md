@@ -2338,10 +2338,14 @@ run tokens and board sessions receive 403; unauthenticated requests receive 401 
 is enabled, including with anonymous reads. No MCP tool exposes this operation.
 
 Before transferring on GitHub, stop external loops and restart the API on a maintenance
-configuration that omits file intake/publish, `github_poll` and affected connector profiles
-(or registered intake commands). Stored sources remain saved but stopped with resolution errors;
-omitted file loops are absent from the new process's health. Confirm external process exit
-separately. Keep dispatch paused. An empty GitHub connector allowlist is invalid.
+configuration on every replica and standby that omits file intake/publish/manager,
+`github_poll` and affected connector profiles (or registered intake commands). Stored sources
+remain saved but stopped with resolution errors; omitted file loops are absent from the new
+process's health. Confirm external process exit
+separately. Require HTTP 200 with `"status":"ready"` from the active writer's `/readyz`;
+standby/taking_over HTTP 200 responses do not establish writer readiness. Keep dispatch paused.
+An empty GitHub connector allowlist is invalid. Before moving/recreating a project, save a complete
+issue identity/Rank (including unranked)/optional Status inventory, Ready order and `last_seq`.
 If intake records destination-named linked PR references before rename, the destination is
 already followed: rename returns 409 `destination repository is already followed` without
 partial changes. Stop writers and restore the pre-transfer backup with loops disabled before
@@ -2364,10 +2368,16 @@ refuses a renamed stored source and supervision reports a disabled loop in healt
 with updated config to resolve the new stored targets and paired publishers. A transfer does
 not move a project: App-backed pairing requires a project under the destination owner, an
 updated project allowlist and a full-params `source set` to select it, or removal of the project
-selection and loss of that integration. Only a user token authorized for both owners can retain
-the old-owner project; explicit `github_owner` grants no cross-owner permission. Off-log publisher
-state is not migrated; ref-keyed state may cause one duplicate PR-link comment per linked issue
-and repeat assignment or Project Status work once.
+selection and loss of that integration. Populate the destination from the saved inventory, preserve
+numeric Rank/unranked values and map optional Status names to destination option IDs; verify a
+complete export against the inventory before selecting it. Restore updated configuration and all
+four file loops (intake, publish, manager, github_poll) on every replica and standby, with dispatch
+still paused. Compare Ready order against the pre-transfer baseline and inspect subsequent events
+for unexpected rank updates or duplicate additions; positional intake ranks alone can hide loss.
+Only a user token authorized for both owners can retain the old-owner project; explicit
+`github_owner` grants no cross-owner permission. Off-log publisher state is not migrated;
+ref-keyed state may cause one duplicate PR-link comment per linked issue and repeat assignment
+or Project Status work once.
 
 `repo_renamed` is **forward-only**: an older binary fails replay with an unknown event type.
 Back up before a rename and upgrade all readers first. Rollback requires stopping writers and
