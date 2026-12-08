@@ -1604,19 +1604,49 @@ the same tab and keeps the button disabled as "Signing in…" while the browser 
 response falls back to the device flow. Without `board_client_id` the device flow is unchanged. A
 navigation the browser blocks or cancels leaves the button busy until a reload (a known limit).
 
-Silent sign-in. With `board_auto_sign_in`, a page load whose first `whoami` is `401` tries
+Silent sign-in. With `board_auto_sign_in`, a fresh page load whose first `whoami` is `401` tries
 `{"return_to", "silent": true}` at most once, only after `/v1/auth/config` reported redirect mode with
-auto sign-in, and never after an in-page sign-out or from the `403` path. A per-tab `sessionStorage` flag
-(`metronome.auto_sign_in`) is written before every silent start, on Sign out, on session expiry and on
-revocation, and nothing clears it, so a tab that tried once, or whose user signed out or lost the session,
-never tries again, including across reloads; a new tab starts without it. A storage error, on read or
-write, counts as the flag being set: a silent start is posted only after the flag is written and read back,
-so silent sign-in fails closed. The flag is written on expiry or revocation only when an open page notices
-it; a tab that reloads after its cookie expired while the page was closed or discarded tries once. If the
-browser blocks a silent attempt's navigation, the page stays paused with no sign-in controls until a reload,
-which does not try again (a known limit). A failed silent start (non-`200`, malformed body or an
-invalid URL) falls through to the read-only board, or the sign-in-required view when anonymous reads are
-off, with Sign in available; a failed silent callback returns there through its quiet `303`.
+auto sign-in. A per-tab `sessionStorage` flag (`metronome.auto_sign_in`) is written before every silent
+start, on Sign out, expiry and revocation, and nothing clears it. Ordinarily a tab that tried once or
+lost its session never tries again, including across reloads; a new tab starts without it. A separate
+permanent `metronome.auto_sign_in_signed_out` marker prevents silent attempts after explicit Sign out,
+even following manual sign-in. This suppression is local to the tab: another tab sharing the cookie, hidden
+when Sign out occurred, can sign in silently after a server restart. Silent starts require successful writes
+and exact read-back; storage uncertainty refuses an attempt.
+
+Restart recovery is the bounded exception. Each API Service with authentication enabled generates a fresh
+random, non-secret 128-bit `instance_id`, stable across config requests and Bootstrap-to-Ready transitions.
+`GET /v1/auth/config` publishes it, including with board sessions disabled. Board-session `GET /v1/whoami`
+returns the matching ID; bearer and auth-off identities omit it, and `POST /v1/session/poll` is unchanged.
+Entering a session records only its whoami ID and finite parsed `session_expires` together in
+`metronome.session_instance`, in memory and sessionStorage; absent/invalid metadata invalidates any old
+record and suppresses ordinary initial sign-in. Signed-in landing still makes no config request.
+
+An active-session server `401` may consume that evidence and force a shared fresh config read. A first-load
+`whoami` `401` consumes stored evidence too, so reloading before polling can recover. Recovery requires a
+successful fresh config response from a read started for recovery (or another pending recovery),
+never an ordinary read already in flight, browser sessions, redirect mode, auto sign-in, no explicit sign-out,
+different nonempty recorded/fresh instance IDs, and recorded expiry strictly after the fresh server Date
+(or client time plus known server skew if Date is unavailable). It writes and reads back ordinary suppression
+and a permanent `metronome.auto_sign_in_retry:<id>` marker before posting. One retry per instance permits
+successive restarts but prevents loops, including replica flapping. Missing evidence, invalid records, failed
+storage or config reads refuse recovery; no cached instance ID substitutes for fresh evidence. A failed
+silent start or callback leaves Sign in available without a reload loop. Historical tabs without evidence
+or suppression retain the initial-attempt behavior; a recorded expired session in a discarded tab cannot
+use that behavior to bypass the expiry guard.
+
+A changed ID indicates only a process change, not the absence of revocation. Server authentication and
+callback token/expiry/BoardActor checks remain authoritative: an actor revoked before an unobserved restart
+may trigger one attempt, but the callback refuses a session. Same-instance expiry and revocation, a local
+expiry timer, `403`, non-`401`/exceptional session checks and sign-out invalidate evidence without recovery.
+Later restarts/reloads cannot revive consumed evidence. Sign-in required renders immediately while the
+asynchronous check runs, so there can be a brief flash before silent redirect. Manual Sign in cancels pending
+recovery without aborting shared config; Sign out marks suppression and cancels recovery before its POST.
+Duplicate loss notifications do not cancel a pending check. Device mode and disabled auto sign-in are
+unaffected. This is neither durable sessions nor global/issuer logout. A blocked silent navigation leaves
+the page paused until reload; a failed start (non-`200`, malformed body or invalid URL) and a failed quiet
+callback leave Sign in available.
+
 With `cli_token: id_token` a board session ends when its ID token expires, so a short-lived ID token means
 a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
 sign in again silently while the issuer session lasts, so leave `board_auto_sign_in` off on shared
@@ -2256,3 +2286,54 @@ other active streams remain eligible. Anonymous reads expose archive metadata an
 is not a confidentiality boundary and adds no board-cookie access to run/release history endpoints.
 Both archive events are forward-only; unarchive cannot restore compatibility with older binaries.
 See operations for pre-upgrade backups, rollback and publisher handoff before ref reuse.
+
+## Repository identity changes
+
+An instance operator can record a followed repository's transfer or rename with
+`metronome [--request-id ID] repo rename [--json] FROM TO`, or
+`POST /v1/repos/rename` with `{"from":"acme/app","to":"beta/newapp"}`. The management
+route calls `Engine.RenameRepo` and emits `repo_renamed {from,to}`. Complete owner/name
+pairs are required; case-only moves are invalid (400). Unknown/already-renamed sources and
+already-followed destinations conflict (409). An exact same-actor request-ID retry returns
+200 with the original result and `duplicate: true`; key reuse with different arguments or
+actor conflicts. Workstream ownership alone does not authorize rename. Non-operators,
+run tokens and board sessions receive 403; unauthenticated requests receive 401 when OIDC
+is enabled, including with anonymous reads. No MCP tool exposes this operation.
+
+Before transferring on GitHub, stop external loops and restart the API on a maintenance
+configuration that omits file intake/publish, `github_poll` and affected connector profiles
+(or registered intake commands). Stored sources remain saved but stopped with resolution errors;
+omitted file loops are absent from the new process's health. Confirm external process exit
+separately. Keep dispatch paused. An empty GitHub connector allowlist is invalid.
+If intake records destination-named linked PR references before rename, the destination is
+already followed: rename returns 409 `destination repository is already followed` without
+partial changes. Stop writers and restore the pre-transfer backup with loops disabled before
+retrying; reconcile the GitHub move separately. Do not delete events or force a reverse rename.
+
+Replay rewrites structural repository and issue/PR ref identities, dependencies, stored
+source/publisher targets and cursor keys. Changed stored sources receive a new revision so
+supervision replaces their loops. PR identity, head generation, approvals, review/merge holds
+and item IDs remain continuous. Case-insensitive aliases canonicalize subsequent old-name
+facts and alternate-case destination spellings, including review-read coverage generations.
+Forward chains are supported. Reverse renames (A to B to A) are unsupported because old names
+remain reserved aliases; reusing one would make stale facts ambiguous. Historical event
+payloads and free text are not rewritten.
+
+Rename changes tracker state only. Operators own the GitHub move and all configuration
+updates: connector allowlists, github_owner/App installation (including the configured
+installation ID in limit mode), poll adoption repos, fork mappings, team routes, file-declared
+workstreams/loops and runner remotes. Connector allowlists remain strict: unchanged config
+refuses a renamed stored source and supervision reports a disabled loop in health. Restart
+with updated config to resolve the new stored targets and paired publishers. A transfer does
+not move a project: App-backed pairing requires a project under the destination owner, an
+updated project allowlist and a full-params `source set` to select it, or removal of the project
+selection and loss of that integration. Only a user token authorized for both owners can retain
+the old-owner project; explicit `github_owner` grants no cross-owner permission. Off-log publisher
+state is not migrated; ref-keyed state may cause one duplicate PR-link comment per linked issue
+and repeat assignment or Project Status work once.
+
+`repo_renamed` is **forward-only**: an older binary fails replay with an unknown event type.
+Back up before a rename and upgrade all readers first. Rollback requires stopping writers and
+restoring a pre-rename backup with compatible binary/config, losing subsequent tracker events;
+GitHub and operator configuration must be reconciled separately. Follow the seven-step
+[transfer runbook](docs/operations.md#repository-transfer-or-rename).

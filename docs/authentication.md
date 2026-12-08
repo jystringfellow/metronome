@@ -169,8 +169,8 @@ Set `auth.board_origin` to the board's exact public origin (for example `https:/
 with a lowercase host, no trailing slash, and no explicit default port) and configure the OIDC
 `client_id` for device sign-in. With no board origin, the session endpoints are unavailable and the board's
 existing read authentication is unchanged.
-After an unauthenticated `GET /v1/whoami` (`401`), the board reads `GET /v1/auth/config` once per page and
-offers **Sign in** only if `browser_sessions` is true. That field is true only when OIDC auth is on
+After an unauthenticated `GET /v1/whoami` (`401`), the board reads `GET /v1/auth/config` (normally once
+per page, with a fresh read for restart recovery) and offers **Sign in** only if `browser_sessions` is true. That field is true only when OIDC auth is on
 and `board_origin` is set; `/v1/auth/config` is unavailable when auth is off. With auth off or a proxy
 bearer, the board stays read-only and uses local Me for Mine.
 
@@ -292,12 +292,40 @@ With `board_auto_sign_in: true`, opening the board signed out tries a silent sig
 session is live and the person is an operator or workstream owner, the board signs in without a click;
 otherwise it quietly shows the read-only board (or the sign-in-required view when anonymous reads are off)
 with a Sign in button. Each browser tab remembers in `sessionStorage` that it tried, and also that its user
-signed out or that its session expired or was revoked, so that tab does not try again, even after a
-reload. A new tab starts fresh. If the browser refuses `sessionStorage`, on a read or a write, the tab
-never tries. The tab notes an expiry or revocation only when an open board page notices it: a tab that was
-closed or discarded and is reopened or reloaded after its session expired has no note, so it tries once and,
-while the issuer session lasts, signs in again. If the browser blocks the navigation of a silent attempt, the
-board stays without sign-in controls until the page is reloaded; the reload does not try again.
+signed out or that its session expired or was revoked. Nothing clears these suppression markers, including
+manual sign-in; a new tab starts fresh. Explicit Sign out permanently prevents silent sign-in in that tab.
+This suppression applies only to the current tab: another tab that shares the session cookie and was
+hidden when Sign out occurred can sign in silently again after a server restart.
+If storage reads or writes fail, silent sign-in is refused.
+
+There is one bounded exception for a server restart or standby takeover. With authentication enabled,
+`GET /v1/auth/config` publishes a random, non-secret, 128-bit `instance_id` generated for each API Service.
+It stays stable through startup into readiness. Board-session `GET /v1/whoami` includes the same ID;
+bearer and auth-off identities omit it, and device session polling is unchanged. A tab entering a board
+session records its whoami ID and `session_expires` together in `metronome.session_instance`, without an
+extra config read. Missing or invalid identity metadata invalidates earlier evidence.
+
+On a server `401`, an open session (or a tab reloaded before polling) consumes that record and re-fetches
+config with a new read, sharing only another pending recovery read rather than an ordinary read already
+in flight. Only an unexpired record and a successful fresh response with a different nonempty instance ID
+permit a silent retry, with redirect mode and auto sign-in still enabled and no explicit sign-out.
+Expiry is compared with the fresh server Date, falling back to the client's known server clock offset.
+The tab writes and reads back both its suppression flag and a permanent
+`metronome.auto_sign_in_retry:<id>` marker before posting; each instance can be retried at most once,
+including when replicas flap. Missing evidence, malformed storage, storage refusal or config failure
+refuses recovery. The board briefly shows Sign-in required while checking, before a successful silent
+redirect. Manual Sign in remains available and cancels the check; Sign out cancels it before its request.
+A failed attempt leaves Sign in available and cannot loop across reloads.
+
+A changed ID indicates a process change only: it cannot distinguish a restart from unobserved revocation.
+The callback still verifies tokens, expiry and current operator/workstream-owner eligibility before granting
+access. An actor revoked before a restart may cause one attempt, but cannot acquire a session through it.
+Same-instance expiry or revocation, local expiry timers, `403` and ambiguous session-check failures consume
+the evidence without recovery; a later restart or reload does not revive it. A discarded tab carrying a
+recorded expired session also refuses recovery. Historical tabs without recorded session evidence retain
+the initial-attempt behavior if they have no suppression flag. This does not provide durable sessions,
+global logout or issuer logout. If the browser blocks a silent attempt's navigation, reload restores the
+controls without another attempt.
 
 With `cli_token: id_token`, a board session ends when the ID token expires, so an issuer with short-lived
 ID tokens gives short board sessions.

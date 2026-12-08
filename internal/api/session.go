@@ -25,6 +25,7 @@ const (
 )
 
 type boardSessionKey struct{}
+type boardInstanceKey struct{}
 
 type boardSession struct {
 	oidc.Identity
@@ -296,6 +297,7 @@ func (s *Service) authenticateBoard(w http.ResponseWriter, r *http.Request, eng 
 		return nil
 	}
 	ctx := context.WithValue(r.Context(), boardSessionKey{}, session)
+	ctx = context.WithValue(ctx, boardInstanceKey{}, s.auth.Config.InstanceID)
 	r = r.Clone(flow.WithAuth(ctx, session.Issuer, session.Subject))
 	r.Header.Set(HeaderActor, session.Actor)
 	return r

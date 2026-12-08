@@ -498,3 +498,17 @@ Take a pre-upgrade backup: both events are forward-only and unarchive cannot mak
 them. Remove archived declarations before startup; serve names conflicts before configuration writes.
 Drain and stop the old publisher before reusing refs. See [operations](docs/operations.md#retiring-a-workstream-and-rollback)
 for rollback, publisher handoff and the `anonymous_reads` implications.
+
+## Record a repository move
+
+After a GitHub transfer or rename, an instance operator can run
+`metronome --request-id transfer-example repo rename acme/app beta/newapp` (`--json` is available).
+The operator-only HTTP equivalent is `POST /v1/repos/rename` with `{"from":"acme/app","to":"beta/newapp"}`;
+MCP, run tokens and board sessions cannot rename repositories. The `repo_renamed` event preserves
+tracked item/PR identity and canonicalizes stale old-name facts. It is **forward-only**: older
+binaries fail replay. **Back up before a rename**; rollback restores the pre-rename backup and
+loses subsequent events. Operators must update connector allowlists, owner/App installation,
+forks, team routes and loop/runner settings themselves. Forward chains are supported; reverse
+renames are unsupported because old names stay reserved aliases. The publisher may repeat one
+PR-link comment per linked issue or redo assign/status work once. Follow the
+[seven-step transfer runbook](docs/operations.md#repository-transfer-or-rename) before resuming dispatch.

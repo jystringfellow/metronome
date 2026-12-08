@@ -137,6 +137,7 @@ func (s *server) reviewRead(_ *http.Request, _ call, req ReviewReadRequest) (flo
 	gen := reviewReadGen{repo: req.Repo, number: req.Number, headSHA: req.HeadSHA, headSeenAt: req.HeadSeenAt}
 	var err error
 	s.eng.View(func(st *flow.State) {
+		gen.repo = st.CanonicalRepo(req.Repo)
 		sl := st.Slices[req.SliceID]
 		switch {
 		case sl == nil:
