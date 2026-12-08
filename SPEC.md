@@ -1781,8 +1781,65 @@ and preserves today's manual approval and merge asks. Old approval events replay
 skips the merge click once automated execution is available. All existing gates remain: green checks,
 complete settled reviews, no blocking findings, every PR of the item approved, and GitHub branch rules.
 One eligible approval suffices on an opted-in tier, including tier 3; repositories needing more enforce
-that count in GitHub rules. Interim implementation: policy and eligibility are available, but veto hold
-lifecycle and automated merge execution arrive in later slices; a person still merges every PR.
+that count in GitHub rules. Eligible single-repository items enter an event-sourced `auto_merge_hold` after ordinary readiness passes.
+Structural eligibility for the entire unmerged sibling set is checked before any GitHub read.
+Unknown approval evidence at hold start or veto override returns a retryable error without events;
+a definite denial falls back to manual merge or refuses the override. A missing approval verifier is
+unavailable evidence and must retry.
+On a veto override, a live lookup outage remains retryable even when caller-supplied approval
+metadata cannot establish eligibility; it cannot turn unknown GitHub evidence into a denial.
+Every unmerged sibling must have recorded green checks, including while an approved head awaits a rerun;
+preserved approval alone cannot restart a cancelled hold.
+The tracker re-reads the latest current-head GitHub approval for every eligible sibling, including its
+actual author, account type from `__typename`, APPROVED state, head SHA and repository permission.
+Caller-supplied approval fields alone cannot start a hold. Unverified kinds, adoption, a standing veto,
+and missing current-head required AI reviews block a hold even when the approving identity is human.
+Manual fallback on this head and items with unmerged PRs in multiple repositories stay manual. The hold releases Execute and Review capacity, has no ask timeout, and expires after
+`auto_merge_delay`. Cancellation and expiry restore the slice's pre-hold Review reservation,
+never Execute. Releasing items and siblings without a pre-hold Review reservation do not reclaim Review.
+Replay preserves this reservation, including for earlier hold events.
+If another slice claimed the freed capacity, Review usage can exceed its limit; existing holders stay
+held and further allocations wait for capacity. Cancelled holds advance a generation so the same head
+can enter a fresh hold.
+Checks failures, head/PR changes, rework, sibling withdrawal, appended unapproved siblings, drop/park,
+merge and review or eligibility-changing merge settings cancel unattempted holds.
+Polling continues to evaluate trusted current-head change requests after approval. With complete review
+evidence and request-changes rework enabled, a qualifying request withdraws approval, queues rework with
+its feedback and cancels every auto-merge hold of the item, including sibling holds.
+Dropping a slice cancels its item's holds; surviving slices re-evaluate readiness without the dropped sibling.
+On opted-in confirmed tiers, ready polling reconsiders an existing manual merge ask against fresh
+live approval evidence after structural rejection checks. It can become a hold when missing sibling
+reviews arrive or the last unmerged foreign-repository sibling merges. An active hold keeps its original deadline; a head pinned to manual
+merge by expiry or human veto override remains manual.
+
+Same-head green recovery re-evaluates a kept approval against current policy. A kept human approval
+requires a fresh matching current-head APPROVED GitHub review by a User with current write access.
+A complete read denying eligibility returns the slice to review without restoring approval.
+Unavailable or incomplete GitHub reads return a retryable error without recording events or consuming
+the kept approval; a retry verifies it again. An unconfigured verifier also returns a retryable error.
+Verification runs outside the writer lock and is fenced against changed PR, rework and policy state.
+Uncarried review commands retain precedence over restoring approval.
+
+The item owner, named item/slice approver, workstream owner or operator can veto with a required reason
+through `POST /v1/slices/{id}/auto-merge/veto`; run tokens are refused. Veto revokes approval and queues
+rework on the recorded PR branch with the reason in the execution brief. The veto survives new heads.
+Only the same authorized roles using `/auto-merge/veto/clear`, or a live verified write-access human
+GitHub approval, clear it. Recording the PR merge also clears the veto in the same event batch.
+Archived workstreams refuse explicit clear. Fresh explicit clear requests on merged slices return
+`409 Conflict`, even though merge already cleared the veto, without recording events.
+Explicit clear does not restore approval. Human override requires manual
+merge on that head, even if the auto tier policy is still enabled. Unsettled review threads do not prevent
+a verified human from clearing the veto through approval; they still block merge readiness. Delegates
+are skipped while vetoed.
+
+The board shows the countdown and approval provenance. Signed-in item owners, item/slice approvers
+and workstream owners see a Veto reason action on active holds. Veto reasons accompany the real next
+step without hiding review, merge or claim work; merged slices show no active veto or hold. Hold asks cannot
+be answered, including by proposals or MCP. Anonymous board views remain read-only. Slack hold notices
+point to the board and CLI veto command. Interim semantics: the poller posts a due hold to
+`POST /v1/github/auto-merge-hold-expire`, closing the hold into a manual `AskMerge` and recording
+`AutoMergeManualHead`. No GitHub merge write occurs until Slice 3. Manual fallback survives observations
+of the same PR/head and resets only on a real PR identity or head change.
 Runner credentials must not approve PRs; GitHub also blocks PR author self-approval.
 
 The human-confirmed MCP `merge_pr` uses complete live review evidence rather than recorded approval kind.
@@ -2382,6 +2439,9 @@ source/publisher targets and cursor keys. Changed stored sources receive a new r
 supervision replaces their loops. PR identity, head generation, approvals, review/merge holds
 and item IDs remain continuous. Case-insensitive aliases canonicalize subsequent old-name
 facts and alternate-case destination spellings, including review-read coverage generations.
+Auto-merge holds and vetoes follow the canonical repository identity without resetting hold
+deadlines, generations, approval evidence, manual-head pins or veto reasons. Alias facts use
+the same live approval verification and expiry checks as canonical facts.
 Forward chains are supported. Reverse renames (A to B to A) are unsupported because old names
 remain reserved aliases; reusing one would make stale facts ambiguous. Historical event
 payloads and free text are not rewritten.

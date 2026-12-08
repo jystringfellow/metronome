@@ -360,6 +360,59 @@ gates still apply; existing Slack eligibility for auto-approved and adopted item
 
 ## Merge readiness
 
+On explicitly configured `merge.auto_tiers`, plan-confirmed single-repository items can enter an
+`auto_merge_hold` once every PR is approved, checks are green and review activity is settled. Human
+and plan-gate plan approvals both confirm the tier. The tracker verifies real current-head GitHub
+reviews for every unmerged sibling, including author account type, APPROVED state, head SHA and
+current repository permission; recorded approval fields alone are insufficient. Structural checks for
+the entire sibling set run before GitHub reads. Already merged PRs in another repository do not block
+a hold. Every unmerged sibling needs recorded green checks; preserved approval during a failed-check
+rerun cannot start a new hold. Required AI reviews must be current even for a human-approved
+hold. Active holds release Execute/Review slots. Cancellation and expiry restore the slice's
+pre-hold Review reservation, never Execute. Releasing items and siblings without that reservation
+do not reclaim Review. Review usage may then exceed the limit if another claim
+used the freed capacity; existing holders remain and further claims wait for capacity. The board shows
+holds with a countdown and approval provenance. They cannot be answered through `answer`, proposals or MCP;
+Slack includes the veto command.
+
+After approval, polling still acts on trusted current-head Request changes reviews when that trigger is
+enabled and review data is complete. The tracker withdraws approval, queues rework with the feedback and
+cancels the item's auto-merge holds, including holds on other slices.
+
+An item owner, named item/slice approver, workstream owner or operator may use:
+
+```sh
+metronome merge veto I1.1 --reason "Please revise the implementation"
+metronome merge veto --clear I1.1
+```
+
+Run tokens cannot veto or clear. Veto withdraws approval and queues `auto_merge_veto` rework. Its
+reason is in `history.auto_merge_veto_reason`; submit the recorded PR branch. New heads do not clear
+the veto. Explicit clear restores no approval; a real write-access human GitHub approval can also clear
+it and requests manual merge on that head, even after the auto tier setting is removed. Delegates
+cannot override a veto. Recording the PR merge clears its veto. A fresh `merge veto --clear` on a merged
+slice is refused with `409 Conflict` without recording events, even when no veto remains.
+Archived workstreams refuse explicit clear. Board Veto controls appear for signed-in item owners,
+item/slice approvers and workstream owners.
+The reason accompanies the actual next step; merged slices show no active veto or hold. Approval lookup
+outages at hold start or human override retry without recording events or raising a manual merge ask.
+A missing approval verifier also returns a retryable error, preserving any hold or veto until verification
+is available.
+On veto overrides, unavailable live evidence remains retryable even if the submitted approval metadata
+does not establish write access. Retrying still requires a real eligible GitHub approval.
+
+Interim expiry is manual: the poller observes `expires_at`, closes the hold into a merge ask and pins
+that head to manual merge. No GitHub merge write occurs until Slice 3. Repeated head observations do
+not reset this fallback. Holds cancelled by failed gates or changed policy may restart on the same head.
+Dropping a slice cancels the item's holds; surviving slices recheck readiness without the dropped sibling.
+A manual ask without this fallback is reconsidered on ready polls of an opted-in confirmed tier. Once
+missing sibling review evidence arrives, or a foreign-repository sibling merges leaving one repository,
+it can become a hold on the same head. Polling does not extend an active hold's deadline.
+
+A recorded repository rename preserves active holds, their deadlines and approval evidence,
+standing vetoes and manual-head pins. Old-name and alternate-case poll facts use the canonical
+repository for live verification, approval recovery and hold expiry. Veto reasons remain unchanged.
+
 The poller continues checking approved PRs. Current unset settings use manual `AskMerge` at every tier,
 including tier 0; SPEC §6 describes the tier-0 auto-merge design.
 
@@ -384,10 +437,10 @@ as verified humans; bots, read-only Users and permission failures cannot delegat
 lists unset, there are zero extra permission calls and the existing manual behavior is preserved.
 
 `merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
-skips the merge click when automated execution is available. Interim: hold lifecycle and automated merge
-execution arrive in later slices; policy alone does not merge a PR. Green checks, settled complete review,
-no blocking findings and every PR of the item approved remain required. Runner credentials must not
-approve PRs; GitHub already prevents PR author self-approval.
+skips the merge click when automated execution is available. The hold lifecycle is available now; due
+holds fall back to manual merge. Automatic merge execution is deferred to Slice 3; policy alone does not
+merge a PR. Green checks, settled complete review, no blocking findings and every PR of the item approved
+remain required. Runner credentials must not approve PRs; GitHub already prevents PR author self-approval.
 
 Workstreams choose these readiness policies with `workstream set`:
 
@@ -485,7 +538,12 @@ write from another unconfirmed outcome. A confirmed HTTP 422 still queues rework
 change a superseding attempt.
 
 A green rerun keeps approval or, if rework for failed checks after approval was queued, restores the recorded
-approval with the original approver while the slice is still waiting. If recorded commands for the current PR
+approval with the original approver while the slice is still waiting. A kept human approval needs a
+fresh current-head APPROVED GitHub review by a User who still has write access. A complete read
+denying eligibility returns the slice to review without restoring approval. Unavailable or incomplete
+GitHub reads return a retryable error without recording events, preserving the kept approval for a
+fresh verification on retry. An unconfigured verifier also returns a retryable error. Current merge
+and review policy also applies to kept delegates. If recorded commands for the current PR
 are waiting for a brief, the green rerun queues command rework instead and leaves approval withdrawn. Unknown mergeability, or a conflict or
 behind policy of `rework` that applies, defers restoration. An incomplete review list or incomplete activity
 on a command-tracked PR also holds same-head recovery. The merge ask returns only when the usual readiness
@@ -906,7 +964,8 @@ head commit's author as the pusher when available. A slice waiting for rework af
 (`checks_failed`) also returns to review with no pusher when its failed head turns green on a rerun.
 On that head, a manual `metronome github rework-fixed` records a person's assertion that checks are green,
 does not fetch checks, and refuses `--by`. For `checks_failed_after_approval`, the same command on the failed
-head instead restores the recorded approval without a pusher, or queues command rework if commands are waiting
+head instead rechecks the recorded approval against current policy and fresh human review/write-access
+evidence before restoring it without a pusher, or queues command rework if commands are waiting
 for a brief. `--rework-event ID` binds the request to that
 restore at the recorded head; it cannot be used to record a new head or return other rework to review.
 Omit it to target the current occurrence. Claimed rework still needs the runner to push and submit.

@@ -5,7 +5,7 @@ import type { CriteriaMetadata, Item } from './api';
 import { ActionForm, ActionScope, type BoardActions } from './BoardActions';
 import { useNow } from './clock';
 import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText, threadLocation } from './Columns';
-import { active, canAnswerAsk, planGateText, type Lookup } from './derive';
+import { canVetoAutoMerge, active, canAnswerAsk, planGateText, type Lookup } from './derive';
 import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
 import { amendActions, mergeHoldText, nextStep, proposalText, shellArg } from './nextStep';
 import { BoardLink } from './Rail';
@@ -219,6 +219,8 @@ function Details({ item, lookup, events, selection, actions }: {
       return <Box component="li" key={slice.id} sx={{ p: 1.5, border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
         <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{slice.id} · {slice.title}</Typography>
         <SliceState {...{ slice, lookup }} dialog />
+        {actions && canVetoAutoMerge(item, slice, lookup.workstreams.get(item.workstream), actions.actor) && slice.auto_merge_hold && <ActionForm name="veto" path={`/v1/slices/${encodeURIComponent(slice.id)}/auto-merge/veto`} field="reason" label="Veto" />}
+        {slice.pr?.approved_by && <Typography variant="body2">Approved by {slice.pr.approved_by}{slice.pr.approved_kind && ` (${slice.pr.approved_kind})`}</Typography>}
         <Criteria target={slice} />
         {slice.status !== 'dropped' && !!slice.review_hold?.threads?.length && <Box component="ul" sx={{ my: 0.5, pl: 2.5 }} aria-label="Review threads">
           {slice.review_hold.threads.map(thread => {
@@ -246,17 +248,22 @@ function Details({ item, lookup, events, selection, actions }: {
       {actions && active(item) && <ActionForm name="assign" path={`${itemPath}/assign`} field="runner" label="Assign" />}
       {actions && item.assignment && <ActionForm name="unassign" path={`${itemPath}/unassign`} label="Unassign" />}
     </Section>
-    <Section title="Asks">{asks.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{asks.map(ask => <Box component="li" key={ask.id}
-      sx={{ p: 1.5, border: '1px solid var(--focus)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
-      <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</Typography>
-      <Typography sx={{ whiteSpace: 'pre-wrap', mt: 0.5 }}>{ask.id === item.auto_approval?.notice_id && !canWithdrawAuto ?
-        ask.question.replace(`Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back ${item.id} --reason TEXT.`,
-          'Answer to acknowledge.') : ask.question}</Typography>
-      {ask.ask === 'merge' && ask.criteria_out_of_date && <Typography data-criteria-ask sx={{ color: 'var(--warn)' }}>{criteriaAskText(ask)}</Typography>}
-      {ask.raised_at && <Typography variant="body2" color="text.secondary" mt={0.5}>Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
-      {actions?.actor === ask.owner && canAnswerAsk(ask) &&
-        <ActionForm name={`answer:${ask.id}`} path={`/v1/flags/${encodeURIComponent(ask.id)}/resolve`} field="answer" label="Answer ask" />}
-    </Box>)}</Box> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
+    <Section title="Asks">{asks.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{asks.map(ask => {
+      const slice = lookup.slices.get(ask.subject.id);
+      return <Box component="li" key={ask.id}
+        sx={{ p: 1.5, border: '1px solid var(--focus)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)' }}>
+        <Typography component="strong" display="block" variant="body2" fontWeight={700} className="mono">{ask.id} · {ask.owner} · {ask.ask} · {ask.subject.id}</Typography>
+        <Typography sx={{ whiteSpace: 'pre-wrap', mt: 0.5 }}>{ask.id === item.auto_approval?.notice_id && !canWithdrawAuto ?
+          ask.question.replace(`Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back ${item.id} --reason TEXT.`,
+            'Answer to acknowledge.') : ask.ask === 'auto_merge_hold' &&
+            (!slice || !canVetoAutoMerge(item, slice, lookup.workstreams.get(item.workstream), actions?.actor)) ?
+            ask.question.replace(` Veto with metronome merge veto ${ask.subject.id} --reason TEXT.`, '') : ask.question}</Typography>
+        {ask.ask === 'merge' && ask.criteria_out_of_date && <Typography data-criteria-ask sx={{ color: 'var(--warn)' }}>{criteriaAskText(ask)}</Typography>}
+        {ask.raised_at && <Typography variant="body2" color="text.secondary" mt={0.5}>Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
+        {actions?.actor === ask.owner && canAnswerAsk(ask) &&
+          <ActionForm name={`answer:${ask.id}`} path={`/v1/flags/${encodeURIComponent(ask.id)}/resolve`} field="answer" label="Answer ask" />}
+      </Box>;
+    })}</Box> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
     <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} />)}</ol> :
       <Typography color="text.secondary">No recent events.</Typography>}
       {events.length === eventLimit && Date.parse(events[0].at) > Date.parse(item.added_at ?? '') &&

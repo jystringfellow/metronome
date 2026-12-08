@@ -55,7 +55,9 @@ func TestPollApprovalPolicyEvidence(t *testing.T) {
 			if test.named {
 				spec.Approvers = []string{"pat"}
 			}
-			eng := discoveryEngineWithConfig(t, operatedConfig(), nil, spec)
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = deniedApprovalVerifier{}
+			eng := discoveryEngineWithConfig(t, cfg, nil, spec)
 			eng.View(func(s *flow.State) { s.Items["I1"].PlanConfirmedTier = test.confirmed })
 			tiers, logins := []int{}, []string{}
 			if test.auto {
@@ -95,8 +97,8 @@ func TestPollApprovalPolicyEvidence(t *testing.T) {
 						}
 					}
 				})
-				if !found {
-					t.Fatal("manual merge ask missing", res)
+				if !found || sl.AutoMergeHold != nil {
+					t.Fatal("ineligible slice must have a manual merge ask and no hold", res, sl)
 				}
 			}
 		})
@@ -183,8 +185,6 @@ func TestPollDelegateWaitsForRequiredAIReview(t *testing.T) {
 	}
 }
 
-// Conflict recovery must discard old approval evidence and carry the item policy
-// through review admission into the later verdict pass.
 func TestPollConflictRecoveryApprovalPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, login, kind                string
@@ -211,7 +211,6 @@ func TestPollConflictRecoveryApprovalPolicy(t *testing.T) {
 			test.snap.HeadChecks = github.ChecksPending
 			reviews := &approvalReviews{fakeReviews: test.reviews, write: true}
 			test.poller.Reviews = reviews
-			// The snapshot deliberately lacks account type; current-head activity supplies it.
 			at := test.clock.Add(-time.Second)
 			test.snap.Reviews = []github.Review{
 				{ID: "old", Author: "rev", CommitSHA: "head-a", State: github.ReviewApproved, SubmittedAt: at},
@@ -278,4 +277,413 @@ func TestPollConflictRecoveryApprovalPolicy(t *testing.T) {
 			check(replayed)
 		})
 	}
+}
+
+type mergeEligibilityReviews struct {
+	*approvalReviews
+	prs map[string]*github.Snapshot
+}
+
+func (r mergeEligibilityReviews) Activity(_ context.Context, repo string, number int) (*github.Activity, error) {
+	pr := r.prs[fmt.Sprintf("%s#%d", repo, number)]
+	if pr == nil {
+		return nil, fmt.Errorf("unexpected review read: %s#%d", repo, number)
+	}
+	activity := &github.Activity{HeadSHA: pr.HeadSHA, Visibility: "PRIVATE", Viewer: "poller", Author: github.Author{Login: "runner", Person: true}}
+	for _, review := range pr.Reviews {
+		activity.ReviewBodies = append(activity.ReviewBodies, github.ReviewBody{
+			Comment: github.Comment{ID: review.ID, Author: github.Author{Login: review.Author, Person: review.AuthorPerson, Bot: review.AuthorBot}, CreatedAt: review.SubmittedAt},
+			State:   review.State, CommitSHA: review.CommitSHA,
+		})
+	}
+	return activity, nil
+}
+
+type changeRequestReviews struct{ mergeEligibilityReviews }
+
+func (r changeRequestReviews) Activity(ctx context.Context, repo string, number int) (*github.Activity, error) {
+	activity, err := r.mergeEligibilityReviews.Activity(ctx, repo, number)
+	if err == nil {
+		for i := range activity.ReviewBodies {
+			if activity.ReviewBodies[i].State == github.ReviewChangesRequested {
+				activity.ReviewBodies[i].Body = "Please handle the error"
+			}
+		}
+	}
+	return activity, err
+}
+
+func TestPollAutoMergeChangeRequestCancelsSiblingHolds(t *testing.T) {
+	for _, kind := range []string{"human", "delegate"} {
+		for _, method := range []string{"once", "follow"} {
+			t.Run(kind+"/"+method, func(t *testing.T) {
+				now := time.Now()
+				reviews := changeRequestReviews{mergeEligibilityReviews{approvalReviews: &approvalReviews{fakeReviews: &fakeReviews{}, write: true}, prs: map[string]*github.Snapshot{}}}
+				cfg := operatedConfig()
+				cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+				eng := discoveryEngineWithConfig(t, cfg, func() time.Time { return now }, flow.SliceSpec{Title: "First", Repo: "acme/app"}, flow.SliceSpec{Title: "Second", Repo: "acme/app"})
+				settings := flow.PartialMergeSettings{AutoTiers: new([]int{1})}
+				login := "sam"
+				if kind == "delegate" {
+					login = "example[bot]"
+					settings.Approvers = new([]string{"example"})
+				}
+				result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", settings)
+				must(t, result, err)
+				writes := 0
+				handler := api.Handler(eng)
+				client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPut {
+						writes++
+					}
+					handler.ServeHTTP(w, r)
+				})}}}
+				source := fakeGitHub{}
+				for i := range 2 {
+					id := fmt.Sprintf("I1.%d", i+1)
+					pr := &github.Snapshot{Repo: "acme/app", Number: 51 + i, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", ReviewDecision: "APPROVED",
+						Reviews: []github.Review{{ID: fmt.Sprintf("approval-%d", i), Author: login, AuthorPerson: kind == "human", AuthorBot: kind == "delegate", State: github.ReviewApproved, CommitSHA: "abc", SubmittedAt: now.Add(-time.Minute)}}}
+					source["acme/app metronome/"+id] = pr
+					reviews.prs[fmt.Sprintf("acme/app#%d", pr.Number)] = pr
+				}
+				poller := github.Poller{Client: client, Source: source, Reviews: reviews, Now: func() time.Time { return now }}
+				for range 3 {
+					pollMerge(t, poller)
+				}
+				view := func(id string) flow.Slice {
+					var sl flow.Slice
+					eng.View(func(s *flow.State) { sl = s.SliceView(id) })
+					return sl
+				}
+				for _, id := range []string{"I1.1", "I1.2"} {
+					if sl := view(id); sl.AutoMergeHold == nil || sl.PR.ApprovedKind != kind {
+						t.Fatal("fixture did not enter sibling holds", sl)
+					}
+				}
+				now = now.Add(time.Minute)
+				pr := source["acme/app metronome/I1.2"]
+				pr.Reviews = append(pr.Reviews, github.Review{ID: "changes", Author: "sam", AuthorPerson: true, State: github.ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: now})
+				pr.UpdatedAt, pr.ReviewDecision = now, "CHANGES_REQUESTED"
+				for range 2 {
+					if method == "once" {
+						pollMerge(t, poller)
+					} else if res, err := poller.Follow(t.Context(), "I1.2"); err != nil || len(res.Errors) > 0 {
+						t.Fatal(res, err)
+					}
+				}
+				for _, id := range []string{"I1.1", "I1.2"} {
+					if sl := view(id); sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.MergeAsk != nil || sl.AutoMergeHoldGen != 2 {
+						t.Fatal("change request retained sibling readiness", sl)
+					}
+				}
+				changeRequests := 0
+				for _, event := range eng.EventsAfter(0, 0) {
+					if event.Type == flow.EvPRChangesRequested {
+						changeRequests++
+					}
+				}
+				if changeRequests != 1 {
+					t.Fatal("repeated polling duplicated the change request", changeRequests)
+				}
+				sl := view("I1.2")
+				if sl.Status != flow.SliceQueued || !sl.Rework || sl.Resume != flow.ResumeChangesRequested || sl.ChangesRequestedBy != "sam" || sl.PR.ApprovedSHA != "" || sl.PR.ApprovedKind != "" || len(sl.ReviewComments) != 1 || sl.ReviewComments[0].Text != "Please handle the error" || writes != 0 {
+					t.Fatal("trusted change request did not queue rework and withdraw approval", sl, writes)
+				}
+			})
+		}
+	}
+}
+
+func TestPollAutoMergeEligibilityWithLiveVerifier(t *testing.T) {
+	for _, mode := range []string{"eligible", "unverified kind", "adopted", "multiple repos", "non auto tier"} {
+		t.Run(mode, func(t *testing.T) {
+			reviews := mergeEligibilityReviews{approvalReviews: &approvalReviews{fakeReviews: &fakeReviews{}, write: mode != "unverified kind"}, prs: map[string]*github.Snapshot{}}
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+			specs := []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}
+			if mode == "multiple repos" {
+				specs = append(specs, flow.SliceSpec{Title: "Sibling", Repo: "acme/other"})
+			}
+			var eng *flow.Engine
+			branch := "metronome/I1.1"
+			if mode == "adopted" {
+				var err error
+				eng, err = flow.NewEngine(t.Context(), cfg, store.NewMemory(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				branch = "example-branch"
+				result, err := eng.AdoptPR(t.Context(), "github", "", flow.Adoption{Repo: "acme/app", HeadRepo: "acme/app", Number: 7, HeadSHA: "abc", Branch: branch, Author: "runner", Title: "Example", Tier: new(1)})
+				must(t, result, err)
+			} else {
+				eng = discoveryEngineWithConfig(t, cfg, nil, specs...)
+			}
+			tiers, approvers := []int{1}, []string{"pat"}
+			if mode == "non auto tier" {
+				tiers = []int{2}
+			}
+			if mode == "unverified kind" {
+				approvers = []string{}
+			}
+			result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: &tiers, Approvers: &approvers})
+			must(t, result, err)
+			source := fakeGitHub{}
+			for i, spec := range specs {
+				pr := &github.Snapshot{Repo: spec.Repo, Number: 7 + i, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: []github.Review{{ID: fmt.Sprintf("review-%d", i), Author: "pat", AuthorPerson: true, State: github.ReviewApproved, CommitSHA: "abc", SubmittedAt: time.Now().Add(-time.Minute)}}}
+				prBranch := branch
+				if i > 0 {
+					prBranch = fmt.Sprintf("metronome/I1.%d", i+1)
+				}
+				source[spec.Repo+" "+prBranch] = pr
+				reviews.prs[fmt.Sprintf("%s#%d", spec.Repo, pr.Number)] = pr
+			}
+			poller := github.Poller{Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}, Source: source, Reviews: reviews}
+			for range 3 {
+				pollMerge(t, poller)
+			}
+			eng.View(func(s *flow.State) {
+				for _, id := range s.Items["I1"].Slices {
+					sl := s.SliceView(id)
+					if sl.Status != flow.SliceApproved || sl.PR.ApprovedSHA != sl.PR.HeadSHA {
+						t.Fatal("fixture never reached approved readiness", sl)
+					}
+					if mode == "unverified kind" {
+						if sl.PR.ApprovedKind != "" {
+							t.Fatal("read-only approval must remain unverified", sl.PR)
+						}
+					} else if sl.PR.ApprovedKind != "human" {
+						t.Fatal("fixture must isolate eligibility from approval kind", sl.PR)
+					}
+					if mode == "eligible" {
+						if sl.AutoMergeHold == nil || sl.AutoMergeHoldAsk == nil || sl.MergeAsk != nil || len(sl.AutoMergeHold.Approvals) != 1 {
+							t.Fatal("live eligible control did not enter a hold", sl)
+						}
+					} else if sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.AutoMergeHoldGen != 0 || sl.MergeAsk == nil || sl.MergeAsk.Closed {
+						t.Fatal("ineligible slice must stay manual", sl)
+					}
+				}
+			})
+			if reviews.calls == 0 {
+				t.Fatal("live permission source was never consulted")
+			}
+		})
+	}
+}
+
+func TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible(t *testing.T) {
+	for _, mode := range []string{"sibling review becomes available", "foreign sibling merged"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Now()
+			reviews := mergeEligibilityReviews{approvalReviews: &approvalReviews{fakeReviews: &fakeReviews{}, write: true}, prs: map[string]*github.Snapshot{}}
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+			otherRepo := "acme/app"
+			if mode == "foreign sibling merged" {
+				otherRepo = "acme/other"
+			}
+			eng := discoveryEngineWithConfig(t, cfg, func() time.Time { return now }, flow.SliceSpec{Title: "Example", Repo: "acme/app"}, flow.SliceSpec{Title: "Sibling", Repo: otherRepo})
+			result, err := eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})})
+			must(t, result, err)
+			client := &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}}
+			source := fakeGitHub{}
+			approval := github.Review{ID: "review-1", Author: "pat", AuthorPerson: true, State: github.ReviewApproved, CommitSHA: "abc", SubmittedAt: now.Add(-time.Minute)}
+			for i, repo := range []string{"acme/app", otherRepo} {
+				id := fmt.Sprintf("I1.%d", i+1)
+				pr := &github.Snapshot{Repo: repo, Number: 7 + i, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN"}
+				if mode == "foreign sibling merged" {
+					pr.Reviews = []github.Review{approval}
+				}
+				source[repo+" metronome/"+id] = pr
+				reviews.prs[fmt.Sprintf("%s#%d", repo, pr.Number)] = pr
+				if mode == "sibling review becomes available" {
+					for _, entry := range []struct {
+						event string
+						req   api.GitHubRequest
+					}{
+						{"pr-opened", api.GitHubRequest{SliceID: id, Repo: repo, Number: pr.Number, HeadSHA: "abc"}},
+						{"checks", api.GitHubRequest{SliceID: id, HeadSHA: "abc", Success: true}},
+						{"ready-for-review", api.GitHubRequest{SliceID: id}},
+						{"approved", api.GitHubRequest{SliceID: id, HeadSHA: "abc", By: "pat", AuthorType: "User", AuthorCanWrite: true}},
+					} {
+						if err := client.Post(t.Context(), "/v1/github/"+entry.event, "", entry.req, nil); err != nil {
+							t.Fatal(entry.event, err)
+						}
+					}
+				}
+			}
+			poller := github.Poller{Client: client, Source: source, Reviews: reviews, Now: func() time.Time { return now }}
+			view := func() flow.Slice {
+				var sl flow.Slice
+				eng.View(func(s *flow.State) { sl = s.SliceView("I1.1") })
+				return sl
+			}
+			if mode == "sibling review becomes available" {
+				source["acme/app metronome/I1.1"].Reviews = []github.Review{approval}
+			}
+			for range 3 {
+				pollMerge(t, poller)
+			}
+			before := view()
+			if before.MergeAsk == nil || before.AutoMergeHold != nil || before.AutoMergeManualHead != "" {
+				t.Fatal("fixture must reach a reconsiderable manual ask", before)
+			}
+			sibling := source[otherRepo+" metronome/I1.2"]
+			if mode == "sibling review becomes available" {
+				sibling.Reviews = []github.Review{approval}
+			} else {
+				sibling.State, sibling.MergedBy = github.PRMerged, "pat"
+			}
+			for range 3 {
+				pollMerge(t, poller)
+			}
+			after := view()
+			if after.AutoMergeHold == nil || after.MergeAsk != nil || after.AutoMergeHoldAsk == nil {
+				t.Fatal("manual ask was not reconsidered after eligibility recovered", after)
+			}
+			eng.View(func(s *flow.State) {
+				if !s.Flags[before.MergeAsk.ID].Closed {
+					t.Fatal("replaced manual ask is still open")
+				}
+				other := s.SliceView("I1.2")
+				if mode == "sibling review becomes available" && other.AutoMergeHold == nil {
+					t.Fatal("both live approvals must allow sibling holds", other)
+				}
+				if mode == "foreign sibling merged" && other.Status != flow.SliceMerged {
+					t.Fatal("foreign sibling was not observed merged", other)
+				}
+			})
+			if mode == "sibling review becomes available" {
+				sibling.HeadChecks = github.ChecksFailure
+				result, err := eng.ChecksCompletedWith(t.Context(), "github", "", "I1.2", "abc", false, false)
+				must(t, result, err)
+				for range 3 {
+					pollMerge(t, poller)
+					if got := view(); got.AutoMergeHold != nil || got.AutoMergeHoldAsk != nil {
+						t.Fatal("ready polls restarted a hold during sibling rerun", got)
+					}
+				}
+				sibling.HeadChecks = github.ChecksSuccess
+				for range 3 {
+					pollMerge(t, poller)
+				}
+				recovered := view()
+				if recovered.AutoMergeHold == nil || recovered.AutoMergeHoldGen <= after.AutoMergeHoldGen {
+					t.Fatal("green sibling rerun did not restart a hold", recovered)
+				}
+				after = recovered
+			}
+			hold := *after.AutoMergeHold
+			seq := eng.LastSeq()
+			now = now.Add(time.Minute)
+			pollMerge(t, poller)
+			if got := view().AutoMergeHold; got == nil || got.Generation != hold.Generation || !got.StartedAt.Equal(hold.StartedAt) || !got.ExpiresAt.Equal(hold.ExpiresAt) || eng.LastSeq() != seq {
+				t.Fatal("clean polling changed the active hold", got)
+			}
+			now = hold.ExpiresAt
+			pollMerge(t, poller)
+			manual := view()
+			if manual.AutoMergeHold != nil || manual.MergeAsk == nil || manual.AutoMergeManualHead != "abc" {
+				t.Fatal("expiry must pin manual merge", manual)
+			}
+			seq = eng.LastSeq()
+			for range 2 {
+				pollMerge(t, poller)
+			}
+			if got := view(); got.AutoMergeHold != nil || got.MergeAsk == nil || got.MergeAsk.ID != manual.MergeAsk.ID || eng.LastSeq() != seq {
+				t.Fatal("eligibility reconsideration overrode manual expiry", got)
+			}
+		})
+	}
+}
+
+func TestPollApprovedUntrustedChangesAvoidRepeatedActivity(t *testing.T) {
+	for _, mode := range []string{"bot", "read only", "private read only", "permission error", "activity error", "incomplete activity"} {
+		t.Run(mode, func(t *testing.T) {
+			eng := discoveryEngineWithConfig(t, operatedConfig(), nil, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			ok := func(result flow.Result, err error) { must(t, result, err) }
+			ok(eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc"))
+			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", true))
+			ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
+			ok(eng.PRApproved(t.Context(), "github", "", "I1.1", "abc", "pat"))
+			login := "sam"
+			if mode == "bot" {
+				login = "example[bot]"
+			}
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "BLOCKED", ReviewDecision: "CHANGES_REQUESTED",
+				Reviews: []github.Review{{ID: "changes", Author: login, State: github.ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: time.Now()}}}
+			reviews := &approvalReviews{fakeReviews: settledReviews(snap)}
+			reviews.activity.Visibility = "PUBLIC"
+			if mode == "private read only" {
+				reviews.activity.Visibility = "PRIVATE"
+			}
+			reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "changes", Author: github.Author{Login: login, Person: mode != "bot", Bot: mode == "bot"}, CreatedAt: time.Now()}, State: github.ReviewChangesRequested, CommitSHA: "abc"}}
+			if mode == "permission error" {
+				reviews.err = errors.New("permission unavailable")
+			}
+			if mode == "incomplete activity" {
+				reviews.activity.Truncated = true
+			}
+			if mode == "activity error" {
+				reviews.activityErr = errors.New("activity unavailable")
+			}
+			writes := 0
+			handler := api.Handler(eng)
+			poller := github.Poller{ReviewCache: &github.ReviewCache{}, Client: &api.Client{BaseURL: "http://example.com", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					writes++
+				}
+				handler.ServeHTTP(w, r)
+			})}}}, Source: fakeGitHub{"acme/app metronome/I1.1": snap}, Reviews: reviews}
+			for range 3 {
+				round := poller
+				if _, err := round.Once(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "private read only" {
+				if slice(t, eng).Status != flow.SliceQueued {
+					t.Fatal("private reviewer should count")
+				}
+				return
+			}
+			if slice(t, eng).Status != flow.SliceApproved || writes != 0 {
+				t.Fatal("untrusted verdict changed approval", slice(t, eng), writes)
+			}
+			if mode == "bot" || mode == "read only" {
+				if reviews.activityCalls != 1 {
+					t.Fatal("repeated activity reads", reviews.activityCalls)
+				}
+			} else if reviews.activityCalls != 3 {
+				t.Fatal("unknown evidence must retry", reviews.activityCalls)
+			}
+			if mode == "bot" || mode == "read only" {
+				snap.Reviews[0].ID = "replacement"
+				reviews.activity.ReviewBodies[0].ID = "replacement"
+				if _, err := poller.Once(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if reviews.activityCalls != 2 || slice(t, eng).Status != flow.SliceApproved {
+					t.Fatal("new verdict must be read again", reviews.activityCalls)
+				}
+			}
+			reviews.activity.Truncated = false
+			if mode == "bot" {
+				ok(eng.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{TrustedBots: new([]string{"example"})}))
+			} else {
+				reviews.write, reviews.err, reviews.activityErr = true, nil, nil
+			}
+			if _, err := poller.Once(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if slice(t, eng).Status != flow.SliceQueued || reviews.activityCalls < 2 {
+				t.Fatal("changed trust did not reconsider review", slice(t, eng), reviews.activityCalls)
+			}
+		})
+	}
+}
+
+type deniedApprovalVerifier struct{}
+
+func (deniedApprovalVerifier) VerifyApproval(context.Context, flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+	return flow.ApprovalEvidence{}, flow.ErrApprovalDenied
 }

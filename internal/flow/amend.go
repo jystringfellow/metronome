@@ -341,6 +341,12 @@ func (d *decider) approveAmend(it *Item, revision *int64, tier *int, overrides [
 		return err
 	}
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "amend approved")
+	for _, spec := range amend.Patch {
+		if spec.Replaces == 0 {
+			d.closeItemMergeAsks(it, "unapproved sibling appended")
+			break
+		}
+	}
 	d.emit(EvAmendApproved, amendConfirmation{ItemID: it.ID, Revision: *revision, Tier: tier})
 	return nil
 }

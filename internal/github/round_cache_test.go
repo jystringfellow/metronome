@@ -656,3 +656,83 @@ func TestCriteriaSyncRoundBoardAcknowledgment(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoMergeHoldPreflightReevaluatesExpiryAndWithdrawal(t *testing.T) {
+	for _, expiry := range []bool{false, true} {
+		for _, change := range []string{"unchanged", "head", "generation", "ask", "merge hold", "cancel", "veto", "policy", "policy with hold", "deadline"} {
+			t.Run(fmt.Sprintf("expiry=%v/%s", expiry, change), func(t *testing.T) {
+				now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+				sl := roundSlice(now)
+				sl.AutoMergeHoldGen = 1
+				sl.AutoMergeHoldAsk = &flow.Flag{ID: "hold-ask"}
+				sl.AutoMergeHold = &flow.AutoMergeHold{Repo: "acme/app", Number: 1, HeadSHA: "head", Generation: 1, ExpiresAt: now.Add(-time.Minute)}
+				current := copyRoundSlice(sl)
+				hold := *sl.AutoMergeHold
+				current.AutoMergeHold = &hold
+				switch change {
+				case "head":
+					current.PR.HeadSHA = "new"
+				case "generation":
+					current.AutoMergeHoldGen = 3
+					current.AutoMergeHold.Generation = 3
+				case "ask":
+					current.AutoMergeHoldAsk = &flow.Flag{ID: "new-ask"}
+				case "merge hold":
+					current.MergeHoldRecheck = true
+				case "cancel", "policy":
+					current.AutoMergeHold, current.AutoMergeHoldAsk = nil, nil
+				case "veto":
+					current.AutoMergeHold, current.AutoMergeHoldAsk = nil, nil
+					current.AutoMergeVeto = &flow.AutoMergeVeto{By: "pat", Reason: "Please revise"}
+				case "deadline":
+					current.AutoMergeHold.ExpiresAt = now.Add(time.Hour)
+				}
+				posts := 0
+				poller, res := roundFixture(t, sl, func() flow.Slice { return current }, func(path string) {
+					posts++
+					want := "/v1/github/merge-ready"
+					if expiry {
+						want = "/v1/github/auto-merge-hold-expire"
+					}
+					if path != want {
+						t.Fatal(path, want)
+					}
+				})
+				policy := flow.DefaultMergeSettings()
+				policy.AutoTiers = []int{1}
+				res.round.board.Workstreams[0].Merge = policy
+				res.round.board.Items[0].PlanConfirmedTier, res.round.board.Items[0].ConfirmedTier = true, 1
+				tracker := poller.Client.HTTP.Transport
+				poller.Client.HTTP.Transport = roundTransport(func(r *http.Request) (*http.Response, error) {
+					if r.Method == http.MethodGet {
+						rec := httptest.NewRecorder()
+						board := res.round.board
+						board.Slices = []flow.Slice{current}
+						if change == "policy" || change == "policy with hold" {
+							board.Workstreams = []flow.WorkstreamView{{Name: "default", Merge: flow.DefaultMergeSettings(), Review: flow.DefaultReviewSettings()}}
+						}
+						_ = json.NewEncoder(rec).Encode(board)
+						return rec.Result(), nil
+					}
+					return tracker.RoundTrip(r)
+				})
+				res.mergeObservations[sl.ID] = mergeObservation{}
+				res.mergeSettings[sl.Workstream] = policy
+				snap := &Snapshot{Repo: "acme/app", Number: 1, HeadSHA: "head", State: PROpen, HeadChecks: ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: []Review{{ID: "review-1", Author: "pat", AuthorPerson: true, CommitSHA: "head", State: ReviewApproved}}}
+				if !expiry {
+					snap.Draft = true
+				}
+				poller.Now = func() time.Time { return now }
+				poller.Reviews = &cacheReviews{activity: Activity{HeadSHA: "head", Visibility: "PRIVATE", Viewer: "poller"}}
+				poller.recordMergeReadiness(t.Context(), sl.ID, snap, flow.DefaultReviewSettings(), &ActivityRead{}, false, res)
+				want := 0
+				if change == "unchanged" || (!expiry && (change == "deadline" || change == "policy with hold")) {
+					want = 1
+				}
+				if posts != want || len(res.Errors) != 0 {
+					t.Fatal(posts, want, res.Errors)
+				}
+			})
+		}
+	}
+}

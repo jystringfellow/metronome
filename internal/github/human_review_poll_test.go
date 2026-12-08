@@ -63,7 +63,9 @@ type reviewPollFixture struct {
 
 func newReviewPollFixture(t *testing.T, reviewers, fallback []string) *reviewPollFixture {
 	t.Helper()
-	engine := discoveryEngineWithConfig(t, operatedConfig(), nil, flow.SliceSpec{Title: "Export", Repo: "acme/app"})
+	cfg := operatedConfig()
+	cfg.ApprovalVerifier = deniedApprovalVerifier{}
+	engine := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Export", Repo: "acme/app"})
 	ok := func(result flow.Result, err error) { must(t, result, err) }
 	ok(engine.SetReviewSettings(t.Context(), "operator", "review-settings", "default", flow.PartialReviewSettings{
 		RequiredAIReviewers: &reviewers, FallbackApprovers: &fallback,

@@ -80,6 +80,9 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 			return fail(CodeConflict, "slice %s changed", sliceID)
 		}
 		it := d.s.Items[sl.ItemID]
+		for _, id := range it.Slices {
+			d.cancelAutoMergeHold(d.s.Slices[id], "slice dropped")
+		}
 		if sl.RunID != "" {
 			d.emit(EvRunClosed, runClosed{RunID: sl.RunID, Reason: CloseSliceDropped})
 		}

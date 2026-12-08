@@ -9,6 +9,49 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+func TestApprovedChangeRequestRequiresTrustedCurrentCompleteReview(t *testing.T) {
+	for _, mode := range []string{"trusted", "stale review", "disabled", "untrusted bot", "read only", "permission unavailable", "incomplete activity", "incomplete reviews", "dismissed", "approval", "command"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Now()
+			sl := flow.Slice{ID: "I1.1", Status: flow.SliceApproved, PR: &flow.PR{Repo: "acme/app", Number: 7, HeadSHA: "head", HeadSeenAt: now.Add(-time.Minute)}}
+			verdict := Review{ID: "changes", Author: "sam", AuthorPerson: true, State: ReviewChangesRequested, CommitSHA: "head", SubmittedAt: now}
+			activity := &Activity{HeadSHA: "head", Viewer: "poller", Visibility: "PRIVATE", ReviewBodies: []ReviewBody{{Comment: Comment{ID: verdict.ID, Author: Author{Login: "sam", Person: true}, CreatedAt: now, Body: "Please handle the error"}, State: verdict.State, CommitSHA: verdict.CommitSHA}}}
+			settings := flow.DefaultReviewSettings()
+			read := &ActivityRead{Activity: activity, stage: readFull}
+			snap := &Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "head", State: PROpen, HeadChecks: ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: []Review{verdict}}
+			permissionErr := error(nil)
+			switch mode {
+			case "stale review":
+				snap.Reviews[0].CommitSHA, activity.ReviewBodies[0].CommitSHA = "old", "old"
+			case "disabled":
+				settings.ChangesRequested = false
+			case "untrusted bot":
+				activity.ReviewBodies[0].Author = Author{Login: "sam", Bot: true}
+			case "read only", "permission unavailable":
+				activity.Visibility = "PUBLIC"
+				if mode == "permission unavailable" {
+					permissionErr = errors.New("permission unavailable")
+				}
+			case "incomplete activity":
+				activity.Truncated, read.Truncated = true, true
+			case "incomplete reviews":
+				snap.ReviewsIncomplete = true
+			case "dismissed":
+				snap.Reviews[0].State, activity.ReviewBodies[0].State = ReviewDismissed, ReviewDismissed
+			case "approval":
+				snap.Reviews[0].State, activity.ReviewBodies[0].State = ReviewApproved, ReviewApproved
+			case "command":
+				snap.Reviews[0].State, activity.ReviewBodies[0].State = ReviewCommented, ReviewCommented
+				activity.ReviewBodies[0].Body = "/metronome fix\nPlease handle the error"
+			}
+			got := EvaluateHumanReview(sl, settings, flow.DefaultMergeSettings(), snap, read, now, func(string) (bool, error) { return false, permissionErr })
+			if (got.Verdict != nil) != (mode == "trusted") || got.AskEligible || (got.Verdict != nil && got.Verdict.Event != "changes-requested") || (got.Err != nil) != (permissionErr != nil) {
+				t.Fatalf("approved-head change-request evaluation: %+v", got)
+			}
+		})
+	}
+}
+
 func TestHumanReviewReadiness(t *testing.T) {
 	first := time.Unix(10, 0)
 	bot := Comment{Author: Author{Login: "AI[bot]"}, CreatedAt: first}

@@ -1668,6 +1668,61 @@ func TestBoardPageReleaseLoopHealthAndPillReset(t *testing.T) {
 		document.querySelector('[data-key="health:toggle"][aria-expanded="false"]') && !document.getElementById('workstream-health-list')`)
 }
 
+func TestBoardPageAutoMergeEventFixtures(t *testing.T) {
+	boardBrowserPath(t)
+	cfg := operatedConfig()
+	cfg.ApprovalVerifier = boardApprovalVerifier{}
+	eng, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedAutoMergeHold(t, eng, false)
+	events := eng.EventsAfter(0, 0)
+	for _, fixture := range []struct {
+		kind string
+		data string
+	}{
+		{flow.EvAutoMergeHoldCancelled, `{"slice_id":"I1.1","reason":"checks changed"}`},
+		{flow.EvAutoMergeHoldExpired, `{"slice_id":"I1.1","head_sha":"head"}`},
+		{flow.EvAutoMergeVetoed, `{"slice_id":"I1.1","veto":{"reason":"Please revise"}}`},
+		{flow.EvAutoMergeVetoCleared, `{"slice_id":"I1.1"}`},
+		{"auto_merge_attempted", `{"slice_id":"I1.1","approved_by":"pat","approved_kind":"human"}`},
+		{"auto_merge_completed", `{"slice_id":"I1.1","approved_by":"pat","approved_kind":"human"}`},
+	} {
+		events = append(events, flow.Event{ID: fmt.Sprintf("fixture-%d", len(events)), Seq: int64(len(events) + 1), Type: fixture.kind, Actor: "pat", At: eng.Now(), Data: json.RawMessage(fixture.data)})
+	}
+	handler := api.Handler(eng)
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			t.Error("read-only fixture attempted a write")
+			w.WriteHeader(403)
+			return
+		}
+		if r.URL.Path != "/v1/events" {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		out := []flow.Event{}
+		for _, event := range events {
+			if event.Seq > after {
+				out = append(out, event)
+				if limit > 0 && len(out) >= limit {
+					break
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	page.open("/items/I1?workstream=default")
+	for _, sentence := range []string{"started an auto-merge hold", "cancelled its auto-merge hold", "hold expired; merge manually", "vetoed auto-merge", "cleared the auto-merge veto", "attempted auto-merge", "merged automatically", "approved by pat (human)"} {
+		page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes(` + strconv.Quote(sentence) + `)`)
+	}
+	page.check(`!document.querySelector('[data-action="veto"]') && !document.querySelector('[data-action^="answer:"]')`)
+}
+
 // Criteria history comes from the durable projection, independently of the recent event feed.
 func TestBoardPageCriteriaRevisions(t *testing.T) {
 	boardBrowserPath(t)
@@ -2455,5 +2510,55 @@ func TestBoardPageDroppedPRMergeObservation(t *testing.T) {
 		page.open("/items/I1")
 		page.waitFor(`(` + row + `)?.textContent.includes('merged on GitHub after the drop')`)
 		page.check(`!(` + row + `).textContent.includes('no merge observed') && !(` + row + `).textContent.includes('still watched for a merge') && document.querySelector('[data-slice-dropped]').textContent.includes('dropped by pat')`)
+	}
+}
+
+func TestBoardPageAutoMergeVetoPreservesNextWork(t *testing.T) {
+	boardBrowserPath(t)
+	for _, mode := range []string{"review", "merge", "claim", "merged veto", "release"} {
+		t.Run(mode, func(t *testing.T) {
+			vetoed := flow.Slice{ID: "I1.1", ItemID: "I1", Workstream: "example", Title: "Vetoed slice", Status: flow.SliceQueued,
+				AutoMergeVeto: &flow.AutoMergeVeto{By: "pat", Reason: "Please revise"}}
+			sibling := flow.Slice{ID: "I1.2", ItemID: "I1", Workstream: "example", Title: "Remaining work", Status: flow.SliceQueued}
+			item := flow.Item{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Example", Status: flow.ItemExecuting}
+			expected := "metronome next --runner NAME --slice I1.1"
+			switch mode {
+			case "review", "merge", "merged veto":
+				ask := &flow.Flag{ID: "F1", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: sibling.ID}, Owner: "sam", Ask: flow.AskReview}
+				sibling.PR = &flow.PR{Repo: "example/app", Number: 2, HeadSHA: "head", ChecksGreen: true}
+				sibling.Status = flow.SliceInReview
+				sibling.ReviewAsks = []flow.Flag{*ask}
+				expected = "Review example/app#2 on GitHub"
+				if mode == "merge" {
+					ask.Ask = flow.AskMerge
+					sibling.MergeAsk, sibling.ReviewAsks = ask, nil
+					sibling.Status = flow.SliceApproved
+					expected = "Merge example/app#2"
+				}
+				if mode == "merged veto" {
+					vetoed.Status = flow.SliceMerged
+					vetoed.AutoMergeHold = &flow.AutoMergeHold{ExpiresAt: time.Now().Add(time.Hour)}
+					vetoed.MergeAsk = &flow.Flag{ID: "stale", Ask: flow.AskMerge}
+				}
+			case "release":
+				vetoed.Status, sibling.Status = flow.SliceMerged, flow.SliceMerged
+				item.Status, item.HoldsRelease = flow.ItemReleasing, true
+				expected = "metronome next --stage release --runner NAME --item I1"
+			}
+			snapshot := api.Board{Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+				Items: []flow.Item{item}, Slices: []flow.Slice{vetoed, sibling}}
+			page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+			page.open("/items/I1?workstream=example")
+			page.waitFor("document.querySelector('[role=\"dialog\"]')?.textContent.includes(" + strconv.Quote(expected) + ")")
+			if mode == "review" || mode == "merge" || mode == "merged veto" {
+				page.check("document.querySelector('[data-key=\"detail:next:pr\"]')?.href === 'https://github.com/example/app/pull/2'")
+			}
+			if mode == "merged veto" || mode == "release" {
+				page.check("!document.querySelector('[data-auto-merge-veto]') && !document.querySelector('[data-auto-merge-hold]')")
+				page.check("!document.querySelector('[role=\"dialog\"]').textContent.includes('Auto-merge vetoed')")
+			} else {
+				page.check("document.querySelector('[role=\"dialog\"]').textContent.includes('Auto-merge vetoed: Please revise')")
+			}
+		})
 	}
 }

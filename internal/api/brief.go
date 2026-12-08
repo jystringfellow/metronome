@@ -117,6 +117,7 @@ func makeBriefItem(it flow.Item) BriefItem {
 }
 
 type BriefHistory struct {
+	AutoMergeVetoReason  string               `json:"auto_merge_veto_reason,omitempty"`
 	Handoff              *flow.HistoryHandoff `json:"handoff"`
 	ReviewTrigger        string               `json:"review_trigger"`
 	ReworkBy             string               `json:"rework_by"`
@@ -158,7 +159,7 @@ type BriefAsk struct {
 }
 
 func newBriefHistory(snapshot flow.SliceHistory) BriefHistory {
-	history := BriefHistory{Reason: snapshot.Reason, Rework: snapshot.Rework, ReworkReason: snapshot.ReworkReason,
+	history := BriefHistory{AutoMergeVetoReason: snapshot.AutoMergeVetoReason, Reason: snapshot.Reason, Rework: snapshot.Rework, ReworkReason: snapshot.ReworkReason,
 		FailedHead: snapshot.FailedHead, ChangesRequestedBy: snapshot.ChangesRequestedBy,
 		PreviousRun: snapshot.PreviousRun, Branch: snapshot.Branch, Asks: []BriefAsk{}, Handoff: snapshot.Handoff}
 	history.ReviewTrigger, history.ReworkBy = snapshot.ReviewTrigger, snapshot.ReworkBy
