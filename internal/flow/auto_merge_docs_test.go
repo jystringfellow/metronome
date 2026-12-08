@@ -17,10 +17,10 @@ func TestRunnerGuideAutoMergeLifecycleIsCurrent(t *testing.T) {
 	}
 	for _, required := range []string{
 		"can enter an `auto_merge_hold`",
-		"No GitHub merge write occurs until Slice 3",
+		"immediately before one SHA-pinned merge PUT",
 	} {
 		if !strings.Contains(text, required) {
-			t.Errorf("runner guide must describe current holds and manual expiry: missing %q", required)
+			t.Errorf("runner guide must describe current holds and fenced execution: missing %q", required)
 		}
 	}
 }

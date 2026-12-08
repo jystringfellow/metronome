@@ -299,6 +299,8 @@ func renameFieldClassification() map[string]string {
 	classes := map[string]string{}
 	for class, fields := range map[string]string{
 		"traverse": `
+ AutoMergeAttempt.AutoMergeStart{struct} AutoMergeAttempt.Record{struct}
+ AutoMergeRecord.Approvals[]{struct} AutoMergeRecord.Policy{struct} Slice.LastAutoMergeAttempt{struct}
 			AutoMergeHold.Approvals[]{struct} AutoMergeHold.Policy{struct}
 			Slice.AutoMergeHoldAsk{struct} Slice.AutoMergeHold{struct} Slice.AutoMergeVeto{struct}
 			AutoApproval.Gate{struct} BaselineSlice.SliceSpec{struct} CriteriaChange.Target{struct}
@@ -347,6 +349,7 @@ func renameFieldClassification() map[string]string {
 		`,
 
 		"identity": `
+ AutoMergeStart.Repo
 			AutoMergeHold.Repo AutoMergeVeto.Repo
 			AdoptedPR.Repo CommandTracking.Repo DroppedPRObservation.Repo HistoryPR.Repo
 			MergeHold.Repo PR.Repo PendingCriteriaSync.Repo PendingReplies.Repo
@@ -398,6 +401,8 @@ func renameFieldClassification() map[string]string {
 			slackAskOwner.postedTitle slackAskOwner.fallbackTitle
 		`,
 		"metadata": `
+ AutoMergeAttempt.Outcome AutoMergeHold.AttemptID AutoMergeRecord.ApprovedBy AutoMergeRecord.ApprovedKind
+ AutoMergeStart.AttemptID AutoMergeStart.HeadSHA AutoMergeStart.HoldID AutoMergeStart.Method AutoMergeStart.SliceID
 			ApprovalEvidence.AuthorType ApprovalEvidence.By ApprovalEvidence.HeadSHA ApprovalEvidence.Kind
 			ApprovalEvidence.ReviewID ApprovalEvidence.SliceID AutoMergeHold.HeadSHA
 			AutoMergeVeto.By AutoMergeVeto.HeadSHA Slice.AutoMergeManualHead

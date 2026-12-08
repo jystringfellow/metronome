@@ -83,7 +83,9 @@ Each action needs confirmation in an MCP client that can show a form; changed de
 With verified sign-in, `--write` also lists and shows proposed actions, drafts, confirms, declines or withdraws
 them, and lists, adds, removes, shares, unshares or copies personal rules. Confirming in your own MCP client
 grants no new permission: it lets the client send the request, and the tracker decides whether you can act.
-Merges use your cached `gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
+Human-confirmed MCP merges use your cached `gh` login. Configured `merge.auto_tiers` merges use the
+poller's integration identity after a veto hold and fresh live gates, with one durable attempt per head.
+Both refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
 
 An item owner, workstream owner or operator can permanently drop an unmerged executing slice with

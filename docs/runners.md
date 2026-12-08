@@ -401,8 +401,12 @@ is available.
 On veto overrides, unavailable live evidence remains retryable even if the submitted approval metadata
 does not establish write access. Retrying still requires a real eligible GitHub approval.
 
-Interim expiry is manual: the poller observes `expires_at`, closes the hold into a merge ask and pins
-that head to manual merge. No GitHub merge write occurs until Slice 3. Repeated head observations do
+After `expires_at`, the poller repeats live checks, mergeability, settled complete reviews and
+approval verification for every unmerged sibling, persists a nonce attempt, and repeats the gates
+immediately before one SHA-pinned merge PUT. A duplicate start response never permits a PUT.
+Revoked write permission, permission-read errors, dismissed reviews and deterministic gate refusals
+block merging and pin manual recovery. Generic transient reads retry later without a PUT.
+Attempted heads never retry a PUT, including after timeout, unknown outcome or restart. Repeated head observations do
 not reset this fallback. Holds cancelled by failed gates or changed policy may restart on the same head.
 Dropping a slice cancels the item's holds; surviving slices recheck readiness without the dropped sibling.
 A manual ask without this fallback is reconsidered on ready polls of an opted-in confirmed tier. Once
@@ -437,10 +441,22 @@ as verified humans; bots, read-only Users and permission failures cannot delegat
 lists unset, there are zero extra permission calls and the existing manual behavior is preserved.
 
 `merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
-skips the merge click when automated execution is available. The hold lifecycle is available now; due
-holds fall back to manual merge. Automatic merge execution is deferred to Slice 3; policy alone does not
-merge a PR. Green checks, settled complete review, no blocking findings and every PR of the item approved
+skips the manual merge click after the hold and fresh live gates. Green checks, settled complete review, no blocking findings and every PR of the item approved
 remain required. Runner credentials must not approve PRs; GitHub already prevents PR author self-approval.
+
+Dependent slices cannot auto-merge early: prerequisites, all sibling approvals and land-older-first
+holds/rechecks must permit readiness. During an active attempt veto and same-head rework return 409.
+A new PR head rejects old result callbacks. An unknown result or a crash between attempt and PUT
+requires inspecting GitHub and manual recovery; observing a merge preserves the attempt's provenance.
+
+An attempt left without a result is finalized as unknown on a later poll once five minutes
+have elapsed since its tracker-recorded start. The tracker enforces this recovery bound.
+Recovery never sends a merge PUT; it clears the hold, reconciles removed delegates and
+opens a manual ask when ready. Inspect GitHub before merging manually.
+
+Automatic merge events record approving identity/kind, tier and effective policy; manual merges retain
+approval identity/kind on the PR. Back up before upgrading: older binaries cannot replay the new
+auto-merge events, so rollback restores a pre-upgrade backup and loses subsequent events.
 
 Workstreams choose these readiness policies with `workstream set`:
 

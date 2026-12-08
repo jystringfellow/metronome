@@ -42,6 +42,7 @@ type ApprovalEvidence struct {
 	Kind       string `json:"kind"`
 }
 type AutoMergeHold struct {
+	AttemptID  string             `json:"attempt_id,omitempty"`
 	Repo       string             `json:"repo"`
 	Number     int                `json:"number"`
 	HeadSHA    string             `json:"head_sha"`
@@ -219,7 +220,7 @@ func (d *decider) mergeAskOwner(sl *Slice) string {
 	return d.actor
 }
 func (d *decider) cancelAutoMergeHold(sl *Slice, reason string) {
-	if sl.AutoMergeHold == nil {
+	if sl.AutoMergeHold == nil || sl.AutoMergeHold.AttemptID != "" {
 		return
 	}
 	for _, event := range d.events {
@@ -260,6 +261,9 @@ func (d *decider) cancelIneligibleAutoHolds(ws string, settings MergeSettings) {
 	}
 }
 func (s *State) applyAutoMerge(e Event) error {
+	if e.Type == EvAutoMergeAttempted || e.Type == EvAutoMergeSucceeded || e.Type == EvAutoMergeFailed || e.Type == EvAutoMergeUnknown {
+		return s.applyAutoMergeAttempt(e)
+	}
 	var p autoMergeEvent
 	if err := json.Unmarshal(e.Data, &p); err != nil {
 		return err
@@ -321,6 +325,9 @@ func (e *Engine) VetoAutoMerge(ctx context.Context, actor, requestID, id, reason
 		if err != nil {
 			return err
 		}
+		if autoMergeInFlight(sl) {
+			return fail(CodeConflict, "auto-merge attempt in flight")
+		}
 		it := d.s.Items[sl.ItemID]
 		if reason == "" {
 			return fail(CodeInvalid, "a veto needs a reason")
@@ -367,7 +374,7 @@ func (e *Engine) ExpireAutoMergeHold(ctx context.Context, actor, requestID, id, 
 			return errUnknown("slice", id)
 		}
 		hold := sl.AutoMergeHold
-		if hold == nil || hold.Repo != repo || hold.Number != number || hold.HeadSHA != head || hold.Generation != generation || d.now.Before(hold.ExpiresAt) {
+		if hold == nil || hold.AttemptID != "" || hold.Repo != repo || hold.Number != number || hold.HeadSHA != head || hold.Generation != generation || d.now.Before(hold.ExpiresAt) {
 			return nil
 		}
 		it := d.s.Items[sl.ItemID]

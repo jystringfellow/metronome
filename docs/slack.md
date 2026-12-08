@@ -199,8 +199,9 @@ alongside the real next step, and offers Veto only to signed-in item owners, ite
 and workstream owners. Settled activity still gates merge readiness. If approval verification is
 unavailable, including a missing verifier, the tracker retries without changing the hold or veto.
 
-Interim expiry closes the hold into a manual merge ask; no GitHub merge write
-occurs until Slice 3.
+At expiry, the poller rechecks live readiness and approvals before persisting a fenced attempt
+and issuing one head-pinned merge write. Eligibility loss falls back to a manual ask; unready
+work cancels the hold without a ready merge ask.
 
 ## Direct plan and amend approval asks
 

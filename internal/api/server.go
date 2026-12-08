@@ -617,6 +617,12 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/slices/{id}/auto-merge/veto/clear", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.ClearAutoMergeVeto(r.Context(), c.actor, c.requestID, r.PathValue("id"))
 	}))
+	mux.HandleFunc("POST /v1/github/auto-merge-start", command(func(r *http.Request, c call, req flow.AutoMergeStart) (flow.Result, error) {
+		return eng.StartAutoMerge(r.Context(), c.actor, c.requestID, req)
+	}))
+	mux.HandleFunc("POST /v1/github/auto-merge-result", command(func(r *http.Request, c call, req flow.AutoMergeResult) (flow.Result, error) {
+		return eng.RecordAutoMergeResult(r.Context(), c.actor, c.requestID, req)
+	}))
 	mux.HandleFunc("POST /v1/github/auto-merge-hold-expire", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
 		return eng.ExpireAutoMergeHold(r.Context(), c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.AutoMergeHoldGen)
 	}))

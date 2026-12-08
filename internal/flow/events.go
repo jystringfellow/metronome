@@ -1326,7 +1326,7 @@ func (s *State) apply(e Event) error {
 		}
 		sl.MergeHold, sl.MergeHoldBypassHead = nil, fact.BypassHead
 		sl.Version++
-	case EvAutoMergeHoldStarted, EvAutoMergeHoldCancelled, EvAutoMergeHoldExpired, EvAutoMergeVetoed, EvAutoMergeVetoCleared:
+	case EvAutoMergeAttempted, EvAutoMergeSucceeded, EvAutoMergeFailed, EvAutoMergeUnknown, EvAutoMergeHoldStarted, EvAutoMergeHoldCancelled, EvAutoMergeHoldExpired, EvAutoMergeVetoed, EvAutoMergeVetoCleared:
 		return s.applyAutoMerge(e)
 	case EvPROpened:
 		var p prOpened
@@ -1339,6 +1339,7 @@ func (s *State) apply(e Event) error {
 		}
 		first, head := e.At, e.At
 		if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number || sl.PR.HeadSHA != p.HeadSHA {
+			sl.AutoMergeHold = nil
 			sl.AutoMergeManualHead = ""
 			sl.clearKeptApproval()
 			if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number {
@@ -1697,11 +1698,16 @@ func (s *State) apply(e Event) error {
 		}
 		sl.PendingCriteriaSync = nil
 		sl.Status = SliceMerged
+		sl.HoldsExecute = false
 		sl.holdSavedReview = false
 		sl.endReworkCycle(false)
 		if sl.PR != nil {
 			pr := *sl.PR
 			pr.MergeCommit, pr.MergedAt = p.MergeCommit, p.MergedAt
+			if p.AutoMerge != nil {
+				pr.ApprovedBy, pr.ApprovedKind = p.AutoMerge.ApprovedBy, p.AutoMerge.ApprovedKind
+				pr.ApprovedSHA = pr.HeadSHA
+			}
 			if pr.MergedAt.IsZero() {
 				pr.MergedAt = e.At
 			}

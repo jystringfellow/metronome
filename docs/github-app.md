@@ -117,6 +117,7 @@ configured publisher. Paired-source GitHub intake remains read-only.
 | Feature | Repository permissions | Organisation permissions |
 | --- | --- | --- |
 | PR poll and adoption | Pull requests, Checks, Commit statuses, Contents, Metadata: read | None |
+| Automated merges (Unverified) | Contents: write; Pull requests, Checks, Commit statuses, Metadata: read; collaborator permission read | None |
 | Branch updates (Unverified) | Contents: read/write (documented); Workflows: write when the base changes workflow files | None |
 | Check reruns (Unverified) | Actions: read/write | None |
 | Review comments and replies (Unverified) | Pull requests: read/write; Issues: write; Metadata: read (collaborator permissions) | None |
@@ -124,6 +125,11 @@ configured publisher. Paired-source GitHub intake remains read-only.
 | Project publisher | Issues: read/write; Metadata: read | Projects: read/write; Members: read where needed for assignees |
 | Follow-up filing | Contents: read; Issues: read/write; Metadata: read | Projects: read/write |
 | Flake filing | Actions: read; Issues: read/write; Metadata: read | Projects: read/write if using --project |
+
+Do not grant ruleset bypass to enable automated merges. The poller uses its integration identity;
+GitHub must enforce branch rules and the SHA precondition. Live installation merge permission requirements
+are **Unverified**; tests simulate PUT outcomes. Automatic merging requires readable current-head
+required checks and never uses the poller's unavailable-required-checks fallback.
 
 Reading mergeability requires no additional permissions. Reading `isRequired(pullRequestNumber:)` with an
 installation token on a repository with required status checks is **Unverified**. If the read is unavailable,

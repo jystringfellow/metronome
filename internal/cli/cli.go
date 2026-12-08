@@ -2077,7 +2077,14 @@ func withReviewBudget[T any](source T, budget int) T {
 
 func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, closedWindow time.Duration, droppedPRs *github.DroppedPRTracker, cache *github.ReviewCache) github.Poller {
 	source := withReviewBudget(a.prs, budget)
-	return github.Poller{DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
+	merger, _ := any(source).(github.PRMerger)
+	host := "github.com"
+	if a.credentials != nil && a.credentials.getenv != nil {
+		if configured := a.credentials.getenv("GH_HOST"); configured != "" {
+			host = configured
+		}
+	}
+	return github.Poller{Merger: merger, MergeHost: host, DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
 		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped, ReviewCache: cache}
 }
 

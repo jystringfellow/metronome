@@ -19,6 +19,8 @@ import (
 )
 
 type Poller struct {
+	Merger                PRMerger
+	MergeHost             string
 	DroppedPRClosedWindow time.Duration
 	DroppedPRs            *DroppedPRTracker
 	ReviewCache           *ReviewCache
@@ -805,6 +807,10 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 	sl, board, err := p.cachedSliceBoard(ctx, res, sliceID)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
+		return
+	}
+	if p.Merger != nil && sl.AutoMergeHold != nil && !p.now().Before(sl.AutoMergeHold.ExpiresAt) {
+		p.executeAutoMerge(ctx, sl, res)
 		return
 	}
 	candidate := func(sl flow.Slice, board api.Board, holdEvaluated bool) *Action {
