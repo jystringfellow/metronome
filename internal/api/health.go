@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"net/http"
 	"slices"
 	"sync"
@@ -56,6 +58,12 @@ func NewService(options ...AuthOptions) *Service {
 	s := &Service{reviewReads: newReviewReadStore()}
 	if len(options) != 0 {
 		s.auth = options[0]
+		s.auth.Config.InstanceID = ""
+		if s.auth.Authenticator != nil {
+			var id [16]byte
+			rand.Read(id[:])
+			s.auth.Config.InstanceID = hex.EncodeToString(id[:])
+		}
 		cfg := &s.auth.Config
 		if cfg.ClientID != "" {
 			if cfg.CLISignIn == "" {

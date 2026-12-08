@@ -1602,19 +1602,49 @@ the same tab and keeps the button disabled as "Signing in…" while the browser 
 response falls back to the device flow. Without `board_client_id` the device flow is unchanged. A
 navigation the browser blocks or cancels leaves the button busy until a reload (a known limit).
 
-Silent sign-in. With `board_auto_sign_in`, a page load whose first `whoami` is `401` tries
+Silent sign-in. With `board_auto_sign_in`, a fresh page load whose first `whoami` is `401` tries
 `{"return_to", "silent": true}` at most once, only after `/v1/auth/config` reported redirect mode with
-auto sign-in, and never after an in-page sign-out or from the `403` path. A per-tab `sessionStorage` flag
-(`metronome.auto_sign_in`) is written before every silent start, on Sign out, on session expiry and on
-revocation, and nothing clears it, so a tab that tried once, or whose user signed out or lost the session,
-never tries again, including across reloads; a new tab starts without it. A storage error, on read or
-write, counts as the flag being set: a silent start is posted only after the flag is written and read back,
-so silent sign-in fails closed. The flag is written on expiry or revocation only when an open page notices
-it; a tab that reloads after its cookie expired while the page was closed or discarded tries once. If the
-browser blocks a silent attempt's navigation, the page stays paused with no sign-in controls until a reload,
-which does not try again (a known limit). A failed silent start (non-`200`, malformed body or an
-invalid URL) falls through to the read-only board, or the sign-in-required view when anonymous reads are
-off, with Sign in available; a failed silent callback returns there through its quiet `303`.
+auto sign-in. A per-tab `sessionStorage` flag (`metronome.auto_sign_in`) is written before every silent
+start, on Sign out, expiry and revocation, and nothing clears it. Ordinarily a tab that tried once or
+lost its session never tries again, including across reloads; a new tab starts without it. A separate
+permanent `metronome.auto_sign_in_signed_out` marker prevents silent attempts after explicit Sign out,
+even following manual sign-in. This suppression is local to the tab: another tab sharing the cookie, hidden
+when Sign out occurred, can sign in silently after a server restart. Silent starts require successful writes
+and exact read-back; storage uncertainty refuses an attempt.
+
+Restart recovery is the bounded exception. Each API Service with authentication enabled generates a fresh
+random, non-secret 128-bit `instance_id`, stable across config requests and Bootstrap-to-Ready transitions.
+`GET /v1/auth/config` publishes it, including with board sessions disabled. Board-session `GET /v1/whoami`
+returns the matching ID; bearer and auth-off identities omit it, and `POST /v1/session/poll` is unchanged.
+Entering a session records only its whoami ID and finite parsed `session_expires` together in
+`metronome.session_instance`, in memory and sessionStorage; absent/invalid metadata invalidates any old
+record and suppresses ordinary initial sign-in. Signed-in landing still makes no config request.
+
+An active-session server `401` may consume that evidence and force a shared fresh config read. A first-load
+`whoami` `401` consumes stored evidence too, so reloading before polling can recover. Recovery requires a
+successful fresh config response from a read started for recovery (or another pending recovery),
+never an ordinary read already in flight, browser sessions, redirect mode, auto sign-in, no explicit sign-out,
+different nonempty recorded/fresh instance IDs, and recorded expiry strictly after the fresh server Date
+(or client time plus known server skew if Date is unavailable). It writes and reads back ordinary suppression
+and a permanent `metronome.auto_sign_in_retry:<id>` marker before posting. One retry per instance permits
+successive restarts but prevents loops, including replica flapping. Missing evidence, invalid records, failed
+storage or config reads refuse recovery; no cached instance ID substitutes for fresh evidence. A failed
+silent start or callback leaves Sign in available without a reload loop. Historical tabs without evidence
+or suppression retain the initial-attempt behavior; a recorded expired session in a discarded tab cannot
+use that behavior to bypass the expiry guard.
+
+A changed ID indicates only a process change, not the absence of revocation. Server authentication and
+callback token/expiry/BoardActor checks remain authoritative: an actor revoked before an unobserved restart
+may trigger one attempt, but the callback refuses a session. Same-instance expiry and revocation, a local
+expiry timer, `403`, non-`401`/exceptional session checks and sign-out invalidate evidence without recovery.
+Later restarts/reloads cannot revive consumed evidence. Sign-in required renders immediately while the
+asynchronous check runs, so there can be a brief flash before silent redirect. Manual Sign in cancels pending
+recovery without aborting shared config; Sign out marks suppression and cancels recovery before its POST.
+Duplicate loss notifications do not cancel a pending check. Device mode and disabled auto sign-in are
+unaffected. This is neither durable sessions nor global/issuer logout. A blocked silent navigation leaves
+the page paused until reload; a failed start (non-`200`, malformed body or invalid URL) and a failed quiet
+callback leave Sign in available.
+
 With `cli_token: id_token` a board session ends when its ID token expires, so a short-lived ID token means
 a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
 sign in again silently while the issuer session lasts, so leave `board_auto_sign_in` off on shared
