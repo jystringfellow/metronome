@@ -262,6 +262,12 @@ func TestMCPToolSurface(t *testing.T) {
 			var names []string
 			for _, tool := range res.Tools {
 				names = append(names, tool.Name)
+				if tool.Name == "next_work" {
+					schema, err := json.Marshal(tool.InputSchema)
+					if err != nil || strings.Contains(string(schema), "github_login") {
+						t.Fatal("next_work exposes login input", string(schema), err)
+					}
+				}
 				for _, banned := range []string{"approve", "merge", "answer", "assign", "limit", "exec", "http", "command", "release_done", "tick", "rename"} {
 					if strings.Contains(tool.Name, banned) {
 						t.Errorf("tool %s exposes %s", tool.Name, banned)
