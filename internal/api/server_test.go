@@ -1709,3 +1709,149 @@ func TestDroppedPRMergeHTTPAuthRefusals(t *testing.T) {
 		t.Fatal("refusal wrote events")
 	}
 }
+
+func submittedDropFixture(t *testing.T) *flow.Engine {
+	t.Helper()
+	eng, _ := boardEngine(t)
+	ok, ctx := boardRequireResult(t), t.Context()
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Export", Owner: "pat", PredictedTier: new(2)}}))
+	ok(eng.StartPlan(ctx, "planner", "", "default", "I1"))
+	ok(eng.ProposePlanWithDecisions(ctx, "planner", "", "I1",
+		[]flow.SliceSpec{{Title: "Surviving work", Repo: "acme/app", Approvers: []string{"rev"}}, {Title: "Discarded work", Repo: "acme/app"}},
+		[]flow.PlanDecision{{Question: "Which format?", Assumed: "CSV", Affects: []int{1}}}, ""))
+	var revision int64
+	eng.View(func(s *flow.State) { revision = s.Items["I1"].ProposalRevision })
+	ok(eng.ApprovePlanDecisions(ctx, "pat", "", "I1", nil, &revision, nil))
+	ok(eng.Claim(ctx, "runner", "", "runner", "default", "I1.2"))
+	ok(eng.Submit(ctx, "runner", "", "R1", "example/topic"))
+	return eng
+}
+
+func TestSliceDropHTTPSubmittedWithoutPR(t *testing.T) {
+	eng := submittedDropFixture(t)
+	service := api.NewService()
+	service.Ready(eng, nil)
+	server := httptest.NewServer(service)
+	defer server.Close()
+	client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+	body := api.SliceDropRequest{Reason: "Refile", SliceDropPreconditions: flow.SliceDropPreconditions{ExpectedStatus: new(flow.SliceSubmitted), ExpectedRun: new("")}}
+	var original flow.Result
+	if err := client.Post(t.Context(), "/v1/slices/I1.2/drop", "drop-submitted", body, &original); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(original.Notes, []string{flow.SubmittedWithoutPRWarning("I1.2", "example/topic")}) {
+		t.Fatal(original)
+	}
+	seq := eng.LastSeq()
+	var replay flow.Result
+	if err := client.Post(t.Context(), "/v1/slices/I1.2/drop", "drop-submitted", body, &replay); err != nil || !replay.Duplicate || !reflect.DeepEqual(replay.Events, original.Events) || !reflect.DeepEqual(replay.Notes, original.Notes) || eng.LastSeq() != seq {
+		t.Fatal(replay, err)
+	}
+	body.Reason = "Changed reason"
+	if err := client.Post(t.Context(), "/v1/slices/I1.2/drop", "drop-submitted", body, nil); flow.CodeOf(err) != flow.CodeConflict || eng.LastSeq() != seq {
+		t.Fatal(err)
+	}
+	eng.View(func(s *flow.State) {
+		if sl := s.Slices["I1.2"]; sl.Status != flow.SliceDropped || sl.PR != nil || sl.Branch != "example/topic" {
+			t.Fatal(sl)
+		}
+	})
+}
+
+func TestDroppedPRHTTPClaimHolds(t *testing.T) {
+	for _, stage := range []string{"release", "amend"} {
+		for _, item := range []string{"", "I1"} {
+			t.Run(stage+"/"+item, func(t *testing.T) {
+				eng := submittedDropFixture(t)
+				ok, ctx := boardRequireResult(t), t.Context()
+				ok(eng.PROpened(ctx, "github", "", "I1.2", "acme/app", 42, "dropped-head"))
+				ok(eng.DropSlice(ctx, "pat", "", "I1.2", "Refile"))
+				observation := flow.DroppedPRObservation{SliceID: "I1.2", Repo: "acme/app", Number: 42}
+				ok(eng.DroppedPRMerged(ctx, "operator", flow.DroppedPRMergedID(observation), observation))
+				if stage == "release" {
+					ok(eng.Claim(ctx, "runner", "", "runner", "default", "I1.1"))
+					ok(eng.Submit(ctx, "runner", "", "R2", "survivor"))
+					ok(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 43, "abc"))
+					ok(eng.ChecksCompleted(ctx, "github", "", "I1.1", "abc", true))
+					ok(eng.ReadyForReview(ctx, "github", "", "I1.1"))
+					ok(eng.PRApproved(ctx, "github", "", "I1.1", "abc", "rev"))
+					ok(eng.PRMerged(ctx, "github", "", "I1.1", "rev"))
+				} else {
+					var revision int64
+					eng.View(func(s *flow.State) { revision = s.Items["I1"].DecisionRevision })
+					ok(eng.DecidePlan(ctx, "pat", "", "I1", &revision, []flow.DecisionOverride{{Decision: 1, Answer: "JSON"}}))
+				}
+				var flagID string
+				eng.View(func(s *flow.State) {
+					for _, flag := range s.Flags {
+						if flag.DroppedPR != nil && *flag.DroppedPR == observation {
+							flagID = flag.ID
+						}
+					}
+					it := s.Items["I1"]
+					if stage == "release" && !it.HoldsRelease || stage == "amend" && (it.Amend == nil || it.Amend.Phase != "queued") {
+						t.Fatal(it)
+					}
+				})
+				if flagID == "" {
+					t.Fatal("missing reconciliation flag")
+				}
+				service := api.NewService()
+				service.Ready(eng, nil)
+				server := httptest.NewServer(service)
+				defer server.Close()
+				client := api.Client{BaseURL: server.URL, HTTP: server.Client(), Actor: "pat"}
+				path := "/v1/release/claims"
+				var body any = api.ReleaseClaimRequest{Runner: "runner", Item: item}
+				if stage == "amend" {
+					path, body = "/v1/plan/claims", api.PlanClaimRequest{RunnerID: "planner", ItemID: item}
+				}
+				seq := eng.LastSeq()
+				err := client.Post(ctx, path, "blocked-claim", body, nil)
+				var status *api.StatusError
+				code := flow.CodeNoWork
+				if item != "" {
+					code = flow.CodeConflict
+				}
+				if !errors.As(err, &status) || status.Code != http.StatusConflict || flow.CodeOf(err) != code || eng.LastSeq() != seq {
+					t.Fatal(err)
+				}
+				eng.View(func(s *flow.State) {
+					it, flag := s.Items["I1"], s.Flags[flagID]
+					if flag.Closed || it.PlanRunID != "" || it.ReleaseRunID != "" || it.HoldsPlan {
+						t.Fatal(it, flag)
+					}
+				})
+				if err := client.Post(ctx, "/v1/flags/"+flagID+"/resolve", "resolve", api.AnswerRequest{Answer: "Reconciled"}, nil); err != nil {
+					t.Fatal(err)
+				}
+				var result flow.Result
+				if err := client.Post(ctx, path, "unblocked-claim", body, &result); err != nil {
+					t.Fatal(err)
+				}
+				if stage == "release" {
+					claim, found := flow.ReleaseClaimFrom(result)
+					if !found || claim.ItemID != "I1" {
+						t.Fatal(result)
+					}
+				} else {
+					claim, found := flow.PlanClaimFrom(result)
+					if !found || claim.ItemID != "I1" {
+						t.Fatal(result)
+					}
+					eng.View(func(s *flow.State) {
+						if s.Runs[claim.RunID].PlanHistory.Reason != "amend" {
+							t.Fatal(s.Runs[claim.RunID])
+						}
+					})
+				}
+				eng.View(func(s *flow.State) {
+					flag := s.Flags[flagID]
+					if !flag.Closed || flag.Answer != "Reconciled" || flag.AnsweredBy != "pat" || s.Slices["I1.2"].DroppedPRMerged == nil || *s.Slices["I1.2"].DroppedPRMerged != observation {
+						t.Fatal(flag)
+					}
+				})
+			})
+		}
+	}
+}

@@ -723,7 +723,7 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 		note("slice PR or state changed")
 		return sl, false
 	}
-	settled, err := ReviewSettled(settings, sl, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
+	settled, err := ReviewEntrySettled(settings, sl, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
 	p.reportHoldScanError(sl, snap, read, err, res)
 	if settled.Readiness != ReadinessReady {
 		note(settled.Reason)
@@ -734,7 +734,7 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 	if !ok || !matchesReviewHoldPR(current, snap) {
 		return current, false
 	}
-	settled, err = ReviewSettled(settings, current, res.round.board.ItemOwner(current.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
+	settled, err = ReviewEntrySettled(settings, current, res.round.board.ItemOwner(current.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
 	p.reportHoldScanError(current, snap, read, err, res)
 	if settled.Readiness != ReadinessReady {
 		note(settled.Reason)

@@ -193,7 +193,13 @@ func prepareAnswer(ctx context.Context, client api.Client, actor string, input a
 		return confirmation[askPin]{}, errors.New("auto-merge holds cannot be answered; use metronome merge veto SLICE --reason TEXT")
 	}
 	if flag.Ask == flow.AskReply {
-		return confirmation[askPin]{}, errors.New(flow.ReplyAskRefusal)
+		command := ""
+		for _, sl := range board.Slices {
+			if sl.ID == flag.Subject.ID {
+				command = reviewHoldCommand(board, sl.Workstream)
+			}
+		}
+		return confirmation[askPin]{}, errors.New(flow.ReplyAskRefusal(command))
 	}
 	item := boardItem(board, flag.Subject.ID)
 	tool, otherTools, revision := inboxTools(board, flag, item)
