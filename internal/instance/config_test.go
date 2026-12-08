@@ -1951,6 +1951,31 @@ func TestCommentPublisherCustomIntakeLabel(t *testing.T) {
 	}
 }
 
+func TestGitHubPollDroppedPRClosedWindow(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"omitted", 168 * time.Hour}, {"168h", 168 * time.Hour}, {"2h30m", 150 * time.Minute}, {"1s", time.Second}, {"1000ms", time.Second}, {"1.5m", 90 * time.Second},
+		{"", 0}, {"bad", 0}, {"999999999999999h", 0}, {"0s", 0}, {"-1s", 0}, {"1ms", 0}, {"1500ms", 0},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			field := ""
+			if test.value != "omitted" {
+				field = fmt.Sprintf(`,"dropped_pr_closed_window":%q`, test.value)
+			}
+			cfg, err := Parse(strings.NewReader(`{"version":1,"github_poll":{"every":"1m"` + field + `}}`))
+			if test.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), "dropped_pr_closed_window must be a positive whole-second Go duration") {
+					t.Fatal(err)
+				}
+			} else if err != nil || cfg.GitHubPoll.ClosedWindow() != test.want {
+				t.Fatal(cfg.GitHubPoll, err)
+			}
+		})
+	}
+}
+
 func TestGitHubConnectorRepoCaseAuthorization(t *testing.T) {
 	cfg, err := Decode([]byte(`{"version":1,"connectors":[{"name":"issues","kind":"github","instance":"hosted","repos":["acme/newapp","acme/sku"],"projects":["acme/3"]}]}`))
 	if err != nil {

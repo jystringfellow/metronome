@@ -109,7 +109,20 @@ Once that merge is recorded, polling stops GitHub reads and observation POSTs fo
 acknowledgements emit no additional poll note. Authorized operators and the configured poller can replay
 the same observation across observer changes. Retries and restarts do not recreate an answered flag.
 Open and closed-unmerged PRs raise no merge flag; failed, missing or mismatched reads and ownerless work
-produce diagnostics and retry later. This observation never undoes the drop, satisfies prerequisites,
+produce diagnostics and retry later.
+Closed-unmerged retained PRs use exponential back-off from 5 minutes, doubling to at most 24 hours,
+with the next read capped at the inactivity window end. Per-instance
+`github_poll.dropped_pr_closed_window` defaults to `168h` (7 days); standalone `metronome github poll`
+accepts `--dropped-pr-closed-window`, also defaulting to `168h`. Both accept positive whole-second Go
+durations. The baseline is the later of GitHub's closed and updated timestamps, clamped to observation
+time if in the future, or the first closed observation when timestamps are absent. Advancing timestamps
+restart the window and back-off; a reopen observed before retirement resets tracking. Only a successful
+still-closed read at or after the deadline retires the PR; lookup errors never retire it. This bound is
+process-local, not preserved across separate one-shot `metronome github poll` runs. A reopen and merge
+after retirement can be missed. Operators can raise the window or restart the poller to permit a fresh
+read; an already-stale closed PR can retire immediately again, so restart does not guarantee continued
+observation after retirement.
+This observation never undoes the drop, satisfies prerequisites,
 changes completion accounting or resumes review/rework. Archived workstream write restrictions still apply.
 
 Use `metronome slice drop ID [--reason TEXT]` or confirmed person-only MCP `drop_slice` to drop a slice.

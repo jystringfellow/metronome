@@ -704,6 +704,29 @@ func TestConfigCheckShortConnectorBearerDiagnostic(t *testing.T) {
 	}
 }
 
+func TestConfigCheckDroppedPRClosedWindow(t *testing.T) {
+	clearCheckApp(t)
+	clearSecretTestEnv(t)
+	for _, value := range []string{"omitted", "168h", "1s", "1000ms", "1.5m", "", "bad", "0s", "-1s", "1ms", "1500ms", "999999999999999h"} {
+		t.Run(value, func(t *testing.T) {
+			field := ""
+			if value != "omitted" {
+				field = fmt.Sprintf(`,"dropped_pr_closed_window":%q`, value)
+			}
+			path := writeCheckFile(t, checkFixture(`"github_poll":{"every":"1m"`+field+`}`))
+			code, stdout, stderr := checkRun(t, path)
+			valid := value == "omitted" || value == "168h" || value == "1s" || value == "1000ms" || value == "1.5m"
+			if valid {
+				if code != 0 {
+					t.Fatal(code, stdout, stderr)
+				}
+			} else if code != 3 || !strings.Contains(stderr, "github_poll.dropped_pr_closed_window") || !strings.Contains(stderr, "positive whole-second Go duration") {
+				t.Fatal(code, stdout, stderr)
+			}
+		})
+	}
+}
+
 func TestConfigCheckCLISignInParity(t *testing.T) {
 	clearCheckApp(t)
 	clearSecretTestEnv(t)
