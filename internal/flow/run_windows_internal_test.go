@@ -66,3 +66,23 @@ func TestLegacyClaimNeverUsesActorOrEmailDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestAssignedClaimReplayIdentity(t *testing.T) {
+	for _, login := range []string{"", "SAM[bot]"} {
+		s := NewState()
+		s.Items["I1"] = &Item{ID: "I1", Workstream: DefaultWorkstream}
+		s.Slices["I1.1"] = &Slice{ID: "I1.1", ItemID: "I1", Workstream: DefaultWorkstream}
+		data, _ := json.Marshal(sliceClaimed{RunID: "R1", SliceID: "I1.1", RunnerID: "agent", RunAs: "pat", AssignedBy: "pat", GitHubLogin: login})
+		event := Event{Type: EvSliceClaimed, Actor: "actor", Data: data}
+		if err := s.apply(event); err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if login != "" {
+			want = "sam"
+		}
+		if s.Runs["R1"].GitHubLogin != want || s.Slices["I1.1"].RunWindows[0].Login != want {
+			t.Fatal("assigned claim inferred person identity", s.Runs["R1"], s.Slices["I1.1"].RunWindows)
+		}
+	}
+}

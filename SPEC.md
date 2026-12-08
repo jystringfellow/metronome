@@ -1060,10 +1060,16 @@ for replanning, not active answers on the board or in MCP; this history retires 
 ### Runner identity and reply conventions
 
 Execution claims optionally record `github_login`, supplied by `--github-login` on next/run/dispatch,
-the execution profile stage, MCP next_work, or the claim API. Explicit values override
+the execution profile stage, or the claim API. MCP next_work uses only the
+`METRONOME_GITHUB_LOGIN` default and accepts no per-call login input. Explicit values override
 `METRONOME_GITHUB_LOGIN`. Normalize case and a terminal `[bot]`; reject invalid GitHub login
-syntax or more than 39 characters. Without an explicit login, use claim-time `run_as` only when
-it itself matches that syntax. Never infer from an email or claim actor. Missing usable identity
+syntax or more than 39 characters. Refuse explicit logins matching the slice's approvers,
+`ReworkBy`, `ChangesRequestedBy`, or any recorded review-comment or review-command author,
+using the same normalization. Earlier self-comments in `runner_notes` do not prevent reclaiming
+with the runner's own login. Without an explicit login, use claim-time `run_as` only when
+`AssignedBy` is empty and it itself matches that syntax: this is the workstream service identity.
+Assigned claims never infer a login from the assigner; without an explicit login they record none.
+Never infer from an email or claim actor. Missing usable identity
 excludes nobody. This metadata is caller-supplied, not verified GitHub identity linkage, and fixed
 at claim time. Run tokens cannot create claims; submit never accepts `github_login`.
 
@@ -1072,7 +1078,8 @@ login's comments from claim time truncated to whole seconds through close time a
 both boundaries are inclusive. Submitted runs await the next recorded PR head, including the same
 SHA, to end their windows. Other closes end them immediately. Other reviewers and comments strictly
 after a window still count. Self-comments are excluded before trust checks from feedback, commands,
-settlement and live reply pages. Author/viewer replies can still answer another reviewer's thread;
+settlement and live reply pages. Slice approvers never match self-comment windows, including
+windows recorded before they became approvers. Author/viewer replies can still answer another reviewer's thread;
 missing timestamps and incomplete reads retain their existing fail-closed behavior.
 
 Review rework and Request changes events carry optional `runner_notes`. Subsequent briefs expose

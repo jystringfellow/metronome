@@ -208,12 +208,17 @@ Drop that run rather than starting work with a partial brief.
 Use `--github-login pat` with `next`, `run` or `dispatch` when the run posts to GitHub
 as that account. `METRONOME_GITHUB_LOGIN` supplies the default; an explicit flag overrides it.
 An execution stage in a runner profile can set `"github_login": "pat"`, overriding the environment.
-MCP `next_work` accepts the optional `github_login` input with the same environment default.
+MCP `next_work` uses only `METRONOME_GITHUB_LOGIN`; it has no per-call login input.
 The claim API accepts `github_login` only on `POST /v1/claims`.
 
 The tracker normalizes case and strips a terminal `[bot]`, then validates GitHub login syntax
 (up to 39 letters, digits and single internal hyphens). An invalid explicit login rejects the claim.
-If no explicit login is supplied, a valid GitHub login in claim-time `run_as` is the fallback.
+An explicit login matching a slice approver, `ReworkBy`, `ChangesRequestedBy` or any recorded
+review-comment or review-command author rejects the claim, using the same normalization.
+Earlier self-comments in `runner_notes` do not block a runner from reclaiming with its own login.
+If no explicit login is supplied and the claim has no `AssignedBy`, a valid GitHub login in
+claim-time `run_as` (the workstream service identity) is the fallback. Assigned claims never
+infer a login from the assigner: without an explicit login, they record no GitHub identity.
 The tracker never falls back to the claim actor or removes an email domain: `pat@example.com`
 does not imply `pat`. Without either usable value, self-comment exclusion does not apply.
 This is caller-supplied metadata, not a verified link between tracker and GitHub identities.
@@ -226,7 +231,8 @@ whole seconds to match GitHub timestamps) through the run's close, inclusively. 
 extends the window until the next recorded PR head, even when that head has the same SHA.
 Drops, flags, expiry and other non-submit closes end the window immediately. Comments strictly
 after the end count normally, as do other reviewers' comments during the run. Self-comments
-never trigger rework, fix commands or unanswered-thread holds. Normal author/viewer replies
+never trigger rework, fix commands or unanswered-thread holds. Slice approvers are never
+excluded as self-comments, even if an earlier run window matches their login. Normal author/viewer replies
 can still answer a real reviewer's thread, and incomplete activity still holds review entry.
 
 Subsequent review rework briefs keep these comments separately in `history.runner_notes`

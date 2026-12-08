@@ -10,7 +10,6 @@ import (
 )
 
 type Dispatcher struct {
-	// GitHubLogin is execution profile metadata, not a stored dispatcher setting.
 	GitHubLogin *string `json:"-"`
 	Schedule
 	Name        string   `json:"name"`

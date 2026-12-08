@@ -18,8 +18,8 @@ func TestClaimGitHubLoginInputs(t *testing.T) {
 				t.Setenv("METRONOME_GITHUB_LOGIN", "pat")
 				e := newBriefEnv(t)
 				want := "pat"
-				if explicit {
-					want = "sam"
+				if explicit && mode != "mcp" {
+					want = "example-runner"
 				}
 				transport := e.http.Transport
 				claims := 0
@@ -40,7 +40,7 @@ func TestClaimGitHubLoginInputs(t *testing.T) {
 				})
 				flag := []string{}
 				if explicit {
-					flag = []string{"--github-login", "sam"}
+					flag = []string{"--github-login", "example-runner"}
 				}
 				switch mode {
 				case "next":
@@ -60,7 +60,7 @@ func TestClaimGitHubLoginInputs(t *testing.T) {
 				case "profile":
 					stage := map[string]any{"command": []string{"false"}, "max_failures": 1}
 					if explicit {
-						stage["github_login"] = "sam"
+						stage["github_login"] = "example-runner"
 					}
 					file := profileFile(e, map[string]any{"execute": stage})
 					e.run("laptop", "dispatch", "--profile", file)
@@ -69,6 +69,11 @@ func TestClaimGitHubLoginInputs(t *testing.T) {
 					args := map[string]any{"slice": "I1.1"}
 					if explicit {
 						args["github_login"] = "sam"
+						peer.fails("next_work", args, "github_login")
+						if claims != 0 {
+							t.Fatal("per-call login reached claims API")
+						}
+						delete(args, "github_login")
 					}
 					peer.ok("next_work", args, nil)
 					peer.close()

@@ -46,13 +46,15 @@ func TestEffectiveReviewReply(t *testing.T) {
 }
 
 func TestClaimGitHubIdentityAndWindowsReplay(t *testing.T) {
-	for _, test := range []struct{ runAs, login, want string }{
-		{"pat@example.com", "PAT", "pat"},
-		{"pat@example.com", "", ""},
-		{"Pat", "", "pat"},
-		{"EXAMPLE[bot]", "", "example"},
-		{"pat", "sam", "sam"},
-		{"", "", ""},
+	for _, test := range []struct{ runAs, login, want, assignedBy string }{
+		{"pat@example.com", "PAT", "pat", ""},
+		{"pat@example.com", "", "", ""},
+		{"Pat", "", "pat", ""},
+		{"EXAMPLE[bot]", "", "example", ""},
+		{"pat", "sam", "sam", ""},
+		{"", "", "", ""},
+		{"service", "", "", "pat"},
+		{"service", "sam", "sam", "pat"},
 	} {
 		for _, submit := range []bool{true, false} {
 			t.Run(test.runAs+"/"+test.login+map[bool]string{true: "/submit", false: "/drop"}[submit], func(t *testing.T) {
@@ -63,6 +65,9 @@ func TestClaimGitHubIdentityAndWindowsReplay(t *testing.T) {
 					h.ok(h.eng.SetRunAs(ctx(), "operator", "", "default", test.runAs))
 				}
 				h.clock.advance(123 * time.Millisecond)
+				if test.assignedBy != "" {
+					h.ok(h.eng.Assign(ctx(), test.assignedBy, "", "I1", "runner"))
+				}
 				res := h.ok(h.eng.Claim(ctx(), "pat@example.com", "", "runner", "", "I1.1", test.login))
 				claim, _ := flow.ClaimFrom(res)
 				start := h.clock.Now()
@@ -180,4 +185,92 @@ func TestClaimGitHubLoginRetryAndValidation(t *testing.T) {
 			t.Fatal("retry changed claim identity")
 		}
 	})
+}
+
+func TestClaimRejectsReviewerGitHubLogin(t *testing.T) {
+	for _, source := range []string{"approver", "rework", "changes requested", "comment", "overflow", "pending reply", "command"} {
+		for _, assigned := range []bool{false, true} {
+			for _, named := range []bool{false, true} {
+				t.Run(source+map[bool]string{true: "/assigned", false: "/unassigned"}[assigned]+map[bool]string{true: "/named", false: "/automatic"}[named], func(t *testing.T) {
+					h := newHarness(t, nil)
+					h.backlog(1)
+					h.approvedItem("I1", 1)
+					if assigned {
+						h.ok(h.eng.Assign(ctx(), "pat", "", "I1", "runner"))
+					}
+					h.eng.View(func(s *flow.State) {
+						sl := s.Slices["I1.1"]
+						comments := []flow.ReviewComment{{ID: "C1", Author: "Rev[bot]", Kind: "thread", Text: "Question"}}
+						switch source {
+						case "approver":
+							sl.Approvers = []string{"Rev[bot]"}
+						case "rework":
+							sl.Approvers, sl.ReworkBy = nil, "Rev[bot]"
+						case "changes requested":
+							sl.Approvers, sl.ChangesRequestedBy = nil, "Rev[bot]"
+						case "comment":
+							sl.Approvers, sl.ReviewComments = nil, comments
+						case "overflow":
+							sl.Approvers, sl.ReviewOverflow = nil, comments
+						case "pending reply":
+							sl.Approvers, sl.PendingReplies = nil, []flow.PendingReplies{{Comments: comments}}
+						case "command":
+							sl.Approvers, sl.ReviewCommands = nil, []flow.RecordedCommand{{HistoryCommand: flow.HistoryCommand{Author: "Rev[bot]"}}}
+						}
+					})
+					id := ""
+					if named {
+						id = "I1.1"
+					}
+					claim := h.eng.Claim
+					if assigned {
+						claim = h.eng.ClaimAssigned
+					}
+					before := h.eng.LastSeq()
+					_, err := claim(ctx(), "actor", "", "runner", "", id, "REV")
+					wantCode(t, err, flow.CodeInvalid)
+					if h.eng.LastSeq() != before || len(h.slice("I1.1").RunWindows) != 0 {
+						t.Fatal("rejected login recorded a claim")
+					}
+					h.eng.View(func(s *flow.State) {
+						if len(s.Runs) != 0 {
+							t.Fatal("rejected login created a run")
+						}
+					})
+					h.ok(claim(ctx(), "actor", "", "runner", "", id, "distinct-runner"))
+				})
+			}
+		}
+	}
+}
+
+func TestClaimAllowsRunnerNotesGitHubLogin(t *testing.T) {
+	for _, assigned := range []bool{false, true} {
+		for _, named := range []bool{false, true} {
+			t.Run(map[bool]string{true: "assigned", false: "unassigned"}[assigned]+map[bool]string{true: "/named", false: "/automatic"}[named], func(t *testing.T) {
+				h := newHarness(t, nil)
+				h.backlog(1)
+				h.approvedItem("I1", 1)
+				if assigned {
+					h.ok(h.eng.Assign(ctx(), "pat", "", "I1", "runner"))
+				}
+				h.eng.View(func(s *flow.State) {
+					s.Slices["I1.1"].RunnerNotes = []flow.ReviewComment{{ID: "self", Author: "Pat[bot]", Kind: "conversation", Text: "Earlier runner explanation"}}
+				})
+				id := ""
+				if named {
+					id = "I1.1"
+				}
+				claim := h.eng.Claim
+				if assigned {
+					claim = h.eng.ClaimAssigned
+				}
+				res := h.ok(claim(ctx(), "runner", "", "runner", "", id, "PAT"))
+				run, ok := flow.ClaimFrom(res)
+				if !ok || h.slice(run.SliceID).RunWindows[0].Login != "pat" || len(h.history(run.RunID).RunnerNotes) != 1 {
+					t.Fatal("runner could not reclaim with its own notes", res)
+				}
+			})
+		}
+	}
 }

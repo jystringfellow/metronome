@@ -33,7 +33,6 @@ const (
 	MissingReplyReason    = "the run did not give a reason"
 )
 
-// EffectiveReviewReply interprets a recorded outcome against the submitted head.
 func EffectiveReviewReply(reply ReviewReply, sameHead bool) ReviewReply {
 	if !sameHead {
 		return reply
@@ -58,7 +57,6 @@ func (pending PendingReplies) AllEffectivelyAddressed() bool {
 	return true
 }
 
-// NormalizeGitHubLogin validates optional claim-time GitHub identity metadata.
 func NormalizeGitHubLogin(login string) (string, error) {
 	if login == "" {
 		return "", nil
@@ -68,6 +66,37 @@ func NormalizeGitHubLogin(login string) (string, error) {
 		return "", fail(CodeInvalid, "github_login must be a GitHub login")
 	}
 	return normalized, nil
+}
+
+func (sl *Slice) hasReviewerLogin(login string) bool {
+	matches := func(author string) bool { return login == NormalizeBotLogin(author) }
+	for _, author := range append(slices.Clone(sl.Approvers), sl.ReworkBy, sl.ChangesRequestedBy) {
+		if matches(author) {
+			return true
+		}
+	}
+	commentsMatch := func(comments []ReviewComment) bool {
+		for _, comment := range comments {
+			if matches(comment.Author) {
+				return true
+			}
+		}
+		return false
+	}
+	if commentsMatch(sl.ReviewComments) || commentsMatch(sl.ReviewOverflow) {
+		return true
+	}
+	for _, pending := range sl.PendingReplies {
+		if commentsMatch(pending.Comments) {
+			return true
+		}
+	}
+	for _, command := range sl.ReviewCommands {
+		if matches(command.Author) {
+			return true
+		}
+	}
+	return false
 }
 
 type ReviewReply struct {

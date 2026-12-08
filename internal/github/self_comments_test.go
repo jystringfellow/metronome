@@ -33,19 +33,21 @@ func TestSelfCommentsAcrossReviewConsumers(t *testing.T) {
 		name, login string
 		at          time.Time
 		self        bool
+		approvers   []string
 	}{
-		{"start rounded", "pat", start.Truncate(time.Second), true},
-		{"during run", "PAT", start.Add(time.Second), true},
-		{"after submit before head", "pat", end.Add(-time.Second), true},
-		{"exact end", "pat", end, true},
-		{"after end", "pat", end.Add(time.Nanosecond), false},
-		{"other reviewer", "sam", start.Add(time.Second), false},
-		{"before start", "pat", start.Truncate(time.Second).Add(-time.Nanosecond), false},
+		{"start rounded", "pat", start.Truncate(time.Second), true, nil},
+		{"during run", "PAT", start.Add(time.Second), true, nil},
+		{"after submit before head", "pat", end.Add(-time.Second), true, nil},
+		{"exact end", "pat", end, true, nil},
+		{"after end", "pat", end.Add(time.Nanosecond), false, nil},
+		{"other reviewer", "sam", start.Add(time.Second), false, nil},
+		{"before start", "pat", start.Truncate(time.Second).Add(-time.Nanosecond), false, nil},
+		{"approver during run", "pat", start.Add(time.Second), false, []string{"PAT[bot]"}},
 	} {
 		for _, kind := range []string{"thread", "conversation", "review"} {
 			for _, body := range []string{"Question about this code", "/metronome fix\nPlease clarify"} {
 				t.Run(test.name+"/"+kind+"/"+body, func(t *testing.T) {
-					sl := flow.Slice{ID: "I1.1", RunWindows: []flow.RunWindow{{RunID: "R1", Login: "pat", Start: start, End: end}},
+					sl := flow.Slice{ID: "I1.1", Approvers: test.approvers, RunWindows: []flow.RunWindow{{RunID: "R1", Login: "pat", Start: start, End: end}},
 						PR:              &flow.PR{Repo: "acme/app", Number: 7, FirstSeenAt: start.Add(-time.Minute), HeadSeenAt: start.Add(-time.Minute), HeadSHA: "abc"},
 						CommandTracking: &flow.CommandTracking{Repo: "acme/app", Number: 7, Since: start.Add(-time.Minute)}}
 					settings := flow.DefaultReviewSettings()
@@ -79,13 +81,16 @@ func TestSelfCommentsAcrossReviewConsumers(t *testing.T) {
 					if action != nil && len(action.Request.RunnerNotes) != 0 {
 						t.Fatal(action)
 					}
+					if test.approvers != nil && len(collectRunnerNotes(sl, activity)) != 0 {
+						t.Fatal("approver became runner notes")
+					}
 					read := &ActivityRead{Activity: activity, stage: readFull}
 					settled, err := ReviewSettled(settings, sl, "owner", snap, read, permission)
 					if err != nil || (settled.Readiness == ReadinessReady) != (test.self || kind != "thread" || wantCommand) {
 						t.Fatal(settled, err)
 					}
 					entries, err := (LiveReviews{Source: selfReviewSource{activity}}).LiveReviewEntries(context.Background(), flow.ReviewScope{
-						Repo: "acme/app", Number: 7, SliceID: sl.ID, HeadSHA: "abc", FirstSeenAt: sl.PR.FirstSeenAt, Cutoff: end.Add(time.Hour), Settings: settings, RunWindows: sl.RunWindows})
+						Repo: "acme/app", Number: 7, SliceID: sl.ID, HeadSHA: "abc", FirstSeenAt: sl.PR.FirstSeenAt, Cutoff: end.Add(time.Hour), Settings: settings, RunWindows: sl.RunWindows, Approvers: sl.Approvers})
 					if err != nil || (len(entries) == 0) != test.self {
 						t.Fatal(entries, err)
 					}

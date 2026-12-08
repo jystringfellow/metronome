@@ -360,10 +360,15 @@ func isViewer(author Author, viewer string) bool {
 	return login == viewer
 }
 
-// IsSelfComment matches the inclusive claim-to-head window recorded for a run.
 func IsSelfComment(comment Comment, sl flow.Slice) bool {
+	login := flow.NormalizeBotLogin(comment.Author.Login)
+	for _, approver := range sl.Approvers {
+		if login == flow.NormalizeBotLogin(approver) {
+			return false
+		}
+	}
 	for _, win := range sl.RunWindows {
-		if win.Login != "" && flow.NormalizeBotLogin(comment.Author.Login) == win.Login &&
+		if win.Login != "" && login == flow.NormalizeBotLogin(win.Login) &&
 			!comment.CreatedAt.Before(win.Start.Truncate(time.Second)) &&
 			(win.End.IsZero() || !comment.CreatedAt.After(win.End)) {
 			return true

@@ -1243,6 +1243,9 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 				return firstErr
 			}
 		}
+		if login != "" && chosen.hasReviewerLogin(login) {
+			return fail(CodeInvalid, "github_login must not match a slice reviewer")
+		}
 		for _, dep := range d.s.ItemDependencies(chosen.ID) {
 			if !dep.Waiting && dep.Reason != "" {
 				d.note("%s does not wait on %s: %s", chosen.ID, dep.Ref, dep.Reason)

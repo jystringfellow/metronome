@@ -1151,7 +1151,7 @@ func (s *State) apply(e Event) error {
 			sl.PushRepo = sl.Repo
 		}
 		login, _ := NormalizeGitHubLogin(p.GitHubLogin)
-		if p.GitHubLogin == "" {
+		if p.GitHubLogin == "" && p.AssignedBy == "" {
 			login, _ = NormalizeGitHubLogin(p.RunAs)
 		}
 		sl.RunWindows = append(sl.RunWindows, RunWindow{RunID: p.RunID, Login: login, Start: e.At})

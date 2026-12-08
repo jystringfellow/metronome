@@ -69,7 +69,12 @@ func TestEmailClaimSelfCommentsBecomeLaterRunnerNotes(t *testing.T) {
 			t.Fatal("runner note became feedback", comment)
 		}
 	}
-	claim := test.claim()
+	res, err = test.engine.Claim(t.Context(), "runner", "", "runner", "", "I1.1", "pat")
+	must(t, res, err)
+	claim, ok := flow.ClaimFrom(res)
+	if !ok {
+		t.Fatal(res)
+	}
 	var brief api.Brief
 	if err := test.poller.Client.Get(t.Context(), "/v1/runs/"+claim.RunID+"/brief", &brief); err != nil {
 		t.Fatal(err)
@@ -85,5 +90,49 @@ func TestEmailClaimSelfCommentsBecomeLaterRunnerNotes(t *testing.T) {
 	data, _ := json.Marshal(brief.History)
 	if !strings.Contains(string(data), "\"runner_notes\":[") {
 		t.Fatal(string(data))
+	}
+}
+
+func TestAssignedClaimDoesNotSuppressAssignerThread(t *testing.T) {
+	test := newCommandPoll(t, true)
+	sl := slice(t, test.engine)
+	res, err := test.engine.ReviewRework(t.Context(), "github", "", sl.ID, sl.PR.HeadSHA, "comments", "rev", []flow.ReviewComment{{ID: "original", Kind: "conversation", Text: "Please clarify"}})
+	must(t, res, err)
+	res, err = test.engine.Assign(t.Context(), "pat", "", "I1", "runner")
+	must(t, res, err)
+	res, err = test.engine.ClaimAssigned(t.Context(), "service", "", "runner", "", sl.ID)
+	must(t, res, err)
+	run, ok := flow.ClaimFrom(res)
+	if !ok {
+		t.Fatal(res)
+	}
+	sl = slice(t, test.engine)
+	if sl.RunWindows[len(sl.RunWindows)-1].Login != "" {
+		t.Fatal("assigner became runner identity", sl.RunWindows)
+	}
+	test.clock = test.clock.Add(time.Second)
+	comment := github.Comment{ID: "assigner-comment", Author: github.Author{Login: "pat", Person: true}, Body: "Please explain this code", CreatedAt: test.clock}
+	test.reviews.activity.Threads = []github.Thread{{ID: "assigner-thread", Comments: []github.Comment{comment}}}
+	settings := flow.DefaultReviewSettings()
+	settings.Trust = "all"
+	settings.QuietSeconds = 1
+	counted, err := github.Counted(comment, settings, sl, &test.reviews.activity, nil)
+	if err != nil || !counted || github.IsSelfComment(comment, sl) {
+		t.Fatal("assigner comment suppressed", counted, err)
+	}
+	read := github.ReadReviewActivity(t.Context(), test.reviews, test.snap)
+	settled, err := github.ReviewSettled(settings, sl, "pat", test.snap, read, nil)
+	if err != nil || settled.Readiness == github.ReadinessReady {
+		t.Fatal("unanswered assigner thread settled", settled, err)
+	}
+	res, err = test.engine.Submit(t.Context(), "service", "", run.RunID, sl.Branch, []flow.ReviewReply{{Comment: "original", Addressed: true, Note: "Already covered"}})
+	must(t, res, err)
+	test.clock = test.clock.Add(time.Second)
+	res, err = test.engine.PROpened(t.Context(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA)
+	must(t, res, err)
+	sl = slice(t, test.engine)
+	action, _, _, err := github.ReviewTrigger(sl, settings, &test.reviews.activity, test.snap, test.clock.Add(time.Hour), nil)
+	if err != nil || action == nil || len(action.Request.Comments) != 1 || len(action.Request.RunnerNotes) != 0 {
+		t.Fatal("assigner thread did not trigger rework", action, err)
 	}
 }
