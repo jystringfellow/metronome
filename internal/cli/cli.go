@@ -1171,7 +1171,7 @@ func (a *app) board(ctx context.Context, args []string) error {
 				reviewNotes = append(reviewNotes, reviewReadLine(sl.ID, note))
 			}
 			if hold := sl.ReviewHold; hold != nil {
-				reviewNotes = append(reviewNotes, fmt.Sprintf("%s: review held: %s (%d threads)", sl.ID, hold.Reason, len(hold.Threads)))
+				reviewNotes = append(reviewNotes, reviewHoldLine(sl.ID, hold))
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", sl.ID, sliceStatus(sl, incomplete), slots(sl), dash(sl.RunID), pr, sl.Title)
 		}
@@ -1190,6 +1190,30 @@ func (a *app) board(ctx context.Context, args []string) error {
 		}
 	}
 	return tw.Flush()
+}
+
+func reviewHoldLine(id string, hold *flow.ReviewHold) string {
+	var text strings.Builder
+	fmt.Fprintf(&text, "%s: review held: %s (%d threads)", id, sourceMetadata(hold.Reason), len(hold.Threads))
+	if len(hold.Threads) > 0 && !hold.ThreadsCurrent {
+		text.WriteString(" (stale thread evidence)")
+	}
+	for _, thread := range hold.Threads {
+		location := thread.Path
+		if location == "" {
+			location = thread.ID
+		} else if thread.Line > 0 {
+			location = fmt.Sprintf("%s:%d", location, thread.Line)
+		}
+		fmt.Fprintf(&text, "\n  - %s", sourceMetadata(location))
+		if thread.URL != "" {
+			fmt.Fprintf(&text, " %s", sourceMetadata(thread.URL))
+		}
+	}
+	if hold.Kind == flow.ReviewHoldThreads {
+		text.WriteString("\n  Reply to or resolve each unanswered review thread on GitHub.")
+	}
+	return text.String()
 }
 
 func unroutableLine(row flow.UnroutablePR) string {

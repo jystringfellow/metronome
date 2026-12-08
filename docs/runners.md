@@ -514,6 +514,12 @@ incomplete or failed activity read holds new merge asks and leaves existing asks
 blocker is visible. Incomplete reads are reported as a repo error naming each incomplete part.
 A poller without a review activity source never raises a merge ask.
 
+`metronome board` and `metronome status` for an item or slice display recorded review-entry holds, including
+thread locations and stale evidence markers. To address an unanswered-thread hold, reply to or resolve each
+unanswered thread on GitHub. Pending replies and unavailable activity are separate blockers.
+A trusted in-thread fix command can also allow its own thread to enter command rework under the existing
+review rules; a top-level command alone does not clear an unanswered-thread hold.
+
 The board marks the PR ready to merge, and `metronome board` and `metronome inbox WHO` list the `merge`
 ask with its PR link. Merge on GitHub, not with `metronome answer`. The ask closes if the PR merges,
 closes or stops being ready. Metronome opens a new ask if the PR becomes ready again.

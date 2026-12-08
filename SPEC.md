@@ -1017,6 +1017,8 @@ for replanning, not active answers on the board or in MCP; this history retires 
 - The poller records that blocker on the exact slice PR and head as `review_hold` on `/v1/board`.
   `threads` lists unanswered trusted threads; `pending` means replies are still queued and shows the current
   scan's list, which may be empty. `unknown` retains the last complete list as stale, not as a new finding.
+  CLI board and item or slice status show the recorded reason and thread locations, marking retained stale
+  evidence and directing users to reply to or resolve the unanswered threads for a thread hold.
   A snapshot with no checks can update this observation only when the tracker already has green checks on
   that head; it cannot admit the slice. A generation fence protects both read-based hold updates and poller admission.
 - A complete current-head `threads` round may raise one `reply` ask to the item owner after

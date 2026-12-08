@@ -71,6 +71,10 @@ func TestRecordedReviewHoldReplayClockAndFences(t *testing.T) {
 		wantCode(t, err, flow.CodeConflict)
 	}
 	start := h.clock.Now()
+	invalid := req
+	invalid.Reason = "arbitrary thread hold reason"
+	_, invalidErr := h.eng.RecordReviewHold(ctx(), "github", "", invalid)
+	wantCode(t, invalidErr, flow.CodeInvalid)
 	h.ok(h.eng.RecordReviewHold(ctx(), "github", req.RequestID(), req))
 	reordered := req
 	reordered.Threads = slices.Clone(req.Threads)

@@ -163,6 +163,9 @@ func (a *app) status(ctx context.Context, args []string) error {
 		}
 	}
 	writeSync := func(sl flow.Slice) {
+		if sl.ReviewHold != nil {
+			fmt.Fprintln(&text, a.redact(reviewHoldLine(sl.ID, sl.ReviewHold)))
+		}
 		if sl.MergeAsk != nil {
 			fmt.Fprintf(&text, "merge ask %s: raised revision %d, current %d; out of date: %t\n", sl.MergeAsk.ID, sl.MergeAsk.CriteriaRevision, sl.MergeAsk.CurrentCriteriaRevision, sl.MergeAsk.CriteriaOutOfDate)
 		}

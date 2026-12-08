@@ -95,6 +95,14 @@ func TestReviewSettled(t *testing.T) {
 				{Repo: "acme/other", Number: pending.Number, Head: pending.Head}, {Repo: pending.Repo, Number: 8, Head: pending.Head}}
 		}, ReadinessReady, "", nil},
 		{"plain feedback thread", func(f *fixture) { thread(f, trusted) }, ReadinessNotReady, "a trusted review thread is unanswered", nil},
+		{"top-level conversation command", func(f *fixture) {
+			thread(f, trusted)
+			f.read.Activity.Conversation = []Comment{commandReply}
+		}, ReadinessNotReady, flow.ReviewThreadsReason, nil},
+		{"top-level review command", func(f *fixture) {
+			thread(f, trusted)
+			f.read.Activity.ReviewBodies = []ReviewBody{{Comment: commandReply}}
+		}, ReadinessNotReady, flow.ReviewThreadsReason, nil},
 		{"command thread", func(f *fixture) { thread(f, command) }, ReadinessReady, "", nil},
 		{"command reply in a feedback thread", func(f *fixture) { thread(f, trusted, commandReply) }, ReadinessReady, "", nil},
 		{"untrusted command does not exempt", func(f *fixture) {

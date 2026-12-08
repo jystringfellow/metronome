@@ -25,6 +25,28 @@ type holdHealthSource struct {
 	err error
 }
 
+func TestReviewHoldLineLocations(t *testing.T) {
+	hold := &flow.ReviewHold{
+		Kind: flow.ReviewHoldThreads, Reason: flow.ReviewThreadsReason, ThreadsCurrent: true,
+		Threads: []flow.HeldThread{
+			{ID: "T1", Path: "app.go", Line: 12, URL: "https://example.com/thread/1"},
+			{ID: "T2"},
+			{ID: "T3", Path: "other\nfile.go"},
+		},
+	}
+	got := reviewHoldLine("I1.1", hold)
+	for _, want := range []string{"app.go:12 https://example.com/thread/1", "  - T2", "other�file.go", "Reply to or resolve each unanswered review thread"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	hold.Kind, hold.Reason = flow.ReviewHoldPending, flow.ReviewPendingReason
+	got = reviewHoldLine("I1.1", hold)
+	if !strings.Contains(got, flow.ReviewPendingReason) || strings.Contains(got, "Reply to or resolve") || strings.Contains(got, "stale") {
+		t.Fatal(got)
+	}
+}
+
 func TestPollHealthReportsMergeHoldCountAndClearsIt(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		board := api.Board{
@@ -134,11 +156,24 @@ func TestPollHealthReportsReviewHold(t *testing.T) {
 	if err := app.board(ctx, nil); err != nil || !strings.Contains(output.String(), "I1.1: review held: a trusted review thread is unanswered (1 threads)") {
 		t.Fatal(output.String(), err)
 	}
+	if !strings.Contains(output.String(), "  - T1") || !strings.Contains(output.String(), "Reply to or resolve each unanswered review thread") {
+		t.Fatal(output.String())
+	}
+	for _, target := range []string{"I1", "I1.1"} {
+		output.Reset()
+		if err := app.status(ctx, []string{target}); err != nil || !strings.Contains(output.String(), "review held:") || !strings.Contains(output.String(), "  - T1") || !strings.Contains(output.String(), "Reply to or resolve each unanswered review thread") {
+			t.Fatal(target, output.String(), err)
+		}
+	}
 	now = now.Add(31 * time.Minute)
 	source.err = errors.New("activity read failed")
 	if got := round(); got.State != "failing" || got.Failures != 1 || !got.NextRunAt.Equal(now.Add(time.Second)) ||
 		!strings.Contains(got.LastError, "held: 1 on unknown (I1.1: review activity unavailable); first:") {
 		t.Fatal(got)
+	}
+	output.Reset()
+	if err := app.board(ctx, nil); err != nil || !strings.Contains(output.String(), "stale thread evidence") || !strings.Contains(output.String(), "  - T1") || strings.Contains(output.String(), "Reply to or resolve each unanswered review thread") {
+		t.Fatal(output.String(), err)
 	}
 	checkNoFlags := func() {
 		t.Helper()
