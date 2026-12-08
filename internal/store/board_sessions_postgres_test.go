@@ -109,6 +109,48 @@ func TestPostgresBoardSessionClearWithStandbyLock(t *testing.T) {
 	}
 }
 
+func TestPostgresStandbyBoardSessionRequiresSelect(t *testing.T) {
+	for _, privilege := range []string{"INSERT", "UPDATE", "DELETE"} {
+		t.Run(privilege, func(t *testing.T) {
+			url := pgtest.URL(t)
+			s := testPostgres(t, url)
+			s.Close()
+			role := pgtest.Role(t, url)
+			pgtest.BoardSessionPrivileges(t, url, role, privilege)
+			admin := adminConnection(t, url)
+			catalog := postgresCatalog(t, admin)
+			attempts := StandbyAttempts()
+			// Each write grant permits ACCESS SHARE, even without SELECT.
+			conn := adminConnection(t, role)
+			tx, err := conn.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rollbackPostgres(tx)
+			if _, err := tx.Exec(t.Context(), `LOCK TABLE board_sessions IN ACCESS SHARE MODE`); err != nil {
+				t.Fatal("write privilege must permit inspection lock", err)
+			}
+			rollbackPostgres(tx)
+			candidate, err := OpenPostgresStandby(t.Context(), role, false, nil, nil)
+			if candidate != nil {
+				candidate.Close()
+			}
+			if err == nil || err.Error() != "PostgreSQL standby board_sessions read failed (SQLSTATE 42501)" {
+				t.Fatal("standby must require SELECT on empty sessions", err)
+			}
+			if StandbyAttempts() != attempts || postgresCatalog(t, admin) != catalog {
+				t.Fatal("rejected standby changed catalog or attempted writer lock")
+			}
+			pgtest.BoardSessionPrivileges(t, url, role, "SELECT", privilege)
+			candidate, err = OpenPostgresStandby(t.Context(), role, false, nil, nil)
+			if err != nil {
+				t.Fatal("standby with SELECT", err)
+			}
+			candidate.Close()
+		})
+	}
+}
+
 func sessionOperations(s *Postgres) []func(context.Context) error {
 	row := testBoardSession()
 	return []func(context.Context) error{
