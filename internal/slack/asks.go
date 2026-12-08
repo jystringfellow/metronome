@@ -92,13 +92,13 @@ func askMessage(board *url.URL, ask flow.SlackAsk) string {
 		}
 	}
 	if status != "" {
-		status = "Metronome ask " + flag + ": " + status + "."
+		status += "."
 	}
 	if ask.Op == flow.SlackAskDisable && (ask.PlanRevision > 0 || ask.AmendRevision > 0) {
 		status = "Buttons disabled — review on the board."
 	}
 	if status != "" && ask.ItemID == "" {
-		return status
+		return "Metronome ask " + flag + ": " + status
 	}
 	link := *board
 	link.Path = strings.TrimRight(link.Path, "/") + "/items/" + ask.ItemID

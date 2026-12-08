@@ -1319,7 +1319,8 @@ generic review waits. A DM includes the item and slice context, a bounded questi
 and a next-step hint. On a move it names the next owner; a close updates the last sent span with the
 resolution and resolver, if any, but never the answer. A move takes precedence over later closure for the
 former owner. Standard move and close edits retain the original header, bounded question and escaped item
-link, after the status line and without the hint or buttons. PR outcome closes of review/merge asks show
+link, after the bare status line (for example “Moved to sam.”) and without the hint or buttons. Only
+a status-only edit without an item uses the “Metronome ask F1:” prefix. PR outcome closes of review/merge asks show
 “Closed: PR merged.”, “Closed: PR closed.” or (for review asks) “Closed: review submitted.” without
 resolver attribution. Post receipts capture normalized, redacted and bounded ref and title before the
 Slack write, including explicitly empty fields; retries preserve that exact evidence. Missing legacy fields

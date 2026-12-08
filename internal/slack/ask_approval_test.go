@@ -179,7 +179,13 @@ func TestApprovalEditRetainsPinnedLayout(t *testing.T) {
 				if len(text) >= 2800 || !strings.Contains(text, want) || !strings.Contains(text, strings.Repeat("界", 59)+"…") || strings.Contains(text, "private") || strings.Contains(text, "<https://") == longLink {
 					t.Fatal(text)
 				}
-				if op == flow.SlackAskDisable && !strings.HasPrefix(text, "Buttons disabled — review on the board.\n") {
+				status := "Moved to pat."
+				if op == flow.SlackAskClose {
+					status = "Answered."
+				} else if op == flow.SlackAskDisable {
+					status = "Buttons disabled — review on the board."
+				}
+				if !strings.HasPrefix(text, status+"\nMetronome:") {
 					t.Fatal(text)
 				}
 			}
@@ -534,7 +540,7 @@ func TestApprovalMoveKeepsRevisionAfterProposalDrift(t *testing.T) {
 					t.Fatal(view)
 				}
 				board, _ := url.Parse(f.config.BoardURL)
-				want := fmt.Sprintf("Metronome ask %s: Moved to sam.\nMetronome: %s — %s\n%s revision %d.\n<%s/items/I1|Open on the board>", ask.FlagID, ask.Ref, ask.Title, kind, revision, f.config.BoardURL)
+				want := fmt.Sprintf("Moved to sam.\nMetronome: %s — %s\n%s revision %d.\n<%s/items/I1|Open on the board>", ask.Ref, ask.Title, kind, revision, f.config.BoardURL)
 				if got := askMessage(board, view); got != want {
 					t.Fatal(got)
 				}
@@ -655,7 +661,7 @@ func TestApprovalStandardEditLayouts(t *testing.T) {
 				if ask.SliceID != "" {
 					label = "slice " + ask.SliceID
 				}
-				want := fmt.Sprintf("Metronome ask %s: Moved to sam.\nMetronome: %s — %s (%s, approve ask %s)\n%s\n<%s/items/I1|Open on the board>", ask.FlagID, ask.Ref, ask.Title, label, ask.FlagID, askText(ask.Question, askPreviewSize), f.config.BoardURL)
+				want := fmt.Sprintf("Moved to sam.\nMetronome: %s — %s (%s, approve ask %s)\n%s\n<%s/items/I1|Open on the board>", ask.Ref, ask.Title, label, ask.FlagID, askText(ask.Question, askPreviewSize), f.config.BoardURL)
 				if got := askMessage(board, view); got != want {
 					t.Fatalf("got %q\nwant %q", got, want)
 				}

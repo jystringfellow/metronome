@@ -107,6 +107,8 @@ The new owner gets a new DM if the ask is still open, even when it returns to a 
 close does not overwrite earlier move edits. A close edits the most recent DM with the recorded resolution
 and resolver, if any, but never the answer text. Standard move and close edits put this status first,
 retain the posted header, bounded question preview and escaped item link, and remove the hint and buttons.
+The status stands alone, for example “Moved to sam.” or “Answered by pat.”; only a status-only edit
+without an item uses the prefix “Metronome ask F1:”.
 Review and merge asks closed by a PR outcome show “Closed: PR merged.” or “Closed: PR closed.”;
 review outcomes show “Closed: review submitted.” without resolver attribution.
 The receipt captures redacted, normalized ref and title before sending and preserves them through retries.
