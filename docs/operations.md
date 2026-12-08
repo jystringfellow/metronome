@@ -677,7 +677,8 @@ operator configuration or permissions. Follow these seven steps:
    The illustrative Bash example below uses `acme/app` → `beta/newapp` and `acme/3` → `beta/3`.
    It requires `gh`, `jq` and Python 3. Test a small subset in a trial project first; the final
    comparison must cover the full inventory. `gh project copy` skips repository issues and field
-   values; `gh project item-list` defaults to only 30 items. Use paginated GraphQL instead.
+   values; `gh project item-list` defaults to only 30 items. Use paginated GraphQL instead,
+   checking the total item count and unique item IDs/cursors as well as the terminal page.
    Set `COPY_STATUS=0` to omit Status migration, or `1` to require it. Run the export phase in
    step 2, retaining the functions and validator for step 5. Never resume after a failed command.
 
@@ -690,7 +691,8 @@ operator configuration or permissions. Follow these seven steps:
    repo, copy_status = sys.argv[1], sys.argv[2] == "1"
    pages = json.load(sys.stdin)
    assert isinstance(pages, list) and pages, "no pages"
-   items, cursors, metadata = [], set(), None
+   items, cursors, item_ids, metadata = [], set(), set(), None
+   total, seen = None, 0
    for index, page in enumerate(pages):
        assert not page.get("errors"), "GraphQL errors"
        project = page["data"]["repositoryOwner"]["projectV2"]
@@ -710,16 +712,24 @@ operator configuration or permissions. Follow these seven steps:
        assert metadata is None or metadata == meta, "fields changed during export"
        metadata = meta
        connection = project["items"]
+       count = connection["totalCount"]
+       assert type(count) is int and count >= 0, "missing item count"
+       assert total is None or total == count, "item count changed during export"
+       total = count
+       nodes = connection["nodes"]
+       assert isinstance(nodes, list), "missing items"
+       seen += len(nodes)
        info = connection["pageInfo"]
        more = info["hasNextPage"]
        assert type(more) is bool and more == (index < len(pages)-1), "incomplete pages"
-       if more:
-           cursor = info["endCursor"]
+       cursor = info["endCursor"]
+       if more or nodes or cursor is not None:
            assert cursor and cursor not in cursors, "missing/repeated cursor"
            cursors.add(cursor)
-       assert isinstance(connection["nodes"], list), "missing items"
-       for item in connection["nodes"]:
+       for item in nodes:
            assert item and item["id"], "missing item"
+           assert item["id"] not in item_ids, "duplicate project item"
+           item_ids.add(item["id"])
            content = item["content"]
            assert content and content["__typename"], "inaccessible content"
            if content["__typename"] != "Issue":
@@ -741,6 +751,7 @@ operator configuration or permissions. Follow these seven steps:
                assert name in options and options[name] == value["optionId"], "bad Status"
            items.append(dict(id=content["id"], number=content["number"],
                              rank=number, status=name))
+   assert seen == total, "incomplete item inventory"
    assert len({i["id"] for i in items}) == len(items), "duplicate issue"
    assert len({i["number"] for i in items}) == len(items), "duplicate number"
    json.dump(dict(metadata=metadata, items=sorted(items, key=lambda i: i["id"])), sys.stdout)
@@ -753,6 +764,7 @@ operator configuration or permissions. Follow these seven steps:
          ... on ProjectV2SingleSelectField { id options { id name } }
        }
        items(first: 100, after: $endCursor) {
+         totalCount
          pageInfo { hasNextPage endCursor }
          nodes {
            id
@@ -779,7 +791,6 @@ operator configuration or permissions. Follow these seven steps:
    export_project acme 3 acme/app before.json
    # Also save board --workstream WS --json and /readyz last_seq as described above.
    # STOP HERE until steps 3 and 4 are complete. Retain before.json unchanged.
-
    ```
 
    After steps 3 and 4, continue in the same Bash session with the saved inventory:
