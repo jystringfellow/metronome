@@ -86,6 +86,7 @@ func (e *Engine) SetMergeHold(ctx context.Context, actor, requestID, sliceID str
 		if prior := sl.MergeHold; prior == nil || *prior != hold {
 			d.emit(EvMergeHoldSet, mergeHoldSet{SliceID: sliceID, Hold: hold})
 		}
+		d.cancelAutoMergeHold(sl, hold.Status())
 		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sliceID}, AskMerge, hold.Status())
 		return nil
 	})

@@ -354,7 +354,7 @@ export function App() {
 
   const { mode, toggle: toggleTheme } = useContext(ThemeModeContext);
   const nextMode = mode === 'dark' ? 'light' : 'dark';
-  const attention = board && scoped && lookup ? attentionRows(scoped, lookup, now) : [];
+  const attention = board && scoped && lookup ? attentionRows(scoped, lookup, now, actor) : [];
   const totalRuns = overviewStreams.reduce((sum, entry) => sum + entry.runs, 0);
   const totalReady = overviewStreams.reduce((sum, entry) => sum + entry.ws.usage.ready, 0);
   const visibleStreams = new Set(overviewStreams.map(entry => entry.ws.name));
@@ -472,7 +472,7 @@ export function App() {
             {route.label && !full.items.some(entry => entry.labels?.includes(route.label!)) && <Alert severity="warning">
               No items labelled {route.label}. <BoardLink data-key="unknown-label" selection={{ ...selection, item: undefined, label: undefined }}>Clear label</BoardLink>
             </Alert>}
-            <Attention board={scoped} {...{ lookup, selection, now }} />
+            <Attention board={scoped} {...{ lookup, selection, now, actor }} />
             <Box id="lanes">
               {selected ? <Stack key={selected.name} spacing={1.5}>
                 {route.filter === 'mine' && !hasIdentity(identity) && <EmptyFinder {...empty} surface="board" />}

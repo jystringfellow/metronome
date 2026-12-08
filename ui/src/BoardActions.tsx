@@ -45,7 +45,7 @@ export function ActionScope({ actions, children }: { actions?: BoardActions; chi
       setStatus({ text, error: true, retry: response.status >= 500 ? attempt : undefined });
       if (response.status === 401) actions.expired();
       if (response.status === 403) await actions.checkSession();
-      if (response.status === 409 && ['approve', 'send-back'].includes(action.name)) actions.refresh();
+      if (response.status === 409 && ['approve', 'send-back', 'veto'].includes(action.name)) actions.refresh();
     } catch {
       if (!controller.signal.aborted) setStatus({ text: 'Could not confirm the action. Retry to check its result.', error: true, retry: attempt });
     } finally {

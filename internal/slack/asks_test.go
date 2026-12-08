@@ -595,6 +595,14 @@ func TestSlackAskItemLinkEscapesPathSegment(t *testing.T) {
 	}
 }
 
+func TestAutoMergeHoldMessageOffersVetoInsteadOfAnswer(t *testing.T) {
+	board, _ := url.Parse("https://board.example.com")
+	text := askMessage(board, flow.SlackAsk{Ask: flow.AskAutoMergeHold, ItemID: "I1", SliceID: "I1.1", Question: "Auto-merge hold until the deadline"})
+	if !strings.Contains(text, "metronome merge veto I1.1 --reason TEXT") || strings.Contains(text, "metronome answer") || !strings.Contains(text, "https://board.example.com/items/I1") {
+		t.Fatal(text)
+	}
+}
+
 func TestStandardAskEditEscapingAndFallback(t *testing.T) {
 	board, _ := url.Parse("https://board.example.com/a%2Fb/?query=<x>|&next=2")
 	for _, op := range []string{flow.SlackAskMove, flow.SlackAskClose} {

@@ -121,6 +121,8 @@ func askMessage(board *url.URL, ask flow.SlackAsk) string {
 		hint = "Sign off with `metronome answer " + flag + ` "Signed off"` + "`."
 	case ask.Ask == flow.AskApprove && ask.SliceID == "":
 		hint = "Approve the plan with `metronome plan approve " + askText(ask.ItemID, 80) + "`."
+	case ask.Ask == flow.AskAutoMergeHold:
+		hint = "Veto with `metronome merge veto " + askText(ask.SliceID, 80) + " --reason TEXT`."
 	case ask.Ask == flow.AskMerge:
 		hint = "Merge in GitHub."
 	case ask.Ask == flow.AskReview:
