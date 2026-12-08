@@ -41,6 +41,12 @@ validation. Disable proxy response caching so every poll reaches authentication.
 `Accept-Encoding` request header, hide the response headers above, or enable filters such as `sub_filter`
 on this route. Apply equivalent route-scoped settings with other proxies.
 
+To measure the endpoint locally, run `go test -bench=BenchmarkBoard -benchmem ./internal/api`.
+The fixture contains 150 items and 450 slices. It measures cold builds, warm responses and empty
+conditional responses separately for identity and gzip, reporting time, bytes allocated and allocations
+per request. Cold measurements include resetting the cache; warm measurements prime the representation
+before timing. These are in-process handler measurements, without network or reverse-proxy overhead.
+
 ## Upgrading to read-only child tokens
 
 With a GitHub App configured, intake, manager and custom publisher children now default to read-only

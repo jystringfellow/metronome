@@ -423,3 +423,92 @@ func TestBoardCacheFIFOWithRunningFlight(t *testing.T) {
 		t.Fatal("running flight evicted or FIFO bookkeeping leaked")
 	}
 }
+
+func TestBoardConcurrentGzip(t *testing.T) {
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(eng)
+	identity := httptest.NewRecorder()
+	h.ServeHTTP(identity, httptest.NewRequest(http.MethodGet, "/v1/board", nil))
+	if identity.Code != http.StatusOK {
+		t.Fatal("identity request failed", identity.Code)
+	}
+	responses := make([]*httptest.ResponseRecorder, 32)
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	for index := range responses {
+		workers.Go(func() {
+			<-start
+			req := httptest.NewRequest(http.MethodGet, "/v1/board", nil)
+			req.Header.Set("Accept-Encoding", "gzip")
+			responses[index] = httptest.NewRecorder()
+			h.ServeHTTP(responses[index], req)
+		})
+	}
+	close(start)
+	workers.Wait()
+	for _, response := range responses {
+		if response.Code != http.StatusOK || response.Header().Get("Content-Encoding") != "gzip" || response.Header().Get("ETag") == identity.Header().Get("ETag") {
+			t.Fatalf("gzip response: %d %v", response.Code, response.Header())
+		}
+		if response.Header().Get("ETag") != responses[0].Header().Get("ETag") || !bytes.Equal(response.Body.Bytes(), responses[0].Body.Bytes()) {
+			t.Fatal("concurrent gzip responses differ")
+		}
+		reader, err := gzip.NewReader(bytes.NewReader(response.Body.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, readErr := io.ReadAll(reader)
+		closeErr := reader.Close()
+		if readErr != nil || closeErr != nil || !bytes.Equal(payload, identity.Body.Bytes()) {
+			t.Fatalf("gzip payload differs: read %v, close %v", readErr, closeErr)
+		}
+	}
+	if builds, serializations := BoardCacheCounts(h); builds != 1 || serializations != 1 {
+		t.Fatalf("concurrent gzip rebuilt: %d/%d", builds, serializations)
+	}
+}
+
+func TestBoardCacheNoWorkLoopRun(t *testing.T) {
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := supervise.NewHealth(func() time.Time { return now }, nil)
+	loop := supervise.Loop{Name: "poll", Every: time.Minute, Round: func(context.Context) error { return nil }}
+	run := func() {
+		supervise.Run(t.Context(), []supervise.Loop{loop}, supervise.Options{
+			Health: health, Now: func() time.Time { return now },
+			Wait: func(context.Context, time.Duration) error { return context.Canceled },
+		})
+	}
+	run()
+	h := handler(eng, health, nil, nil, newReviewReadStore(), nil)
+	get := func(tag string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/v1/board", nil)
+		req.Header.Set("If-None-Match", tag)
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		return res
+	}
+	initial := get("")
+	if initial.Code != http.StatusOK || get(initial.Header().Get("ETag")).Code != http.StatusNotModified {
+		t.Fatal("board did not settle after the first run")
+	}
+	seq, version := eng.LastSeq(), health.Version()
+	now = now.Add(time.Second)
+	run()
+	changed := get(initial.Header().Get("ETag"))
+	if eng.LastSeq() != seq || health.Version() <= version || changed.Code != http.StatusOK || changed.Header().Get("ETag") == initial.Header().Get("ETag") || bytes.Equal(initial.Body.Bytes(), changed.Body.Bytes()) {
+		t.Fatal("healthy no-work round did not invalidate the board independently of flow events")
+	}
+	if get(changed.Header().Get("ETag")).Code != http.StatusNotModified {
+		t.Fatal("board did not settle after the second run")
+	}
+	if builds, serializations := BoardCacheCounts(h); builds != 2 || serializations != 2 {
+		t.Fatalf("no-work round builds/serializations: %d/%d", builds, serializations)
+	}
+}
