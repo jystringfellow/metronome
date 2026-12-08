@@ -41,13 +41,14 @@ const (
 type AskType string
 
 const (
-	AskDecide  AskType = "decide"
-	AskAnswer  AskType = "answer"
-	AskApprove AskType = "approve"
-	AskVerify  AskType = "verify"
-	AskMerge   AskType = "merge"
-	AskReview  AskType = "review"
-	AskReply   AskType = "reply"
+	AskDecide        AskType = "decide"
+	AskAnswer        AskType = "answer"
+	AskApprove       AskType = "approve"
+	AskVerify        AskType = "verify"
+	AskMerge         AskType = "merge"
+	AskAutoMergeHold AskType = "auto_merge_hold"
+	AskReview        AskType = "review"
+	AskReply         AskType = "reply"
 )
 
 func (a AskType) Valid() bool {
@@ -202,11 +203,16 @@ type keptApproval struct {
 }
 
 type Slice struct {
-	DroppedPRMerged *DroppedPRObservation `json:"dropped_pr_merged,omitempty"`
-	DroppedBy       string                `json:"dropped_by,omitempty"`
-	DroppedAt       time.Time             `json:"dropped_at,omitzero"`
-	DroppedReason   string                `json:"dropped_reason,omitempty"`
-	PushRepo        string                `json:"push_repo,omitempty"`
+	AutoMergeHold       *AutoMergeHold        `json:"auto_merge_hold,omitempty"`
+	AutoMergeHoldGen    int                   `json:"auto_merge_hold_gen,omitempty"`
+	AutoMergeHoldAsk    *Flag                 `json:"auto_merge_hold_ask,omitempty"`
+	AutoMergeVeto       *AutoMergeVeto        `json:"auto_merge_veto,omitempty"`
+	AutoMergeManualHead string                `json:"auto_merge_manual_head,omitempty"`
+	DroppedPRMerged     *DroppedPRObservation `json:"dropped_pr_merged,omitempty"`
+	DroppedBy           string                `json:"dropped_by,omitempty"`
+	DroppedAt           time.Time             `json:"dropped_at,omitzero"`
+	DroppedReason       string                `json:"dropped_reason,omitempty"`
+	PushRepo            string                `json:"push_repo,omitempty"`
 	CriteriaMetadata
 	CriteriaPRBodySyncedRev int64                 `json:"criteria_pr_body_synced_rev"`
 	PendingCriteriaSync     []PendingCriteriaSync `json:"pending_criteria_sync,omitempty"`
@@ -282,9 +288,10 @@ type Slice struct {
 	ReviewOverflowOmitted int             `json:"-"`
 	ReviewOverflowPR      *HistoryPR      `json:"-"`
 
-	keptApproval keptApproval
-	planGen      int
-	createdSeq   int64
+	holdSavedReview bool
+	keptApproval    keptApproval
+	planGen         int
+	createdSeq      int64
 }
 
 func (sl *Slice) clearKeptApproval() {
@@ -361,19 +368,20 @@ const (
 )
 
 type SliceHistory struct {
-	Handoff            *HistoryHandoff `json:"handoff"`
-	ReviewTrigger      string          `json:"review_trigger"`
-	ReworkBy           string          `json:"rework_by"`
-	ReviewComments     []ReviewComment `json:"review_comments"`
-	Reason             string          `json:"reason"`
-	Rework             bool            `json:"rework"`
-	ReworkReason       string          `json:"rework_reason"`
-	FailedHead         string          `json:"failed_head"`
-	ChangesRequestedBy string          `json:"changes_requested_by"`
-	PreviousRun        string          `json:"previous_run"`
-	Branch             string          `json:"branch"`
-	PR                 *HistoryPR      `json:"pr"`
-	Asks               []HistoryAsk    `json:"asks"`
+	AutoMergeVetoReason string          `json:"auto_merge_veto_reason,omitempty"`
+	Handoff             *HistoryHandoff `json:"handoff"`
+	ReviewTrigger       string          `json:"review_trigger"`
+	ReworkBy            string          `json:"rework_by"`
+	ReviewComments      []ReviewComment `json:"review_comments"`
+	Reason              string          `json:"reason"`
+	Rework              bool            `json:"rework"`
+	ReworkReason        string          `json:"rework_reason"`
+	FailedHead          string          `json:"failed_head"`
+	ChangesRequestedBy  string          `json:"changes_requested_by"`
+	PreviousRun         string          `json:"previous_run"`
+	Branch              string          `json:"branch"`
+	PR                  *HistoryPR      `json:"pr"`
+	Asks                []HistoryAsk    `json:"asks"`
 
 	Decisions []DecisionAnswer `json:"decisions,omitempty"`
 
@@ -522,7 +530,8 @@ func (s *State) liveReviewSettings(sl *Slice) ReviewSettings {
 func (s *State) sliceHistory(sl *Slice, recorded *ReviewSettings) SliceHistory {
 	item := s.Items[sl.ItemID]
 	history := SliceHistory{
-		ReviewTrigger: sl.ReviewTrigger, ReworkBy: sl.ReworkBy, ReviewComments: append([]ReviewComment{}, sl.ReviewComments...),
+		AutoMergeVetoReason: vetoReason(sl),
+		ReviewTrigger:       sl.ReviewTrigger, ReworkBy: sl.ReworkBy, ReviewComments: append([]ReviewComment{}, sl.ReviewComments...),
 		Reason: sl.Resume, Rework: sl.Rework, ReworkReason: sl.ReworkReason,
 		FailedHead: sl.FailedHead, ChangesRequestedBy: sl.ChangesRequestedBy,
 		PreviousRun: sl.LastRunID, Branch: sl.Branch, Asks: []HistoryAsk{},
@@ -580,7 +589,7 @@ func (s *State) sliceHistory(sl *Slice, recorded *ReviewSettings) SliceHistory {
 	}
 	var flags []*Flag
 	for _, flag := range s.Flags {
-		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskMerge && flag.Ask != AskReview && flag.Ask != AskReply {
+		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskAutoMergeHold && flag.Ask != AskMerge && flag.Ask != AskReview && flag.Ask != AskReply {
 			flags = append(flags, flag)
 		}
 	}

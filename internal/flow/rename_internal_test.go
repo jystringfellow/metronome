@@ -299,6 +299,8 @@ func renameFieldClassification() map[string]string {
 	classes := map[string]string{}
 	for class, fields := range map[string]string{
 		"traverse": `
+			AutoMergeHold.Approvals[]{struct} AutoMergeHold.Policy{struct}
+			Slice.AutoMergeHoldAsk{struct} Slice.AutoMergeHold{struct} Slice.AutoMergeVeto{struct}
 			AutoApproval.Gate{struct} BaselineSlice.SliceSpec{struct} CriteriaChange.Target{struct}
 			CriteriaMetadata.CriteriaHistory[]{struct} DispatcherSpec.DispatcherSettings{struct} DispatcherSpec.SourceSpec{struct}
 			Event.Auth{struct} Flag.DroppedPR{struct} Flag.Subject{struct} Handoff.Previous{value}{struct}
@@ -345,6 +347,7 @@ func renameFieldClassification() map[string]string {
 		`,
 
 		"identity": `
+			AutoMergeHold.Repo AutoMergeVeto.Repo
 			AdoptedPR.Repo CommandTracking.Repo DroppedPRObservation.Repo HistoryPR.Repo
 			MergeHold.Repo PR.Repo PendingCriteriaSync.Repo PendingReplies.Repo
 			RecordedCommand.Repo ReviewHold.Repo ReviewScope.Repo Slice.PushRepo
@@ -376,6 +379,7 @@ func renameFieldClassification() map[string]string {
 			slackAskOwner.postedRef slackAskOwner.fallbackRef
 		`,
 		"authored": `
+			AutoMergeVeto.Reason SliceHistory.AutoMergeVetoReason
 			CriteriaChange.Criteria[] CriteriaChange.PreviousCriteria[] CriteriaChange.Reason CriteriaMetadata.CriteriaRevisedReason
 			DecisionAnswer.Answer DecisionAnswer.Assumed DecisionAnswer.Question DecisionChange.Answer
 			DecisionChange.Previous DecisionOverride.Answer Flag.Answer Flag.Question
@@ -394,6 +398,9 @@ func renameFieldClassification() map[string]string {
 			slackAskOwner.postedTitle slackAskOwner.fallbackTitle
 		`,
 		"metadata": `
+			ApprovalEvidence.AuthorType ApprovalEvidence.By ApprovalEvidence.HeadSHA ApprovalEvidence.Kind
+			ApprovalEvidence.ReviewID ApprovalEvidence.SliceID AutoMergeHold.HeadSHA
+			AutoMergeVeto.By AutoMergeVeto.HeadSHA Slice.AutoMergeManualHead
 			AdoptedPR.Author AdoptedPR.Branch Assignment.By Assignment.Issuer
 			Assignment.Runner Assignment.Subject AutoApproval.NoticeID AutoApproval.RunID
 			BaselineSlice.ID CommandTracking.Seen[] CriteriaChange.Actor CriteriaChange.EventID

@@ -203,6 +203,72 @@ func TestRenameCanonicalPollerPreservesApprovalAndMergeHold(t *testing.T) {
 	}
 }
 
+func TestRenameAutoMergeLifecycle(t *testing.T) {
+	for _, mode := range []string{"hold expiry", "veto", "approval recovery"} {
+		for _, repo := range []string{"acme/app", "acme/newapp", "ACME/NEWAPP"} {
+			t.Run(mode+"/"+repo, func(t *testing.T) {
+				h, id := autoHoldHarness(t)
+				if mode == "approval recovery" {
+					head := h.slice(id).PR.HeadSHA
+					h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, head, false))
+					h.ok(h.eng.PRRework(ctx(), "github", "", id, head, flow.ResumeChecksFailedAfterApproval, "red", flow.ReworkOutcome{}))
+				} else {
+					readyHold(h, id)
+					if mode == "veto" {
+						h.ok(h.eng.VetoAutoMerge(ctx(), "pat", "", id, "Please revise acme/app"))
+					}
+				}
+				before := projected(h, id)
+				h.ok(h.eng.RenameRepo(ctx(), "operator", "", "acme/app", "Acme/NewApp"))
+				if before.AutoMergeHold != nil {
+					before.AutoMergeHold.Repo = "Acme/NewApp"
+				}
+				if before.AutoMergeVeto != nil {
+					before.AutoMergeVeto.Repo = "Acme/NewApp"
+				}
+				after := projected(h, id)
+				if !reflect.DeepEqual(after.AutoMergeHold, before.AutoMergeHold) || !reflect.DeepEqual(after.AutoMergeVeto, before.AutoMergeVeto) || after.AutoMergeHoldGen != before.AutoMergeHoldGen || after.PR.ApprovedSHA != before.PR.ApprovedSHA {
+					t.Fatal("rename reset auto-merge state", after)
+				}
+				identicalReplay(h, id)
+				h.eng = h.reload()
+				head := after.PR.HeadSHA
+				switch mode {
+				case "hold expiry":
+					result := h.ok(h.eng.MergeReadiness(ctx(), "github", "", id, repo, after.PR.Number, head, "", true, ""))
+					if len(result.Events) != 0 || !reflect.DeepEqual(projected(h, id).AutoMergeHold, before.AutoMergeHold) {
+						t.Fatal("alias poll changed the hold")
+					}
+					h.clock.advance(10 * time.Minute)
+					h.ok(h.eng.ExpireAutoMergeHold(ctx(), "github", "", id, repo, after.PR.Number, head, after.AutoMergeHold.Generation))
+				case "veto":
+					head = "new-head"
+					h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, repo, after.PR.Number, head, "runner"))
+					if !reflect.DeepEqual(projected(h, id).AutoMergeVeto, before.AutoMergeVeto) {
+						t.Fatal("renamed rework cleared the veto")
+					}
+					h.ok(h.eng.PRApprovedWith(ctx(), "github", "", id, head, "rev", "User", true))
+				case "approval recovery":
+					h.ok(h.eng.ReworkFixed(ctx(), "github", "", id, repo, after.PR.Number, head, ""))
+					if got := h.slice(id); got.Status != flow.SliceApproved || got.PR.ApprovedKind != "human" {
+						t.Fatal("alias recovery lost human approval", got)
+					}
+				}
+				h.ok(h.eng.MergeReadiness(ctx(), "github", "", id, repo, after.PR.Number, head, "", true, ""))
+				got := projected(h, id)
+				if mode == "approval recovery" {
+					if got.AutoMergeHold == nil || got.AutoMergeHold.Repo != "Acme/NewApp" || got.MergeAsk != nil {
+						t.Fatal("recovered approval did not enter a canonical hold", got)
+					}
+				} else if got.AutoMergeHold != nil || got.AutoMergeVeto != nil || got.AutoMergeManualHead != head || got.MergeAsk == nil {
+					t.Fatal("renamed expiry or human override did not stay manual", got)
+				}
+				identicalReplay(h, id)
+			})
+		}
+	}
+}
+
 func TestRenameCanonicalIgnoredIntakeAndDependencies(t *testing.T) {
 	h := newHarness(t, nil)
 	items := []flow.BacklogItem{{Ref: "old/app#1", Title: "First", Owner: "pat"}, {Ref: "old/app#2", Title: "Next", Owner: "pat", After: []string{"old/app#1"}}}

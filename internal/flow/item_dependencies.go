@@ -153,6 +153,20 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	if sl.AutoMergeHold != nil {
+		hold := *sl.AutoMergeHold
+		hold.Approvals = slices.Clone(hold.Approvals)
+		hold.Policy = hold.Policy.clone()
+		sl.AutoMergeHold = &hold
+	}
+	if sl.AutoMergeVeto != nil {
+		veto := *sl.AutoMergeVeto
+		sl.AutoMergeVeto = &veto
+	}
+	if f := s.lastAsk(id, AskAutoMergeHold); f != nil && !f.Closed {
+		copy := *f
+		sl.AutoMergeHoldAsk = &copy
+	}
 	if sl.DroppedPRMerged != nil {
 		observed := *sl.DroppedPRMerged
 		sl.DroppedPRMerged = &observed

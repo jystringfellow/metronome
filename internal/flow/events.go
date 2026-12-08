@@ -1291,6 +1291,7 @@ func (s *State) apply(e Event) error {
 			sl.Resume = ResumeAskTimedOut
 		}
 		sl.Status, sl.HoldsExecute, sl.HoldsReview, sl.Front, sl.StalledAt = SliceQueued, false, false, true, time.Time{}
+		sl.holdSavedReview = false
 		sl.MergeHold, sl.mergeHoldHandoff, sl.MergeHoldBypassHead = nil, nil, ""
 		sl.Version++
 	case EvMergeHoldSet:
@@ -1325,6 +1326,8 @@ func (s *State) apply(e Event) error {
 		}
 		sl.MergeHold, sl.MergeHoldBypassHead = nil, fact.BypassHead
 		sl.Version++
+	case EvAutoMergeHoldStarted, EvAutoMergeHoldCancelled, EvAutoMergeHoldExpired, EvAutoMergeVetoed, EvAutoMergeVetoCleared:
+		return s.applyAutoMerge(e)
 	case EvPROpened:
 		var p prOpened
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1336,6 +1339,7 @@ func (s *State) apply(e Event) error {
 		}
 		first, head := e.At, e.At
 		if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number || sl.PR.HeadSHA != p.HeadSHA {
+			sl.AutoMergeManualHead = ""
 			sl.clearKeptApproval()
 			if sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number {
 				sl.mergeHoldHandoff = nil
@@ -1480,6 +1484,7 @@ func (s *State) apply(e Event) error {
 		sl.clearKeptApproval()
 		sl.Status, sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.HoldsReview = SliceApproved, p.HeadSHA, p.By, p.KeepsReview
 		sl.PR.ApprovedKind = p.Kind
+		sl.holdSavedReview = false
 		sl.PR.approvedAt = e.At
 		sl.endReworkCycle(false)
 		if sl.CommandTracking != nil {
@@ -1497,6 +1502,7 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice PR", p.SliceID)
 		}
 		sl.Status, sl.HoldsReview = SlicePROpen, true
+		sl.holdSavedReview = false
 		sl.Version++
 		it := s.Items[sl.ItemID]
 		if it.Status == ItemReleasing || it.Status == ItemAwaitingRelease {
@@ -1505,6 +1511,7 @@ func (s *State) apply(e Event) error {
 		for _, sib := range s.itemSlices(it.ID) {
 			if sib.Status == SliceApproved || sib.Status == SliceMerged {
 				sib.HoldsReview = false
+				sib.holdSavedReview = false
 			}
 		}
 	case EvBranchUpdateRequested, EvBranchUpdateRefused, EvChecksRerunRequested, EvPRReworkRequested:
@@ -1569,6 +1576,10 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice", p.SliceID)
 		}
 		sl.clearKeptApproval()
+		if sl.PR != nil {
+			sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.PR.ApprovedKind = "", "", ""
+			sl.PR.approvedAt = time.Time{}
+		}
 		sl.Status, sl.Rework = SliceQueued, true
 		sl.Resume, sl.ReworkReason = ResumeChangesRequested, ResumeChangesRequested
 		sl.startReworkCycle()
@@ -1673,6 +1684,7 @@ func (s *State) apply(e Event) error {
 		it.Status, it.HoldsRelease = ItemReleasing, true
 		for _, sl := range s.itemSlices(it.ID) {
 			sl.HoldsReview = false
+			sl.holdSavedReview = false
 		}
 	case EvPRMerged:
 		var p prMerged
@@ -1685,6 +1697,7 @@ func (s *State) apply(e Event) error {
 		}
 		sl.PendingCriteriaSync = nil
 		sl.Status = SliceMerged
+		sl.holdSavedReview = false
 		sl.endReworkCycle(false)
 		if sl.PR != nil {
 			pr := *sl.PR
@@ -1715,6 +1728,7 @@ func (s *State) apply(e Event) error {
 		}
 		sl.Status, sl.DroppedBy, sl.DroppedAt, sl.DroppedReason = SliceDropped, e.Actor, e.At, p.Reason
 		sl.HoldsExecute, sl.HoldsReview, sl.Front, sl.Rework = false, false, false, false
+		sl.holdSavedReview = false
 		sl.StalledAt, sl.ReworkAt = time.Time{}, time.Time{}
 		sl.Resume, sl.ReworkReason, sl.ReworkEvent, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", "", ""
 		sl.ReviewTrigger, sl.ReworkBy, sl.ReviewComments = "", "", nil
@@ -1742,6 +1756,7 @@ func (s *State) apply(e Event) error {
 		it.Status, it.HoldsRelease = ItemDone, false
 		for _, sl := range s.itemSlices(it.ID) {
 			sl.HoldsReview, sl.HoldsExecute = false, false
+			sl.holdSavedReview = false
 		}
 	case EvReleaseReported:
 		return s.applyReleaseReported(e)

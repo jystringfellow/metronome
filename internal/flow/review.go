@@ -446,6 +446,7 @@ func (e *Engine) SetReviewSettings(ctx context.Context, actor, requestID, workst
 		}
 		if own, changed := settingsUpdate(reviewFields, ws.OwnReview, partial, before, settings); changed {
 			d.emit(EvWorkstreamReviewSet, reviewSettingsSet{Workstream: workstream, Settings: settings, Own: own})
+			d.cancelWorkstreamAutoHolds(workstream, "review settings changed")
 			if settings.HoldAskAfterSeconds == 0 {
 				d.closeWorkstreamReplyAsks(workstream)
 			}

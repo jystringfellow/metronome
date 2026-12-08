@@ -28,6 +28,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
@@ -204,6 +205,7 @@ People:
   release-done ITEM               finish a release by hand
 
 GitHub:
+  merge veto [--clear] SLICE [--reason TEXT]  veto auto-merge or clear a standing veto
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
@@ -522,6 +524,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.status(ctx, args)
 	case "board":
 		return a.board(ctx, args)
+	case "merge":
+		return a.mergeVeto(ctx, args)
 	case "merge-hold":
 		if len(args) != 2 || args[0] != "release" || args[1] == "" {
 			return usagef("usage: merge-hold release SLICE_ID")
@@ -693,7 +697,7 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	svc.Brand(branding)
 	if a.reviews != nil {
-		svc.Reviews(github.LiveReviews{Source: a.reviews})
+		svc.Reviews(a.liveReviews(cfg))
 	}
 	srv := &http.Server{Handler: svc, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
@@ -827,6 +831,9 @@ func (a *app) serve(parent context.Context) (result error) {
 			}
 		}
 		a = &local
+	}
+	if a.reviews != nil {
+		engineConfig.ApprovalVerifier = a.liveReviews(cfg)
 	}
 	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {
@@ -2060,7 +2067,7 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	if *closedWindow <= 0 || *closedWindow%time.Second != 0 {
 		return usagef("--dropped-pr-closed-window must be a positive whole-second Go duration")
 	}
-	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{}, *closedWindow, &github.DroppedPRTracker{})
+	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{}, *closedWindow, &github.DroppedPRTracker{}, &github.ReviewCache{})
 	if *every == 0 {
 		return a.pollOnce(ctx, p)
 	}
@@ -2080,6 +2087,14 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	}
 }
 
+func (a *app) liveReviews(cfg instance.Config) github.LiveReviews {
+	budget := github.DefaultReviewPageBudget
+	if cfg.GitHubPoll != nil {
+		budget = cfg.GitHubPoll.Budget()
+	}
+	return github.LiveReviews{Source: withReviewBudget(a.reviews, budget)}
+}
+
 func withReviewBudget[T any](source T, budget int) T {
 	if gh, ok := any(source).(github.GH); ok {
 		gh.ReviewPageBudget = budget
@@ -2088,10 +2103,10 @@ func withReviewBudget[T any](source T, budget int) T {
 	return source
 }
 
-func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, closedWindow time.Duration, droppedPRs *github.DroppedPRTracker) github.Poller {
+func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, closedWindow time.Duration, droppedPRs *github.DroppedPRTracker, cache *github.ReviewCache) github.Poller {
 	source := withReviewBudget(a.prs, budget)
 	return github.Poller{DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
-		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped}
+		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped, ReviewCache: cache}
 }
 
 func (a *app) pollOnce(ctx context.Context, p github.Poller) error {

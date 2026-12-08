@@ -36,7 +36,7 @@ type HumanReviewEvaluation struct {
 
 func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, read *ActivityRead, now time.Time, canWrite func(string) (bool, error), items ...flow.Item) HumanReviewEvaluation {
 	var result HumanReviewEvaluation
-	if snap == nil || snap.State != PROpen || sl.Status != flow.SliceInReview ||
+	if snap == nil || snap.State != PROpen || (sl.Status != flow.SliceInReview && sl.Status != flow.SliceApproved) ||
 		!sl.MatchesPR(snap.Repo, snap.Number) || snap.HeadSHA == "" || sl.PR.HeadSHA != snap.HeadSHA {
 		result.HumanReviewResult = reviewNotReady("PR head is not in review")
 		return result
@@ -69,6 +69,15 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 			(read.Activity.HeadSHA != "" && read.Activity.HeadSHA != snap.HeadSHA) {
 			return result
 		}
+	}
+
+	if sl.Status == flow.SliceApproved {
+		result.Verdict, result.Notes, result.Skipped, result.Err = ReviewTrigger(sl, settings, read.Activity, snap, now, canWrite)
+		if result.Verdict != nil && result.Verdict.Event != "changes-requested" {
+			result.Verdict = nil
+		}
+		result.HumanReviewResult = reviewNotReady("PR head is already approved")
+		return result
 	}
 
 	if !read.captured && sl.TracksReviewCommands(snap.Repo, snap.Number) && sl.CommandTracking != nil &&

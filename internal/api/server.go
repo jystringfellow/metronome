@@ -263,45 +263,50 @@ type SubmitRequest struct {
 	Branch  string             `json:"branch"`
 }
 
+type AutoMergeVetoRequest struct {
+	Reason string `json:"reason"`
+}
+
 type GitHubRequest struct {
-	AuthorType     string               `json:"author_type,omitempty"`
-	AuthorCanWrite bool                 `json:"author_can_write,omitempty"`
-	WaitsOnPR      int                  `json:"waits_on_pr,omitempty"`
-	WaitsOnSlice   string               `json:"waits_on_slice,omitempty"`
-	SliceVersion   int                  `json:"slice_version,omitempty"`
-	ReviewHoldGen  *int                 `json:"review_hold_gen,omitempty"`
-	BaseSHA        string               `json:"base_sha,omitempty"`
-	Attempt        int                  `json:"attempt,omitempty"`
-	Permission     bool                 `json:"permission,omitempty"`
-	TimedOut       bool                 `json:"timed_out,omitempty"`
-	Reviewers      []string             `json:"reviewers,omitempty"`
-	AfterAskID     string               `json:"after_ask_id,omitempty"`
-	AskIDs         []string             `json:"ask_ids,omitempty"`
-	TargetRepo     string               `json:"target_repo,omitempty"`
-	TargetNumber   int                  `json:"target_number,omitempty"`
-	TargetHead     string               `json:"target_head,omitempty"`
-	ObservedState  string               `json:"observed_state,omitempty"`
-	ActivityHead   string               `json:"activity_head,omitempty"`
-	PollID         string               `json:"poll_id,omitempty"`
-	PushedBy       string               `json:"pushed_by,omitempty"`
-	ChecksGreen    bool                 `json:"checks_green,omitempty"`
-	MergeCommit    string               `json:"merge_commit,omitempty"`
-	MergedAt       time.Time            `json:"merged_at,omitzero"`
-	Reason         string               `json:"reason,omitempty"`
-	ReworkEvent    string               `json:"rework_event,omitempty"`
-	Detail         string               `json:"detail,omitempty"`
-	FailedAt       time.Time            `json:"failed_at,omitzero"`
-	Trigger        string               `json:"trigger,omitempty"`
-	Comments       []flow.ReviewComment `json:"comments,omitempty"`
-	SliceID        string               `json:"slice_id"`
-	Repo           string               `json:"repo"`
-	Number         int                  `json:"number"`
-	HeadSHA        string               `json:"head_sha"`
-	URL            string               `json:"url,omitempty"`
-	Success        bool                 `json:"success"`
-	Ready          bool                 `json:"ready,omitempty"`
-	Held           bool                 `json:"held,omitempty"`
-	By             string               `json:"by"`
+	AutoMergeHoldGen int                  `json:"auto_merge_hold_gen,omitempty"`
+	AuthorType       string               `json:"author_type,omitempty"`
+	AuthorCanWrite   bool                 `json:"author_can_write,omitempty"`
+	WaitsOnPR        int                  `json:"waits_on_pr,omitempty"`
+	WaitsOnSlice     string               `json:"waits_on_slice,omitempty"`
+	SliceVersion     int                  `json:"slice_version,omitempty"`
+	ReviewHoldGen    *int                 `json:"review_hold_gen,omitempty"`
+	BaseSHA          string               `json:"base_sha,omitempty"`
+	Attempt          int                  `json:"attempt,omitempty"`
+	Permission       bool                 `json:"permission,omitempty"`
+	TimedOut         bool                 `json:"timed_out,omitempty"`
+	Reviewers        []string             `json:"reviewers,omitempty"`
+	AfterAskID       string               `json:"after_ask_id,omitempty"`
+	AskIDs           []string             `json:"ask_ids,omitempty"`
+	TargetRepo       string               `json:"target_repo,omitempty"`
+	TargetNumber     int                  `json:"target_number,omitempty"`
+	TargetHead       string               `json:"target_head,omitempty"`
+	ObservedState    string               `json:"observed_state,omitempty"`
+	ActivityHead     string               `json:"activity_head,omitempty"`
+	PollID           string               `json:"poll_id,omitempty"`
+	PushedBy         string               `json:"pushed_by,omitempty"`
+	ChecksGreen      bool                 `json:"checks_green,omitempty"`
+	MergeCommit      string               `json:"merge_commit,omitempty"`
+	MergedAt         time.Time            `json:"merged_at,omitzero"`
+	Reason           string               `json:"reason,omitempty"`
+	ReworkEvent      string               `json:"rework_event,omitempty"`
+	Detail           string               `json:"detail,omitempty"`
+	FailedAt         time.Time            `json:"failed_at,omitzero"`
+	Trigger          string               `json:"trigger,omitempty"`
+	Comments         []flow.ReviewComment `json:"comments,omitempty"`
+	SliceID          string               `json:"slice_id"`
+	Repo             string               `json:"repo"`
+	Number           int                  `json:"number"`
+	HeadSHA          string               `json:"head_sha"`
+	URL              string               `json:"url,omitempty"`
+	Success          bool                 `json:"success"`
+	Ready            bool                 `json:"ready,omitempty"`
+	Held             bool                 `json:"held,omitempty"`
+	By               string               `json:"by"`
 
 	ExpectedHeadSHA string `json:"expected_head_sha,omitempty"`
 
@@ -605,6 +610,15 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/github/adopt", command(func(r *http.Request, c call, req AdoptRequest) (flow.Result, error) {
 		return eng.AdoptPR(r.Context(), c.actor, c.requestID, req)
+	}))
+	mux.HandleFunc("POST /v1/slices/{id}/auto-merge/veto", command(func(r *http.Request, c call, req AutoMergeVetoRequest) (flow.Result, error) {
+		return eng.VetoAutoMerge(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason)
+	}))
+	mux.HandleFunc("POST /v1/slices/{id}/auto-merge/veto/clear", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+		return eng.ClearAutoMergeVeto(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	}))
+	mux.HandleFunc("POST /v1/github/auto-merge-hold-expire", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
+		return eng.ExpireAutoMergeHold(r.Context(), c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.AutoMergeHoldGen)
 	}))
 	mux.HandleFunc("POST /v1/slices/{id}/merge-hold/release", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 		return eng.ReleaseMergeHold(r.Context(), c.actor, c.requestID, r.PathValue("id"))

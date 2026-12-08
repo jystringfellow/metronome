@@ -9,7 +9,7 @@ export { stages } from './derive';
 type Counts = Record<Lowercase<Stage>, number>;
 export type Gate = { approval?: string; human_from_tier?: number };
 export type Member = { actor: string; file: boolean; runtime: boolean; active: boolean; reason: string };
-export type Workstream = { review?: { command?: string }; archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
+export type Workstream = { owners?: string[]; review?: { command?: string }; archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
 export type UnroutablePR = { pr: string; head: string; base: string; reason: string };
 export type TeamNotifyUnroutable = { count: number; prs: UnroutablePR[]; next?: { repo: string; number: number }; exhausted: boolean };
 export type Loop = { workstream?: string; kind: string; target?: string; stage?: string; state: string;
@@ -57,7 +57,11 @@ export type Item = CriteriaMetadata & {
   release_wait?: ReleaseWait;
   last_release?: { outcome: string; reason?: string; summary?: string; evidence?: string };
 };
-export type PR = { repo: string; number: number; checks_recorded: boolean; checks_green: boolean };
+export type ApprovalEvidence = { slice_id: string; review_id: string; by: string; kind: string; author_type: string; head_sha: string; can_write: boolean };
+export type AutoMergeHold = { repo: string; number: number; head_sha: string; generation: number; started_at: string; expires_at: string;
+ policy: { auto_tiers: number[]; approvers: string[]; auto_merge_delay: string }; approvals: ApprovalEvidence[] };
+export type AutoMergeVeto = { by: string; reason: string; at: string; repo: string; number: number; head_sha: string };
+export type PR = { approved_by?: string; approved_kind?: string; repo: string; number: number; checks_recorded: boolean; checks_green: boolean };
 export type HeldThread = { id: string; url: string; path: string; line: number };
 export type ReviewHold = {
   repo: string; number: number; head: string; kind: 'threads' | 'pending' | 'unknown'; reason: string;
@@ -66,6 +70,7 @@ export type ReviewHold = {
 export type Slice = CriteriaMetadata & {
   criteria?: string[] | null; criteria_pr_body_synced_rev?: number;
   pending_criteria_sync?: (CriteriaChange & { repo: string; number: number })[] | null;
+ auto_merge_hold?: AutoMergeHold; auto_merge_hold_ask?: Ask; auto_merge_hold_gen?: number; auto_merge_veto?: AutoMergeVeto; auto_merge_manual_head?: string;
   id: string; item_id: string; title: string; status: string; holds_execute?: boolean;
   rework?: boolean; rework_reason?: string; stalled_at?: string; merge_ask?: Ask; merge_hold?: MergeHold;
   last_review_ask_id?: string; review_asks?: Ask[]; review_ask_head?: string;

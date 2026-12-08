@@ -57,12 +57,16 @@ func newMergeHoldPollWithFork(t *testing.T, adopt, fork bool) *mergeHoldPollFixt
 
 func newMergeHoldPollWithSibling(t *testing.T, adopt, fork, sibling bool, siblingItems ...int) *mergeHoldPollFixture {
 	t.Helper()
+	return newMergeHoldPollWithConfig(t, operatedConfig(), adopt, fork, sibling, siblingItems...)
+}
+
+func newMergeHoldPollWithConfig(t *testing.T, cfg flow.Config, adopt, fork, sibling bool, siblingItems ...int) *mergeHoldPollFixture {
+	t.Helper()
 	ctx := t.Context()
 	fixture := &mergeHoldPollFixture{snaps: map[int]*github.Snapshot{}, branch: fakeGitHub{}, reads: map[int]int{}, reject: map[string]bool{}, now: time.Now(),
 		paths: map[int][]string{1: {"old.go", "new.go"}, 2: {"old.go"}, 3: {"elsewhere.go"}},
 		adopt: &adoptionSource{prs: map[int]*github.PullRequest{}, reads: map[int]int{}, errs: map[int]error{}}}
 	fixture.fork = fork
-	cfg := operatedConfig()
 	if fork {
 		cfg.Forks = map[string]string{"acme/app": "example/app"}
 	}
@@ -107,7 +111,7 @@ func newMergeHoldPollWithSibling(t *testing.T, adopt, fork, sibling bool, siblin
 		}
 		check(fixture.engine.ChecksCompleted(ctx, "github", "", id, snap.HeadSHA, true))
 		check(fixture.engine.ReadyForReview(ctx, "github", "", id))
-		check(fixture.engine.PRApproved(ctx, "github", "", id, snap.HeadSHA, "rev"))
+		check(fixture.engine.PRApprovedWith(ctx, "github", "", id, snap.HeadSHA, "rev", "User", true))
 	}
 	on, timeout := true, "1m"
 	check(fixture.engine.SetMergeSettings(ctx, "operator", "", "default", flow.PartialMergeSettings{LandOlderFirst: &on, HoldTimeout: &timeout}))
@@ -1034,5 +1038,67 @@ func TestPollForkMergeHoldBlockerAfterBranchChange(t *testing.T) {
 				t.Fatalf("old-branch blocker fetch failed validation: %+v; reads=%v", res, fixture.adopt.reads)
 			}
 		})
+	}
+}
+
+func TestPollMergeHoldCancelsAutoMergeAndAllowsSameHeadReentry(t *testing.T) {
+	for _, method := range []string{"once", "follow"} {
+		for _, transition := range []string{"resolved", "disjoint", "released"} {
+			t.Run(method+"/"+transition, func(t *testing.T) {
+				reviews := &approvalReviews{fakeReviews: &fakeReviews{activity: github.Activity{
+					HeadSHA: "head", Visibility: "PRIVATE", Viewer: "poller",
+					ReviewBodies: []github.ReviewBody{{Comment: github.Comment{ID: "review", Author: github.Author{Login: "rev", Person: true}}, State: github.ReviewApproved, CommitSHA: "head"}},
+				}}, write: true}
+				cfg := operatedConfig()
+				cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+				fixture := newMergeHoldPollWithConfig(t, cfg, false, false, false)
+				fixture.poller.Reviews = reviews
+				fixture.poller.Now = func() time.Time { return fixture.now }
+				result, err := fixture.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})})
+				must(t, result, err)
+				target := ""
+				if method == "follow" {
+					target = "I2.1"
+				}
+				res := fixture.run(t, target)
+				initial := fixture.view("I2.1")
+				if len(res.Errors) != 0 || initial.AutoMergeHold == nil || initial.AutoMergeHoldAsk == nil || initial.MergeAsk != nil {
+					t.Fatalf("initial auto-merge hold: %+v; errors=%v", initial, res.Errors)
+				}
+
+				fixture.snaps[1].MergeState = "DIRTY"
+				res = fixture.run(t, target)
+				blocked := fixture.view("I2.1")
+				if len(res.Errors) != 0 || blocked.MergeHold == nil || blocked.AutoMergeHold != nil || blocked.AutoMergeHoldAsk != nil || blocked.MergeAsk != nil || blocked.AutoMergeManualHead != "" || blocked.AutoMergeHoldGen != initial.AutoMergeHoldGen+1 {
+					t.Fatalf("older conflict retained auto-merge eligibility: %+v; errors=%v", blocked, res.Errors)
+				}
+				if method == "once" {
+					if disjoint := fixture.view("I3.1"); disjoint.AutoMergeHold == nil || disjoint.MergeHold != nil {
+						t.Fatalf("disjoint PR lost its auto-merge hold: %+v", disjoint)
+					}
+				}
+
+				switch transition {
+				case "resolved":
+					fixture.snaps[1].MergeState = "CLEAN"
+				case "disjoint":
+					fixture.paths[1] = []string{"different.go"}
+				case "released":
+					result, err = fixture.engine.ReleaseMergeHold(t.Context(), "operator", "", "I2.1")
+					must(t, result, err)
+				}
+				res = fixture.run(t, target)
+				reentered := fixture.view("I2.1")
+				if len(res.Errors) != 0 || reentered.MergeHold != nil || reentered.AutoMergeHold == nil || reentered.AutoMergeHoldAsk == nil || reentered.AutoMergeHoldAsk.ID == initial.AutoMergeHoldAsk.ID || reentered.AutoMergeHoldGen != blocked.AutoMergeHoldGen+1 || reentered.PR.HeadSHA != initial.PR.HeadSHA {
+					t.Fatalf("same head did not re-enter auto-merge hold: %+v; errors=%v", reentered, res.Errors)
+				}
+				fixture.now = reentered.AutoMergeHold.ExpiresAt
+				res = fixture.run(t, target)
+				expired := fixture.view("I2.1")
+				if len(res.Errors) != 0 || expired.AutoMergeHold != nil || expired.AutoMergeHoldAsk != nil || expired.MergeAsk == nil || expired.AutoMergeManualHead != "head" {
+					t.Fatalf("re-entered hold did not expire to manual merge: %+v; errors=%v", expired, res.Errors)
+				}
+			})
+		}
 	}
 }
