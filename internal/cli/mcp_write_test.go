@@ -1619,9 +1619,20 @@ func TestMCPInbox(t *testing.T) {
 	})
 }
 
+func (s writeScenario) advanceBoard(t *testing.T) {
+	t.Helper()
+	before := s.engine.LastSeq()
+	result, err := s.engine.CreateWorkstream(t.Context(), "operator", "", fmt.Sprintf("advance-board-%d", before), flow.PartialLimits{})
+	mustWrite(t, result, err)
+	if s.engine.LastSeq() == before {
+		t.Fatal("board did not advance")
+	}
+}
+
 func TestMCPAutoMergeHoldIsInformational(t *testing.T) {
 	scenario := writeFixture(t, "review")
 	scenario.engine.View(func(s *flow.State) { s.Flags[scenario.target].Ask = flow.AskAutoMergeHold })
+	scenario.advanceBoard(t)
 	peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: acceptMCP}, mcpArgs("pat", "--write")...)
 	var output struct {
 		Asks []struct {
@@ -1649,6 +1660,7 @@ func TestMCPDropPlanListsAutoMergeHold(t *testing.T) {
 		s.Flags[scenario.target].Ask = flow.AskAutoMergeHold
 		s.Items["I1"].Status = flow.ItemPlanning
 	})
+	scenario.advanceBoard(t)
 	seen := false
 	peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 		seen = true
