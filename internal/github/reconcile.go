@@ -24,6 +24,13 @@ type Action struct {
 func (a Action) String() string {
 	r := a.Request
 	switch a.Event {
+	case "review-approvals":
+		if r.ReviewDecision == nil {
+			return fmt.Sprintf("%s recorded %d eligible approvals; GitHub review decision unknown", r.SliceID, len(r.Approvals))
+		}
+		return fmt.Sprintf("%s recorded %d eligible approvals; GitHub review decision %s", r.SliceID, len(r.Approvals), *r.ReviewDecision)
+	case "approval-withdrawn":
+		return r.SliceID + " approval withdrawn: GitHub requires further review"
 	case "human-review":
 		return fmt.Sprintf("%s ready for human review on %s#%d", r.SliceID, r.Repo, r.Number)
 	case "human-review-unready":
@@ -69,7 +76,7 @@ func (a Action) String() string {
 		}
 		return text
 	case "rework-fixed":
-		if r.ReworkEvent != "" {
+		if r.ReworkEvent != "" && (r.ReviewDecision == nil || *r.ReviewDecision == "" || *r.ReviewDecision == "APPROVED") {
 			return fmt.Sprintf("%s approval restored at %s, checks green again after approval", r.SliceID, short(r.HeadSHA))
 		}
 		text := fmt.Sprintf("%s back in review at %s, fixed outside a run", r.SliceID, short(r.HeadSHA))
@@ -150,6 +157,10 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 	}
 	pr := snap.Repo + "#" + fmt.Sprint(snap.Number)
 	base := api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA}
+	if !snap.ReviewDecisionUnknown {
+		decision := snap.ReviewDecision
+		base.ReviewDecision = &decision
+	}
 	id := func(fact string) string {
 		return fmt.Sprintf("github:%s:%s:%s", sl.ID, pr, fact)
 	}
@@ -253,7 +264,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 					return actions, notes
 				}
 				switch {
-				case snap.ReviewsIncomplete:
+				case snap.ReviewsIncomplete || snap.ReviewDecisionUnknown:
 					appendNote(recoveryHold, short(snap.HeadSHA))
 				case snap.unknown():
 					appendNote("checks are green again at %s after approval, but GitHub is still computing mergeability; retrying next round", short(snap.HeadSHA))
@@ -349,6 +360,13 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 		return actions, notes
 	}
 
+	if status == flow.SliceApproved && known && recorded.HeadSHA == snap.HeadSHA && !snap.ReviewsIncomplete && !snap.ReviewDecisionUnknown && snap.ReviewDecision == "REVIEW_REQUIRED" {
+		req := base
+		req.SliceVersion = sl.Version
+		add("approval-withdrawn", fmt.Sprintf("approval-withdrawn:%s:v%d", snap.HeadSHA, sl.Version), req)
+		return actions, notes
+	}
+
 	switch snap.HeadChecks {
 	case ChecksSuccess, ChecksFailure:
 		success := snap.HeadChecks == ChecksSuccess
@@ -427,23 +445,7 @@ func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green 
 			note("approval by %s is for %s, not the head %s", r.Author, short(r.CommitSHA), short(snap.HeadSHA))
 			continue
 		}
-		kind, allowed, canWrite := "", canApprove(r.Author), false
-		if len(policies) > 0 {
-			policy := policies[0]
-			if r.AuthorPerson && policy.canWrite != nil && policy.review.CanApprove(r.Author) &&
-				((policy.item.PlanConfirmedTier && policy.merge.AutoTierAllowed(policy.item.ConfirmedTier)) || policy.merge.ApproverMatches(r.Author) || sl.AutoMergeVeto != nil) {
-				value, err := policy.canWrite(r.Author)
-				canWrite = value && err == nil
-			}
-			kind, allowed = policy.merge.ApprovalKind(policy.item, policy.review, sl.Approvers, r.Author, reviewAuthorType(r), canWrite)
-			if allowed && kind == "delegate" && len(policy.review.RequiredAIReviewers) > 0 && !policy.requiredReviewReady {
-				note("delegate approval by %s is waiting for required AI review readiness", r.Author)
-				continue
-			}
-		}
-		if sl.AutoMergeVeto != nil && kind != "human" {
-			continue
-		}
+		kind, allowed, canWrite := eligibleApproval(sl, r, canApprove, policies...)
 		if !allowed {
 			note("approval by %s does not count: identity is not eligible under the current review and merge policy", r.Author)
 			continue
@@ -509,4 +511,48 @@ func latestVerdicts(reviews []Review, approvers []string) []Review {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Author < out[j].Author })
 	return out
+}
+
+func eligibleApproval(sl flow.Slice, r Review, canApprove func(string) bool, policies ...approvalPolicy) (kind string, allowed, canWrite bool) {
+	kind, allowed = "", canApprove(r.Author)
+	if len(policies) > 0 {
+		policy := policies[0]
+		if r.AuthorPerson && policy.canWrite != nil && policy.review.CanApprove(r.Author) &&
+			((policy.item.PlanConfirmedTier && policy.merge.AutoTierAllowed(policy.item.ConfirmedTier)) || policy.merge.ApproverMatches(r.Author) || sl.AutoMergeVeto != nil) {
+			value, err := policy.canWrite(r.Author)
+			canWrite = value && err == nil
+		}
+		kind, allowed = policy.merge.ApprovalKind(policy.item, policy.review, sl.Approvers, r.Author, reviewAuthorType(r), canWrite)
+		if allowed && kind == "delegate" && len(policy.review.RequiredAIReviewers) > 0 && !policy.requiredReviewReady {
+			allowed = false
+		}
+	}
+	if sl.AutoMergeVeto != nil && kind != "human" {
+		allowed = false
+	}
+	return
+}
+
+func partialApprovals(sl flow.Slice, snap *Snapshot, policy approvalPolicy) *Action {
+	if sl.Status != flow.SliceInReview || sl.PR == nil || snap.ReviewsIncomplete || snap.ReviewDecisionUnknown ||
+		(snap.ReviewDecision != "REVIEW_REQUIRED" && snap.ReviewDecision != "CHANGES_REQUESTED") {
+		return nil
+	}
+	var approvals []string
+	for _, r := range latestVerdicts(snap.Reviews, sl.Approvers) {
+		if r.State != ReviewApproved || r.CommitSHA != snap.HeadSHA {
+			continue
+		}
+		if _, allowed, _ := eligibleApproval(sl, r, policy.review.CanApprove, policy); allowed {
+			approvals = append(approvals, strings.ToLower(r.Author))
+		}
+	}
+	slices.Sort(approvals)
+	approvals = slices.Compact(approvals)
+	if (len(approvals) == 0 && len(sl.PR.Approvals) == 0 && sl.PR.ReviewDecision == "") || (slices.Equal(approvals, sl.PR.Approvals) && snap.ReviewDecision == sl.PR.ReviewDecision) {
+		return nil
+	}
+	decision := snap.ReviewDecision
+	return &Action{Event: "review-approvals", RequestID: fmt.Sprintf("github:%s:%s#%d:approvals:%s:v%d", sl.ID, snap.Repo, snap.Number, snap.HeadSHA, sl.Version),
+		Request: api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA, Approvals: approvals, ReviewDecision: &decision}}
 }

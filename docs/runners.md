@@ -562,6 +562,35 @@ All slices of the item must be approved or merged. An item on the release path m
 items approved under `--release-claim-tiers none` need no slot.
 A PR GitHub reports as blocked is not ready.
 
+GitHub `reviewDecision` gates slice approval, same-head recovery, live verification for auto-merge
+holds and veto overrides, and merge readiness. It must be known `APPROVED`, or explicitly empty
+(`gh pr list/view` empty string or GraphQL null) in a repository requiring no reviews, with an
+eligible approval at the current head. Missing fields, incomplete pages and decision disagreement
+between snapshot and activity or across pages hold approval. Required AI reviewers and fallback
+approvers remain additional workstream conditions. Delegate auto-merge approvals do not reach
+approved when GitHub rules require reviews the delegate cannot satisfy.
+
+While GitHub reports `REVIEW_REQUIRED` or `CHANGES_REQUESTED`, `PR.Approvals` records sorted,
+deduplicated Metronome-eligible current-head approvers, rather than all raw GitHub approvals, with
+`PR.ReviewDecision`. The idempotent `pr_approvals_recorded` event records changes and dismissals;
+initially empty sets do not generate events. Non-actionable change requests do not prevent partial
+recording or suppress otherwise eligible human-review asks. Actionable requests still queue rework.
+
+Every poll also reconciles existing approved slices at an unchanged open head when GitHub reports
+known `REVIEW_REQUIRED`. `/v1/github/approval-withdrawn` appends events returning the slice to
+`in_review` with recorded green checks, otherwise `pr_open`, restoring Review without taking
+Execute. It clears approval provenance, closes the item's merge asks and auto-merge holds, returns
+the item to executing and gives its freed Release slot to the next waiting item in that workstream.
+Replay produces the same state. Unknown or conflicting evidence waits for a later poll.
+Non-actionable `CHANGES_REQUESTED` on an already-approved slice keeps its phase under this policy.
+Same-head rework recovery with an unsatisfied decision records green checks and returns to review
+without restoring either kept human or delegate approval or taking Release; unknown evidence retries.
+
+Manual `metronome github approved --slice S --head SHA --by WHO --review-decision APPROVED`
+can report the decision explicitly. Omitting `--review-decision` preserves legacy direct reporting,
+but that approval can be withdrawn on the next poll. Explicit `--review-decision ''` reports a known
+empty decision. Supplied nonempty decisions other than `APPROVED` cannot approve a slice.
+
 The poller also requires a known GitHub review decision of `APPROVED` or an explicitly empty
 decision before recording approval or declaring merge readiness. A delegate approval does not
 substitute for GitHub's required reviews.

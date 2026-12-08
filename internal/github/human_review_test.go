@@ -78,6 +78,7 @@ func TestHumanReviewReadiness(t *testing.T) {
 		{"blocked changes", func(snap *Snapshot, _ *ActivityRead) {
 			snap.MergeState, snap.ReviewDecision = "BLOCKED", "CHANGES_REQUESTED"
 		}, ReadinessNotReady},
+		{"blocked unknown decision", func(snap *Snapshot, _ *ActivityRead) { snap.MergeState, snap.ReviewDecisionUnknown = "BLOCKED", true }, ReadinessUnknown},
 		{"blocked no decision", func(snap *Snapshot, _ *ActivityRead) { snap.MergeState = "BLOCKED" }, ReadinessNotReady},
 		{"blocked required", func(snap *Snapshot, _ *ActivityRead) {
 			snap.MergeState, snap.ReviewDecision = "BLOCKED", "REVIEW_REQUIRED"
@@ -119,6 +120,9 @@ func TestHumanReviewReadiness(t *testing.T) {
 			snap := Snapshot{State: PROpen, HeadSHA: "head", HeadChecks: ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN"}
 			read := ActivityRead{Activity: &Activity{HeadSHA: "head", ReviewBodies: []ReviewBody{{Comment: bot, State: ReviewApproved, CommitSHA: "head"}}}}
 			test.edit(&snap, &read)
+			if read.Activity != nil {
+				read.Activity.ReviewDecision = snap.ReviewDecision
+			}
 			result := HumanReviewReadiness(flow.ReviewSettings{RequiredAIReviewers: []string{"ai"}}, flow.DefaultMergeSettings(), &snap, &read)
 			if result.Readiness != test.want || (test.want == ReadinessNotReady && result.Reason == "") {
 				t.Fatalf("got %+v, want readiness %v", result, test.want)

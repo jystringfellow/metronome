@@ -25,6 +25,8 @@ func ReviewActivityComplete(snap *Snapshot, read *ActivityRead) (HumanReviewResu
 		return unknown("review activity is not for the current head"), nil
 	case read.stage == readFirst || read.Truncated || read.Activity.Truncated || len(read.Activity.Gaps) > 0:
 		return unknown("review activity incomplete"), nil
+	case snap.ReviewDecisionUnknown || read.Activity.ReviewDecisionUnknown || snap.ReviewDecision != read.Activity.ReviewDecision:
+		return unknown("review decision omitted or differs from snapshot"), nil
 	case read.Activity.Viewer == "":
 		return unknown("viewer unknown"), nil
 	case read.Activity.HeadSHA == "" || snap.HeadSHA == "":

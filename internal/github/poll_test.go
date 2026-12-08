@@ -151,7 +151,7 @@ func TestPollDiscoversOpenPRAfterEmptyAndClosedOnlyRounds(t *testing.T) {
 			return []byte(listing), nil
 		case "pr":
 			if args[1] == "view" && args[2] == "7" {
-				return []byte(`{"number":7,"state":"OPEN","headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"statusCheckRollup":[{"name":"CI","status":"COMPLETED","conclusion":"SUCCESS"}]}`), nil
+				return []byte(`{"number":7,"state":"OPEN","reviewDecision":"","headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"statusCheckRollup":[{"name":"CI","status":"COMPLETED","conclusion":"SUCCESS"}]}`), nil
 			}
 		}
 		t.Fatalf("unexpected GitHub command: %v", args)
@@ -690,13 +690,14 @@ type fakeReviews struct {
 	threadPosts, conversationPosts, resolutions int
 	now                                         func() time.Time
 	head                                        func() string
+	decision                                    func() (string, bool)
 	activityErr, permissionErr                  error
 	commentErr, resolutionErr                   error
 	threadBodies, conversationBodies            []string
 }
 
 func settledReviews(snap *github.Snapshot) *fakeReviews {
-	return &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, head: func() string { return snap.HeadSHA }, now: time.Now}
+	return &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, head: func() string { return snap.HeadSHA }, decision: func() (string, bool) { return snap.ReviewDecision, snap.ReviewDecisionUnknown }, now: time.Now}
 }
 
 type snapshotVerdictReviews struct {
@@ -716,6 +717,9 @@ func (source snapshotVerdictReviews) Activity(ctx context.Context, repo string, 
 
 func (source *fakeReviews) Activity(context.Context, string, int) (*github.Activity, error) {
 	source.activityCalls++
+	if source.decision != nil {
+		source.activity.ReviewDecision, source.activity.ReviewDecisionUnknown = source.decision()
+	}
 	if source.head != nil {
 		source.activity.HeadSHA = source.head()
 	}

@@ -32,16 +32,39 @@ type ActivityPager interface {
 	ActivityRest(context.Context, string, int, string, *Activity) (*Activity, error)
 }
 
+type ReviewList struct {
+	Reviews               []Review
+	ReviewDecision        string
+	ReviewDecisionUnknown bool
+}
+
 type ReviewLister interface {
-	Reviews(context.Context, string, int, string) ([]Review, []Gap, error)
+	Reviews(context.Context, string, int, string) (ReviewList, []Gap, error)
+}
+
+// A value decoder distinguishes omitted GraphQL evidence from an explicit null.
+type reviewDecision struct {
+	Value   string
+	Present bool
+}
+
+func (d *reviewDecision) UnmarshalJSON(data []byte) error {
+	d.Value = ""
+	if string(data) != "null" {
+		if err := json.Unmarshal(data, &d.Value); err != nil {
+			return err
+		}
+	}
+	d.Present = true
+	return nil
 }
 
 const cursorFields = `totalCount pageInfo{hasNextPage hasPreviousPage startCursor endCursor}`
 const commentConnection = cursorFields + ` nodes{` + commentFields + `}`
 const reviewFields = `id url body submittedAt state commit{oid} author{login __typename}`
-const activityPagedQuery = `query($owner:String!,$name:String!,$number:Int!,$threads:String,$comments:String,$reviews:String,$withThreads:Boolean!,$withComments:Boolean!,$withReviews:Boolean!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviewThreads(first:100,after:$threads) @include(if:$withThreads){` + cursorFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + commentConnection + `}}} comments(last:100,before:$comments) @include(if:$withComments){` + commentConnection + `} reviews(last:100,before:$reviews) @include(if:$withReviews){` + cursorFields + ` nodes{` + reviewFields + `}}}}}`
-const threadCommentsQuery = `query($owner:String!,$name:String!,$number:Int!,$id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{comments(first:100,after:$after){` + commentConnection + `}}} repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid}}}`
-const reviewsQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviews(first:100,after:$after){` + cursorFields + ` nodes{id state submittedAt commit{oid} author{login __typename}}}}}}`
+const activityPagedQuery = `query($owner:String!,$name:String!,$number:Int!,$threads:String,$comments:String,$reviews:String,$withThreads:Boolean!,$withComments:Boolean!,$withReviews:Boolean!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision headRefOid reviewThreads(first:100,after:$threads) @include(if:$withThreads){` + cursorFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + commentConnection + `}}} comments(last:100,before:$comments) @include(if:$withComments){` + commentConnection + `} reviews(last:100,before:$reviews) @include(if:$withReviews){` + cursorFields + ` nodes{` + reviewFields + `}}}}}`
+const threadCommentsQuery = `query($owner:String!,$name:String!,$number:Int!,$id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{comments(first:100,after:$after){` + commentConnection + `}}} repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision headRefOid}}}`
+const reviewsQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision headRefOid reviews(first:100,after:$after){` + cursorFields + ` nodes{id state submittedAt commit{oid} author{login __typename}}}}}}`
 
 type wireThread struct {
 	ID, Path               string
@@ -81,11 +104,12 @@ type activityPage struct {
 		Repository struct {
 			Visibility  string
 			PullRequest *struct {
-				HeadRefOid    string
-				Author        Author
-				ReviewThreads *connection[wireThread]
-				Comments      *connection[Comment]
-				Reviews       *connection[wireReview]
+				ReviewDecision reviewDecision
+				HeadRefOid     string
+				Author         Author
+				ReviewThreads  *connection[wireThread]
+				Comments       *connection[Comment]
+				Reviews        *connection[wireReview]
 			}
 		}
 	}
@@ -281,6 +305,11 @@ func (g GH) Activity(ctx context.Context, repo string, number int) (*Activity, e
 func (g GH) ActivityRest(ctx context.Context, repo string, number int, head string, first *Activity) (*Activity, error) {
 	result := *first
 	result.Gaps = slices.Clone(first.Gaps)
+	if first.ReviewDecisionUnknown {
+		result.Truncated = true
+		result.Gaps = activityGaps(first, "review decision omitted")
+		return &result, nil
+	}
 	if first.HeadSHA != head {
 		result.Gaps = activityGaps(first, fmt.Sprintf("head %s differs from snapshot %s", short(first.HeadSHA), short(head)))
 		result.Truncated = true
@@ -331,6 +360,11 @@ func (g GH) ActivityRest(ctx context.Context, repo string, number int, head stri
 			stop = "head changed to " + short(pr.HeadRefOid)
 			break
 		}
+		if !pr.ReviewDecision.Present || pr.ReviewDecision.Value != first.ReviewDecision {
+			result.ReviewDecisionUnknown = true
+			stop = "review decision omitted or changed"
+			break
+		}
 		if threads.pending() {
 			previous := len(threads.nodes)
 			threads.add(pr.ReviewThreads, false, threadID)
@@ -360,6 +394,12 @@ func (g GH) ActivityRest(ctx context.Context, repo string, number int, head stri
 			}
 			if actual := wire.Data.Repository.PullRequest.HeadRefOid; actual != head {
 				stop = "head changed to " + short(actual)
+				break
+			}
+			decision := wire.Data.Repository.PullRequest.ReviewDecision
+			if !decision.Present || decision.Value != first.ReviewDecision {
+				result.ReviewDecisionUnknown = true
+				stop = "review decision omitted or changed"
 				break
 			}
 			if wire.Data.Node == nil {
@@ -414,7 +454,8 @@ func (g GH) ActivityRest(ctx context.Context, repo string, number int, head stri
 	return &result, readErr
 }
 
-func (g GH) Reviews(ctx context.Context, repo string, number int, head string) ([]Review, []Gap, error) {
+func (g GH) Reviews(ctx context.Context, repo string, number int, head string) (ReviewList, []Gap, error) {
+	result := ReviewList{ReviewDecisionUnknown: true}
 	const part = "snapshot.reviews"
 	var series pageSeries[wireReview]
 	var readErr error
@@ -435,11 +476,18 @@ func (g GH) Reviews(ctx context.Context, repo string, number int, head string) (
 			}
 			break
 		}
+		if !pr.ReviewDecision.Present || (calls > 0 && pr.ReviewDecision.Value != result.ReviewDecision) {
+			result.ReviewDecisionUnknown = true
+			series.reason = "review decision omitted or changed"
+			break
+		}
+		result.ReviewDecision, result.ReviewDecisionUnknown = pr.ReviewDecision.Value, false
 		series.add(pr.Reviews, false, func(node wireReview) string { return node.ID })
 	}
 	var reviews []Review
 	for _, node := range series.nodes {
 		reviews = append(reviews, node.body().verdict())
 	}
-	return reviews, series.gaps(nil, part, "budget exhausted"), readErr
+	result.Reviews = reviews
+	return result, series.gaps(nil, part, "budget exhausted"), readErr
 }

@@ -28,6 +28,7 @@ type HumanReviewEvaluation struct {
 	HumanReviewResult
 	ReachAt     time.Time
 	AskEligible bool
+	Approvals   *Action
 	Verdict     *Action
 	Notes       []string
 	Skipped     []SkippedCommand
@@ -64,7 +65,7 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 		if snap.ReviewsIncomplete {
 			result.Notes = []string{fmt.Sprintf("%s %s#%d: %s", sl.ID, snap.Repo, snap.Number, reviewListHold)}
 		}
-		if snap.ReviewsIncomplete || read == nil || read.Err != nil || read.stage != readFull || read.Truncated ||
+		if snap.ReviewDecisionUnknown || (read != nil && read.Activity != nil && (read.Activity.ReviewDecisionUnknown || read.Activity.ReviewDecision != snap.ReviewDecision)) || snap.ReviewsIncomplete || read == nil || read.Err != nil || read.stage != readFull || read.Truncated ||
 			read.Activity == nil || read.Activity.Truncated || len(read.Activity.Gaps) > 0 ||
 			(read.Activity.HeadSHA != "" && read.Activity.HeadSHA != snap.HeadSHA) {
 			return result
@@ -87,6 +88,15 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 		if err == nil && len(commands) > 0 {
 			sl.ReviewCommands = append(slices.Clone(sl.ReviewCommands), commands...)
 		}
+	}
+	if err == nil && complete.Readiness == ReadinessReady && !snap.ReviewsIncomplete {
+		var item flow.Item
+		if len(items) > 0 {
+			item = items[0]
+		}
+		enrichReviewAuthors(snap, read.Activity)
+		result.Approvals = partialApprovals(sl, snap, approvalPolicy{item: item, merge: merge, review: settings, canWrite: canWrite,
+			requiredReviewReady: HumanReviewReadiness(settings, merge, snap, observed).Readiness == ReadinessReady})
 	}
 	if err == nil {
 		result.Verdict, result.Notes, result.Skipped, err = reviewVerdict(sl, settings, merge, snap, read.Activity, now, canWrite, items...)
@@ -204,8 +214,15 @@ func (p Poller) readActivity(ctx context.Context, snap *Snapshot, read *Activity
 			activity, err = p.Reviews.Activity(ctx, snap.Repo, snap.Number)
 		}
 	}
+	if activity != nil && activity.HeadSHA == snap.HeadSHA && (snap.ReviewDecisionUnknown || activity.ReviewDecisionUnknown || snap.ReviewDecision != activity.ReviewDecision) {
+		copy := *activity
+		copy.ReviewDecisionUnknown = true
+		copy.Gaps = activityGaps(activity, "review decision omitted or differs from snapshot")
+		copy.Truncated = true
+		activity = &copy
+	}
 	read.stage = readFull
-	if paged && err == nil && activity != nil && activity.HeadSHA == snap.HeadSHA && activity.Truncated {
+	if paged && err == nil && activity != nil && activity.HeadSHA == snap.HeadSHA && activity.Truncated && !activity.ReviewDecisionUnknown {
 		if want == readFirst {
 			read.stage = readFirst
 		} else {
@@ -320,6 +337,8 @@ func HumanReviewReadiness(settings flow.ReviewSettings, merge flow.MergeSettings
 		return reviewNotReady("PR conflicts with its base")
 	case snap.MergeState == "BEHIND" && !reviewableBehind:
 		return reviewNotReady("PR is behind its base")
+	case snap.MergeState == "BLOCKED" && snap.ReviewDecisionUnknown:
+		return unknown("review decision unavailable")
 	case snap.MergeState == "BLOCKED" && snap.ReviewDecision != "REVIEW_REQUIRED":
 		return reviewNotReady("PR is blocked for a reason other than required review")
 	}
@@ -346,7 +365,7 @@ func HumanReviewReadiness(settings flow.ReviewSettings, merge flow.MergeSettings
 			}
 		}
 	}
-	if snap.ReviewsIncomplete || read.stage == readFirst || read.Err != nil || read.Truncated || activity.Truncated {
+	if snap.ReviewDecisionUnknown || activity.ReviewDecisionUnknown || activity.ReviewDecision != snap.ReviewDecision || snap.ReviewsIncomplete || read.stage == readFirst || read.Err != nil || read.Truncated || activity.Truncated {
 		return HumanReviewResult{Readiness: ReadinessUnknown}
 	}
 	for _, login := range settings.RequiredAIReviewers {

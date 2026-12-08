@@ -76,6 +76,7 @@ const (
 	EvChecksCompleted           = "checks_completed"
 	EvPRReadyForReview          = "pr_ready_for_review"
 	EvPRApproved                = "pr_approved"
+	EvPRApprovalsRecorded       = "pr_approvals_recorded"
 	EvApprovalWithdrawn         = "approval_withdrawn"
 	EvPRChangesRequested        = "pr_changes_requested"
 	EvReworkFixed               = "rework_fixed"
@@ -352,9 +353,10 @@ type prMerged struct {
 }
 
 type approvalWithdrawn struct {
-	SliceID      string `json:"slice_id"`
-	WithdrawnSHA string `json:"withdrawn_sha"`
-	HeadSHA      string `json:"head_sha"`
+	ClearApproved bool   `json:"clear_approved,omitempty"`
+	SliceID       string `json:"slice_id"`
+	WithdrawnSHA  string `json:"withdrawn_sha"`
+	HeadSHA       string `json:"head_sha"`
 }
 
 func (s *State) Apply(e Event) error {
@@ -1472,6 +1474,17 @@ func (s *State) apply(e Event) error {
 			sl.CommandTracking.Held = false
 		}
 		sl.Version++
+	case EvPRApprovalsRecorded:
+		var p PRApprovals
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil || sl.PR == nil {
+			return errUnknown("slice PR", p.SliceID)
+		}
+		sl.PR.Approvals, sl.PR.ReviewDecision = slices.Clone(p.Approvals), p.ReviewDecision
+		sl.Version++
 	case EvPRApproved:
 		var p prApproved
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1500,6 +1513,11 @@ func (s *State) apply(e Event) error {
 		sl := s.Slices[p.SliceID]
 		if sl == nil || sl.PR == nil {
 			return errUnknown("slice PR", p.SliceID)
+		}
+		if p.ClearApproved {
+			sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.PR.ApprovedKind = "", "", ""
+			sl.PR.approvedAt = time.Time{}
+			sl.clearKeptApproval()
 		}
 		sl.Status, sl.HoldsReview = SlicePROpen, true
 		sl.holdSavedReview = false
@@ -1538,6 +1556,9 @@ func (s *State) apply(e Event) error {
 		case EvChecksRerunRequested:
 			sl.ChecksRerun = &HeadAttempt{HeadSHA: p.HeadSHA, At: e.At, FailedAt: p.FailedAt}
 		case EvPRReworkRequested:
+			if sl.PR != nil {
+				sl.PR.Approvals, sl.PR.ReviewDecision = nil, ""
+			}
 			if sl.PR == nil {
 				return errUnknown("slice PR", p.SliceID)
 			}
@@ -1577,6 +1598,7 @@ func (s *State) apply(e Event) error {
 		}
 		sl.clearKeptApproval()
 		if sl.PR != nil {
+			sl.PR.Approvals, sl.PR.ReviewDecision = nil, ""
 			sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.PR.ApprovedKind = "", "", ""
 			sl.PR.approvedAt = time.Time{}
 		}
@@ -1624,6 +1646,9 @@ func (s *State) apply(e Event) error {
 			return errUnknown("slice", p.SliceID)
 		}
 		sl.clearKeptApproval()
+		if sl.PR != nil {
+			sl.PR.Approvals, sl.PR.ReviewDecision = nil, ""
+		}
 		sl.Status, sl.Rework = SliceQueued, true
 		sl.Resume, sl.ReworkReason = ResumeReviewComments, ResumeReviewComments
 		sl.startReworkCycle()
