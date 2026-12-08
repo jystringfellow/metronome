@@ -1079,14 +1079,15 @@ with zero ADO calls and no changes to parent bookkeeping or replay progress.
 
 Local bindings, pending work, ambiguous entries and issues are pruned on item done/dropped, completed
 retirement, adopted-away departures newer than their adoption watermark, and slice type/configuration changes
-or removal. Departure and configuration cleanup also works on empty stdin without provider calls for
-that cleanup. Changing or removing `slice_type`/`--slice-type`, on a stored source as on a standalone
-publisher, leaves previously mirrored children open with active markers. `metronome_health.config` uses `METRONOME_PUBLISHER_CONFIG` when supplied (including
-explicit empty), otherwise the slice type; `tracked_refs`, local pruning and record filtering all use the
-same adoption sequence (zero for the original source), not the slice creation sequence. Equal or older
-departures leave retained work in place without repeatedly requesting idle housekeeping. Departed records
-are acknowledged without reading their ADO parents; deleted or inaccessible departed items cannot block
-live items. Deferred lookup retries preserve retirement `invalid_state` evidence when a retired marker appears.
+or removal. Departure and configuration cleanup also works on empty stdin without provider calls for that
+cleanup. Changing or removing `slice_type`/`--slice-type`, on a stored source as on a standalone publisher,
+leaves previously mirrored children open with active markers. `metronome_health.config` uses
+`METRONOME_PUBLISHER_CONFIG` when supplied (including explicit empty), otherwise the slice type;
+`tracked_refs`, local pruning and record filtering all use the same adoption sequence (zero for the original
+source), not the slice creation sequence. Equal or older departures leave retained work in place without
+repeatedly requesting idle housekeeping. Departed records are acknowledged without reading their ADO parents;
+deleted or inaccessible departed items cannot block live items. Deferred lookup retries preserve retirement
+`invalid_state` evidence when a retired marker appears.
 
 Pending and ambiguous operations plus retained issues share a 100-operation cap. At most 20 informational
 issues are stored; excess issues count in `issues_overflow`, and issues yield operation/byte space to durable
@@ -1132,20 +1133,22 @@ sequence, is pre-cutover: no link is added or queued for it.
   drain, all removals run before any add, so an amend that reverses an edge never adds the new edge
   while the old one remains. Each add is its own PATCH guarded by `test /rev`.
 - **Failures.** 401/403/407/429 hold the round and 404 reports `child_missing`. A child the fresh read shows
-  in another project, of another type or under another parent ends as `marker_elsewhere` and keeps its relations. Timeouts, 409/412 revision
-  conflicts, 5xx and unclassified failures keep the link work pending as `child_update_failed`. Any other
-  rejection, such as an opposite link someone added by hand, reports `link_failed` on that slice in
-  `metronome_health.issues` without failing the batch or holding the cursor; the run does not retry that
-  link. `link_failed` clears on a later link sync for the slice without rejections, on `merged`,
-  supersession or retirement, on item done/dropped, and on a slice type or configuration change.
+  in another project, of another type or under another parent ends as `marker_elsewhere` and keeps its
+  relations. Timeouts, 409/412 revision conflicts, 5xx and unclassified failures keep the link work pending as
+  `child_update_failed`. Any other rejection, such as an opposite link someone added by hand, reports
+  `link_failed` on that slice in `metronome_health.issues` without failing the batch or holding the cursor;
+  the run does not retry that link. `link_failed` clears on a later link sync for the slice without
+  rejections, on `merged`, supersession or retirement, on item done/dropped, and on a slice type or
+  configuration change.
 - Item completion (done/dropped) sends final States only and does not change links.
 
 **Unverified:** live create POST, WIQL marker indexing and exact Azure response behavior are covered by
 recorded-shape fixtures only. So are live Dependency-Reverse adds and index-based removes (including a
-`remove` operation that carries a null `value`), the status ADO returns for a cycle or opposite-link
-rejection and for a `test /rev` conflict, and whether link PATCH responses include relations. WIQL itself uses POST but is a lookup, not a create attempt. The durable
-fence protects retries after uncertainty; a process crash between provider acceptance and an externally
-durable publisher checkpoint combined with WIQL indexing lag remains an unverified residual window.
+`remove` operation that carries a null `value`), the status ADO returns for a cycle or opposite-link rejection
+and for a `test /rev` conflict, and whether link PATCH responses include relations. WIQL itself uses POST but
+is a lookup, not a create attempt. The durable fence protects retries after uncertainty; a process crash
+between provider acceptance and an externally durable publisher checkpoint combined with WIQL indexing lag
+remains an unverified residual window.
 
 Child-create preflight lazily reads project/type and required-field metadata once per invocation,
 before an eligible POST. Missing types and discoverable required caller fields without defaults report
