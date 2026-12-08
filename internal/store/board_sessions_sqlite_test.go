@@ -71,7 +71,6 @@ func TestSQLiteBoardSessionInstallRollback(t *testing.T) {
 	if err := s.InstallBoardSession(t.Context(), original, nil, now); err != nil {
 		t.Fatal(err)
 	}
-	// Force failure at insertion, after replacement and cleanup have executed.
 	if _, err := s.db.ExecContext(t.Context(), `CREATE TRIGGER reject_session BEFORE INSERT ON board_sessions BEGIN SELECT RAISE(ABORT, 'rejected'); END`); err != nil {
 		t.Fatal(err)
 	}

@@ -171,8 +171,6 @@ func TakeoverWriter(t testing.TB, dsn string, main int64, pid int32) *pgx.Conn {
 	return successor
 }
 
-// BoardSessionPrivileges sets table privileges for a non-owner test role without
-// widening Role's default SELECT/INSERT grants on other tables.
 func BoardSessionPrivileges(t testing.TB, adminURL, roleURL string, privileges ...string) {
 	t.Helper()
 	parsed, err := url.Parse(roleURL)

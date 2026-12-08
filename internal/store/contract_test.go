@@ -838,7 +838,6 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 	}
 	session := func(i int, actor string, expires time.Time) store.BoardSession {
 		var hash [sha256.Size]byte
-		// Big endian suffix makes byte ordering explicit and reproducible.
 		hash[30], hash[31] = byte(i>>8), byte(i)
 		return store.BoardSession{KeyHash: hash, Actor: actor, Expires: expires, Envelope: []byte{0, 1, 255}, Generation: 99}
 	}
@@ -892,13 +891,13 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 		t.Fatal("update did not apply")
 	}
 	stale(base)
-	if g := get(base, true); g.Generation != 2 || g.Actor != updated.Actor || !reflect.DeepEqual(g.Envelope, updated.Envelope) || !g.Expires.Equal(updated.Expires) {
+	if g := get(base, true); g.Generation != 2 || g.Actor != base.Actor || !reflect.DeepEqual(g.Envelope, updated.Envelope) || !g.Expires.Equal(updated.Expires) {
 		t.Fatal("update lost")
 	}
 	if reopen != nil {
 		s = reopen()
 	}
-	if g := get(base, true); g.Generation != 2 || !reflect.DeepEqual(g.Envelope, updated.Envelope) {
+	if g := get(base, true); g.Generation != 2 || g.Actor != base.Actor || !g.Expires.Equal(updated.Expires) || !reflect.DeepEqual(g.Envelope, updated.Envelope) {
 		t.Fatal("reopen lost session")
 	}
 	for _, expected := range []int64{0, -1, math.MaxInt64} {
@@ -916,7 +915,6 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 	stale(base)
 	get(base, false)
 	get(replacement, true)
-	// A collision must roll back named replacements and expired cleanup.
 	expired := session(3, "sam", now.Add(time.Nanosecond))
 	install(expired)
 	if err := s.InstallBoardSession(ctx, replacement, [][sha256.Size]byte{expired.KeyHash}, now.Add(time.Second)); err == nil {
@@ -935,7 +933,6 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 	stale(replacement)
 	get(replacement, false)
 	must(s.ClearBoardSessions(ctx))
-	// Concurrent refreshes from the same generation have exactly one winner.
 	contender := session(5, "pat", now.Add(time.Hour))
 	install(contender)
 	start := make(chan struct{})
@@ -962,7 +959,6 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 		t.Fatalf("CAS winners=%d", winners)
 	}
 	must(s.ClearBoardSessions(ctx))
-	// Actor eviction sorts expiry first, then unsigned hash bytes.
 	for i := 16; i >= 1; i-- {
 		install(session(i, "pat", now.Add(time.Hour)))
 	}
@@ -972,7 +968,6 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 	for i := 2; i <= 17; i++ {
 		get(session(i, "pat", now), true)
 	}
-	// Replacement at capacity leaves the other fifteen rows intact.
 	install(session(18, "pat", now.Add(time.Hour)), session(17, "pat", now).KeyHash)
 	get(session(2, "pat", now), true)
 	stale(session(17, "pat", now))
@@ -983,14 +978,12 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 	get(early, false)
 	stale(early)
 	must(s.ClearBoardSessions(ctx))
-	// Expired rows are pruned before capacity and include the exact boundary.
 	exp := session(21, "pat", now.Add(time.Second))
 	install(exp)
 	must(s.InstallBoardSession(ctx, session(22, "pat", now.Add(time.Hour)), nil, exp.Expires))
 	get(exp, false)
 	stale(exp)
 	must(s.ClearBoardSessions(ctx))
-	// Distinct actors keep the actor cap from hiding global eviction.
 	for i := 1024; i >= 1; i-- {
 		install(session(i, fmt.Sprintf("actor-%d", i), now.Add(time.Hour)))
 	}
@@ -1000,11 +993,9 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 	for i := 2; i <= 1025; i++ {
 		get(session(i, "", now), true)
 	}
-	// Replacement at global capacity must reserve space before considering eviction.
 	install(session(1028, "replacement", now.Add(time.Hour)), session(1025, "", now).KeyHash)
 	get(session(2, "", now), true)
 	stale(session(1025, "", now))
-	// Earlier expiry wins over a larger hash.
 	install(session(1026, "early", now.Add(time.Minute)))
 	get(session(2, "", now), false)
 	install(session(1027, "extra", now.Add(time.Hour)))

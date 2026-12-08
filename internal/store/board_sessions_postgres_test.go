@@ -19,7 +19,6 @@ func TestPostgresBoardSessionPrivileges(t *testing.T) {
 	s := testPostgres(t, url)
 	s.Close()
 	role := pgtest.Role(t, url)
-	// Tables belong to the administrator, so schema CREATE grants no table rights.
 	s = testPostgres(t, role)
 	if err := s.ClearBoardSessions(t.Context()); err != nil {
 		t.Fatal("empty clear needs no DELETE", err)
@@ -120,7 +119,6 @@ func TestPostgresStandbyBoardSessionRequiresSelect(t *testing.T) {
 			admin := adminConnection(t, url)
 			catalog := postgresCatalog(t, admin)
 			attempts := StandbyAttempts()
-			// Each write grant permits ACCESS SHARE, even without SELECT.
 			conn := adminConnection(t, role)
 			tx, err := conn.Begin(t.Context())
 			if err != nil {

@@ -119,8 +119,6 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 	if err := checkStandbyColumns(ctx, tx, schema, "board_sessions", []string{"key_hash:bytea", "actor:text", "expires_at:bigint", "generation:bigint", "envelope:bytea"}); err != nil {
 		return false, 0, err
 	}
-	// ACCESS SHARE can also be authorized by write privileges. Read the table
-	// explicitly so standby requires SELECT even when no sessions are stored.
 	var hasSessions bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM `+pgx.Identifier{schema, "board_sessions"}.Sanitize()+`)`).Scan(&hasSessions); err != nil {
 		return false, 0, postgresError("standby board_sessions read", err)

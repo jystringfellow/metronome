@@ -35,7 +35,6 @@ func TestBackupRetainsBoardSessions(t *testing.T) {
 	if _, err := store.Backup(ctx, src, dest); err != nil {
 		t.Fatal(err)
 	}
-	// Sign-out after the snapshot cannot remove a session from that backup.
 	if err := s.DeleteBoardSession(ctx, row.KeyHash); err != nil {
 		t.Fatal(err)
 	}

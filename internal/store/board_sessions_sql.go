@@ -21,8 +21,6 @@ const postgresBoardSessionsDDL = `CREATE TABLE board_sessions (
 const boardSessionsActorIndex = `CREATE INDEX IF NOT EXISTS board_sessions_actor_expiry ON board_sessions(actor, expires_at, key_hash)`
 const boardSessionsExpiryIndex = `CREATE INDEX IF NOT EXISTS board_sessions_expiry ON board_sessions(expires_at, key_hash)`
 
-// sessionQueries adapts the two SQL drivers while keeping transaction boundaries
-// in their stores. Both drivers accept numbered PostgreSQL-style placeholders.
 type sessionQueries struct {
 	exec func(string, ...any) (int64, error)
 	scan func(string, []any, ...any) error
@@ -118,7 +116,6 @@ func installBoardSession(q sessionQueries, s BoardSession, replacements [][sha25
 	if exists {
 		return errSessionCollision
 	}
-	// Reserve one slot before insertion. LIMIT is zero below capacity.
 	if _, err := q.exec(`DELETE FROM board_sessions WHERE key_hash IN (
  SELECT key_hash FROM board_sessions WHERE actor=$1 ORDER BY expires_at, key_hash
  LIMIT (SELECT CASE WHEN COUNT(*) >= $2 THEN COUNT(*)-($2-1) ELSE 0 END FROM board_sessions WHERE actor=$1))`, s.Actor, boardSessionActorLimit); err != nil {
@@ -147,7 +144,7 @@ func updateBoardSession(q sessionQueries, s BoardSession, expected int64) (bool,
 		}
 		return false, nil
 	}
-	n, err := q.exec(`UPDATE board_sessions SET actor=$1, expires_at=$2, generation=$3, envelope=$4 WHERE key_hash=$5 AND generation=$6`, s.Actor, s.Expires.UTC().UnixNano(), expected+1, append([]byte{}, s.Envelope...), s.KeyHash[:], expected)
+	n, err := q.exec(`UPDATE board_sessions SET expires_at=$1, generation=$2, envelope=$3 WHERE key_hash=$4 AND generation=$5`, s.Expires.UTC().UnixNano(), expected+1, append([]byte{}, s.Envelope...), s.KeyHash[:], expected)
 	return n == 1, err
 }
 

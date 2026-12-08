@@ -387,8 +387,6 @@ func TestPostgresUpgradesV2(t *testing.T) {
 	checkPostgresMigratedSessions(t, url, s, original)
 }
 
-// A migrated table must support writes and persist them across an ordinary open,
-// while leaving every event field intact.
 func checkPostgresMigratedSessions(t *testing.T, url string, s *Postgres, events []flow.Event) {
 	t.Helper()
 	row := testBoardSession()

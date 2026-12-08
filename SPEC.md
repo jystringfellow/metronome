@@ -2481,10 +2481,10 @@ chooses existing rows by `(expires_at ASC, key_hash ASC)` using unsigned byte or
 first and global second. Expired inputs and collisions with retained hashes fail without changes.
 Callers must use fresh hashes for sign-in. Memory copies envelopes on input/output.
 Get returns the stored row without interpreting expiry; the later integration handles expired reads.
-Conditional update rewrites only an existing hash at the expected generation and increments that
-generation; stale or absent rows return applied=false without error and cannot be resurrected after
-delete, replacement, eviction or clear. Generation overflow is refused. Delete is idempotent;
-expiry cleanup includes the boundary. SQL clear checks SELECT EXISTS first, then DELETE only if
+Conditional update preserves the installed actor, rewrites expiry and envelope only for an existing
+hash at the expected generation, and increments that generation. Stale or absent rows return
+applied=false without error and cannot be resurrected after delete, replacement, eviction or clear.
+Generation overflow is refused. Delete is idempotent; expiry cleanup includes the boundary. SQL clear checks SELECT EXISTS first, then DELETE only if
 nonempty, never TRUNCATE, allowing standby ACCESS SHARE locks. PostgreSQL methods serialize on
 the writer mutex and check admission, fencing and the event sequence before accessing sessions.
 

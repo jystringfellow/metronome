@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// BoardSession is opaque session state outside the event log. KeyHash is the
-// SHA-256 digest of a fresh session ID; Envelope belongs to the caller.
 type BoardSession struct {
 	KeyHash    [sha256.Size]byte
 	Actor      string
@@ -20,12 +18,6 @@ type BoardSession struct {
 	Envelope   []byte
 }
 
-// BoardSessionStore stores sessions independently of events. Install atomically
-// replaces named hashes, removes expiry <= now, reserves actor/global capacity,
-// and inserts generation 1. Retained hash collisions fail without any changes.
-// Callers must use a fresh hash for each sign-in, including after deletion.
-// Get does not interpret expiry. Update ignores session.Generation and applies
-// only to an existing expected generation, incrementing it without upserting.
 type BoardSessionStore interface {
 	GetBoardSession(context.Context, [sha256.Size]byte) (BoardSession, bool, error)
 	InstallBoardSession(context.Context, BoardSession, [][sha256.Size]byte, time.Time) error
@@ -79,7 +71,6 @@ func (m *Memory) InstallBoardSession(ctx context.Context, s BoardSession, replac
 	if !s.Expires.After(now) {
 		return errSessionExpired
 	}
-	// Work on a copy so even a collision rolls back replacement and eviction.
 	next := make(map[[sha256.Size]byte]BoardSession, len(m.sessions)+1)
 	for h, row := range m.sessions {
 		if row.Expires.After(now) {
@@ -142,6 +133,7 @@ func (m *Memory) UpdateBoardSession(ctx context.Context, s BoardSession, expecte
 	if err := validGeneration(expected); err != nil {
 		return false, err
 	}
+	s.Actor = old.Actor
 	s.Generation = expected + 1
 	m.sessions[s.KeyHash] = copyBoardSession(s)
 	return true, nil
