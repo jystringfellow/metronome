@@ -609,7 +609,7 @@ operator configuration or permissions. Follow these seven steps:
    pre-rename database backup and save the instance configuration and stored source selections.
    Keep dispatch paused through every maintenance restart, including file-declared and external
    dispatchers; do not restore their schedules until step 7.
-2. Stop all intake, publisher and poller writers **before** transferring, while keeping the
+2. Stop all intake, publisher, manager and poller writers **before** transferring, while keeping the
    API available for step 4:
    - For external CLI loops, stop their terminal processes or process-supervisor units, disable
      automatic restart, and wait for children and in-flight provider calls to exit. These loops
@@ -623,11 +623,24 @@ operator configuration or permissions. Follow these seven steps:
      Do not just empty a GitHub profile's `repos`: validation requires a nonempty allowlist.
    - Inspect `metronome board --json` or `GET /v1/board` after restart. Each affected
      `stored source WS/NAME` and paired `stored publish WS/NAME` must show `state: stopped`
-     with a command-not-registered error. Omitted file intake/publish and `github_poll` entries
-     must be absent from this new process's health, not healthy or running. Health is process-local;
-     it does not prove that an external process has exited.
-   Wait for these checks and `/readyz` readiness before step 3. Prevent manual source runs and
-   other intake/publisher/poller writes throughout this window.
+     with a command-not-registered error. Omitted file intake/publish, manager and
+     `github_poll` entries must be absent from this new process's health, not healthy or running.
+     Health is process-local; it does not prove that an external process has exited.
+
+   Apply and confirm the maintenance configuration on **every replica and standby**, including
+   every potential writer, before step 3. Wait for these checks and require `/readyz` on the
+   active writer to return HTTP 200 with JSON containing `"status":"ready"`. Standbys also
+   return HTTP 200 with `"status":"standby"` or `"status":"taking_over"`; HTTP success alone
+   is insufficient. Prevent manual source runs and other intake/publisher/manager/poller writes
+   throughout this window.
+
+   If moving or recreating a project, export a complete pre-transfer inventory **now**, using
+   the export phase of the example below: all moving-repository issue identities and numbers,
+   numeric Rank (including fractional/zero values and explicit null for unranked items), and
+   optional Status names. Include closed issues and items outside Ready. Save the pre-transfer
+   Ready order with `metronome board --workstream WS --json` and record the active writer's
+   current `last_seq` from `/readyz`. Keep these artifacts with the backup. Do not wait until
+   after transfer to query the old repository filter.
 3. Transfer or rename the repository on GitHub only after shutdown is confirmed.
 4. As an instance operator, record the move:
    `metronome --request-id transfer-example repo rename acme/app beta/newapp`.
@@ -654,21 +667,223 @@ operator configuration or permissions. Follow these seven steps:
    access to both owners can retain the old-owner project; explicit `github_owner` does not
    grant cross-owner access.
 
-   Restore updated profiles and restart the service while old-project source selections remain
-   refused. Then update each affected source before considering maintenance complete.
-   `source set --param` replaces the entire params map: include all intended selections, for example
-   `metronome source set default incoming --param repo=beta/newapp --param owner=pat --param project=beta/3 --param rank_field=Rank --param comment_claims=write`.
+   For cross-owner migration, the operator's user token needs project access to both owners
+   (`gh auth refresh -s project`); repository access alone is insufficient. Add the transferred
+   issues from the saved inventory to the destination project, copy numeric Rank values, leave
+   unranked items unranked, and optionally map Status names to destination option IDs. Compare
+   a complete destination export with the saved inventory **before** `source set --param project=`.
+   Missing, extra, duplicate or mismatched issues/fields/options must stop the move.
+
+   The illustrative Bash example below uses `acme/app` → `beta/newapp` and `acme/3` → `beta/3`.
+   It requires `gh`, `jq` and Python 3. Test a small subset in a trial project first; the final
+   comparison must cover the full inventory. `gh project copy` skips repository issues and field
+   values; `gh project item-list` defaults to only 30 items. Use paginated GraphQL instead,
+   checking the total item count and unique item IDs/cursors as well as the terminal page.
+   Set `COPY_STATUS=0` to omit Status migration, or `1` to require it. Run the export phase in
+   step 2, retaining the functions and validator for step 5. Never resume after a failed command.
+
+   ```sh
+   set -euo pipefail
+   COPY_STATUS=1
+   # Save this validator beside the inventory; do not modify it between exports.
+   cat > validate-project.py <<'PY'
+   import json, math, sys
+   repo, copy_status = sys.argv[1], sys.argv[2] == "1"
+   pages = json.load(sys.stdin)
+   assert isinstance(pages, list) and pages, "no pages"
+   items, cursors, item_ids, metadata = [], set(), set(), None
+   total, seen = None, 0
+   for index, page in enumerate(pages):
+       assert not page.get("errors"), "GraphQL errors"
+       project = page["data"]["repositoryOwner"]["projectV2"]
+       assert project and project["id"], "missing project"
+       rank, status = project["rank"], project["status"]
+       assert rank and rank["id"] and rank["dataType"] == "NUMBER", "missing Rank"
+       options = {}
+       if copy_status:
+           assert status and status["id"], "missing Status"
+           for option in status["options"]:
+               assert option["name"] and option["id"], "missing Status option"
+               assert option["name"] not in options, "ambiguous Status name"
+               assert option["id"] not in options.values(), "duplicate option ID"
+               options[option["name"]] = option["id"]
+       meta = dict(project=project["id"], rank=rank["id"],
+                   status=status["id"] if copy_status else None, options=options)
+       assert metadata is None or metadata == meta, "fields changed during export"
+       metadata = meta
+       connection = project["items"]
+       count = connection["totalCount"]
+       assert type(count) is int and count >= 0, "missing item count"
+       assert total is None or total == count, "item count changed during export"
+       total = count
+       nodes = connection["nodes"]
+       assert isinstance(nodes, list), "missing items"
+       seen += len(nodes)
+       info = connection["pageInfo"]
+       more = info["hasNextPage"]
+       assert type(more) is bool and more == (index < len(pages)-1), "incomplete pages"
+       cursor = info["endCursor"]
+       if more or nodes or cursor is not None:
+           assert cursor and cursor not in cursors, "missing/repeated cursor"
+           cursors.add(cursor)
+       for item in nodes:
+           assert item and item["id"], "missing item"
+           assert item["id"] not in item_ids, "duplicate project item"
+           item_ids.add(item["id"])
+           content = item["content"]
+           assert content and content["__typename"], "inaccessible content"
+           if content["__typename"] != "Issue":
+               continue
+           assert content["id"] and content["number"] > 0, "missing issue identity"
+           if content["repository"]["nameWithOwner"].lower() != repo.lower():
+               continue
+           value = item["rankValue"]
+           number = None
+           if value is not None:
+               assert value["__typename"] == "ProjectV2ItemFieldNumberValue"
+               number = value["number"]
+               assert type(number) in (int, float) and math.isfinite(number), "bad Rank"
+           name = None
+           if copy_status and item["statusValue"] is not None:
+               value = item["statusValue"]
+               assert value["__typename"] == "ProjectV2ItemFieldSingleSelectValue"
+               name = value["name"]
+               assert name in options and options[name] == value["optionId"], "bad Status"
+           items.append(dict(id=content["id"], number=content["number"],
+                             rank=number, status=name))
+   assert seen == total, "incomplete item inventory"
+   assert len({i["id"] for i in items}) == len(items), "duplicate issue"
+   assert len({i["number"] for i in items}) == len(items), "duplicate number"
+   json.dump(dict(metadata=metadata, items=sorted(items, key=lambda i: i["id"])), sys.stdout)
+   PY
+   query='query($owner: String!, $number: Int!, $endCursor: String) {
+     repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $number) {
+       id
+       rank: field(name: "Rank") { ... on ProjectV2Field { id dataType } }
+       status: field(name: "Status") {
+         ... on ProjectV2SingleSelectField { id options { id name } }
+       }
+       items(first: 100, after: $endCursor) {
+         totalCount
+         pageInfo { hasNextPage endCursor }
+         nodes {
+           id
+           content { __typename ... on Issue { id number repository { nameWithOwner } } }
+           rankValue: fieldValueByName(name: "Rank") {
+             __typename ... on ProjectV2ItemFieldNumberValue { number }
+           }
+           statusValue: fieldValueByName(name: "Status") {
+             __typename ... on ProjectV2ItemFieldSingleSelectValue { name optionId }
+           }
+         }
+       }
+     } } }
+   }'
+   export_project() {
+     local owner=$1 number=$2 repo=$3 output=$4
+     gh api graphql --paginate --slurp -f query="$query" \
+       -f owner="$owner" -F number="$number" > "$output.pages"
+     python3 -I validate-project.py "$repo" "$COPY_STATUS" \
+       < "$output.pages" > "$output.tmp"
+     mv "$output.tmp" "$output"
+   }
+   # STEP 2: before transferring acme/app or changing its project acme/3.
+   export_project acme 3 acme/app before.json
+   # Also save board --workstream WS --json and /readyz last_seq as described above.
+   # STOP HERE until steps 3 and 4 are complete. Retain before.json unchanged.
+   ```
+
+   After steps 3 and 4, continue in the same Bash session with the saved inventory:
+
+   ```sh
+   # STEP 5: beta/newapp has transferred; beta/3 exists with Rank and optional Status.
+   export_project beta 3 beta/newapp destination.json
+   project=$(jq -er '.metadata.project' destination.json)
+   rank_field=$(jq -er '.metadata.rank' destination.json)
+   # Preflight ALL identities/options before writing ANY item.
+   jq -e --slurpfile old before.json '
+     . as $dest | all($old[0].items[];
+       .status == null or $dest.metadata.options[.status] != null)
+   ' destination.json >/dev/null
+   jq -c '.items[]' before.json > inventory.ndjson
+   while IFS= read -r item; do
+     number=$(jq -er '.number' <<< "$item")
+     identity=$(jq -er '.id' <<< "$item")
+     gh api "repos/beta/newapp/issues/$number" > issue.json
+     jq -e --arg id "$identity" --argjson number "$number" '
+       .node_id == $id and .number == $number and .pull_request == null
+     ' issue.json >/dev/null
+   done < inventory.ndjson
+   while IFS= read -r item; do
+     number=$(jq -er '.number' <<< "$item")
+     gh project item-add 3 --owner beta \
+       --url "https://github.com/beta/newapp/issues/$number" --format json > added.json
+     item_id=$(jq -er '.id | select(type == "string" and length > 0)' added.json)
+     if jq -e '.rank != null' <<< "$item" >/dev/null; then
+       rank=$(jq -r '.rank' <<< "$item")
+       gh project item-edit --project-id "$project" --id "$item_id" \
+         --field-id "$rank_field" --number "$rank"
+     else
+       # Also clears a stale value if item-add returned an already-present item.
+       gh project item-edit --project-id "$project" --id "$item_id" \
+         --field-id "$rank_field" --clear
+     fi
+     if [ "$COPY_STATUS" = 1 ]; then
+       status_field=$(jq -er '.metadata.status' destination.json)
+       if jq -e '.status != null' <<< "$item" >/dev/null; then
+         name=$(jq -r '.status' <<< "$item")
+         option=$(jq -er --arg name "$name" '.metadata.options[$name]' destination.json)
+         gh project item-edit --project-id "$project" --id "$item_id" \
+           --field-id "$status_field" --single-select-option-id "$option"
+       else
+         gh project item-edit --project-id "$project" --id "$item_id" \
+           --field-id "$status_field" --clear
+       fi
+     fi
+   done < inventory.ndjson
+   export_project beta 3 beta/newapp after.json
+   # Global issue IDs and issue numbers survive transfer. Project/item/field IDs may differ.
+   jq -e --slurpfile old before.json '.items == $old[0].items' after.json >/dev/null
+   # Only now proceed to source set and restoring affected writers.
+   ```
+
+   Copying Status values does not migrate the publisher's off-log last-written Status state.
+   The publisher normally leaves Status alone when it differs from its last write
+   (`internal/github/publish.go`, `GH.publishRecord`); step 6's one-time redo caveat still applies.
+   Unchanged connector allowlists refuse the destination and disable renamed stored loops with
+   a visible loop-health error; rename never broadens authorization.
+
+   Restore updated profiles on every replica and standby and restart while old-project source
+   selections remain refused. Only after inventory verification, update each affected source.
+   `source set --param` replaces the entire params map: include all intended selections:
+
+   ```sh
+   metronome source set default incoming \
+     --param repo=beta/newapp --param owner=pat \
+     --param project=beta/3 --param rank_field=Rank --param comment_claims=write
+   ```
+
    Omit `comment_claims` for ordinary project Status publishing. GitHub intake identity survives
-   a project change, but the publisher target/cursor can change. Restore file loop declarations
-   with updated flags and restart the service again; keep dispatch paused. Restart external loops
-   with new `--repo`/`--adopt-repo` and project flags. Update runner Git remotes. Unchanged connector allowlists refuse the destination and disable renamed stored
-   loops with a visible loop-health error; rename never broadens authorization.
-6. Check one complete intake, publisher and poller round. Inspect loop health and poll errors,
-   duplicate `item_added` events, missing ranks and missing Project Status updates. The GitHub
-   publisher's off-log state is keyed by ref and is not migrated: it may post one duplicate
-   PR-link comment per linked issue and redo assign or status work once after a rename.
-   Later rounds deduplicate normally under the new ref. Comment-claim publishers intentionally
-   do not update Project Status.
+   a project change, but the publisher target/cursor can change. Restore file `intake`, `publish`,
+   `manager` and `github_poll` declarations with updated flags on every replica and standby, then
+   restart again; keep dispatch paused until step 7. Restart external loops with updated repo,
+   adoption and project flags. Update runner Git remotes.
+6. Check one complete intake, publisher and poller round and inspect loop health and poll errors.
+   Compare post-rename Ready item order from `metronome board --workstream WS --json` against the
+   saved pre-transfer baseline, mapping old refs to new refs and retaining stable item IDs.
+   Investigate unexplained membership/order differences. Inspect `metronome events --after SEQ`
+   using the saved `last_seq` for unexpected `item_updated` rank changes or duplicate `item_added`
+   events. Intake assigns positional 1..N ranks, so checking board ranks without a baseline can
+   miss lost project Rank values. Optionally inspect source order with this read-only command:
+
+   ```sh
+   metronome github issues --repo beta/newapp --project beta/3 --rank-field Rank --owner pat
+   ```
+
+   Check missing Project Status updates too. The GitHub publisher's off-log state is keyed by
+   ref and is not migrated: it may post one duplicate PR-link comment per linked issue and redo
+   assign or status work once after a rename. Later rounds deduplicate normally under the new
+   ref. Comment-claim publishers intentionally do not update Project Status.
 7. Resume dispatch after those checks succeed.
 
 Old repository names remain case-insensitive aliases, including through forward chains
