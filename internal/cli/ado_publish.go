@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"maps"
 	"os"
@@ -19,6 +20,11 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 	instance := fs.String("instance", "", "")
 	assignee := fs.String("assignee", "", "")
 	takeAssigned := fs.String("take-assigned", "", "")
+	sliceType := fs.String("slice-type", "", "")
+	maxChildren := fs.Int("max-children-per-item", 10, "")
+	board := fs.String("board-url", os.Getenv("METRONOME_BOARD_URL"), "")
+	since := fs.Int64("slice-since", 0, "")
+	server := fs.Bool("server-cutover", false, "")
 	process := fs.String("process", "scrum", "")
 	noDefault := fs.Bool("no-default-map", false, "")
 	overrides := map[string]string{}
@@ -65,6 +71,39 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 	if err := parse(fs, args, 0); err != nil {
 		return err
 	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if *sliceType == "" {
+		if visited["slice-since"] || visited["server-cutover"] || visited["max-children-per-item"] {
+			return usagef("cutover and cap flags require --slice-type")
+		}
+	} else if !ado.ValidSliceType(*sliceType) || *maxChildren <= 0 || *since < 0 || *server == visited["slice-since"] || (visited["server-cutover"] && visited["slice-since"]) {
+		return usagef("--slice-type requires a valid type, positive --max-children-per-item and exactly one of --server-cutover and --slice-since")
+	}
+	if *sliceType != "" || visited["board-url"] {
+		if err := ado.ValidateBoardURL(*board); err != nil {
+			return usagef("--board-url: %s", err)
+		}
+	}
+	if *sliceType != "" && os.Getenv("METRONOME_PUBLISHER_STATE") == "" {
+		return usagef("--slice-type requires METRONOME_PUBLISHER_STATE")
+	}
+	departed := map[string]int64{}
+	if path := os.Getenv("METRONOME_PUBLISHER_ADOPTED_AWAY"); path != "" && *sliceType != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, &departed); err != nil {
+			return err
+		}
+		for ref, seq := range departed {
+			if strings.TrimSpace(ref) == "" || seq <= 0 {
+				return usagef("invalid adopted-away metadata")
+			}
+		}
+	}
+	config, configSet := os.LookupEnv("METRONOME_PUBLISHER_CONFIG")
 	orgURL, projectName, err := adoTarget(*org, *project)
 	if err != nil {
 		return err
@@ -89,5 +128,5 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 		mapping = map[string]string{}
 	}
 	maps.Copy(mapping, overrides)
-	return a.adoPublisher.Publish(ctx, ado.PublishOptions{Org: orgURL, Project: projectName, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping, TypeMapping: byType, TakeAssigned: taken}, a.stdin, a.out, a.errOut)
+	return a.adoPublisher.Publish(ctx, ado.PublishOptions{Org: orgURL, Project: projectName, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping, TypeMapping: byType, TakeAssigned: taken, SliceType: *sliceType, MaxChildrenPerItem: *maxChildren, BoardURL: *board, SliceSince: *since, SliceSinceSet: visited["slice-since"], ServerCutover: *server, AdoptedAway: departed, RoundID: os.Getenv("METRONOME_PUBLISH_ROUND"), Config: config, ConfigSet: configSet}, a.stdin, a.out, a.errOut)
 }

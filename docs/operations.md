@@ -403,6 +403,38 @@ loops after verifying the restore.
 For a configuration-managed instance, verify the restore without `--config` first, then stop and restart
 with `--config` to resume the loops.
 
+## ADO child publisher permission holds
+
+A 403 on one child's area path holds all child operations for that publish round, including later
+pages. It can repeat every round and fill the durable queue (`queue_full`), holding the cursor and
+parent publishing on the blocked page. Correct the access or area-path rule, then let pending work
+drain and replay the page. Holds consume no failed rounds. Uncertain active creates use bounded
+marker-only reconciliation, including invisible superseded-child retirement. Five unsuccessful
+lookup rounds release capacity with `retry_exhausted`; there is no minimum age. Supersession preserves
+the remaining lookup allowance while the item is active. Item-level `done`/`dropped` performs marker
+reconciliation for uncertain POSTs and lookup-only retirements, finalizing or retiring visible children.
+A completed lookup with an unresolved outcome leaves persistent `completion_unresolved` health evidence
+after terminal pruning. This evidence does not retain an active tracked ref, so automatic departure
+housekeeping does not normally clear it. Changing or removing slice_type/config clears it and also
+discards active mirroring state.
+A transient, 5xx or unclassified completion lookup or terminal update failure holds completion and parent ownership for retry;
+only definite non-hold 4xx final-update rejections may be isolated. Children of DroppedSlices keep their
+dropped State on item done. Acknowledged completion performs no later lookups. No lookup miss allows POST.
+
+Definite non-hold 4xx child read/update/retirement rejections become isolated per-slice issues
+without further idle retries. Never-POSTed creates and pending PATCHes stay queued through ordinary
+outages without exhausting.
+Persistent opaque POST errors use the lookup-only fence; more than 100 unresolved operations can
+saturate the queue and hold the cursor. Fixing a rule alone does not authorize uncertain reposts.
+The `az` process classifies explicit HTTP status from a bounded 64 KiB stderr prefix, returning only
+sanitized status. Failed stdout and stderr text are never exposed. Startup failures, arbitrary login
+text and conflicting statuses remain unclassified. Live POST/WIQL behavior remains **Unverified**.
+
+For non-destructive recovery, drain `queue_full` after fixing access; for `state_budget`, prune multiple
+items through AdoptedAway housekeeping before replay. The irreducible active-state ceiling is 240 KiB.
+Removing slice type is a destructive escape hatch: it discards local mirroring work on the blocked
+page and leaves existing remote children open with active markers. Inspect those children separately.
+
 ## Retiring a workstream and rollback
 
 Leave a workstream idle when you expect to resume its existing queue. Archive it when it is retired:
