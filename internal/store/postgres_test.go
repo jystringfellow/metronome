@@ -166,12 +166,11 @@ func TestPostgresUpgradesV1(t *testing.T) {
 	}
 	s := testPostgres(t, url)
 	events, err := s.Load(t.Context())
-	if err != nil || len(events) != 1 || events[0].ID != "old/0" || events[0].Auth != nil {
+	want := []flow.Event{{Seq: 1, ID: "old/0", Type: "example", At: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC), Actor: "pat", Data: []byte(`{}`)}}
+	if err != nil || !reflect.DeepEqual(events, want) {
 		t.Fatalf("legacy events: %+v, %v", events, err)
 	}
-	if err := s.ClearBoardSessions(t.Context()); err != nil {
-		t.Fatal("missing migrated sessions", err)
-	}
+	checkPostgresMigratedSessions(t, url, s, want)
 	var version int
 	if err := admin.QueryRow(t.Context(), `SELECT MAX(version) FROM metronome_schema`).Scan(&version); err != nil || version != postgresVersion {
 		t.Fatalf("version %d: %v", version, err)
@@ -385,8 +384,32 @@ func TestPostgresUpgradesV2(t *testing.T) {
 	if err := admin.QueryRow(t.Context(), `SELECT MAX(version) FROM metronome_schema`).Scan(&version); err != nil || version != 3 {
 		t.Fatal("migration version", version, err)
 	}
-	if err := s.ClearBoardSessions(t.Context()); err != nil {
-		t.Fatal("missing migrated sessions", err)
+	checkPostgresMigratedSessions(t, url, s, original)
+}
+
+// A migrated table must support writes and persist them across an ordinary open,
+// while leaving every event field intact.
+func checkPostgresMigratedSessions(t *testing.T, url string, s *Postgres, events []flow.Event) {
+	t.Helper()
+	row := testBoardSession()
+	if err := s.InstallBoardSession(t.Context(), row, nil, time.Now()); err != nil {
+		t.Fatal("migrated session install", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = testPostgres(t, url)
+	want := row
+	want.Generation = 1
+	if got, found, err := s.GetBoardSession(t.Context(), row.KeyHash); err != nil || !found || !reflect.DeepEqual(got, want) {
+		t.Fatalf("migrated session after reopen: %+v, %v, %v", got, found, err)
+	}
+	if got, err := s.Load(t.Context()); err != nil || !reflect.DeepEqual(got, events) {
+		t.Fatal("reopen changed migrated events", err)
+	}
+	var indexes int
+	if err := s.conn.QueryRow(t.Context(), `SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND tablename='board_sessions' AND indexname IN ('board_sessions_actor_expiry','board_sessions_expiry')`).Scan(&indexes); err != nil || indexes != 2 {
+		t.Fatal("migrated session indexes", indexes, err)
 	}
 }
 

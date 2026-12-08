@@ -149,6 +149,35 @@ func TestPostgresStandbyGate(t *testing.T) {
 			t.Fatalf("catalog altered: %v, %v", exists, err)
 		}
 	})
+	for _, tc := range []struct{ name, ddl, want string }{
+		{"sessions removed after acquisition", `DROP TABLE board_sessions`, "standby: missing board_sessions table"},
+		{"sessions altered after acquisition", `ALTER TABLE board_sessions DROP COLUMN generation`, "standby: incompatible board_sessions columns"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := pgtest.URL(t)
+			writer := testPostgres(t, url)
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			admin := adminConnection(t, url)
+			var catalog string
+			candidate, err := OpenPostgresStandby(t.Context(), url, true, nil, func() {
+				if _, err := admin.Exec(t.Context(), tc.ddl); err != nil {
+					t.Fatal(err)
+				}
+				catalog = postgresCatalog(t, admin)
+			})
+			if candidate != nil {
+				candidate.Close()
+			}
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("post-acquisition session check: %v, want %s", err, tc.want)
+			}
+			if postgresCatalog(t, admin) != catalog {
+				t.Fatal("rejected standby repaired session schema")
+			}
+		})
+	}
 }
 
 func TestPostgresLockHolderHighBit(t *testing.T) {

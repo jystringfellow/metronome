@@ -4,9 +4,61 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
+
+func TestSQLiteBoardSessionSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	for _, stage := range []string{"new", "reopened"} {
+		t.Run(stage, func(t *testing.T) {
+			s, err := OpenSQLite(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			rows, err := s.db.QueryContext(t.Context(), `SELECT name, type, "notnull", pk FROM pragma_table_info('board_sessions') ORDER BY cid`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type column struct {
+				name, kind    string
+				required, key int
+			}
+			var columns []column
+			for rows.Next() {
+				var c column
+				if err := rows.Scan(&c.name, &c.kind, &c.required, &c.key); err != nil {
+					t.Fatal(err)
+				}
+				columns = append(columns, c)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			rows.Close()
+			want := []column{{"key_hash", "BLOB", 1, 1}, {"actor", "TEXT", 1, 0}, {"expires_at", "INTEGER", 1, 0}, {"generation", "INTEGER", 1, 0}, {"envelope", "BLOB", 1, 0}}
+			if !reflect.DeepEqual(columns, want) {
+				t.Fatalf("session columns: %+v", columns)
+			}
+			for index, want := range map[string]string{"board_sessions_actor_expiry": "actor,expires_at,key_hash", "board_sessions_expiry": "expires_at,key_hash"} {
+				var got string
+				if err := s.db.QueryRowContext(t.Context(), `SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_index_info($1) ORDER BY seqno)`, index).Scan(&got); err != nil || got != want {
+					t.Fatalf("index %s: %s, %v", index, got, err)
+				}
+			}
+			for _, tc := range []struct {
+				hash       []byte
+				generation int64
+			}{{make([]byte, 31), 1}, {make([]byte, 33), 1}, {make([]byte, 32), 0}, {make([]byte, 32), -1}} {
+				if _, err := s.db.ExecContext(t.Context(), `INSERT INTO board_sessions VALUES ($1,'pat',1,$2,x'01')`, tc.hash, tc.generation); err == nil {
+					t.Fatal("invalid hash length or generation accepted")
+				}
+			}
+		})
+	}
+}
 
 func TestSQLiteBoardSessionInstallRollback(t *testing.T) {
 	s, err := OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "sessions.db"))

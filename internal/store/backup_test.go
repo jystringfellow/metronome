@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"os"
@@ -13,6 +14,47 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
 )
+
+func TestBackupRetainsBoardSessions(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	src, dest := filepath.Join(dir, "source.db"), filepath.Join(dir, "backup.db")
+	s, err := store.OpenSQLite(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	row := store.BoardSession{KeyHash: sha256.Sum256([]byte("example-session")), Actor: "pat", Expires: now.Add(time.Hour), Envelope: []byte{1, 2, 3}}
+	if err := s.InstallBoardSession(ctx, row, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := s.UpdateBoardSession(ctx, row, 1); err != nil || !applied {
+		t.Fatal("update before backup", applied, err)
+	}
+	if _, err := store.Backup(ctx, src, dest); err != nil {
+		t.Fatal(err)
+	}
+	// Sign-out after the snapshot cannot remove a session from that backup.
+	if err := s.DeleteBoardSession(ctx, row.KeyHash); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := store.OpenSQLite(ctx, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	row.Generation = 2
+	if got, found, err := restored.GetBoardSession(ctx, row.KeyHash); err != nil || !found || !reflect.DeepEqual(got, row) {
+		t.Fatalf("restored session: %+v, %v, %v", got, found, err)
+	}
+	if err := restored.DeleteExpiredBoardSessions(ctx, row.Expires); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := restored.GetBoardSession(ctx, row.KeyHash); err != nil || found {
+		t.Fatal("restored session survived expiry cleanup", err)
+	}
+}
 
 func TestLegacySQLiteBackupAndUpgrade(t *testing.T) {
 	ctx := t.Context()
