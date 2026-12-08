@@ -1451,7 +1451,7 @@ Remote `slice_dropped` runs name the uncollected task and fail without submittin
 remote drops count toward `--max-failures`, and stopping polling does not cancel the platform task.
 After `--max-failures` consecutive failures (default 3), stop taking
 work, drain outstanding runs and exit 1. Fix the command before restarting. Under [serve](configuration.md),
-that dispatcher stays stopped until service restart; other loops continue.
+that dispatcher stays stopped until service restart or a changed stored setting after its runs drain; other loops continue.
 
 For a dispatched run's real nonzero exit, loop health can show the last non-blank stderr line. Redaction
 checks the whole line and omits it if it contains a secret. The displayed diagnostic is at most 160 runes,
@@ -1472,13 +1472,62 @@ Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --com
 as standalone dispatch: remote polling is available for every stage, and `--open-pr` requires execute. Add and set use the same
 assignment, concurrency, lease interval, remote polling, backoff and PR flags as standalone dispatch.
 `--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
-registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
-As on service shutdown, Metronome sends SIGTERM to local child process groups and waits for the
-commands to exit; the configuration change itself does not force-kill them. A later heartbeat observing
-the stored revision's released run can independently trigger the server-closed SIGKILL deadline.
-The tracker releases recorded runs of the replaced or removed stored revision in the same command,
-with a note naming the task. Remote work may still need cancellation at its platform. Changing a stopped definition
-restarts it; an unchanged set does not.
+registered actor makes claims.
+
+Stored `dispatcher set` applies **concurrency, idle, max_idle, max_failures, poll and every** in place.
+The running definition's `revision`, held runs and leases stay intact; `config_revision` advances.
+Health `every_seconds` updates in place. New run claims use the latest intervals and limits; active
+renewal and polling keep their current intervals. Increasing concurrency wakes the claimer immediately;
+lowering it waits for existing runs to finish without closing them. Tuning a stopped dispatcher starts
+it again after its held runs drain. An unchanged set does not restart it.
+
+Changing **command, params, runner, stage, remote, assigned, open_pr, pr_base or draft** requires a
+new running definition. Local dispatchers still restart immediately, sending SIGTERM to their child
+process groups and waiting for exit. For a remote dispatcher with open attributed runs, the tracker
+instead records a durable pending definition and its affected run IDs. The active revision stays intact,
+so those runs continue polling and renewing. New claims from that dispatcher are fenced immediately;
+only exact existing claim replays with live leases are allowed. Partial sets patch the pending desired
+specification. When all affected tracker runs close, a separate system event promotes the latest desired
+specification. Housekeeping retries promotion after a service restart or temporary storage failure.
+
+`dispatcher set --json` returns `flow.Result` with `dispatcher.outcome` (`unchanged`, `applied_in_place`,
+`applied` or `pending`), `affected_runs` and `pending_runs`; text output names the same outcome and runs.
+`dispatcher status --json` exposes `pending_update`; `dispatcher list --json` includes `pending`.
+Pending means tracker runs are draining, not that the platform tasks have been cancelled.
+
+A terminal platform status (`succeeded`, `failed` or `cancelled`) permits the matching hosted dispatcher
+to close with `remote_terminated: true`: release for failed/cancelled tasks, or submit/propose/release-report
+for succeeded tasks with valid output. These platform-confirmed completions need no termination-verification
+hold during pending updates. Only matching in-process dispatcher context supplies this evidence; external
+HTTP callers, external run tokens and mismatched dispatcher identities/revisions cannot assert it. Planning
+and release wrappers may carry both that context and their held run token to retain proposal provenance;
+`submit` and `release` confirmation remain refused under a run grant.
+Failure before starting submit also proves no task was launched.
+A submit process exit, including a nonzero exit, malformed output, interrupted polling or five status
+errors does **not** prove that a task ended. During a pending update, an unconfirmed release, lease expiry,
+handoff release or non-terminal supersession atomically raises a durable **verify** ask with
+`unconfirmed_remote` metadata. It blocks every claimant even after pending promotes. A person must check
+or stop the platform task before answering; run tokens and automatic ask cleanup cannot resolve it.
+Tracker submit/propose/report/flag outcomes describe run-initiated completion separately from platform
+termination. Without trusted platform confirmation, during a pending update they still require a verification
+hold: a remote agent can report completion while its platform task continues, and later rework or plan
+decline can expose work again. Permanently terminal tracker closures (slice drop, merged rework, plan/item
+drop or direct release completion) need no new verification hold because that work cannot be claimed again; their notes
+still warn about any recorded remote task.
+
+Recorded resumable runs with live leases adopt the active revision after restart, including while a
+change is pending, without submitting another task. Non-resumable and mid-submit runs cannot be adopted:
+graceful shutdown releases them unconfirmed, and a crash leaves them for lease expiry. During a pending
+update these paths install the same durable verify holds, including when no task reference was recorded.
+
+To abort a pending change, set its restart-requiring fields back to their active values. Removing a
+dispatcher clears pending and preserves the immediate-release behavior for recorded runs; it does not
+cancel platform tasks. Pause/resume is independent and cannot bypass pending fencing. Neither reversion,
+removal nor pause/resume clears an existing termination-verification hold.
+
+The new `workstream_dispatcher_tuned` and `workstream_dispatcher_update_pending` events are forward-only.
+Back up and upgrade readers before the writer; rollback requires restoring a pre-upgrade backup before
+opening it with an older binary.
 
 To drain a hosted dispatcher without stopping its children, run `metronome dispatcher pause WS NAME`.
 Workstream owners and instance operators can pause or resume file and stored dispatchers.

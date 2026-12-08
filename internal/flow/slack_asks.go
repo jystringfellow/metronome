@@ -302,7 +302,7 @@ func (e *Engine) RecordSlackAskMessage(ctx context.Context, m SlackAskMessage) (
 
 // These predicates mirror the invalidations performed by tick, without housekeeping writes.
 func (s *State) tickWouldParkItem(it *Item, now time.Time, cfg Config) bool {
-	if it.Status != ItemPlanning {
+	if it.Status != ItemPlanning || s.tickRemoteHoldPending(it, now, cfg) {
 		return false
 	}
 	for _, r := range s.Runs {
@@ -322,7 +322,7 @@ func (s *State) tickWouldParkItem(it *Item, now time.Time, cfg Config) bool {
 }
 
 func (s *State) tickWouldParkAmend(it *Item, now time.Time, cfg Config) bool {
-	if it.Status != ItemExecuting || it.Amend == nil {
+	if it.Status != ItemExecuting || it.Amend == nil || s.tickRemoteHoldPending(it, now, cfg) {
 		return false
 	}
 	asks := s.amendAsks(it)
@@ -347,7 +347,7 @@ func (s *State) tickWouldParkAmend(it *Item, now time.Time, cfg Config) bool {
 }
 
 func (s *State) tickWouldCloseFlag(f *Flag, now time.Time, cfg Config) bool {
-	if f.Closed || f.DroppedPR != nil {
+	if f.Closed || f.DroppedPR != nil || f.UnconfirmedRemote != nil {
 		return false
 	}
 	if f.answerTimedOut(now) {
@@ -603,4 +603,29 @@ func (owner slackAskOwner) applyHeader(view *SlackAsk) {
 	} else if owner.fallbackTitle != nil {
 		view.Title = *owner.fallbackTitle
 	}
+}
+
+// Mirror the hold protection for both existing holds and closures tick will emit.
+func (s *State) tickRemoteHoldPending(it *Item, now time.Time, cfg Config) bool {
+	d := &decider{s: s, now: now, cfg: cfg}
+	subject := Subject{Kind: SubjectItem, ID: it.ID}
+	if d.remoteHoldPending(subject) {
+		return true
+	}
+	for _, run := range s.Runs {
+		if run.Closed || run.Stage != "plan" || run.ItemID != it.ID {
+			continue
+		}
+		if !now.Before(run.LeaseUntil) && d.needsRemoteHold(run, runClosed{RunID: run.ID, Reason: CloseLeaseExpired}) {
+			return true
+		}
+		if it.Status == ItemExecuting && it.Amend != nil && !it.AmendPending() {
+			for _, flag := range s.openFlagsFor(subject) {
+				if flag.answerTimedOut(now) && d.needsRemoteHold(run, runClosed{RunID: run.ID, Reason: CloseSuperseded}) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

@@ -683,7 +683,7 @@ func (e *Engine) ProposePlanWithDecisions(ctx context.Context, actor, requestID,
 			if d.runGrant.RunID != "" || actor != it.Owner || it.Amend.ProposedBy != actor || it.Amend.Source == proposalRun || approver == "" || approver == actor {
 				return fail(CodeForbidden, "only the owner who proposed the amend without a run token can replace it by naming another approver")
 			}
-			return d.proposeAmend(it, slices, decisions, approver, proposalHand, "")
+			return d.proposeAmend(it, slices, decisions, approver, proposalHand, "", false)
 		}
 		it, err := d.planningItem(itemID)
 		if err != nil {
@@ -1051,6 +1051,9 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 		if err := e.reconcileSlackReceipt(ctx); err != nil {
 			return Result{}, err
 		}
+		if flag := e.state.Flags[flagID]; flag != nil && flag.UnconfirmedRemote != nil {
+			return Result{}, fail(CodeForbidden, "a run token cannot resolve remote termination verification")
+		}
 		if flag := e.state.Flags[flagID]; flag != nil && flag.Subject.Kind == SubjectItem {
 			if flag.DroppedPR != nil {
 				return Result{}, fail(CodeForbidden, "a run token cannot resolve dropped PR merge flags")
@@ -1337,6 +1340,10 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 }
 
 func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch string, replies []ReviewReply, live LiveReplies) (Result, error) {
+	return e.SubmitWithConfirmation(ctx, actor, requestID, runID, branch, replies, live, false)
+}
+
+func (e *Engine) SubmitWithConfirmation(ctx context.Context, actor, requestID, runID, branch string, replies []ReviewReply, live LiveReplies, remoteTerminated bool) (Result, error) {
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		live.Repo = d.s.CanonicalRepo(live.Repo)
 
@@ -1416,7 +1423,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		if (r.History.ReviewTrigger != "" || baseRework(r.History.ReworkReason) || r.History.ReworkReason == ResumeAutoMergeVeto) && r.History.Branch != "" && branch != r.History.Branch {
 			return fail(CodeConflict, "rework must be submitted on the recorded PR branch")
 		}
-		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseSubmitted, Branch: branch})
+		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseSubmitted, Branch: branch, RemoteTerminated: confirmedDispatcherTermination(ctx, r, remoteTerminated, false)})
 		if len(pending.Comments) > 0 {
 			d.emit(EvReviewRepliesSubmitted, reviewRepliesSubmitted{r.SliceID, pending})
 		}
@@ -1426,12 +1433,23 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 }
 
 func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string) (Result, error) {
+	return e.ReleaseRunWith(ctx, actor, requestID, runID, false)
+}
+
+func (e *Engine) ReleaseRunWith(ctx context.Context, actor, requestID, runID string, remoteTerminated bool) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
 		}
-		d.releaseRun(r, "", "", "", "")
+		confirmed := remoteTerminated && r.Dispatcher == nil
+		if ref := DispatcherFrom(ctx); remoteTerminated && ref != nil && r.Dispatcher != nil && *ref == *r.Dispatcher {
+			confirmed = true
+		}
+		if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+			confirmed = false
+		}
+		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseReleased, RemoteTerminated: confirmed})
 		return nil
 	})
 }
@@ -2032,21 +2050,21 @@ func (d *decider) tick() {
 	}
 	parked := map[string]bool{}
 	parkItem := func(it *Item) {
-		if !parked[it.ID] {
+		if !parked[it.ID] && !d.remoteHoldPending(Subject{Kind: SubjectItem, ID: it.ID}) {
 			parked[it.ID] = true
 			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", itemParkedAnswer)
 			d.emit(EvItemParked, itemRef{ItemID: it.ID})
 		}
 	}
 	parkAmend := func(it *Item, reason string) {
-		if !parked[it.ID] {
+		if !parked[it.ID] && !d.remoteHoldPending(Subject{Kind: SubjectItem, ID: it.ID}) {
 			parked[it.ID] = true
 			d.closeAmendAsks(it, "closed: the amend was parked")
 			d.emit(EvAmendParked, amendConfirmation{ItemID: it.ID, Reason: reason})
 		}
 	}
 	park := func(sl *Slice) {
-		if !parked[sl.ID] {
+		if !parked[sl.ID] && !d.remoteHoldPending(Subject{Kind: SubjectSlice, ID: sl.ID}) {
 			parked[sl.ID] = true
 			d.closeReviewAsks(sl.ID, "slice parked")
 			d.closeReplyAsks(sl.ID, "slice parked")
@@ -2128,7 +2146,7 @@ func (d *decider) tick() {
 					d.emit(EvRunClosed, runClosed{RunID: run.ID, Reason: CloseSuperseded})
 				}
 				parkAmend(it, "an amend ask timed out")
-			} else if it != nil && it.Status == ItemPlanning && !parked[it.ID] {
+			} else if it != nil && it.Status == ItemPlanning && !parked[it.ID] && !d.remoteHoldPending(f.Subject) {
 				parked[it.ID] = true
 				d.closeOpenFlags(f.Subject, "", itemParkedAnswer)
 				d.emit(EvItemParked, itemRef{ItemID: it.ID})
@@ -2174,7 +2192,7 @@ func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string
 
 func (d *decider) closeOpenFlags(subject Subject, ask AskType, answer string) {
 	for _, f := range d.s.openFlagsFor(subject) {
-		if f.DroppedPR != nil || d.closedFlags[f.ID] || (ask != "" && f.Ask != ask) {
+		if f.UnconfirmedRemote != nil || f.DroppedPR != nil || d.closedFlags[f.ID] || (ask != "" && f.Ask != ask) {
 			continue
 		}
 		d.markClosed(f.ID)

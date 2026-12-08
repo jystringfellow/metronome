@@ -248,6 +248,38 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 		t.Fatal("claim did not emit a run")
 	}
 	dropSeq := check(e.ReleaseRun(ctx, "legacy", "", claim.RunID)).Events[0].Seq
+	tune := check(e.SetDispatcher(ctx, "legacy", "tune", "team", "beta", flow.DispatcherPatch{Concurrency: new(2)}))
+	if tune.Events[0].Type != flow.EvDispatcherTuned {
+		t.Fatal(tune)
+	}
+	remote := dispatch
+	remote.Name, remote.Remote = "drain", true
+	added := check(e.AddDispatcher(ctx, "legacy", "", "team", remote))
+	ref := flow.DispatcherRef{Workstream: "team", Name: "drain", Origin: "stored", Revision: added.Events[0].Seq}
+	hosted := flow.WithDispatcher(ctx, ref)
+	held, _ := flow.ClaimFrom(check(e.Claim(hosted, "legacy", "", "team", "team", "I5.1")))
+	check(e.RecordRemoteTask(hosted, "legacy", "", held.RunID, "T1", []string{"status"}))
+	check(e.SetDispatcher(ctx, "legacy", "pending", "team", "drain", flow.DispatcherPatch{Runner: new("replacement")}))
+	if reopen != nil {
+		s = reopen()
+		e = open()
+	}
+	dropSeq = check(e.ReleaseRun(hosted, "legacy", "", held.RunID)).Events[0].Seq
+	e.View(func(st *flow.State) {
+		if st.Workstreams["team"].Dispatchers["drain"].Pending != nil {
+			t.Fatal("pending did not promote")
+		}
+		found := false
+		for _, flag := range st.Flags {
+			if flag.UnconfirmedRemote != nil && flag.UnconfirmedRemote.RunID == held.RunID {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("missing durable remote verification")
+		}
+	})
+	check(e.RemoveDispatcher(ctx, "legacy", "", "team", "drain"))
 	before, err := s.Load(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +346,13 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 			t.Fatalf("recreated pair replayed another target's transition: %+v", transition)
 		}
 	}
-	if count := len(batch.Transitions); count == 0 || batch.Transitions[count-1].Seq != dropSeq || batch.Transitions[count-1].Transition != flow.TransitionClaimReleased {
+	foundRelease := false
+	for _, transition := range batch.Transitions {
+		if transition.Seq == dropSeq && transition.Transition == flow.TransitionClaimReleased {
+			foundRelease = true
+		}
+	}
+	if !foundRelease {
 		t.Fatalf("missing scoped claim release after reopen: %+v", batch)
 	}
 	if result := check(replayed.SeedOwners(ctx, "operator", map[string][]string{"default": {"owner"}, "team": {"changed"}})); len(result.Events) != 0 {

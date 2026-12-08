@@ -100,15 +100,19 @@ type PlanClaimRequest struct {
 
 type ReleaseClaimRequest = flow.ReleaseClaimRequest
 
-type releaseReportRequest flow.ReleaseReport
+type ReleaseReportRequest struct {
+	flow.ReleaseReport
+	RemoteTerminated bool `json:"remote_terminated,omitempty"`
+}
 
-func (req *releaseReportRequest) UnmarshalJSON(data []byte) error {
+func (req *ReleaseReportRequest) UnmarshalJSON(data []byte) error {
 	if !utf8.Valid(data) {
 		return errors.New("release report must be valid UTF-8")
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	return dec.Decode((*flow.ReleaseReport)(req))
+	type wire ReleaseReportRequest
+	return dec.Decode((*wire)(req))
 }
 
 // Check the original JSON bytes before encoding/json can replace malformed UTF-8.
@@ -124,9 +128,10 @@ func (req *reviseCriteriaRequest) UnmarshalJSON(data []byte) error {
 }
 
 type RunProposeRequest struct {
-	ItemID    string              `json:"item_id"`
-	Slices    []flow.SliceSpec    `json:"slices"`
-	Decisions []flow.PlanDecision `json:"decisions,omitempty"`
+	RemoteTerminated bool                `json:"remote_terminated,omitempty"`
+	ItemID           string              `json:"item_id"`
+	Slices           []flow.SliceSpec    `json:"slices"`
+	Decisions        []flow.PlanDecision `json:"decisions,omitempty"`
 }
 
 type ReposRequest struct {
@@ -259,8 +264,9 @@ type ReportRequest struct {
 }
 
 type SubmitRequest struct {
-	Replies []flow.ReviewReply `json:"replies,omitempty"`
-	Branch  string             `json:"branch"`
+	RemoteTerminated bool               `json:"remote_terminated,omitempty"`
+	Replies          []flow.ReviewReply `json:"replies,omitempty"`
+	Branch           string             `json:"branch"`
 }
 
 type AutoMergeVetoRequest struct {
@@ -370,8 +376,8 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/release/claims", command(func(r *http.Request, c call, req ReleaseClaimRequest) (flow.Result, error) {
 		return eng.ClaimRelease(r.Context(), c.actor, c.requestID, req)
 	}))
-	mux.HandleFunc("POST /v1/runs/{id}/release-report", command(func(r *http.Request, c call, req releaseReportRequest) (flow.Result, error) {
-		return eng.ReportRelease(r.Context(), c.actor, c.requestID, r.PathValue("id"), flow.ReleaseReport(req))
+	mux.HandleFunc("POST /v1/runs/{id}/release-report", command(func(r *http.Request, c call, req ReleaseReportRequest) (flow.Result, error) {
+		return eng.ReportReleaseWithConfirmation(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ReleaseReport, req.RemoteTerminated)
 	}))
 	mux.HandleFunc("GET /v1/items/{id}/release-history", s.releaseHistory)
 	mux.HandleFunc("POST /v1/plan/claims", command(func(r *http.Request, c call, req PlanClaimRequest) (flow.Result, error) {
@@ -381,7 +387,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		return eng.ClaimPlan(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.ItemID)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/propose", command(func(r *http.Request, c call, req RunProposeRequest) (flow.Result, error) {
-		return eng.ProposeRunPlan(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ItemID, req.Slices, req.Decisions)
+		return eng.ProposeRunPlanWithConfirmation(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ItemID, req.Slices, req.Decisions, req.RemoteTerminated)
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/repos", command(func(r *http.Request, c call, req ReposRequest) (flow.Result, error) {
 		return eng.SetWorkstreamRepos(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Repos)
@@ -605,8 +611,8 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		}
 		return s.submit(r, c, req)
 	}))
-	mux.HandleFunc("POST /v1/runs/{id}/release", command(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
-		return eng.ReleaseRun(r.Context(), c.actor, c.requestID, r.PathValue("id"))
+	mux.HandleFunc("POST /v1/runs/{id}/release", command(func(r *http.Request, c call, req ReleaseRequest) (flow.Result, error) {
+		return eng.ReleaseRunWith(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.RemoteTerminated)
 	}))
 	mux.HandleFunc("POST /v1/github/adopt", command(func(r *http.Request, c call, req AdoptRequest) (flow.Result, error) {
 		return eng.AdoptPR(r.Context(), c.actor, c.requestID, req)
@@ -1309,4 +1315,8 @@ func parseArchivedQuery(r *http.Request) (bool, error) {
 		return false, &flow.Error{Code: flow.CodeInvalid, Message: "archived must be a boolean"}
 	}
 	return value, nil
+}
+
+type ReleaseRequest struct {
+	RemoteTerminated bool `json:"remote_terminated,omitempty"`
 }

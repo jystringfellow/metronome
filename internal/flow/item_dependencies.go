@@ -85,7 +85,8 @@ func (s *State) holdAsks(sl *Slice) []Flag {
 	subject := Subject{Kind: SubjectSlice, ID: sl.ID}
 	var asks []Flag
 	for _, flag := range s.Flags {
-		if flag.Closed || flag.withdrawn || flag.Subject != subject {
+		parentHold := flag.UnconfirmedRemote != nil && flag.Subject == (Subject{Kind: SubjectItem, ID: sl.ItemID})
+		if flag.Closed || flag.withdrawn || (flag.Subject != subject && !parentHold) {
 			continue
 		}
 		switch flag.Ask {

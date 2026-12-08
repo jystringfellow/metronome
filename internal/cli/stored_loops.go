@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/instance"
@@ -48,13 +49,16 @@ type desiredLoop struct {
 }
 
 type storedLoops struct {
-	app      *app
-	registry *instance.LoopRegistry
-	super    *supervise.Supervisor
-	health   *supervise.Health
-	current  map[string]int64
-	tokens   map[string]string
-	boardURL string
+	app               *app
+	registry          *instance.LoopRegistry
+	super             *supervise.Supervisor
+	health            *supervise.Health
+	current           map[string]int64
+	configs           map[string]int64
+	tunings           map[string]*dispatcherTuning
+	restartAfterDrain map[string]bool
+	tokens            map[string]string
+	boardURL          string
 }
 
 func (s *storedLoops) resolveSource(ws string, source flow.StoredSource, publisher bool) (instance.ResolvedSource, instance.RegisteredCommand, string, error) {
@@ -138,6 +142,11 @@ func (s *storedLoops) readSource(ctx context.Context, ws string, source flow.Sto
 
 func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 	changed := eng.Changed()
+	if s.configs == nil {
+		s.restartAfterDrain = map[string]bool{}
+		s.configs = map[string]int64{}
+		s.tunings = map[string]*dispatcherTuning{}
+	}
 	desired := map[string]desiredLoop{}
 	eng.View(func(st *flow.State) {
 		for name, ws := range st.Workstreams {
@@ -156,10 +165,23 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 	})
 	replaced := map[string]bool{}
 	for name, revision := range s.current {
-		if entry, ok := desired[name]; !ok || entry.revision != revision {
+		entry, ok := desired[name]
+		configChanged := ok && entry.dispatcher != nil && s.configs[name] != entry.dispatcher.ConfigRevision
+		if configChanged && s.health.IsStopped(name) {
+			s.restartAfterDrain[name] = true
+		}
+		restartStopped := s.restartAfterDrain[name]
+		if restartStopped {
+			status, err := eng.DispatcherStatus(entry.ws, entry.spec.Name)
+			restartStopped = err == nil && status.OpenRuns == 0
+		}
+		if !ok || entry.revision != revision || restartStopped {
 			s.super.Stop(name)
 			s.health.Unregister(name)
 			delete(s.current, name)
+			delete(s.configs, name)
+			delete(s.tunings, name)
+			delete(s.restartAfterDrain, name)
 			if ok {
 				replaced[name] = true
 			} else {
@@ -170,6 +192,12 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 	for _, name := range slices.Sorted(maps.Keys(desired)) {
 		entry := desired[name]
 		if _, exists := s.current[name]; exists {
+			if entry.dispatcher != nil && s.configs[name] != entry.dispatcher.ConfigRevision {
+				s.configs[name] = entry.dispatcher.ConfigRevision
+				s.tunings[name].update(entry.dispatcher.DispatcherSpec)
+				every, _ := time.ParseDuration(entry.dispatcher.Every)
+				s.health.UpdateEvery(name, every)
+			}
 			continue
 		}
 		s.current[name] = entry.revision
@@ -178,6 +206,8 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		loop := supervise.Loop{Name: name, Origin: "stored", Revision: entry.revision, Kind: "intake", Workstream: entry.ws, Target: spec.Name, Every: schedule.Interval()}
 		if entry.dispatcher != nil {
 			loop.Kind, loop.Stage = "dispatch", entry.dispatcher.Stage
+			s.configs[name] = entry.dispatcher.ConfigRevision
+			s.tunings[name] = newDispatcherTuning(entry.dispatcher.DispatcherSpec)
 		}
 		var cmd instance.RegisteredCommand
 		var resolved instance.ResolvedSource
@@ -212,7 +242,8 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		}
 		if entry.dispatcher != nil {
 			ref := flow.DispatcherRef{Workstream: entry.ws, Name: spec.Name, Origin: "stored", Revision: entry.revision}
-			round = dispatcherRound(ref, instance.NewDispatcher(entry.dispatcher.DispatcherSpec, cmd), env)
+			tuning := s.tunings[name]
+			round = tunedDispatcherRound(ref, instance.NewDispatcher(entry.dispatcher.DispatcherSpec, cmd), env, tuning)
 		} else if entry.publisher {
 			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/sources/" + url.PathEscape(spec.Name) + "/publisher"
 			notice := &publishNotice{}

@@ -40,6 +40,7 @@ const (
 )
 
 type runOptions struct {
+	tuning                            *dispatcherTuning
 	runner, stage, workstream, prBase string
 	every, poll                       time.Duration
 	openPR, draft, remote, assigned   bool
@@ -50,6 +51,7 @@ type runOptions struct {
 type runResult struct {
 	branch, action                                    string
 	stderr, remoteState, remoteReason                 string
+	remoteTerminated                                  bool
 	leftOpen                                          bool
 	stoppedByServer, childExitedZero, supersededClose bool
 	closedReason                                      string
@@ -297,7 +299,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	started := false
 	defer func() {
 		if !started {
-			a.closeRun(ctx, runID, "", "command could not be started")
+			a.closeRunWith(ctx, runID, "", "command could not be started", options.remote)
 		}
 	}()
 	files, env, cleanup, err := a.prepareRun(b, options)
@@ -725,7 +727,14 @@ func (a *app) reportCloseError(close runClose, err error) error {
 }
 
 func (a *app) closeRun(ctx context.Context, runID, branch, reason string) error {
+	return a.closeRunWith(ctx, runID, branch, reason, false)
+}
+
+func (a *app) closeRunWith(ctx context.Context, runID, branch, reason string, remoteTerminated bool) error {
 	close := newRunClose(runID, branch, reason)
+	if close.action == "release" {
+		close.body = api.ReleaseRequest{RemoteTerminated: remoteTerminated}
+	}
 	return a.reportCloseError(close, a.closeAttempt(context.WithoutCancel(ctx), close, ""))
 }
 
@@ -792,7 +801,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 					stopNote()
 				}
 			} else {
-				operation = runClose{runID: b.Claim.RunID, action: "release-report", target: b.Claim.RunID, wanted: "report release", message: "reported " + report.Outcome + " for " + b.Claim.ItemID, body: report}
+				operation = runClose{runID: b.Claim.RunID, action: "release-report", target: b.Claim.RunID, wanted: "report release", message: "reported " + report.Outcome + " for " + b.Claim.ItemID, body: api.ReleaseReportRequest{ReleaseReport: report}}
 			}
 			branch = ""
 		}
@@ -829,6 +838,20 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 			fmt.Fprintln(a.errOut, replyErr)
 		}
 		operation.body = api.SubmitRequest{Branch: branch, Replies: replies}
+	}
+	switch body := operation.body.(type) {
+	case api.SubmitRequest:
+		body.RemoteTerminated = result.remoteTerminated
+		operation.body = body
+	case api.RunProposeRequest:
+		body.RemoteTerminated = result.remoteTerminated
+		operation.body = body
+	case api.ReleaseReportRequest:
+		body.RemoteTerminated = result.remoteTerminated
+		operation.body = body
+	}
+	if operation.action == "release" {
+		operation.body = api.ReleaseRequest{RemoteTerminated: result.remoteTerminated}
 	}
 	attemptCtx := ctx
 	usedRunToken := false
@@ -877,12 +900,12 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 				a.confirmSuperseded(ctx, b.Claim.RunID, result)
 			}
 			if operation.action == "release-report" && flow.CodeOf(err) == flow.CodeInvalid {
-				_ = a.closeRun(ctx, b.Claim.RunID, "", "invalid release report")
+				_ = a.closeRunWith(ctx, b.Claim.RunID, "", "invalid release report", result.remoteTerminated)
 				return err
 			}
 			if b.Plan != nil && operation.action == "propose" && flow.CodeOf(err) == flow.CodeInvalid {
 				a.reportPlanFailure(ctx, b.Claim.RunID, err)
-				_ = a.closeRun(ctx, b.Claim.RunID, "", "invalid plan")
+				_ = a.closeRunWith(ctx, b.Claim.RunID, "", "invalid plan", result.remoteTerminated)
 				return err
 			}
 			if flow.CodeOf(err) == flow.CodeConflict {

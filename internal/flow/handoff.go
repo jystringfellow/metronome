@@ -134,6 +134,12 @@ func (ref *handoffRequestRef) matchesReplay(events []Event) bool {
 		return false
 	}
 	for _, ev := range events {
+		if ev.Type == EvFlagRaised {
+			var flag flagRaised
+			if json.Unmarshal(ev.Data, &flag) == nil && flag.UnconfirmedRemote != nil {
+				continue
+			}
+		}
 		var payload struct {
 			Request *handoffRequestRef `json:"request"`
 		}

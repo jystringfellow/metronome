@@ -60,7 +60,7 @@ func (s *server) fillLiveReviewPage(ctx context.Context, id string, scope flow.R
 func (s *server) submit(r *http.Request, c call, req SubmitRequest) (flow.Result, error) {
 	ctx, id := r.Context(), r.PathValue("id")
 	submit := func() (flow.Result, error) {
-		return s.eng.Submit(ctx, c.actor, c.requestID, id, req.Branch, req.Replies)
+		return s.eng.SubmitWithConfirmation(ctx, c.actor, c.requestID, id, req.Branch, req.Replies, flow.LiveReplies{}, req.RemoteTerminated)
 	}
 	if len(req.Replies) == 0 || s.eng.Seen(c.requestID) || flow.ValidateReplyShape(req.Replies) != nil {
 		return submit()
@@ -110,7 +110,7 @@ func (s *server) submit(r *http.Request, c call, req SubmitRequest) (flow.Result
 	if err := flow.ValidateReplyIDs(req.Replies, pageOne, overflow, live.Entries); err != nil {
 		return flow.Result{}, err
 	}
-	result, err := s.eng.SubmitWith(ctx, c.actor, c.requestID, id, req.Branch, req.Replies, live)
+	result, err := s.eng.SubmitWithConfirmation(ctx, c.actor, c.requestID, id, req.Branch, req.Replies, live, req.RemoteTerminated)
 	if flow.CodeOf(err) == flow.CodeUnauthenticated {
 		if conflict := s.liveSubmitConflict(id, scope); conflict != nil {
 			return flow.Result{}, conflict

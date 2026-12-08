@@ -260,10 +260,15 @@ func (a *app) buildLoop(loop supervise.Loop, schedule instance.Schedule, round f
 }
 
 func dispatcherRound(ref flow.DispatcherRef, dispatcher instance.Dispatcher, env []string) func(context.Context, *app) error {
+	return tunedDispatcherRound(ref, dispatcher, env, nil)
+}
+
+func tunedDispatcherRound(ref flow.DispatcherRef, dispatcher instance.Dispatcher, env []string, tuning *dispatcherTuning) func(context.Context, *app) error {
 	return func(ctx context.Context, local *app) error {
 		ctx = flow.WithDispatcher(ctx, ref)
 		options := dispatcherOptions(dispatcher, ref.Workstream)
 		options.env = env
+		options.tuning = tuning
 		err := local.dispatchRuns(ctx, dispatcher, options, nil, nil)
 		if errors.Is(err, errDispatchStopped) {
 			<-ctx.Done()

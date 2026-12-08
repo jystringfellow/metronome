@@ -16,6 +16,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 const restartStatus = `
@@ -749,6 +750,19 @@ func TestServeRemoteStoredDefinitionChangeBeforeShutdown(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("reconcile did not reach the hold")
 			}
+			if operation == "replace" {
+				if len(result.Events) != 1 || result.Events[0].Type != flow.EvDispatcherUpdatePending {
+					t.Fatalf("change = %+v", result)
+				}
+				stop()
+				hold.Store(false)
+				client, log, _ := startStoredLoopService(t, db, config, data, cli.Deps{})
+				waitFor(t, func() bool { return strings.Contains(log.String(), "resumed polling") })
+				if run := remoteRestartRun(t, client, "R1"); run.Closed {
+					t.Fatalf("pending run closed on restart: %+v", run)
+				}
+				return
+			}
 			if len(result.Events) != 2 || result.Events[1].Type != flow.EvRunClosed || !strings.Contains(string(result.Events[1].Data), "remote task T1") {
 				t.Fatalf("change result = %+v", result)
 			}
@@ -950,5 +964,153 @@ func TestServeRemoteMissingStatusCommandDoesNotExposeArgv(t *testing.T) {
 		if !strings.Contains(diagnostic, "status command could not be started") || strings.Contains(diagnostic, "private-status-") {
 			t.Fatalf("unexpected diagnostic: %s", diagnostic)
 		}
+	}
+}
+
+// Both crashes leave an open lease and no resumable task record. The mid-submit
+// case additionally leaves a platform side effect before any submit output.
+func TestServePendingRemoteCrashWithoutRecoveryRecord(t *testing.T) {
+	for _, scenario := range []string{"non-resumable", "mid-submit"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
+			status := []string{"sh", "-ec", `: > "$1/polling"; echo running`, "sh", dir}
+			data := remoteRestartConfig(dir, "stored", "5ms", "false", 1, status)
+			if scenario == "mid-submit" {
+				data["commands"].([]any)[0].(map[string]any)["command"] = []string{"sh", "-ec", `printf '%s\n' "$METRONOME_RUN_ID" >> "$1/submits"
+ : > "$1/platform-task"
+ while [ ! -f "$1/submit-exit" ]; do sleep 0.01; done
+ : > "$1/submit-ended"`, "sh", dir}
+			}
+			body, err := json.Marshal(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeServeConfig(t, config, string(body))
+			argv := helper(t, "metronome", "serve", "--addr", "127.0.0.1:0", "--db", db, "--config", config, "--tick", "1h")
+			cmd := exec.Command(argv[0], argv[1:]...)
+			started := make(chan string, 1)
+			var log runOutputBuffer
+			cmd.Stdout, cmd.Stderr = serveOutput{&log, started}, &log
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			kill := sync.OnceFunc(func() {
+				if err := cmd.Process.Kill(); err != nil {
+					t.Error(err)
+				}
+				if err := cmd.Wait(); err == nil {
+					t.Error("service did not crash")
+				}
+				if scenario == "mid-submit" {
+					writeServeConfig(t, filepath.Join(dir, "submit-exit"), "")
+					waitFor(t, func() bool { return fileExists(filepath.Join(dir, "submit-ended")) })
+				}
+			})
+			t.Cleanup(kill)
+			var client api.Client
+			select {
+			case address := <-started:
+				client = api.Client{BaseURL: address, Actor: "owner"}
+			case <-time.After(10 * time.Second):
+				t.Fatal(log.String())
+			}
+			waitFor(t, func() bool { return client.Get(t.Context(), "/v1/board", new(api.Board)) == nil })
+			seedRemoteRestart(t, client, 1)
+			runLoopCLI(t, client, 0, "dispatcher", "add", "default", "build", "--command", "worker", "--runner", "builder", "--remote", "--poll", "5ms", "--idle", "5ms", "--max-idle", "10ms")
+			marker := "polling"
+			if scenario == "mid-submit" {
+				marker = "platform-task"
+			}
+			waitFor(t, func() bool { return fileExists(filepath.Join(dir, marker)) })
+			runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--runner", "next")
+			var original []api.DispatcherView
+			if err := client.Get(t.Context(), "/v1/workstreams/default/dispatchers", &original); err != nil {
+				t.Fatal(err)
+			}
+			revision := original[0].Revision
+			before := remoteRestartRun(t, client, "R1")
+			if before.Closed {
+				t.Fatalf("expected open unrecorded run: %+v", before)
+			}
+			for _, ev := range remoteRestartEvents(t, client) {
+				if ev.Type == flow.EvRunClosed || ev.Type == flow.EvRemoteTaskRecorded {
+					t.Fatalf("unexpected pre-crash event: %s", ev.Type)
+				}
+			}
+			kill()
+			// Advance the persisted lease through a valid heartbeat fixture instead of
+			// waiting the production 15-minute lease. No close/release is synthesized.
+			storage, err := store.OpenSQLite(t.Context(), db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, _ := json.Marshal(map[string]any{"run_id": "R1", "lease_until": time.Now().Add(-time.Second)})
+			_, err = storage.Append(t.Context(), []flow.Event{{ID: "crash-expiry-fixture", Type: flow.EvHeartbeat, Actor: "builder", At: time.Now(), Data: lease}})
+			if closeErr := storage.Close(); closeErr != nil {
+				t.Fatal(closeErr)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, restartedLog, _ := startStoredLoopService(t, db, config, data, cli.Deps{})
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Log(log.String(), restartedLog.String())
+				}
+			})
+			runLoopCLI(t, client, 0, "tick")
+			waitFor(t, func() bool { return remoteRestartRun(t, client, "R1").Closed })
+			run := remoteRestartRun(t, client, "R1")
+			if run.ClosedReason != flow.CloseLeaseExpired {
+				t.Fatalf("crash recovery: %+v", run)
+			}
+			var board api.Board
+			if err := client.Get(t.Context(), "/v1/board", &board); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, f := range board.Flags {
+				if f.UnconfirmedRemote != nil && !f.Closed && f.Ask == flow.AskVerify && f.UnconfirmedRemote.RunID == "R1" && f.UnconfirmedRemote.Task == "" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("no durable unknown-task hold: %+v", board.Flags)
+			}
+			var result flow.Result
+			err = client.Post(t.Context(), "/v1/claims", "", api.ClaimRequest{RunnerID: "other", SliceID: "I1.1"}, &result)
+			if flow.CodeOf(err) != flow.CodeConflict {
+				t.Fatalf("crashed task reclaimed: %v %+v", err, result)
+			}
+			var defs []api.DispatcherView
+			waitFor(t, func() bool {
+				return client.Get(t.Context(), "/v1/workstreams/default/dispatchers", &defs) == nil && len(defs) == 1 && defs[0].Pending == nil
+			})
+			if defs[0].Runner != "next" || defs[0].Revision == revision {
+				t.Fatalf("not promoted: %+v", defs)
+			}
+			submits, err := os.ReadFile(filepath.Join(dir, "submits"))
+			if err != nil || string(submits) != "R1\n" {
+				t.Fatalf("duplicate submit after crash: %q %v", submits, err)
+			}
+			claims, records, closes := 0, 0, 0
+			for _, ev := range remoteRestartEvents(t, client) {
+				switch ev.Type {
+				case flow.EvSliceClaimed:
+					claims++
+				case flow.EvRemoteTaskRecorded:
+					records++
+				case flow.EvRunClosed:
+					closes++
+				}
+			}
+			if claims != 1 || records != 0 || closes != 1 {
+				t.Fatalf("claims=%d records=%d closes=%d", claims, records, closes)
+			}
+			if strings.Contains(restartedLog.String(), "resumed polling") {
+				t.Fatal("unrecorded task adopted")
+			}
+		})
 	}
 }

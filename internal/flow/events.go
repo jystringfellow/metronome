@@ -233,14 +233,15 @@ type planApproved struct {
 }
 
 type flagRaised struct {
-	DroppedPR        *DroppedPRObservation `json:"dropped_pr,omitempty"`
-	CriteriaRevision int64                 `json:"criteria_revision,omitempty"`
-	FlagID           string                `json:"flag_id"`
-	Subject          Subject               `json:"subject"`
-	Ask              AskType               `json:"ask"`
-	Question         string                `json:"question"`
-	Owner            string                `json:"owner"`
-	TimeoutAt        time.Time             `json:"timeout_at"`
+	UnconfirmedRemote *UnconfirmedRemoteHold `json:"unconfirmed_remote,omitempty"`
+	DroppedPR         *DroppedPRObservation  `json:"dropped_pr,omitempty"`
+	CriteriaRevision  int64                  `json:"criteria_revision,omitempty"`
+	FlagID            string                 `json:"flag_id"`
+	Subject           Subject                `json:"subject"`
+	Ask               AskType                `json:"ask"`
+	Question          string                 `json:"question"`
+	Owner             string                 `json:"owner"`
+	TimeoutAt         time.Time              `json:"timeout_at"`
 }
 
 type flagResolution string
@@ -287,14 +288,15 @@ type heartbeat struct {
 }
 
 type runClosed struct {
-	Request   *handoffRequestRef `json:"request,omitempty"`
-	Note      string             `json:"note,omitempty"`
-	RunID     string             `json:"run_id"`
-	Reason    string             `json:"reason"`
-	Branch    string             `json:"branch,omitempty"`
-	Via       string             `json:"via,omitempty"`
-	ItemID    string             `json:"item_id,omitempty"`
-	HandoffID string             `json:"handoff_id,omitempty"`
+	RemoteTerminated bool               `json:"remote_terminated,omitempty"`
+	Request          *handoffRequestRef `json:"request,omitempty"`
+	Note             string             `json:"note,omitempty"`
+	RunID            string             `json:"run_id"`
+	Reason           string             `json:"reason"`
+	Branch           string             `json:"branch,omitempty"`
+	Via              string             `json:"via,omitempty"`
+	ItemID           string             `json:"item_id,omitempty"`
+	HandoffID        string             `json:"handoff_id,omitempty"`
 }
 
 type sliceRef struct {
@@ -402,7 +404,7 @@ func (s *State) apply(e Event) error {
 		return s.applySlackDigestSent(e)
 	case EvPersonSettingSet:
 		return s.applyPersonSetting(e)
-	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherTuned, EvDispatcherUpdatePending, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed:
 		return s.applyManagement(e)
 	case EvWorkstreamRunAsSet:
@@ -1010,7 +1012,8 @@ func (s *State) apply(e Event) error {
 			}
 		}
 		s.Flags[p.FlagID] = &Flag{
-			ID: p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
+			UnconfirmedRemote: p.UnconfirmedRemote,
+			ID:                p.FlagID, Subject: p.Subject, Ask: p.Ask, Question: p.Question,
 			Owner: p.Owner, RaisedAt: e.At, TimeoutAt: p.TimeoutAt, CriteriaRevision: p.CriteriaRevision,
 		}
 		if _, item := s.waitSubject(p.Subject); item != nil {

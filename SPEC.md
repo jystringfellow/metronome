@@ -1979,11 +1979,47 @@ Both models run at the same time through one claim protocol.
   claimant provenance; a sign-off owner must be distinct from the claimant and reporter. The host status
   command has no run token and cannot ask on the run; the remote agent can still ask with the original token.
   A superseded run cannot record a late result,
-  and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Replacing or removing
+  and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Removing
   a stored dispatcher releases its recorded runs in the tracker transaction and names the remote task in each
   close note; it does not cancel the task.
   A task reference that prevents recording because it contains a credential or run directory is omitted
   from wrapper diagnostics.
+- Stored dispatcher tuning changes only concurrency, idle, max_idle, max_failures, poll and every.
+  `workstream_dispatcher_tuned` advances ConfigRevision while preserving the running Revision, runs and
+  leases. Loop health every_seconds updates immediately. Limits and intervals apply to subsequent claims;
+  existing polling and renewal intervals stay intact. Raising concurrency wakes the claimer; lowering it
+  drains toward the limit without closing runs. Changed settings restart a stopped loop after held runs drain.
+- Command, params, runner, stage, remote, assigned, open_pr, pr_base and draft require a restart. Local
+  definitions apply immediately. A remote definition with any open attributed run instead records
+  `workstream_dispatcher_update_pending` containing desired Spec and sorted AffectedRuns, keeping the active
+  Revision. Partial sets patch Pending.Spec. Pending fences all new claims from that dispatcher under the
+  tracker lock, allowing only matching live-lease replays. After every affected tracker run closes, a separate
+  system-authored `workstream_dispatcher_set` promotes the latest specification. Tick retries promotion after
+  interruption. Reverting restart fields to active values clears pending; remove retains immediate release
+  semantics; pause/resume is independent. Previously committed verification holds survive these operations.
+- Tracker closure is distinct from platform termination. Only the matching in-process hosted dispatcher
+  can assert `remote_terminated: true` on release, submit, propose or release-report of its attributed run.
+  Terminal platform status or failure before submit starts establishes termination/no launch; a started
+  submit's exit does not. Platform-confirmed succeeded completions retain their submit/propose/report
+  reasons and require no termination-verification hold. Planning and release wrappers may also carry the
+  matching held run token to preserve proposal provenance; external run tokens, unaffiliated callers and
+  mismatched dispatcher identities/revisions cannot supply termination evidence. `submit` and `release`
+  confirmation remain refused under a run grant. Unconfirmed submit/propose/report/flag completions still
+  require verification during pending: tracker completion alone does not prove the remote task stopped.
+  Permanently terminal tracker closures (slice drop; supersession with the matching PR merge, plan/item
+  drop or release completion) need no new termination hold because the work cannot be claimed again,
+  and preserve recorded task warnings.
+  Every non-terminal unconfirmed release, expiry or supersession in Pending.AffectedRuns atomically raises
+  AskVerify with UnconfirmedRemote metadata on the slice or item. All claimants wait for human verification;
+  run tokens, generic ask cleanup and timer parking cannot resolve these holds. Outside pending, existing
+  closure behavior is unchanged.
+- Pending survives service restart. Recorded resumable live leases adopt the active definition and poll
+  without resubmitting; non-resumable and mid-submit runs release unconfirmed on shutdown or expire after a
+  crash, installing durable verification holds during pending even without a recorded task reference.
+- Dispatcher set returns Result.Dispatcher with outcome unchanged, applied_in_place, applied or pending,
+  affected_runs and pending_runs. Text/JSON CLI output names those runs; status exposes pending_update and
+  dispatcher views expose pending. These event additions are forward-only: rollback requires restoring a
+  pre-upgrade backup before opening the log with an older reader.
 - Owners and operators can pause a hosted dispatcher by workstream and name without stopping or preventing
   adoption of its runs. Pause persists across restarts. The claim fence permits only replays of matching
   claims with live leases; manual `metronome run` is not fenced. A dispatcher is drained only when paused
