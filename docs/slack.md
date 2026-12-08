@@ -105,7 +105,13 @@ Generic PR review waits are not ask flags and are neither sent nor counted as sk
 When the ask moves, the old DM is edited to name the next owner (or say it is no longer assigned).
 The new owner gets a new DM if the ask is still open, even when it returns to a previous owner. A later
 close does not overwrite earlier move edits. A close edits the most recent DM with the recorded resolution
-and resolver, if any, but never the answer text. There is nothing to edit for an unsent span. Edits use
+and resolver, if any, but never the answer text. Standard move and close edits put this status first,
+retain the posted header, bounded question preview and escaped item link, and remove the hint and buttons.
+Review and merge asks closed by a PR outcome show “Closed: PR merged.” or “Closed: PR closed.”;
+review outcomes show “Closed: review submitted.” without resolver attribution.
+The receipt captures redacted, normalized ref and title before sending and preserves them through retries.
+Legacy receipts reconstruct missing fields at replay, or use current context when available; without an
+item the edit is status only. Explicitly empty posted fields stay empty. There is nothing to edit for an unsent span. Edits use
 the original workspace and continue even after the recipient opts out.
 
 `metronome settings show` shows your effective preference. `metronome settings slack off` stops new
@@ -208,7 +214,11 @@ and authorization as the board, adds `via: slack` and Slack identity audit to th
 and triggers an edit removing the buttons. If an open ask loses eligibility or its revision or tier
 changes, the sender permanently disables that message’s buttons and records a separate `disable`
 receipt. It neither reposts the DM nor re-enables buttons if eligibility returns; later move and close
-edits still update that message. Receipt coordinates remain redacted from event readers;
+edits still update that message. Eligible approval posts without buttons also pin the revision, but
+have no action, recipient or tier metadata and cannot authorize a click or acquire buttons later.
+Approval edits keep the 60-rune header, pinned revision and bounded board link, without question or
+decision text; disable edits start with “Buttons disabled — review on the board.” Legacy buttonless
+receipts without a revision retain the standard layout. Receipt coordinates remain redacted from event readers;
 unverified event readers also lose the Slack team and user IDs, while retaining actor, item and `via`.
 
 A ten-second worker deadline covers admission, identity calls and waiting for the engine lock. Once
@@ -247,7 +257,8 @@ The tracker requires valid UTF-8, at most 8192 bytes, no control characters exce
 nonblank answer after trimming. Slack's 3000-character input limit does not replace this byte limit.
 Valid answers are stored exactly as entered, including surrounding whitespace and literal mention/link
 syntax such as `<!channel>`. Submitted answers never appear in DM close edits, ephemeral replies or
-logs. Closing edits remove buttons and show only status and attribution.
+logs. Closing edits remove buttons and retain ask context as described above. An open Answer button
+disable edit retains the posted header, question, board link and next-step hint.
 
 The modal's `private_metadata` is an opaque random handle, bound to owner span, team, user and DM
 coordinates in memory. The mutex-guarded table holds at most 128 handles total and four per

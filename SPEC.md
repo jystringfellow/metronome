@@ -1318,7 +1318,13 @@ By default the same [Slack app](docs/slack.md) sends one DM per ownership span o
 generic review waits. A DM includes the item and slice context, a bounded question preview, an item link,
 and a next-step hint. On a move it names the next owner; a close updates the last sent span with the
 resolution and resolver, if any, but never the answer. A move takes precedence over later closure for the
-former owner. The sender records receipts separately from proposal delivery and reports counts of skipped
+former owner. Standard move and close edits retain the original header, bounded question and escaped item
+link, after the status line and without the hint or buttons. PR outcome closes of review/merge asks show
+“Closed: PR merged.”, “Closed: PR closed.” or (for review asks) “Closed: review submitted.” without
+resolver attribution. Post receipts capture normalized, redacted and bounded ref and title before the
+Slack write, including explicitly empty fields; retries preserve that exact evidence. Missing legacy fields
+use replay-time item context, then current context, or status alone when the item is missing.
+The sender records receipts separately from proposal delivery and reports counts of skipped
 open asks by reason, excluding digest-mode owners and spans with posted messages or pending post receipts.
 Eligible item-level plan and amend approval asks posted after Socket Mode `hello` offer an Approve
 button. The DM discloses its pinned plan or amend revision, tier, slice/patch count, affected amend
@@ -1326,7 +1332,13 @@ positions and, for plans only, all assumed decisions, or `Approving accepts N as
 when the complete escaped decisions do not fit. Amend approvals omit baseline answered decisions,
 which can change independently of the amend revision. Run-token and GitHub credential patterns are
 redacted before normalization, truncation and Slack escaping, including for historical decision text.
-The approval section stays below 2,800 characters.
+The approval section stays below 2,800 escaped UTF-8 bytes. Eligible buttonless posts also pin their
+revision but contain no actionable receipt metadata. Move, close and disable edits retain the 60-rune
+header and pinned revision, and the board link if its escaped URL is below 500 bytes, without the
+question, decisions or other approval details. Disable edits begin “Buttons disabled — review on the board.”
+Ambiguous legacy buttonless receipts and ineligible proposals use the standard layout. Open Answer
+disable edits keep their posted header, question, link and hint. New posted context and revision-only
+receipts extend the forward-only rollback boundary even for buttonless posts.
 Only known tiers below 3 qualify: tier-3 plans cannot be approved from Slack. Defaulted unconfirmed,
 unknown and out-of-range tiers, non-board actors and self-proposed hand/claimant plans or amends do
 not qualify. Manual approval asks and auto-approval notices offer no direct approval action.
