@@ -2283,3 +2283,54 @@ other active streams remain eligible. Anonymous reads expose archive metadata an
 is not a confidentiality boundary and adds no board-cookie access to run/release history endpoints.
 Both archive events are forward-only; unarchive cannot restore compatibility with older binaries.
 See operations for pre-upgrade backups, rollback and publisher handoff before ref reuse.
+
+## Repository identity changes
+
+An instance operator can record a followed repository's transfer or rename with
+`metronome [--request-id ID] repo rename [--json] FROM TO`, or
+`POST /v1/repos/rename` with `{"from":"acme/app","to":"beta/newapp"}`. The management
+route calls `Engine.RenameRepo` and emits `repo_renamed {from,to}`. Complete owner/name
+pairs are required; case-only moves are invalid (400). Unknown/already-renamed sources and
+already-followed destinations conflict (409). An exact same-actor request-ID retry returns
+200 with the original result and `duplicate: true`; key reuse with different arguments or
+actor conflicts. Workstream ownership alone does not authorize rename. Non-operators,
+run tokens and board sessions receive 403; unauthenticated requests receive 401 when OIDC
+is enabled, including with anonymous reads. No MCP tool exposes this operation.
+
+Before transferring on GitHub, stop external loops and restart the API on a maintenance
+configuration that omits file intake/publish, `github_poll` and affected connector profiles
+(or registered intake commands). Stored sources remain saved but stopped with resolution errors;
+omitted file loops are absent from the new process's health. Confirm external process exit
+separately. Keep dispatch paused. An empty GitHub connector allowlist is invalid.
+If intake records destination-named linked PR references before rename, the destination is
+already followed: rename returns 409 `destination repository is already followed` without
+partial changes. Stop writers and restore the pre-transfer backup with loops disabled before
+retrying; reconcile the GitHub move separately. Do not delete events or force a reverse rename.
+
+Replay rewrites structural repository and issue/PR ref identities, dependencies, stored
+source/publisher targets and cursor keys. Changed stored sources receive a new revision so
+supervision replaces their loops. PR identity, head generation, approvals, review/merge holds
+and item IDs remain continuous. Case-insensitive aliases canonicalize subsequent old-name
+facts and alternate-case destination spellings, including review-read coverage generations.
+Forward chains are supported. Reverse renames (A to B to A) are unsupported because old names
+remain reserved aliases; reusing one would make stale facts ambiguous. Historical event
+payloads and free text are not rewritten.
+
+Rename changes tracker state only. Operators own the GitHub move and all configuration
+updates: connector allowlists, github_owner/App installation (including the configured
+installation ID in limit mode), poll adoption repos, fork mappings, team routes, file-declared
+workstreams/loops and runner remotes. Connector allowlists remain strict: unchanged config
+refuses a renamed stored source and supervision reports a disabled loop in health. Restart
+with updated config to resolve the new stored targets and paired publishers. A transfer does
+not move a project: App-backed pairing requires a project under the destination owner, an
+updated project allowlist and a full-params `source set` to select it, or removal of the project
+selection and loss of that integration. Only a user token authorized for both owners can retain
+the old-owner project; explicit `github_owner` grants no cross-owner permission. Off-log publisher
+state is not migrated; ref-keyed state may cause one duplicate PR-link comment per linked issue
+and repeat assignment or Project Status work once.
+
+`repo_renamed` is **forward-only**: an older binary fails replay with an unknown event type.
+Back up before a rename and upgrade all readers first. Rollback requires stopping writers and
+restoring a pre-rename backup with compatible binary/config, losing subsequent tracker events;
+GitHub and operator configuration must be reconciled separately. Follow the seven-step
+[transfer runbook](docs/operations.md#repository-transfer-or-rename).
