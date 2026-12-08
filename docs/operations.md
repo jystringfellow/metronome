@@ -1,5 +1,52 @@
 # Running Metronome as a service
 
+## Board polling and reverse proxies
+
+`GET /v1/board` and `HEAD /v1/board` share a bounded, in-memory cache of up to 64 normalized
+query variants (`archived`, `workstream`, `group`, `label`) per generation. Flow events, effective
+loop-health changes (including expired gaps), and effective review-read changes invalidate the
+generation. Duplicate/no-op review-read writes and unchanged health reports do not invalidate it.
+Any loop run changes the board's health version, including a healthy run finding no new work,
+because its reported timestamps change. A `304` happens only when no loop ran during the poll
+interval and no other tracked state changed. Concurrent misses for the same retained
+variant share one projection and JSON serialization; gzip is generated once when first requested.
+The oldest completed entry is evicted first. If all 64 entries are still building, additional variants
+are built without being retained or coalesced.
+
+Clients may send `If-None-Match` with the last strong `ETag` to receive an empty `304` when unchanged.
+GET and HEAD accept weak validators, validator lists and `*`; HEAD never sends a body. Authentication
+and query validation happen first, including unknown-workstream checks. Validators distinguish readers,
+encodings, normalized queries and service incarnations. Equally entitled readers share identical JSON;
+there is no per-reader redaction. Every flow event changes the validator even when filtered JSON is
+unchanged. Service/log replacement changes validators at the same log position, including when health
+start times or in-memory review-read notes differ.
+
+Responses use gzip when `Accept-Encoding` permits it at positive quality; absent encoding or explicit
+`gzip;q=0` uses identity (even with a positive wildcard). gzip and identity have distinct strong ETags.
+Both `200` and `304` carry `Vary: Accept-Encoding`, plus `Cookie` with browser sessions and
+`Authorization` with OIDC. OIDC deployments retain `Cache-Control: no-store`; auth-off uses `no-cache`.
+The browser sends its last successfully reconciled validator on each visible five-second poll. A `304`
+skips event reads and preserves Last updated. Its first unchanged poll clears card highlights and the
+changes-since banner; subsequent unchanged polls leave board DOM untouched, apart from clock ticks.
+A `200` reconciles events, including detecting a replaced log, before installing the new validator.
+Every successful refresh, including a `304`, still reloads open proposal details for the current reader
+through their independently authorized endpoint. A board validator covers only the board: proposal
+state or access can change separately, updating the detail view without changing Last updated.
+
+Forward request `Accept-Encoding` and `If-None-Match` unchanged through a reverse proxy, and preserve
+response `ETag`, `Vary`, `Cache-Control`, `Content-Encoding` and `304` status. Disable proxy recompression
+and representation transforms for this endpoint: changing bytes without changing the strong ETag breaks
+validation. Disable proxy response caching so every poll reaches authentication. For nginx, put
+`proxy_cache off; gzip off; gunzip off;` in the `/v1/board` location; do not clear the upstream
+`Accept-Encoding` request header, hide the response headers above, or enable filters such as `sub_filter`
+on this route. Apply equivalent route-scoped settings with other proxies.
+
+To measure the endpoint locally, run `go test -bench=BenchmarkBoard -benchmem ./internal/api`.
+The fixture contains 150 items and 450 slices. It measures cold builds, warm responses and empty
+conditional responses separately for identity and gzip, reporting time, bytes allocated and allocations
+per request. Cold measurements include resetting the cache; warm measurements prime the representation
+before timing. These are in-process handler measurements, without network or reverse-proxy overhead.
+
 ## Upgrading to read-only child tokens
 
 With a GitHub App configured, intake, manager and custom publisher children now default to read-only

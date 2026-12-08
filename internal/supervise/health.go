@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,14 +68,16 @@ type Report struct {
 }
 
 type Health struct {
-	mu          sync.Mutex
-	since       time.Time
-	now         func() time.Time
-	redact      func(string) string
-	loops       []LoopStatus
-	index       map[string]int
-	generations map[string]uint64
-	next        uint64
+	mu            sync.Mutex
+	since         time.Time
+	now           func() time.Time
+	redact        func(string) string
+	loops         []LoopStatus
+	index         map[string]int
+	generations   map[string]uint64
+	next          uint64
+	version       uint64
+	nextGapExpiry time.Time
 }
 
 func NewHealth(now func() time.Time, redact func(string) string) *Health {
@@ -97,6 +100,7 @@ func (h *Health) register(loop Loop) uint64 {
 		return id
 	}
 	h.next++
+	h.version++
 	h.generations[loop.Name] = h.next
 	h.index[loop.Name] = len(h.loops)
 	h.loops = append(h.loops, LoopStatus{
@@ -118,6 +122,8 @@ func (h *Health) Unregister(name string) {
 	copy(h.loops[i:], h.loops[i+1:])
 	h.loops[len(h.loops)-1] = LoopStatus{}
 	h.loops = h.loops[:len(h.loops)-1]
+	h.version++
+	h.refreshGapExpiry()
 	for j := i; j < len(h.loops); j++ {
 		h.index[h.loops[j].Name] = j
 	}
@@ -134,14 +140,58 @@ func (h *Health) Disable(loop Loop, reason string) {
 }
 
 func (h *Health) Snapshot() Report {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	loops := append(make([]LoopStatus, 0, len(h.loops)), h.loops...)
+	_, report := h.SnapshotWithVersion()
+	return report
+}
+
+func (h *Health) refreshGapExpiry() {
+	h.nextGapExpiry = time.Time{}
+	for _, loop := range h.loops {
+		for _, gap := range loop.Gaps {
+			if !gap.ExpiresAt.IsZero() && (h.nextGapExpiry.IsZero() || gap.ExpiresAt.Before(h.nextGapExpiry)) {
+				h.nextGapExpiry = gap.ExpiresAt
+			}
+		}
+	}
+}
+
+func (h *Health) pruneGaps() {
 	now := h.now().UTC()
-	for index := range loops {
-		loops[index].Gaps = slices.DeleteFunc(slices.Clone(loops[index].Gaps), func(gap LoopGap) bool {
+	if h.nextGapExpiry.IsZero() || now.Before(h.nextGapExpiry) {
+		return
+	}
+	removed := false
+	for index := range h.loops {
+		loop := &h.loops[index]
+		before := len(loop.Gaps)
+		loop.Gaps = slices.DeleteFunc(loop.Gaps, func(gap LoopGap) bool {
 			return !gap.ExpiresAt.IsZero() && !now.Before(gap.ExpiresAt)
 		})
+		removed = removed || len(loop.Gaps) != before
+		if len(loop.Gaps) == 0 {
+			loop.Gaps = nil
+		}
+	}
+	if removed {
+		h.version++
+	}
+	h.refreshGapExpiry()
+}
+
+func (h *Health) Version() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pruneGaps()
+	return h.version
+}
+
+func (h *Health) SnapshotWithVersion() (uint64, Report) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pruneGaps()
+	loops := append(make([]LoopStatus, 0, len(h.loops)), h.loops...)
+	for index := range loops {
+		loops[index].Gaps = slices.Clone(loops[index].Gaps)
 		if len(loops[index].Gaps) == 0 {
 			loops[index].Gaps = nil
 		}
@@ -159,7 +209,7 @@ func (h *Health) Snapshot() Report {
 			loops[index].SlackAsks = &copy
 		}
 	}
-	return Report{Since: h.since, Loops: loops}
+	return h.version, Report{Since: h.since, Loops: loops}
 }
 
 func (h *Health) Sanitize(value string) string { return h.sanitize(value) }
@@ -233,7 +283,13 @@ func (r *Reporter) update(fn func(*LoopStatus)) {
 	r.health.mu.Lock()
 	defer r.health.mu.Unlock()
 	if i, ok := r.health.index[r.name]; ok && r.health.generations[r.name] == r.generation {
+		r.health.pruneGaps()
+		before := r.health.loops[i]
 		fn(&r.health.loops[i])
+		if !reflect.DeepEqual(before, r.health.loops[i]) {
+			r.health.version++
+			r.health.refreshGapExpiry()
+		}
 	}
 }
 

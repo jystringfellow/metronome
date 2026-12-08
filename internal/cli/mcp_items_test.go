@@ -337,12 +337,16 @@ func TestMCPFinishReleaseConfirmation(t *testing.T) {
 				case "verify replaced":
 					test.conflict = true
 					test.form = func() error {
+						if _, err := engine.RaiseFlag(ctx, "releaser", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskVerify, "Verify replacement report", "pat"); err != nil {
+							return err
+						}
 						engine.View(func(state *flow.State) {
-							flag := *state.Flags[wait.FlagID]
 							state.Flags[wait.FlagID].Closed = true
-							flag.ID = "F99"
-							state.Flags[flag.ID] = &flag
-							state.Items["I1"].ReleaseSignoff = flag.ID
+							for _, flag := range state.Inbox("pat") {
+								if flag.Question == "Verify replacement report" {
+									state.Items["I1"].ReleaseSignoff = flag.ID
+								}
+							}
 						})
 						return nil
 					}
