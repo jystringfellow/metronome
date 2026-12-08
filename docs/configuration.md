@@ -874,7 +874,7 @@ The POST reservation counts no lookup failure. Pages charge at most once per nam
 (per invocation otherwise); supersession and payload changes preserve the remaining allowance.
 Retirement fences have no exemption. A marker found on the final lookup binds before exhaustion.
 Exhaustion leaves a durable `retry_exhausted` issue and may leave an invisible child open remotely.
-Definite non-hold 4xx rejections of child reads, updates or retirements are isolated as
+Definite non-hold 4xx rejections of active child reads, updates or retirements (except PATCH 409/412) are isolated as
 `child_update_failed` or `retire_failed` without further idle retries; confirmed 404 remains
 `child_missing`. An isolated non-final update retains the child ID for later retirement or item
 completion, while discarding the rejected title, State and PR payload without idle retries.
@@ -904,19 +904,46 @@ remain **Unverified**.
 
 Item-level `done`/`dropped` prunes the item's Slices, Pending, Ambiguous, issues, attributable overflow,
 parent bookkeeping and tracked ref when its terminal record is acknowledged, preserving other items.
-Completion performs a marker lookup for each uncertain POST or lookup-only retirement fence,
-even if the named-round drain was already marked complete. A found child receives final effects,
-or its dropped State and retired marker for retirement. An unseen or otherwise unresolved outcome
-leaves `completion_unresolved` evidence identifying its generation in health (or bounded issue overflow).
-This evidence survives terminal pruning and clean rounds without retaining the terminal item's active
-tracked ref. Automatic departure housekeeping therefore does not normally clear it; an operator
-can clear it by changing or removing slice_type/config, which also discards active mirroring state.
-A hold or transient lookup failure keeps completion pending until reconciliation succeeds.
-Acknowledged completion performs no more idle lookups and never retries a create.
+Completion performs one marker lookup for each uncertain POST or deferred lookup-only entry,
+including never-attempted unbound slices and lookup-only retirement fences, even if the named-round
+drain was already marked complete. A found child binds and receives final effects; retired matches
+clear tracking. A miss, marker conflict or classified non-hold terminal lookup rejection leaves
+`completion_unresolved` in `metronome_health.issues` (or bounded `omitted` overflow), never another POST.
+Expired uncertain-POST fences (`retry_exhausted`), including identity and ref/adoption/code scope
+omissions, convert to `completion_unresolved` without any ADO lookup or retry.
+
+A bound child's final GET, update PATCH or retirement PATCH that receives a classified non-hold
+terminal 4xx leaves `completion_unresolved` with the slice ID, child ID (`AB#<id>`) and HTTP status.
+A bound `marker_elsewhere` identity mismatch leaves those IDs and that fixed reason without an HTTP
+status. Health never includes raw az diagnostics. Completion stderr notes use `completion_unresolved`
+instead of the active-work `child_update_failed`/`retire_failed` codes. Confirmed 404 remains
+`child_missing` and prunes cleanly; State validation/stripping runs before terminal rejection.
+401/403/407/429 holds, 408, transient, 5xx and unclassified read/PATCH or lookup failures retain
+completion and parent ownership. Ordinary terminal diagnostics prune; unrelated evidence stays intact.
 On item done, children named in DroppedSlices keep their dropped State rather than receiving done.
-Transient, 5xx and unclassified terminal read/PATCH failures keep completion unacknowledged and parent
-ownership retained. Only definite non-hold 4xx final-update rejections may be isolated and pruned.
-Ordinary terminal diagnostics are removed; unrelated items' diagnostics and overflow remain intact.
+Acknowledged completion makes no later child lookup or retry and retains no active tracked ref.
+
+PATCH 409/412 conflicts (including named Conflict and Precondition Failed diagnostics) skip invalid-State
+handling: re-read the child, recheck project/type/parent identity, recompute effects against its fresh
+revision, and retry once in the same round. Already-satisfied effects need no PATCH. A repeated conflict
+keeps work queued and completion/parent ownership held for a later round. Fresh reads use the same
+missing-child, hold, transient and terminal rejection handling as initial reads. State already stripped
+as invalid stays stripped during the retry. Other terminal 4xx do not retry; preflight 409/412
+classification remains `create_config`.
+Parent-item PATCH 409/412 conflicts also skip invalid-State stripping, but fail the current round
+for replay with a fresh read on the next invocation; they do not retry within the round.
+
+Completion warnings survive pruning and clean rounds, then expire after 20 distinct **active**
+`ado publish` rounds. `METRONOME_PUBLISH_ROUND` deduplicates pages; without it each invocation counts.
+Creation, conversion and merging rounds do not count; merged scopes restart at age zero. Visible issues,
+omitted identities/scopes and `unresolved_overflow` (completion evidence that lost attribution) age
+consistently. Expiry subtracts only their own counts from `issues_overflow`, clamped at zero, and an empty
+mirror envelope clears. Scope-cap/budget drops and evictions preserve their full unresolved counts.
+Legacy counter-only overflow from other saturation remains conservatively counted and never expires.
+Expiry deletes warning evidence without a durable trace and can happen quickly in a busy loop.
+Warnings alone keep HasPending false and TrackedRefs empty: idle ticks do not invoke the publisher,
+so warnings persist indefinitely while idle. Changing/removing slice_type/config also clears warnings
+and destructively discards active mirroring; automatic departure housekeeping normally leaves warnings.
 
 A successful lookup or terminal outcome clears resolved read/PATCH holds. A rejected create's
 credential/permission/rate-limit diagnostic persists through marker binding, child updates and clean

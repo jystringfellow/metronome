@@ -470,6 +470,7 @@ type reviewEntry struct {
 	gap     bool
 	latest  time.Time
 	top     bool
+	covered bool
 }
 
 func startedByRequiredAI(thread Thread, logins []string) bool {
@@ -492,6 +493,12 @@ func startedByRequiredAI(thread Thread, logins []string) bool {
 
 func rankReviewEntries(entries []reviewEntry) {
 	slices.SortStableFunc(entries, func(left, right reviewEntry) int {
+		if left.covered != right.covered {
+			if left.covered {
+				return -1
+			}
+			return 1
+		}
 		if left.top != right.top {
 			if left.top {
 				return -1
@@ -543,10 +550,7 @@ func reviewNotes(omitted int, notes []string) []string {
 	return append([]string{fmt.Sprintf("%d additional review comments omitted", omitted)}, notes...)
 }
 
-func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, []SkippedCommand, error) {
-	if activity == nil || activity.Truncated || snap.ReviewsIncomplete {
-		return nil, []string{"incomplete GitHub review activity; no review trigger recorded"}, nil, nil
-	}
+func reviewTriggerFloor(sl flow.Slice) (time.Time, time.Time, string) {
 	anchor := sl.PR.HeadSeenAt
 	if sl.ReworkAt.After(anchor) {
 		anchor = sl.ReworkAt
@@ -561,6 +565,18 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			floor, cutoff = submitFloor, "submit"
 		}
 	}
+	return anchor, floor, cutoff
+}
+
+func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, []SkippedCommand, error) {
+	return reviewTrigger(sl, settings, activity, snap, now, canWrite, "")
+}
+
+func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error), owner string) (*Action, []string, []SkippedCommand, error) {
+	if activity == nil || activity.Truncated || snap.ReviewsIncomplete {
+		return nil, []string{"incomplete GitHub review activity; no review trigger recorded"}, nil, nil
+	}
+	anchor, floor, cutoff := reviewTriggerFloor(sl)
 	var skipped []SkippedCommand
 	var newest, command Comment
 	var count int
@@ -576,12 +592,12 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			if cmd.Kind != "thread" {
 				owned[cmd.EntryID] = true
 			}
-		} else if latest.CommandID == "" || flow.CompareReviewCommands(cmd, latest) > 0 {
+		} else if !slices.Contains(sl.ReviewHandled, cmd.CommandID) && !reviewAlreadyActedOn(sl, cmd.CommandID) && (latest.CommandID == "" || flow.CompareReviewCommands(cmd, latest) > 0) {
 			latest = cmd
 		}
 	}
 	consider := func(comment Comment, kind string, matched, quiet bool) bool {
-		if matched && !owned[comment.ID] && comment.CreatedAt.After(sl.ReworkAt) && !slices.Contains(sl.ReviewHandled, comment.ID) {
+		if matched && !owned[comment.ID] && (sl.CommandTracking == nil || !slices.Contains(sl.CommandTracking.Seen, comment.ID)) && comment.CreatedAt.After(sl.ReworkAt) && !slices.Contains(sl.ReviewHandled, comment.ID) && !reviewAlreadyActedOn(sl, comment.ID) {
 			if !comment.CreatedAt.After(floor) {
 				if !recorded[comment.ID] {
 					skipped = append(skipped, SkippedCommand{SliceID: sl.ID, Kind: kind, ID: comment.ID, URL: comment.URL, Author: comment.Author.Login, CreatedAt: comment.CreatedAt, Cutoff: cutoff, CutoffAt: floor})
@@ -603,6 +619,23 @@ func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 	})
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	commandAt, err := latestTopLevelFixCommand(settings, sl, snap, activity, canWrite)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if !commandAt.IsZero() {
+		covered := map[string]bool{}
+		for _, thread := range activity.Threads {
+			opener, err := unansweredOpener(thread, settings, sl, owner, snap, activity, canWrite)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			covered[thread.ID] = opener != nil && threadCovered(thread, commandAt)
+		}
+		for i := range entries {
+			entries[i].covered = entries[i].comment.Kind == "thread" && covered[entries[i].comment.ID]
+		}
 	}
 	rankReviewEntries(entries)
 	var notes []string
@@ -694,7 +727,14 @@ func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity 
 		var entry flow.ReviewComment
 		var texts []string
 		var latestActivity time.Time
-		for _, comment := range thread.Comments {
+		comments := slices.Clone(thread.Comments)
+		slices.SortFunc(comments, func(a, b Comment) int {
+			if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+				return c
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+		for _, comment := range comments {
 			if excluded(comment) {
 				continue
 			}

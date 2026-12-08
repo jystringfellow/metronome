@@ -220,43 +220,162 @@ esac
 
 func TestRepoRenameMaintenanceFileLoops(t *testing.T) {
 	dir := t.TempDir()
-	ws := map[string]any{
-		"name": "default", "owners": []string{"operator"},
-		"intake":  map[string]any{"every": "1h", "command": []string{"printf", "%s", `{"items":[{"ref":"acme/app#1","title":"Work","owner":"operator"}]}`}},
-		"publish": []any{map[string]any{"name": "issues", "every": "1h", "command": []string{"sh", "-c", "cat >/dev/null"}}},
+	path := func(name string) string { return filepath.Join(dir, name) }
+	read := func(name string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
 	}
-	data := map[string]any{"version": 1, "actor": "operator", "operators": []string{"operator"}, "workstreams": []any{ws}, "github_poll": map[string]any{"every": "1h"}}
-	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
-	client, _, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+	ws := map[string]any{"name": "default", "owners": []string{"operator"}}
+	configure := func(repo, phase string) {
+		ws["intake"] = map[string]any{"every": "20ms", "command": []string{"printf", "%s", `{"items":[{"ref":"` + repo + `#1","title":"Work","owner":"operator"}]}`}}
+		ws["manager"] = map[string]any{"every": "20ms", "command": []string{"sh", "-ec", `cat >/dev/null; echo run >> "$1"; printf '%s' '{"summary":"ok"}'`, "sh", path(phase + "-manager")}}
+		script := `cat >> "$1"; printf '%s' '{"phase":"before"}' > "$METRONOME_PUBLISHER_STATE"`
+		if phase == "restored" {
+			script = `if [ ! -f "$2" ]; then
+    cp "$METRONOME_PUBLISHER_STATE" "$2.tmp"
+    mv "$2.tmp" "$2"
+   fi
+   cat >> "$1"
+   printf '%s' '{"phase":"restored"}' > "$METRONOME_PUBLISHER_STATE"`
+		}
+		ws["publish"] = []any{map[string]any{"name": "issues", "every": "20ms", "command": []string{"sh", "-ec", script, "sh", path(phase + "-publish"), path("entry-state")}}}
+	}
+	configure("acme/app", "before")
+	data := map[string]any{"version": 1, "actor": "operator", "operators": []string{"operator"}, "workstreams": []any{ws}, "github_poll": map[string]any{"every": "20ms"}}
+	db, config := path("test.db"), path("config.json")
+	client, log, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
 	client.Actor = "operator"
-	waitFor(t, func() bool {
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(log.String())
+		}
+	})
+	board := func() api.Board {
+		t.Helper()
 		var b api.Board
 		if err := client.Get(t.Context(), "/v1/board", &b); err != nil {
 			t.Fatal(err)
 		}
-		if len(b.Loops) != 3 || len(b.Items) != 1 {
+		return b
+	}
+	healthy := func() bool {
+		b := board()
+		if len(b.Loops) != 4 || len(b.Items) != 1 {
 			return false
 		}
+		kinds := map[string]bool{}
 		for _, loop := range b.Loops {
-			if loop.State != "healthy" {
+			if loop.State != "healthy" || loop.LastSuccessAt.IsZero() {
 				return false
 			}
+			kinds[loop.Kind] = true
 		}
-		return true
+		return kinds["intake"] && kinds["publish"] && kinds["manager"] && kinds["github_poll"]
+	}
+	batch := func() api.PublishBatch {
+		t.Helper()
+		var b api.PublishBatch
+		if err := client.Get(t.Context(), "/v1/workstreams/default/publishers/issues/batch", &b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	waitFor(t, healthy)
+	if err := client.Post(t.Context(), "/v1/plan/start", "", api.PlanStartRequest{Workstream: "default", ItemID: "I1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		b := batch()
+		return b.Cursor > 0 && len(b.Transitions) == 0 && string(b.State) == `{"phase":"before"}`
 	})
+	before := batch()
 	stop()
-	delete(ws, "intake")
-	delete(ws, "publish")
+	cursorBefore, stateBefore := before.Cursor, bytes.Clone(before.State)
+	priorPublish, priorManager := read("before-publish"), read("before-manager")
+	var first flow.Transition
+	if err := json.Unmarshal(bytes.TrimSpace(priorPublish), &first); err != nil || first.ItemID != "I1" || first.Ref != "acme/app#1" || first.Transition != "planning" || first.Seq != cursorBefore {
+		t.Fatalf("pre-maintenance transition: %s: %v", priorPublish, err)
+	}
+	for _, key := range []string{"intake", "publish", "manager"} {
+		delete(ws, key)
+	}
 	delete(data, "github_poll")
-	client, _, stop = startStoredLoopService(t, db, config, data, cli.Deps{})
+	client, log, stop = startStoredLoopService(t, db, config, data, cli.Deps{})
 	client.Actor = "operator"
 	waitServeReady(t, client)
-	var b api.Board
-	if err := client.Get(t.Context(), "/v1/board", &b); err != nil || len(b.Loops) != 0 {
-		t.Fatal(b.Loops, err)
+	unchanged := func() {
+		t.Helper()
+		b := batch()
+		if b.Cursor != cursorBefore || !bytes.Equal(b.State, stateBefore) || len(b.Transitions) != 0 {
+			t.Fatalf("maintenance changed cursor/state: before=%d %s after=%+v", cursorBefore, stateBefore, b)
+		}
+		if b := board(); len(b.Loops) != 0 {
+			t.Fatal("maintenance loops", b.Loops)
+		}
 	}
+	unchanged()
 	if err := client.Post(t.Context(), "/v1/repos/rename", "transfer", api.RepoRenameRequest{From: "acme/app", To: "beta/newapp"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	unchanged()
+	if b := board(); len(b.Items) != 1 || b.Items[0].ID != "I1" || b.Items[0].Ref != "beta/newapp#1" {
+		t.Fatal(b.Items)
+	}
 	stop()
+	if !bytes.Equal(read("before-publish"), priorPublish) || !bytes.Equal(read("before-manager"), priorManager) {
+		t.Fatal("file commands ran in maintenance")
+	}
+	configure("beta/newapp", "restored")
+	data["github_poll"] = map[string]any{"every": "20ms"}
+	client, log, stop = startStoredLoopService(t, db, config, data, cli.Deps{})
+	client.Actor = "operator"
+	waitFor(t, healthy)
+	// A file publisher runs its command only when a lifecycle transition is pending.
+	if err := client.Post(t.Context(), "/v1/items/I1/plan/drop", "", struct{}{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		b := batch()
+		return b.Cursor > cursorBefore && len(b.Transitions) == 0 && string(b.State) == `{"phase":"restored"}`
+	})
+	if !bytes.Equal(read("entry-state"), stateBefore) {
+		t.Fatalf("restored publisher entry state = %s, want %s", read("entry-state"), stateBefore)
+	}
+	if len(read("restored-manager")) == 0 {
+		t.Fatal("restored manager did not run")
+	}
+	if b := board(); len(b.Items) != 1 || b.Items[0].ID != "I1" || b.Items[0].Ref != "beta/newapp#1" {
+		t.Fatal(b.Items)
+	}
+	var events []flow.Event
+	if err := client.Get(t.Context(), "/v1/events", &events); err != nil {
+		t.Fatal(err)
+	}
+	added := 0
+	for _, ev := range events {
+		if ev.Type == flow.EvItemAdded {
+			added++
+		}
+	}
+	if added != 1 {
+		t.Fatalf("item_added count = %d: %+v", added, events)
+	}
+	stop()
+	lines := bytes.Split(bytes.TrimSpace(read("restored-publish")), []byte("\n"))
+	for _, line := range lines {
+		var tr flow.Transition
+		if err := json.Unmarshal(line, &tr); err != nil {
+			t.Fatal(err)
+		}
+		if tr.ItemID != "I1" || tr.Ref != "beta/newapp#1" || tr.Seq <= cursorBefore || tr.Transition != "dropped" {
+			t.Fatalf("replayed or incorrect restored transition: %+v", tr)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("restored transitions = %q", lines)
+	}
 }

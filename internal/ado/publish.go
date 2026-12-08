@@ -373,7 +373,7 @@ func (az AZ) patch(ctx context.Context, options PublishOptions, item WorkItem, o
 	ops = append([]patchOp{{"test", "/rev", item.Rev}}, ops...)
 	data, err := az.invoke(ctx, options.Org, options.Project, "workitems", []string{"id=" + strconv.Itoa(item.ID)}, nil, "PATCH", "application/json-patch+json", ops)
 	if err != nil {
-		return item, fmt.Errorf("%s: az could not update the work item (it may have changed since it was read, or the state may not be valid for its type); the round will be retried: %w", ref(item.ID), err)
+		return item, fmt.Errorf("%s: az could not update the work item (it may have changed since it was read, or the state may not be valid for its type): %w", ref(item.ID), err)
 	}
 	var raw rawWorkItem
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -518,19 +518,19 @@ func (az AZ) publishRecord(ctx context.Context, options PublishOptions, types wo
 		updated, err := az.patch(ctx, options, item, ops, addedLink)
 		if err != nil {
 			if roundHoldCode(err) != "" {
-				return item, entry, err
+				return item, entry, fmt.Errorf("the round will be retried: %w", err)
 			}
 			var exit *azExitError
-			if stateOp < 0 || item.Type == "" || ctx.Err() != nil || !errors.As(err, &exit) ||
+			if conflictStatus(err) || stateOp < 0 || item.Type == "" || ctx.Err() != nil || !errors.As(err, &exit) ||
 				!az.invalidState(ctx, options, types, item, target, len(ops) == 1) || ctx.Err() != nil {
-				return item, entry, err
+				return item, entry, fmt.Errorf("the round will be retried: %w", err)
 			}
 			ops = slices.Delete(ops, stateOp, stateOp+1)
 			messages = slices.Delete(messages, stateMessage, stateMessage+1)
 			if len(ops) > 0 {
 				updated, err = az.patch(ctx, options, item, ops, addedLink)
 				if err != nil {
-					return item, entry, err
+					return item, entry, fmt.Errorf("the round will be retried: %w", err)
 				}
 			}
 			entry.State, entry.Baseline = stateBefore, baselineBefore
