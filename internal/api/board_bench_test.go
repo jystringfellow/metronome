@@ -46,13 +46,16 @@ func BenchmarkBoard(b *testing.B) {
 	})
 	for _, mode := range []string{"miss", "hit-identity", "hit-gzip", "304"} {
 		b.Run(mode, func(b *testing.B) {
-			server := &server{eng: eng, reviewReads: newReviewReadStore(), boardCache: newBoardCache()}
+			handler := Handler(eng)
 			request := httptest.NewRequest(http.MethodGet, "/v1/board", nil)
 			if mode == "hit-gzip" {
 				request.Header.Set("Accept-Encoding", "gzip")
 			}
 			response := httptest.NewRecorder()
-			server.board(response, request)
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK || response.Body.Len() == 0 || (mode == "hit-gzip" && response.Header().Get("Content-Encoding") != "gzip") {
+				b.Fatalf("priming response: %d %v", response.Code, response.Header())
+			}
 			if mode == "304" {
 				request.Header.Set("If-None-Match", response.Header().Get("ETag"))
 			}
@@ -60,9 +63,9 @@ func BenchmarkBoard(b *testing.B) {
 			b.ResetTimer()
 			for range b.N {
 				if mode == "miss" {
-					server.boardCache = newBoardCache()
+					ResetBoardCache(handler)
 				}
-				server.board(httptest.NewRecorder(), request)
+				handler.ServeHTTP(httptest.NewRecorder(), request)
 			}
 		})
 	}

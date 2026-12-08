@@ -643,8 +643,12 @@ func TestBoardPagePlanGatePR(t *testing.T) {
 					handler.ServeHTTP(w, r)
 					return
 				}
+				// This fixture edits JSON, so request a complete identity response.
+				request := r.Clone(r.Context())
+				request.Header.Set("Accept-Encoding", "identity")
+				request.Header.Del("If-None-Match")
 				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, r)
+				handler.ServeHTTP(response, request)
 				var board api.Board
 				if err := json.Unmarshal(response.Body.Bytes(), &board); err != nil {
 					t.Error(err)

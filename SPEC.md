@@ -1386,14 +1386,26 @@ confirms the displayed proposal revision and predicted tier; tier overrides stay
 and revocation pause polling until the person signs in again, without requiring a page reload.
 
 The board endpoint caches up to 64 normalized query variants per flow, loop-health and review-read
-generation, coalescing concurrent misses. Conditional GET and HEAD use strong ETags scoped to the
+generation, coalescing concurrent misses for retained entries. It evicts the oldest completed entry;
+when all 64 slots are in flight, additional variants build without retention/coalescing. Events always
+advance validators, including when filtered bytes are unchanged. Only effective health/review-read
+changes invalidate; gap expiry is pruned lazily on reads. Each build captures its exact flow sequence,
+tip event identity, health and review-read versions; older or incomparable builds cannot roll back the
+cache generation. Conditional GET and HEAD use strong ETags scoped to the
 service incarnation, reader, query and encoding; eligible readers share the same JSON. gzip is served
-when accepted. Matching `If-None-Match` yields an empty 304 after authentication and query validation.
+when accepted at positive quality (`gzip;q=0` overrides wildcard permission); encoding-specific tags
+include a payload digest. A new service incarnation changes validators even at the same log position
+with different health start times, notes or a restored log. Matching `If-None-Match` (weak comparison,
+lists or wildcard) yields an empty 304 after authentication and query validation, including unknown
+workstream checks. HEAD sends the selected representation headers without a body.
 Responses vary by Accept-Encoding, Cookie when browser sessions are enabled, and Authorization when
 OIDC is enabled. Authenticated deployments retain no-store; otherwise the board uses no-cache.
 The visible browser board polls every five seconds with its last successfully reconciled ETag. A 304
 skips event reads and preserves the board and its update timestamp; the first unchanged poll clears
-any change highlights, and subsequent unchanged polls do not redraw the board.
+any change highlights and the changes-since banner without changing Last updated, and subsequent
+unchanged polls do not redraw the board. Independent clock ticks continue. The browser retains
+`cache: no-store`, clears validators on sign-in/resume, and installs a new validator only after both
+board and event reconciliation succeed. A 200 after service/log replacement reconciles event history.
 
 The CLI and MCP inbox queries treat the owner as one literal path segment, including actor IDs that contain `/`.
 

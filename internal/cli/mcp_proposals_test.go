@@ -72,7 +72,11 @@ func newVerifiedMCP(t *testing.T) *verifiedMCP {
 		}
 		if override := fixture.board.Load(); r.URL.Path == "/v1/board" && override != nil {
 			response := httptest.NewRecorder()
-			service.ServeHTTP(response, r)
+			// This fixture edits decoded board JSON before forwarding it. Request
+			// identity rather than interpreting the service's gzip bytes as JSON.
+			request := r.Clone(r.Context())
+			request.Header.Set("Accept-Encoding", "identity")
+			service.ServeHTTP(response, request)
 			if response.Code == http.StatusOK {
 				var board api.Board
 				if err := json.Unmarshal(response.Body.Bytes(), &board); err != nil {

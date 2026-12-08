@@ -145,6 +145,13 @@ type monkeyInjection struct {
 	claimed, delivered bool
 }
 
+func (entry *monkeyInjection) matchesStatus(status int) bool {
+	// A delayed board refresh can validate its cached snapshot instead of
+	// downloading it again. Failure injections still require their exact status.
+	return status == entry.status || (entry.route == monkeyBoardRoute &&
+		entry.status == http.StatusOK && entry.delay > 0 && status == http.StatusNotModified)
+}
+
 type monkeyHold struct {
 	started chan string
 	release chan struct{}
@@ -482,7 +489,7 @@ func (oracle *monkeyOracle) judge(server *monkeyServer) monkeyVerdict {
 			continue
 		}
 		verdict.judged[request.ticket] = request
-		if entry := injected[request.ticket]; entry != nil && !observed[entry.ticket] && !request.failed && entry.route == request.route && entry.status == request.status {
+		if entry := injected[request.ticket]; entry != nil && !observed[entry.ticket] && !request.failed && entry.route == request.route && entry.matchesStatus(request.status) {
 			observed[entry.ticket] = true
 			if request.status >= 400 {
 				verdict.exempt[request.id] = request
@@ -1011,7 +1018,7 @@ func (run *monkeyRun) waitInjection(arm *monkeyInjection) error {
 	return run.drainUntil(run.until, func() bool {
 		entry := run.server.evidence(arm)
 		return entry.delivered && slices.ContainsFunc(run.oracle.order, func(request *monkeyRequest) bool {
-			return request.ticket == entry.ticket && request.terminal && !request.failed && request.status == entry.status && request.route == entry.route
+			return request.ticket == entry.ticket && request.terminal && !request.failed && entry.matchesStatus(request.status) && request.route == entry.route
 		})
 	})
 }

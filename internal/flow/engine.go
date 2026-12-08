@@ -165,6 +165,8 @@ func (e *Engine) View(fn func(s *State)) {
 	fn(e.state)
 }
 
+// ViewSeq captures the projection, log position and tip identity under the same lock.
+// Like View, its callback must not retain mutable state or call back into the engine.
 func (e *Engine) ViewSeq(fn func(seq int64, lastEventID string, s *State)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

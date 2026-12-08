@@ -60,7 +60,7 @@ func TestBoardPageConditionalPoll(t *testing.T) {
 	svc := api.NewService()
 	svc.Ready(eng, storage)
 	page := openBoardBrowser(t, svc)
-	page.navigate("/")
+	page.navigate("/?workstream=default")
 	page.waitFor(`document.querySelector('[data-id="I1"]') && document.querySelector('#updated')?.textContent.includes('Last updated')`)
 	page.eval(`(() => {
 		window.pollReads = [];
@@ -76,27 +76,48 @@ func TestBoardPageConditionalPoll(t *testing.T) {
 		Date.prototype.toLocaleTimeString = function() { return 'clock-' + (++calls); };
 		window.savedCard = document.querySelector('[data-id="I1"]').closest('article');
 		window.savedUpdated = document.querySelector('#updated').textContent;
+		window.pollMutations = [];
+		window.pollObserver = new MutationObserver(records => {
+			window.pollMutations.push(...records.filter(record => {
+				const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+				return !element?.closest('time, .lease-countdown');
+			}).map(record => ({type: record.type, text: record.target.textContent})));
+		});
+		window.pollObserver.observe(document.querySelector('#lanes'), {subtree:true, childList:true, characterData:true, attributes:true});
+		window.pollObserver.observe(document.querySelector('#updated'), {subtree:true, childList:true, characterData:true, attributes:true});
 		return true;
 	})()`)
-	unchanged := func() {
-		page.eval(`window.pollReads = []; true`)
-		boardRefresh(page)
+	unchanged := func(clearing bool) {
+		page.eval(`window.pollReads = []; window.pollMutations = []; true`)
+		// Wait for the real five-second poll; do not trigger a visibility refresh.
 		page.waitFor(`window.pollReads.some(r => r.url === '/v1/board' && r.status === 304 && r.tag && r.body === '')`)
 		page.check(`!window.pollReads.some(r => r.url.startsWith('/v1/events')) && document.querySelector('#updated').textContent === window.savedUpdated && document.querySelector('[data-id="I1"]').closest('article') === window.savedCard`)
+		if !clearing {
+			page.check(`window.pollMutations.length === 0`)
+		}
 	}
-	unchanged()
+	unchanged(false)
 	ok(eng.SetOwner(t.Context(), "pat", "", "I1", "lee"))
 	page.eval(`window.pollReads = []; true`)
 	boardRefresh(page)
 	page.waitFor(`window.pollReads.some(r => r.url === '/v1/board' && r.status === 200) && document.querySelector('[data-id="I1"]').closest('article').classList.contains('changed') && [...document.querySelectorAll('[role="status"]')].some(n => n.textContent.includes('changes since'))`)
 	page.eval(`window.savedUpdated = document.querySelector('#updated').textContent; window.savedCard = document.querySelector('[data-id="I1"]').closest('article'); true`)
-	unchanged()
+	unchanged(true)
 	page.waitFor(`!document.querySelector('[data-id="I1"]').closest('article').classList.contains('changed') && ![...document.querySelectorAll('[role="status"]')].some(n => n.textContent.includes('changes since'))`)
-	unchanged()
-	svc.Ready(eng, storage)
+	unchanged(false)
+	replacement, replacementStorage := boardEngine(t)
+	ok(replacement.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Replacement work", Owner: "pat"}}))
+	ok(replacement.SetOwner(t.Context(), "pat", "", "I1", "sam"))
+	if replacement.LastSeq() != eng.LastSeq() {
+		t.Fatal("replacement log must have the same position")
+	}
+	svc.Ready(replacement, replacementStorage)
 	page.eval(`window.pollReads = []; true`)
 	boardRefresh(page)
-	page.waitFor(`window.pollReads.some(r => r.url === '/v1/board' && r.status === 200) && window.pollReads.some(r => r.url.startsWith('/v1/events') && r.status === 200)`)
+	page.waitFor(`window.pollReads.some(r => r.url === '/v1/board' && r.status === 200) && window.pollReads.some(r => r.url.startsWith('/v1/events') && r.status === 200) && document.querySelector('[data-id="I1"]').textContent.includes('Replacement work')`)
+	page.eval(`document.querySelector('[data-key="events:toggle"]').click(); true`)
+	page.waitFor(`document.querySelector('#events-list')?.textContent.includes('from pat to sam')`)
+	page.check(`!document.querySelector('#events-list').textContent.includes('from pat to lee') && document.querySelector('#events-list').textContent.includes('Replacement work')`)
 }
 
 func boardClickAt(page *boardBrowser, x, y int) {

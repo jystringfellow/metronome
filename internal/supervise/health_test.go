@@ -247,3 +247,45 @@ func TestSnapshotGapAndUnroutableIsolation(t *testing.T) {
 		t.Fatalf("expiry affected durable preview: %s, %v", data, err)
 	}
 }
+
+func TestHealthGapVersionsAndSnapshotIsolation(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	health := NewHealth(func() time.Time { return now }, nil)
+	first := &Reporter{health: health, name: "first", generation: health.register(Loop{Name: "first"})}
+	second := &Reporter{health: health, name: "second", generation: health.register(Loop{Name: "second"})}
+	first.SetGaps([]LoopGap{{Target: "earliest", ExpiresAt: now.Add(time.Second)}})
+	gaps := []LoopGap{{Target: "permanent"}, {Target: "later", ExpiresAt: now.Add(2 * time.Second)}}
+	second.SetGaps(gaps)
+	version := health.Version()
+	second.SetGaps(gaps)
+	if health.Version() != version {
+		t.Fatal("identical gap report invalidated")
+	}
+	_, snapshot := health.SnapshotWithVersion()
+	snapshot.Loops[1].Gaps[0].Target = "mutated snapshot"
+	if health.Snapshot().Loops[1].Gaps[0].Target == "mutated snapshot" {
+		t.Fatal("snapshot aliases gaps")
+	}
+	health.Unregister("first")
+	version++
+	now = now.Add(time.Second)
+	if health.Version() != version {
+		t.Fatal("removed loop's gap deadline invalidated")
+	}
+	first.SetGaps(gaps)
+	if health.Version() != version {
+		t.Fatal("stale reporter invalidated")
+	}
+	now = now.Add(time.Second)
+	if health.Version() != version+1 {
+		t.Fatal("Version did not prune at the exact deadline")
+	}
+	version, snapshot = health.SnapshotWithVersion()
+	if len(snapshot.Loops[0].Gaps) != 1 || snapshot.Loops[0].Gaps[0].Target != "permanent" {
+		t.Fatal("non-expiring gap lost", snapshot)
+	}
+	now = now.Add(time.Hour)
+	if health.Version() != version {
+		t.Fatal("repeated reads invalidated permanent gap")
+	}
+}

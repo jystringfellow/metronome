@@ -23,6 +23,9 @@ func TestBoardCacheHTTPVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Excluded", Owner: "pat"}}); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	health := supervise.NewHealth(func() time.Time { return now }, nil)
 	reads := newReviewReadStore()
@@ -55,19 +58,19 @@ func TestBoardCacheHTTPVersions(t *testing.T) {
 	tag := initial.Header().Get("ETag")
 	for range 32 {
 		group.Go(func() {
-			if get(tag).Code != 304 {
+			if res := get(tag); res.Code != 304 || res.Body.Len() != 0 {
 				t.Error("warm request failed")
 			}
 		})
 	}
 	group.Wait()
 	count(1)
-	if _, err := eng.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Excluded", Owner: "pat"}}); err != nil {
+	if _, err := eng.SetOwner(t.Context(), "pat", "", "I1", "lee"); err != nil {
 		t.Fatal(err)
 	}
 	changed := get(tag)
 	count(2)
-	if changed.Code != 200 || changed.Header().Get("ETag") == tag {
+	if changed.Code != 200 || changed.Header().Get("ETag") == tag || !bytes.Equal(initial.Body.Bytes(), changed.Body.Bytes()) {
 		t.Fatal("event did not invalidate")
 	}
 	// Registration and gaps change the loop-health representation without a log event.
@@ -85,16 +88,29 @@ func TestBoardCacheHTTPVersions(t *testing.T) {
 	if changed.Code != 200 {
 		t.Fatal("gap expiry did not invalidate")
 	}
+	// Repeated registration and unknown removals leave the observable report alone.
+	health.Register([]supervise.Loop{loop})
+	health.Unregister("unknown")
+	if get(changed.Header().Get("ETag")).Code != 304 {
+		t.Fatal("no-op health writes invalidated")
+	}
+	count(4)
+	health.Unregister(loop.Name)
+	changed = get(changed.Header().Get("ETag"))
+	if changed.Code != 200 {
+		t.Fatal("loop removal did not invalidate")
+	}
+	count(5)
 	gen := reviewReadGen{repo: "acme/app", number: 1, headSHA: "head", headSeenAt: now}
 	req := ReviewReadRequest{SliceID: "I1.1", Parts: []ReviewReadPart{{Part: "snapshot.reviews", Reason: "partial", ObservedAt: now}}}
 	reads.apply(req, gen)
 	changed = get(changed.Header().Get("ETag"))
-	count(5)
+	count(6)
 	reads.apply(req, gen)
 	if get(changed.Header().Get("ETag")).Code != 304 {
 		t.Fatal("duplicate invalidated")
 	}
-	count(5)
+	count(6)
 }
 
 func TestBoardCacheCoalesces(t *testing.T) {
@@ -233,5 +249,181 @@ func TestBoardConditionalHTTP(t *testing.T) {
 	handler = Handler(eng)
 	if response := get(http.MethodGet, "", tag); response.Code != 200 || response.Header().Get("ETag") == tag {
 		t.Fatal("validator survived service replacement")
+	}
+}
+
+// All slots can be flights: an overflow query must run without evicting or
+// waiting on an unrelated flight, and must not leave FIFO bookkeeping behind.
+func TestBoardCacheInFlightCapacity(t *testing.T) {
+	cache := newBoardCache()
+	version := boardVersion{seq: 1}
+	started := make(chan struct{}, boardCacheLimit)
+	release := make(chan struct{})
+	var workers sync.WaitGroup
+	for index := range boardCacheLimit {
+		workers.Go(func() {
+			_, err := cache.get(boardQueryKey{label: fmt.Sprint(index)}, version, func() (*boardEntry, error) {
+				started <- struct{}{}
+				<-release
+				return encodeBoard(version, "tip", Board{})
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	for range boardCacheLimit {
+		<-started
+	}
+	query := boardQueryKey{label: "overflow"}
+	var builds int
+	for range 2 {
+		if _, err := cache.get(query, version, func() (*boardEntry, error) {
+			builds++
+			return encodeBoard(version, "tip", Board{})
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+	cache.mu.Lock()
+	bounded := len(cache.entries) == boardCacheLimit && cache.entries[query] == nil && len(cache.completed) == 0
+	cache.mu.Unlock()
+	close(release)
+	workers.Wait()
+	if !bounded || builds != 2 || len(cache.completed) != boardCacheLimit {
+		t.Fatal("overflow was retained or a running flight was evicted")
+	}
+	oldest := cache.completed[0]
+	if _, err := cache.get(query, version, func() (*boardEntry, error) { return encodeBoard(version, "tip", Board{}) }); err != nil {
+		t.Fatal(err)
+	}
+	if cache.entries[oldest] != nil || len(cache.entries) != boardCacheLimit || len(cache.completed) != boardCacheLimit {
+		t.Fatal("completed FIFO eviction failed")
+	}
+}
+
+func TestBoardCacheFailedAndMismatchedBuilds(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		t.Run(fmt.Sprint(mismatch), func(t *testing.T) {
+			cache := newBoardCache()
+			query := boardQueryKey{}
+			version := boardVersion{seq: 1}
+			_, err := cache.get(query, version, func() (*boardEntry, error) {
+				if mismatch {
+					return encodeBoard(boardVersion{seq: 2}, "new tip", Board{})
+				}
+				return nil, io.ErrUnexpectedEOF
+			})
+			if (!mismatch && err != io.ErrUnexpectedEOF) || len(cache.entries) != 0 || len(cache.completed) != 0 {
+				t.Fatal("failed/mismatched entry retained", err)
+			}
+			entry, err := cache.get(query, version, func() (*boardEntry, error) { return encodeBoard(version, "tip", Board{}) })
+			if err != nil || cache.entries[query].entry != entry || len(cache.completed) != 1 {
+				t.Fatal("retry did not populate cache", err)
+			}
+		})
+	}
+}
+
+func TestBoardEncodingNegotiation(t *testing.T) {
+	for _, test := range []struct {
+		header string
+		gzip   bool
+	}{
+		{"", false}, {"br", false}, {"gzip", true}, {"GZip ; Q = 0.2", true},
+		{"gzip;q=0", false}, {"gzip;q=0, *;q=1", false}, {"*;q=.5", true},
+		{"gzip;q=bogus", false}, {"gzip;q=-1", false}, {"gzip;q=2", false},
+		{"gzip;q=NaN", false}, {"br, gzip;q=0.001", true}, {"*;q=0", false},
+	} {
+		t.Run(test.header, func(t *testing.T) {
+			if acceptsGzip(test.header) != test.gzip {
+				t.Fatalf("Accept-Encoding %q: want gzip %v", test.header, test.gzip)
+			}
+		})
+	}
+}
+
+func TestBoardConditionalHeaders(t *testing.T) {
+	eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(eng)
+	request := func(method string, encodings, validators []string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/v1/board", nil)
+		for _, value := range encodings {
+			req.Header.Add("Accept-Encoding", value)
+		}
+		for _, value := range validators {
+			req.Header.Add("If-None-Match", value)
+		}
+		res := httptest.NewRecorder()
+		res.Header().Add("Vary", "Origin, accept-encoding")
+		res.Header().Add("Vary", "Origin")
+		h.ServeHTTP(res, req)
+		return res
+	}
+	identity := request("GET", nil, nil)
+	gzip := request("GET", []string{"br", "GZip; q=0.5"}, nil)
+	if gzip.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatal("multiline encoding was ignored")
+	}
+	for _, tag := range []string{identity.Header().Get("ETag"), gzip.Header().Get("ETag")} {
+		if len(tag) != 66 || tag[0] != '"' || tag[len(tag)-1] != '"' {
+			t.Fatal("not a quoted strong SHA-256 validator", tag)
+		}
+	}
+	for _, method := range []string{"GET", "HEAD"} {
+		for _, tc := range []struct {
+			encoding []string
+			tag      string
+		}{
+			{nil, identity.Header().Get("ETag")}, {[]string{"gzip"}, gzip.Header().Get("ETag")},
+		} {
+			response := request(method, tc.encoding, []string{`"other"`, "W/" + tc.tag})
+			if response.Code != 304 || response.Body.Len() != 0 || len(response.Header().Values("Vary")) != 1 || response.Header().Get("Vary") != "Origin, accept-encoding" {
+				t.Fatalf("multiline conditional: %d %v", response.Code, response.Header())
+			}
+			mismatch := request(method, tc.encoding, []string{`"other"`})
+			if mismatch.Code != 200 || mismatch.Header().Get("Vary") != "Origin, accept-encoding" || (method == "HEAD" && mismatch.Body.Len() != 0) {
+				t.Fatal("mismatch or Vary", mismatch.Code, mismatch.Header())
+			}
+		}
+	}
+	if builds, serializations := BoardCacheCounts(h); builds != 1 || serializations != 1 {
+		t.Fatalf("representation variants rebuilt: %d/%d", builds, serializations)
+	}
+}
+
+func TestBoardCacheFIFOWithRunningFlight(t *testing.T) {
+	cache := newBoardCache()
+	version := boardVersion{seq: 1}
+	query := boardQueryKey{label: "running"}
+	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		_, err := cache.get(query, version, func() (*boardEntry, error) {
+			close(started)
+			<-release
+			return encodeBoard(version, "tip", Board{})
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+	<-started
+	for index := range boardCacheLimit {
+		_, err := cache.get(boardQueryKey{label: fmt.Sprint(index)}, version, func() (*boardEntry, error) { return encodeBoard(version, "tip", Board{}) })
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	cache.mu.Lock()
+	retained := cache.entries[query] != nil && cache.entries[boardQueryKey{label: "0"}] == nil && len(cache.entries) == boardCacheLimit
+	cache.mu.Unlock()
+	close(release)
+	<-finished
+	if !retained || len(cache.completed) != boardCacheLimit {
+		t.Fatal("running flight evicted or FIFO bookkeeping leaked")
 	}
 }
