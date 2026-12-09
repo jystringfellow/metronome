@@ -154,7 +154,9 @@ allows `rank_field` (defaults to `Rank`), `status_field` (defaults to `Status`) 
 it is intake only unless the operator authorizes `comment_claims=write`, which pairs a comment-only
 publisher; see [claim comments](#github-claim-comments). Set the connector's `assignee` when using a
 GitHub App so intake can read its own claimed issues without looking up a signed-in user, even without
-a project. Azure requires
+a project. GitHub also accepts `plan=true` (default `false`), which passes `--plan` so each issue is offered
+for planning rather than arriving as one authored slice; see [planning](#built-in-github-issues). Any value
+other than `true` or `false` is refused when the source is added. Azure requires
 `project` and exactly one `query` GUID or profile `wiql` name; it
 also accepts `ready_states` and `take_assigned` (the comma-separated `--take-assigned` list, passed to both
 intake and publish). Both accept a fallback `owner`.
@@ -410,6 +412,11 @@ Use `--plan` instead of piping the output through `jq 'del(.items[].slices)'` to
 items that are eligible for planning. The flag carries acceptance criteria on the item instead of in a slice.
 For an existing Ready item with an authored slice, intake updates item details and criteria but keeps the
 authored slice unchanged.
+
+A stored GitHub source opts into the same behaviour with `--param plan=true`, which passes `--plan` to the
+intake command. Without `plan`, or with `plan=false`, each issue arrives with one authored slice as before.
+Only GitHub sources accept `plan`; the other built-in sources do not, because their intake commands have no
+`--plan` flag.
 
 Create the workstream before running intake. The command reads all open issues with `--label` (default
 `metronome`) through `gh`, using whoever `gh` is signed in as. With `--project OWNER/NUMBER`, it reads
