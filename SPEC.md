@@ -2094,7 +2094,9 @@ Both models run at the same time through one claim protocol.
   without resubmitting; non-resumable and mid-submit runs release unconfirmed on shutdown or expire after a
   crash, installing durable verification holds during pending even without a recorded task reference.
 - Dispatcher set returns Result.Dispatcher with outcome unchanged, applied_in_place, applied or pending,
-  affected_runs and pending_runs. Text/JSON CLI output names those runs; status exposes pending_update and
+  affected_runs and pending_runs. For in-place tuning, affected_runs lists the sorted open attributed runs
+  retained at the update; pending_runs is empty because tuning needs no drain. An idempotent replay returns
+  the original run lists. Text/JSON CLI output names those runs; status exposes pending_update and
   dispatcher views expose pending. These event additions are forward-only: rollback requires restoring a
   pre-upgrade backup before opening the log with an older reader.
 - Owners and operators can pause a hosted dispatcher by workstream and name without stopping or preventing

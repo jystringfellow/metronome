@@ -1551,6 +1551,9 @@ specification. Housekeeping retries promotion after a service restart or tempora
 
 `dispatcher set --json` returns `flow.Result` with `dispatcher.outcome` (`unchanged`, `applied_in_place`,
 `applied` or `pending`), `affected_runs` and `pending_runs`; text output names the same outcome and runs.
+For in-place tuning, `affected_runs` names the sorted open runs attributed to that dispatcher at the update,
+which remain held; `pending_runs` is empty because tuning needs no drain. Replaying the same request ID
+returns the original lists even if runs have since started or finished.
 `dispatcher status --json` exposes `pending_update`; `dispatcher list --json` includes `pending`.
 Pending means tracker runs are draining, not that the platform tasks have been cancelled.
 

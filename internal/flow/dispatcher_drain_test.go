@@ -1,6 +1,7 @@
 package flow_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -51,7 +52,6 @@ func TestPendingDispatcherWaitsForEveryRunAndRetainsPatchHistory(t *testing.T) {
 	if err != nil || status.PendingUpdate == nil || status.OpenRuns != 1 {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
-	// Status consumers cannot mutate the durable drain through returned slices.
 	status.PendingUpdate.AffectedRuns[0] = "other"
 	assertPending()
 	h.eng.View(func(s *flow.State) {
@@ -93,7 +93,6 @@ func TestPendingDispatcherWaitsForEveryRunAndRetainsPatchHistory(t *testing.T) {
 	}
 	_, err = h.eng.Claim(ctx(), "other", "", "other", "default", "I1.1")
 	wantCode(t, err, flow.CodeConflict)
-	// A confirmed sibling can be reclaimed while the uncertain sibling stays held.
 	h.ok(h.eng.Claim(ctx(), "other", "", "other", "default", "I1.2"))
 }
 
@@ -165,7 +164,7 @@ func TestDispatcherTuningPreservesHeldRuns(t *testing.T) {
 		{MaxFailures: new(5)}, {Poll: new("2s")}, {SourcePatch: flow.SourcePatch{Every: new("1m")}},
 	} {
 		result := h.ok(h.eng.SetDispatcher(ctx(), "pat", "", "default", "build", patch))
-		if len(result.Events) != 1 || result.Events[0].Type != flow.EvDispatcherTuned || result.Dispatcher.Outcome != "applied_in_place" || len(result.Dispatcher.AffectedRuns) != 0 {
+		if len(result.Events) != 1 || result.Events[0].Type != flow.EvDispatcherTuned || result.Dispatcher.Outcome != "applied_in_place" || !slices.Equal(result.Dispatcher.AffectedRuns, []string{claim.RunID}) || len(result.Dispatcher.PendingRuns) != 0 {
 			t.Fatalf("tune = %+v", result)
 		}
 		h.eng.View(func(s *flow.State) {
@@ -601,4 +600,46 @@ func TestPendingRemotePlanDropIsPermanentlyTerminal(t *testing.T) {
 	})
 	_, err := h.eng.ClaimPlan(ctx(), "other", "", "other", "default", "I1")
 	wantCode(t, err, flow.CodeConflict)
+}
+
+func TestDispatcherTuningOutcomeNamesOpenAttributedRunsAndReplays(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.Loops = loopTestPolicy{}
+		cfg.Limits.Execute = 5
+	})
+	h.backlog(1)
+	h.approvedItem("I1", 5)
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner, spec.Remote = "build", "worker", "runner", true
+	added := h.ok(h.eng.AddDispatcher(ctx(), "operator", "", "default", spec))
+	ref := flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "stored", Revision: added.Events[0].Seq}
+	hosted := flow.WithDispatcher(ctx(), ref)
+	closed, _ := flow.ClaimFrom(h.ok(h.eng.Claim(hosted, "runner", "", "runner", "default", "I1.1")))
+	h.ok(h.eng.ReleaseRun(hosted, "runner", "", closed.RunID))
+	held, _ := flow.ClaimFrom(h.ok(h.eng.Claim(hosted, "runner", "", "runner", "default", "I1.2")))
+	h.ok(h.eng.Claim(ctx(), "runner", "", "runner", "default", "I1.3"))
+	spec.Name = "other"
+	other := h.ok(h.eng.AddDispatcher(ctx(), "operator", "", "default", spec))
+	otherCtx := flow.WithDispatcher(ctx(), flow.DispatcherRef{Workstream: "default", Name: "other", Origin: "stored", Revision: other.Events[0].Seq})
+	h.ok(h.eng.Claim(otherCtx, "runner", "", "runner", "default", "I1.4"))
+	patch := flow.DispatcherPatch{Concurrency: new(3)}
+	result := h.ok(h.eng.SetDispatcher(ctx(), "operator", "tune", "default", "build", patch))
+	if result.Dispatcher == nil || result.Dispatcher.Outcome != "applied_in_place" || !slices.Equal(result.Dispatcher.AffectedRuns, []string{held.RunID}) || len(result.Dispatcher.PendingRuns) != 0 {
+		t.Fatalf("tuning must name only open runs belonging to build: %+v", result.Dispatcher)
+	}
+	if len(result.Events) != 1 || result.Events[0].Type != flow.EvDispatcherTuned {
+		t.Fatalf("tuning closed or reclaimed held work: %+v", result.Events)
+	}
+	var payload struct {
+		Change *flow.DispatcherChange `json:"change"`
+	}
+	if err := json.Unmarshal(result.Events[0].Data, &payload); err != nil || !reflect.DeepEqual(payload.Change, result.Dispatcher) {
+		t.Fatalf("event lost affected runs: %+v, %v", payload.Change, err)
+	}
+	h.ok(h.eng.Claim(hosted, "runner", "", "runner", "default", "I1.5"))
+	h.eng = h.reload()
+	replay := h.ok(h.eng.SetDispatcher(ctx(), "operator", "tune", "default", "build", patch))
+	if !replay.Duplicate || !reflect.DeepEqual(replay.Dispatcher, result.Dispatcher) {
+		t.Fatalf("replay changed the original affected runs: %+v", replay)
+	}
 }

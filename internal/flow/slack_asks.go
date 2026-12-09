@@ -605,7 +605,6 @@ func (owner slackAskOwner) applyHeader(view *SlackAsk) {
 	}
 }
 
-// Mirror the hold protection for both existing holds and closures tick will emit.
 func (s *State) tickRemoteHoldPending(it *Item, now time.Time, cfg Config) bool {
 	d := &decider{s: s, now: now, cfg: cfg}
 	subject := Subject{Kind: SubjectItem, ID: it.ID}

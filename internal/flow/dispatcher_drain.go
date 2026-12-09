@@ -7,8 +7,6 @@ import (
 	"slices"
 )
 
-// UnconfirmedRemoteHold survives dispatcher promotion and requires a person's
-// verification before this work can be claimed again.
 type UnconfirmedRemoteHold struct {
 	RunID      string        `json:"run_id"`
 	Dispatcher DispatcherRef `json:"dispatcher"`
@@ -30,8 +28,6 @@ func dispatcherChangeFrom(events []Event) *DispatcherChange {
 	return nil
 }
 
-// Promote separately from the caller's idempotency batch and sign-in identity.
-// Tick retries this after a crash or an append failure between close and promote.
 func (e *Engine) promoteDispatchers(ctx context.Context) error {
 	var d *decider
 	for _, wsName := range slices.Sorted(maps.Keys(e.state.Workstreams)) {
@@ -86,7 +82,6 @@ func (d *decider) pendingRun(run *Run) bool {
 	if dispatcher == nil || dispatcher.Pending == nil || !slices.Contains(dispatcher.Pending.AffectedRuns, run.ID) {
 		return false
 	}
-	// Removing or reverting in this batch intentionally aborts the drain policy.
 	for _, ev := range d.events {
 		if ev.Type != EvDispatcherRemoved && ev.Type != EvDispatcherTuned && ev.Type != EvDispatcherSet {
 			continue
@@ -138,12 +133,9 @@ func (d *decider) needsRemoteHold(run *Run, close runClosed) bool {
 			return false
 		}
 	}
-	// Run-initiated completion is tracker evidence, not platform evidence. A
-	// remote agent may submit or ask while its platform task is still running.
 	return true
 }
 
-// Include closures already decided in this tick, before commit adds their holds.
 func (d *decider) remoteHoldPending(subject Subject) bool {
 	for _, flag := range d.s.openFlagsFor(subject) {
 		if flag.UnconfirmedRemote != nil {

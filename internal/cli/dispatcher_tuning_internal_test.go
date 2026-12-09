@@ -33,7 +33,6 @@ func TestDispatcherTuningWakesBackoffAndUpdatesFailureLimit(t *testing.T) {
 			updated := spec
 			updated.Idle, updated.MaxIdle, updated.MaxFailures = "10s", "20s", 4
 			tuning.update(updated)
-			// The tuning wake must interrupt the old half-hour backoff.
 			<-ctx.Done()
 			return ctx.Err()
 		}
@@ -191,7 +190,6 @@ func TestDispatcherAdoptsMoreThanCompletionBufferWithoutSubmitting(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	// Keep every completion in the drain so recovery cannot claim new work.
 	signals := make(chan os.Signal, 1)
 	signals <- os.Interrupt
 	var completions atomic.Int32

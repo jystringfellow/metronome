@@ -6,8 +6,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-// dispatcherTuning publishes scheduling changes without cancelling held runs.
-// Execution fields remain fixed for the lifetime of a dispatcher revision.
 type dispatcherTuning struct {
 	mu   sync.Mutex
 	spec flow.DispatcherSpec

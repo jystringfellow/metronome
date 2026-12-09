@@ -397,7 +397,6 @@ func TestDispatcherTemplateDuringPendingDrain(t *testing.T) {
 			hosted := flow.WithDispatcher(ctx(), ref)
 			claim, _ := flow.ClaimFrom(h.ok(h.eng.Claim(hosted, "runner", "claim", "runner", "default", "I1.1")))
 			h.ok(h.eng.RecordRemoteTask(hosted, "runner", "", claim.RunID, "T1", []string{"status"}))
-			// Mixed execution/metadata changes retain the desired template.
 			h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Runner: new("next"), LinkTemplate: new("https://example.com/desired/{task}")}))
 			var configRevision int64
 			h.eng.View(func(s *flow.State) { configRevision = s.Workstreams["default"].Dispatchers["build"].ConfigRevision })
@@ -431,7 +430,6 @@ func TestDispatcherTemplateDuringPendingDrain(t *testing.T) {
 					t.Fatalf("omitted template = %+v", unchanged)
 				}
 			}
-			// A scheduling patch still composes with the desired execution and metadata.
 			h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Concurrency: new(3)}))
 			h.ok(h.eng.ReleaseRunWith(hosted, "runner", "", claim.RunID, confirmed))
 			h.eng = h.reload()

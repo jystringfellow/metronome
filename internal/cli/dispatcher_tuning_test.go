@@ -108,7 +108,6 @@ func TestServeTuningStoppedDispatcherWaitsForOtherRunsToDrain(t *testing.T) {
 	waitFor(t, func() bool {
 		return client.Get(t.Context(), "/v1/board", &board) == nil && len(board.Loops) == 1 && board.Loops[0].EverySeconds == 60
 	})
-	// Force another reconciliation after tuning, before the remaining run ends.
 	runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--link-template", "https://example.com/{task}")
 	if got := remoteRestartRun(t, client, "R2"); got.Closed || len(attempts()) != 2 {
 		t.Fatalf("tuning interrupted drain: %+v, attempts=%v", got, attempts())
@@ -152,17 +151,17 @@ func TestServeStoredDispatcherTunesConcurrencyWithoutReclaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	revision := defs[0].Revision
-	set := func(patch flow.DispatcherPatch) {
+	set := func(patch flow.DispatcherPatch, affected []string) {
 		t.Helper()
 		var result flow.Result
 		if err := client.Post(t.Context(), "/v1/workstreams/default/dispatchers/build", "", patch, &result); err != nil {
 			t.Fatal(err)
 		}
-		if result.Dispatcher == nil || result.Dispatcher.Outcome != "applied_in_place" {
+		if result.Dispatcher == nil || result.Dispatcher.Outcome != "applied_in_place" || !slices.Equal(result.Dispatcher.AffectedRuns, affected) || len(result.Dispatcher.PendingRuns) != 0 {
 			t.Fatalf("set = %+v", result)
 		}
 	}
-	set(flow.DispatcherPatch{Concurrency: new(3), SourcePatch: flow.SourcePatch{Every: new("1m")}})
+	set(flow.DispatcherPatch{Concurrency: new(3), SourcePatch: flow.SourcePatch{Every: new("1m")}}, []string{"R1"})
 	waitFor(t, func() bool { return len(submitted()) == 3 && fileExists(filepath.Join(dir, "R3.polls")) })
 	if got := remoteRestartRun(t, client, "R1"); got.Closed || got.ID != original.ID {
 		t.Fatalf("original run changed: %+v", got)
@@ -171,7 +170,7 @@ func TestServeStoredDispatcherTunesConcurrencyWithoutReclaim(t *testing.T) {
 	waitFor(t, func() bool {
 		return client.Get(t.Context(), "/v1/board", &board) == nil && len(board.Loops) == 1 && board.Loops[0].EverySeconds == 60
 	})
-	set(flow.DispatcherPatch{Concurrency: new(1)})
+	set(flow.DispatcherPatch{Concurrency: new(1)}, []string{"R1", "R2", "R3"})
 	for _, id := range []string{"R1", "R2"} {
 		writeServeConfig(t, filepath.Join(dir, id+".done"), "")
 		waitFor(t, func() bool { return remoteRestartRun(t, client, id).Closed })
@@ -294,7 +293,6 @@ func TestServeTuningRestartsStoppedDispatcherWithoutRevisionChange(t *testing.T)
 		t.Fatal(err)
 	}
 	revision := defs[0].Revision
-	// Metadata and unchanged edits must leave a stopped dispatcher stopped.
 	for _, args := range [][]string{
 		{"--link-template", "https://example.com/{task}"},
 		{"--link-template", ""},
@@ -302,8 +300,6 @@ func TestServeTuningRestartsStoppedDispatcherWithoutRevisionChange(t *testing.T)
 	} {
 		runLoopCLI(t, client, 0, append([]string{"dispatcher", "set", "default", "build"}, args...)...)
 	}
-	// A completed read after each edit can race reconciliation. Wait for the
-	// following tune to reconcile too, then count starts as well as submissions.
 	runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--every", "1m", "--json")
 	waitFor(t, func() bool {
 		raw, _ := os.ReadFile(filepath.Join(dir, "attempts"))
@@ -325,7 +321,7 @@ func TestDispatcherSetOutput(t *testing.T) {
 				data := remoteRestartConfig(dir, "stored", "5ms", "true", 1, []string{"sh", "-ec", `: > "$1/polling"; echo running`, "sh", dir})
 				client, _, _ := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, cli.Deps{})
 				runLoopCLI(t, client, 0, "dispatcher", "add", "default", "build", "--command", "worker", "--runner", "builder", "--remote", "--poll", "5ms", "--idle", "5ms", "--max-idle", "10ms")
-				if outcome == "pending" {
+				if outcome == "pending" || outcome == "applied_in_place" {
 					seedRemoteRestart(t, client, 1)
 					waitFor(t, func() bool { return fileExists(filepath.Join(dir, "polling")) })
 				}
@@ -346,6 +342,8 @@ func TestDispatcherSetOutput(t *testing.T) {
 				affected, pending := []string{}, []string{}
 				if outcome == "pending" {
 					affected, pending = []string{"R1"}, []string{"R1"}
+				} else if outcome == "applied_in_place" {
+					affected = []string{"R1"}
 				}
 				if asJSON {
 					var result flow.Result
@@ -357,11 +355,14 @@ func TestDispatcherSetOutput(t *testing.T) {
 						t.Fatalf("output: %s", out.String())
 					}
 				} else {
-					runs := "-"
-					if outcome == "pending" {
-						runs = "R1"
+					affectedText, pendingText := "-", "-"
+					if len(affected) != 0 {
+						affectedText = strings.Join(affected, ",")
 					}
-					want := fmt.Sprintf("dispatcher default/build: %s; affected runs: %s; pending runs: %s\n", outcome, runs, runs)
+					if len(pending) != 0 {
+						pendingText = strings.Join(pending, ",")
+					}
+					want := fmt.Sprintf("dispatcher default/build: %s; affected runs: %s; pending runs: %s\n", outcome, affectedText, pendingText)
 					if out.String() != want {
 						t.Fatalf("stdout = %q, want %q", out.String(), want)
 					}

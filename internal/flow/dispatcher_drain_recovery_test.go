@@ -68,8 +68,14 @@ func TestPendingDispatcherClosureAtomicityAndPromotionRetry(t *testing.T) {
 					if !s.Runs[claim.RunID].Closed || s.Workstreams["default"].Dispatchers["build"].Pending == nil {
 						t.Fatal("lost close/pending boundary")
 					}
+					foundHold := false
+					for _, flag := range s.Flags {
+						foundHold = foundHold || (!flag.Closed && flag.UnconfirmedRemote != nil && flag.UnconfirmedRemote.RunID == claim.RunID)
+					}
+					if !foundHold {
+						t.Fatal("promotion failure lost the committed verification hold")
+					}
 				})
-				// Reopening simulates a crash after close+hold committed and before promotion.
 				engine = h.reload()
 				h.ok(engine.Tick(ctx()))
 			}
@@ -109,8 +115,6 @@ func TestPendingRemoteAmendWithdrawalAndTimeout(t *testing.T) {
 			ref := flow.DispatcherRef{Workstream: "default", Name: "plan", Origin: "stored", Revision: added.Events[0].Seq}
 			claim, _ := flow.PlanClaimFrom(h.ok(h.eng.ClaimPlan(flow.WithDispatcher(ctx(), ref), "planner", "", "planner", "default", "I1")))
 			if scenario == "timeout" {
-				// Exercise timer replay with an outstanding ordinary ask and a still-live
-				// amend lease; the timeout must not park past a newly generated hold.
 				data, err := json.Marshal(map[string]any{"flag_id": fmt.Sprintf("F%d", len(h.engFlags())+1), "subject": flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, "ask": flow.AskAnswer, "question": "Which example?", "owner": "pat", "timeout_at": h.clock.now.Add(time.Minute)})
 				if err != nil {
 					t.Fatal(err)
@@ -126,6 +130,11 @@ func TestPendingRemoteAmendWithdrawalAndTimeout(t *testing.T) {
 				closed = h.ok(h.eng.SendBackPlan(ctx(), "pat", "withdraw", "I1", "Revisit the baseline"))
 			} else {
 				h.clock.advance(2 * time.Minute)
+				h.eng.View(func(s *flow.State) {
+					if run := s.Runs[claim.RunID]; run.Closed || !h.clock.now.Before(run.LeaseUntil) {
+						t.Fatalf("amend timeout must precede lease expiry: %+v", run)
+					}
+				})
 				closed = h.ok(h.eng.Tick(ctx()))
 				for _, ev := range closed.Events {
 					if ev.Type == flow.EvAmendParked {

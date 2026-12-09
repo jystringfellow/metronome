@@ -997,8 +997,6 @@ func TestServeRemoteMissingStatusCommandDoesNotExposeArgv(t *testing.T) {
 	}
 }
 
-// Both crashes leave an open lease and no resumable task record. The mid-submit
-// case additionally leaves a platform side effect before any submit output.
 func TestServePendingRemoteCrashWithoutRecoveryRecord(t *testing.T) {
 	for _, scenario := range []string{"non-resumable", "mid-submit"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -1060,8 +1058,8 @@ func TestServePendingRemoteCrashWithoutRecoveryRecord(t *testing.T) {
 			}
 			revision := original[0].Revision
 			before := remoteRestartRun(t, client, "R1")
-			if before.Closed {
-				t.Fatalf("expected open unrecorded run: %+v", before)
+			if before.Closed || before.RemoteTask != "" || !time.Now().Before(before.LeaseUntil) {
+				t.Fatalf("expected live lease without a recovery record: %+v", before)
 			}
 			for _, ev := range remoteRestartEvents(t, client) {
 				if ev.Type == flow.EvRunClosed || ev.Type == flow.EvRemoteTaskRecorded {
@@ -1069,14 +1067,21 @@ func TestServePendingRemoteCrashWithoutRecoveryRecord(t *testing.T) {
 				}
 			}
 			kill()
-			// Advance the persisted lease through a valid heartbeat fixture instead of
-			// waiting the production 15-minute lease. No close/release is synthesized.
 			storage, err := store.OpenSQLite(t.Context(), db)
 			if err != nil {
 				t.Fatal(err)
 			}
 			lease, _ := json.Marshal(map[string]any{"run_id": "R1", "lease_until": time.Now().Add(-time.Second)})
 			_, err = storage.Append(t.Context(), []flow.Event{{ID: "crash-expiry-fixture", Type: flow.EvHeartbeat, Actor: "builder", At: time.Now(), Data: lease}})
+			if err == nil {
+				var events []flow.Event
+				events, err = storage.Load(t.Context())
+				for _, ev := range events {
+					if ev.Type == flow.EvRunClosed || ev.Type == flow.EvRemoteTaskRecorded {
+						t.Errorf("lease fixture synthesized closure or recovery before restart: %s", ev.Type)
+					}
+				}
+			}
 			if closeErr := storage.Close(); closeErr != nil {
 				t.Fatal(closeErr)
 			}

@@ -357,7 +357,6 @@ func (s *State) applyManagement(ev Event) error {
 		revision := ev.Seq
 		configRevision := ev.Seq
 		if prev := ws.Dispatchers[p.Name]; ev.Type == EvDispatcherSet && prev != nil && sameDispatcherScheduling(prev.DispatcherSpec, p.DispatcherSpec) {
-			// Historical template-only set events preserve execution identity too.
 			revision, configRevision = prev.Revision, prev.ConfigRevision
 		}
 		if ev.Type == EvDispatcherTuned {
@@ -674,7 +673,6 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		return nil
 	}
 	if sameDispatcherScheduling(desired, spec) {
-		// Display metadata applies immediately, including while execution drains.
 		active := old.DispatcherSpec
 		active.LinkTemplate = spec.LinkTemplate
 		var pending *PendingDispatcherUpdate
@@ -693,6 +691,7 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		d.emit(EvDispatcherSet, dispatcherSet{Workstream: ws, DispatcherSpec: active, Pending: pending, Change: change})
 	} else if sameDispatcherExecution(old.DispatcherSpec, spec) {
 		change.Outcome = "applied_in_place"
+		change.AffectedRuns = openRuns
 		if old.Pending != nil {
 			change.AffectedRuns = slices.Clone(old.Pending.AffectedRuns)
 		}
@@ -723,14 +722,12 @@ func sameDispatcher(a, b DispatcherSpec) bool {
 	return a.DispatcherSettings == b.DispatcherSettings && sameSource(a.SourceSpec, b.SourceSpec)
 }
 
-// Scheduling and display metadata do not replace the running definition.
 func sameDispatcherExecution(a, b DispatcherSpec) bool {
 	a.LinkTemplate = b.LinkTemplate
 	a.Concurrency, a.Idle, a.MaxIdle, a.MaxFailures, a.Poll, a.Every = b.Concurrency, b.Idle, b.MaxIdle, b.MaxFailures, b.Poll, b.Every
 	return sameDispatcher(a, b)
 }
 
-// Compare all execution and scheduling fields, ignoring display metadata.
 func sameDispatcherScheduling(a, b DispatcherSpec) bool {
 	a.LinkTemplate, b.LinkTemplate = "", ""
 	return sameSource(a.SourceSpec, b.SourceSpec) && a.DispatcherSettings == b.DispatcherSettings

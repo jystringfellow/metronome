@@ -112,9 +112,6 @@ func (d *decider) releaseDispatcherRuns(ws, name string, revision int64, reason 
 	}
 }
 
-// Only the matching in-process hosted dispatcher can supply platform evidence.
-// Planning/release wrappers also carry their held run token to preserve proposal
-// provenance; that token alone (on an external request) grants no such authority.
 func confirmedDispatcherTermination(ctx context.Context, run *Run, requested, allowRunGrant bool) bool {
 	if !requested {
 		return false
