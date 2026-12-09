@@ -360,7 +360,6 @@ func TestRemoteDispatcherPendingSkillPinSurvivesRegistryChanges(t *testing.T) {
 			t.Fatalf("drain changed active definition or lost desired pin: %+v", d)
 		}
 	})
-	// Promotion must use the recorded pin, without consulting the current registry.
 	h.cfg.Skills = skillPolicy("sandboxed")
 	h.ok(h.eng.ReconcileSkills(flow.WithInstanceConfig(ctx()), "operator", nil))
 	h.eng = h.reload()

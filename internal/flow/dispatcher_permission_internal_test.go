@@ -34,7 +34,6 @@ func TestCompletionAdmissionBeforeReconciliationAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A recorded callback must still require current admission on replay.
 	must(engine.ProposeRunPlanWithConfirmation(t.Context(), "sam", "complete", claim.RunID, "I1", []SliceSpec{{Title: "Example", Repo: "acme/app"}}, nil, false))
 	must(engine.RemoveCollaborator(t.Context(), "owner", "", "team", "sam"))
 	now = now.Add(2 * cfg.Lease)
@@ -85,7 +84,6 @@ func TestCompletionAdmissionBeforeReconciliationAndReplay(t *testing.T) {
 			}
 		}
 	}
-	// Admitted callbacks retain receipt recovery before normal command processing.
 	_, err = engine.ReleaseRunWith(t.Context(), "owner", "", claim.RunID, false)
 	if !errors.Is(err, storage.loadErr) || storage.loads != beforeLoads+1 {
 		t.Fatalf("authorized reconciliation: %v loads=%d", err, storage.loads)
@@ -111,7 +109,6 @@ func TestRemoteHoldAdmissionBeforeReceiptReconciliation(t *testing.T) {
 	must(engine.CreateWorkstream(t.Context(), "owner", "", "team", PartialLimits{}))
 	must(engine.AddCollaborator(t.Context(), "owner", "", "team", "member"))
 	must(engine.SyncBacklog(t.Context(), "owner", "", "team", []BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "former-member"}}))
-	// Seed a recorded hold to isolate admission from dispatcher closure behavior.
 	d := engine.newDecider(engine.clock(), "metronome", "hold")
 	d.emit(EvFlagRaised, flagRaised{FlagID: "F1", Subject: Subject{Kind: SubjectItem, ID: "I1"}, Ask: AskVerify, Owner: "addressed", Question: "Verify remote termination", UnconfirmedRemote: &UnconfirmedRemoteHold{RunID: "R1"}})
 	must(engine.commit(t.Context(), d))
