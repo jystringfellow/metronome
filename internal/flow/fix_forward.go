@@ -105,27 +105,44 @@ func (e *Engine) releaseFailureChoice(ctx context.Context, actor, requestID, ite
 		if it.Status != ItemReleasing || f == nil || f.Closed || (flagID != "" && f.ID != flagID) {
 			return fail(CodeConflict, "item %s has no failed release waiting for a decision", itemID)
 		}
-		if !validNoteText(text) || utf8.RuneCountInString(text) > fixForwardTextLimit || HoldsRunToken(text) {
-			return fail(CodeInvalid, "the text must be valid, at most %d characters and free of run credentials", fixForwardTextLimit)
+		if err := checkReleaseChoiceText(choice, text); err != nil {
+			return err
 		}
-		if choice == ReleaseChoiceFixForward && strings.TrimSpace(text) == "" {
-			return fail(CodeInvalid, "fix forward needs a reason")
-		}
-		d.markClosed(f.ID)
-		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: choice + ": " + text, Resolution: flagAnswered})
-		switch choice {
-		case ReleaseChoiceFixForward:
-			return d.fixForward(it, f, text)
-		case ReleaseChoiceReleaseDone:
-			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "release finished by hand")
-			d.finishRelease(it, "", "", nil)
-		default:
-			d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "item dropped")
-			d.emit(EvItemDropped, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
-			d.fillReleaseSlot(it.Workstream)
-		}
-		return nil
+		return d.applyReleaseChoice(it, f, choice, text, "", nil)
 	})
+}
+
+// checkReleaseChoiceText validates the text that goes with a fix-forward, release-done or drop choice.
+func checkReleaseChoiceText(choice, text string) error {
+	if !validNoteText(text) || utf8.RuneCountInString(text) > fixForwardTextLimit || HoldsRunToken(text) {
+		return fail(CodeInvalid, "the text must be valid, at most %d characters and free of run credentials", fixForwardTextLimit)
+	}
+	if choice == ReleaseChoiceFixForward && strings.TrimSpace(text) == "" {
+		return fail(CodeInvalid, "fix forward needs a reason")
+	}
+	return nil
+}
+
+// releaseChoiceAnswer is the answer stored on the failed-release ask for a choice other than run-again.
+func releaseChoiceAnswer(choice, text string) string { return choice + ": " + text }
+
+// applyReleaseChoice answers the failed-release ask f of item it with fix-forward, release-done or drop and carries
+// the choice out. owner and audit are recorded on the answer; the board and API paths pass neither.
+func (d *decider) applyReleaseChoice(it *Item, f *Flag, choice, text, owner string, audit *SlackDecisionAudit) error {
+	d.markClosed(f.ID)
+	d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Owner: owner, Answer: releaseChoiceAnswer(choice, text), Resolution: flagAnswered, SlackDecisionAudit: audit})
+	switch choice {
+	case ReleaseChoiceFixForward:
+		return d.fixForward(it, f, text)
+	case ReleaseChoiceReleaseDone:
+		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "release finished by hand")
+		d.finishRelease(it, "", "", nil)
+	default:
+		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "item dropped")
+		d.emit(EvItemDropped, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
+		d.fillReleaseSlot(it.Workstream)
+	}
+	return nil
 }
 
 // fixForward appends one follow-up slice and moves the item back to Executing. The item gives up its Release slot

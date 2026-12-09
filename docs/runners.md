@@ -2295,6 +2295,11 @@ A failed release report raises a decide ask for the item owner. The ask offers f
 - `release-done`: finishes the release by hand, like `metronome release-done`.
 - `drop`: drops the item.
 
+In Slack, the Answer button on the failed-release ask opens a modal with a menu of the four choices (run-again is
+preselected) above the text field; the menu appears on this ask only, and the engine refuses a choice on any other
+ask. A Slack answer follows the same rules and the same request-ID replay as any Slack answer, and records the
+Slack decision audit. The board shows the commands rather than a button.
+
 The text is recorded as the ask's answer, prefixed with the choice for the last three, and appears in
 `history.attempts[].failure_resolution`. A failed report now keeps the runner's `evidence` in the attempt as well.
 

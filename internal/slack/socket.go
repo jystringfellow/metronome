@@ -103,8 +103,11 @@ type interaction struct {
 		Metadata   string `json:"private_metadata"`
 		State      struct {
 			Values map[string]map[string]struct {
-				Type  string  `json:"type"`
-				Value *string `json:"value"`
+				Type           string  `json:"type"`
+				Value          *string `json:"value"`
+				SelectedOption *struct {
+					Value string `json:"value"`
+				} `json:"selected_option"`
 			} `json:"values"`
 		} `json:"state"`
 	} `json:"view"`

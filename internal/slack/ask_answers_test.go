@@ -671,3 +671,217 @@ func TestAskAnswerUserCapPreservesSubmissionAndReplay(t *testing.T) {
 		t.Fatal("submitted handle stopped counting toward user cap")
 	}
 }
+
+func TestAnswerModalOffersReleaseChoicesOnlyWhenAsked(t *testing.T) {
+	for _, choices := range []bool{false, true} {
+		var captured string
+		client := NewWithTransport("test", askTransport(func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			captured = string(body)
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+		}))
+		if err := client.openChoiceModal(t.Context(), "trigger", "opaque", "Release failed", choices); err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			View struct {
+				Blocks []struct {
+					BlockID string `json:"block_id"`
+					Element struct {
+						Type          string `json:"type"`
+						ActionID      string `json:"action_id"`
+						InitialOption struct {
+							Value string `json:"value"`
+						} `json:"initial_option"`
+						Options []struct {
+							Value string `json:"value"`
+						} `json:"options"`
+					} `json:"element"`
+				} `json:"blocks"`
+			} `json:"view"`
+		}
+		if err := json.Unmarshal([]byte(captured), &body); err != nil {
+			t.Fatal(err)
+		}
+		blocks := body.View.Blocks
+		if !choices {
+			if len(blocks) != 2 || blocks[1].BlockID != answerBlock {
+				t.Fatal("plain modal changed", captured)
+			}
+			continue
+		}
+		if len(blocks) != 3 || blocks[1].BlockID != choiceBlock || blocks[2].BlockID != answerBlock {
+			t.Fatal(captured)
+		}
+		menu := blocks[1].Element
+		var got []string
+		for _, option := range menu.Options {
+			got = append(got, option.Value)
+		}
+		if menu.Type != "static_select" || menu.ActionID != choiceInput || menu.InitialOption.Value != flow.ReleaseChoiceRunAgain || !reflect.DeepEqual(got, flow.ReleaseChoices) {
+			t.Fatal(menu)
+		}
+	}
+}
+
+func choiceSubmission(t *testing.T, handle, choice, answer string) interaction {
+	t.Helper()
+	click := answerSubmission(t, handle, answer)
+	data := fmt.Sprintf(`{"choice":{"release_choice":{"type":"static_select","selected_option":{"value":%q}}}}`, choice)
+	var extra struct {
+		Choice map[string]struct {
+			Type           string  `json:"type"`
+			Value          *string `json:"value"`
+			SelectedOption *struct {
+				Value string `json:"value"`
+			} `json:"selected_option"`
+		} `json:"choice"`
+	}
+	if err := json.Unmarshal([]byte(data), &extra); err != nil {
+		t.Fatal(err)
+	}
+	click.View.State.Values[choiceBlock] = extra.Choice
+	return click
+}
+
+// The modal handle remembers whether the menu was shown; a submission must match it, and the engine still decides
+// whether the choice may apply to the ask.
+func TestAnswerSubmissionChoiceShapeAndEngineGuard(t *testing.T) {
+	principal := flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"}
+	for _, c := range []struct {
+		name    string
+		choices bool
+		submit  func(t *testing.T, handle string) interaction
+		want    string
+	}{
+		{"menu shown, no choice sent", true, func(t *testing.T, h string) interaction { return answerSubmission(t, h, "x") }, refusedReply},
+		{"menu not shown, choice sent", false, func(t *testing.T, h string) interaction {
+			return choiceSubmission(t, h, flow.ReleaseChoiceRunAgain, "x")
+		}, refusedReply},
+		{"fix forward on an ask that is not a failed release", true, func(t *testing.T, h string) interaction {
+			return choiceSubmission(t, h, flow.ReleaseChoiceFixForward, "x")
+		}, refusedReply},
+		{"drop on an ask that is not a failed release", true, func(t *testing.T, h string) interaction { return choiceSubmission(t, h, flow.ReleaseChoiceDrop, "x") }, refusedReply},
+		{"unknown choice", true, func(t *testing.T, h string) interaction { return choiceSubmission(t, h, "nonsense", "x") }, refusedReply},
+		{"run again is a plain answer", true, func(t *testing.T, h string) interaction {
+			return choiceSubmission(t, h, flow.ReleaseChoiceRunAgain, "x")
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, ask := answerFixture(t)
+			recordAnswer(f, ask)
+			wire := newSocketWire(t, f)
+			handle, ok := wire.bot.allocateAnswerModal(answerModal{Span: ask.SlackAskSpan, Choices: c.choices, SlackDecision: principal})
+			if !ok {
+				t.Fatal("handle")
+			}
+			before := f.engine.LastSeq()
+			got := wire.bot.decide(t.Context(), f.engine, f.config, c.submit(t, handle))
+			if got != c.want {
+				t.Fatal(got)
+			}
+			if c.want == refusedReply && f.engine.LastSeq() != before {
+				t.Fatal("a refused submission wrote")
+			}
+			if c.want == "" && f.engine.LastSeq() == before {
+				t.Fatal("the answer was not recorded")
+			}
+		})
+	}
+}
+
+// failedReleaseFixture takes the fixture's item I1 through merge and a failed release run. It returns the Slack
+// answer ask of the failure and the wire a click on it goes through.
+func failedReleaseFixture(t *testing.T) (*deliveryFixture, flow.SlackAsk, string) {
+	t.Helper()
+	f := newDeliveryFixture(t, "pat")
+	ctx := t.Context()
+	f.ok(f.engine.StartPlan(ctx, "test", "", "", "I1"))
+	f.ok(f.engine.ProposePlan(ctx, "test", "", "I1", []flow.SliceSpec{{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
+	// Tier 0 items need no release; confirm a tier that does.
+	tier := 2
+	f.ok(f.engine.ApprovePlan(ctx, "pat", "", "I1", &tier))
+	claim, ok := flow.ClaimFrom(f.ok(f.engine.Claim(ctx, "laptop", "", "laptop", "", "")))
+	if !ok {
+		t.Fatal("no slice claimed")
+	}
+	slice := claim.SliceID
+	f.ok(f.engine.Submit(ctx, "runner", "", claim.RunID, "metronome/"+slice))
+	f.ok(f.engine.PROpened(ctx, "github", "", slice, "acme/app", 10, "sha"))
+	f.ok(f.engine.ChecksCompleted(ctx, "github", "", slice, "sha", true))
+	f.ok(f.engine.ReadyForReview(ctx, "github", "", slice))
+	f.ok(f.engine.PRApproved(ctx, "github", "", slice, "sha", "rev"))
+	f.ok(f.engine.PRMerged(ctx, "github", "", slice, ""))
+	// The fixture's own open question would hold the item back from release.
+	for _, other := range f.engine.SlackAsks() {
+		f.ok(f.engine.ResolveFlag(ctx, "pat", "", other.FlagID, "answered on the board"))
+	}
+	release, ok := flow.ReleaseClaimFrom(f.ok(f.engine.ClaimRelease(ctx, "runner", "", flow.ReleaseClaimRequest{Runner: "release-runner"})))
+	if !ok {
+		t.Fatal("no release run")
+	}
+	f.ok(f.engine.ReportRelease(ctx, "runner", "", release.RunID, flow.ReleaseReport{Outcome: "failed", Reason: "Health check failed"}))
+	var failure string
+	f.engine.View(func(s *flow.State) { failure = s.Items["I1"].ReleaseFailure })
+	for _, ask := range f.engine.SlackAsks() {
+		if ask.Action == "answer" && ask.FlagID == failure {
+			return f, ask, slice
+		}
+	}
+	t.Fatal("the failed-release ask is not offered in Slack")
+	return nil, flow.SlackAsk{}, ""
+}
+
+// A click on the failed-release ask opens the modal with the four choices, and the choice picked there reaches the
+// engine: fix forward adds a slice, and the text lands in the release history.
+func TestSlackFailedReleaseAskOffersAndAppliesChoices(t *testing.T) {
+	for _, choice := range flow.ReleaseChoices {
+		t.Run(choice, func(t *testing.T) {
+			f, ask, _ := failedReleaseFixture(t)
+			recordAnswer(f, ask)
+			wire := newSocketWire(t, f)
+			if got := wire.bot.decide(t.Context(), f.engine, f.config, answerClick(t, ask)); got != "" {
+				t.Fatal(got)
+			}
+			body := receive(t, wire.ctx, wire.views)
+			if !strings.Contains(string(body["view"]), choiceInput) || !strings.Contains(string(body["view"]), flow.ReleaseChoiceFixForward) {
+				t.Fatal("the modal has no choice menu", string(body["view"]))
+			}
+			submit := choiceSubmission(t, openedHandle(t, body), choice, "the reason")
+			if got := wire.bot.decide(t.Context(), f.engine, f.config, submit); got != "" {
+				t.Fatal(got)
+			}
+			var item flow.Item
+			var history flow.ReleaseHistory
+			f.engine.View(func(s *flow.State) {
+				item = *s.Items["I1"]
+				history, _ = s.ReleaseHistoryOf("I1")
+			})
+			resolution := history.Attempts[0].FailureResolution
+			if resolution == nil {
+				t.Fatal("the answer is missing from the release history", history)
+			}
+			switch choice {
+			case flow.ReleaseChoiceRunAgain:
+				if item.Status != flow.ItemReleasing || len(item.Slices) != 1 || resolution.Answer != "the reason" {
+					t.Fatal(item, resolution)
+				}
+			case flow.ReleaseChoiceFixForward:
+				if item.Status != flow.ItemExecuting || len(item.Slices) != 2 || resolution.Answer != "fix-forward: the reason" {
+					t.Fatal(item, resolution)
+				}
+			case flow.ReleaseChoiceReleaseDone:
+				if item.Status != flow.ItemDone || resolution.Answer != "release-done: the reason" {
+					t.Fatal(item, resolution)
+				}
+			case flow.ReleaseChoiceDrop:
+				if item.Status != flow.ItemDropped || resolution.Answer != "drop: the reason" {
+					t.Fatal(item, resolution)
+				}
+			}
+		})
+	}
+}
