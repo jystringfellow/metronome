@@ -126,8 +126,9 @@ Metronome decides what is worked on and when. How the work is done is up to you.
 ```
 
 Use whatever agent, sandbox or process you like. One option is the combination the maintainer uses:
-kapellmeister ensembles inside scoring-stage sandboxes. Your runner must push the branch it reports, keep each
-run's checkout separate, and never put a credential in a branch name, note or report.
+[kapellmeister](https://github.com/jystringfellow/kapellmeister) ensembles inside
+[scoring-stage](https://github.com/jystringfellow/scoring-stage) sandboxes. Your runner must push the branch it
+reports, keep each run's checkout separate, and never put a credential in a branch name, note or report.
 [docs/runners.md](docs/runners.md) has the full contract, including asks, leases and rework.
 
 ## 5. Pull requests and review
@@ -137,11 +138,23 @@ run's checkout separate, and never put a credential in a branch name, note or re
   upstream with head `FORK_OWNER:branch`. Polling tracks upstream checks, review, rework and merge.
 - **PR descriptions:** record the PR's decisions under a Decisions heading and its open questions under an Open
   questions heading, as [AGENTS.md](AGENTS.md) asks. If behaviour changes, update SPEC.md and the docs in the same PR.
-- **Checks:** CI must pass on every job. Format with the Go version in `go.mod`, and run `go vet ./...` and the
-  tests for what you changed. [README.md](README.md#developing) covers the board UI and browser tests.
+- **Checks:** run the local checks in [Before you push](#before-you-push). CI must pass on every job.
 - **Rework:** to send a slice back to its runner, request changes or put `/metronome fix` on the first line of a
   review or comment. Plain comments do not start rework.
 - **Merging:** the maintainer reviews, approves and merges.
+
+### Before you push
+
+Use the Go version in `go.mod` for these minimal local checks:
+
+- `gofmt -l .` reports nothing.
+- `go build ./...` and `go vet ./...` pass.
+- `go test ./internal/flow ./internal/api ./internal/github ./internal/instance` passes, extended to include
+  every package touched by the change.
+
+CI runs the full suite. Leave the Postgres-backed store tests, browser board tests, Windows build and
+`internal/cli` race suite to CI. Every CI job must be green before merge.
+[README.md](README.md#developing) covers the board UI and browser tests.
 
 ### Hand-written PRs
 
