@@ -109,6 +109,12 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 	if mode == "completion_long" {
 		options.TypeMapping = map[string]map[string]string{"Task": {"done": "Closed"}}
 	}
+	if mode == "opaque_create" {
+		// This exercises the summary of an exhausted fence, not the create age floor.
+		policy := ado.DefaultRetryPolicy
+		policy.CreateMinAge = 0
+		options.Retry = &policy
+	}
 	if mode == "invalid_state" {
 		options.TypeMapping = map[string]map[string]string{"Task": {"slice_created": "Invalid"}}
 	}

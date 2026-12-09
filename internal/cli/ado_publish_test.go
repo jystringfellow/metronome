@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/ado"
 	"github.com/jystringfellow/metronome/internal/cli"
@@ -177,5 +178,38 @@ func TestADOChildSliceDropMap(t *testing.T) {
 	args := []string{"ado", "publish", "--org", "https://dev.azure.com/example", "--project", "acme", "--instance", "laptop-a", "--assignee", "pat@example.com", "--map=Task:slice_dropped="}
 	if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{ADOPublisher: stub}); code != 0 || !called {
 		t.Fatal(code, notes.String())
+	}
+}
+
+func TestADOMirrorRetryFlags(t *testing.T) {
+	t.Setenv("METRONOME_PUBLISHER_STATE", "state.json")
+	base := []string{"ado", "publish", "--org=https://dev.azure.com/example", "--project=acme", "--instance=laptop-a", "--assignee=pat@example.com"}
+	var got *ado.RetryPolicy
+	stub := adoPublisherStub(func(o ado.PublishOptions, _ io.Reader) error {
+		got = o.Retry
+		return nil
+	})
+	var out, notes bytes.Buffer
+	mirror := append(slices.Clone(base), "--slice-type=Task", "--slice-since=0")
+	if code := cli.RunWithDeps(t.Context(), mirror, &out, &notes, cli.Deps{ADOPublisher: stub}); code != 0 || got == nil || *got != ado.DefaultRetryPolicy || got.CreateMinAge != 24*time.Hour {
+		t.Fatal(code, notes.String(), got)
+	}
+	custom := append(slices.Clone(mirror), "--create-retry-limit=2", "--update-retry-limit=3", "--retire-retry-limit=4", "--lookup-retry-limit=5", "--create-min-age=90m")
+	if code := cli.RunWithDeps(t.Context(), custom, &out, &notes, cli.Deps{ADOPublisher: stub}); code != 0 || *got != (ado.RetryPolicy{Create: 2, Update: 3, Retire: 4, Lookup: 5, CreateMinAge: 90 * time.Minute}) {
+		t.Fatal(code, notes.String(), got)
+	}
+	if code := cli.RunWithDeps(t.Context(), append(slices.Clone(mirror), "--create-min-age=0s"), &out, &notes, cli.Deps{ADOPublisher: stub}); code != 0 || got.CreateMinAge != 0 {
+		t.Fatal(code, got)
+	}
+	got = nil
+	for _, flags := range [][]string{
+		append(slices.Clone(mirror), "--create-retry-limit=0"), append(slices.Clone(mirror), "--update-retry-limit=-1"),
+		append(slices.Clone(mirror), "--retire-retry-limit=0"), append(slices.Clone(mirror), "--lookup-retry-limit=0"),
+		append(slices.Clone(mirror), "--create-min-age=-1h"), append(slices.Clone(base), "--create-min-age=1h"),
+		append(slices.Clone(base), "--retire-retry-limit=3"),
+	} {
+		if code := cli.RunWithDeps(t.Context(), flags, &out, &notes, cli.Deps{ADOPublisher: stub}); code != 2 || got != nil {
+			t.Fatal(flags, code, got)
+		}
 	}
 }

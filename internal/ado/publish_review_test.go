@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -351,6 +352,7 @@ func TestMirrorQueueFullHeadroomCanDrainNearByteBudget(t *testing.T) {
 		w := workFor(mirrorRecord(int64(i), i, "slice_created"))
 		w.Failures = 1
 		w.FailedRound = issueDigest("previous")
+		w.Since = time.Now().Unix()
 		w.Title = strings.Repeat("界", 255)
 		if i == 1 {
 			w.ID = s.Slices[w.key()].ID

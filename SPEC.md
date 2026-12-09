@@ -401,7 +401,8 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
   clear them. The `az` process classifies explicit HTTP diagnostics from a bounded 64 KiB stderr prefix
   and returns sanitized status without exposing failed stdout, stderr or credentials. Conflicting
-  statuses and arbitrary login text remain unclassified; live HTTP behavior remains **Unverified**. Child-only State lookup requires a typed map and
+  statuses remain unclassified, and recognized pre-HTTP failures (missing az, network, login) are classified
+  apart from HTTP statuses; live HTTP behavior remains **Unverified**. Child-only State lookup requires a typed map and
   uses it as a full replacement and falls back from `merged` to `done` only when `merged` is absent.
   Explicit empty mappings disable writes. Parent State lookup is unchanged; live ADO behavior remains Unverified.
 - Standalone ADO child publishing: `--slice-type TYPE` requires persisted state, a `--slice-lifecycle`
@@ -509,12 +510,25 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   item-level completion remains separate. Exact-generation rejection evidence suppresses `child_missing`;
   compacted ref-level scopes cannot prove rejection for another slice or generation.
 
-  Only uncertain POST fences consume a fixed allowance of five unsuccessful marker lookups,
-  with no minimum age or per-type limits. They remain lookup-only and never authorize another POST.
-  The POST reservation counts no lookup failure. Pages charge at most once per named publish round
-  (per invocation otherwise); supersession and payload changes preserve the remaining allowance.
-  Retirement fences have no exemption. A marker found on the final lookup binds before exhaustion.
-  Exhaustion leaves a durable `retry_exhausted` issue and may leave an invisible child open remotely.
+  Retry limits are per work type. Each counts charged failures, at most one per named publish round
+  (per invocation otherwise): `--create-retry-limit` (default 5) for creates, including uncertain POST
+  fences; `--update-retry-limit` (default 10) for bound child reads and updates; `--retire-retry-limit`
+  (default 5) for retirements, including the lookup-only retirement of an uncertain POST; and
+  `--lookup-retry-limit` (default 10) for lookup-only reconciliation that never POSTed. Limits must be
+  positive, and they and `--create-min-age` require `--slice-type`. A create, and the retirement of an
+  uncertain POST, also never gives up before `--create-min-age` (default `24h`, zero allowed) has passed
+  since the POST, or since the first charged failure of a never-POSTed create. State written before the
+  age floor existed starts the age at its first charged failure. Uncertain POST fences remain lookup-only
+  and never authorize another POST. The POST reservation counts no lookup failure. Payload changes restart
+  the count for bound and never-POSTed work; supersession and payload changes preserve an uncertain
+  POST's count and age. A marker found on the final lookup binds before exhaustion. Exhaustion leaves a
+  durable `retry_exhausted` issue naming the failing code and the active marker, and may leave an
+  invisible child open remotely. An exhausted update keeps its binding for later retirement or item
+  completion; an exhausted item-completion effect leaves `completion_unresolved`.
+  When a superseded generation has an unresolved uncertain POST, its retirement obligation stays in
+  Pending as lookup-only retirement work. Later supersessions, later generations of the same slice,
+  replayed pages and restarts keep it. The first marker lookup that finds the child retires it, and it
+  gives up only under the retire limit and the create age floor, with `retry_exhausted` naming the marker.
   Definite non-hold 4xx rejections of active child reads, updates or retirements (except PATCH 409/412) are isolated as
   `child_update_failed` or `retire_failed` without further idle retries; confirmed 404 remains
   `child_missing`. An isolated non-final update retains the child ID for later retirement or item
@@ -522,10 +536,11 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Metadata may establish an invalid State after an unclassified az exit; remaining title, link or
   retirement-tag effects must still succeed. HTTP holds, 408 and 5xx failures stay queued.
   Transient and unclassified failures otherwise retain their queued work.
-  Never-POSTed creates and pending PATCHes survive unclassified, transient, 5xx and incomplete-response
-  failures without exhausting. Their coalesced title, State, PR links and retirement intent stay queued.
+  Never-POSTed creates and pending PATCHes keep their coalesced title, State, PR links and retirement
+  intent queued through unclassified, transient, 5xx and incomplete-response failures until their type's
+  limit, and for creates the age floor, is reached.
   A prolonged outage may cause `queue_full`, holding the cursor until recovery drains the queue.
-  Backoff and final give-up policy are deferred to I162.
+  Backoff remains deferred to I162.
 
   Caps and held work do not increment failures.
   HTTP 401/407
@@ -538,8 +553,21 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
   from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
   bounded 64 KiB stderr prefix and returns status only, never diagnostic text or failed stdout.
-  Conflicting statuses, bare process errors, startup errors and arbitrary login text remain unclassified.
+  Failures before any HTTP response are classified apart from HTTP 4xx/5xx, from the same bounded stderr
+  and only when it names no HTTP status: a missing az binary (`az_unavailable`), a network, proxy or DNS
+  failure (`az_network`), and a login or token error (`az_login_required`). Login errors cover no login,
+  an expired login, no usable subscription and a rejected PAT. ADO answers a rejected PAT with
+  `TF400813`, which az prints without a status. Each holds the round like a credential hold. No pre-HTTP
+  failure counts toward any retry limit, and pending, ambiguous and fenced work stays queued unchanged.
+  Each kind is one `metronome_health` issue, not one per slice, and it clears on the next successful az
+  call. A login refusal or missing binary on a create POST means nothing was created, so the create stays
+  queued rather than becoming an uncertain POST. A network failure on a POST remains uncertain and uses
+  the lookup-only fence. Held and fenced work still counts toward the 100-operation cap and the 240 KiB
+  state budget, so a long outage can reach `queue_full`.
+  Conflicting statuses, bare process errors and other unrecognized text remain unclassified.
   An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
+  Classification tests use stderr captured from real az runs (`internal/ado/testdata/az_stderr_*`);
+  other az versions remain **Unverified**.
   Synthetic fixtures supply HTTP statuses; live az HTTP-status reporting, POST and WIQL behavior
   remain **Unverified**.
 
