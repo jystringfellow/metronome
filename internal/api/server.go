@@ -362,6 +362,7 @@ type server struct {
 	health        *supervise.Health
 	reviews       ReviewReader
 	sources       SourceReader
+	service       *Service
 	reviewReads   *reviewReadStore
 	boardCache    *boardCache
 	authEnabled   bool
@@ -497,6 +498,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		service = NewService()
 		service.Health(health)
 	}
+	s.service = service
 	registerNotify(mux, eng, service)
 	s.authEnabled = service.auth.Authenticator != nil
 	s.boardSessions = s.authEnabled && service.auth.BoardOrigin != ""

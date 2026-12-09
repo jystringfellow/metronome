@@ -345,6 +345,10 @@ func (a app) dispatchRun(ctx context.Context, id string, runChild func(*app) (ru
 	a.requestID = ""
 	a.group = true
 	result, err := runChild(&a)
+	observer, observed := remoteTaskObserverFrom(ctx)
+	if observed {
+		observer.forget(id)
+	}
 	flushErr := errors.Join(out.flush(), errOut.flush())
 	if flushErr != nil {
 		err = errors.Join(err, flushErr)
@@ -471,6 +475,12 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		}
 		if !result.closed {
 			unconfirmed[result.id] = true
+		}
+		if observer, ok := remoteTaskObserverFrom(ctx); ok && observer.cancelled(result.id) {
+			message := fmt.Sprintf("run %s closed after its remote task was cancelled for a pending dispatcher update", result.id)
+			claimHealth(message)
+			fmt.Fprintln(a.errOut, "metronome dispatch: "+message)
+			return
 		}
 		if !config.Remote && neutralServerCloseReason(result.reason) && (result.stoppedByServer || result.supersededCleanExit) {
 			message := fmt.Sprintf("run %s closed by the server (%s)", result.id, result.reason)

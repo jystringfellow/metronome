@@ -247,7 +247,8 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 			return writeJSON(a.out, result)
 		}
 		if change := result.Dispatcher; change != nil {
-			fmt.Fprintf(a.out, "dispatcher %s/%s: %s; affected runs: %s; pending runs: %s\n", change.Workstream, change.Name, change.Outcome, dash(strings.Join(change.AffectedRuns, ", ")), dash(strings.Join(change.PendingRuns, ", ")))
+			fmt.Fprintf(a.out, "dispatcher %s/%s: %s; affected runs: %s; cancelled runs: %s; pending runs: %s\n", change.Workstream, change.Name, change.Outcome,
+				dash(strings.Join(change.AffectedRuns, ", ")), dash(strings.Join(change.CancelledRuns, ", ")), dash(strings.Join(change.PendingRuns, ", ")))
 			return nil
 		}
 		return writeJSON(a.out, result)
