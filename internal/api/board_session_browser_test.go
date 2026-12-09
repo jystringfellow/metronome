@@ -1181,7 +1181,7 @@ func TestBoardPageOpenRoleRefusalKeepsSession(t *testing.T) {
 	revoke.Store(true)
 	fillBoardAction(page, "runner", "laptop")
 	page.click(actionSelector("assign"))
-	page.waitFor(actionStatus + `?.includes('collaborator, owner or operator') && ` + sessionUI)
+	page.waitFor(actionStatus + `?.includes('only the item owner, a workstream owner or an instance operator can change assignment') && ` + sessionUI)
 	page.check(`!` + requiredUI)
 	if revoke.Load() || refusedAt.Load() == 0 {
 		t.Fatal("assignment POST did not exercise owner revocation")
