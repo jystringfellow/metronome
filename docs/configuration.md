@@ -71,6 +71,72 @@ signal drain. See [operations](operations.md) for shutdown budgets and rollout p
 }
 ```
 
+## Pinned skill registry
+
+Declare sources and immutable skill pins in the instance file:
+
+```json
+{
+  "skill_sources": [
+    {"repo": "acme/skills", "path_prefix": "skills", "token_env": "EXAMPLE_SOURCE"}
+  ],
+  "skills": [
+    {"name": "review", "kind": "skill", "repo": "acme/skills", "path": "skills/review",
+     "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "scripts": "none"}
+  ],
+  "skill_max_bytes": 26214400,
+  "skill_retention": "720h"
+}
+```
+
+Use the actual full 40-hex commit and canonical SHA-256 tree digest; the example pins are placeholders.
+`skill_sources` allowlists exact `owner/repo` values. An optional `path_prefix` restricts entries to
+that relative subtree, including the subtree itself, at path-component boundaries. An omitted prefix
+allows the repository root. Paths must be safe relative Git tree paths: no leading slash, parent or
+dot components, backslashes or ambiguous names; empty or `.` selects the root. Names must be unique.
+`kind` defaults to `skill`; `scripts` defaults to `none` and also accepts `sandboxed`.
+
+A source's optional `url` defaults to `https://github.com/<owner>/<repo>.git`. HTTPS and credential-free
+HTTP or local `file:///absolute/path` sources are supported. URLs cannot contain credentials, query
+strings or fragments. `token_env` names the server's read credential and requires HTTPS, even when
+unset. Startup captures these values through the secret handoff, strips their variables from child
+environments and redacts diagnostics, including quoted or escaped credential values in early
+configuration decode errors. `--secret-file` treats them as private credentials;
+`--secret-files-only` refuses direct values. They cannot double as `--db-env`.
+`METRONOME_SKILL_DIR`, `METRONOME_SKILL_REF`, `METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY`
+are reserved runtime names and cannot be database or source credential names.
+
+`skill_max_bytes` defaults to 25 MiB (26,214,400 compressed bytes); it must be positive. Expanded
+payload is capped at four times that limit, with at most 10,000 entries. `skill_retention` defaults
+to `720h` (30 days) and must be a positive duration. Nothing is truncated to fit.
+
+`config check` and pre-database load validation are strictly offline: they check the registry,
+source allowlist, paths, full commits, digest syntax and dispatcher bindings, without opening a
+database, inspecting Git trees, running commands or contacting providers. Config check also requires
+nonblank values for source `token_env` references. Content checks happen during **serve startup
+hydration before active readiness**, not during config check. The server fetches new or unverified
+pins from Git, verifies their digest and stores their archive. It skips Git only for a previously
+verified exact `(source URL, path, commit, digest)` tuple whose stored blob still verifies. A blob
+with a matching digest alone is insufficient. Both fresh and cached trees are refused at
+`skills.0.scripts` (using the entry's zero-based index) if script-bearing content is declared `none`.
+Hydration failure stops startup before traffic or loops start; Git availability is therefore a
+startup dependency for new pins. Standby readiness retains its documented standby/takeover semantics.
+
+File dispatchers and stored dispatchers accept `skill` (a registry name) and `sandboxed` (default
+`false`). A skill declared `scripts: sandboxed` requires `sandboxed: true`, regardless of whether its
+current content contains scripts. **`sandboxed: true` is an unverified operator statement** that the
+runner is isolated; Metronome does not provision or verify a sandbox. Stored changes require a
+workstream owner or instance operator; run tokens cannot change either setting. CLI examples are
+`dispatcher set default build --skill review --sandboxed` and
+`dispatcher set default build --skill= --sandboxed=false` to clear a binding. Dispatcher audit events
+retain the resolved pin and sandbox flag; board loop status includes `skill` and `sandboxed`.
+
+**Interim warning:** binding any skill to a dispatcher stops its claims until runner delivery lands
+in Slice 3. Plan, execute and release claims all fail closed before a run or token is allocated.
+Unbound dispatchers continue claiming normally.
+
 ## Check an instance before startup
 
 Run `metronome config check FILE` to run the pre-database checks without opening a store, starting
@@ -87,7 +153,7 @@ overrides listed for `serve` in `metronome help`. Use the global `--as WHO` befo
 
 Failures go to stderr. Decoding stops at the first issue; after a successful decode the command
 reports independent errors together, with dotted field paths and zero-based list indices. The
-check requires nonblank values for every referenced connector `token_envs` or `token_env` (stricter
+check requires nonblank values for every referenced connector `token_envs` or `token_env` and skill source `token_env` (stricter
 than `serve`), the Slack bot token when Slack is configured, declared secret mounts and explicit
 `--db-env`. The Slack app token is optional. When any of the four `METRONOME_GITHUB_APP_*` trigger
 settings activates the App, the check requires an App ID and exactly one valid local key source;

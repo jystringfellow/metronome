@@ -345,6 +345,7 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
+	SkillPin         *SkillPin       `json:"skill_pin,omitempty"`
 	RemoteURL        string          `json:"remote_url,omitempty"`
 	GitHubLogin      string          `json:"github_login,omitempty"`
 	CriteriaRevision int64           `json:"criteria_revision"`
@@ -466,6 +467,7 @@ func (f *Flag) answerTimedOut(now time.Time) bool {
 }
 
 type State struct {
+	Skills      map[string]SkillPin `json:"skills,omitempty"`
 	repoRenames map[string]string
 	repoTargets map[string]string
 	defaults    *settingDefaults

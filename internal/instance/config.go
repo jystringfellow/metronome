@@ -21,6 +21,10 @@ import (
 )
 
 type Config struct {
+	SkillSources       []SkillSource       `json:"skill_sources,omitempty"`
+	Skills             []SkillEntry        `json:"skills,omitempty"`
+	SkillMaxBytes      *int64              `json:"skill_max_bytes,omitempty"`
+	SkillRetention     *string             `json:"skill_retention,omitempty"`
 	WorkstreamCreation string              `json:"workstream_creation,omitempty"`
 	Forks              map[string]string   `json:"forks,omitempty"`
 	Operators          []string            `json:"operators"`
@@ -516,6 +520,10 @@ func (defaults *WorkstreamDefaults) check(issues *validation.Issues) {
 }
 
 func (cfg Config) Check(data []byte, issues *validation.Issues) {
+	cfg.checkSkills(issues)
+	if issues.Stopped() {
+		return
+	}
 	if cfg.WorkstreamCreation != "" && cfg.WorkstreamCreation != "anyone" && cfg.WorkstreamCreation != "operators" {
 		if issues.Add("workstream_creation", fmt.Errorf("workstream_creation must be anyone or operators")) {
 			return

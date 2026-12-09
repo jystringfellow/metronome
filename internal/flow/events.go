@@ -265,6 +265,7 @@ type flagRef struct {
 }
 
 type sliceClaimed struct {
+	SkillPin       *SkillPin       `json:"skill_pin,omitempty"`
 	GitHubLogin    string          `json:"github_login,omitempty"`
 	ReviewSettings *ReviewSettings `json:"review_settings,omitempty"`
 	PushRepo       string          `json:"push_repo,omitempty"`
@@ -389,6 +390,19 @@ func KnownEventType(eventType string) bool {
 
 func (s *State) apply(e Event) error {
 	switch e.Type {
+	case EvSkillRegistered, EvSkillUpdated, EvSkillRemoved:
+		var p skillChange
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		if s.Skills == nil {
+			s.Skills = map[string]SkillPin{}
+		}
+		if e.Type == EvSkillRemoved {
+			delete(s.Skills, p.Name)
+		} else {
+			s.Skills[p.Name] = p.Pin
+		}
 	case EvCriteriaRevised, EvCriteriaPRSynced:
 		return s.applyCriteria(e)
 	case EvReviewHoldRecorded, EvReviewHoldCleared:
@@ -1127,7 +1141,7 @@ func (s *State) apply(e Event) error {
 		if it == nil {
 			return errUnknown("item", p.ItemID)
 		}
-		r := &Run{ID: p.RunID, ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
+		r := &Run{ID: p.RunID, ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher, SkillPin: p.SkillPin}
 		s.Runs[p.RunID] = r
 		if e.Type == EvReleaseClaimed {
 			r.Stage = "release"
@@ -1158,7 +1172,7 @@ func (s *State) apply(e Event) error {
 			login, _ = NormalizeGitHubLogin(p.RunAs)
 		}
 		sl.RunWindows = append(sl.RunWindows, RunWindow{RunID: p.RunID, Login: login, Start: e.At})
-		s.Runs[p.RunID] = &Run{GitHubLogin: login, ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl, p.ReviewSettings), CriteriaRevision: sl.CriteriaRevision, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher}
+		s.Runs[p.RunID] = &Run{GitHubLogin: login, ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl, p.ReviewSettings), CriteriaRevision: sl.CriteriaRevision, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher, SkillPin: p.SkillPin}
 		carried := map[string]bool{}
 		for _, cmd := range s.Runs[p.RunID].History.ReviewCommands {
 			carried[cmd.CommandID] = true
@@ -1218,7 +1232,6 @@ func (s *State) apply(e Event) error {
 			r.LastNote = p.Note
 		}
 		if r.Stage == "release" {
-			r.ClosedAt = e.At
 			it := s.Items[r.ItemID]
 			switch p.Reason {
 			case CloseReported, CloseReleased, CloseLeaseExpired, CloseFlagged, CloseSuperseded:

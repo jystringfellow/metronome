@@ -68,6 +68,8 @@ type SourcePatch struct {
 }
 
 type DispatcherSettings struct {
+	Skill        string `json:"skill,omitempty"`
+	Sandboxed    bool   `json:"sandboxed"`
 	LinkTemplate string `json:"link_template,omitempty"`
 	Runner       string `json:"runner"`
 	Stage        string `json:"stage"`
@@ -133,6 +135,8 @@ func DefaultDispatcherSpec() DispatcherSpec {
 }
 
 type DispatcherPatch struct {
+	Skill        *string `json:"skill,omitempty"`
+	Sandboxed    *bool   `json:"sandboxed,omitempty"`
 	LinkTemplate *string `json:"link_template,omitempty"`
 	SourcePatch
 	Runner      *string `json:"runner,omitempty"`
@@ -162,6 +166,8 @@ func (p SourcePatch) apply(s *SourceSpec) {
 }
 
 func (p DispatcherPatch) Apply(d *DispatcherSpec) {
+	assign(&d.Skill, p.Skill)
+	assign(&d.Sandboxed, p.Sandboxed)
 	p.SourcePatch.apply(&d.SourceSpec)
 	assign(&d.LinkTemplate, p.LinkTemplate)
 	assign(&d.Runner, p.Runner)
@@ -188,6 +194,7 @@ type StoredSource struct {
 }
 
 type StoredDispatcher struct {
+	SkillPin SkillPin `json:"skill_pin,omitzero"`
 	DispatcherSpec
 	Revision int64 `json:"revision"`
 }
@@ -220,7 +227,8 @@ func intakeTargetFromLegacy(target string) string {
 }
 
 type dispatcherSet struct {
-	Workstream string `json:"workstream"`
+	SkillPin   SkillPin `json:"skill_pin,omitzero"`
+	Workstream string   `json:"workstream"`
 	DispatcherSpec
 }
 
@@ -329,10 +337,10 @@ func (s *State) applyManagement(ev Event) error {
 			delete(ws.Paused, p.Name)
 		}
 		revision := ev.Seq
-		if prev := ws.Dispatchers[p.Name]; prev != nil && sameDispatcherExecution(prev.DispatcherSpec, p.DispatcherSpec) {
+		if prev := ws.Dispatchers[p.Name]; prev != nil && prev.SkillPin == p.SkillPin && sameDispatcherExecution(prev.DispatcherSpec, p.DispatcherSpec) {
 			revision = prev.Revision
 		}
-		ws.Dispatchers[p.Name] = &StoredDispatcher{DispatcherSpec: p.DispatcherSpec, Revision: revision}
+		ws.Dispatchers[p.Name] = &StoredDispatcher{SkillPin: p.SkillPin, DispatcherSpec: p.DispatcherSpec, Revision: revision}
 	case EvSourceRemoved:
 		delete(ws.Sources, ref.Name)
 	case EvDispatcherRemoved:
@@ -594,9 +602,20 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 	if err := d.validateLoop(ws, "dispatch", &spec.SourceSpec); err != nil {
 		return err
 	}
-	if old == nil || old.DispatcherSettings != spec.DispatcherSettings || !sameSource(old.SourceSpec, spec.SourceSpec) {
-		d.emit(EvDispatcherSet, dispatcherSet{Workstream: ws, DispatcherSpec: spec})
-		if old != nil && !sameDispatcherExecution(old.DispatcherSpec, spec) {
+	pin := SkillPin{}
+	if spec.Skill != "" {
+		if d.cfg.Skills == nil {
+			return fail(CodeInvalid, "unknown skill")
+		}
+		var err error
+		pin, err = d.cfg.Skills.ResolveSkill(spec.Skill, spec.Sandboxed)
+		if err != nil {
+			return fail(CodeInvalid, "%s", err)
+		}
+	}
+	if old == nil || old.SkillPin != pin || old.DispatcherSettings != spec.DispatcherSettings || !sameSource(old.SourceSpec, spec.SourceSpec) {
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec})
+		if old != nil && (old.SkillPin != pin || !sameDispatcherExecution(old.DispatcherSpec, spec)) {
 			d.releaseDispatcherRuns(ws, spec.Name, old.Revision, "dispatcher definition changed")
 		}
 	}

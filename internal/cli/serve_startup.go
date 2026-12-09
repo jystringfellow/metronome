@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -181,6 +182,27 @@ func (a *app) prepareServe(args []string) error {
 		redactionEnv = append(redactionEnv, name+"="+value)
 	}
 	a.envSecrets = environmentSecrets(redactionEnv)
+	// Decode errors can quote arbitrary config fields before connectorRedactor runs.
+	// Resolve declared credentials from the raw snapshot, including neutral env names.
+	add := func(value string) {
+		for _, form := range diagnosticSecretForms(value) {
+			if !slices.Contains(a.envSecrets, form) {
+				a.envSecrets = append(a.envSecrets, form)
+			}
+		}
+	}
+	var refs struct {
+		SkillSources []struct {
+			TokenEnv string `json:"token_env"`
+		} `json:"skill_sources"`
+	}
+	_ = json.Unmarshal(startup.snapshot.Config, &refs)
+	for _, source := range refs.SkillSources {
+		if source.TokenEnv != "" {
+			add(a.serveGetenv(source.TokenEnv))
+		}
+	}
+	sortSecrets(a.envSecrets)
 	a.useCapturedAppEnv()
 	startup.dbErr = startup.validateDB(startup.snapshot.Config)
 	if startup.readErr != nil || startup.dbErr != nil || a.received != nil || a.secretHandoff == nil {

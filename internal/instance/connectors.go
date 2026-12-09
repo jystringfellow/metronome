@@ -150,7 +150,7 @@ func ValidDBEnv(name string) bool {
 		}
 	}
 	switch name {
-	case "METRONOME_PUBLISH_ROUND", "METRONOME_PUBLISHER_ADOPTED_AWAY", "METRONOME_PUBLISHER_CONFIG", "METRONOME_BOARD_URL", "METRONOME_ACTOR", "METRONOME_BRANCH_FILE", "METRONOME_BRIEF", "METRONOME_CONTEXT",
+	case "METRONOME_SKILL_DIR", "METRONOME_SKILL_REF", "METRONOME_SKILL_ARCHIVE", "METRONOME_SKILL_QUERY", "METRONOME_PUBLISH_ROUND", "METRONOME_PUBLISHER_ADOPTED_AWAY", "METRONOME_PUBLISHER_CONFIG", "METRONOME_BOARD_URL", "METRONOME_ACTOR", "METRONOME_BRANCH_FILE", "METRONOME_BRIEF", "METRONOME_CONTEXT",
 		"METRONOME_CREDENTIALS", "METRONOME_GITHUB_API_URL", "METRONOME_INTAKE_PROVIDER", "METRONOME_ITEMS",
 		"METRONOME_ITEM_ID", "METRONOME_NOTIFY_PHASE", "METRONOME_NOTICE_STATE", "METRONOME_PLAN_FILE", "METRONOME_PUBLISHER",
 		"METRONOME_PUBLISHER_REPO", "METRONOME_PUBLISHER_STATE", "METRONOME_RELEASE_FILE", "METRONOME_REPLIES_FILE",
@@ -165,6 +165,9 @@ func ValidDBEnv(name string) bool {
 
 func TokenEnvNames(data []byte) []string {
 	var wire struct {
+		SkillSources []struct {
+			TokenEnv string `json:"token_env"`
+		} `json:"skill_sources"`
 		Connectors []struct {
 			Kind      string   `json:"kind"`
 			TokenEnv  string   `json:"token_env"`
@@ -175,6 +178,11 @@ func TokenEnvNames(data []byte) []string {
 		return nil
 	}
 	names := map[string]struct{}{}
+	for _, s := range wire.SkillSources {
+		if configuredTokenEnv(s.TokenEnv) {
+			names[s.TokenEnv] = struct{}{}
+		}
+	}
 	for _, profile := range wire.Connectors {
 		var candidates []string
 		switch profile.Kind {

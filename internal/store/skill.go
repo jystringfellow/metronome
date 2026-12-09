@@ -362,3 +362,83 @@ func (s *Postgres) GetSkillVerifiedPin(ctx context.Context, p SkillVerifiedPin) 
 	err = s.skillTx(ctx, func(q skillQueries) error { out, err = getPin(ctx, q, p); return err })
 	return
 }
+
+// SetSkillLimits configures verification before the handle is published to serving code.
+func (m *Memory) SetSkillLimits(l SkillLimits) error {
+	resolved, err := skill.ResolveLimits(l)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.skillLimits = resolved
+	return nil
+}
+func (s *SQLite) SetSkillLimits(l SkillLimits) error {
+	resolved, err := skill.ResolveLimits(l)
+	if err == nil {
+		s.skillLimits = resolved
+	}
+	return err
+}
+func (s *Postgres) SetSkillLimits(l SkillLimits) error {
+	resolved, err := skill.ResolveLimits(l)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.skillLimits = resolved
+	return nil
+}
+func expiredSkill(created string, cutoff time.Time) bool {
+	at, err := time.Parse(time.RFC3339Nano, created)
+	return err == nil && at.Before(cutoff)
+}
+func (m *Memory) CollectSkillBlobs(ctx context.Context, cutoff time.Time, keep map[string]bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for digest, b := range m.skillBlobs {
+		if !keep[digest] && expiredSkill(b.CreatedAt, cutoff) {
+			for key, p := range m.skillPins {
+				if p.Digest == digest {
+					delete(m.skillPins, key)
+				}
+			}
+			delete(m.skillBlobs, digest)
+		}
+	}
+	return nil
+}
+func collectSkillBlobs(ctx context.Context, q skillQueries, cutoff time.Time, keep map[string]bool) error {
+	cursor := ""
+	for {
+		var digest, created string
+		err := q.row(ctx, `SELECT digest,created_at FROM skill_blobs WHERE digest>? ORDER BY digest LIMIT 1`, cursor).Scan(&digest, &created)
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		cursor = digest
+		if keep[digest] || !expiredSkill(created, cutoff) {
+			continue
+		}
+		if err = q.exec(ctx, `DELETE FROM skill_verified_pins WHERE digest=?`, digest); err != nil {
+			return err
+		}
+		if err = q.exec(ctx, `DELETE FROM skill_blobs WHERE digest=?`, digest); err != nil {
+			return err
+		}
+	}
+}
+func (s *SQLite) CollectSkillBlobs(ctx context.Context, cutoff time.Time, keep map[string]bool) error {
+	return s.skillTx(ctx, func(q skillQueries) error { return collectSkillBlobs(ctx, q, cutoff, keep) })
+}
+func (s *Postgres) CollectSkillBlobs(ctx context.Context, cutoff time.Time, keep map[string]bool) error {
+	return s.skillTx(ctx, func(q skillQueries) error { return collectSkillBlobs(ctx, q, cutoff, keep) })
+}

@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jystringfellow/metronome/internal/instance"
@@ -113,4 +115,27 @@ func redactSecrets(value string, secrets []string) string {
 
 func redactEnvironmentSecrets(value string, environ []string) string {
 	return redactSecrets(value, environmentSecrets(environ))
+}
+
+// diagnosticSecretForms covers raw credentials and the encodings used by configuration errors.
+func diagnosticSecretForms(value string) []string {
+	var forms []string
+	add := func(value string) {
+		if strings.TrimSpace(value) == "" {
+			return
+		}
+		quoted := strconv.Quote(value)
+		encoded, _ := json.Marshal(value)
+		forms = append(forms, value, quoted[1:len(quoted)-1], string(encoded[1:len(encoded)-1]))
+	}
+	add(value)
+	if trimmed := strings.TrimSpace(value); trimmed != value {
+		add(trimmed)
+	}
+	for _, line := range strings.Split(value, "\n") {
+		if line != value && len(strings.TrimSpace(line)) >= 16 {
+			add(strings.TrimSpace(line))
+		}
+	}
+	return forms
 }

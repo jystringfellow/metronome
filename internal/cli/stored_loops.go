@@ -178,6 +178,7 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		loop := supervise.Loop{Name: name, Origin: "stored", Revision: entry.revision, Kind: "intake", Workstream: entry.ws, Target: spec.Name, Every: schedule.Interval()}
 		if entry.dispatcher != nil {
 			loop.Kind, loop.Stage = "dispatch", entry.dispatcher.Stage
+			loop.Skill, loop.Sandboxed = entry.dispatcher.Skill, entry.dispatcher.Sandboxed
 		}
 		var cmd instance.RegisteredCommand
 		var resolved instance.ResolvedSource

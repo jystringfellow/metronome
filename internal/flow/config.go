@@ -25,6 +25,8 @@ func (l Limits) readyRefillBelow(readyLimit int) int {
 }
 
 type Config struct {
+	Skills              SkillPolicy      `json:"-"`
+	SkillRetention      time.Duration    `json:"-"`
 	ApprovalVerifier    ApprovalVerifier `json:"-"`
 	WorkstreamCreation  string           `json:"-"`
 	DeclaredWorkstreams map[string]bool  `json:"-"`
