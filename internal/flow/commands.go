@@ -1370,7 +1370,6 @@ func (e *Engine) SubmitHead(ctx context.Context, actor, requestID, runID, branch
 	return e.SubmitHeadWithConfirmation(ctx, actor, requestID, runID, branch, head, replies, live, false)
 }
 
-// SubmitHeadWithConfirmation records a submitted head and independently verifies dispatcher termination evidence.
 func (e *Engine) SubmitHeadWithConfirmation(ctx context.Context, actor, requestID, runID, branch, head string, replies []ReviewReply, live LiveReplies, remoteTerminated bool) (Result, error) {
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		live.Repo = d.s.CanonicalRepo(live.Repo)

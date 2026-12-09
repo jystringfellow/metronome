@@ -54,7 +54,6 @@ func TestRemoteTerminationHoldResolutionAuthorization(t *testing.T) {
 				must(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}, ""))
 				must(eng.ApprovePlan(ctx, "item-owner", "", "I1", nil))
 			}
-			// Keep the assigning person as the ask owner, independently of current item/workstream roles.
 			must(eng.Assign(ctx, "ask-owner", "", "I1", "runner"))
 			must(eng.RemoveOwner(ctx, "operator", "", "default", "ask-owner"))
 			spec := flow.DefaultDispatcherSpec()
@@ -93,7 +92,6 @@ func TestRemoteTerminationHoldResolutionAuthorization(t *testing.T) {
 			snapshot := eng.EventsAfter(0, 1000)
 			for _, resolver := range []string{"ask-owner", "item-owner", "workstream-owner", "operator"} {
 				t.Run(resolver, func(t *testing.T) {
-					// Permissions must still be enforced after replay and pending promotion.
 					disk := store.NewMemory()
 					if _, err := disk.Append(ctx, snapshot); err != nil {
 						t.Fatal(err)
@@ -143,7 +141,6 @@ func TestRemoteTerminationHoldResolutionAuthorization(t *testing.T) {
 							t.Fatal("outsider cleared hold or started replacement work")
 						}
 					})
-					// Ordinary verification asks keep their existing permissions.
 					ordinary := must(replay.RaiseFlag(ctx, "item-owner", "", hold.Subject, flow.AskVerify, "Check the example", "item-owner"))
 					var raised struct {
 						FlagID string `json:"flag_id"`

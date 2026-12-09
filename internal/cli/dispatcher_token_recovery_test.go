@@ -30,7 +30,6 @@ func TestPendingDispatcherScopedTokenRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Seed ordinary executable work, then run against a replayable store.
 			seed := tuningEngine(t, 1)
 			if _, err := disk.Append(t.Context(), seed.EventsAfter(0, 1000)); err != nil {
 				t.Fatal(err)
@@ -139,7 +138,6 @@ func TestPendingDispatcherScopedTokenRecovery(t *testing.T) {
 				if result.err == nil || result.closed || mints.Load() != 0 {
 					t.Fatalf("unprotected run resumed: %+v", result)
 				}
-				// Failed adoption must retain the open run until expiry, never resubmit it.
 				now = now.Add(2 * time.Hour)
 				if _, err := engine.Tick(t.Context()); err != nil {
 					t.Fatal(err)

@@ -258,7 +258,6 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 	}
 }
 
-// completionReviewReader provides an entry beyond the claim snapshot to exercise live reply validation.
 type completionReviewReader struct{}
 
 func (completionReviewReader) LiveReviewEntries(context.Context, flow.ReviewScope) ([]flow.ReviewComment, error) {
