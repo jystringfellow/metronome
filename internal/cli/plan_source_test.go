@@ -17,8 +17,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
-// TestStoredGitHubSourcePlanParam runs a stored source's resolved intake command, imports its output
-// and reaches the planning queue, with and without the plan param.
 func TestStoredGitHubSourcePlanParam(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
