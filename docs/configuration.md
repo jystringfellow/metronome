@@ -499,7 +499,9 @@ for chart checks and image upgrades.
   approval clears it; a human override keeps that head manual. Due holds now execute a fenced,
   SHA-pinned merge using the poller integration identity after fresh live PR/check/review/approval reads
   for every unmerged sibling, repeated immediately before PUT. Human permission revocation or read
-  errors and deterministic refusals pin manual recovery. Missing or dismissed counted reviews on any
+  errors and deterministic refusals pin manual recovery. This includes non-rate-limit HTTP 403 reads
+  of branch rules, classic protection or repository merge methods; restoring access on the same head
+  does not resume automation. Missing or dismissed counted reviews on any
   unmerged sibling cancel readiness without raising a merge ask in the expiry round.
   Generic transient reads retry without a PUT.
   An attempt is persisted first; duplicate responses, races and restarts never authorize a second PUT.

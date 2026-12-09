@@ -29,13 +29,11 @@ type mirrorServer struct {
 	failChildPatch, failChildFetch, rejectBackward bool
 	backwards                                      int
 	queryCandidates                                []int
-	// linkStatus lists the statuses (0 for a failure without one) that successive predecessor link PATCHes
-	// return before any change; lostLink applies the next one and then reports a lost connection.
-	linkStatus  []int
-	lostLink    bool
-	rejectCycle bool
-	relationOps []string
-	expandReads int
+	linkStatus                                     []int
+	lostLink                                       bool
+	rejectCycle                                    bool
+	relationOps                                    []string
+	expandReads                                    int
 }
 
 func newMirrorServer(t *testing.T) *mirrorServer {
@@ -233,8 +231,6 @@ func linkOp(op patchOp) bool {
 	return op.Op == "remove" && strings.HasPrefix(op.Path, "/relations/") || rel["rel"] == dependencyReverse
 }
 
-// linkPatch fails a predecessor link PATCH as configured, before any change: from linkStatus, with 400 for an
-// out-of-range removal, or with 400 for a cycle when rejectCycle is set.
 func (m *mirrorServer) linkPatch(id int, ops []patchOp) (int, bool) {
 	if !slices.ContainsFunc(ops, linkOp) {
 		return 0, false
@@ -261,7 +257,6 @@ func (m *mirrorServer) linkPatch(id int, ops []patchOp) (int, bool) {
 	return 0, false
 }
 
-// predecessorsOf lists the Dependency-Reverse targets of item id in relation order.
 func (m *mirrorServer) predecessorsOf(id int) []int {
 	var ids []int
 	item := m.items[id]

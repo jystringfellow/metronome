@@ -70,7 +70,14 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 	if err != nil {
 		return false, 0, err
 	}
+	sessionsExist, err := postgresRelationExists(ctx, tx, schema, "board_sessions")
+	if err != nil {
+		return false, 0, err
+	}
 	if !versionExists {
+		if sessionsExist {
+			return false, 0, errors.New("standby: foreign board_sessions table")
+		}
 		if eventsExist {
 			return false, 0, errors.New("standby: foreign events table")
 		}
@@ -102,6 +109,19 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 	}
 	if err := checkStandbyColumns(ctx, tx, schema, "events", []string{"seq:bigint", "id:text", "type:text", "at:text", "actor:text", "data:bytea", "auth:text"}); err != nil {
 		return false, 0, err
+	}
+	if !sessionsExist {
+		return false, 0, errors.New("standby: missing board_sessions table")
+	}
+	if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, "board_sessions"}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
+		return false, 0, postgresError("standby board_sessions lock", err)
+	}
+	if err := checkStandbyColumns(ctx, tx, schema, "board_sessions", []string{"key_hash:bytea", "actor:text", "expires_at:bigint", "generation:bigint", "envelope:bytea"}); err != nil {
+		return false, 0, err
+	}
+	var hasSessions bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM `+pgx.Identifier{schema, "board_sessions"}.Sanitize()+`)`).Scan(&hasSessions); err != nil {
+		return false, 0, postgresError("standby board_sessions read", err)
 	}
 	name := pgx.Identifier{schema, "events"}.Sanitize()
 	rows, err := tx.Query(ctx, `SELECT DISTINCT type FROM `+name)
@@ -201,8 +221,13 @@ func OpenPostgresStandby(ctx context.Context, url string, advertise bool, waitin
 	if empty {
 		if _, err := tx.Exec(ctx, `CREATE TABLE `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+` (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
 			CREATE TABLE `+pgx.Identifier{schema, "events"}.Sanitize()+` (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '');
-			INSERT INTO `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+`(version) VALUES (2)`); err != nil {
+			INSERT INTO `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+`(version) VALUES (3)`); err != nil {
 			return nil, postgresError("standby create schema", err)
+		}
+		for _, ddl := range []string{postgresBoardSessionsDDL, boardSessionsActorIndex, boardSessionsExpiryIndex} {
+			if _, err := tx.Exec(ctx, ddl); err != nil {
+				return nil, postgresError("standby create board sessions", err)
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

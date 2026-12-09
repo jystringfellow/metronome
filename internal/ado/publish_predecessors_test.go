@@ -12,7 +12,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-// afterRecord is a mirror record whose slice depends on the given post-cutover sibling slices.
 func afterRecord(seq int64, slice int, transition string, after ...int) flow.Transition {
 	r := mirrorRecord(seq, slice, transition)
 	r.SliceAfter = []string{}
@@ -27,7 +26,6 @@ func afterRecord(seq int64, slice int, transition string, after ...int) flow.Tra
 
 func sliceKey(slice int) string { return workFor(mirrorRecord(1, slice, "slice_created")).key() }
 
-// addHumanLink adds a Dependency-Reverse relation from child to target as a person would in ADO.
 func (m *mirrorServer) addHumanLink(o PublishOptions, child, target int) {
 	item := m.items[child]
 	item["relations"] = append(item["relations"].([]any), map[string]any{"rel": dependencyReverse, "url": workItemURL(o, target)})
@@ -69,7 +67,6 @@ func TestMirrorPredecessorDeferred(t *testing.T) {
 	m := newMirrorServer(t)
 	o := mirrorOptions(t)
 	o.MaxChildrenPerItem = 1
-	// Slice 2 binds first; its predecessor slice 1 is created later in the batch and then held by the cap.
 	s := runMirror(t, m, o, afterRecord(1, 2, "slice_created", 1), afterRecord(1, 1, "slice_created"))
 	successor, predecessor := s.Pending[sliceKey(2)], s.Pending[sliceKey(1)]
 	if m.posts != 1 || s.Slices[sliceKey(2)].ID != 101 || !successor.SyncLinks || !slices.Equal(successor.After, []string{"I3.1"}) || successor.ID != 101 || successor.Title != "" || predecessor.ID != 0 {
@@ -98,7 +95,6 @@ func TestMirrorPredecessorDeferred(t *testing.T) {
 		if err := savePublishState(o.StateFile, state); err != nil {
 			t.Fatal(err)
 		}
-		// Slice 3 binds and leaves link-only work for slice 2, which the cap then holds past the operation cap.
 		_, notes, err := publishRound(t, m.az(), o, mirrorInput(afterRecord(2, 3, "slice_created", 2), afterRecord(2, 2, "slice_created")))
 		if err == nil || !strings.Contains(err.Error(), "cursor must stay unchanged") {
 			t.Fatal(err, notes)
@@ -200,7 +196,6 @@ func TestMirrorPredecessorRejected(t *testing.T) {
 	m.rejectCycle = true
 	o := mirrorOptions(t)
 	runMirror(t, m, o, afterRecord(1, 1, "slice_created"), afterRecord(1, 2, "slice_created"))
-	// A person links 101 after 102 by hand, so linking 102 after 101 would make a cycle.
 	m.addHumanLink(o, 101, 102)
 	retitled := afterRecord(2, 1, "slice_updated")
 	retitled.SliceTitle = "Renamed"
@@ -266,21 +261,280 @@ func TestMirrorPredecessorTransientFailures(t *testing.T) {
 	})
 }
 
+func TestMirrorPredecessorHandAddedAfterFailure(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		for _, status := range []int{409, 412, 429, 503, 0, 400} {
+			t.Run(fmt.Sprintf("owned=%t/status=%d", owned, status), func(t *testing.T) {
+				m := newMirrorServer(t)
+				o := mirrorOptions(t)
+				first := afterRecord(1, 2, "slice_created")
+				if owned {
+					first = afterRecord(1, 2, "slice_created", 1)
+				}
+				runMirror(t, m, o, afterRecord(1, 1, "slice_created"), first)
+				if owned {
+					m.items[102]["relations"] = slices.DeleteFunc(slices.Clone(m.items[102]["relations"].([]any)), func(raw any) bool {
+						return raw.(map[string]any)["rel"] == dependencyReverse
+					})
+				}
+				m.linkStatus = []int{status}
+				if status == 429 {
+					o.RoundID = "round-a"
+				}
+				s := runMirror(t, m, o, afterRecord(2, 2, "slice_updated", 1))
+				if len(s.Slices[sliceKey(2)].Predecessors) != 0 || len(m.predecessorsOf(102)) != 0 {
+					t.Fatal(s, m.predecessorsOf(102))
+				}
+				if status == 400 {
+					if len(s.Pending) != 0 || !hasMirrorIssue(s, sliceKey(2), "link_failed") {
+						t.Fatal(s)
+					}
+				} else if !s.Pending[sliceKey(2)].SyncLinks {
+					t.Fatal(s.Pending)
+				}
+				if status == 429 {
+					if !s.Round.RateLimited {
+						t.Fatal(s.Round)
+					}
+					o.RoundID = "round-b"
+				}
+				m.addHumanLink(o, 102, 101)
+				ops := len(m.relationOps)
+				if status == 400 {
+					s = runMirror(t, m, o, afterRecord(3, 2, "slice_updated", 1))
+				} else {
+					s = runMirror(t, m, o)
+				}
+				if len(s.Slices[sliceKey(2)].Predecessors) != 0 || len(s.Pending) != 0 {
+					t.Fatal(s)
+				}
+				runMirror(t, m, o, afterRecord(4, 2, "slice_updated"))
+				if len(m.relationOps) != ops || !slices.Equal(m.predecessorsOf(102), []int{101}) {
+					t.Fatal(m.relationOps, m.predecessorsOf(102))
+				}
+			})
+		}
+	}
+}
+
+func TestMirrorPredecessorSuccessfulReadd(t *testing.T) {
+	m, o := newMirrorServer(t), mirrorOptions(t)
+	runMirror(t, m, o, afterRecord(1, 1, "slice_created"), afterRecord(1, 2, "slice_created", 1))
+	m.items[102]["relations"] = slices.DeleteFunc(slices.Clone(m.items[102]["relations"].([]any)), func(raw any) bool {
+		return raw.(map[string]any)["rel"] == dependencyReverse
+	})
+	s := runMirror(t, m, o, afterRecord(2, 2, "slice_updated", 1))
+	if !slices.Equal(s.Slices[sliceKey(2)].Predecessors, []int{101}) || !slices.Equal(m.predecessorsOf(102), []int{101}) {
+		t.Fatal(s, m.predecessorsOf(102))
+	}
+	s = runMirror(t, m, o, afterRecord(3, 2, "slice_updated"))
+	if len(s.Slices[sliceKey(2)].Predecessors) != 0 || len(m.predecessorsOf(102)) != 0 {
+		t.Fatal(s, m.predecessorsOf(102))
+	}
+}
+
+func TestMirrorPredecessorFreshRemovalRead(t *testing.T) {
+	m, o := newMirrorServer(t), mirrorOptions(t)
+	s := runMirror(t, m, o, afterRecord(1, 1, "slice_created"), afterRecord(1, 2, "slice_created"), afterRecord(1, 3, "slice_created", 1, 2))
+	w := linkWork(s.Slices[sliceKey(3)])
+	w.After = []string{"I3.1"}
+	items, err := m.az().childItems(t.Context(), o, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.items[103]["relations"] = slices.DeleteFunc(slices.Clone(m.items[103]["relations"].([]any)), func(raw any) bool {
+		rel := raw.(map[string]any)
+		return rel["rel"] == dependencyReverse && rel["url"] == workItemURL(o, 101)
+	})
+	m.items[103]["rev"] = m.items[103]["rev"].(int) + 1
+	m.relationOps = nil
+	patches := 0
+	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "PATCH") && slices.Contains(args, "id=103") {
+			patches++
+			if patches == 2 {
+				return nil, newAZExit(1, 503)
+			}
+		}
+		return m.run(ctx, args...)
+	}}
+	p := retryPublisher(t, az, o, s)
+	p.rejectedLinks = map[string]bool{}
+	p.unlinkPaused = map[planScope]bool{}
+	if err := p.syncLinks(w, items[0]); err != nil {
+		t.Fatal(err)
+	}
+	s = mirrorState(t, o)
+	if patches != 2 || !s.Pending[w.key()].SyncLinks || len(s.Slices[w.key()].Predecessors) != 0 || len(m.predecessorsOf(103)) != 0 {
+		t.Fatal(s.Pending, s.Slices, m.relationOps)
+	}
+	m.addHumanLink(o, 103, 101)
+	s = runMirror(t, m, o)
+	if len(s.Pending) != 0 || len(s.Slices[w.key()].Predecessors) != 0 || !slices.Equal(m.predecessorsOf(103), []int{101}) {
+		t.Fatal(s, m.relationOps)
+	}
+}
+
+func TestMirrorPredecessorAddBudget(t *testing.T) {
+	m, o := newMirrorServer(t), mirrorOptions(t)
+	s := runMirror(t, m, o, afterRecord(1, 1, "slice_created"), afterRecord(1, 2, "slice_created"))
+	s.initMirror(o)
+	w := linkWork(s.Slices[sliceKey(2)])
+	w.After = []string{"I3.1"}
+	s.Pending[w.key()] = w
+	s.Items["AB#13"] = publishedItem{Linked: []string{"padding"}}
+	s.health()
+	data, _ := json.Marshal(s)
+	s.Items["AB#13"] = publishedItem{Linked: []string{strings.Repeat("x", mirrorStateBudget-len(data)+len("padding")-2)}}
+	storeMirrorState(t, o, s)
+	p := retryPublisher(t, m.az(), o, s)
+	items, err := m.az().childItems(t.Context(), o, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.syncLinks(w, items[0]); err == nil || !strings.Contains(err.Error(), "state_budget") {
+		t.Fatal(err)
+	}
+	s = mirrorState(t, o)
+	if len(m.relationOps) != 0 || !s.Pending[w.key()].SyncLinks || len(s.Slices[w.key()].Predecessors) != 0 {
+		t.Fatal(m.relationOps, s.Pending, s.Slices)
+	}
+}
+
+func TestMirrorPredecessorScopedUnlinkPause(t *testing.T) {
+	for _, phase := range []string{"group", "drain", "direct"} {
+		for _, failure := range []string{"transient", "missing", "elsewhere", "metadata"} {
+			if phase == "group" && failure != "transient" {
+				continue
+			}
+			t.Run(phase+"/"+failure, func(t *testing.T) {
+				m, o := newMirrorServer(t), mirrorOptions(t)
+				other := func(seq int64, slice int, transition string, after ...int) flow.Transition {
+					r := afterRecord(seq, slice, transition, after...)
+					r.Ref, r.ItemID = "AB#13", "I4"
+					r.SliceID = strings.Replace(r.SliceID, "I3", "I4", 1)
+					for index, id := range r.SliceAfter {
+						next := strings.Replace(id, "I3", "I4", 1)
+						r.SliceAfter[index] = next
+						r.SliceAfterSeq[next] = r.SliceAfterSeq[id]
+						delete(r.SliceAfterSeq, id)
+					}
+					return r
+				}
+				s := runMirror(t, m, o, afterRecord(1, 1, "slice_created"), afterRecord(1, 2, "slice_created", 1), afterRecord(1, 3, "slice_created"), other(1, 1, "slice_created"), other(1, 2, "slice_created"))
+				m.rejectCycle = failure == "transient"
+				amend := []flow.Transition{afterRecord(2, 1, "slice_updated", 2, 3), afterRecord(2, 2, "slice_updated"), other(2, 2, "slice_updated", 1)}
+				if phase != "group" {
+					s.initMirror(o)
+					for _, r := range amend {
+						w := linkWork(s.Slices[workFor(r).key()])
+						w.After = o.predecessors(r)
+						s.Pending[w.key()] = w
+					}
+					storeMirrorState(t, o, s)
+				}
+				if failure == "elsewhere" {
+					m.items[102]["fields"].(map[string]any)["System.TeamProject"] = "other"
+				}
+				reads := 0
+				az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+					if slices.Contains(args, "GET") && slices.Contains(args, "id=101") {
+						reads++
+					}
+					if slices.Contains(args, "GET") && slices.Contains(args, "id=102") {
+						switch failure {
+						case "transient":
+							return nil, newAZExit(1, 503)
+						case "missing":
+							return nil, newAZExit(1, 404)
+						case "metadata":
+							return nil, newAZExit(1, 400)
+						}
+					}
+					return m.run(ctx, args...)
+				}}
+				m.relationOps = nil
+				if phase == "direct" {
+					p := retryPublisher(t, az, o, s)
+					p.unlinkPaused = map[planScope]bool{}
+					p.rejectedLinks = map[string]bool{}
+					w := s.Pending[sliceKey(2)]
+					items, err := m.az().childItems(t.Context(), o, w.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := p.syncLinks(w, items[0]); err != nil {
+						t.Fatal(err)
+					}
+					if p.unlinkPaused[planScope{w.Ref, w.Gen}] != (failure == "transient") {
+						t.Fatal(p.unlinkPaused)
+					}
+					for _, r := range []flow.Transition{amend[0], amend[2]} {
+						if err := p.apply(p.state.Pending[workFor(r).key()]); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := p.linkReady(nil); err != nil {
+						t.Fatal(err)
+					}
+					if err := p.commit(); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					input := ""
+					if phase == "group" {
+						input = mirrorInput(amend...)
+					}
+					if _, notes, err := publishRound(t, az, o, input); err != nil {
+						t.Fatal(err, notes)
+					}
+				}
+				s = mirrorState(t, o)
+				otherKey := workFor(amend[2]).key()
+				if !slices.Equal(s.Slices[otherKey].Predecessors, []int{104}) || !slices.Equal(m.predecessorsOf(105), []int{104}) || hasMirrorIssue(s, sliceKey(1), "link_failed") {
+					t.Fatal(m.relationOps, s)
+				}
+				if failure == "transient" {
+					if len(m.predecessorsOf(101)) != 0 || !s.Pending[sliceKey(1)].SyncLinks || !s.Pending[sliceKey(2)].SyncLinks || reads != 1 {
+						t.Fatal(reads, m.relationOps, s.Pending)
+					}
+					m.relationOps = nil
+					s = runMirror(t, m, o)
+					if !slices.Equal(m.relationOps, []string{"remove 102->101 at 1", "add 101->102", "add 101->103"}) || len(s.Pending) != 0 || !slices.Equal(s.Slices[sliceKey(1)].Predecessors, []int{102, 103}) {
+						t.Fatal(m.relationOps, s)
+					}
+				} else {
+					code := map[string]string{"missing": "child_missing", "elsewhere": "marker_elsewhere", "metadata": "child_update_failed"}[failure]
+					_, bound := s.Slices[sliceKey(2)]
+					if len(s.Pending) != 0 || !hasMirrorIssue(s, sliceKey(2), code) || bound != (failure == "metadata") || !slices.Contains(m.predecessorsOf(101), 103) || !slices.Equal(m.predecessorsOf(102), []int{101}) {
+						t.Fatal(m.relationOps, s)
+					}
+				}
+				for _, issue := range s.MetronomeHealth.Issues {
+					if issue.Key == "//g0" {
+						t.Fatal(issue)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestMirrorPredecessorCrashFence(t *testing.T) {
 	m := newMirrorServer(t)
 	o := mirrorOptions(t)
 	m.lostLink = true
 	s := runMirror(t, m, o, afterRecord(1, 1, "slice_created"), afterRecord(1, 2, "slice_created", 1))
-	if !slices.Equal(m.predecessorsOf(102), []int{101}) || !slices.Equal(s.Slices[sliceKey(2)].Predecessors, []int{101}) || !s.Pending[sliceKey(2)].SyncLinks {
+	if !slices.Equal(m.predecessorsOf(102), []int{101}) || len(s.Slices[sliceKey(2)].Predecessors) != 0 || !s.Pending[sliceKey(2)].SyncLinks {
 		t.Fatal(m.predecessorsOf(102), s)
 	}
 	adds := len(m.relationOps)
 	s = runMirror(t, m, o)
-	if len(m.relationOps) != adds || !slices.Equal(m.predecessorsOf(102), []int{101}) || len(s.Pending) != 0 || !slices.Equal(s.Slices[sliceKey(2)].Predecessors, []int{101}) {
+	if len(m.relationOps) != adds || !slices.Equal(m.predecessorsOf(102), []int{101}) || len(s.Pending) != 0 || len(s.Slices[sliceKey(2)].Predecessors) != 0 {
 		t.Fatal(m.relationOps, s)
 	}
 	runMirror(t, m, o, afterRecord(2, 2, "slice_updated"))
-	if len(m.predecessorsOf(102)) != 0 {
+	if !slices.Equal(m.predecessorsOf(102), []int{101}) || len(m.relationOps) != adds {
 		t.Fatal(m.predecessorsOf(102))
 	}
 }
@@ -298,7 +552,6 @@ func TestMirrorPredecessorStateCompatibility(t *testing.T) {
 			t.Fatal(field, string(data))
 		}
 	}
-	// A binding saved before predecessor links existed still loads and keeps publishing.
 	s := runMirror(t, m, o, mirrorRecord(2, 1, "claimed"))
 	if w := s.Slices[sliceKey(1)]; w.ID != 101 || w.Predecessors != nil || w.After != nil || w.SyncLinks {
 		t.Fatal(w)
@@ -348,7 +601,6 @@ func TestMirrorPredecessorSupersededUpdateRemovesFirst(t *testing.T) {
 	o := mirrorOptions(t)
 	runMirror(t, m, o, afterRecord(1, 1, "slice_created"), afterRecord(1, 2, "slice_created", 1))
 	m.relationOps = nil
-	// The amend reverses the edge, and slice 2 is superseded later in the batch.
 	reversed := afterRecord(2, 2, "slice_updated")
 	reversed.Superseded = true
 	superseded := mirrorRecord(3, 2, "slice_superseded")
@@ -362,8 +614,6 @@ func TestMirrorPredecessorSupersededUpdateRemovesFirst(t *testing.T) {
 	}
 }
 
-// A replay after queue_full drains link-only work whose predecessor's slice_created record was never admitted; the
-// link must wait for that record and then land, not be dropped as gone.
 func TestMirrorPredecessorReplayAfterSaturation(t *testing.T) {
 	m := newMirrorServer(t)
 	o := mirrorOptions(t)
@@ -387,7 +637,6 @@ func TestMirrorPredecessorReplayAfterSaturation(t *testing.T) {
 	if _, ok := saved.Pending[sliceKey(3)]; ok {
 		t.Fatal("slice 3 was admitted before saturation")
 	}
-	// Replay the same input in a new round with room for every create.
 	o.MaxChildrenPerItem, o.RoundID = 200, "round-b"
 	if _, notes, err := publishRound(t, m.az(), o, records); err != nil {
 		t.Fatal(err, notes)
@@ -402,8 +651,6 @@ func TestMirrorPredecessorReplayAfterSaturation(t *testing.T) {
 	}
 }
 
-// A child that vanished before the drain's removal pre-pass ends its key there; the drain must not then apply a zero
-// work, which would look up an empty marker and leave a bogus "//g0" entry or issue.
 func TestMirrorPredecessorDrainMissingChild(t *testing.T) {
 	m := newMirrorServer(t)
 	o := mirrorOptions(t)
@@ -435,8 +682,6 @@ func TestMirrorPredecessorDrainMissingChild(t *testing.T) {
 	}
 }
 
-// A child moved to another project, retyped or reparented keeps its relations: removal ends as marker_elsewhere
-// without a PATCH.
 func TestMirrorPredecessorRemovalMarkerElsewhere(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

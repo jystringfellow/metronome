@@ -301,6 +301,7 @@ func renameFieldClassification() map[string]string {
 		"traverse": `
  AutoMergeAttempt.AutoMergeStart{struct} AutoMergeAttempt.Record{struct}
  AutoMergeRecord.Approvals[]{struct} AutoMergeRecord.Policy{struct} Slice.LastAutoMergeAttempt{struct}
+			ReviewScope.RunWindows[]{struct} Slice.RunWindows[]{struct} Slice.RunnerNotes[]{struct} SliceHistory.RunnerNotes[]{struct}
 			AutoMergeHold.Approvals[]{struct} AutoMergeHold.Policy{struct}
 			Slice.AutoMergeHoldAsk{struct} Slice.AutoMergeHold{struct} Slice.AutoMergeVeto{struct}
 			AutoApproval.Gate{struct} BaselineSlice.SliceSpec{struct} CriteriaChange.Target{struct}
@@ -403,6 +404,7 @@ func renameFieldClassification() map[string]string {
 		"metadata": `
  AutoMergeAttempt.Outcome AutoMergeHold.AttemptID AutoMergeRecord.ApprovedBy AutoMergeRecord.ApprovedKind
  AutoMergeStart.AttemptID AutoMergeStart.HeadSHA AutoMergeStart.HoldID AutoMergeStart.Method AutoMergeStart.SliceID
+			Run.GitHubLogin RunWindow.Login RunWindow.RunID
 			ApprovalEvidence.AuthorType ApprovalEvidence.By ApprovalEvidence.HeadSHA ApprovalEvidence.Kind
 			ApprovalEvidence.ReviewID ApprovalEvidence.SliceID AutoMergeHold.HeadSHA
 			AutoMergeVeto.By AutoMergeVeto.HeadSHA Slice.AutoMergeManualHead

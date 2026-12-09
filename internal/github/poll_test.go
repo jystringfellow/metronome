@@ -877,7 +877,7 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 			if reviews.threadPosts != 2 || reviews.conversationPosts != 1 || len(slice(t, eng).PendingReplies) != 1 {
 				t.Fatal(reviews, slice(t, eng))
 			}
-			if reviews.activity.Threads[0].Resolved != test.newHead || reviews.activity.Threads[1].Resolved {
+			if !reviews.activity.Threads[0].Resolved || reviews.activity.Threads[1].Resolved {
 				t.Fatal(reviews.activity.Threads)
 			}
 			footer := ""
@@ -887,12 +887,9 @@ func TestPollReviewReworkAndReplyRecovery(t *testing.T) {
 			marker := func(id string) string { return "\n\n<!-- metronome:reply " + claim.RunID + " " + id + " -->" }
 			addressed := "Addressed in `def5678` by run " + claim.RunID + "."
 			unaddressed := func(reason string) string {
-				if !test.newHead {
-					reason = "run pushed no new commit"
-				}
 				return "Not addressed by run " + claim.RunID + ": " + reason + ". Leaving this open for a person."
 			}
-			first, third := unaddressed(""), unaddressed("")
+			first, third := "Answered by run "+claim.RunID+" (no code change):\n\n> Added tests", "Answered by run "+claim.RunID+" (no code change):\n\n> Checked edge cases"
 			if test.newHead {
 				first = addressed + "\n\n> Added tests"
 				third = addressed + "\n\n> Checked edge cases"

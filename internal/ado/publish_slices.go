@@ -28,15 +28,14 @@ type slicePublisher struct {
 	failed        map[string]bool
 	preflightDone bool
 	preflightCode string
-	// rejectedLinks holds the predecessor links ADO refused in this run, keyed by slice key and target ID
-	// ("-" marks a refused removal), so the run does not send them again.
 	rejectedLinks map[string]bool
-	// unlinkFailed holds predecessor link adds for the rest of the run after a removal pre-pass failed, so an
-	// add never races an old link that would make it a cycle.
-	unlinkFailed bool
-	// upcoming holds the keys of slices whose slice_created record this batch has not processed yet, so a
-	// successor waits for a predecessor created later in the same batch.
-	upcoming map[string]bool
+	unlinkPaused  map[planScope]bool
+	upcoming      map[string]bool
+}
+
+type planScope struct {
+	ref string
+	gen int
 }
 
 const dependencyReverse = "System.LinkTypes.Dependency-Reverse"
@@ -55,8 +54,6 @@ func (o PublishOptions) mirrored(r flow.Transition) bool {
 	return r.SliceID != "" && r.SliceCreatedSeq > cutover
 }
 
-// predecessors returns r's post-cutover sibling predecessor slice IDs, de-duplicated in record order. A target
-// whose creation sequence is missing, zero or at or before the cutover is pre-cutover and never linked.
 func (o PublishOptions) predecessors(r flow.Transition) []string {
 	cutover := o.SliceSince
 	if o.ServerCutover {
@@ -166,7 +163,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			}
 		}
 	}
-	p := &slicePublisher{az: az, ctx: ctx, o: o, state: state, durable: clonePublishState(state), types: workItemTypes{}, out: out, notes: notes, counts: map[string]int{}, failed: map[string]bool{}, rejectedLinks: map[string]bool{}}
+	p := &slicePublisher{az: az, ctx: ctx, o: o, state: state, durable: clonePublishState(state), types: workItemTypes{}, out: out, notes: notes, counts: map[string]int{}, failed: map[string]bool{}, rejectedLinks: map[string]bool{}, unlinkPaused: map[planScope]bool{}}
 	if err := p.commit(); err != nil {
 		return err
 	}
@@ -212,8 +209,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	if o.RoundID != "" && p.state.Round.Drained {
 		keys = nil
 	}
-	// Collect upcoming creations before the drain: a replay after saturation drains link work whose predecessor's
-	// slice_created record was never admitted, and that predecessor must be waited on, not dropped.
 	p.upcoming = map[string]bool{}
 	for _, r := range records {
 		if r.Transition == flow.TransitionSliceCreated && !r.Superseded && !p.state.completed(r) && o.mirrored(r) && o.AdoptedAway[r.Ref] <= r.AdoptedSeq {
@@ -226,8 +221,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 			completing[r.Ref] = true
 		}
 	}
-	// Remove obsolete predecessor links from every drained bound child before any drained work adds links, so
-	// an amend that reversed an edge between two queued slices never adds the new edge beside the old one.
 	for _, key := range keys {
 		w, ok := p.state.Pending[key]
 		if p.state.Round.RateLimited {
@@ -243,7 +236,6 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	for _, key := range keys {
 		w, ok := p.state.Pending[key]
 		if !ok {
-			// The link pre-pass may have ended this key, so skip it rather than apply a zero work.
 			if w, ok = p.state.Ambiguous[key]; !ok {
 				continue
 			}

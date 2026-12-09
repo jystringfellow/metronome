@@ -1515,7 +1515,7 @@ func TestNextIncludesLabels(t *testing.T) {
 }
 
 func emptyHistory() map[string]any {
-	return map[string]any{"reason": "", "rework": false, "rework_reason": "", "failed_head": "", "changes_requested_by": "", "previous_run": "", "branch": "", "pr": nil, "asks": []any{}, "review_trigger": "", "rework_by": "", "review_comments": []any{}, "review_commands": []any{}, "review_commands_omitted": float64(0), "review_comments_omitted": float64(0), "review_comments_notice": "", "handoff": nil}
+	return map[string]any{"reason": "", "rework": false, "rework_reason": "", "failed_head": "", "changes_requested_by": "", "previous_run": "", "branch": "", "pr": nil, "asks": []any{}, "review_trigger": "", "rework_by": "", "review_comments": []any{}, "runner_notes": []any{}, "review_commands": []any{}, "review_commands_omitted": float64(0), "review_comments_omitted": float64(0), "review_comments_notice": "", "handoff": nil}
 }
 
 func (e *env) resumedBrief(requestID string, wantText ...string) map[string]any {

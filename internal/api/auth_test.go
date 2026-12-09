@@ -733,6 +733,18 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		}
 	})
 	runPath := "/v1/runs/" + executionClaim.RunID
+	beforeIdentitySubmit := eng.LastSeq()
+	request(s, "POST", "/v1/claims", execution.RunToken, `{"runner_id":"example","github_login":"rev"}`, "", "", 403)
+	refusedIdentity := request(s, "POST", runPath+"/submit", execution.RunToken, `{"branch":"topic","github_login":"rev"}`, "", "", 400)
+	if !strings.Contains(refusedIdentity.Body.String(), "unknown field") || eng.LastSeq() != beforeIdentitySubmit {
+		t.Fatal("submit accepted claim-only identity", refusedIdentity.Body.String())
+	}
+	eng.View(func(state *flow.State) {
+		if state.Runs[executionClaim.RunID].Closed || state.Runs[executionClaim.RunID].GitHubLogin != "" || state.Slices["I3.1"].RunWindows[0].Login != "" {
+			t.Fatal("refused request changed identity or closed run")
+		}
+	})
+
 	ghToken := "ghp_" + strings.Repeat("x", 36)
 	seq := eng.LastSeq()
 	for _, tc := range []struct {

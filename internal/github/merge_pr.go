@@ -230,12 +230,23 @@ type mergePolicy struct {
 	Checks    []mergeRequiredCheck
 }
 
+func mergePolicyReadFailure(reason string, err error) error {
+	if err == nil {
+		return errors.New(reason)
+	}
+	status := mergeRefused.FindStringSubmatch(err.Error())
+	if status != nil && status[1] == "403" && !updateRateLimit.MatchString(err.Error()) {
+		return fmt.Errorf("%w: %s: %w", ErrMergeRefused, reason, err)
+	}
+	return fmt.Errorf("%s: %w", reason, err)
+}
+
 func (g GH) readMergePolicy(ctx context.Context, target MergeTarget, base string) (mergePolicy, error) {
 	branch := url.PathEscape(base)
 	data, err := g.call(ctx, target.Repo, "api", "--hostname", target.Host, "--paginate", "--slurp", "repos/"+target.Repo+"/rules/branches/"+branch)
 	var pages [][]mergeBranchRule
 	if err != nil || json.Unmarshal(data, &pages) != nil || len(pages) == 0 {
-		return mergePolicy{}, errors.New("unknown merge queue status: cannot read the base branch rules; use GitHub")
+		return mergePolicy{}, mergePolicyReadFailure("unknown merge queue status: cannot read the base branch rules; use GitHub", err)
 	}
 	methods := slices.Clone(mergeMethods)
 	var policy mergePolicy
@@ -278,7 +289,7 @@ func (g GH) readMergePolicy(ctx context.Context, target MergeTarget, base string
 		} `json:"protection"`
 	}
 	if err != nil || json.Unmarshal(data, &branchInfo) != nil || branchInfo.Protection.Enabled == nil {
-		return mergePolicy{}, errors.New("unknown merge queue status: cannot read classic branch protection; use GitHub")
+		return mergePolicy{}, mergePolicyReadFailure("unknown merge queue status: cannot read classic branch protection; use GitHub", err)
 	}
 	if *branchInfo.Protection.Enabled {
 		return mergePolicy{}, mergeRefusal("classic branch protection is enabled; use GitHub")
@@ -287,7 +298,7 @@ func (g GH) readMergePolicy(ctx context.Context, target MergeTarget, base string
 	data, err = g.call(ctx, target.Repo, "api", "graphql", "--hostname", target.Host,
 		"-f", "query="+repositoryMergeQuery, "-f", "owner="+owner, "-f", "name="+name)
 	if err != nil {
-		return mergePolicy{}, err
+		return mergePolicy{}, mergePolicyReadFailure("cannot read the repository's GitHub merge methods", err)
 	}
 	var settings struct {
 		Errors []json.RawMessage `json:"errors"`

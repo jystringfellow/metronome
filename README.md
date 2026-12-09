@@ -198,7 +198,8 @@ unknown or an applicable conflict or behind policy is `rework`. The merge ask re
 An update that moves the head withdraws approval. When a PR is ready and its trusted review threads are answered,
 the poller puts a merge ask in the item approver's inbox (or the owner's inbox if there is no approver) and
 highlights it on the board.
-A person still merges the PR. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
+A person merges by default; configured `merge.auto_tiers` lets the poller merge after the veto hold
+and fresh live checks. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
 
 With required AI reviewers configured, the poller asks the item owner to review on GitHub once the current
 head is green under these rules, all required AI reviewers have reviewed it, and no thread they opened remains

@@ -254,10 +254,10 @@ func TestPollExecutesFencedAutoMerge(t *testing.T) {
 }
 func TestPollLiveGatesBeforeAndAfterAttempt(t *testing.T) {
 	for _, stage := range []string{"hold", "after start"} {
-		for _, gate := range []string{"head", "closed", "draft", "checks", "mergeability", "changes requested", "dismissed", "wrong author", "unknown author", "read only", "permission error", "unresolved", "activity gap", "activity truncated", "activity error", "required AI", "100 reviews", "preview refusal", "preview transient", "sibling review"} {
+		for _, gate := range []string{"head", "closed", "draft", "checks", "mergeability", "changes requested", "dismissed", "wrong author", "unknown author", "read only", "permission error", "unresolved", "activity gap", "activity truncated", "activity error", "required AI", "100 reviews", "preview refusal", "preview transient", "sibling review", "sibling checks", "policy"} {
 			t.Run(stage+"/"+gate, func(t *testing.T) {
 				count := 1
-				if gate == "sibling review" {
+				if gate == "sibling review" || gate == "sibling checks" {
 					count = 2
 				}
 				f := newExecutionFixture(t, 1, false, false, count, gate == "required AI")
@@ -306,6 +306,11 @@ func TestPollLiveGatesBeforeAndAfterAttempt(t *testing.T) {
 						f.merger.err = errors.New("GitHub unavailable")
 					case "sibling review":
 						f.source["acme/app metronome/I1.2"].Reviews[0].State = github.ReviewDismissed
+					case "sibling checks":
+						f.source["acme/app metronome/I1.2"].HeadChecks = github.ChecksFailure
+					case "policy":
+						r, err := f.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})})
+						must(t, r, err)
 					}
 				}
 				if stage == "hold" {
@@ -328,9 +333,15 @@ func TestPollLiveGatesBeforeAndAfterAttempt(t *testing.T) {
 						t.Fatal("missing manual fallback", sl)
 					}
 				}
-				if stage == "hold" && gate == "preview transient" {
+				if stage == "hold" && (gate == "preview transient" || gate == "activity error") {
 					if sl.AutoMergeHold == nil || sl.AutoMergeHold.AttemptID != "" {
 						t.Fatal("transient consumed hold", sl)
+					}
+					f.merger.err = nil
+					f.reviews.activityErr = nil
+					f.poll()
+					if recovered := f.view(); f.merger.puts != 1 || recovered.Status != flow.SliceMerged {
+						t.Fatal("transient read did not recover safely", recovered, f.merger.puts)
 					}
 				}
 			})

@@ -371,14 +371,39 @@ func TestAutoMergeAttemptAPI(t *testing.T) {
 	hold := sl.AutoMergeHold
 	req := flow.AutoMergeStart{SliceID: sl.ID, Repo: hold.Repo, Number: hold.Number, HoldID: sl.AutoMergeHoldAsk.ID, Generation: hold.Generation, HeadSHA: hold.HeadSHA, AttemptID: "nonce", Method: "merge"}
 	var out flow.Result
-	if err = client.Post(t.Context(), "/v1/github/auto-merge-start", "early", req, &out); err == nil {
-		t.Fatal("early start accepted")
+	refused := func(t *testing.T, requestID string, request flow.AutoMergeStart) {
+		t.Helper()
+		before := eng.LastSeq()
+		var response flow.Result
+		err := client.Post(t.Context(), "/v1/github/auto-merge-start", requestID, request, &response)
+		var status *api.StatusError
+		if !errors.As(err, &status) || status.Code != http.StatusConflict || eng.LastSeq() != before || eng.Seen(requestID) {
+			t.Fatal("invalid start must return 409 without recording events", response, err)
+		}
 	}
+	refused(t, "early", req)
 	now = hold.ExpiresAt
-	stale := req
-	stale.HoldID = "wrong"
-	if err = client.Post(t.Context(), "/v1/github/auto-merge-start", "stale", stale, &out); err == nil {
-		t.Fatal("stale hold accepted")
+	for _, field := range []string{"hold", "head", "generation", "repo", "number", "nonce", "method"} {
+		t.Run(field, func(t *testing.T) {
+			stale := req
+			switch field {
+			case "hold":
+				stale.HoldID = "wrong"
+			case "head":
+				stale.HeadSHA = "wrong"
+			case "generation":
+				stale.Generation++
+			case "repo":
+				stale.Repo = "example/other"
+			case "number":
+				stale.Number++
+			case "nonce":
+				stale.AttemptID = ""
+			case "method":
+				stale.Method = "invalid"
+			}
+			refused(t, "stale-"+field, stale)
+		})
 	}
 	if err = client.Post(t.Context(), "/v1/github/auto-merge-start", "start", req, &out); err != nil || len(out.Events) != 1 || out.Events[0].Type != flow.EvAutoMergeAttempted {
 		t.Fatal(out, err)
