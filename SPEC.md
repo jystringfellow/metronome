@@ -2263,6 +2263,17 @@ status before posting; drift returns 409. Decline, cancellation or invalid conse
 The re-read and POST are not atomic; the API rechecks authority and target eligibility. Removal may
 name an inactive recorded identity. Collaborator write and driver powers remain inactive until Slice 2.
 
+Read-only MCP `list_dispatchers` takes `workstream` and `dispatcher_status` takes `workstream` and
+`name`; they return the JSON of `dispatcher list --json` and `dispatcher status --json`. Person-only
+`--write` tools `add_dispatcher`, `set_dispatcher`, `remove_dispatcher`, `pause_dispatcher` and
+`resume_dispatcher` take the CLI's inputs, defaults and validation; `command` names only a command
+registered for dispatch, and `every`, `poll`, `idle` and `max_idle` are positive whole-second
+durations. They require form elicitation with the same RequestState nonce as the collaborator tools,
+show the full resulting dispatcher, and pin the stored definition (including its revision) and paused
+state; drift returns 409. Clients without form elicitation are refused with the equivalent CLI
+command. Set posts every field of the confirmed result. The re-read and POST are not atomic; the API
+rechecks owner or operator authority and refuses run tokens. See [runners](docs/runners.md#managing-dispatchers-from-mcp).
+
 Connector operations: next_work (maps to claim), get_bundle (get_context), report (heartbeat, sent automatically on an interval), ask_human (flag), submit_work (submit), drop_work (release), my_inbox (items flagged for this engineer).
 
 Behavior:
@@ -2279,7 +2290,8 @@ It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lis
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `drop_slice`, `sign_off_release`,
 `merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner`, `ask_question`,
-`hand_off` and `take_back_handoff`.
+`hand_off`, `take_back_handoff`, `add_dispatcher`, `set_dispatcher`, `remove_dispatcher`,
+`pause_dispatcher` and `resume_dispatcher`.
 A session with a runner, a run token, or a held run cannot use these writes. The MCP client
 must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation

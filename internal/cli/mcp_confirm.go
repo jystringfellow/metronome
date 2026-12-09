@@ -118,14 +118,22 @@ func confirmedTool[Input, Pin any](s *mcpSession, name string,
 	prepare func(context.Context, api.Client, string, Input) (confirmation[Pin], error),
 	commit func(context.Context, api.Client, string, Pin, string, string) (any, error),
 ) mcp.ToolHandlerFor[Input, any] {
-	return confirmedToolWithPolicy(s, name, prepare, commit, false)
+	return confirmedToolWithPolicy(s, name, prepare, commit, false, "")
+}
+
+// confirmedToolWithCLI refuses clients without form elicitation by naming the equivalent CLI command.
+func confirmedToolWithCLI[Input, Pin any](s *mcpSession, name, cli string,
+	prepare func(context.Context, api.Client, string, Input) (confirmation[Pin], error),
+	commit func(context.Context, api.Client, string, Pin, string, string) (any, error),
+) mcp.ToolHandlerFor[Input, any] {
+	return confirmedToolWithPolicy(s, name, prepare, commit, false, "this MCP client cannot ask you to confirm; run `"+cli+"` instead")
 }
 
 func verifiedConfirmedTool[Input, Pin any](s *mcpSession, name string,
 	prepare func(context.Context, api.Client, string, Input) (confirmation[Pin], error),
 	commit func(context.Context, api.Client, string, Pin, string, string) (any, error),
 ) mcp.ToolHandlerFor[Input, any] {
-	return confirmedToolWithPolicy(s, name, prepare, commit, true)
+	return confirmedToolWithPolicy(s, name, prepare, commit, true, "")
 }
 
 func confirmedWriteTool(name, description string) *mcp.Tool {
@@ -136,7 +144,7 @@ func confirmedWriteTool(name, description string) *mcp.Tool {
 func confirmedToolWithPolicy[Input, Pin any](s *mcpSession, name string,
 	prepare func(context.Context, api.Client, string, Input) (confirmation[Pin], error),
 	commit func(context.Context, api.Client, string, Pin, string, string) (any, error),
-	protected bool,
+	protected bool, fallback string,
 ) mcp.ToolHandlerFor[Input, any] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, input Input) (*mcp.CallToolResult, any, error) {
 		client, err := s.writeGuard(ctx)
@@ -145,7 +153,10 @@ func confirmedToolWithPolicy[Input, Pin any](s *mcpSession, name string,
 		}
 		caps := req.ClientCapabilities()
 		canConfirm := caps != nil && caps.Elicitation != nil && (caps.Elicitation.Form != nil || caps.Elicitation.URL == nil)
-		noForm := errors.New("this MCP client cannot ask you to confirm; use the metronome CLI or the board")
+		if fallback == "" {
+			fallback = "this MCP client cannot ask you to confirm; use the metronome CLI or the board"
+		}
+		noForm := errors.New(fallback)
 		if !protected && !canConfirm {
 			return s.fail(noForm)
 		}
