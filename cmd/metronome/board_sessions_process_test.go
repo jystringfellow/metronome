@@ -33,7 +33,6 @@ var (
 	boardProcessRotated = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32))
 )
 
-// boardIssuer is a fake OIDC issuer that completes every device sign-in for the owner after one poll.
 func boardIssuer(t *testing.T) *oidctest.Issuer {
 	t.Helper()
 	issuer := oidctest.New(t)
@@ -70,8 +69,6 @@ func writeBoardConfig(t *testing.T, path, issuer string, durable bool, intake st
 	}
 }
 
-// probeChildEnvironment starts the registered intake probe and checks that neither it nor the scrubbed
-// serve process holds the board session key.
 func (child *boardChild) probeChildEnvironment(t *testing.T, path string, secrets ...string) {
 	t.Helper()
 	bearer := oidctest.Sign(t, "RS256", "first", map[string]any{"iss": child.issuer, "aud": "metronome", "sub": "owner-sub",
@@ -81,7 +78,6 @@ func (child *boardChild) probeChildEnvironment(t *testing.T, path string, secret
 	postServeFixture(t, client, "/v1/workstreams/default/sources", flow.SourceSpec{Name: "registered", Command: "probe", Every: "1h"})
 	probe := child.probe(t, path)
 	for label, environ := range map[string]string{"intake child": strings.Join(probe.Own, "\x00"), "serve process": probe.Parent} {
-		// On macOS the serve process's environment is read with ps, which also prints its arguments.
 		if strings.Contains(environ, "METRONOME_BOARD_SESSION_KEY=") || strings.Contains(environ, "METRONOME_BOARD_SESSION_KEY_FILE=") {
 			t.Fatalf("%s environment sets a board session key variable", label)
 		}

@@ -21,7 +21,6 @@ var (
 	rotatedKey = bytes.Repeat([]byte{9}, api.BoardSessionKeySize)
 )
 
-// flakySessions fails board session reads, deletes and installs while down is set.
 type flakySessions struct {
 	*store.Memory
 	down atomic.Bool
@@ -50,7 +49,6 @@ func (f *flakySessions) DeleteBoardSession(ctx context.Context, hash [sha256.Siz
 	return f.Memory.DeleteBoardSession(ctx, hash)
 }
 
-// useDurable replaces the fixture's service with one that keeps board sessions in sessions.
 func (f *boardFixture) useDurable(options api.AuthOptions, sessions store.BoardSessionStore, key []byte, lifetime time.Duration) *api.Service {
 	f.t.Helper()
 	svc := api.NewService(options)
@@ -286,7 +284,6 @@ func TestBoardSessionActorCap(t *testing.T) {
 			for range 16 {
 				cookies = append(cookies, f.signIn("operator", "operator-sub", time.Hour))
 			}
-			// Every operator session expires together, so the lowest key hash is evicted first.
 			slices.SortFunc(cookies, func(a, b *http.Cookie) int {
 				left, right := sha256.Sum256([]byte(a.Value)), sha256.Sum256([]byte(b.Value))
 				return bytes.Compare(left[:], right[:])

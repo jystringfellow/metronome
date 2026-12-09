@@ -19,8 +19,7 @@ import (
 )
 
 const (
-	sessionPerActor = 16
-	// BoardSessionKeySize is the length of the AES-256-GCM key that seals durable board sessions.
+	sessionPerActor     = 16
 	BoardSessionKeySize = 32
 	envelopeV1          = byte(1)
 	envelopeNonceSize   = 12
@@ -35,8 +34,6 @@ type durableBoardSessions struct {
 	maxLifetime time.Duration
 }
 
-// sessionEnvelope is the sealed payload of a version 1 board session row. Refresh fields stay empty
-// until the board keeps refresh tokens.
 type sessionEnvelope struct {
 	Issuer         string    `json:"issuer"`
 	Subject        string    `json:"subject"`
@@ -48,8 +45,6 @@ type sessionEnvelope struct {
 	RefreshExpires int64     `json:"refresh_expires"`
 }
 
-// DurableBoardSessions keeps board sessions in sessions instead of process memory, sealed with key, and
-// bounds each session to maxLifetime from sign-in. Call it before Ready.
 func (s *Service) DurableBoardSessions(sessions store.BoardSessionStore, key []byte, maxLifetime time.Duration) error {
 	if len(key) != BoardSessionKeySize {
 		return errSessionKey
@@ -74,8 +69,6 @@ func (s *Service) durableSessions() *durableBoardSessions {
 	return s.durable
 }
 
-// sessionAAD binds a sealed envelope to its row, so a ciphertext copied to another row, actor, expiry or
-// generation fails to open. Every field is length-prefixed.
 func sessionAAD(version byte, row store.BoardSession) []byte {
 	var aad []byte
 	field := func(value []byte) {
@@ -119,8 +112,6 @@ func (d *durableBoardSessions) open(row store.BoardSession) (sessionEnvelope, bo
 	return envelope, true
 }
 
-// boundToConfig reports whether a sealed session was issued under the current issuer, sign-in mode and
-// that mode's client.
 func (s *Service) boundToConfig(envelope sessionEnvelope) bool {
 	return envelope.Issuer == s.auth.Config.Issuer && envelope.Mode == s.auth.Config.BoardSignIn &&
 		envelope.ClientID == s.boardModeClientID(envelope.Mode)
@@ -145,8 +136,6 @@ const (
 	sessionUnavailable
 )
 
-// lookupBoardSession returns the live session under key. Expired, undecryptable, unknown-version and
-// rebound rows are deleted and reported missing.
 func (s *Service) lookupBoardSession(ctx context.Context, key [sha256.Size]byte) (boardSession, sessionLookup) {
 	durable := s.durableSessions()
 	now := s.boardNow()
@@ -190,10 +179,6 @@ func (s *Service) forgetBoardSession(ctx context.Context, key [sha256.Size]byte)
 	return nil
 }
 
-// installBoardSession replaces the sessions in replace and those named by the request's session cookies,
-// keeps at most sessionPerActor sessions for the actor and sessionLimit in memory, evicting the soonest
-// expiring (then lowest key hash) first, and installs a session for identity under a new ID. The caller
-// has already refused a token that expired by now.
 func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]byte, identity oidc.Identity, tokenExpires time.Time, mode string) (string, boardSession, error) {
 	id := newBoardID()
 	key := boardID(id)

@@ -19,10 +19,6 @@ import (
 
 const boardSessionKeyEnv = "METRONOME_BOARD_SESSION_KEY"
 
-// loadBoardSessionKey reads the durable board session key from --secret-file METRONOME_BOARD_SESSION_KEY,
-// METRONOME_BOARD_SESSION_KEY_FILE or METRONOME_BOARD_SESSION_KEY, in that order. A --secret-file key
-// skips METRONOME_BOARD_SESSION_KEY_FILE, which then names the mounted file. Every raw value and file path
-// is registered for redaction before the key is validated.
 func (a *app) loadBoardSessionKey(startup *serveStartup, auth *instance.Auth, issues *validation.Issues) []byte {
 	durable := auth != nil && auth.BoardDurableSessions
 	record := func(value string) {
@@ -92,8 +88,6 @@ func readBoardSessionKeyFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// attachBoardSessions keeps board sessions in the store when durable sessions are on, and otherwise
-// deletes any rows a durable run left behind.
 func attachBoardSessions(ctx context.Context, svc *api.Service, st flow.Store, auth *instance.Auth, key []byte) (store.BoardSessionStore, error) {
 	sessions, ok := st.(store.BoardSessionStore)
 	durable := auth != nil && auth.BoardDurableSessions

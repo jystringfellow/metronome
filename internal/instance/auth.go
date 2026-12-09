@@ -16,26 +16,25 @@ import (
 )
 
 type Auth struct {
-	CLISignIn            string          `json:"cli_sign_in,omitempty"`
-	CLICodeClientID      string          `json:"cli_code_client_id,omitempty"`
-	IDPHint              string          `json:"idp_hint,omitempty"`
-	IDPHintParam         string          `json:"idp_hint_param,omitempty"`
-	Issuer               string          `json:"issuer"`
-	Audience             string          `json:"audience"`
-	ActorClaim           string          `json:"actor_claim"`
-	ActorDomain          string          `json:"actor_domain"`
-	ClientID             string          `json:"client_id"`
-	CLIToken             string          `json:"cli_token"`
-	Scopes               []string        `json:"scopes"`
-	AnonymousReads       bool            `json:"anonymous_reads"`
-	BoardOrigin          string          `json:"board_origin,omitempty"`
-	BoardClientID        string          `json:"board_client_id,omitempty"`
-	BoardAutoSignIn      bool            `json:"board_auto_sign_in,omitempty"`
-	RequireEmailVerified bool            `json:"require_email_verified,omitempty"`
-	BoardSignInTimeout   json.RawMessage `json:"board_sign_in_timeout,omitempty"`
-	TrustedProxies       []string        `json:"trusted_proxies,omitempty"`
-	BoardDurableSessions bool            `json:"board_durable_sessions,omitempty"`
-	// BoardSessionMaxLifetime bounds a durable board session from sign-in; it defaults to 24h.
+	CLISignIn               string          `json:"cli_sign_in,omitempty"`
+	CLICodeClientID         string          `json:"cli_code_client_id,omitempty"`
+	IDPHint                 string          `json:"idp_hint,omitempty"`
+	IDPHintParam            string          `json:"idp_hint_param,omitempty"`
+	Issuer                  string          `json:"issuer"`
+	Audience                string          `json:"audience"`
+	ActorClaim              string          `json:"actor_claim"`
+	ActorDomain             string          `json:"actor_domain"`
+	ClientID                string          `json:"client_id"`
+	CLIToken                string          `json:"cli_token"`
+	Scopes                  []string        `json:"scopes"`
+	AnonymousReads          bool            `json:"anonymous_reads"`
+	BoardOrigin             string          `json:"board_origin,omitempty"`
+	BoardClientID           string          `json:"board_client_id,omitempty"`
+	BoardAutoSignIn         bool            `json:"board_auto_sign_in,omitempty"`
+	RequireEmailVerified    bool            `json:"require_email_verified,omitempty"`
+	BoardSignInTimeout      json.RawMessage `json:"board_sign_in_timeout,omitempty"`
+	TrustedProxies          []string        `json:"trusted_proxies,omitempty"`
+	BoardDurableSessions    bool            `json:"board_durable_sessions,omitempty"`
 	BoardSessionMaxLifetime json.RawMessage `json:"board_session_max_lifetime,omitempty"`
 	boardSignInDuration     time.Duration
 	boardSessionLifetime    time.Duration
@@ -46,7 +45,6 @@ func (a *Auth) BoardSignInDuration() time.Duration { return a.boardSignInDuratio
 
 func (a *Auth) TrustedProxyPrefixes() []netip.Prefix { return a.trustedProxyPrefixes }
 
-// BoardSessionLifetime is the validated auth.board_session_max_lifetime, or zero when durable sessions are off.
 func (a *Auth) BoardSessionLifetime() time.Duration { return a.boardSessionLifetime }
 
 func (a *Auth) Validate() error {

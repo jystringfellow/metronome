@@ -57,7 +57,6 @@ func FillBoardSessions(s *Service, unrelated string, identity oidc.Identity, exp
 	}
 }
 
-// OpenBoardSessionEnvelope opens a stored row with the service's durable session key.
 func OpenBoardSessionEnvelope(s *Service, row store.BoardSession) (map[string]any, bool) {
 	envelope, ok := s.durableSessions().open(row)
 	if !ok {
