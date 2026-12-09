@@ -313,16 +313,86 @@ func TestPollLiveGatesBeforeAndAfterAttempt(t *testing.T) {
 						must(t, r, err)
 					}
 				}
+				var started flow.AutoMergeStart
+				before := f.engine.LastSeq()
 				if stage == "hold" {
 					mutate()
 				} else {
-					f.afterStart = mutate
+					f.afterStart = func() {
+						sl := f.view()
+						if sl.AutoMergeHold == nil || sl.AutoMergeHold.AttemptID == "" || sl.LastAutoMergeAttempt == nil || sl.LastAutoMergeAttempt.Outcome != "" {
+							t.Fatal("gate mutation requires a recorded pending attempt", sl)
+						}
+						started = sl.LastAutoMergeAttempt.AutoMergeStart
+						if started.AttemptID != sl.AutoMergeHold.AttemptID || started.HeadSHA != sl.PR.HeadSHA {
+							t.Fatal("attempt does not match active hold and head", sl)
+						}
+						mutate()
+					}
 				}
-				f.poll()
+				out := f.poll()
 				if f.merger.puts != 0 {
 					t.Fatal("gate change allowed merge", gate)
 				}
 				sl := f.view()
+				if stage == "after start" {
+					if started.AttemptID == "" || sl.LastAutoMergeAttempt == nil || sl.LastAutoMergeAttempt.AutoMergeStart != started || sl.LastAutoMergeAttempt.Outcome != "failed" || sl.AutoMergeHold != nil || sl.AutoMergeHoldAsk != nil || sl.AutoMergeManualHead != started.HeadSHA {
+						t.Fatal("gate change must finalize the recorded attempt as failed", started, sl, out)
+					}
+					attempts, failures := 0, 0
+					for _, event := range f.engine.EventsAfter(before, 0) {
+						switch event.Type {
+						case flow.EvAutoMergeAttempted:
+							var attempt flow.AutoMergeAttempt
+							if err := json.Unmarshal(event.Data, &attempt); err != nil {
+								t.Fatal(err)
+							}
+							if attempt.AutoMergeStart == started {
+								attempts++
+							}
+						case flow.EvAutoMergeFailed:
+							var result flow.AutoMergeResult
+							if err := json.Unmarshal(event.Data, &result); err != nil {
+								t.Fatal(err)
+							}
+							if result.AutoMergeStart == started && result.Outcome == "failed" {
+								failures++
+							}
+						}
+					}
+					if attempts != 1 || failures != 1 {
+						t.Fatal("missing matching attempt/failure events", attempts, failures, out)
+					}
+					unready := false
+					switch gate {
+					case "head", "closed", "draft", "checks", "mergeability", "changes requested", "dismissed", "wrong author", "unresolved", "required AI", "sibling review", "sibling checks":
+						unready = true
+					}
+					if unready {
+						if sl.MergeAsk != nil {
+							t.Fatal("unready PR advertises manual readiness", sl)
+						}
+						withdrawn := false
+						for _, event := range f.engine.EventsAfter(before, 0) {
+							if event.Type == flow.EvFlagResolved {
+								var resolved struct {
+									Answer string `json:"answer"`
+								}
+								if err := json.Unmarshal(event.Data, &resolved); err != nil {
+									t.Fatal(err)
+								}
+								if resolved.Answer == "live merge readiness lost" {
+									withdrawn = true
+								}
+							}
+						}
+						if !withdrawn {
+							t.Fatal("missing live readiness withdrawal", out)
+						}
+					} else if sl.MergeAsk == nil || sl.MergeAsk.Question != "Automatic merge failed; inspect GitHub and merge manually. No automatic retry." {
+						t.Fatal("missing explicit manual fallback", sl, out)
+					}
+				}
 				if gate == "closed" || gate == "draft" || gate == "checks" || gate == "mergeability" || gate == "unresolved" || gate == "required AI" || gate == "dismissed" || gate == "sibling review" {
 					if sl.AutoMergeHold != nil || sl.MergeAsk != nil {
 						t.Fatal("unready PR retained hold or ready ask", sl)

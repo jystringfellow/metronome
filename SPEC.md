@@ -281,8 +281,11 @@ is not a security control. A creator remains the first owner.
 
 An item owner, workstream owner or instance operator may drop a non-merged executing slice, with an
 optional single-line reason (at most 500 bytes). Run tokens cannot drop slices. A merged, already dropped
-or amend-held slice cannot be dropped; resolve the amendment first. Conditional drops check the expected
-slice status and run, and request IDs replay only the same actor and arguments. An open execution run
+or amend-held slice cannot be dropped; resolve the amendment first. A drop also conflicts while any slice
+of the item has an automated merge attempt in flight, identifying the blocking slice and AttemptID.
+Wait for its result or timed unknown-outcome recovery before dropping a slice or the last slice of an item.
+Conditional drops check the expected slice status and run, and request IDs replay only the same actor
+and arguments. An open execution run
 is closed with `slice_dropped` before the slice drop in the same transaction. The dropped slice records
 actor, time and reason, frees execution and review reservations (including per-approver usage), closes
 its asks and lifts merge holds on it or waiting for it. Its PR identity remains recorded; the drop neither
@@ -1936,7 +1939,9 @@ DropPlan applies only to items still in planning and cannot encounter an active 
 Polling continues to evaluate trusted current-head change requests after approval. With complete review
 evidence and request-changes rework enabled, a qualifying request withdraws approval, queues rework with
 its feedback and cancels every auto-merge hold of the item, including sibling holds.
-Dropping a slice cancels its item's holds; surviving slices re-evaluate readiness without the dropped sibling.
+Dropping a slice cancels its item's unattempted holds; surviving slices re-evaluate readiness without
+the dropped sibling.
+An in-flight attempt on any sibling blocks the drop until its result or recovery ends the attempt.
 On opted-in confirmed tiers, ready polling reconsiders an existing manual merge ask against fresh
 live approval evidence after structural rejection checks. It can become a hold when missing sibling
 reviews arrive or the last unmerged foreign-repository sibling merges. An active hold keeps its original deadline; a head pinned to manual
@@ -1989,9 +1994,9 @@ An `auto_merge_attempted` event persists a nonce AttemptID and manual head pin b
 Only a non-duplicate response containing that exact attempt authorizes a single SHA-pinned merge PUT.
 The poller refreshes tracker state and repeats all live gates immediately before PUT. Concurrent
 pollers, lost responses and crashes cannot obtain a second write authorization on that head.
-During an attempt veto and same-head rework conflict; cancellation and settings changes preserve the
-attempt. New heads invalidate callbacks. `/v1/github/auto-merge-result` accepts only matching attempt,
-PR and head. Both routes refuse run tokens. Success records `auto_merge_succeeded` and normal merge
+During an attempt veto, same-head rework and dropping any slice of the item conflict; drop conflicts
+name the blocking slice and AttemptID. Cancellation and settings changes preserve the attempt.
+New heads invalidate callbacks. `/v1/github/auto-merge-result` accepts only matching attempt, PR and head. Both routes refuse run tokens. Success records `auto_merge_succeeded` and normal merge
 bookkeeping. Non-rate-limit HTTP 403/405/409/422 fail deterministically to manual recovery;
 timeouts, transport errors, rate limits and 5xx record `auto_merge_unknown`, never another PUT.
 A crash before PUT sacrifices automatic progress. After five minutes from the tracker-recorded

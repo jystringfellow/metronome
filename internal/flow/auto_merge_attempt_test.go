@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -195,7 +196,8 @@ func TestAutoMergeAttemptSurvivesSettingsAndStatus(t *testing.T) {
 			case "checks":
 				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, req.HeadSHA, false))
 			case "drop":
-				h.ok(h.eng.DropSlice(ctx(), "pat", "", id, "stop"))
+				_, err := h.eng.DropSlice(ctx(), "pat", "", id, "stop")
+				wantCode(t, err, flow.CodeConflict)
 			}
 			if !(projected(h, id).AutoMergeHold != nil) {
 				t.Fatal("attempt lost")
@@ -432,4 +434,102 @@ func TestObservedMergeFinalizesActiveAutoMergeHoldOnce(t *testing.T) {
 		t.Fatal("observed merge must finalize the active hold once", result, sl)
 	}
 	identicalReplay(h, id)
+}
+
+func TestAutoMergeAttemptFencesSliceAndItemDrops(t *testing.T) {
+	for _, target := range []string{"last slice", "attempted sibling", "other sibling"} {
+		for _, outcome := range []string{"failed", "unknown", "recovered", "succeeded"} {
+			for _, conditional := range []bool{false, true} {
+				t.Run(target+"/"+outcome+"/conditional="+fmt.Sprint(conditional), func(t *testing.T) {
+					var h *harness
+					var id string
+					if target == "last slice" {
+						h, id = autoHoldHarness(t)
+					} else {
+						h, id = approvedHoldSiblings(t, "siblings", approvalVerifierFunc(verifiedApproval))
+						readyHold(h, "I1.2")
+					}
+					readyHold(h, id)
+					h.clock.advance(10 * time.Minute)
+					req := attemptRequest(h, id)
+					h.ok(h.eng.StartAutoMerge(ctx(), "github", "start", req))
+					dropID := id
+					if target == "other sibling" {
+						dropID = "I1.2"
+					}
+					pre := flow.SliceDropPreconditions{}
+					if conditional {
+						sl := projected(h, dropID)
+						pre.ExpectedStatus, pre.ExpectedRun = new(sl.Status), new(sl.RunID)
+					}
+					before := ""
+					h.eng.View(func(s *flow.State) {
+						data, err := json.Marshal(s)
+						if err != nil {
+							t.Fatal(err)
+						}
+						before = string(data)
+					})
+					seq := h.eng.LastSeq()
+					result, err := h.eng.DropSliceExpected(ctx(), "pat", "drop", dropID, "Refile", pre)
+					wantCode(t, err, flow.CodeConflict)
+					if !strings.Contains(err.Error(), req.AttemptID) || !strings.Contains(err.Error(), id) || len(result.Events) != 0 || h.eng.LastSeq() != seq || h.eng.Seen("drop") {
+						t.Fatal("drop refusal lost fence or wrote events", result, err)
+					}
+					h.eng.View(func(s *flow.State) {
+						data, err := json.Marshal(s)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if string(data) != before {
+							t.Fatal("refused drop changed state")
+						}
+					})
+					identicalReplay(h, id)
+					h.eng = h.reload()
+					completion := flow.AutoMergeResult{AutoMergeStart: req, Outcome: outcome}
+					if outcome == "recovered" {
+						completion.Outcome, completion.Recover = "unknown", true
+						h.clock.advance(flow.AutoMergeRecoveryDelay)
+					}
+					h.ok(h.eng.RecordAutoMergeResult(ctx(), "github", "result", completion))
+					identicalReplay(h, id)
+					h.eng = h.reload()
+					if outcome == "succeeded" && dropID == id {
+						_, err = h.eng.DropSliceExpected(ctx(), "pat", "drop", dropID, "Refile", pre)
+						wantCode(t, err, flow.CodeConflict)
+						if projected(h, id).Status != flow.SliceMerged {
+							t.Fatal("success lost merged state")
+						}
+						return
+					}
+					h.ok(h.eng.DropSliceExpected(ctx(), "pat", "drop", dropID, "Refile", pre))
+					identicalReplay(h, dropID)
+					h.eng = h.reload()
+					if !h.ok(h.eng.DropSliceExpected(ctx(), "pat", "drop", dropID, "Refile", pre)).Duplicate {
+						t.Fatal("drop retry")
+					}
+					_, err = h.eng.RecordAutoMergeResult(ctx(), "github", "late", flow.AutoMergeResult{AutoMergeStart: req, Outcome: "succeeded"})
+					wantCode(t, err, flow.CodeConflict)
+					h.eng.View(func(s *flow.State) {
+						for _, sl := range s.Slices {
+							if sl.Status == flow.SliceDropped && sl.AutoMergeHold != nil && sl.AutoMergeHold.AttemptID != "" {
+								t.Fatal("dropped slice retained active attempt", sl)
+							}
+						}
+					})
+					if target == "last slice" && h.item("I1").Status != flow.ItemDropped {
+						t.Fatal("last slice did not drop item")
+					}
+					sl := projected(h, dropID)
+					observation := flow.DroppedPRObservation{SliceID: dropID, Repo: sl.PR.Repo, Number: sl.PR.Number}
+					h.ok(h.eng.DroppedPRMerged(ctx(), "github", flow.DroppedPRMergedID(observation), observation))
+					if sl = projected(h, dropID); sl.Status != flow.SliceDropped || sl.DroppedPRMerged == nil {
+						t.Fatal("retained PR merge lost drop", sl)
+					}
+					identicalReplay(h, dropID)
+				})
+			}
+		}
+	}
 }

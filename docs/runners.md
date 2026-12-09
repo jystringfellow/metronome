@@ -452,7 +452,9 @@ head does not restart automation. Generic transient reads retry later without
 a PUT.
 Attempted heads never retry a PUT, including after timeout, unknown outcome or restart. Repeated head observations do
 not reset this fallback. Holds cancelled by failed gates or changed policy may restart on the same head.
-Dropping a slice cancels the item's holds; surviving slices recheck readiness without the dropped sibling.
+Dropping a slice cancels the item's unattempted holds; surviving slices recheck readiness without the
+dropped sibling.
+A drop conflicts while any sibling has an in-flight attempt; wait for its result or recovery.
 A manual ask without this fallback is reconsidered on ready polls of an opted-in confirmed tier. Once
 missing sibling review evidence arrives, or a foreign-repository sibling merges leaving one repository,
 it can become a hold on the same head. Polling does not extend an active hold's deadline.
@@ -493,7 +495,8 @@ skips the manual merge click after the hold and fresh live gates. Green checks, 
 remain required. Runner credentials must not approve PRs; GitHub already prevents PR author self-approval.
 
 Dependent slices cannot auto-merge early: prerequisites, all sibling approvals and land-older-first
-holds/rechecks must permit readiness. During an active attempt veto and same-head rework return 409.
+holds/rechecks must permit readiness. During an active attempt veto, same-head rework and dropping any
+slice of the item return 409. Drop conflicts identify the blocking slice and attempt.
 A new PR head rejects old result callbacks. An unknown result or a crash between attempt and PUT
 requires inspecting GitHub and manual recovery; observing a merge preserves the attempt's provenance.
 
@@ -1027,7 +1030,9 @@ metronome slice drop I1.1 --reason "Refile with corrected criteria"
 
 The reason is optional. This closes an active execution run as `slice_dropped` before dropping the slice
 in the same transaction, releases its slots and closes its asks. It leaves the external PR alone.
-Merged, already dropped and amend-held slices are refused; resolve the active amend first. The CLI board
+Merged, already dropped and amend-held slices are refused; resolve the active amend first. Any active
+automated merge attempt in the item blocks a slice drop, including a last-slice item drop, with a 409
+naming the blocking slice and attempt. Wait for its result or timed unknown-outcome recovery. The CLI board
 and MCP `list_work` omit dropped slices from active work. `get_item` keeps their status, `dropped_by`,
 `dropped_at`, `dropped_reason` and the item's terminal `dropped_slices` history.
 The route is live in production `serve`; the board shows read-only drop attribution and completion IDs.

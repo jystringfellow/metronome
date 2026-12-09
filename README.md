@@ -90,6 +90,8 @@ Both refuse merge queues, classic branch protection, and unknown queue status. S
 
 An item owner, workstream owner or operator can permanently drop an unmerged executing slice with
 `metronome slice drop ID [--reason TEXT]`, or confirmed person-only MCP `drop_slice` through `mcp --write`.
+A drop returns 409 naming the blocking slice and attempt while any slice of the item has an automated
+merge attempt in flight; wait for its result or recovery, including before dropping the last slice.
 Unlike `metronome drop RUN`, which leaves a resumable stalled slice, this closes its active run first,
 frees its slots and closes its asks. The external PR stays untouched. CLI/API results and MCP confirmation
 name the retained PR as recorded open
