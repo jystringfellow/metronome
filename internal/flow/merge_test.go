@@ -104,7 +104,7 @@ func TestSliceViewDetachesPRState(t *testing.T) {
 	want := *before.PR
 
 	h.ok(h.eng.ChecksCompletedWith(ctx(), "github", "", id, "head", true, true))
-	if *before.PR != want {
+	if !reflect.DeepEqual(*before.PR, want) {
 		t.Fatalf("checks mutated the earlier PR snapshot: got %+v, want %+v", *before.PR, want)
 	}
 	after := view()
@@ -119,7 +119,7 @@ func TestSliceViewDetachesPRState(t *testing.T) {
 	want = *after.PR
 	after.PR.HeadSHA = "changed-by-reader"
 	after.PR.ChecksGreen = false
-	if got := view(); *got.PR != want {
+	if got := view(); !reflect.DeepEqual(*got.PR, want) {
 		t.Fatalf("mutating a view changed the tracker: got %+v, want %+v", *got.PR, want)
 	}
 }

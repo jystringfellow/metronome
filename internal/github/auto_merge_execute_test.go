@@ -49,10 +49,12 @@ func (m *executionMerger) PutMerge(_ context.Context, target github.MergeTarget,
 
 type executionReviews struct {
 	mergeEligibilityReviews
-	activityErr error
-	truncated   bool
-	gap         bool
-	thread      bool
+	activityErr     error
+	truncated       bool
+	gap             bool
+	thread          bool
+	decision        *string
+	decisionUnknown bool
 }
 
 func (r *executionReviews) Activity(ctx context.Context, repo string, number int) (*github.Activity, error) {
@@ -63,6 +65,11 @@ func (r *executionReviews) Activity(ctx context.Context, repo string, number int
 	if err != nil {
 		return activity, err
 	}
+	if r.decision != nil {
+		activity.ReviewDecision = *r.decision
+		activity.ReviewDecisionUnknown = false
+	}
+	activity.ReviewDecisionUnknown = activity.ReviewDecisionUnknown || r.decisionUnknown
 	activity.Truncated = r.truncated
 	if r.gap {
 		activity.Gaps = []github.Gap{{Part: "reviews"}}
@@ -149,7 +156,8 @@ func newExecutionFixture(t *testing.T, tier int, delegate, overlap bool, count i
 		must(t, result, err)
 	}
 	for i := range count {
-		pr := &github.Snapshot{Repo: "acme/app", Number: 7 + i, HeadSHA: strings.Repeat("b", 40), State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", ReviewDecision: "APPROVED", Reviews: []github.Review{{ID: fmt.Sprintf("review-%d", i), Author: login, AuthorPerson: !delegate, AuthorBot: delegate, CommitSHA: strings.Repeat("b", 40), State: github.ReviewApproved, SubmittedAt: f.now.Add(-time.Minute)}}}
+		head := strings.Repeat(fmt.Sprintf("%x", 11+i), 40)
+		pr := &github.Snapshot{Repo: "acme/app", Number: 7 + i, HeadSHA: head, State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", ReviewDecision: "APPROVED", Reviews: []github.Review{{ID: fmt.Sprintf("review-%d", i), Author: login, AuthorPerson: !delegate, AuthorBot: delegate, CommitSHA: head, State: github.ReviewApproved, SubmittedAt: f.now.Add(-time.Minute)}}}
 		f.source[fmt.Sprintf("acme/app metronome/I1.%d", i+1)] = pr
 		f.reviews.prs[fmt.Sprintf("acme/app#%d", pr.Number)] = pr
 	}
@@ -254,10 +262,10 @@ func TestPollExecutesFencedAutoMerge(t *testing.T) {
 }
 func TestPollLiveGatesBeforeAndAfterAttempt(t *testing.T) {
 	for _, stage := range []string{"hold", "after start"} {
-		for _, gate := range []string{"head", "closed", "draft", "checks", "mergeability", "changes requested", "dismissed", "wrong author", "unknown author", "read only", "permission error", "unresolved", "activity gap", "activity truncated", "activity error", "required AI", "100 reviews", "preview refusal", "preview transient", "sibling review", "sibling checks", "policy"} {
+		for _, gate := range []string{"head", "closed", "draft", "checks", "mergeability", "changes requested", "dismissed", "wrong author", "unknown author", "read only", "permission error", "unresolved", "activity gap", "activity truncated", "activity error", "required AI", "100 reviews", "preview refusal", "preview transient", "sibling review", "sibling checks", "review required", "decision changes requested", "decision missing", "decision unknown", "activity decision mismatch", "activity decision missing", "sibling decision", "policy"} {
 			t.Run(stage+"/"+gate, func(t *testing.T) {
 				count := 1
-				if gate == "sibling review" || gate == "sibling checks" {
+				if gate == "sibling review" || gate == "sibling checks" || gate == "sibling decision" {
 					count = 2
 				}
 				f := newExecutionFixture(t, 1, false, false, count, gate == "required AI")
@@ -308,6 +316,20 @@ func TestPollLiveGatesBeforeAndAfterAttempt(t *testing.T) {
 						f.source["acme/app metronome/I1.2"].Reviews[0].State = github.ReviewDismissed
 					case "sibling checks":
 						f.source["acme/app metronome/I1.2"].HeadChecks = github.ChecksFailure
+					case "review required":
+						pr.ReviewDecision = "REVIEW_REQUIRED"
+					case "decision changes requested":
+						pr.ReviewDecision = "CHANGES_REQUESTED"
+					case "decision missing":
+						pr.ReviewDecisionUnknown = true
+					case "decision unknown":
+						pr.ReviewDecision = "FUTURE"
+					case "activity decision mismatch":
+						f.reviews.decision = new("REVIEW_REQUIRED")
+					case "activity decision missing":
+						f.reviews.decisionUnknown = true
+					case "sibling decision":
+						f.source["acme/app metronome/I1.2"].ReviewDecision = "REVIEW_REQUIRED"
 					case "policy":
 						r, err := f.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{})})
 						must(t, r, err)
@@ -365,7 +387,7 @@ func TestPollLiveGatesBeforeAndAfterAttempt(t *testing.T) {
 					}
 					unready := false
 					switch gate {
-					case "head", "closed", "draft", "checks", "mergeability", "changes requested", "dismissed", "wrong author", "unresolved", "required AI", "sibling review", "sibling checks":
+					case "head", "closed", "draft", "checks", "mergeability", "changes requested", "dismissed", "wrong author", "unresolved", "required AI", "sibling review", "sibling checks", "review required", "decision changes requested", "decision unknown", "sibling decision":
 						unready = true
 					}
 					if unready {
@@ -396,6 +418,16 @@ func TestPollLiveGatesBeforeAndAfterAttempt(t *testing.T) {
 				if gate == "closed" || gate == "draft" || gate == "checks" || gate == "mergeability" || gate == "unresolved" || gate == "required AI" || gate == "dismissed" || gate == "sibling review" {
 					if sl.AutoMergeHold != nil || sl.MergeAsk != nil {
 						t.Fatal("unready PR retained hold or ready ask", sl)
+					}
+				}
+				if stage == "hold" && (gate == "decision missing" || gate == "activity decision missing" || gate == "activity decision mismatch") {
+					if sl.AutoMergeHold == nil || sl.AutoMergeHold.AttemptID != "" || sl.LastAutoMergeAttempt != nil {
+						t.Fatal("incomplete decision consumed hold", sl, out)
+					}
+					for _, event := range f.engine.EventsAfter(before, 0) {
+						if event.Type == flow.EvAutoMergeAttempted {
+							t.Fatal("incomplete decision authorized an attempt", event)
+						}
 					}
 				}
 				if stage == "hold" && (gate == "read only" || gate == "permission error" || gate == "preview refusal") {
@@ -695,6 +727,166 @@ func TestPollDismissedApprovalNeverRaisesReadyAskAtExpiry(t *testing.T) {
 				if flag.Ask == flow.AskMerge {
 					t.Fatal("dismissed review raised a merge ask during expiry", string(event.Data))
 				}
+			}
+		})
+	}
+}
+
+func TestPollAutoMergeAllowsExplicitEmptyReviewDecision(t *testing.T) {
+	for _, stage := range []string{"hold", "after start"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newExecutionFixture(t, 2, false, false, 1)
+			mutate := func() { f.source["acme/app metronome/I1.1"].ReviewDecision = "" }
+			if stage == "hold" {
+				mutate()
+			} else {
+				f.afterStart = mutate
+			}
+			out := f.poll()
+			if f.merger.puts != 1 || f.view().Status != flow.SliceMerged || len(out.Errors) != 0 {
+				t.Fatal("explicit empty decision blocked eligible merge", f.view(), out)
+			}
+		})
+	}
+}
+
+func TestPollLostLiveReviewGatesDoNotReopenManualReadiness(t *testing.T) {
+	for _, scenario := range []string{"sibling one hold", "sibling both held", "sibling superseded approval", "human missing AI", "human missing AI after attempt"} {
+		t.Run(scenario, func(t *testing.T) {
+			sibling := strings.HasPrefix(scenario, "sibling")
+			count := 1
+			if sibling {
+				count = 2
+			}
+			f := newExecutionFixture(t, 2, false, false, count, !sibling)
+			f.poller.ReviewCache = &github.ReviewCache{}
+			if scenario == "sibling one hold" {
+				sl := f.view()
+				r, err := f.engine.MergeReadiness(t.Context(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA, "", false, "await sibling readiness")
+				must(t, r, err)
+			}
+			pr := f.source["acme/app metronome/I1.1"]
+			mutate := func() { pr.Reviews = pr.Reviews[:1] }
+			if sibling {
+				pr = f.source["acme/app metronome/I1.2"]
+				mutate = func() { pr.Reviews[0].State = github.ReviewDismissed }
+				if scenario == "sibling superseded approval" {
+					mutate = func() {
+						dismissed := pr.Reviews[0]
+						dismissed.ID, dismissed.State = "dismissed-review", github.ReviewDismissed
+						dismissed.SubmittedAt = f.now
+						other := pr.Reviews[0]
+						other.ID, other.Author = "other-review", "sam"
+						pr.Reviews = append(pr.Reviews, dismissed, other)
+					}
+				}
+			}
+			original := append([]github.Review(nil), pr.Reviews...)
+			if scenario == "human missing AI after attempt" {
+				f.afterStart = mutate
+			} else {
+				mutate()
+			}
+			for round := range 3 {
+				out := f.poll()
+				if f.merger.puts != 0 || len(out.Errors) != 0 {
+					t.Fatal("lost live review gate allowed a PUT or failed polling", round, out, f.merger.puts)
+				}
+				f.engine.View(func(s *flow.State) {
+					for _, id := range s.Items["I1"].Slices {
+						sl := s.SliceView(id)
+						if sl.AutoMergeHold != nil || sl.MergeAsk != nil {
+							t.Fatal("unsatisfied live review gate advertised readiness", round, sl)
+						}
+					}
+				})
+			}
+			before := autoExecutionState(f.engine)
+			var err error
+			f.engine, err = flow.NewEngine(t.Context(), f.cfg, f.storage, func() time.Time { return f.now })
+			if err != nil || autoExecutionState(f.engine) != before {
+				t.Fatal("replay changed withdrawn readiness", err)
+			}
+			f.handler = api.Handler(f.engine)
+			f.poller.ReviewCache = &github.ReviewCache{}
+			f.afterStart = nil
+			f.poll()
+			if f.merger.puts != 0 || f.view().MergeAsk != nil {
+				t.Fatal("restart reopened readiness without review evidence", f.view())
+			}
+			pr.Reviews = original
+			f.poll()
+			sl := f.view()
+			if scenario == "human missing AI after attempt" {
+				if f.merger.puts != 0 || sl.AutoMergeHold != nil || sl.MergeAsk == nil || sl.AutoMergeManualHead != sl.PR.HeadSHA {
+					t.Fatal("restored evidence did not retain manual attempt recovery", sl)
+				}
+			} else if f.merger.puts != 0 || sl.AutoMergeHold == nil {
+				t.Fatal("restored evidence did not restart the veto hold", sl)
+			}
+		})
+	}
+}
+
+func TestPollNullOrMissingSnapshotDecisionFailsClosed(t *testing.T) {
+	for _, field := range []string{`"reviewDecision":null,`, ""} {
+		for _, stage := range []string{"hold", "after start"} {
+			t.Run(field+stage, func(t *testing.T) {
+				f := newExecutionFixture(t, 2, false, false, 1)
+				mutate := func() {
+					pr := f.source["acme/app metronome/I1.1"]
+					parsed, err := github.ParsePRList(pr.Repo, fmt.Appendf(nil, `[{%s"number":%d,"headRefOid":%q,"state":"OPEN"}]`, field, pr.Number, pr.HeadSHA))
+					if err != nil {
+						t.Fatal(err)
+					}
+					pr.ReviewDecision, pr.ReviewDecisionUnknown = parsed.ReviewDecision, parsed.ReviewDecisionUnknown
+					f.reviews.decision = new("")
+				}
+				if stage == "hold" {
+					mutate()
+				} else {
+					f.afterStart = mutate
+				}
+				f.poll()
+				f.poll()
+				sl := f.view()
+				if f.merger.puts != 0 {
+					t.Fatal("unreadable snapshot decision allowed a PUT")
+				}
+				if stage == "hold" {
+					if sl.LastAutoMergeAttempt != nil || sl.AutoMergeHold == nil || sl.AutoMergeHold.AttemptID != "" {
+						t.Fatal("unreadable decision consumed retryable hold", sl)
+					}
+				} else if sl.LastAutoMergeAttempt == nil || sl.LastAutoMergeAttempt.Outcome != "failed" || sl.AutoMergeHold != nil || sl.AutoMergeManualHead != sl.PR.HeadSHA {
+					t.Fatal("unreadable decision did not finalize without PUT", sl)
+				}
+			})
+		}
+	}
+}
+
+func TestPollManualPermissionFallbackSurvivesLiveReadinessChecks(t *testing.T) {
+	for _, mode := range []string{"revoked", "permission error"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newExecutionFixture(t, 2, false, false, 1)
+			if mode == "revoked" {
+				f.reviews.write = false
+			} else {
+				f.reviews.err = errors.New("permission read unavailable")
+			}
+			for round := range 3 {
+				f.poll()
+				sl := f.view()
+				if f.merger.puts != 0 || sl.AutoMergeHold != nil || sl.MergeAsk == nil || sl.AutoMergeManualHead != sl.PR.HeadSHA {
+					t.Fatal("live review readiness lost permission-denied manual recovery", round, sl)
+				}
+			}
+			f.reviews.write, f.reviews.err = true, nil
+			for range 2 {
+				f.poll()
+			}
+			if sl := f.view(); f.merger.puts != 0 || sl.MergeAsk == nil || sl.AutoMergeHold != nil {
+				t.Fatal("restored permission retried automatic merge", sl)
 			}
 		})
 	}

@@ -247,7 +247,7 @@ func newChecksPollFixture(t *testing.T) *checksPollFixture {
 			if fixture.approved {
 				reviews = `{"id":"review-1","author":{"login":"rev"},"state":"APPROVED","commit":{"oid":"aaa"}}`
 			}
-			return fmt.Appendf(nil, `[{"number":7,"headRefOid":"aaa","state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","statusCheckRollup":[%s],"reviews":[%s]}]`, fixture.rollup, reviews), nil
+			return fmt.Appendf(nil, `[{"number":7,"reviewDecision":"","headRefOid":"aaa","state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","statusCheckRollup":[%s],"reviews":[%s]}]`, fixture.rollup, reviews), nil
 		case "graphql":
 			if fixture.unavailable {
 				return nil, fmt.Errorf("read failed: ghs_%s\n", strings.Repeat("x", 36))

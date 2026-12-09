@@ -404,7 +404,18 @@ On explicitly configured `merge.auto_tiers`, plan-confirmed single-repository it
 `auto_merge_hold` once every PR is approved, checks are green and review activity is settled. Human
 and plan-gate plan approvals both confirm the tier. The tracker verifies real current-head GitHub
 reviews for every unmerged sibling, including author account type, APPROVED state, head SHA and
-current repository permission; recorded approval fields alone are insufficient. Structural checks for
+current repository permission; recorded approval fields alone are insufficient. Both the expiry pass
+and the pass immediately before the merge PUT require coherent live GitHub review decisions for
+every unmerged sibling. A new `REVIEW_REQUIRED` or `CHANGES_REQUESTED` decision blocks the PUT
+even if the approving review remains APPROVED. Missing or conflicting decision evidence fails
+closed; an incomplete read before attempt authorization can retry, while a failed re-check after
+authorization consumes that head's automatic attempt without a PUT. After an item has entered a hold
+on an opted-in confirmed tier, subsequent polls continue to check every unmerged sibling's live
+counted approval and required AI reviews before reopening a manual merge ask. Dismissed sibling
+approvals and missing required AI reviews keep the asks withdrawn across later polls and restarts,
+including manual recovery on an attempted head after settings changes. Restored evidence can start
+a fresh unattempted hold; an attempted head retains its manual pin. Permission failures still allow
+manual recovery once review readiness passes, without another automatic PUT. Structural checks for
 the entire sibling set run before GitHub reads. Already merged PRs in another repository do not block
 a hold. Every unmerged sibling needs recorded green checks; preserved approval during a failed-check
 rerun cannot start a new hold. Required AI reviews must be current even for a human-approved
@@ -625,6 +636,41 @@ All slices of the item must be approved or merged. An item on the release path m
 items approved under `--release-claim-tiers none` need no slot.
 A PR GitHub reports as blocked is not ready.
 
+GitHub `reviewDecision` gates slice approval, same-head recovery, live verification for auto-merge
+holds and veto overrides, and merge readiness. The `gh pr list/view` snapshot must report `APPROVED`
+or an explicitly empty string, with an eligible approval at the current head.
+A null or omitted PR snapshot decision is unknown and blocks approval, holds and merge PUTs.
+Complete GraphQL activity pages can explicitly report null or an empty string for no required reviews,
+but that evidence cannot repair a null or omitted snapshot decision. Missing fields, incomplete pages
+and decision disagreement between snapshot and activity or across pages hold approval. Required AI reviewers and fallback
+approvers remain additional workstream conditions. Delegate auto-merge approvals do not reach
+approved when GitHub rules require reviews the delegate cannot satisfy.
+
+While GitHub reports `REVIEW_REQUIRED` or `CHANGES_REQUESTED`, `PR.Approvals` records sorted,
+deduplicated Metronome-eligible current-head approvers, rather than all raw GitHub approvals, with
+`PR.ReviewDecision`. The idempotent `pr_approvals_recorded` event records changes and dismissals;
+initially empty sets do not generate events. Non-actionable change requests do not prevent partial
+recording or suppress otherwise eligible human-review asks. Actionable requests still queue rework.
+
+Every poll also reconciles existing approved slices at an unchanged open head when GitHub reports
+known `REVIEW_REQUIRED`. `/v1/github/approval-withdrawn` appends events returning the slice to
+`in_review` with recorded green checks, otherwise `pr_open`, restoring Review without taking
+Execute. It clears approval provenance, closes the item's merge asks and auto-merge holds, returns
+the item to executing and gives its freed Release slot to the next waiting item in that workstream.
+Replay produces the same state. Unknown or conflicting evidence waits for a later poll.
+Non-actionable `CHANGES_REQUESTED` on an already-approved slice keeps its phase under this policy.
+Same-head rework recovery with an unsatisfied decision records green checks and returns to review
+without restoring either kept human or delegate approval or taking Release; unknown evidence retries.
+
+Manual `metronome github approved --slice S --head SHA --by WHO --review-decision APPROVED`
+can report the decision explicitly. Omitting `--review-decision` preserves legacy direct reporting,
+but that approval can be withdrawn on the next poll. Explicit `--review-decision ''` reports a known
+empty decision. Supplied nonempty decisions other than `APPROVED` cannot approve a slice.
+
+The poller also requires a known GitHub review decision of `APPROVED` or an explicitly empty
+decision before recording approval or declaring merge readiness. A delegate approval does not
+substitute for GitHub's required reviews.
+
 Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
 none are named), there must be an approval on the current head and no Request changes verdict. A later
 Request changes verdict or dismissal of the last current-head approval closes the ask without withdrawing
@@ -661,7 +707,9 @@ closes or stops being ready. Metronome opens a new ask if the PR becomes ready a
 With a non-empty `required_ai_reviewers` list and a GitHub review activity source, the poller can raise a
 `review` ask without approving the slice or changing `in_review`. The PR must be open and not a draft, with
 green checks on the snapshot head under the [merge readiness](#merge-readiness) rules. It must be mergeable
-and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a `REVIEW_REQUIRED` decision. `UNSTABLE` is allowed only when a
+and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a known `REVIEW_REQUIRED` or `CHANGES_REQUESTED` decision.
+A non-actionable change request permits the ask when all other readiness gates pass; an actionable
+request still takes precedence and queues rework. `UNSTABLE` is allowed only when a
 complete read shows at least one required check, all required checks green, and at least one optional check
 failing or pending. The all-checks fallback does not qualify for this exception. `BEHIND` is allowed for
 human review only when GitHub reports `MERGEABLE` and the workstream uses `on_behind: update` and
@@ -1555,13 +1603,13 @@ Under `serve --config`, an owner can run `metronome dispatcher add WS NAME --com
 as standalone dispatch: remote polling is available for every stage, and `--open-pr` requires execute. Add and set use the same
 assignment, concurrency, lease interval, remote polling, backoff and PR flags as standalone dispatch.
 `--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
-registered actor makes claims. Replacing or removing a definition stops new claims from that revision.
+registered actor makes claims. Changing execution fields or removing a definition stops new claims from that revision.
 As on service shutdown, Metronome sends SIGTERM to local child process groups and waits for the
 commands to exit; the configuration change itself does not force-kill them. A later heartbeat observing
 the stored revision's released run can independently trigger the server-closed SIGKILL deadline.
 The tracker releases recorded runs of the replaced or removed stored revision in the same command,
-with a note naming the task. Remote work may still need cancellation at its platform. Changing a stopped definition
-restarts it; an unchanged set does not.
+with a note naming the task. Remote work may still need cancellation at its platform. Changing execution
+fields on a stopped definition restarts it; an unchanged set or template-only update does not.
 
 To drain a hosted dispatcher without stopping its children, run `metronome dispatcher pause WS NAME`.
 Workstream owners and instance operators can pause or resume file and stored dispatchers.
@@ -1585,6 +1633,58 @@ reads return not found).
 
 Older binaries cannot replay pause or resume events; [rollback](operations.md#staging-and-rolling-back-runtime-loop-management)
 requires restoring a pre-upgrade backup.
+Even a template-only dispatcher update requires that backup: older binaries bump the dispatcher
+revision when replaying its dispatcher-set event and stop resuming recorded remote runs. Reverting
+the template does not remove the event; restore the pre-upgrade backup before starting the older
+binary, discarding subsequent writes.
+
+### Remote task links
+
+Workstream owners and instance operators can set or clear a stored dispatcher's template; non-owners
+and run tokens cannot add or set dispatcher definitions, including template-only changes.
+
+```sh
+metronome dispatcher add default build --command worker --runner builder --link-template 'https://runner.example.com/tasks/{task}?run={run}'
+metronome dispatcher set default build --link-template 'https://runner.example.com/tasks/{task}'
+metronome dispatcher set default build --link-template ''
+```
+
+Dispatchers accept an optional `link_template`, for example
+`https://runner.example.com/tasks/{task}?run={run}`. It is allowed with or without remote mode;
+a link requires a recorded remote task. Templates support `{task}`, `{run}` and `{slice}` only
+in the path or query, never in the scheme, host or port. HTTPS is required except for loopback
+HTTP (localhost or a loopback IP). Userinfo, fragments (even a trailing `#`), raw whitespace,
+invalid UTF-8 (including raw bytes in instance files), control characters, malformed or unknown
+placeholders and unsafe static paths are refused.
+Static paths cannot contain traversal segments, encoded slashes or percent signs, double slashes,
+backslashes, question marks, hashes or semicolons.
+
+Stored non-empty templates are limited to 2048 bytes and screened before saving for run tokens,
+credential redaction, the configured identity checker and temporary run directory paths. Unsafe or
+oversized writes are refused as invalid input without exposing the value.
+
+Placeholder values use path escaping in the path and query percent-encoding in the query, including
+`&`, `=`, `+`, `/`, `?`, `#` and `%`, with spaces encoded as `%20`. Values cannot change the host
+or introduce query parameters. Missing tasks or templates omit the link; `{slice}` also omits it
+for item-scoped plan and release runs. Links containing run tokens, redacted secrets or temporary
+run directory paths are omitted, including credentials assembled during expansion. The private
+status command is never used in a link. The supervised dispatcher also declines resumable recording
+if task references or status arguments contain a `metronome-run-` path under the native temporary
+directory or `/tmp`, even when it differs from the current run directory. It continues polling
+without recording the task and hides unsafe task references in diagnostics.
+A link is also omitted if any expanded path segment decodes once to `.` or `..`, including encoded
+dots assembled with placeholder values.
+
+`GET /v1/board` returns output-only `remote_url` on open runs in `runs`, `plan_runs` and
+`release_runs`. Ordinary `GET /v1/runs/{id}` responses and remote task event schemas are unchanged.
+Anyone allowed to read the board, including anonymous readers when `anonymous_reads` is enabled,
+can see the destination link. The destination must enforce its own access control; templates and
+task references must contain no credentials.
+
+Template-only stored dispatcher updates emit `workstream_dispatcher_set` for audit while keeping
+the execution Revision across replay. They do not release recorded runs or restart active or stopped
+dispatchers, and board links change immediately. Execution field changes still advance Revision,
+release recorded runs and replace the supervised loop. File template edits take effect on service restart.
 
 ### Runner profiles
 
@@ -1809,7 +1909,7 @@ For each status call, exit zero and write one line:
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
 | Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |
 | Service resumes a recorded run | Renew with a resume note and poll without submitting again. | As for the eventual status |
-| Stored dispatcher is replaced or removed | Release its recorded runs with a note; the remote task is not cancelled. An unchanged set does not release them. | — |
+| Stored dispatcher execution fields change, or it is removed | Release its recorded runs with a note; the remote task is not cancelled. Unchanged and template-only sets keep runs and do not restart active or stopped loops. | — |
 
 Each status call has one minute to finish, then gets SIGTERM and five seconds before a forced kill.
 Before dropping on platform failure, cancellation, interruption or repeated status errors, the wrapper

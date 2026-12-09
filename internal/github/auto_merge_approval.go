@@ -24,8 +24,11 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 	if err != nil {
 		return none, err
 	}
-	if activity == nil || activity.Truncated || len(activity.Gaps) != 0 || activity.HeadSHA != pr.HeadSHA {
+	if activity == nil || activity.ReviewDecisionUnknown || activity.Truncated || len(activity.Gaps) != 0 || activity.HeadSHA != pr.HeadSHA {
 		return none, ErrIncompleteActivity
+	}
+	if activity.ReviewDecision != "" && activity.ReviewDecision != "APPROVED" {
+		return none, fmt.Errorf("%w: GitHub review decision is %s", flow.ErrApprovalDenied, activity.ReviewDecision)
 	}
 	var reviews []Review
 	for _, body := range activity.ReviewBodies {
@@ -56,7 +59,7 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 		if !allowed || kind == "" {
 			return none, fmt.Errorf("%w: review author is not eligible", flow.ErrApprovalDenied)
 		}
-		snap := &Snapshot{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, State: PROpen, HeadChecks: ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: reviews}
+		snap := &Snapshot{ReviewDecision: activity.ReviewDecision, ReviewDecisionUnknown: activity.ReviewDecisionUnknown, Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, State: PROpen, HeadChecks: ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN", Reviews: reviews}
 		read := &ActivityRead{Activity: activity, stage: readFull}
 		permission := func(login string) (bool, error) { return l.Source.CanWrite(ctx, pr.Repo, login) }
 		if scope.RequireSettled {

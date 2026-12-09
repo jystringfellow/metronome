@@ -433,7 +433,7 @@ func renameFieldClassification() map[string]string {
 			MergeHold.HeadSHA MergeHold.Reason MergeHold.WaitsOnSlice MergeSettings.Approvers[]
 			MergeSettings.AutoMergeDelay MergeSettings.HoldTimeout MergeSettings.OnBehind MergeSettings.OnConflict
 			MergeSettings.OnRedAfterApproval MergeSettings.UpdateBehind PR.ApprovedBy PR.ApprovedKind
-			PR.ApprovedSHA PR.HeadSHA PR.MergeCommit PR.inReviewSHA
+			PR.Approvals[] PR.ReviewDecision PR.ApprovedSHA PR.HeadSHA PR.MergeCommit PR.inReviewSHA
 			PRObservation.State PRRouted.Base PRRouted.Head PRRouted.Teams[]
 			PRUnroutable.Reason PartialMergeSettings.Approvers[] PartialMergeSettings.AutoMergeDelay PartialMergeSettings.HoldTimeout
 			PartialMergeSettings.OnBehind PartialMergeSettings.OnConflict PartialMergeSettings.OnRedAfterApproval PartialMergeSettings.UpdateBehind
@@ -460,7 +460,7 @@ func renameFieldClassification() map[string]string {
 			RulePair.Kind RulePair.Match RulePair.Person RulePair.SliceID
 			RulePair.Trigger RuleProvenance.Owner RuleProvenance.RuleID Run.AssignedBy
 			Run.AssignedTo Run.Claimant Run.ClosedReason Run.ID
-			Run.ItemID Run.ReleaseFailure Run.RemoteStatus[] Run.RemoteTask
+			Run.ItemID Run.ReleaseFailure Run.RemoteStatus[] Run.RemoteTask Run.RemoteURL
 			Run.RunAs Run.RunnerID Run.SliceID Run.Stage
 			Run.TokenHash SlackAskCoordinates.Channel SlackAskCoordinates.TS SlackAskCoordinates.Team
 			SlackPreference.Every SlackPreference.Mode SlackReceipt.Channel SlackReceipt.Recipient
@@ -474,7 +474,7 @@ func renameFieldClassification() map[string]string {
 			Slice.WaitsOn[] Slice.Workstream SliceHistory.Branch SliceHistory.ChangesRequestedBy
 			SliceHistory.FailedHead SliceHistory.PreviousRun SliceHistory.Reason SliceHistory.ReviewTrigger
 			SliceHistory.ReworkBy SliceHistory.ReworkReason SliceSpec.Approvers[] SourceSpec.Command
-			SourceSpec.Every SourceSpec.Name SourceSpec.Params{key} State.Flags{key}
+			SourceSpec.Every SourceSpec.Name SourceSpec.Params{key} State.Flags{key} DispatcherSettings.LinkTemplate
 			State.Handoffs{key} State.Items{key} State.Proposals{key} State.Runs{key}
 			State.Slices{key} State.Workstreams{key} State.byRef{value} State.inReviewAt{key}
 			State.inReviewSeq{key} State.liveRules{value}[] State.notified{key} State.personSettings{key}

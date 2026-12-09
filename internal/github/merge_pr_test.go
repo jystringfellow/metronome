@@ -32,7 +32,7 @@ func TestMergePRLiveGate(t *testing.T) {
 		{name: "missing rule context", rules: `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{}]}}]]`, refusal: "required status check rules are incomplete"},
 		{name: "required checks unavailable", fallback: true, refusal: "required checks are unavailable"},
 		{name: "any approver at head", noNamedApprovers: true, method: "merge"},
-		{name: "no approval without named approvers", noNamedApprovers: true, fixture: "review_activity", from: `"APPROVED"`, to: `"COMMENTED"`, refusal: "no approving review"},
+		{name: "no approval without named approvers", noNamedApprovers: true, fixture: "review_activity", from: `"state": "APPROVED"`, to: `"state": "COMMENTED"`, refusal: "no approving review"},
 		{name: "reviewer outside named approvers", fixture: "review_activity", from: `"login": "rev"`, to: `"login": "other"`, refusal: "no approving review"},
 		{name: "head changed", fixture: "pr_view", from: mergeFixtureHead, to: strings.Repeat("1", 40), refusal: "differs"},
 		{name: "failed checks", fixture: "graphql_required_checks", from: `"SUCCESS"`, to: `"FAILURE"`, refusal: "checks failed"},
@@ -42,14 +42,14 @@ func TestMergePRLiveGate(t *testing.T) {
 		{name: "unstable", fixture: "pr_view", from: `"CLEAN"`, to: `"UNSTABLE"`, refusal: "MERGEABLE and CLEAN"},
 		{name: "stale activity", fixture: "review_activity", from: `"headRefOid": "` + mergeFixtureHead, to: `"headRefOid": "` + strings.Repeat("1", 40), refusal: "not for the current head"},
 		{name: "incomplete activity", fixture: "review_activity", from: `"comments": { "totalCount": 0, "nodes": [] }`, to: `"comments": null`, refusal: "review activity"},
-		{name: "changes requested", fixture: "review_activity", from: `"APPROVED"`, to: `"CHANGES_REQUESTED"`, refusal: "requested changes"},
+		{name: "changes requested", fixture: "review_activity", from: `"state": "APPROVED"`, to: `"state": "CHANGES_REQUESTED"`, refusal: "requested changes"},
 		{name: "unresolved thread", fixture: "review_activity", from: `"reviewThreads": { "totalCount": 0, "nodes": [] }`, to: `"reviewThreads": { "totalCount": 1, "nodes": [{"id":"example","isResolved":false,"comments":{"totalCount":0,"nodes":[]}}] }`, refusal: "unresolved"},
 		{name: "not enough approvals", fixture: "rules_branches", from: "[[]]", to: `[[{"type":"pull_request","parameters":{"required_approving_review_count":2}}]]`, refusal: "not enough current-head approvals"},
 		{name: "AI review missing", refusal: "waiting for review-bot"},
 		{name: "head drift before PUT", afterPreview: true, fixture: "pr_view", from: mergeFixtureHead, to: strings.Repeat("1", 40), refusal: "differs"},
 		{name: "checks drift before PUT", afterPreview: true, fixture: "graphql_required_checks", from: `"SUCCESS"`, to: `"FAILURE"`, refusal: "checks failed"},
 		{name: "method drift before PUT", afterPreview: true, fixture: "graphql_merge_flags", from: `"mergeCommitAllowed":true`, to: `"mergeCommitAllowed":false`, refusal: "merge method changed"},
-		{name: "review drift before PUT", afterPreview: true, fixture: "review_activity", from: `"APPROVED"`, to: `"CHANGES_REQUESTED"`, refusal: "requested changes"},
+		{name: "review drift before PUT", afterPreview: true, fixture: "review_activity", from: `"state": "APPROVED"`, to: `"state": "CHANGES_REQUESTED"`, refusal: "requested changes"},
 		{name: "missing draft status", fixture: "pr_view", from: `"isDraft": false`, to: `"isDraft": null`, refusal: "draft or review status is unavailable"},
 		{name: "missing review status", fixture: "pr_view", from: `"reviewDecision": "APPROVED"`, to: `"other": "APPROVED"`, refusal: "draft or review status is unavailable"},
 		{name: "unsupported rule after preview", afterPreview: true, fixture: "rules_branches", from: "[[]]", to: `[[{"type":"example_new_rule"}]]`, refusal: "unsupported base branch rule"},
@@ -288,6 +288,74 @@ func TestAutoMergePreviewStrictReads(t *testing.T) {
 			_, err := gh.MergePreview(t.Context(), MergeTarget{Host: "github.com", Repo: "acme/app", Number: 7, Head: mergeFixtureHead, RequireChecksRead: true})
 			if err == nil || errors.Is(err, ErrMergeRefused) != (mode == "100 reviews") {
 				t.Fatal("wrong failure classification", err)
+			}
+		})
+	}
+}
+
+func TestAutoMergePreviewReviewDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name, snapshot, activity string
+		allowed, refused         bool
+	}{
+		{"approved", `"APPROVED"`, `"APPROVED"`, true, false},
+		{"explicit empty", `""`, `""`, true, false},
+		{"review required", `"REVIEW_REQUIRED"`, `"REVIEW_REQUIRED"`, false, true},
+		{"changes requested", `"CHANGES_REQUESTED"`, `"CHANGES_REQUESTED"`, false, true},
+		{"unknown decision", `"FUTURE"`, `"FUTURE"`, false, true},
+		{"missing snapshot", "", `"APPROVED"`, false, false},
+		{"null snapshot", `null`, `"APPROVED"`, false, false},
+		{"missing activity", `"APPROVED"`, "", false, false},
+		{"null activity disagrees", `"APPROVED"`, `null`, false, false},
+		{"activity requires review", `"APPROVED"`, `"REVIEW_REQUIRED"`, false, false},
+		{"snapshot requires review", `"REVIEW_REQUIRED"`, `"APPROVED"`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				fixture := ""
+				query := strings.Join(args, " ")
+				switch {
+				case args[0] == "pr":
+					fixture = "pr_view"
+				case slices.Contains(args, "repos/acme/app/rules/branches/trunk"):
+					fixture = "rules_branches"
+				case slices.Contains(args, "repos/acme/app/branches/trunk"):
+					fixture = "branches"
+				case strings.Contains(query, "mergeCommitAllowed"):
+					fixture = "graphql_merge_flags"
+				case strings.Contains(query, "reviewThreads"):
+					fixture = "review_activity"
+				case strings.Contains(query, "isRequired("):
+					fixture = "graphql_required_checks"
+				default:
+					t.Fatalf("unexpected GitHub call: %q", args)
+				}
+				data, err := os.ReadFile(filepath.Join("testdata", "merge", fixture+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fixture == "pr_view" || fixture == "review_activity" {
+					var body map[string]any
+					if err := json.Unmarshal(data, &body); err != nil {
+						t.Fatal(err)
+					}
+					pr := body
+					decision := tc.snapshot
+					if fixture == "review_activity" {
+						pr = body["data"].(map[string]any)["repository"].(map[string]any)["pullRequest"].(map[string]any)
+						decision = tc.activity
+					}
+					delete(pr, "reviewDecision")
+					if decision != "" {
+						pr["reviewDecision"] = json.RawMessage(decision)
+					}
+					return json.Marshal(body)
+				}
+				return data, nil
+			}}
+			_, err := g.MergePreview(t.Context(), MergeTarget{Host: "github.com", Repo: "acme/app", Number: 7, Head: mergeFixtureHead, RequireChecksRead: true})
+			if (err == nil) != tc.allowed || errors.Is(err, ErrMergeRefused) != tc.refused {
+				t.Fatal("incorrect review decision outcome", err)
 			}
 		})
 	}

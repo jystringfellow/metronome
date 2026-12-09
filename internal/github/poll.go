@@ -490,6 +490,13 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		defer p.withdrawHumanReview(ctx, target, snap, review, settings, &read, res)
 	}
 	sl = p.syncCriteria(ctx, sl, snap, &read, res)
+	if snap != nil && snap.State == PROpen && sl.Status == flow.SliceApproved && sl.MatchesPR(snap.Repo, snap.Number) && sl.PR.HeadSHA == snap.HeadSHA && !snap.ReviewDecisionUnknown && snap.ReviewDecision == "REVIEW_REQUIRED" {
+		p.readActivity(ctx, snap, &read, readFull)
+		p.completeReviews(ctx, snap, &read, &coverage)
+		if read.Truncated || read.Err != nil {
+			snap.ReviewDecisionUnknown = true
+		}
+	}
 	actions, notes := reconcileInPhase(sl, snap, settings, review, discovered, phaseLifecycle)
 	res.Notes = append(res.Notes, notes...)
 	open := snap != nil && snap.State == PROpen
@@ -520,6 +527,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	}
 	observed := sl
 	capture(readFirst)
+	for i := range actions {
+		if actions[i].Event == "approval-withdrawn" {
+			actions[i].Request.SliceVersion = sl.Version
+			actions[i].RequestID = fmt.Sprintf("github:%s:%s#%d:approval-withdrawn:%s:v%d", sl.ID, snap.Repo, snap.Number, snap.HeadSHA, sl.Version)
+		}
+	}
 	merged, ok := p.recordActions(ctx, actions, res)
 	if ok && observed.ReviewHold != nil && !p.endReviewHold(ctx, observed, snap, res) {
 		return
@@ -580,10 +593,13 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		if p.Reviews != nil && (inReview || approvedChangeRequest) {
 			if read.captured || approvedChangeRequest {
 				decision := EvaluateHumanReview(sl, review, settings, snap, &read, p.now(), p.canWrite(ctx, snap.Repo, res), res.items[sl.ItemID])
-				if approvedChangeRequest && decision.Err == nil && !snap.ReviewsIncomplete && p.ReviewCache != nil && read.Activity != nil && read.Activity.Viewer != "" && read.stage == readFull && !read.Truncated && read.Err == nil && !read.Activity.Truncated && len(read.Activity.Gaps) == 0 && read.Activity.HeadSHA == snap.HeadSHA {
-					p.ReviewCache.approved.Store(sl.ID, approvedReviewRead{key: approvedReviewKey(sl, snap, review), activity: Activity{HeadSHA: read.Activity.HeadSHA, Visibility: read.Activity.Visibility, Viewer: read.Activity.Viewer, ReviewBodies: slices.Clone(read.Activity.ReviewBodies)}})
+				if approvedChangeRequest && !snap.ReviewDecisionUnknown && decision.Err == nil && !snap.ReviewsIncomplete && p.ReviewCache != nil && read.Activity != nil && read.Activity.Viewer != "" && read.stage == readFull && !read.Truncated && read.Err == nil && !read.Activity.Truncated && len(read.Activity.Gaps) == 0 && read.Activity.HeadSHA == snap.HeadSHA {
+					p.ReviewCache.approved.Store(sl.ID, approvedReviewRead{key: approvedReviewKey(sl, snap, review), activity: Activity{ReviewDecision: read.Activity.ReviewDecision, ReviewDecisionUnknown: read.Activity.ReviewDecisionUnknown, HeadSHA: read.Activity.HeadSHA, Visibility: read.Activity.Visibility, Viewer: read.Activity.Viewer, ReviewBodies: slices.Clone(read.Activity.ReviewBodies)}})
 				}
 				p.reportHumanReview(sl, snap, &read, decision, res)
+				if decision.Approvals != nil && decision.Err == nil && decision.Verdict == nil {
+					p.recordActions(ctx, []Action{*decision.Approvals}, res)
+				}
 				if decision.Verdict != nil {
 					p.recordActions(ctx, []Action{*decision.Verdict}, res)
 				} else if decision.AskEligible && len(target.AskIDs) == 0 {
@@ -599,6 +615,11 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				item: res.items[sl.ItemID], merge: settings, review: review, canWrite: p.canWrite(ctx, snap.Repo, res),
 				requiredReviewReady: HumanReviewReadiness(review, settings, &observed, &read).Readiness == ReadinessReady,
 			})
+			if inReview {
+				if partial := partialApprovals(sl, &observed, approvalPolicy{item: res.items[sl.ItemID], merge: settings, review: review, canWrite: p.canWrite(ctx, snap.Repo, res), requiredReviewReady: HumanReviewReadiness(review, settings, &observed, &read).Readiness == ReadinessReady}); partial != nil && !slices.ContainsFunc(verdicts, func(a Action) bool { return a.Event == "changes-requested" }) {
+					p.recordActions(ctx, []Action{*partial}, res)
+				}
+			}
 			res.Notes = append(res.Notes, verdictNotes...)
 			p.recordActions(ctx, verdicts, res)
 		}
@@ -921,6 +942,19 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 				default:
 					return nil
 				}
+			}
+		}
+		autoMergeReviewed := slices.ContainsFunc(board.Slices, func(sibling flow.Slice) bool {
+			return sibling.ItemID == sl.ItemID && sibling.AutoMergeHoldGen > 0
+		})
+		if req.Success && ((autoMergeReviewed && item.PlanConfirmedTier && policy.AutoTierAllowed(item.ConfirmedTier)) ||
+			(sl.LastAutoMergeAttempt != nil && sl.LastAutoMergeAttempt.HeadSHA == req.HeadSHA)) {
+			if err := p.itemLiveMergeReadiness(ctx, item, board, policy, review); err != nil {
+				if !errors.Is(err, errAutoMergeUnready) {
+					res.Notes = append(res.Notes, sl.ID+": merge readiness held: "+err.Error())
+					return nil
+				}
+				req.Success, req.Reason = false, errAutoMergeUnready.Error()
 			}
 		}
 		if req.Success && sl.AutoMergeHold != nil {
@@ -1395,7 +1429,7 @@ type approvedReviewRead struct {
 }
 
 func approvedReviewKey(sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings) string {
-	data, _ := json.Marshal([]any{sl.ID, snap.Repo, snap.Number, snap.HeadSHA, snap.UpdatedAt, snap.Reviews, settings, sl.Approvers, sl.ReviewReplies, sl.CriteriaSyncComments})
+	data, _ := json.Marshal([]any{sl.ID, snap.Repo, snap.Number, snap.HeadSHA, snap.UpdatedAt, snap.ReviewDecision, snap.ReviewDecisionUnknown, snap.Reviews, settings, sl.Approvers, sl.ReviewReplies, sl.CriteriaSyncComments})
 	return string(data)
 }
 
@@ -1404,7 +1438,7 @@ func (p Poller) approvedChangeRequest(ctx context.Context, sl flow.Slice, snap *
 	if activity == nil && p.ReviewCache != nil {
 		if cached, ok := p.ReviewCache.approved.Load(sl.ID); ok {
 			value := cached.(approvedReviewRead)
-			if value.key == approvedReviewKey(sl, snap, settings) {
+			if !snap.ReviewDecisionUnknown && value.key == approvedReviewKey(sl, snap, settings) {
 				activity = &value.activity
 			}
 		}

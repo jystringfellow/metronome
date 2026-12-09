@@ -262,6 +262,16 @@ pills and slices and asks as inset bordered list cards.
 
 ## 4. Work model and backward transitions
 
+Approval reconciliation runs continuously in `github poll`, including for pre-upgrade logs.
+On an open, unchanged approved head with known `REVIEW_REQUIRED`, the idempotent
+`/v1/github/approval-withdrawn` command appends `approval_withdrawn` with explicit provenance
+clearing. It returns the slice to `in_review` when checks are recorded and green, otherwise
+`pr_open`; it restores Review capacity without taking Execute. The item returns to executing,
+its merge asks and auto-merge holds close, and a freed Release slot goes to the next waiting item
+in the workstream. Historical withdrawal events retain their original replay meaning.
+Unknown or conflicting evidence waits for another poll. Trusted actionable change requests keep
+using rework; non-actionable `CHANGES_REQUESTED` on an already-approved slice retains its phase.
+
 Workstreams record sorted, deduplicated collaborators through `workstream_collaborator_added`,
 `workstream_collaborator_removed` and `workstream_collaborators_seeded` events. Instance
 `workstreams[].collaborators` is a one-time seed like owners, including an explicit empty seed;
@@ -1909,6 +1919,30 @@ On non-auto or unconfirmed tiers a listed identity can approve only as a verifie
 passing `CanApprove`. With both policy lists unset, polling makes no additional permission calls
 and preserves today's manual approval and merge asks. Old approval events replay as unverified.
 
+For poller approval recording and merge readiness, the PR snapshot must also report a known GitHub
+review decision: `APPROVED` or an explicitly empty string in `gh pr list/view`.
+A null or omitted PR snapshot decision is unknown and cannot authorize approval, a hold or a PUT.
+Complete GraphQL activity pages must explicitly include `reviewDecision`: null and an empty string
+represent no required reviews and can agree with an explicitly empty snapshot string. Activity evidence
+cannot repair a null or omitted snapshot decision. Omission, incomplete pages, or disagreement between
+the snapshot and any same-head activity/review page fail closed. This applies to live approval
+verification, auto-merge holds, veto overrides, same-head recovery and merge readiness as well.
+Delegate eligibility does not replace the GitHub decision requirement: delegate auto-merge approvals
+do not reach approved where repository rules require reviews the delegate does not satisfy.
+Required AI reviewers and fallback approvers remain additional workstream conditions, never substitutes.
+
+For known `REVIEW_REQUIRED` or `CHANGES_REQUESTED`, an in-review PR records sorted, deduplicated
+Metronome-eligible current-head approvers in `PR.Approvals`, with `PR.ReviewDecision`, through
+`pr_approvals_recorded` only when evidence changes. These are eligible approvers, not every raw
+GitHub approval. Dismissals remove evidence; an initially empty set creates no extra event.
+Partial recording is independent of non-actionable change requests and does not suppress human-review
+asks. With required AI reviewers configured, known `REVIEW_REQUIRED` or `CHANGES_REQUESTED` can
+explain GitHub's `BLOCKED` state for human-review readiness: a non-actionable change request still
+permits an ask when all other readiness gates pass. This does not relax approval or merge gates.
+Actionable requests still queue rework and clear partial evidence; head changes clear it too.
+Legacy direct `metronome github approved` reports omitting `--review-decision` remain compatible,
+but the next poll can withdraw them. A supplied nonempty decision other than `APPROVED` is refused.
+
 `merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
 skips the merge click after the veto hold. All existing gates remain: green checks,
 complete settled reviews, no blocking findings, every PR of the item approved, and GitHub branch rules.
@@ -1957,7 +1991,9 @@ A complete read denying eligibility returns the slice to review without restorin
 Unavailable or incomplete GitHub reads return a retryable error without recording events or consuming
 the kept approval; a retry verifies it again. An unconfigured verifier also returns a retryable error.
 Verification runs outside the writer lock and is fenced against changed PR, rework and policy state.
-Uncarried review commands retain precedence over restoring approval.
+Uncarried review commands retain precedence over restoring approval. A known unsatisfied GitHub
+review decision returns both kept human and delegate approvals to review after recording green
+checks and rework completion, without restoring approval or taking Release; unknown decisions retry.
 
 The item owner, named item/slice approver, workstream owner or operator can veto with a required reason
 through `POST /v1/slices/{id}/auto-merge/veto`; run tokens are refused. Veto revokes approval and queues
@@ -1981,6 +2017,14 @@ approval evidence. A real current-head APPROVED review must match the author and
 human write permission is read live without the round cache. Missing, dismissed or ineligible
 approvals, vetoes and changed heads prevent a merge write. Missing or dismissed counted reviews on
 any unmerged sibling cancel readiness in the expiry round without raising a ready merge ask.
+Once an item has entered a hold on an opted-in confirmed tier, later polls must keep its manual
+merge asks withdrawn while any unmerged sibling lacks its counted current-head approval or required
+AI review, even after every hold has ended. The same live readiness check applies to manual recovery
+on an attempted head after settings changes. Complete live review evidence is checked again before
+reopening an ask or restarting a hold; a recorded approval alone cannot reopen it. Restored evidence
+may restart an unattempted hold with a fresh delay, while an attempted head stays pinned to manual
+recovery. Permission loss or permission-read errors still permit manual recovery when the review
+readiness gates pass; they never grant another automatic PUT.
 A non-rate-limit HTTP 403 reading branch rules, classic protection or repository merge methods is
 a deterministic preview refusal. Restoring access on the same head does not resume automation.
 Deterministic refusals and approval permission errors end the hold through
@@ -1992,8 +2036,14 @@ ready merge ask. Manual fallback survives the same PR/head and resets only on a 
 expiry and current eligibility, after fresh live approval verification for every unmerged sibling.
 An `auto_merge_attempted` event persists a nonce AttemptID and manual head pin before any PUT.
 Only a non-duplicate response containing that exact attempt authorizes a single SHA-pinned merge PUT.
-The poller refreshes tracker state and repeats all live gates immediately before PUT. Concurrent
-pollers, lost responses and crashes cannot obtain a second write authorization on that head.
+The poller refreshes tracker state and repeats all live gates immediately before PUT. Each pass
+requires the PR snapshot and complete activity read to agree on the GitHub review decision, for
+every unmerged sibling. `REVIEW_REQUIRED` and `CHANGES_REQUESTED` withdraw merge readiness even
+when the pinned individual review still says APPROVED. An omitted or null snapshot decision,
+omitted activity decision or conflicting reads cannot authorize an attempt or PUT. Explicit empty
+and `APPROVED` decisions still require all other gates. Incomplete reads before attempt authorization
+leave the hold retryable; a failed re-check after authorization finalizes the attempt without a PUT.
+Concurrent pollers, lost responses and crashes cannot obtain a second write authorization on that head.
 During an attempt veto, same-head rework and dropping any slice of the item conflict; drop conflicts
 name the blocking slice and AttemptID. Cancellation and settings changes preserve the attempt.
 New heads invalidate callbacks. `/v1/github/auto-merge-result` accepts only matching attempt, PR and head. Both routes refuse run tokens. Success records `auto_merge_succeeded` and normal merge
@@ -2098,7 +2148,7 @@ Both models run at the same time through one claim protocol.
   claimant provenance; a sign-off owner must be distinct from the claimant and reporter. The host status
   command has no run token and cannot ask on the run; the remote agent can still ask with the original token.
   A superseded run cannot record a late result,
-  and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Replacing or removing
+  and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Changing execution fields or removing
   a stored dispatcher releases its recorded runs in the tracker transaction and names the remote task in each
   close note; it does not cancel the task.
   A task reference that prevents recording because it contains a credential or run directory is omitted
@@ -2157,6 +2207,48 @@ stopping polling does not cancel the platform task.
 The live execution brief includes `slice.status`. Before opening a submitted PR, the wrapper refreshes
 that brief and refuses a dropped slice before GitHub lookup or creation. This covers drops between submit
 and the live read; remote PR creation cannot be atomic with a later tracker drop.
+
+### Dispatcher task links
+
+Workstream owners and instance operators can add or set dispatcher templates; run tokens and
+non-owners cannot. An empty string clears the template, while an omitted patch field preserves it.
+
+Dispatchers accept an optional `link_template`, for example
+`https://runner.example.com/tasks/{task}?run={run}`. It is allowed with or without remote mode;
+a link requires a recorded remote task. Templates support `{task}`, `{run}` and `{slice}` only
+in the path or query, never in the scheme, host or port. HTTPS is required except for loopback
+HTTP (localhost or a loopback IP). Userinfo, fragments (even a trailing `#`), raw whitespace,
+invalid UTF-8 (including raw bytes in instance files), control characters, malformed or unknown
+placeholders and unsafe static paths are refused.
+Static paths cannot contain traversal segments, encoded slashes or percent signs, double slashes,
+backslashes, question marks, hashes or semicolons.
+
+Stored non-empty templates are limited to 2048 bytes and screened before saving for run tokens,
+credential redaction, the configured identity checker and temporary run directory paths. Unsafe or
+oversized writes are refused as invalid input without exposing the value.
+
+Placeholder values use path escaping in the path and query percent-encoding in the query, including
+`&`, `=`, `+`, `/`, `?`, `#` and `%`, with spaces encoded as `%20`. Values cannot change the host
+or introduce query parameters. Missing tasks or templates omit the link; `{slice}` also omits it
+for item-scoped plan and release runs. Links containing run tokens, redacted secrets or temporary
+run directory paths are omitted, including credentials assembled during expansion. The private
+status command is never used in a link. The supervised dispatcher also declines resumable recording
+if task references or status arguments contain a `metronome-run-` path under the native temporary
+directory or `/tmp`, even when it differs from the current run directory. It continues polling
+without recording the task and hides unsafe task references in diagnostics.
+A link is also omitted if any expanded path segment decodes once to `.` or `..`, including encoded
+dots assembled with placeholder values.
+
+`GET /v1/board` returns output-only `remote_url` on open runs in `runs`, `plan_runs` and
+`release_runs`. Ordinary `GET /v1/runs/{id}` responses and remote task event schemas are unchanged.
+Anyone allowed to read the board, including anonymous readers when `anonymous_reads` is enabled,
+can see the destination link. The destination must enforce its own access control; templates and
+task references must contain no credentials.
+
+Template-only stored dispatcher updates emit `workstream_dispatcher_set` for audit while keeping
+the execution Revision across replay. They do not release recorded runs or restart active or stopped
+dispatchers, and board links change immediately. Execution field changes still advance Revision,
+release recorded runs and replace the supervised loop. File template edits take effect on service restart.
 
 ## 9. Context bundle and resolution
 

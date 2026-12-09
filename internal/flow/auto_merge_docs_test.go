@@ -24,3 +24,22 @@ func TestRunnerGuideAutoMergeLifecycleIsCurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeDecisionDocsDistinguishSnapshotAndActivityNull(t *testing.T) {
+	for _, path := range []string{"../../SPEC.md", "../../docs/runners.md"} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(strings.Fields(string(data)), " ")
+		for _, required := range []string{
+			"A null or omitted PR snapshot decision is unknown",
+			"GraphQL activity",
+			"cannot repair a null or omitted snapshot decision",
+		} {
+			if !strings.Contains(text, required) {
+				t.Errorf("%s must distinguish unknown snapshot evidence from explicit activity null: missing %q", path, required)
+			}
+		}
+	}
+}

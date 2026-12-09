@@ -49,24 +49,9 @@ func (p Poller) autoMergePass(ctx context.Context, sl flow.Slice, board api.Boar
 		if pr == nil || sibling.Status != flow.SliceApproved || sibling.AutoMergeVeto != nil || sibling.MergeHold != nil || sibling.MergeHoldRecheck || pr.Repo != sl.PR.Repo || pr.ApprovedSHA != pr.HeadSHA {
 			return target, preview, flow.ErrApprovalDenied
 		}
-		if p.Source == nil || p.Reviews == nil {
-			return target, preview, errors.New("live GitHub sources unavailable")
-		}
-		var fresh *Snapshot
-		if p.Adopt != nil {
-			var recorded *PullRequest
-			recorded, err = p.Adopt.PR(ctx, pr.Repo, pr.Number)
-			if recorded != nil {
-				fresh = &recorded.Snapshot
-			}
-		} else {
-			fresh, err = p.Source.PRForBranch(ctx, sibling.Repo, sibling.Branch)
-		}
+		fresh, err := p.liveMergeSnapshot(ctx, sibling)
 		if err != nil {
 			return target, preview, err
-		}
-		if fresh == nil || fresh.Repo != pr.Repo || fresh.Number != pr.Number || fresh.HeadSHA != pr.HeadSHA || fresh.State != PROpen || fresh.Draft {
-			return target, preview, errAutoMergeUnready
 		}
 		if reader, ok := p.Source.(RequiredCheckReader); ok {
 			if err := reader.RequiredChecks(ctx, fresh); err != nil {
@@ -79,34 +64,8 @@ func (p Poller) autoMergePass(ctx context.Context, sl flow.Slice, board api.Boar
 		if fresh.HeadChecks != ChecksSuccess || fresh.Mergeable != "MERGEABLE" || fresh.MergeState != "CLEAN" {
 			return target, preview, errAutoMergeUnready
 		}
-		read := ReadReviewActivity(ctx, p.Reviews, fresh)
-		settled, err := ReviewSettled(review, sibling, item.Owner, fresh, read, func(login string) (bool, error) { return p.Reviews.CanWrite(ctx, pr.Repo, login) })
-		if err != nil {
+		if err := p.liveMergeReviewReadiness(ctx, sibling, item, policy, review, fresh); err != nil {
 			return target, preview, err
-		}
-		if settled.Readiness == ReadinessUnknown {
-			return target, preview, ErrIncompleteActivity
-		}
-		if settled.Readiness != ReadinessReady {
-			return target, preview, errAutoMergeUnready
-		}
-		var verdicts []Review
-		for _, body := range read.Activity.ReviewBodies {
-			verdicts = append(verdicts, Review{Author: body.Author.Login, State: body.State, SubmittedAt: body.CreatedAt})
-		}
-		for _, verdict := range latestVerdicts(verdicts, sibling.Approvers) {
-			if verdict.State == ReviewChangesRequested {
-				return target, preview, errAutoMergeUnready
-			}
-		}
-		if len(review.RequiredAIReviewers) > 0 {
-			ready := HumanReviewReadiness(review, policy, fresh, read)
-			if ready.Readiness == ReadinessUnknown {
-				return target, preview, ErrIncompleteActivity
-			}
-			if ready.Readiness != ReadinessReady {
-				return target, preview, errAutoMergeUnready
-			}
 		}
 		evidence, err := (LiveReviews{Source: p.Reviews}).VerifyApproval(ctx, flow.ApprovalScope{Item: item, Slice: sibling, Merge: policy, Review: review, By: pr.ApprovedBy, RequireSettled: true})
 		if errors.Is(err, ErrApprovalReviewMissing) {
@@ -281,4 +240,103 @@ func autoMergeDecisionState(board api.Board, itemID, workstream string) string {
 	}
 	data, _ := json.Marshal(scope)
 	return string(data)
+}
+
+func (p Poller) liveMergeSnapshot(ctx context.Context, sibling flow.Slice) (*Snapshot, error) {
+	pr := sibling.PR
+	if p.Source == nil || p.Reviews == nil {
+		return nil, errors.New("live GitHub sources unavailable")
+	}
+	var fresh *Snapshot
+	var err error
+	if p.Adopt != nil {
+		var recorded *PullRequest
+		recorded, err = p.Adopt.PR(ctx, pr.Repo, pr.Number)
+		if recorded != nil {
+			fresh = &recorded.Snapshot
+		}
+	} else {
+		fresh, err = p.Source.PRForBranch(ctx, sibling.Repo, sibling.Branch)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if fresh == nil || fresh.Repo != pr.Repo || fresh.Number != pr.Number || fresh.HeadSHA != pr.HeadSHA || fresh.State != PROpen || fresh.Draft {
+		return nil, errAutoMergeUnready
+	}
+	return fresh, nil
+}
+
+func (p Poller) liveMergeReviewReadiness(ctx context.Context, sibling flow.Slice, item flow.Item, policy flow.MergeSettings, review flow.ReviewSettings, fresh *Snapshot) error {
+	pr := sibling.PR
+	read := ReadReviewActivity(ctx, p.Reviews, fresh)
+	settled, err := ReviewSettled(review, sibling, item.Owner, fresh, read, func(login string) (bool, error) { return p.Reviews.CanWrite(ctx, pr.Repo, login) })
+	if err != nil {
+		return err
+	}
+	if settled.Readiness == ReadinessUnknown {
+		return ErrIncompleteActivity
+	}
+	if settled.Readiness != ReadinessReady || (fresh.ReviewDecision != "" && fresh.ReviewDecision != "APPROVED") {
+		return errAutoMergeUnready
+	}
+	var verdicts []Review
+	for _, body := range read.Activity.ReviewBodies {
+		verdicts = append(verdicts, body.verdict())
+	}
+	approved := false
+	for _, verdict := range latestVerdicts(verdicts, sibling.Approvers) {
+		if verdict.State == ReviewChangesRequested {
+			return errAutoMergeUnready
+		}
+		approved = approved || (verdict.Author == pr.ApprovedBy && verdict.State == ReviewApproved && verdict.CommitSHA == pr.HeadSHA)
+	}
+	if len(review.RequiredAIReviewers) > 0 {
+		ready := HumanReviewReadiness(review, policy, fresh, read)
+		if ready.Readiness == ReadinessUnknown {
+			return ErrIncompleteActivity
+		}
+		if ready.Readiness != ReadinessReady {
+			return errAutoMergeUnready
+		}
+	}
+	if !approved {
+		return errAutoMergeUnready
+	}
+	return nil
+}
+
+func (p Poller) itemLiveMergeReadiness(ctx context.Context, item flow.Item, board api.Board, policy flow.MergeSettings, review flow.ReviewSettings) error {
+	for _, id := range item.Slices {
+		sibling, _, err := boardSlice(board, id)
+		if err != nil {
+			return err
+		}
+		if sibling.Status == flow.SliceMerged || sibling.Status == flow.SliceDropped {
+			continue
+		}
+		if sibling.PR == nil || sibling.Status != flow.SliceApproved || sibling.PR.HeadSHA != sibling.PR.ApprovedSHA {
+			return errAutoMergeUnready
+		}
+		fresh, err := p.liveMergeSnapshot(ctx, sibling)
+		if err != nil {
+			return err
+		}
+		if reader, ok := p.Source.(RequiredCheckReader); ok {
+			if err := reader.RequiredChecks(ctx, fresh); err != nil {
+				return err
+			}
+		}
+		ready := fresh.mergeReadiness(sibling.Approvers)
+		if ready.Readiness == ReadinessUnknown {
+			return ErrIncompleteActivity
+		}
+		if ready.Readiness != ReadinessReady {
+			return errAutoMergeUnready
+		}
+		if err := p.liveMergeReviewReadiness(ctx, sibling, item, policy, review, fresh); err != nil {
+			return err
+		}
+	}
+	return nil
 }

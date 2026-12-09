@@ -183,6 +183,7 @@ func (s *State) SliceView(id string) Slice {
 	sl.CriteriaSyncComments = slices.Clone(sl.CriteriaSyncComments)
 	if sl.PR != nil {
 		pr := *sl.PR
+		pr.Approvals = slices.Clone(pr.Approvals)
 		sl.PR = &pr
 	}
 	if sl.ReviewHold != nil {
