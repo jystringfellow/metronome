@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -16,6 +17,8 @@ import (
 )
 
 var versionTimeout = 10 * time.Second
+
+var cliBuild = buildinfo.Get
 
 type versionResult struct {
 	CLI         buildinfo.Info  `json:"cli"`
@@ -30,7 +33,7 @@ func (a *app) version(ctx context.Context, args []string) error {
 	if err := parse(flags, args, 0); err != nil {
 		return err
 	}
-	result := versionResult{CLI: buildinfo.Get()}
+	result := versionResult{CLI: cliBuild()}
 	server, err := url.Parse(a.client.BaseURL)
 	switch {
 	case err != nil:
@@ -43,6 +46,11 @@ func (a *app) version(ctx context.Context, args []string) error {
 		server.RawQuery, server.Fragment, server.RawFragment, server.ForceQuery = "", "", "", false
 		result.ServerURL = server.String()
 		result.Server, result.ServerError = probeBuild(ctx, server.JoinPath("healthz").String())
+	}
+	if result.Server != nil {
+		if warning := versionSkew(result.CLI.Version, result.Server.Version); warning != "" {
+			fmt.Fprintln(a.errOut, warning)
+		}
 	}
 	if *asJSON {
 		return writeJSON(a.out, result)
@@ -126,4 +134,32 @@ func formatBuild(info buildinfo.Info) string {
 		modified = fmt.Sprint(*info.Modified)
 	}
 	return fmt.Sprintf("version %s commit %s modified %s", info.Version, commit, modified)
+}
+
+func releaseVersion(version string) (major, minor int, ok bool) {
+	core, _, _ := strings.Cut(strings.TrimPrefix(version, "v"), "+")
+	core, _, _ = strings.Cut(core, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return 0, 0, false
+	}
+	var numbers [3]int
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 || part == "" || (len(part) > 1 && part[0] == '0') {
+			return 0, 0, false
+		}
+		numbers[i] = n
+	}
+	return numbers[0], numbers[1], true
+}
+
+// versionSkew is empty when either version is not a release version such as devel.
+func versionSkew(cli, server string) string {
+	cliMajor, cliMinor, cliOK := releaseVersion(cli)
+	serverMajor, serverMinor, serverOK := releaseVersion(server)
+	if !cliOK || !serverOK || (cliMajor == serverMajor && cliMinor == serverMinor) {
+		return ""
+	}
+	return fmt.Sprintf("warning: this CLI is %s but the server is %s; install the CLI version that matches the server", cli, server)
 }
