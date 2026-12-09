@@ -829,7 +829,6 @@ func TestBoardPageRemoteRunLink(t *testing.T) {
 	}
 
 	t.Run("multiple runs on one card", func(t *testing.T) {
-		// Synthetic combined-run snapshot exercises card association independently of tracker transitions.
 		snapshot := boardBadgeBoard()
 		snapshot.Items[2].ReleaseAttempts = 1
 		snapshot.ReleaseRuns[0].RemoteURL = "https://runner.example.com/tasks/release"
