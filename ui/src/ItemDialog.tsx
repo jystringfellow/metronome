@@ -5,7 +5,7 @@ import type { CriteriaMetadata, Item } from './api';
 import { ActionForm, ActionScope, type BoardActions } from './BoardActions';
 import { useNow } from './clock';
 import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText, threadLocation } from './Columns';
-import { canVetoAutoMerge, active, canAnswerAsk, planGateText, type Lookup } from './derive';
+import { canVetoAutoMerge, active, canAnswerAsk, planGateText, skillRef, skillText, type Lookup } from './derive';
 import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
 import { amendActions, mergeHoldText, nextStep, proposalText, shellArg } from './nextStep';
 import { BoardLink } from './Rail';
@@ -148,6 +148,7 @@ function Details({ item, lookup, events, selection, actions }: {
     <Criteria target={item} />
     {!!item.proposal?.length && <Section title="Proposed plan">
       <Typography>{proposalText(item)}</Typography>
+      {item.proposal_skill && <Typography data-proposal-skill={skillRef(item.proposal_skill)}>Proposed by a run with {skillText(item.proposal_skill)}</Typography>}
       {proposalRevision && <Typography>Proposal revision {proposalRevision}{proposal && ` · ${proposal.source}`}{proposal?.hand_proposer && ` · proposed by ${proposal.hand_proposer}`}</Typography>}
       {actions && <ol>{item.proposal.map((slice, index) => <li key={index}>
         <strong>{slice.title}</strong>{slice.repo && ` · ${slice.repo}`}
@@ -183,6 +184,7 @@ function Details({ item, lookup, events, selection, actions }: {
     {amend && <Section title="Plan amend">
       <Typography>{statusText(amend.phase)} · Affected positions: {amend.affected.join(', ')}</Typography>
       {!!amendRevision && <Typography>Amend revision {amendRevision}</Typography>}
+      {amend.skill_pin && <Typography data-amend-skill={skillRef(amend.skill_pin)}>Proposed by a run with {skillText(amend.skill_pin)}</Typography>}
       {!!amend.patch?.length && <ul>{amend.patch.map((slice, index) => <li key={index}>
         <strong>{slice.replaces ? `Replace position ${slice.replaces}` : 'Append'}: {slice.title}</strong>{slice.repo && ` · ${slice.repo}`}
         {slice.notes && <Typography sx={{ whiteSpace: 'pre-wrap' }}>{slice.notes}</Typography>}

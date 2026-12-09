@@ -625,3 +625,16 @@ func TestArchiveExtendedHeadersHitStreamBudgetBeforeDigestCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestValidRefAcceptsFullSHAOrSingleRefspecName(t *testing.T) {
+	for _, ref := range []string{"main", "HEAD", "release/v1.2", "v1.0", strings.Repeat("a", 40)} {
+		if !ValidRef(ref) {
+			t.Errorf("%q refused: a full commit SHA or a branch, tag or HEAD name must be accepted", ref)
+		}
+	}
+	for _, ref := range []string{"", "-main", "a..b", "main:other", "main^", "a b", "@", "x@{1}", "dir/", "/dir", "a.lock", "a//b", "ref\x00", "naïve"} {
+		if ValidRef(ref) {
+			t.Errorf("%q accepted: only names Git can fetch as a single refspec source are valid", ref)
+		}
+	}
+}

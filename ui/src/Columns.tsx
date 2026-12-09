@@ -3,7 +3,7 @@ import { useContext } from 'react';
 import { stages, type Ask, type Board, type HeldThread, type Item, type PR, type ReviewRead, type Run, type Slice, type Workstream } from './api';
 import { criteriaAskRevisions } from './criteria';
 import { useNow } from './clock';
-import { capacity, capacityState, duration, leaseState, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
+import { capacity, capacityState, duration, leaseState, skillRef, skillText, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
 import { autoMergeHoldText, mergeHoldText, proposalText, reviewHoldReleaseHint } from './nextStep';
 import { BoardLink, Navigation } from './Rail';
@@ -60,6 +60,8 @@ export function RunView({ run, state, now, leaseSeconds, full }: {
       <Chip data-tone="info" label={`claimed by ${run.runner_id} · ${run.id}`} size="small" sx={wrapChip} />
       <Chip data-tone="info" className="lease-countdown" label={`${state} · ${countdown}`} size="small" sx={wrapChip} />
       {expired && <Chip data-tone="danger" label="Stale lease" size="small" />}
+      {run.skill_pin && <Chip data-tone="info" data-skill-ref={skillRef(run.skill_pin)} label={skillText(run.skill_pin)} size="small" sx={wrapChip}
+        title={`${run.skill_pin.repo}//${run.skill_pin.path} at ${run.skill_pin.commit} · ${run.skill_pin.digest}`} />}
       {full && <RemoteRunLink run={run} />}
     </Stack>
     {full && run.started_at && <Typography color="text.secondary">Started <RelativeTime at={run.started_at} /></Typography>}

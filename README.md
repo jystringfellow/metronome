@@ -38,6 +38,36 @@ against the upstream repository. See [instance configuration](docs/configuration
 - [docs/kubernetes.md](docs/kubernetes.md): deploying the Helm chart with PostgreSQL or SQLite.
 - [docs/releasing.md](docs/releasing.md): publishing and signing releases.
 
+## Install
+
+On macOS or Linux with [Homebrew](https://brew.sh):
+
+```sh
+brew install playlist-tech/public/metronome
+```
+
+On Windows with [Scoop](https://scoop.sh):
+
+```powershell
+scoop bucket add playlist-tech https://github.com/playlist-tech/homebrew-public
+scoop install metronome
+```
+
+Each [GitHub release](https://github.com/playlist-tech/metronome/releases) also carries the archives for
+macOS and Linux (arm64 and amd64) and Windows (amd64), a `checksums.txt`, and build provenance you can check
+with `gh attestation verify FILE --repo playlist-tech/metronome`. Contributors can build from source with the
+Go version in `go.mod`: `go install ./cmd/metronome`.
+
+Sign in once and the CLI remembers the server:
+
+```sh
+metronome login --server https://metronome.example.com
+metronome version
+```
+
+`metronome version` prints the CLI's and the server's versions and warns when they differ by a minor version
+or more. Upgrade with `brew upgrade metronome` or `scoop update metronome`.
+
 ## What runs today
 
 Board sign-in defaults to any verified person (`auth.board_sign_in: anyone`), widening read access within

@@ -1,0 +1,13 @@
+{
+    "version": "1.4.2",
+    "description": "Control plane for AI-driven delivery work",
+    "homepage": "https://github.com/acme/example",
+    "license": "Apache-2.0",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/acme/example/releases/download/v1.4.2/metronome_1.4.2_windows_amd64.zip",
+            "hash": "f04f035d57ec68fc79752a6ad375cd8a0d488a6dfb4f9b69c906489136372c1b"
+        }
+    },
+    "bin": "metronome.exe"
+}

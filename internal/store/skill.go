@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -455,4 +456,42 @@ func (s *SQLite) VerifiedSkillArchive(ctx context.Context, digest string) ([]byt
 func (s *Postgres) VerifiedSkillArchive(ctx context.Context, digest string) ([]byte, error) {
 	b, err := s.GetSkillBlob(ctx, digest)
 	return b.Archive, err
+}
+
+func (m *Memory) SkillBlobDigests(ctx context.Context) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	digests := make([]string, 0, len(m.skillBlobs))
+	for digest := range m.skillBlobs {
+		digests = append(digests, digest)
+	}
+	sort.Strings(digests)
+	return digests, nil
+}
+func skillBlobDigests(ctx context.Context, q skillQueries) ([]string, error) {
+	var digests []string
+	cursor := ""
+	for {
+		var digest string
+		err := q.row(ctx, `SELECT digest FROM skill_blobs WHERE digest>? ORDER BY digest LIMIT 1`, cursor).Scan(&digest)
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, pgx.ErrNoRows) {
+			return digests, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		digests = append(digests, digest)
+		cursor = digest
+	}
+}
+func (s *SQLite) SkillBlobDigests(ctx context.Context) (out []string, err error) {
+	err = s.skillTx(ctx, func(q skillQueries) error { out, err = skillBlobDigests(ctx, q); return err })
+	return
+}
+func (s *Postgres) SkillBlobDigests(ctx context.Context) (out []string, err error) {
+	err = s.skillTx(ctx, func(q skillQueries) error { out, err = skillBlobDigests(ctx, q); return err })
+	return
 }

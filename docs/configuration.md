@@ -123,7 +123,54 @@ verified exact `(source URL, path, commit, digest)` tuple whose stored blob stil
 with a matching digest alone is insufficient. Both fresh and cached trees are refused at
 `skills.0.scripts` (using the entry's zero-based index) if script-bearing content is declared `none`.
 Hydration failure stops startup before traffic or loops start; Git availability is therefore a
-startup dependency for new pins. Standby readiness retains its documented standby/takeover semantics.
+startup dependency for new pins unless they were pre-staged with `skill add` (below). Standby readiness
+retains its documented standby/takeover semantics.
+
+### Manage pins with the CLI
+
+Registry entries are reviewed configuration, so the `skill` commands edit the instance file (or print a
+patch) rather than changing the running registry. They talk to a running server, which does all Git
+access with its own allowlist and source credentials; the CLI never needs a source credential.
+`add`, `update` and `verify` require an instance operator when authentication is enabled; run tokens
+are always refused. `list` is a read.
+
+- `metronome skill add NAME OWNER/REPO//PATH@REF --config FILE [--scripts none|sandboxed] [--print]`
+  has the server resolve `REF` (branch, tag, `HEAD` or full SHA) to its full 40-character commit, fetch
+  and verify the tree, and store its archive and verified `(source URL, path, commit, digest)` tuple.
+  It prints the file list with script-bearing files marked `[script]`, the digest, the archive size
+  and any authoring-guidance warnings (these never refuse), then writes the pinned entry into the
+  `skills` list of `FILE`, leaving the rest of the file's bytes unchanged. `--print` prints the patch
+  instead. A script-bearing tree is refused unless `--scripts sandboxed` is given, and nothing is
+  written. `OWNER/REPO` must already be in the running server's `skill_sources` and in `FILE`.
+- `metronome skill update NAME [@REF] --config FILE [--scripts none|sandboxed] [--print]` prints the
+  server's `git diff --stat --patch` between the pinned commit and `REF` (default `HEAD`), restricted
+  to the entry's path, before re-pinning and rewriting the entry. Diffs over 1 MiB are cut and marked.
+- `metronome skill verify [--json]` asks the server to re-verify every stored blob and to check that
+  every referenced pin has a present, valid blob: active registry entries, stored dispatcher bindings
+  (active and pending), open runs and runs closed within `skill_retention`. It prints each tampered
+  and missing digest with what references it and exits `1` if there are any.
+- `metronome skill list [--json]` prints the server's active registry: name, `repo@short-sha`
+  (prefixed with the source host when it is not github.com), path, digest and scripts policy.
+
+`skill add` stores the archive before the reviewed file is deployed, and retention keeps every blob
+younger than `skill_retention`. Deploying the reviewed file within that window therefore hydrates
+the new pin from the database without contacting Git; see [operations](operations.md#skill-hydration-and-retention).
+
+### Skill resolver hook
+
+```json
+{"skill_resolver": {"command": ["./resolve-skill.sh"]}}
+```
+
+`skill_resolver` optionally maps a catalog name to a repository reference. When the second argument
+of `skill add` is not shaped like `OWNER/REPO//PATH@REF`, the CLI runs the command with the catalog
+name in `METRONOME_SKILL_QUERY`, no standard input and a 30-second timeout. It must print exactly one
+`OWNER/REPO//PATH@REF` line (at most 4 KiB). The output is checked like any other input: a source
+that is not in `skill_sources`, or a path outside its `path_prefix`, is refused before the server is
+called, and the server checks its own allowlist again. The hook runs on the operator's machine
+without Metronome, GitHub or source credentials. Only `skill add` runs it: claims, startup hydration,
+dispatchers and runners never invoke it, and always use the stored pinned tree. `command` must be a
+nonempty argument list whose first element is not blank; `config check` validates it offline.
 
 File dispatchers and stored dispatchers accept `skill` (a registry name) and `sandboxed` (default
 `false`). A skill declared `scripts: sandboxed` requires `sandboxed: true`, regardless of whether its
