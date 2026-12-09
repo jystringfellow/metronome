@@ -104,7 +104,7 @@ func TestRunForkPR(t *testing.T) {
 
 type recordingForkPR struct{ *recordingPR }
 
-func (source recordingForkPR) ForkPR(_ context.Context, repo, pushRepo, branch string, includeClosed bool) (*github.PullRequest, error) {
+func (source recordingForkPR) ForkPR(_ context.Context, repo, pushRepo, branch string, includeClosed bool, _ github.BranchPRScope) (*github.PullRequest, error) {
 	if repo != "acme/app" || !strings.EqualFold(pushRepo, "example/app") || branch != "example" || !includeClosed {
 		return nil, fmt.Errorf("unexpected fork lookup: %s %s %s %t", repo, pushRepo, branch, includeClosed)
 	}

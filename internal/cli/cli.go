@@ -181,7 +181,7 @@ Runners (the connector operations):
                          --runner (or METRONOME_RUNNER) enables claims; --write (no runner or run token) adds confirmed inbox actions; see docs/runners.md
   report RUN [--note TEXT]        renew the lease (heartbeat)
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
-  submit RUN --branch BRANCH [--replies FILE]  submit work and review replies
+  submit RUN --branch BRANCH [--head SHA] [--replies FILE]  submit work and review replies
       use each brief comment ID at most once; invalid IDs leave the claim open for correction
   slice drop SLICE_ID [--reason TEXT]  drop a slice and close its active run
   drop RUN                        give the run up; the slice keeps its slots
@@ -209,7 +209,7 @@ GitHub:
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
-  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank] [--ready-statuses S,... [--status-field Status]]] [--owner WHO] [--instance NAME [--assignee LOGIN]] [--plan] [--claim-comments] [--claim-login LOGIN]
+  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]] [--plan] [--claim-comments] [--claim-login LOGIN]
                          print backlog JSON from open labelled issues, for intake; see docs/intake.md
   github publish [--project OWNER/N] --instance NAME [--claim label|comment] [--claim-login LOGIN] [--label metronome] [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
                          read transitions and update project Status, PR links and issue claims
@@ -1960,6 +1960,7 @@ func (a *app) submit(ctx context.Context, args []string) error {
 	fs := newFlags("submit")
 	branch := fs.String("branch", "", "")
 	repliesPath := fs.String("replies", "", "")
+	head := fs.String("head", "", "")
 	if err := parse(fs, args, 1); err != nil {
 		return err
 	}
@@ -1975,7 +1976,7 @@ func (a *app) submit(ctx context.Context, args []string) error {
 		replies = nil
 		fmt.Fprintln(a.errOut, err)
 	}
-	if postErr := a.post(ctx, "/v1/runs/"+escapePathSegment(fs.Arg(0))+"/submit", api.SubmitRequest{Branch: *branch, Replies: replies}); postErr != nil {
+	if postErr := a.post(ctx, "/v1/runs/"+escapePathSegment(fs.Arg(0))+"/submit", api.SubmitRequest{Branch: *branch, Head: *head, Replies: replies}); postErr != nil {
 		return postErr
 	}
 	if err != nil {

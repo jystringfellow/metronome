@@ -13,15 +13,44 @@ import (
 	"time"
 )
 
+// BranchPRScope says which PRs on a branch can belong to one slice. A zero field applies no restriction, so
+// slices recorded before the claim time or submitted head were tracked keep their earlier behaviour.
+type BranchPRScope struct {
+	// Since is when the slice's run claimed it. A PR that merged before then is an earlier instance's work.
+	Since time.Time
+	// Head is the commit the run reported submitting. A merged PR at any other head is not this run's work.
+	Head string
+}
+
 type BranchPRFinder interface {
-	BranchPR(ctx context.Context, repo, branch string) (*PullRequest, error)
+	BranchPR(ctx context.Context, repo, branch string, scope BranchPRScope) (*PullRequest, error)
 }
 
 type ForkPRFinder interface {
-	ForkPR(ctx context.Context, repo, pushRepo, branch string, includeClosed bool) (*PullRequest, error)
+	ForkPR(ctx context.Context, repo, pushRepo, branch string, includeClosed bool, scope BranchPRScope) (*PullRequest, error)
 }
 
-func (g GH) ForkPR(ctx context.Context, repo, pushRepo, branch string, includeClosed bool) (*PullRequest, error) {
+// StalePR is a merged PR on a slice's branch that discovery refused to adopt.
+type StalePR struct {
+	Number int
+	Reason string
+}
+
+// StaleBranchPRError reports that every PR found for a branch was a stale merged one, so the slice has no PR yet.
+type StaleBranchPRError struct {
+	Repo, Branch string
+	Stale        []StalePR
+}
+
+func (e *StaleBranchPRError) Error() string {
+	parts := make([]string, 0, len(e.Stale))
+	for _, stale := range e.Stale {
+		parts = append(parts, fmt.Sprintf("%s (%s)", FormatPRRef(e.Repo, stale.Number), stale.Reason))
+	}
+	return fmt.Sprintf("not adopting stale merged PR %s found on branch %s; the slice has no PR yet; open a PR for this run's branch, or use a branch name unique to this run; nothing recorded", strings.Join(parts, ", "), e.Branch)
+}
+
+func (g GH) ForkPR(ctx context.Context, repo, pushRepo, branch string, includeClosed bool, scope BranchPRScope) (*PullRequest, error) {
 	owner, _, _ := strings.Cut(pushRepo, "/")
 	query := url.Values{"head": {owner + ":" + branch}, "state": {"all"}, "per_page": {"100"}}
 	data, err := g.call(ctx, repo, "api", "--paginate", "repos/"+repo+"/pulls?"+query.Encode())
@@ -32,7 +61,7 @@ func (g GH) ForkPR(ctx context.Context, repo, pushRepo, branch string, includeCl
 	if err != nil {
 		return nil, err
 	}
-	number, ok := ChooseBranchPR(pushRepo, branch, candidates)
+	number, ok, stale := chooseBranchPR(pushRepo, branch, candidates, scope)
 	if includeClosed {
 		var best BranchPRCandidate
 		for _, candidate := range candidates {
@@ -46,6 +75,9 @@ func (g GH) ForkPR(ctx context.Context, repo, pushRepo, branch string, includeCl
 		number, ok = best.Number, best.Number != 0
 	}
 	if !ok {
+		if len(stale) > 0 && !includeClosed {
+			return nil, &StaleBranchPRError{Repo: repo, Branch: branch, Stale: stale}
+		}
 		return nil, nil
 	}
 	pr, err := g.PR(ctx, repo, number)
@@ -90,6 +122,7 @@ type BranchPRCandidate struct {
 	State               string
 	UpdatedAt, MergedAt time.Time
 	HeadRef, HeadRepo   string
+	HeadSHA             string
 }
 
 func ParseBranchPRCandidates(data []byte) ([]BranchPRCandidate, error) {
@@ -103,6 +136,7 @@ func ParseBranchPRCandidates(data []byte) ([]BranchPRCandidate, error) {
 			MergedAt  time.Time `json:"merged_at"`
 			Head      struct {
 				Ref  string
+				SHA  string
 				Repo struct {
 					FullName string `json:"full_name"`
 				}
@@ -124,13 +158,38 @@ func ParseBranchPRCandidates(data []byte) ([]BranchPRCandidate, error) {
 			}
 			candidates = append(candidates, BranchPRCandidate{
 				Number: entry.Number, State: entry.State, UpdatedAt: entry.UpdatedAt, MergedAt: entry.MergedAt,
-				HeadRef: entry.Head.Ref, HeadRepo: entry.Head.Repo.FullName,
+				HeadRef: entry.Head.Ref, HeadRepo: entry.Head.Repo.FullName, HeadSHA: entry.Head.SHA,
 			})
 		}
 	}
 }
 
 func ChooseBranchPR(repo, branch string, candidates []BranchPRCandidate) (number int, ok bool) {
+	number, ok, _ = chooseBranchPR(repo, branch, candidates, BranchPRScope{})
+	return number, ok
+}
+
+// staleMerged says why a merged PR cannot be the work of the run described by scope, or "" when it can.
+func staleMerged(candidate BranchPRCandidate, scope BranchPRScope) string {
+	if !scope.Since.IsZero() && candidate.MergedAt.Before(scope.Since) {
+		return "merged " + candidate.MergedAt.UTC().Format(time.RFC3339) + ", before the slice was claimed " + scope.Since.UTC().Format(time.RFC3339)
+	}
+	if scope.Head != "" && !strings.EqualFold(candidate.HeadSHA, scope.Head) {
+		return "head " + shortSHA(candidate.HeadSHA) + " is not the submitted head " + shortSHA(scope.Head)
+	}
+	return ""
+}
+
+func shortSHA(sha string) string {
+	if sha == "" {
+		return "unknown"
+	}
+	return sha[:min(len(sha), 12)]
+}
+
+// chooseBranchPR is ChooseBranchPR restricted by scope. An open PR always counts; a merged PR counts only when
+// staleMerged accepts it, and the ones it refuses come back as stale.
+func chooseBranchPR(repo, branch string, candidates []BranchPRCandidate, scope BranchPRScope) (number int, ok bool, stale []StalePR) {
 	var bestTime time.Time
 	var bestOpen bool
 	for _, candidate := range candidates {
@@ -143,6 +202,10 @@ func ChooseBranchPR(repo, branch string, candidates []BranchPRCandidate) (number
 			if candidate.State != "closed" || candidate.MergedAt.IsZero() {
 				continue
 			}
+			if reason := staleMerged(candidate, scope); reason != "" {
+				stale = append(stale, StalePR{Number: candidate.Number, Reason: reason})
+				continue
+			}
 			when = candidate.MergedAt
 		}
 		if !ok || (open && !bestOpen) || (open == bestOpen &&
@@ -150,7 +213,8 @@ func ChooseBranchPR(repo, branch string, candidates []BranchPRCandidate) (number
 			number, ok, bestOpen, bestTime = candidate.Number, true, open, when
 		}
 	}
-	return number, ok
+	slices.SortFunc(stale, func(a, b StalePR) int { return a.Number - b.Number })
+	return number, ok, stale
 }
 
 func otherHeadRepos(repo, branch string, candidates []BranchPRCandidate) []string {
@@ -166,7 +230,7 @@ func otherHeadRepos(repo, branch string, candidates []BranchPRCandidate) []strin
 	return slices.Sorted(maps.Keys(found))
 }
 
-func (g GH) BranchPR(ctx context.Context, repo, branch string) (*PullRequest, error) {
+func (g GH) BranchPR(ctx context.Context, repo, branch string, scope BranchPRScope) (*PullRequest, error) {
 	owner, _, _ := strings.Cut(repo, "/")
 	query := url.Values{"head": {owner + ":" + branch}, "state": {"all"}, "per_page": {"100"}}
 	data, err := g.call(ctx, repo, "api", "--paginate", "repos/"+repo+"/pulls?"+query.Encode())
@@ -177,8 +241,11 @@ func (g GH) BranchPR(ctx context.Context, repo, branch string) (*PullRequest, er
 	if err != nil {
 		return nil, err
 	}
-	number, ok := ChooseBranchPR(repo, branch, candidates)
+	number, ok, stale := chooseBranchPR(repo, branch, candidates, scope)
 	if !ok {
+		if len(stale) > 0 {
+			return nil, &StaleBranchPRError{Repo: repo, Branch: branch, Stale: stale}
+		}
 		if found := otherHeadRepos(repo, branch, candidates); len(found) > 0 {
 			return nil, &BranchRepoMismatchError{Repo: repo, Branch: branch, Found: found}
 		}

@@ -294,6 +294,7 @@ type runClosed struct {
 	RunID     string             `json:"run_id"`
 	Reason    string             `json:"reason"`
 	Branch    string             `json:"branch,omitempty"`
+	Head      string             `json:"head_sha,omitempty"`
 	Via       string             `json:"via,omitempty"`
 	ItemID    string             `json:"item_id,omitempty"`
 	HandoffID string             `json:"handoff_id,omitempty"`
@@ -1290,7 +1291,7 @@ func (s *State) apply(e Event) error {
 			sl.RunnerNotes = nil
 			sl.clearReviewOverflow()
 			sl.Status, sl.Branch, sl.Rework = SliceSubmitted, p.Branch, false
-			sl.SubmittedAt = e.At
+			sl.SubmittedAt, sl.SubmittedHead = e.At, p.Head
 			sl.Resume, sl.ReworkReason, sl.FailedHead, sl.ChangesRequestedBy = "", "", "", ""
 		case CloseReleased:
 			sl.Status, sl.StalledAt = SliceStalled, e.At

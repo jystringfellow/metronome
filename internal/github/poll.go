@@ -291,6 +291,12 @@ func discovers(sl flow.Slice) bool {
 	return sl.Status == flow.SliceSubmitted && sl.PR == nil && sl.Adopted == nil && !sl.Rework && sl.Repo != "" && sl.Branch != ""
 }
 
+// branchScope limits branch discovery to PRs that can be this slice's: not merged before its latest claim, and
+// at the head its run reported submitting. A slice with neither recorded is not limited.
+func branchScope(sl flow.Slice) BranchPRScope {
+	return BranchPRScope{Since: sl.ClaimedAt(), Head: sl.SubmittedHead}
+}
+
 // A rework submission can change Branch while PR still identifies the previous branch's PR.
 // Its number and repositories remain authoritative; adoption always keeps its exact branch.
 func checkRecordedForkHead(sl flow.Slice, pr *PullRequest, repo string, number int) error {
@@ -384,7 +390,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				err = fmt.Errorf("fork PR lookup is unavailable")
 			} else {
 				var replacement *PullRequest
-				replacement, err = forkFinder.ForkPR(ctx, sl.Repo, sl.PushRepo, sl.Branch, false)
+				replacement, err = forkFinder.ForkPR(ctx, sl.Repo, sl.PushRepo, sl.Branch, false, branchScope(sl))
+				var stale *StaleBranchPRError
+				if errors.As(err, &stale) {
+					res.Notes = append(res.Notes, sl.ID+": "+stale.Error())
+					err = nil
+				}
 				if err == nil && replacement != nil {
 					err = CheckForkHead(replacement, sl.Repo, sl.PushRepo, sl.Branch)
 				}
@@ -405,7 +416,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 	} else if canDiscover && discovers(sl) {
 		var pr *PullRequest
-		pr, err = finder.BranchPR(ctx, sl.Repo, sl.Branch)
+		pr, err = finder.BranchPR(ctx, sl.Repo, sl.Branch, branchScope(sl))
+		var stale *StaleBranchPRError
+		if errors.As(err, &stale) {
+			res.Notes = append(res.Notes, sl.ID+": "+stale.Error())
+			return
+		}
 		var mismatch *BranchRepoMismatchError
 		if errors.As(err, &mismatch) {
 			res.Notes = append(res.Notes, sl.ID+": "+mismatch.Error())
