@@ -9,7 +9,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 
 Database environment names cannot use reserved process/runtime variables. In particular,
 `METRONOME_PUBLISH_ROUND`, `METRONOME_PUBLISHER_ADOPTED_AWAY`, `METRONOME_PUBLISHER_CONFIG` and
-`METRONOME_BOARD_URL` are reserved, including case variants. Custom names such as `METRONOME_DB` remain valid.
+`METRONOME_BOARD_URL` are reserved, as are `METRONOME_GITHUB_TOKEN` and names starting with
+`METRONOME_GITHUB_TOKEN_`, including case variants. Custom names such as `METRONOME_DB` remain valid.
 
 For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--drain-delay 3s`.
 Durations must be nonnegative; standby is not supported with SQLite. During `taking_over`, the
@@ -581,9 +582,9 @@ Supply credentials such as `GH_TOKEN` through the environment of `serve` using t
 Alternatively configure a [GitHub App](github-app.md): intake, manager and publish commands receive refreshed installation
 tokens through `GH_TOKEN`. `github_permissions` is not a dispatch, notify or connector setting. GitHub
 connectors use read-only tokens for intake and full tokens for their built-in publisher. Dispatch runner
-commands do not receive App private key settings or minted App tokens;
-the host uses the installation for `open_pr`.
-Never put secret values in the file or command arguments. There is no `env` or token field.
+commands do not receive App private key settings. They receive scoped tokens only with
+`github_token` (see [Dispatch GitHub tokens](#dispatch-github-tokens)); the host uses the installation for `open_pr`.
+Never put secret values in the file or command arguments. There is no general `env` or secret-value field.
 Commands inherit the service environment **minus captured startup values** and get their
 [intake and publish](intake.md) or [manager](manager.md) variables. They no longer incidentally receive the
 `--db-env` value or HTTP bearers. If a custom command relied on those values, configure a separate,
@@ -1061,3 +1062,46 @@ entries. `workstream show NAME` can inspect one regardless of archive state. JSO
 `archived`/`archived_at`; text lists mark archived entries. Archive and unarchive use empty-object POSTs
 to `/v1/workstreams/{name}/archive` and `/unarchive`, require an operator (403 otherwise), and accept
 Idempotency-Key. Fresh repeats conflict; matching retries retain original dropped IDs.
+
+## Dispatch GitHub tokens
+
+With a configured GitHub App, registered dispatch commands and file-declared dispatchers may
+request scoped, read-only tokens:
+
+```json
+{
+  "commands": [{
+    "name": "release-reader",
+    "kind": "dispatch",
+    "command": ["./release-reader"],
+    "github_token": {"permissions": {"actions": "read", "contents": "read"}}
+  }],
+  "workstreams": [{
+    "name": "example",
+    "dispatch": [{
+      "name": "build",
+      "runner": "example",
+      "command": ["./build-reader"],
+      "github_token": {"permissions": {"checks": "read"}}
+    }]
+  }]
+}
+```
+
+`permissions` must be a nonempty subset of `actions`, `contents`, `checks`, `deployments`,
+`statuses` and `metadata`, with every value exactly `read`. Unknown fields, duplicate permission
+keys and all other permission levels are rejected. `github_token` is forbidden on intake
+commands and runner profile stages. `config check` and `serve` reject it without an App, after
+local App loading; configuration checks do not mint tokens or contact GitHub.
+
+The declaration supplies fresh tokens per invocation, including remote submit and every status
+poll, only for the run's repositories. It removes ambient `GH_TOKEN`, `GITHUB_TOKEN` and their
+enterprise variants. Commands without a declaration retain ambient-token behavior. See
+[runner variables and failures](runners.md#dispatch-github-tokens) and
+[App scope enforcement](github-app.md#scoped-dispatch-tokens).
+
+Opting into dispatch tokens also commits private token fingerprints for restart-safe output and
+artifact protection. Fingerprint storage failures use the token-error path. Back up before enabling
+the feature and upgrade readers before the service: `dispatch_tokens_recorded` is a forward-only
+event. Drain older opted-in remote tasks; unprotected historical runs cannot be resumed. Rollback
+to an older binary requires the pre-upgrade backup. See [scope and recovery enforcement](github-app.md#scoped-dispatch-tokens).

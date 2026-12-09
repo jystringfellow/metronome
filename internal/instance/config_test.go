@@ -25,6 +25,14 @@ func TestNoticeStateReservedDBEnv(t *testing.T) {
 	}
 }
 
+func TestDispatchTokenReservedDBEnv(t *testing.T) {
+	for _, name := range []string{"METRONOME_GITHUB_TOKEN", "METRONOME_GITHUB_TOKEN_ERROR", "METRONOME_GITHUB_TOKEN_EXAMPLE"} {
+		if ValidDBEnv(name) || ValidDBEnv(strings.ToLower(name)) {
+			t.Fatalf("dispatch token environment is not reserved: %s", name)
+		}
+	}
+}
+
 func TestForksConfig(t *testing.T) {
 	for _, example := range []struct {
 		body  string

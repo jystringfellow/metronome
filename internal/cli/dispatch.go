@@ -66,6 +66,7 @@ func (a *app) dispatchCommand(ctx context.Context, args []string) error {
 
 func dispatcherOptions(d instance.Dispatcher, workstream string) runOptions {
 	options := runOptions{
+		githubToken: d.GitHubToken,
 		githubLogin: os.Getenv("METRONOME_GITHUB_LOGIN"), args: d.Command, runner: d.Runner, assigned: d.Assigned, workstream: workstream,
 		stage: d.Stage, every: d.Interval(), remote: d.Remote, openPR: d.OpenPR, prBase: d.PRBase, draft: d.Draft,
 	}
@@ -338,8 +339,8 @@ func (a app) dispatchChild(ctx context.Context, b brief, options runOptions) fin
 }
 
 func (a app) dispatchRun(ctx context.Context, id string, runChild func(*app) (runResult, error)) finishedRun {
-	out := &prefixedOutput{writer: a.out, prefix: id}
-	errOut := &prefixedOutput{writer: a.errOut, prefix: id}
+	out := &prefixedOutput{writer: a.out, prefix: id, redact: a.redact}
+	errOut := &prefixedOutput{writer: a.errOut, prefix: id, redact: a.redact}
 	a.out, a.errOut = out, errOut
 	a.requestID = ""
 	a.group = true

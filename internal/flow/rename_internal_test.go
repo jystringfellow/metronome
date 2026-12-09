@@ -376,6 +376,7 @@ func renameFieldClassification() map[string]string {
 			SourceSpec.Params{value}
 		`,
 		"immutable-or-opaque": `
+			DispatchTokenFingerprint.SHA256 Run.DispatchTokenFingerprints[]{struct}
 			Event.Actor Event.Data{bytes} Event.ID Event.Type
 			EventAuth.Issuer EventAuth.Request EventAuth.RunToken EventAuth.Subject
 			PublisherCursor.State{bytes} State.repoRenames{key} State.seen{key} State.teamNoticeState

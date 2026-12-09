@@ -86,6 +86,7 @@ func TestDispatchSupervisionDiagnostics(t *testing.T) {
 	const remoteBaseline = "released, command exited 1"
 	const clean = "open config.yaml: no such file"
 	const secret = "example-secret-value"
+	t.Setenv("EXAMPLE_DIAGNOSTIC", secret)
 	for _, test := range []struct {
 		name, script, status, ref, detail, note string
 		remote, stored, stop                    bool
@@ -97,7 +98,7 @@ func TestDispatchSupervisionDiagnostics(t *testing.T) {
 		{name: "failed", remote: true, status: `echo 'failed HTTP 403 from platform'`, detail: "released, remote task failed: HTTP 403 from platform", note: "remote task T1 failed: HTTP 403 from platform"},
 		{name: "cancelled", remote: true, status: `echo 'cancelled REASON'`, detail: "released, remote task cancelled: REASON", note: "remote task T1 cancelled: REASON"},
 		{name: "long reference", remote: true, ref: strings.Repeat("t", 256), status: `echo 'failed HTTP 403 from platform'`, detail: "released, remote task failed: HTTP 403 from platform", note: "remote task " + strings.Repeat("t", 256) + " failed: HTTP 403 from platform"},
-		{name: "remote env redaction", remote: true, status: `echo 'failed denied example-secret-value'`, detail: remoteBaseline, note: "remote task T1 failed: denied [redacted]"},
+		{name: "remote env redaction", remote: true, status: `printf 'failed denied %s\n' "$EXAMPLE_DIAGNOSTIC"`, detail: remoteBaseline, note: "remote task T1 failed: denied [redacted]"},
 		{name: "submit stderr", remote: true, script: `echo 'HTTP 403 from platform API' >&2; exit 4`, detail: "released, command exited 4: HTTP 403 from platform API"},
 		{name: "status stderr on failure", remote: true, status: `echo 'ignored status stderr' >&2; echo 'failed X'`, detail: "released, remote task failed: X", note: "remote task T1 failed: X"},
 		{name: "status stderr after five errors", remote: true, status: `echo 'ignored status stderr' >&2; exit 3`, detail: remoteBaseline, note: "remote task T1 status command failed 5 times: exit status 3"},

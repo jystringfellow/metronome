@@ -162,6 +162,7 @@ func (a *app) redact(value string) string {
 
 func (a *app) redactWithSecrets(value string, secrets []string) string {
 	value = redactSecrets(value, secrets)
+	value = a.dispatchSecrets.redact(value)
 	if a.credentials != nil {
 		value = a.credentials.redact(value)
 	}
@@ -172,7 +173,7 @@ func (a *app) redactWithSecrets(value string, secrets []string) string {
 }
 
 func (a *app) holds(data []byte) bool {
-	return a.auth != nil && a.auth.source != nil && a.auth.source.Holds(data)
+	return a.dispatchSecrets.holds(string(data)) || (a.auth != nil && a.auth.source != nil && a.auth.source.Holds(data))
 }
 
 type redactingOutput struct {

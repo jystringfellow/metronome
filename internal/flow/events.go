@@ -71,6 +71,7 @@ const (
 	EvTickRequestBound          = "tick_request_bound"
 	EvRunClosed                 = "run_closed"
 	EvRemoteTaskRecorded        = "remote_task_recorded"
+	EvDispatchTokensRecorded    = "dispatch_tokens_recorded"
 	EvSliceParked               = "slice_parked"
 	EvPROpened                  = "pr_opened"
 	EvChecksCompleted           = "checks_completed"
@@ -1193,6 +1194,17 @@ func (s *State) apply(e Event) error {
 			return errUnknown("run", p.RunID)
 		}
 		r.LeaseUntil, r.LastNote = p.LeaseUntil, p.Note
+	case EvDispatchTokensRecorded:
+		var p dispatchTokensRecorded
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		r := s.Runs[p.RunID]
+		if r == nil {
+			return errUnknown("run", p.RunID)
+		}
+		r.DispatchTokensTracked = true
+		r.DispatchTokenFingerprints = append(r.DispatchTokenFingerprints, p.Fingerprints...)
 	case EvRemoteTaskRecorded:
 		var p remoteTaskRecorded
 		if err := json.Unmarshal(e.Data, &p); err != nil {

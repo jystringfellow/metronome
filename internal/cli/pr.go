@@ -69,6 +69,13 @@ func prHead(b brief, branch string) string {
 }
 
 func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summary io.Reader, options runOptions) error {
+	text, err := io.ReadAll(io.LimitReader(summary, maxPRSummary+1))
+	if err != nil {
+		return err
+	}
+	if a.unsafeArtifact(string(text)) {
+		return fmt.Errorf("PR summary contained a credential")
+	}
 	var live brief
 	if err := a.client.Get(ctx, "/v1/runs/"+escapePathSegment(b.Claim.RunID)+"/brief", &live); err != nil {
 		return fmt.Errorf("read current criteria before opening PR: %w", err)
@@ -126,10 +133,7 @@ func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summa
 			return err
 		}
 	}
-	text, err := io.ReadAll(io.LimitReader(summary, maxPRSummary+1))
-	if err != nil {
-		return err
-	}
+
 	pr := github.NewPR{Title: prTitle(b), Body: prBody(b, branch, string(text), footer), Base: base, Head: head, HeadRepo: headRepo, Draft: options.draft}
 	number, url, err := a.prOpener.CreatePR(ctx, repo, pr)
 	if errors.Is(err, github.ErrPRRejected) {

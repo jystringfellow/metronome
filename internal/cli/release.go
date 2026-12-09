@@ -137,10 +137,13 @@ func (a *app) release(ctx context.Context, args []string) error {
 	return a.post(useRunToken(ctx), "/v1/runs/"+url.PathEscape(*run)+"/release-report", report)
 }
 
-func readReleaseReport(path string) (flow.ReleaseReport, error) {
+func readReleaseReport(path string, checks ...func(string) bool) (flow.ReleaseReport, error) {
 	var report flow.ReleaseReport
 	data, err := os.ReadFile(path)
 	if err != nil {
+		return report, err
+	}
+	if err := checkArtifact(data, checks...); err != nil {
 		return report, err
 	}
 	if !utf8.Valid(data) {
