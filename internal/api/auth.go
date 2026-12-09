@@ -260,7 +260,6 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, buildIdentity(s.eng, id.Identity, id.Authenticated, id.SessionExpires, id.InstanceID))
 }
 
-// boardEligible is called only after token verification and expiry checks.
 func (s *Service) boardEligible(eng *flow.Engine, actor string) bool {
 	return actor != "" && (s.auth.BoardSignIn == "anyone" || eng.BoardActor(actor))
 }

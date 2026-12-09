@@ -253,15 +253,12 @@ func (e *Engine) checkHandoffReplayPermission(ctx context.Context, actor, reques
 	return nil
 }
 
-// HasAnyRole reports current operator, active-owner or active-collaborator authority.
 func (e *Engine) HasAnyRole(actor string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return hasAnyWorkstreamRole(e.state, e.cfg, actor)
 }
 
-// RoleHolders snapshots operators and owners/collaborators of nonarchived workstreams.
-// Each workstream's active collaborator projection is evaluated once for the whole snapshot.
 func (e *Engine) RoleHolders() map[string]bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -53,8 +53,6 @@ func TestBoardCapacityOIDCCompletions(t *testing.T) {
 				}
 				ok(f.eng.AddOwner(t.Context(), "operator", "", "default", "owner"))
 				ok(f.eng.AddCollaborator(t.Context(), "operator", "", "default", "collaborator"))
-				// The test issuer approves each device immediately; pending caps and JWT verification
-				// remain enabled. Unique client addresses keep each batch below per-client limits.
 				f.options.Wait = func(context.Context, time.Duration) error { return nil }
 				svc := api.NewService(f.options)
 				svc.Ready(f.eng, db)
@@ -78,8 +76,6 @@ func TestBoardCapacityOIDCCompletions(t *testing.T) {
 					}
 					return result.(map[string]any)
 				}
-				// Device codes are allocated in start order; every code in a concurrent batch
-				// has its own signed identity before any flow starts.
 				allActors := append(append([]string{}, actors...), "reader", "operator", "owner", "collaborator", "reader")
 				if !redirect {
 					for i, actor := range allActors {

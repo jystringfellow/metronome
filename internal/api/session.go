@@ -151,7 +151,6 @@ func (s *Service) signInClient(r *http.Request) netip.Addr {
 }
 
 type boardSessions struct {
-	// Serialize installations while resolving engine roles outside mu. Other session operations only delete.
 	installMu sync.Mutex
 	mu        sync.Mutex
 	pending   map[[sha256.Size]byte]*pendingFlow
@@ -610,13 +609,9 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 	writeJSON(w, http.StatusOK, buildIdentity(eng, session.Identity, true, &session.Expires, s.auth.Config.InstanceID))
 }
 
-// installBoardSession atomically replaces cookies, enforces actor capacity and protects role holders.
-// Failed admission preserves prior live sessions and never installs a cookie.
 func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]byte, session boardSession, eng *flow.Engine) (string, bool) {
 	s.installMu.Lock()
 	defer s.installMu.Unlock()
-	// No engine lock is acquired while holding the session mutex. Installations are serialized;
-	// sign-out/expiry may only remove entries while the current role snapshot is collected.
 	s.mu.Lock()
 	atCapacity := len(s.sessions) >= sessionLimit
 	s.mu.Unlock()

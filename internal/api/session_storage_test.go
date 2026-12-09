@@ -54,7 +54,6 @@ func TestBoardSessionActorCapConcurrent(t *testing.T) {
 	if len(s.sessions) != sessionsPerActor {
 		t.Fatalf("session count: %d", len(s.sessions))
 	}
-	// Different subjects map to one actor. The earliest remaining session is replaced.
 	var oldest [32]byte
 	var expires time.Time
 	for key, session := range s.sessions {
@@ -102,7 +101,6 @@ func TestBoardSessionCapacityProtectsRoles(t *testing.T) {
 func TestBoardSessionAllRoleCapacityAndReplacement(t *testing.T) {
 	eng, now := sessionStorageEngine(t)
 	s := NewService(AuthOptions{Now: func() time.Time { return now }})
-	// Seed the global bound directly to exercise the all-role-holder fallback without 256 workstreams.
 	s.sessions = make(map[[32]byte]boardSession)
 	for i := 0; i < sessionLimit; i++ {
 		s.sessions[boardID(fmt.Sprint(i))] = boardSession{Identity: oidc.Identity{Actor: "operator"}, Expires: now.Add(time.Hour)}
@@ -121,7 +119,6 @@ func TestBoardSessionAllRoleCapacityAndReplacement(t *testing.T) {
 	if _, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: "owner"}, Expires: now.Add(time.Hour)}, eng); !ok {
 		t.Fatal("role holder refused")
 	}
-	// An expired slot is reclaimed before any live role holder.
 	for key := range s.sessions {
 		prior = key
 		break
@@ -131,7 +128,6 @@ func TestBoardSessionAllRoleCapacityAndReplacement(t *testing.T) {
 	if !ok {
 		t.Fatal("expired slot not reclaimed")
 	}
-	// Both captured redirect IDs and duplicate completing cookies are replaced.
 	req.AddCookie(&http.Cookie{Name: s.boardCookieName(false), Value: id})
 	other, ok := s.installBoardSession(req, [][32]byte{prior}, boardSession{Identity: oidc.Identity{Actor: "reader"}, Expires: now.Add(time.Hour)}, eng)
 	if !ok || other == id {
@@ -208,8 +204,6 @@ func TestBoardSessionFlatCollaboratorProjectionCost(t *testing.T) {
 	if _, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: "reader"}, Expires: now.Add(time.Hour)}, eng); ok {
 		t.Fatal("unroled arrival evicted an active collaborator")
 	}
-	// Count eligibility work instead of imposing a machine-dependent latency threshold.
-	// One install must project each collaborator at most once, not once per stored actor.
 	if got := checks.Load(); got > sessionLimit {
 		t.Fatalf("one completion checked collaborator eligibility %d times; want at most %d", got, sessionLimit)
 	}

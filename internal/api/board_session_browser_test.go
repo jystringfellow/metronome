@@ -1122,7 +1122,6 @@ func TestBoardPageOpenWorkstreamCreationAndCollaborators(t *testing.T) {
 	fillWorkstreamAction(page, "remove-collaborator", "actor", "sam")
 	page.click(actionSelector("remove-collaborator"))
 	page.waitFor(`document.body.textContent.includes('Collaborators: none')`)
-	// Removing an owner's last role leaves the verified open-mode session alive and refuses its writes.
 	page.eval(`Object.defineProperty(document,'hidden',{value:true})`)
 	boardRequireResult(t)(fixture.eng.RemoveOwner(t.Context(), "operator", "", "team", "reader"))
 	page.allowErrors(browserErrorEntry{"/v1/workstreams/team/collaborators/add", 403})
@@ -1159,6 +1158,7 @@ func TestBoardPageRestrictedCreationAndCollaboratorAsk(t *testing.T) {
 	})
 	ok := boardRequireResult(t)
 	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+	ok(fixture.eng.RaiseFlag(t.Context(), "operator", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Another collaborator question", "pat"))
 	ok(fixture.eng.RaiseFlag(t.Context(), "operator", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Ordinary collaborator question", "pat"))
 	var flag string
 	fixture.eng.View(func(st *flow.State) {
@@ -1168,6 +1168,9 @@ func TestBoardPageRestrictedCreationAndCollaboratorAsk(t *testing.T) {
 			}
 		}
 	})
+	if flag == "" {
+		t.Fatal("missing ordinary collaborator ask")
+	}
 	fixture.issue("sam", time.Now().Add(time.Hour))
 	page := fixture.page
 	page.open("/?workstream=default")
@@ -1175,9 +1178,26 @@ func TestBoardPageRestrictedCreationAndCollaboratorAsk(t *testing.T) {
 	page.check(`!` + actionButton("create-workstream") + ` && !` + actionButton("add-collaborator"))
 	page.waitFor(`document.body.textContent.includes('Collaborators: sam')`)
 	fixture.item("I1", "answer:"+flag)
-	fillBoardAction(page, "answer", "JSON")
+	before := fixture.eng.LastSeq()
+	fillWorkstreamAction(page, "answer:"+flag, "answer", "JSON")
 	page.click(actionSelector("answer:" + flag))
-	page.waitFor(`!` + actionButton("answer:"+flag))
+	page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('JSON') && !` + actionButton("answer:"+flag))
+	events := fixture.eng.EventsAfter(before, 0)
+	if len(events) != 1 || events[0].Type != flow.EvFlagResolved || events[0].Actor != "sam" {
+		t.Fatalf("collaborator must answer only the selected ask: %+v", events)
+	}
+	var resolved struct {
+		FlagID string `json:"flag_id"`
+		Answer string `json:"answer"`
+	}
+	if err := json.Unmarshal(events[0].Data, &resolved); err != nil {
+		t.Fatal(err)
+	}
+	if resolved.FlagID != flag || resolved.Answer != "JSON" {
+		t.Fatalf("answered the wrong ask or value: %+v", resolved)
+	}
+	page.check(`Array.from(` + boardDialogSection("Asks") + `.querySelectorAll('li')).some(row =>
+		row.textContent.includes('Another collaborator question') && row.querySelector('[data-action^="answer:"]'))`)
 	page.check(sessionUI)
 }
 
