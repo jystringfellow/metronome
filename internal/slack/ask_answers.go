@@ -26,8 +26,7 @@ const (
 )
 
 type answerModal struct {
-	Span flow.SlackAskSpan
-	// Choices is set when the modal was opened with the failed-release choice menu.
+	Span    flow.SlackAskSpan
 	Choices bool
 	flow.SlackDecision
 	ExpiresAt time.Time
@@ -76,7 +75,6 @@ func (c *Client) openModal(ctx context.Context, trigger, handle, question string
 	return c.openChoiceModal(ctx, trigger, handle, question, false)
 }
 
-// openChoiceModal opens the answer modal; with choices it adds the failed-release menu above the text field.
 func (c *Client) openChoiceModal(ctx context.Context, trigger, handle, question string, choices bool) error {
 	preview := askText(question, askPreviewSize)
 	if preview == "" {
@@ -191,7 +189,6 @@ func (c *Client) answerAsk(ctx context.Context, eng *flow.Engine, cfg instance.C
 		return refusedReply
 	}
 
-	// The choice menu is offered only on a failed-release ask; the engine refuses a choice anywhere else.
 	modal.Choices = eng.IsReleaseFailureAsk(receipt.FlagID)
 	handle, ok := c.allocateAnswerModal(modal)
 	if !ok {

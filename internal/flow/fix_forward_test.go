@@ -11,7 +11,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
-// failedRelease takes I1 through a merge and a failed release run, and returns the failure ask and the merged slice.
 func (h *harness) failedRelease(evidence string) (flagID, mergedSlice string) {
 	h.t.Helper()
 	h.backlog(1)
@@ -25,6 +24,114 @@ func (h *harness) failedRelease(evidence string) (flagID, mergedSlice string) {
 	return h.item("I1").ReleaseFailure, mergedSlice
 }
 
+func (h *harness) approveFixForward() {
+	h.t.Helper()
+	it := h.item("I1")
+	if !it.AmendPending() || len(it.Amend.Patch) != 1 {
+		h.t.Fatalf("no fix-forward slice waits for approval: %+v", it.Amend)
+	}
+	revision := it.Amend.Revision
+	h.ok(h.eng.ApprovePlanAtRevision(ctx(), it.Owner, "", "I1", nil, &revision))
+}
+
+func TestFixForwardWaitsForPlanApprovalUnderManualGate(t *testing.T) {
+	h := newHarness(t, nil)
+	h.failedRelease("deploy log line 12")
+	h.ok(h.eng.FixForward(ctx(), "pat", "", "I1", "the migration is missing"))
+	it := h.item("I1")
+	if it.Status != flow.ItemExecuting || it.HoldsRelease || len(it.Slices) != 1 || !it.AmendPending() {
+		t.Fatalf("%+v", it)
+	}
+	if spec := it.Amend.Patch[0]; spec.Replaces != 0 || !strings.Contains(spec.Notes, "the migration is missing") || !strings.Contains(spec.Notes, "deploy log line 12") {
+		t.Fatal(spec)
+	}
+	var ask *flow.Flag
+	h.eng.View(func(s *flow.State) { ask = s.Flags[it.Amend.Flag] })
+	if ask == nil || ask.Closed || ask.Ask != flow.AskApprove || ask.Owner != "pat" || !strings.Contains(ask.Question, "plan gate (always)") {
+		t.Fatalf("approval ask: %+v", ask)
+	}
+	_, err := h.eng.Claim(ctx(), "laptop", "", "laptop", "", "")
+	wantCode(t, err, flow.CodeNoWork)
+	h.approveFixForward()
+	it = h.item("I1")
+	if len(it.Slices) != 2 || it.Amend != nil || h.slice(it.Slices[1]).Status != flow.SliceQueued {
+		t.Fatalf("%+v", it)
+	}
+	if id := h.claim("laptop").SliceID; id != it.Slices[1] {
+		t.Fatal(id)
+	}
+}
+
+func TestFixForwardAutomaticPlanGate(t *testing.T) {
+	for _, gate := range []flow.PlanGate{{Approval: "never"}, {Approval: "human_from_tier", HumanFromTier: 3}} {
+		t.Run(gate.String(), func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.failedRelease("")
+			h.ok(h.eng.SetPlanGate(ctx(), "operator", "", "default", gate))
+			res := h.ok(h.eng.FixForward(ctx(), "pat", "", "I1", "fix it"))
+			for _, ev := range res.Events {
+				if ev.Type == flow.EvReleaseFixForward && !strings.Contains(string(ev.Data), `"gate":{"approval":"`+gate.Approval) {
+					t.Fatal(string(ev.Data))
+				}
+				if ev.Type == flow.EvAmendProposed {
+					t.Fatal("an automatic gate proposed an amend")
+				}
+			}
+			it := h.item("I1")
+			if len(it.Slices) != 2 || it.Amend != nil || h.slice(it.Slices[1]).Status != flow.SliceQueued {
+				t.Fatalf("%+v", it)
+			}
+			h.claim("laptop")
+		})
+	}
+	t.Run("a tier at the human threshold still waits", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.failedRelease("")
+		h.ok(h.eng.SetPlanGate(ctx(), "operator", "", "default", flow.PlanGate{Approval: "human_from_tier", HumanFromTier: h.item("I1").ConfirmedTier}))
+		h.ok(h.eng.FixForward(ctx(), "pat", "", "I1", "fix it"))
+		if it := h.item("I1"); len(it.Slices) != 1 || !it.AmendPending() {
+			t.Fatalf("%+v", it)
+		}
+	})
+}
+
+func TestFixForwardDeclinedPlanGoesToAPlanRun(t *testing.T) {
+	h := newHarness(t, nil)
+	h.failedRelease("")
+	h.ok(h.eng.FixForward(ctx(), "pat", "", "I1", "fix it"))
+	revision := h.item("I1").Amend.Revision
+	h.ok(h.eng.SendBackPlanAtRevision(ctx(), "pat", "", "I1", "write a different fix", &revision))
+	if it := h.item("I1"); it.Amend == nil || it.Amend.Phase != "queued" || len(it.Slices) != 1 {
+		t.Fatalf("%+v", it.Amend)
+	}
+	claim, result := claimAmend(h, "planner", "", "I1")
+	h.ok(h.eng.ProposeRunPlan(amendToken(h, result), "planner", "", claim.RunID, "I1", []flow.SliceSpec{{Title: "Different fix", Repo: "acme/app"}}, nil))
+	h.approveFixForward()
+	if it := h.item("I1"); len(it.Slices) != 2 || h.slice(it.Slices[1]).Title != "Different fix" {
+		t.Fatalf("%+v", it)
+	}
+}
+
+func TestFixForwardRefusesWhileASliceHoldsAutoMerge(t *testing.T) {
+	t.Run("auto-merge hold", func(t *testing.T) {
+		h := newHarness(t, nil)
+		_, merged := h.failedRelease("")
+		data, _ := json.Marshal(map[string]any{"slice_id": merged, "hold": map[string]any{"repo": "acme/app", "number": 1, "head_sha": "sha-" + merged, "generation": 1}})
+		if _, err := h.store.Append(ctx(), []flow.Event{{ID: "hold-1", Type: flow.EvAutoMergeHoldStarted, Actor: "github", At: h.clock.Now(), Data: data}}); err != nil {
+			t.Fatal(err)
+		}
+		h.eng = h.reload()
+		if h.slice(merged).AutoMergeHold == nil {
+			t.Fatal("hold not replayed")
+		}
+		_, err := h.eng.FixForward(ctx(), "pat", "", "I1", "fix it")
+		wantCode(t, err, flow.CodeConflict)
+		if it := h.item("I1"); it.Status != flow.ItemReleasing || it.Amend != nil || len(it.Slices) != 1 {
+			t.Fatal(it)
+		}
+	})
+}
+
 func TestFixForwardAddsSliceAndReturnsToRelease(t *testing.T) {
 	h := newHarness(t, nil)
 	flag, merged := h.failedRelease("deploy log line 12")
@@ -32,6 +139,7 @@ func TestFixForwardAddsSliceAndReturnsToRelease(t *testing.T) {
 	if releaseEventCount(res, flow.EvReleaseFixForward) != 1 {
 		t.Fatal(res.Events)
 	}
+	h.approveFixForward()
 	it := h.item("I1")
 	if it.Status != flow.ItemExecuting || it.HoldsRelease || len(it.Slices) != 2 || it.ReleaseFailure != "" {
 		t.Fatal(it)
@@ -45,13 +153,11 @@ func TestFixForwardAddsSliceAndReturnsToRelease(t *testing.T) {
 	if added.Repo != h.slice(merged).Repo || added.Status != flow.SliceQueued {
 		t.Fatal(added)
 	}
-	// The failure answer stays in the release history, with the earlier attempt.
 	attempts := h.releaseHistory().Attempts
 	if len(attempts) != 1 || attempts[0].FailureResolution == nil || attempts[0].FailureResolution.ID != flag ||
 		!strings.Contains(attempts[0].FailureResolution.Answer, "the migration is missing") || attempts[0].Evidence != "deploy log line 12" {
 		t.Fatal(attempts)
 	}
-	// The new slice goes through execute, review and merge, then the item holds Release again.
 	second := h.claimAndApprove()
 	if second != added.ID {
 		t.Fatal(second, added.ID)
@@ -72,6 +178,7 @@ func TestFixForwardRequestIDAddsNoSecondSlice(t *testing.T) {
 	h := newHarness(t, nil)
 	h.failedRelease("")
 	h.ok(h.eng.FixForward(ctx(), "pat", "ff-1", "I1", "fix it"))
+	h.approveFixForward()
 	res := h.ok(h.eng.FixForward(ctx(), "pat", "ff-1", "I1", "fix it"))
 	if !res.Duplicate || len(h.item("I1").Slices) != 2 {
 		t.Fatal(res, h.item("I1").Slices)
@@ -95,7 +202,6 @@ func TestFixForwardAuthority(t *testing.T) {
 	if h.item("I1").Status != flow.ItemReleasing {
 		t.Fatal(h.item("I1"))
 	}
-	// The named approver may choose too.
 	if approver := h.item("I1").Approver; approver != "" {
 		h.ok(h.eng.FixForward(ctx(), approver, "", "I1", "approver chose this"))
 	}
@@ -119,6 +225,7 @@ func TestReleaseFailureChoices(t *testing.T) {
 		h := newHarness(t, nil)
 		flag, _ := h.failedRelease("")
 		h.ok(h.eng.ResolveReleaseFailure(ctx(), "pat", "", flag, flow.ReleaseChoiceFixForward, "patch it"))
+		h.approveFixForward()
 		if it := h.item("I1"); it.Status != flow.ItemExecuting || len(it.Slices) != 2 {
 			t.Fatal(it)
 		}
@@ -179,9 +286,6 @@ func TestFixForwardReplayIsStable(t *testing.T) {
 	}
 }
 
-// preFixForwardLog is a literal event log written by the engine before fix forward existed: item I1 merged its one
-// slice and its release run reported a failure. The failed report carries no evidence field and the failure ask is
-// the one-line question. See testdata/pre_fix_forward_release_failed.jsonl.
 func (h *harness) loadPreFixForwardLog() {
 	h.t.Helper()
 	raw, err := os.ReadFile("testdata/pre_fix_forward_release_failed.jsonl")
@@ -206,7 +310,6 @@ func (h *harness) loadPreFixForwardLog() {
 	h.eng = h.reload()
 }
 
-// A log written before fix forward replays to the documented state and still accepts every old answer.
 func TestPreFixForwardLogReplaysUnchanged(t *testing.T) {
 	const flag = "F2"
 	load := func(t *testing.T) *harness {
@@ -261,6 +364,7 @@ func TestPreFixForwardLogReplaysUnchanged(t *testing.T) {
 	t.Run("new choices work on an old ask", func(t *testing.T) {
 		h := load(t)
 		h.ok(h.eng.ResolveReleaseFailure(ctx(), "pat", "", flag, flow.ReleaseChoiceFixForward, "patch it"))
+		h.approveFixForward()
 		if it := h.item("I1"); it.Status != flow.ItemExecuting || len(it.Slices) != 2 || !strings.Contains(h.slice(it.Slices[1]).Notes, "Health check failed") {
 			t.Fatalf("%+v", it)
 		}
@@ -276,7 +380,6 @@ func TestPreFixForwardLogReplaysUnchanged(t *testing.T) {
 	})
 }
 
-// slackFailureAsk takes I1 to a failed release and records the Slack message of its failure ask.
 func slackFailureAsk(t *testing.T) (*harness, flow.SlackAskMessage) {
 	t.Helper()
 	h := newHarness(t, func(cfg *flow.Config) { cfg.Operators = []string{"operator", "pat", "sam"} })
@@ -303,10 +406,10 @@ func TestSlackReleaseFailureChoices(t *testing.T) {
 			t.Fatal(res.Events)
 		}
 		it := h.item("I1")
-		if it.Status != flow.ItemExecuting || it.HoldsRelease || len(it.Slices) != 2 || it.ReleaseFailure != "" {
+		if it.Status != flow.ItemExecuting || it.HoldsRelease || len(it.Slices) != 1 || !it.AmendPending() || it.ReleaseFailure != "" {
 			t.Fatal(it)
 		}
-		if notes := h.slice(it.Slices[1]).Notes; !strings.Contains(notes, "the migration is missing") || !strings.Contains(notes, "deploy log line 12") {
+		if notes := it.Amend.Patch[0].Notes; !strings.Contains(notes, "the migration is missing") || !strings.Contains(notes, "deploy log line 12") {
 			t.Fatal(notes)
 		}
 		a := h.releaseHistory().Attempts[0].FailureResolution
@@ -324,16 +427,19 @@ func TestSlackReleaseFailureChoices(t *testing.T) {
 		if !audited {
 			t.Fatal("the Slack decision audit is missing", res.Events)
 		}
-		// The same click again is a replay; a different text under it is refused.
 		before := h.eng.LastSeq()
 		for _, engine := range []*flow.Engine{h.eng, h.reload()} {
 			replay := h.ok(engine.AnswerSlackAskChoice(ctx(), m.Person, m.FlagID, m.OwnedSeq, flow.ReleaseChoiceFixForward, "the migration is missing", askPrincipal))
-			if !replay.Duplicate || engine.LastSeq() != before || len(h.item("I1").Slices) != 2 {
+			if !replay.Duplicate || engine.LastSeq() != before || len(h.item("I1").Slices) != 1 {
 				t.Fatal("replay appended")
 			}
 			if _, err := engine.AnswerSlackAskChoice(ctx(), m.Person, m.FlagID, m.OwnedSeq, flow.ReleaseChoiceDrop, "the migration is missing", askPrincipal); err == nil || engine.LastSeq() != before {
 				t.Fatal("a different choice was accepted as a replay")
 			}
+		}
+		h.approveFixForward()
+		if it := h.item("I1"); len(it.Slices) != 2 || !strings.Contains(h.slice(it.Slices[1]).Notes, "the migration is missing") {
+			t.Fatal(it)
 		}
 	})
 	t.Run("run again, with and without the choice", func(t *testing.T) {

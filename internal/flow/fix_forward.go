@@ -8,10 +8,11 @@ import (
 	"unicode/utf8"
 )
 
-const EvReleaseFixForward = "release_fix_forward"
+const (
+	EvReleaseFixForward = "release_fix_forward"
+	proposalFixForward  = "fix_forward"
+)
 
-// The four choices on a failed-release decide ask. An empty choice means run-again, which is what any answer to
-// the ask meant before the choices existed.
 const (
 	ReleaseChoiceRunAgain    = "run-again"
 	ReleaseChoiceFixForward  = "fix-forward"
@@ -19,39 +20,33 @@ const (
 	ReleaseChoiceDrop        = "drop"
 )
 
-// ReleaseChoices lists the choices in the order the ask offers them.
 var ReleaseChoices = []string{ReleaseChoiceRunAgain, ReleaseChoiceFixForward, ReleaseChoiceReleaseDone, ReleaseChoiceDrop}
 
 const fixForwardTextLimit = 2000
 
-// releaseFailureQuestion is the question of a failed-release decide ask. It names the choices so every surface that
-// shows the ask text offers them.
 func releaseFailureQuestion(it *Item, reason string) string {
 	return fmt.Sprintf("Release of %s failed: %s. Choose how to continue: %s. Answer with --choice CHOICE; the text is recorded in the release history, and a plain answer runs the check again.",
 		it.ID, reason, strings.Join(ReleaseChoices, ", "))
 }
 
 type releaseFixForward struct {
-	ItemID       string   `json:"item_id"`
-	By           string   `json:"by"`
-	FlagID       string   `json:"flag_id"`
-	ReleaseRunID string   `json:"release_run_id,omitempty"`
-	SliceID      string   `json:"slice_id"`
-	Title        string   `json:"title"`
-	Repo         string   `json:"repo"`
-	Notes        string   `json:"notes"`
-	Criteria     []string `json:"criteria,omitempty"`
-	Reason       string   `json:"reason"`
+	ItemID       string    `json:"item_id"`
+	By           string    `json:"by"`
+	FlagID       string    `json:"flag_id"`
+	ReleaseRunID string    `json:"release_run_id,omitempty"`
+	SliceID      string    `json:"slice_id,omitempty"`
+	Gate         *PlanGate `json:"gate,omitempty"`
+	Title        string    `json:"title"`
+	Repo         string    `json:"repo"`
+	Notes        string    `json:"notes"`
+	Criteria     []string  `json:"criteria,omitempty"`
+	Reason       string    `json:"reason"`
 }
 
-// FixForward adds a follow-up slice to an item whose release failed. It is the fix-forward choice on the
-// failed-release ask, addressed by item.
 func (e *Engine) FixForward(ctx context.Context, actor, requestID, itemID, reason string) (Result, error) {
 	return e.releaseFailureChoice(ctx, actor, requestID, itemID, "", ReleaseChoiceFixForward, reason)
 }
 
-// ResolveReleaseFailure answers a failed-release decide ask with one of ReleaseChoices. An empty choice or
-// run-again resolves the ask exactly like ResolveFlag.
 func (e *Engine) ResolveReleaseFailure(ctx context.Context, actor, requestID, flagID, choice, text string) (Result, error) {
 	switch choice {
 	case "", ReleaseChoiceRunAgain:
@@ -112,7 +107,6 @@ func (e *Engine) releaseFailureChoice(ctx context.Context, actor, requestID, ite
 	})
 }
 
-// checkReleaseChoiceText validates the text that goes with a fix-forward, release-done or drop choice.
 func checkReleaseChoiceText(choice, text string) error {
 	if !validNoteText(text) || utf8.RuneCountInString(text) > fixForwardTextLimit || HoldsRunToken(text) {
 		return fail(CodeInvalid, "the text must be valid, at most %d characters and free of run credentials", fixForwardTextLimit)
@@ -123,11 +117,8 @@ func checkReleaseChoiceText(choice, text string) error {
 	return nil
 }
 
-// releaseChoiceAnswer is the answer stored on the failed-release ask for a choice other than run-again.
 func releaseChoiceAnswer(choice, text string) string { return choice + ": " + text }
 
-// applyReleaseChoice answers the failed-release ask f of item it with fix-forward, release-done or drop and carries
-// the choice out. owner and audit are recorded on the answer; the board and API paths pass neither.
 func (d *decider) applyReleaseChoice(it *Item, f *Flag, choice, text, owner string, audit *SlackDecisionAudit) error {
 	d.markClosed(f.ID)
 	d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Owner: owner, Answer: releaseChoiceAnswer(choice, text), Resolution: flagAnswered, SlackDecisionAudit: audit})
@@ -145,12 +136,14 @@ func (d *decider) applyReleaseChoice(it *Item, f *Flag, choice, text, owner stri
 	return nil
 }
 
-// fixForward appends one follow-up slice and moves the item back to Executing. The item gives up its Release slot
-// at once (so another item can release while the fix is written) and takes one again the usual way, when the new
-// slice is approved. The failed ask must already be the only open ask on the item.
 func (d *decider) fixForward(it *Item, failure *Flag, text string) error {
 	if it.Amend != nil {
 		return fail(CodeConflict, "item %s has an amend in progress; finish or decline it before fixing forward", it.ID)
+	}
+	for _, id := range it.Slices {
+		if sl := d.s.Slices[id]; sl.AutoMergeHold != nil || sl.Status == SliceRunning {
+			return fail(CodeConflict, "slice %s of item %s has an auto-merge hold or a running attempt; wait for it to end before fixing forward", id, it.ID)
+		}
 	}
 	for _, flag := range d.s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID}) {
 		if flag.ID != failure.ID {
@@ -184,11 +177,26 @@ func (d *decider) fixForward(it *Item, failure *Flag, text string) error {
 	}
 	fmt.Fprintf(&notes, "Owner's text (%s): %s\n", d.actor, text)
 	notes.WriteString("Every earlier slice of this item has merged. Fix the failure on top of them; the item returns to Release when this slice merges.")
-	d.emit(EvReleaseFixForward, releaseFixForward{
+	spec := SliceSpec{Title: title, Repo: repo, Notes: notes.String(), Criteria: []string{"The failure recorded in the slice notes no longer occurs."}}
+	event := releaseFixForward{
 		ItemID: it.ID, By: d.actor, FlagID: failure.ID, ReleaseRunID: runID,
-		SliceID: fmt.Sprintf("%s.%d", it.ID, len(it.Slices)+1), Title: title, Repo: repo, Notes: notes.String(),
-		Criteria: []string{"The failure recorded in the slice notes no longer occurs."}, Reason: text,
-	})
+		Title: spec.Title, Repo: spec.Repo, Notes: spec.Notes, Criteria: spec.Criteria, Reason: text,
+	}
+	gate := d.s.Workstreams[it.Workstream].PlanGateSetting()
+	if !gate.needsHuman(it.ConfirmedTier) {
+		event.Gate, event.SliceID = &gate, fmt.Sprintf("%s.%d", it.ID, len(it.Slices)+1)
+	}
+	d.emit(EvReleaseFixForward, event)
+	if event.Gate == nil {
+		actor := d.actor
+		d.actor = planGateActor
+		d.emit(EvAmendQueued, amendQueued{ItemID: it.ID})
+		d.emit(EvAmendProposed, planProposed{ItemID: it.ID, Slices: []SliceSpec{spec}, Approver: it.Owner, Source: proposalFixForward})
+		d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, it.Owner, fmt.Sprintf(
+			"Approve the fix-forward slice for %s? The workstream's plan gate (%s) needs a person to approve it at tier %d before it runs. Use the amend revision from the board or my_inbox to approve or decline: metronome plan approve %s --revision N.",
+			it.Title, gate, it.ConfirmedTier, it.ID))
+		d.actor = actor
+	}
 	d.fillReleaseSlot(it.Workstream)
 	return nil
 }
@@ -202,10 +210,12 @@ func (s *State) applyReleaseFixForward(e Event) error {
 	if it == nil {
 		return errUnknown("item", p.ItemID)
 	}
-	it.Slices = append(it.Slices, p.SliceID)
-	sl := &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: len(it.Slices), Status: SliceQueued, Title: p.Title, Repo: p.Repo, Notes: p.Notes, Criteria: p.Criteria, planGen: it.planGen, createdSeq: e.Seq}
-	s.restoreCriteriaGeneration(it, sl, e)
-	s.Slices[sl.ID] = sl
+	if p.Gate != nil {
+		it.Slices = append(it.Slices, p.SliceID)
+		sl := &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: len(it.Slices), Status: SliceQueued, Title: p.Title, Repo: p.Repo, Notes: p.Notes, Criteria: p.Criteria, planGen: it.planGen, createdSeq: e.Seq}
+		s.restoreCriteriaGeneration(it, sl, e)
+		s.Slices[sl.ID] = sl
+	}
 	it.Status, it.HoldsRelease = ItemExecuting, false
 	it.ReleaseSignoff, it.ReleaseFailure, it.ReleaseVerified = "", "", false
 	it.FixForwards++

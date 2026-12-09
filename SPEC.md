@@ -2757,12 +2757,16 @@ Slack decision audit. The board shows the commands rather than a button.
 The text is recorded as the ask's answer, prefixed with the choice for the last three, and appears in
 `history.attempts[].failure_resolution`. A failed report now keeps the runner's `evidence` in the attempt as well.
 
-Fix forward appends one slice (`release_fix_forward` event) to the item. Its notes carry the failure reason, the
-runner's evidence and the owner's text. The slice repeats the repo of the item's last merged slice, queues like any
-other slice, and goes through execute, review and merge. The owner's explicit choice stands in for plan approval:
-no plan run is dispatched and the slice starts at the item's confirmed tier. When it merges, the item holds a Release
-slot again; the release brief lists every merged PR including the new one, and earlier attempts stay in
-`history`.
+Fix forward adds one slice to the item (`release_fix_forward` event). Its notes carry the failure reason, the
+runner's evidence and the owner's text, and it repeats the repo of the item's last merged slice. The new slice goes
+through the workstream's plan gate like any other new work, at the item's confirmed tier. When the gate approves
+automatically (`never`, or `human-from-tier:N` above the tier), the slice is added and queued at once and the event
+records the gate. Otherwise Metronome proposes the slice as an amend to the item and asks the item owner to approve
+it; nothing runs until the owner approves with `metronome plan approve ITEM --revision N`, the same approval
+any amend takes. Declining it with `plan send-back ITEM --revision N --reason TEXT` sends the amend to a plan
+run, which proposes a replacement for the owner to approve. Once approved, the slice goes through execute, review
+and merge. When it merges, the item holds a Release slot again; the release brief lists every merged PR including
+the new one, and earlier attempts stay in `history`.
 
 **Release slot rule: released.** Fix forward returns the item to Executing and frees its Release slot at once,
 handing it to the best-ranked item awaiting release. While the slice is in flight the item counts nothing against the
@@ -2773,7 +2777,9 @@ Authority: the item owner, the item's named approver, the ask's owner and instan
 `fix-forward`, `release-done` and `drop`; a run token never may. Same request ID retried adds no second slice (the
 engine returns the recorded events); a new request ID after the item has left the failed release is refused with a
 conflict. Fix forward is refused while the item has an amend in progress or another open ask (for example a
-dropped-PR merge flag), so resolve those first. Auto-merge holds belong to slices, and every earlier slice has
-merged, so the new slice starts with none and the usual veto and hold rules apply to it. The event is
+dropped-PR merge flag), so resolve those first. It is also refused with a conflict while any slice of the item
+holds an auto-merge hold or a running attempt. A release runs only once every slice has merged or dropped, which ends
+any hold or attempt, so this refusal guards against state no current command produces; the new slice starts with no
+hold and the usual veto and hold rules apply to it. The event is
 forward-only: logs written before it replay unchanged, and old failed-release asks keep working with any answer.
-The board's next-step line for a failed release shows the `answer --choice` command and names the four choices; MCP offers `fix_forward_release`. Fix forward uses the owner's choice in place of a fresh plan approval; it does not dispatch a plan run.
+The board's next-step line for a failed release shows the `answer --choice` command and names the four choices; MCP offers `fix_forward_release`.

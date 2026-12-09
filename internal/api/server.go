@@ -179,7 +179,6 @@ type FlagRequest struct {
 
 type AnswerRequest struct {
 	Answer string `json:"answer"`
-	// Choice picks one of flow.ReleaseChoices on a failed-release ask; empty runs the check again.
 	Choice string `json:"choice,omitempty"`
 	Owner  string `json:"owner,omitempty"`
 }

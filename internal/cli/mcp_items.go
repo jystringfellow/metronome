@@ -44,7 +44,7 @@ func (s *mcpSession) registerItemWrites(server *mcp.Server) {
 		confirmedTool(s, "change_owner", prepareChangeOwner, commitChangeOwner))
 	mcp.AddTool(server, &mcp.Tool{Name: "finish_release", Description: "Finish a release directly by hand after the person confirms, superseding any open release run. This is not the ask owner's sign_off_release.", Annotations: annotations},
 		confirmedTool(s, "finish_release", prepareFinishRelease, commitFinishRelease))
-	mcp.AddTool(server, &mcp.Tool{Name: "fix_forward_release", Description: "Fix forward from a failed release after the person confirms: adds a follow-up slice to the same item whose brief carries the failure reason, the runner's evidence and the given reason.", Annotations: annotations},
+	mcp.AddTool(server, &mcp.Tool{Name: "fix_forward_release", Description: "Fix forward from a failed release after the person confirms: adds a follow-up slice, through the workstream's plan gate, to the same item whose brief carries the failure reason, the runner's evidence and the given reason.", Annotations: annotations},
 		confirmedTool(s, "fix_forward_release", prepareFixForward, commitFixForward))
 	mcp.AddTool(server, &mcp.Tool{Name: "assign_runner", Description: "Assign an item to a runner after the person confirms, without changing open runs.", Annotations: annotations},
 		confirmedTool(s, "assign_runner", prepareAssignRunner, commitAssignment))
@@ -163,7 +163,7 @@ func prepareFixForward(ctx context.Context, client api.Client, _ string, input f
 	if last := item.LastRelease; last != nil {
 		message += fmt.Sprintf("\nFailure: %q\nEvidence: %q", last.Reason, last.Evidence)
 	}
-	message += "\nA follow-up slice is added to this item and the failure ask closes."
+	message += "\nA follow-up slice is added to this item through the workstream's plan gate, so it may wait for the owner to approve it, and the failure ask closes."
 	return confirmation[fixForwardPin]{pin: fixForwardPin{ItemID: item.ID, Reason: input.Reason}, message: message}, nil
 }
 

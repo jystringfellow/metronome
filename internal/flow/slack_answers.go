@@ -84,8 +84,6 @@ func (e *Engine) checkSlackAnswer(receipt SlackAskMessage, now time.Time) error 
 	return nil
 }
 
-// IsReleaseFailureAsk reports whether flagID is the open failed-release decide ask of an item, the one ask that
-// takes a release choice. Slack offers the choices on exactly these asks.
 func (e *Engine) IsReleaseFailureAsk(flagID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -106,9 +104,6 @@ func (e *Engine) AnswerSlackAsk(ctx context.Context, actor, flagID string, owned
 	return e.AnswerSlackAskChoice(ctx, actor, flagID, ownedSeq, "", answer, principal)
 }
 
-// AnswerSlackAskChoice answers a Slack ask with an optional release choice. An empty choice or run-again is a plain
-// answer. fix-forward, release-done and drop are accepted only on a failed-release ask and act exactly like the
-// same choice from the CLI or API (ResolveReleaseFailure), with the Slack decision audit on the answer.
 func (e *Engine) AnswerSlackAskChoice(ctx context.Context, actor, flagID string, ownedSeq int64, choice, answer string, principal SlackDecision) (Result, error) {
 	if choice == ReleaseChoiceRunAgain {
 		choice = ""

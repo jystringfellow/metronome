@@ -747,8 +747,6 @@ func choiceSubmission(t *testing.T, handle, choice, answer string) interaction {
 	return click
 }
 
-// The modal handle remembers whether the menu was shown; a submission must match it, and the engine still decides
-// whether the choice may apply to the ask.
 func TestAnswerSubmissionChoiceShapeAndEngineGuard(t *testing.T) {
 	principal := flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"}
 	for _, c := range []struct {
@@ -793,15 +791,12 @@ func TestAnswerSubmissionChoiceShapeAndEngineGuard(t *testing.T) {
 	}
 }
 
-// failedReleaseFixture takes the fixture's item I1 through merge and a failed release run. It returns the Slack
-// answer ask of the failure and the wire a click on it goes through.
 func failedReleaseFixture(t *testing.T) (*deliveryFixture, flow.SlackAsk, string) {
 	t.Helper()
 	f := newDeliveryFixture(t, "pat")
 	ctx := t.Context()
 	f.ok(f.engine.StartPlan(ctx, "test", "", "", "I1"))
 	f.ok(f.engine.ProposePlan(ctx, "test", "", "I1", []flow.SliceSpec{{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
-	// Tier 0 items need no release; confirm a tier that does.
 	tier := 2
 	f.ok(f.engine.ApprovePlan(ctx, "pat", "", "I1", &tier))
 	claim, ok := flow.ClaimFrom(f.ok(f.engine.Claim(ctx, "laptop", "", "laptop", "", "")))
@@ -815,7 +810,6 @@ func failedReleaseFixture(t *testing.T) (*deliveryFixture, flow.SlackAsk, string
 	f.ok(f.engine.ReadyForReview(ctx, "github", "", slice))
 	f.ok(f.engine.PRApproved(ctx, "github", "", slice, "sha", "rev"))
 	f.ok(f.engine.PRMerged(ctx, "github", "", slice, ""))
-	// The fixture's own open question would hold the item back from release.
 	for _, other := range f.engine.SlackAsks() {
 		f.ok(f.engine.ResolveFlag(ctx, "pat", "", other.FlagID, "answered on the board"))
 	}
@@ -835,8 +829,6 @@ func failedReleaseFixture(t *testing.T) (*deliveryFixture, flow.SlackAsk, string
 	return nil, flow.SlackAsk{}, ""
 }
 
-// A click on the failed-release ask opens the modal with the four choices, and the choice picked there reaches the
-// engine: fix forward adds a slice, and the text lands in the release history.
 func TestSlackFailedReleaseAskOffersAndAppliesChoices(t *testing.T) {
 	for _, choice := range flow.ReleaseChoices {
 		t.Run(choice, func(t *testing.T) {
@@ -870,7 +862,7 @@ func TestSlackFailedReleaseAskOffersAndAppliesChoices(t *testing.T) {
 					t.Fatal(item, resolution)
 				}
 			case flow.ReleaseChoiceFixForward:
-				if item.Status != flow.ItemExecuting || len(item.Slices) != 2 || resolution.Answer != "fix-forward: the reason" {
+				if item.Status != flow.ItemExecuting || len(item.Slices) != 1 || !item.AmendPending() || resolution.Answer != "fix-forward: the reason" {
 					t.Fatal(item, resolution)
 				}
 			case flow.ReleaseChoiceReleaseDone:
