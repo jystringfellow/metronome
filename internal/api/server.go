@@ -292,6 +292,7 @@ type GitHubRequest struct {
 	WaitsOnSlice     string               `json:"waits_on_slice,omitempty"`
 	SliceVersion     int                  `json:"slice_version,omitempty"`
 	ReviewHoldGen    *int                 `json:"review_hold_gen,omitempty"`
+	CommandID        string               `json:"command_id,omitempty"`
 	BaseSHA          string               `json:"base_sha,omitempty"`
 	Attempt          int                  `json:"attempt,omitempty"`
 	Permission       bool                 `json:"permission,omitempty"`
@@ -745,7 +746,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			return eng.PRChangesRequestedWith(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments,
 				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted}, req.RunnerNotes)
 		case "review-rework":
-			return eng.ReviewReworkFenced(ctx, c.actor, c.requestID, flow.ReviewReworkRequest{Repo: req.Repo, Number: req.Number, SliceID: req.SliceID, HeadSHA: req.HeadSHA, Trigger: req.Trigger, By: req.By, Comments: req.Comments, Overflow: req.Overflow, OverflowOmitted: req.OverflowOmitted, RunnerNotes: req.RunnerNotes, ReviewHoldGen: req.ReviewHoldGen})
+			return eng.ReviewReworkFenced(ctx, c.actor, c.requestID, flow.ReviewReworkRequest{Repo: req.Repo, Number: req.Number, SliceID: req.SliceID, HeadSHA: req.HeadSHA, Trigger: req.Trigger, By: req.By, Comments: req.Comments, Overflow: req.Overflow, OverflowOmitted: req.OverflowOmitted, RunnerNotes: req.RunnerNotes, ReviewHoldGen: req.ReviewHoldGen, CommandID: req.CommandID})
 		case "review-commands-tracked":
 			if req.Held {
 				return eng.HoldReviewCommands(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number)

@@ -1573,7 +1573,7 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		if sl.Status == SliceApproved && repo == sl.PR.Repo && number == sl.PR.Number && headSHA == sl.PR.HeadSHA {
 			return fail(CodeConflict, "slice %s is approved at %s; only a new head withdraws the approval", sl.ID, headSHA)
 		}
-		opened := prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA}
+		opened := prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA, AnyTime: true}
 		if sl.Status == SliceSubmitted && !sl.SubmittedAt.IsZero() {
 			opened.CommandsFrom = sl.SubmittedAt
 		}
@@ -1721,7 +1721,7 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 			d.withdrawApproval(sl, headSHA)
 		}
 		d.closeTriageAsk(sl, "rework fixed")
-		d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
+		d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA, AnyTime: true})
 		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
 		d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, By: by})
 		return nil
@@ -2068,7 +2068,7 @@ func (d *decider) recordPRMerged(sliceID, by string, pr MergedPR, merge MergeDet
 		}
 		moved := pr.HeadSHA != sl.PR.HeadSHA
 		if moved {
-			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA})
+			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, AnyTime: true})
 		}
 		if sl.Status != SliceRunning && moved && pr.ChecksGreen {
 			d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: pr.HeadSHA, Success: true})

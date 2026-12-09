@@ -1131,7 +1131,11 @@ func TestPollIneligibleTopLevelCommandsKeepHold(t *testing.T) {
 			if scenario == "disabled" {
 				review.Command = new("")
 			}
-			test := newCommandPollWithReviewDefaults(t, false, review)
+			var storage flow.Store = store.NewMemory()
+			if scenario == "cutoff" {
+				storage = legacyStore{storage}
+			}
+			test := newCommandPollWithStore(t, false, review, storage)
 			test.startReviewHold()
 			command := test.comment("fix", "sam", "")
 			if scenario == "untrusted" {
@@ -1283,7 +1287,7 @@ func TestPollOldRecordedTopLevelCommandKeepsHold(t *testing.T) {
 		for _, lifecycle := range []string{"conflict rework", "head cutoff"} {
 			t.Run(kind+"/"+lifecycle, func(t *testing.T) {
 				memory := store.NewMemory()
-				test := newCommandPollWithStore(t, lifecycle == "conflict rework", flow.PartialReviewSettings{}, memory)
+				test := newCommandPollWithStore(t, lifecycle == "conflict rework", flow.PartialReviewSettings{}, legacyStore{memory})
 				if lifecycle == "head cutoff" {
 					test.startReviewHold()
 				}
@@ -1319,6 +1323,9 @@ func TestPollOldRecordedTopLevelCommandKeepsHold(t *testing.T) {
 					test.poll()
 				}
 				sl := slice(t, test.engine)
+				if sl.PR == nil || sl.PR.FeedbackAnyTime {
+					t.Fatalf("not a legacy record: %+v", sl.PR)
+				}
 				if sl.Status != flow.SlicePROpen || sl.ReviewHold == nil || sl.ReviewHold.Reason != flow.ReviewThreadsReason || len(sl.ReviewHold.Threads) != 1 || sl.ReviewHold.Threads[0].ID != "T1" || sl.MergeAsk != nil {
 					t.Fatal(sl)
 				}

@@ -200,6 +200,7 @@ type PR struct {
 	ApprovedBy          string `json:"approved_by,omitempty"`
 	ChecksGreen         bool   `json:"checks_green"`
 	ChecksRecorded      bool   `json:"checks_recorded"`
+	FeedbackAnyTime     bool   `json:"feedback_any_time,omitempty"`
 }
 
 type keptApproval struct {
@@ -253,6 +254,7 @@ type Slice struct {
 	ReviewRequestIDs    []string         `json:"review_request_ids,omitempty"`
 	PendingReplies      []PendingReplies `json:"pending_replies,omitempty"`
 	ReviewHandled       []string         `json:"review_handled,omitempty"`
+	CarriedCommands     []string         `json:"carried_commands,omitempty"`
 	ReviewReplies       []string         `json:"review_replies,omitempty"`
 	ReworkAt            time.Time        `json:"rework_at,omitzero"`
 	ReviewTrigger       string           `json:"review_trigger,omitempty"`

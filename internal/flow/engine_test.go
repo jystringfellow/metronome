@@ -1238,7 +1238,7 @@ func TestPRCommandFloor(t *testing.T) {
 					t.Fatal(err)
 				}
 				h.eng = h.reload()
-				before.PR.CommandsFrom = time.Time{}
+				before.PR.CommandsFrom, before.PR.FeedbackAnyTime = time.Time{}, false
 				if !reflect.DeepEqual(before, h.slice(id)) {
 					t.Fatal("legacy event replay changed slice", h.slice(id))
 				}

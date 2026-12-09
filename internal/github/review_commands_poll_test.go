@@ -55,12 +55,12 @@ func newCommandPollWithReviewDefaults(t *testing.T, ready bool, review flow.Part
 	return newCommandPollWithStore(t, ready, review, store.NewMemory())
 }
 
-func newCommandPollWithStore(t *testing.T, ready bool, review flow.PartialReviewSettings, storage *store.Memory) *commandPoll {
+func newCommandPollWithStore(t *testing.T, ready bool, review flow.PartialReviewSettings, storage flow.Store) *commandPoll {
 	t.Helper()
 	return newCommandPollWithStoreAndVerifier(t, ready, review, storage, deniedApprovalVerifier{})
 }
 
-func newCommandPollWithStoreAndVerifier(t *testing.T, ready bool, review flow.PartialReviewSettings, storage *store.Memory, verifier flow.ApprovalVerifier) *commandPoll {
+func newCommandPollWithStoreAndVerifier(t *testing.T, ready bool, review flow.PartialReviewSettings, storage flow.Store, verifier flow.ApprovalVerifier) *commandPoll {
 	t.Helper()
 	test := &commandPoll{t: t, clock: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 	now := func() time.Time { return test.clock }
@@ -369,6 +369,7 @@ func TestPollReviewCommandScope(t *testing.T) {
 		t.Fatal(brief)
 	}
 	test.submit(claim)
+	test.reviews.activity.Conversation = nil
 	test.snap.Number, test.snap.HeadSHA, test.snap.Mergeable = 8, "head-d", "MERGEABLE"
 	test.poll("pr-opened", "checks", "ready-for-review")
 	if test.reviews.conversationPosts != 0 || test.reviews.threadPosts != 0 {

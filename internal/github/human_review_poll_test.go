@@ -13,6 +13,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 type reviewPollTransport struct {
@@ -63,9 +64,23 @@ type reviewPollFixture struct {
 
 func newReviewPollFixture(t *testing.T, reviewers, fallback []string) *reviewPollFixture {
 	t.Helper()
+	return newReviewPollFixtureOn(t, reviewers, fallback, store.NewMemory())
+}
+
+func newLegacyReviewPollFixture(t *testing.T, reviewers, fallback []string) *reviewPollFixture {
+	t.Helper()
+	fixture := newReviewPollFixtureOn(t, reviewers, fallback, legacyStore{store.NewMemory()})
+	if sl := slice(t, fixture.engine); sl.PR == nil || sl.PR.FeedbackAnyTime {
+		t.Fatalf("legacy fixture recorded a feedback_any_time PR: %+v", sl.PR)
+	}
+	return fixture
+}
+
+func newReviewPollFixtureOn(t *testing.T, reviewers, fallback []string, storage flow.Store) *reviewPollFixture {
+	t.Helper()
 	cfg := operatedConfig()
 	cfg.ApprovalVerifier = deniedApprovalVerifier{}
-	engine := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Export", Repo: "acme/app"})
+	engine := discoveryEngineWithStore(t, cfg, storage, nil, flow.SliceSpec{Title: "Export", Repo: "acme/app"})
 	ok := func(result flow.Result, err error) { must(t, result, err) }
 	ok(engine.SetReviewSettings(t.Context(), "operator", "review-settings", "default", flow.PartialReviewSettings{
 		RequiredAIReviewers: &reviewers, FallbackApprovers: &fallback,

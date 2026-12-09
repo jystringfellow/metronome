@@ -233,7 +233,7 @@ func latestTopLevelFixCommand(settings flow.ReviewSettings, sl flow.Slice, snap 
 		if (command.Kind == "conversation" || command.Kind == "review") &&
 			!slices.Contains(sl.ReviewHandled, command.CommandID) && !slices.Contains(sl.ReviewHandled, command.EntryID) &&
 			!reviewAlreadyActedOn(sl, command.CommandID) &&
-			command.CreatedAt.After(sl.ReworkAt) && command.CreatedAt.After(floor) && command.CreatedAt.After(latest) {
+			commandFresh(sl, command.CommandID, command.CreatedAt) && command.CreatedAt.After(floor) && command.CreatedAt.After(latest) {
 			latest = command.CreatedAt
 		}
 	}
@@ -241,7 +241,7 @@ func latestTopLevelFixCommand(settings flow.ReviewSettings, sl flow.Slice, snap 
 		matched, _ := commandBody(comment.Body, settings.Command)
 		if !matched || excluded[comment.ID] || slices.Contains(sl.ReviewHandled, comment.ID) ||
 			reviewAlreadyActedOn(sl, comment.ID) || (sl.CommandTracking != nil && slices.Contains(sl.CommandTracking.Seen, comment.ID)) ||
-			!comment.CreatedAt.After(sl.ReworkAt) || !comment.CreatedAt.After(floor) {
+			!commandFresh(sl, comment.ID, comment.CreatedAt) || !comment.CreatedAt.After(floor) {
 			return nil
 		}
 		counted, err := Counted(comment, settings, sl, activity, canWrite)

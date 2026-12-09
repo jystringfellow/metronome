@@ -120,7 +120,27 @@ func TestPollOverlappingDelegateKeepsReworkTrust(t *testing.T) {
 }
 
 func TestPollOverlappingDelegateStillWaitsForRequiredReview(t *testing.T) {
-	fixture := newReviewPollFixture(t, []string{"team"}, nil)
+	for _, legacy := range []bool{true, false} {
+		t.Run(legacyName(legacy), func(t *testing.T) { overlappingDelegateWaitsForRequiredReview(t, legacy) })
+	}
+}
+
+func legacyName(legacy bool) string {
+	if legacy {
+		return "legacy time floor"
+	}
+	return "feedback any time"
+}
+
+func newPollFixtureFor(t *testing.T, legacy bool, reviewers, fallback []string) *reviewPollFixture {
+	if legacy {
+		return newLegacyReviewPollFixture(t, reviewers, fallback)
+	}
+	return newReviewPollFixture(t, reviewers, fallback)
+}
+
+func overlappingDelegateWaitsForRequiredReview(t *testing.T, legacy bool) {
+	fixture := newPollFixtureFor(t, legacy, []string{"team"}, nil)
 	tiers, logins := []int{1}, []string{"team"}
 	result, err := fixture.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: &tiers, Approvers: &logins})
 	must(t, result, err)
@@ -139,15 +159,27 @@ func TestPollOverlappingDelegateStillWaitsForRequiredReview(t *testing.T) {
 	}
 	fixture.threads = `[{"id":"thread","isResolved":false,"comments":{"nodes":[{"id":"comment","author":{"login":"team","__typename":"Bot"},"createdAt":"2026-12-01T09:00:00Z"}]}}]`
 	_, _, blocked := fixture.poll()
-	if len(blocked.ReviewAsks) != 0 || blocked.MergeAsk != nil || blocked.Status != flow.SliceInReview {
-		t.Fatalf("required reviewer's unresolved thread was bypassed: %+v", blocked)
+	want := flow.SliceQueued
+	if legacy {
+		want = flow.SliceInReview
+	}
+	if len(blocked.ReviewAsks) != 0 || blocked.MergeAsk != nil || blocked.Status != want {
+		t.Fatalf("required reviewer's unresolved thread was bypassed (legacy=%v: legacy keeps the time floor and waits in review, otherwise the early thread sends the slice to rework): %+v", legacy, blocked)
 	}
 }
 
 func TestPollDelegateWaitsForRequiredAIReview(t *testing.T) {
-	for _, evidence := range []string{"absent", "stale", "unresolved", "unread"} {
-		t.Run(evidence, func(t *testing.T) {
-			fixture := newReviewPollFixture(t, []string{"review-agent"}, nil)
+	for _, legacy := range []bool{true, false} {
+		for _, evidence := range []string{"absent", "stale", "unresolved", "unread"} {
+			t.Run(legacyName(legacy)+"/"+evidence, func(t *testing.T) { delegateWaitsForRequiredAIReview(t, legacy, evidence) })
+		}
+	}
+}
+
+func delegateWaitsForRequiredAIReview(t *testing.T, legacy bool, evidence string) {
+	{
+		{
+			fixture := newPollFixtureFor(t, legacy, []string{"review-agent"}, nil)
 			fixture.state, fixture.decision = "CLEAN", "APPROVED"
 			tiers, delegates, trusted := []int{1}, []string{"review-agent", "other-delegate"}, []string{"review-agent"}
 			result, err := fixture.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: &tiers, Approvers: &delegates})
@@ -167,9 +199,13 @@ func TestPollDelegateWaitsForRequiredAIReview(t *testing.T) {
 			if evidence == "unread" {
 				fixture.poller.Reviews = nil
 			}
+			wantWaiting := flow.SliceInReview
+			if evidence == "unresolved" && !legacy {
+				wantWaiting = flow.SliceQueued
+			}
 			for range 2 {
 				_, _, waiting := fixture.poll()
-				if waiting.Status != flow.SliceInReview || waiting.PR.ApprovedSHA != "" || waiting.PR.ApprovedKind != "" || waiting.MergeAsk != nil || len(waiting.ReviewAsks) != 0 {
+				if waiting.Status != wantWaiting || waiting.PR.ApprovedSHA != "" || waiting.PR.ApprovedKind != "" || waiting.MergeAsk != nil || len(waiting.ReviewAsks) != 0 {
 					t.Fatalf("delegate bypassed required review (%s): %+v", evidence, waiting)
 				}
 			}
@@ -178,10 +214,13 @@ func TestPollDelegateWaitsForRequiredAIReview(t *testing.T) {
 			fixture.threads = "[]"
 			fixture.poll()
 			_, _, approved := fixture.poll()
+			if evidence == "unresolved" && !legacy && approved.Status == flow.SliceQueued {
+				return
+			}
 			if approved.Status != flow.SliceApproved || approved.PR.ApprovedKind != "delegate" || approved.PR.ApprovedBy != "other-delegate" || approved.MergeAsk == nil {
 				t.Fatalf("complete required review did not release delegate approval: %+v", approved)
 			}
-		})
+		}
 	}
 }
 

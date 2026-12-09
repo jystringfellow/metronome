@@ -321,6 +321,7 @@ type prOpened struct {
 	Number       int       `json:"number"`
 	HeadSHA      string    `json:"head_sha"`
 	CommandsFrom time.Time `json:"commands_from,omitzero"`
+	AnyTime      bool      `json:"feedback_any_time,omitempty"`
 }
 
 type checksCompleted struct {
@@ -491,7 +492,7 @@ func (s *State) apply(e Event) error {
 		it.PlanConfirmedTier = false
 		it.PlanApprovedBy = ""
 		it.planGen++
-		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
+		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At, FeedbackAnyTime: p.AnyTime}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
 		s.Slices[p.SliceID].planGen, s.Slices[p.SliceID].createdSeq = it.planGen, e.Seq
 		it.Slices = append(it.Slices, p.SliceID)
 		s.Slices[p.SliceID].PushRepo = p.HeadRepo
@@ -1466,7 +1467,7 @@ func (s *State) apply(e Event) error {
 			}
 		}
 		newCriteriaPR := sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number
-		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head, CommandsFrom: p.CommandsFrom, TriageSince: triageSince, ApprovalWithdrawnAt: withdrawnAt}
+		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head, CommandsFrom: p.CommandsFrom, FeedbackAnyTime: p.AnyTime, TriageSince: triageSince, ApprovalWithdrawnAt: withdrawnAt}
 		if newCriteriaPR {
 			sl.PendingCriteriaSync = nil
 			sl.CriteriaPRBodySyncedRev = 0
@@ -1788,6 +1789,9 @@ func (s *State) apply(e Event) error {
 		sl.FailedHead, sl.ChangesRequestedBy = "", ""
 		sl.ReworkAt = e.At
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = p.Comments, p.Trigger, p.By
+		if p.CommandID != "" && !slices.Contains(sl.CarriedCommands, p.CommandID) {
+			sl.CarriedCommands = append(sl.CarriedCommands, p.CommandID)
+		}
 		sl.RunnerNotes = slices.Clone(p.RunnerNotes)
 		sl.setReviewOverflow(p.Overflow, p.OverflowOmitted)
 		sl.Version++

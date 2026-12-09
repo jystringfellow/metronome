@@ -1204,6 +1204,20 @@ The triage and standing-approval rules below extend these conventions to held an
   are evaluated independently of whether a thread is already answered.
   On held `pr_open` slices, command coverage still governs review entry: equal-time or newer
   unanswered threads remain held and use quiet-period triage or a triage-off owner ask.
+- Trusted feedback counts by state, not by time. While a slice's PR is open, every unresolved, resolvable
+  review thread started by a trusted author counts whenever it was posted, and stops counting when resolved
+  or answered. A fix command counts once, deduplicated by comment or review ID: a command already in the
+  slice's recorded review commands, or carried by an earlier rework (`carried_commands`, set from the
+  rework's `command_id`), does not trigger again; any other is carried by the next rework regardless of its
+  age. Plain comments without the command never trigger rework, untrusted authors are ignored, and the
+  claiming run's own comments follow the self-comment window. Threads, fix commands and the merge gate all use
+  the single `Counted` trust rule (people per `review.trust`, bots only if in `review.trusted_bots`). The time
+  cutoff (`reviewTriggerFloor`: later of submit, head recording and last rework) remains only for PR records
+  from logs written before this change, which lack the `feedback_any_time` marker; replay of those logs yields
+  identical state.
+- Merge readiness uses the same feedback: an approved slice with an unresolved trusted thread or an unhandled
+  trusted fix command is neither merged nor auto-merged. It goes to triage, or to an owner ask when
+  `review.quiet_period` is `0`; it is never held without a loop acting on it.
 - Triage started from approved keeps standing approval, including manual approval, and closes only this
   slice's merge ask. It preserves an existing Release slot or awaiting-Release position. Completed
   reply-only work on the same head restores approval after green checks, complete reviews without
