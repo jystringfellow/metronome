@@ -485,10 +485,11 @@ func (fixture *boardSessionBrowser) noEventsSince(before int64) {
 func (fixture *boardSessionBrowser) checkPolling() {
 	t, page := fixture.t, fixture.page
 	boardSetView(page, "/?workstream=default")
-	page.waitFor(`document.querySelector('[data-key="events:toggle"]')`)
+	page.waitFor(`!document.querySelector('[role="dialog"]') && document.querySelector('[data-key="events:toggle"]')`)
 	if string(page.eval(`document.querySelector('[data-key="events:toggle"]').getAttribute('aria-expanded')`)) == `"false"` {
 		page.click(`[data-key="events:toggle"]`)
 	}
+	page.waitFor(`document.querySelector('[data-key="events:toggle"]')?.getAttribute('aria-expanded') === 'true'`)
 	question := fmt.Sprintf("Resumed activity at event %d", fixture.eng.LastSeq())
 	boardRequireResult(t)(fixture.eng.RaiseFlag(t.Context(), "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, question, "pat"))
 	page.waitFor(`document.querySelector('#events')?.textContent.includes(` + strconv.Quote(question) + `)`)

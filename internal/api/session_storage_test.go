@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -135,6 +136,47 @@ func TestBoardSessionAllRoleCapacityAndReplacement(t *testing.T) {
 	}
 	if _, exists := s.sessions[boardID(id)]; exists {
 		t.Fatal("completing cookie retained")
+	}
+}
+
+func TestBoardSessionUnroledReplacementCannotUseReservedCapacity(t *testing.T) {
+	for _, actor := range []string{"operator", "owner", "collaborator"} {
+		for _, replacement := range []string{"cookie", "redirect", "both"} {
+			t.Run(actor+"/"+replacement, func(t *testing.T) {
+				eng, now := sessionStorageEngine(t)
+				s := NewService(AuthOptions{Now: func() time.Time { return now }})
+				s.sessions = make(map[[32]byte]boardSession)
+				for i := 0; i < sessionLimit; i++ {
+					s.sessions[boardID(fmt.Sprint(i))] = boardSession{Identity: oidc.Identity{Actor: "operator"}, Expires: now.Add(time.Hour)}
+				}
+				prior := boardID("0")
+				s.sessions[prior] = boardSession{Identity: oidc.Identity{Actor: actor}, Expires: now.Add(time.Hour)}
+				before := maps.Clone(s.sessions)
+				req := httptest.NewRequest("POST", "/v1/session/poll", nil)
+				var replace [][32]byte
+				if replacement != "redirect" {
+					req.AddCookie(&http.Cookie{Name: s.boardCookieName(false), Value: "0"})
+				}
+				if replacement != "cookie" {
+					replace = append(replace, prior)
+				}
+				incoming := boardSession{Identity: oidc.Identity{Actor: "reader"}, Expires: now.Add(time.Hour)}
+				if id, ok := s.installBoardSession(req, replace, incoming, eng); ok || id != "" {
+					t.Fatal("unroled replacement admitted at full role-holder capacity")
+				}
+				if !maps.Equal(before, s.sessions) {
+					t.Fatal("refused replacement changed live sessions")
+				}
+				s.sessions[prior] = boardSession{Identity: oidc.Identity{Actor: actor}, Expires: now}
+				id, ok := s.installBoardSession(req, replace, incoming, eng)
+				if !ok || id == "" || len(s.sessions) != sessionLimit {
+					t.Fatal("expired replacement slot was not reclaimed")
+				}
+				if _, exists := s.sessions[prior]; exists {
+					t.Fatal("successful replacement retained the old session")
+				}
+			})
+		}
 	}
 }
 

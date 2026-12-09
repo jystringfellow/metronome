@@ -192,6 +192,8 @@ soonest-expiring session at the per-actor cap. Expired sessions are removed firs
 unroled sessions are evicted before operators, active workstream owners and active collaborators.
 An unroled arrival receives 429 if every slot belongs to a role holder; a role holder can replace the
 soonest-expiring role-holder session as a last resort. Failed admission preserves existing live sessions.
+The 429 refusal also applies when replacing a live session presented at sign-in start or completion;
+presenting that cookie does not free a reserved slot. Expired sessions are reclaimed before this check.
 
 Signed-in people can create a workstream with `POST /v1/workstreams` (`{"name":"example"}`), becoming
 its owner, unless `workstream_creation: operators` restricts creation. Owners/operators can view, add and

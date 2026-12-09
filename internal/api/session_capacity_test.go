@@ -76,24 +76,29 @@ func TestBoardCapacityOIDCCompletions(t *testing.T) {
 					}
 					return result.(map[string]any)
 				}
-				allActors := append(append([]string{}, actors...), "reader", "operator", "owner", "collaborator", "reader")
+				allActors := append(append([]string{}, actors...), "reader")
+				if cohort != "unroled" {
+					allActors = append(allActors, "reader")
+				}
+				allActors = append(allActors, "operator", "owner", "collaborator", "reader")
 				if !redirect {
 					for i, actor := range allActors {
 						tokens.Store(strconv.Itoa(i), map[string]any{"id_token": f.token(actor, actor+"-sub", time.Hour)})
 					}
 				}
 				var loginIndex atomic.Int64
-				complete := func(actor string) boardResponse {
+				complete := func(actor string, previous ...*http.Cookie) boardResponse {
 					t.Helper()
 					index := loginIndex.Add(1)
 					remote := fmt.Sprintf("192.0.%d.%d:1234", index/250, index%250+1)
-					start := f.marked(sessionStart)
+					start := f.marked(sessionStart, previous...)
 					start.remote = remote
 					started := f.request(start)
 					if started.status != 200 || len(started.cookies) != 1 {
 						t.Fatalf("start: %d %s", started.status, started.data)
 					}
 					pending := started.cookies[0]
+					cookies := append([]*http.Cookie{pending}, previous...)
 					if redirect {
 						body := boardDecode[map[string]any](t, started)
 						authURL, err := url.Parse(body["authorization_url"].(string))
@@ -106,11 +111,11 @@ func TestBoardCapacityOIDCCompletions(t *testing.T) {
 						code := strconv.FormatInt(index, 10)
 						tokens.Store(code, map[string]any{"id_token": oidctest.Sign(t, "RS256", "first", claims.id),
 							"access_token": oidctest.Sign(t, "RS256", "first", claims.access), "token_type": "Bearer"})
-						callback := f.callbackRequest(url.Values{"state": {query.Get("state")}, "code": {code}}.Encode(), []*http.Cookie{pending}, nil)
+						callback := f.callbackRequest(url.Values{"state": {query.Get("state")}, "code": {code}}.Encode(), cookies, nil)
 						callback.remote = remote
 						return f.request(callback)
 					}
-					poll := f.marked(sessionPoll, pending)
+					poll := f.marked(sessionPoll, cookies...)
 					poll.remote = remote
 					deadline := time.Now().Add(15 * time.Second)
 					for time.Now().Before(deadline) {
@@ -173,6 +178,14 @@ func TestBoardCapacityOIDCCompletions(t *testing.T) {
 				} else {
 					if refusal.status != 429 || len(refusal.cookies) != 1 {
 						t.Fatalf("fresh unroled arrival at role-holder capacity: %d %s", refusal.status, refusal.data)
+					}
+					before := f.eng.LastSeq()
+					replacement := complete("reader", cookies[0])
+					if replacement.status != 429 || len(replacement.cookies) != 1 || replacement.cookies[0].Name == cookies[0].Name {
+						t.Fatalf("unroled replacement at role-holder capacity: %d %s", replacement.status, replacement.data)
+					}
+					if f.eng.LastSeq() != before {
+						t.Fatal("refused replacement appended events")
 					}
 					for _, cookie := range cookies {
 						if !live(cookie) {

@@ -643,7 +643,11 @@ func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]by
 	var actorKey, unroledKey, oldestKey [sha256.Size]byte
 	var actorExpiry, unroledExpiry, oldestExpiry time.Time
 	count, actorCount := 0, 0
+	hasUnroled := false
 	for key, current := range s.sessions {
+		if !actors[current.Actor] {
+			hasUnroled = true
+		}
 		if remove[key] {
 			continue
 		}
@@ -660,6 +664,9 @@ func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]by
 				actorKey, actorExpiry = key, current.Expires
 			}
 		}
+	}
+	if len(s.sessions) >= sessionLimit && !actors[session.Actor] && !hasUnroled {
+		return "", false
 	}
 	if actorCount >= sessionsPerActor {
 		remove[actorKey] = true

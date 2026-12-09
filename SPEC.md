@@ -1745,9 +1745,11 @@ The replica cap is 1024. Expired sessions are cleared first, then unroled sessio
 operators, active owners or active collaborators. Unroled arrivals receive 429 when all slots are held
 by role holders; role holders may evict the soonest-expiring role-holder session as a last resort.
 Both device and redirect completion use this atomic policy and preserve prior sessions on refusal.
+After expired sessions are cleared, the all-role-holder capacity check includes live sessions identified
+for replacement at sign-in start or completion. Those sessions cannot make room for an unroled arrival.
 
-Successful sign-in replaces all local sessions identified by session cookies on the completing poll,
-before session-capacity eviction. Unsuccessful or pending sign-in leaves existing sessions intact.
+Once admitted, successful sign-in replaces all local sessions identified by session cookies on the completing
+poll, before any remaining capacity eviction. Unsuccessful or pending sign-in leaves existing sessions intact.
 
 Workstream members are distinct from owners. Owners and instance operators manage a persistent runtime
 set; the instance file contributes a separate per-workstream list. Reads return the sorted union with
