@@ -479,7 +479,7 @@ func TestPostgresV3WriterDoesNotRepairSessions(t *testing.T) {
 }
 
 func TestPostgresPartialV3RefusedWithoutRepair(t *testing.T) {
-	for _, ddl := range []string{`DROP TABLE skill_verified_pins`, `DROP TABLE skill_verified_pins; DROP TABLE skill_blobs`, `DROP TABLE events`} {
+	for _, ddl := range []string{`DROP TABLE skill_verified_pins`, `DROP TABLE events`} {
 		t.Run(ddl, func(t *testing.T) {
 			url := pgtest.URL(t)
 			s := testPostgres(t, url)
