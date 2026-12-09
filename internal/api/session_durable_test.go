@@ -103,7 +103,7 @@ func TestDurableBoardSessionsSurviveRestart(t *testing.T) {
 	if !ok || envelope["issuer"] != f.issuer.URL || envelope["subject"] != "operator-sub" || envelope["mode"] != "device" ||
 		envelope["client_id"] != "board" || envelope["token_lifetime"] != float64(3600) || envelope["refresh_token"] != "" ||
 		envelope["token_expires"] != f.now().Add(time.Hour).UTC().Format(time.RFC3339) {
-		t.Fatalf("envelope: %v, %t", envelope, ok)
+		t.Fatalf("envelope (refresh fields stay empty until the board keeps refresh tokens): %v, %t", envelope, ok)
 	}
 	again := f.signIn("operator", "operator-sub", time.Hour)
 	other, _ := storedSession(t, f.storage, again)

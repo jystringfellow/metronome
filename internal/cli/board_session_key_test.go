@@ -175,7 +175,7 @@ func TestAttachBoardSessions(t *testing.T) {
 	}
 	durable := &instance.Auth{BoardDurableSessions: true}
 	if sessions, err := attachBoardSessions(t.Context(), api.NewService(), memory, durable, bytes.Repeat([]byte{1}, 32)); err != nil || sessions == nil {
-		t.Fatalf("durable attach: %v", err)
+		t.Fatalf("durable attach, which serve must run before svc.Ready so the first board request already uses the store: %v", err)
 	}
 	if _, found, _ := memory.GetBoardSession(t.Context(), row.KeyHash); !found {
 		t.Fatal("durable attach deleted stored sessions")
