@@ -78,12 +78,20 @@ func TestDispatcherSkillBinding(t *testing.T) {
 		t.Fatal("clearing binding was not recorded")
 	}
 }
-func TestSkillBoundClaimsFailClosed(t *testing.T) {
+func TestSkillBoundClaims(t *testing.T) {
 	for _, origin := range []string{"stored", "config"} {
 		for _, stage := range []string{"plan", "execute", "release"} {
 			t.Run(origin+"/"+stage, func(t *testing.T) {
 				policy := skillPolicy("none")
+				blob, err := skill.Build([]skill.Entry{{Path: "SKILL.md", Mode: 0100644, Data: []byte("reviewed guidance")}}, skill.Limits{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				policy.Skills[0].Digest = blob.Digest
 				h := newHarness(t, func(c *flow.Config) { c.Loops = dispatcherFilePolicy{exists: origin == "config"}; c.Skills = policy })
+				if err := h.store.PutSkillBlob(ctx(), store.BlobRecord(blob)); err != nil {
+					t.Fatal(err)
+				}
 				h.backlog(1)
 				var claim func(context.Context) (flow.Result, error)
 				switch stage {
@@ -110,12 +118,24 @@ func TestSkillBoundClaimsFailClosed(t *testing.T) {
 					added := h.ok(h.eng.AddDispatcher(ctx(), "operator", "", "default", spec))
 					ref.Revision = added.Events[0].Seq
 				}
-				before := h.eng.LastSeq()
-				res, err := claim(flow.WithDispatcher(ctx(), ref))
-				wantCode(t, err, flow.CodeConflict)
-				if res.RunToken != "" || h.eng.LastSeq() != before {
-					t.Fatal("blocked claim changed state")
+				res := h.ok(claim(flow.WithDispatcher(ctx(), ref)))
+				grant, err := h.eng.RunGrant(res.RunToken)
+				if err != nil {
+					t.Fatal(err)
 				}
+				h.eng.View(func(s *flow.State) {
+					r := s.Runs[grant.RunID]
+					if r.SkillPin == nil || r.SkillPin.Digest != blob.Digest || !skill.ValidDigest(r.BundleHash) {
+						t.Fatal(r)
+					}
+				})
+				h.ok(h.eng.ReleaseRun(flow.WithRunGrant(ctx(), grant), "runner", "", grant.RunID, "runner delivery refused"))
+				h.eng = h.reload()
+				h.eng.View(func(s *flow.State) {
+					if !s.SkillFailures[blob.Digest] {
+						t.Fatal("failure was not replayed")
+					}
+				})
 				unbound := ref
 				unbound.Name = "unbound"
 				if origin == "stored" {

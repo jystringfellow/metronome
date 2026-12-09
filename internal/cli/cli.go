@@ -30,6 +30,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/secretenv"
+	"github.com/jystringfellow/metronome/internal/skill"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 	"github.com/mattn/go-isatty"
@@ -262,6 +263,7 @@ Global flags (before the command): --server URL (or METRONOME_URL), --as WHO (or
 `
 
 type app struct {
+	skillLimits        skill.Limits
 	self               []string
 	prOpener           github.PROpener
 	openBrowser        func(string) error
@@ -790,6 +792,7 @@ func (a *app) serve(parent context.Context) (result error) {
 	defer finishStartup()
 	engineConfig := flow.DefaultConfig()
 	engineConfig.Skills, engineConfig.SkillRetention = cfg, cfg.Retention()
+	a.skillLimits = cfg.SkillLimits()
 	engineConfig.Forks = cfg.Forks
 	engineConfig.WorkstreamDefaults = defaults
 	engineConfig.WorkstreamCreation = cfg.WorkstreamCreation

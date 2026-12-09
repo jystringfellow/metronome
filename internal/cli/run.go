@@ -184,7 +184,7 @@ func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, optio
 		runBrief.Brief = api.ReleaseBriefClaim(release.Claim).WithRelease(release)
 	}
 	ctx = context.WithValue(ctx, dispatchInvocationKey{}, dispatchInvocation{brief: runBrief, token: options.githubToken})
-	files, env, cleanup, err := a.prepareRun(runBrief, options)
+	files, env, cleanup, err := a.prepareRun(ctx, runBrief, options)
 	if err != nil {
 		return result, err
 	}
@@ -216,7 +216,7 @@ type runFiles struct {
 	summary     *os.File
 }
 
-func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _ func(), err error) {
+func (a *app) prepareRun(ctx context.Context, b brief, options runOptions) (_ runFiles, _ []string, _ func(), err error) {
 	var files runFiles
 	if err := b.writeText(a.errOut); err != nil {
 		return files, nil, nil, err
@@ -229,6 +229,7 @@ func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _
 		if files.summary != nil {
 			files.summary.Close()
 		}
+		_ = skillTreeMode(filepath.Join(temp, "skill"), false)
 		os.RemoveAll(temp)
 	}
 	defer func() {
@@ -300,7 +301,17 @@ func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _
 		}
 		env = append(env, "METRONOME_SUMMARY_FILE="+files.summary.Name(), "METRONOME_STAGE=execute", "METRONOME_ITEM_ID="+b.Item.ID)
 	}
-	return files, cleanDispatchEnv(a.extendChildEnv(env), options.githubToken), cleanup, nil
+	env = cleanDispatchEnv(a.extendChildEnv(env), options.githubToken)
+	env = slices.DeleteFunc(env, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return strings.HasPrefix(key, "METRONOME_SKILL_")
+	})
+	skillEnv, err := a.prepareSkill(ctx, b, options, dir)
+	if err != nil {
+		return files, nil, nil, errSkillDelivery
+	}
+	env = append(env, skillEnv...)
+	return files, env, cleanup, nil
 }
 
 func (a *app) finishRunPR(ctx context.Context, b brief, options runOptions, files runFiles, result *runResult, runErr *error) {
@@ -331,8 +342,13 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 			a.closeRun(ctx, runID, "", "command could not be started")
 		}
 	}()
-	files, env, cleanup, err := a.prepareRun(b, options)
+	files, env, cleanup, err := a.prepareRun(ctx, b, options)
 	if err != nil {
+		if errors.Is(err, errSkillDelivery) && !b.resumed {
+			started = true // The grant-authenticated release replaces the pre-start close.
+			releaseErr := a.releaseSkillFailure(ctx, b)
+			return errors.Join(err, releaseErr)
+		}
 		return err
 	}
 	defer cleanup()

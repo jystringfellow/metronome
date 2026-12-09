@@ -64,6 +64,7 @@ func (s *State) planHistory(it *Item) PlanHistory {
 }
 
 type itemClaimed struct {
+	BundleHash string         `json:"bundle_hash,omitempty"`
 	SkillPin   *SkillPin      `json:"skill_pin,omitempty"`
 	Dispatcher *DispatcherRef `json:"dispatcher,omitempty"`
 	TokenHash  string         `json:"token_hash,omitempty"`
@@ -78,6 +79,8 @@ type itemClaimed struct {
 }
 
 type ItemClaim struct {
+	SkillPin   *SkillPin `json:"skill_pin,omitempty"`
+	BundleHash string    `json:"bundle_hash,omitempty"`
 	Stage      string    `json:"stage"`
 	RunAs      string    `json:"run_as"`
 	AssignedTo string    `json:"assigned_to"`
@@ -102,7 +105,7 @@ func itemClaimFrom(r Result, eventType, stage string) (ItemClaim, bool) {
 				if p.Workstream == "" {
 					p.Workstream = DefaultWorkstream
 				}
-				return ItemClaim{Stage: stage, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, Workstream: p.Workstream, RunID: p.RunID, ItemID: p.ItemID, LeaseUntil: p.LeaseUntil.UTC()}, true
+				return ItemClaim{SkillPin: p.SkillPin, BundleHash: p.BundleHash, Stage: stage, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, Workstream: p.Workstream, RunID: p.RunID, ItemID: p.ItemID, LeaseUntil: p.LeaseUntil.UTC()}, true
 			}
 		}
 	}
@@ -263,6 +266,10 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 				}
 			}
 		}
+		pin, err := e.claimSkill(ctx)
+		if err != nil {
+			return err
+		}
 		if it.Status == ItemReady {
 			d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
 			driverActor, auth, granted, selfClaim := d.actor, AuthFrom(ctx), d.runGrant.RunID != "", true
@@ -282,7 +289,7 @@ func (e *Engine) claimPlan(ctx context.Context, actor, requestID, runnerID, work
 		}
 		runID := d.nextRunID()
 		runAs, assignedTo, assignedBy := d.s.claimIdentity(it)
-		d.emit(EvPlanClaimed, itemClaimed{Dispatcher: DispatcherFrom(ctx), TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
+		d.emit(EvPlanClaimed, itemClaimed{SkillPin: pin, BundleHash: claimBundleHash("plan", it.Workstream, it.ID, pin), Dispatcher: DispatcherFrom(ctx), TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, RunnerID: runnerID, LeaseUntil: d.now.Add(d.cfg.Lease)})
 		return nil
 	})
 }

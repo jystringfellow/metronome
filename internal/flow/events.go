@@ -215,6 +215,7 @@ const (
 )
 
 type planProposed struct {
+	Skill     *SkillPin      `json:"skill_pin,omitempty"`
 	RunID     string         `json:"run_id,omitempty"`
 	RunnerID  string         `json:"runner_id,omitempty"`
 	ItemID    string         `json:"item_id"`
@@ -266,6 +267,7 @@ type flagRef struct {
 }
 
 type sliceClaimed struct {
+	BundleHash     string          `json:"bundle_hash,omitempty"`
 	SkillPin       *SkillPin       `json:"skill_pin,omitempty"`
 	GitHubLogin    string          `json:"github_login,omitempty"`
 	ReviewSettings *ReviewSettings `json:"review_settings,omitempty"`
@@ -391,6 +393,15 @@ func KnownEventType(eventType string) bool {
 
 func (s *State) apply(e Event) error {
 	switch e.Type {
+	case EvSkillFetchFailed:
+		var p skillFetchFailed
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		if s.SkillFailures == nil {
+			s.SkillFailures = map[string]bool{}
+		}
+		s.SkillFailures[p.Pin.Digest] = true
 	case EvSkillRegistered, EvSkillUpdated, EvSkillRemoved:
 		var p skillChange
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -809,6 +820,7 @@ func (s *State) apply(e Event) error {
 		if it == nil {
 			return errUnknown("item", p.ItemID)
 		}
+		it.ProposalSkill = p.Skill
 		it.Proposal, it.Approver = p.Slices, p.Approver
 		it.ProposalDecisions = p.Decisions
 		it.ProposalRevision = e.Seq
@@ -888,6 +900,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Proposal = nil
 		it.ProposalDecisions = nil
+		it.ProposalSkill = nil
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
 	case EvPlanAutoApproved:
 		var p planAutoApproved
@@ -917,6 +930,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Proposal = nil
 		it.ProposalDecisions = nil
+		it.ProposalSkill = nil
 		it.ApprovedRevision = 0
 		it.ApprovalOverrides = nil
 		it.ProposalSource, it.HandProposer, it.ProposalRunner = "", "", ""
@@ -993,6 +1007,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Status, it.HoldsPlan, it.Proposal = ItemDropped, false, nil
 		it.ProposalDecisions = nil
+		it.ProposalSkill = nil
 		it.withdrawnDecisions = nil
 		it.PlanApprovedBy = ""
 		it.ApprovedRevision = 0
@@ -1005,6 +1020,7 @@ func (s *State) apply(e Event) error {
 		}
 		it.Status, it.HoldsPlan, it.Front, it.Proposal = ItemReady, false, true, nil
 		it.ProposalDecisions = nil
+		it.ProposalSkill = nil
 		it.ApprovedRevision = 0
 		it.ApprovalOverrides = nil
 		it.resetPRCheck()
@@ -1150,7 +1166,7 @@ func (s *State) apply(e Event) error {
 		if it == nil {
 			return errUnknown("item", p.ItemID)
 		}
-		r := &Run{ID: p.RunID, ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher, SkillPin: p.SkillPin}
+		r := &Run{ID: p.RunID, ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher, SkillPin: p.SkillPin, BundleHash: p.BundleHash}
 		s.Runs[p.RunID] = r
 		if e.Type == EvReleaseClaimed {
 			r.Stage = "release"
@@ -1181,7 +1197,7 @@ func (s *State) apply(e Event) error {
 			login, _ = NormalizeGitHubLogin(p.RunAs)
 		}
 		sl.RunWindows = append(sl.RunWindows, RunWindow{RunID: p.RunID, Login: login, Start: e.At})
-		s.Runs[p.RunID] = &Run{GitHubLogin: login, ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl, p.ReviewSettings), CriteriaRevision: sl.CriteriaRevision, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher, SkillPin: p.SkillPin}
+		s.Runs[p.RunID] = &Run{GitHubLogin: login, ID: p.RunID, SliceID: p.SliceID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, History: s.sliceHistory(sl, p.ReviewSettings), CriteriaRevision: sl.CriteriaRevision, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher, SkillPin: p.SkillPin, BundleHash: p.BundleHash}
 		carried := map[string]bool{}
 		for _, cmd := range s.Runs[p.RunID].History.ReviewCommands {
 			carried[cmd.CommandID] = true

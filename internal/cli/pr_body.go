@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
 	"strings"
 	"unicode/utf8"
@@ -52,6 +53,9 @@ func prBody(b brief, branch, summary, footer string) string {
 	}
 	var body strings.Builder
 	fmt.Fprintf(&body, "Slice %s of item %s, delivered by run %s.\n\n", b.Slice.ID, b.Item.ID, b.Claim.RunID)
+	if b.Claim.SkillPin != nil {
+		body.WriteString("Skill provenance:\n" + quote(flow.SkillRef(*b.Claim.SkillPin), 1000))
+	}
 	body.WriteString("Item (quoted from the backlog source):\n")
 	body.WriteString(quotePRText(capPRText(cleanPRText(b.Item.Ref), 500, "\n[truncated]") + "\n" + capPRText(cleanPRText(b.Item.Title), 500, "\n[truncated]")))
 	body.WriteString("Slice (quoted from the backlog source):\n")

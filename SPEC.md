@@ -2580,16 +2580,17 @@ clearing. A `scripts: sandboxed` skill requires a `sandboxed: true` dispatcher. 
 owners and operators can edit stored bindings; run tokens cannot. `workstream_dispatcher_set`
 retains the resolved immutable skill pin and sandbox flag, and changes fence execution revisions
 without weakening existing pause/revision semantics. Board loop status exposes both settings.
-Until Slice 3 provides delivery, skill-bound dispatchers' plan/execute/release claims fail closed
-before allocating runs, tokens or slots; ordinary unbound claims are unchanged.
+Skill-bound dispatchers deliver verified stored archives with Plan, Execute and Release claims;
+see section 9.3. Ordinary unbound claims require no archive access.
 
 After all configured trees hydrate successfully, registry reconciliation emits `skill_registered`,
 `skill_updated` (old/new commit and digest) and `skill_removed` under the resolved instance actor.
 Unchanged restarts emit nothing. Serving without an instance file preserves the persisted registry;
 an explicitly empty registry removes entries. Reconciliation refuses invalid actors before audit writes.
 Registry state replays from events; dispatcher and run pins retain
-historical provenance independently. Run claim replay accepts optional skill pins for retention;
-this slice does not issue skill-bound claims. `run_closed` always stamps `ClosedAt` for all stages.
+historical provenance independently. Run claim events carry optional skill pins and bundle hashes;
+older events lacking these fields retain absent provenance. `run_closed` always stamps `ClosedAt`
+for all stages.
 
 GC runs under `Engine.mu` after file-driven startup reconciliation and successful explicit
 `Tick`/`TickRequest` calls, including scheduled ticks. Ordinary commands' implicit housekeeping never
@@ -2601,6 +2602,61 @@ closed runs within `skill_retention` of closure, and blobs younger than the wind
 closure/creation times conservatively. Delete only expired unreferenced blobs together with their
 verified tuples, transactionally on SQL stores and under the PostgreSQL writer fence. Registry
 removal alone never overrides these references. GC requires DELETE privileges on both skill tables.
+
+### 9.3 Pinned skill delivery and provenance (I155.3)
+
+Dispatcher revision and claim fences run under the engine lock before request-ID replay.
+Only a fresh claim that has selected eligible work and checked capacity resolves a binding and
+verifies the stored blob, including `archive_sha256`, content digest and limits. Stored dispatcher
+bindings retain their recorded immutable pin; file dispatchers resolve their configured registry
+entry and sandbox policy. No claim or download contacts Git. Idle, blocked and full-capacity polls
+neither verify archives nor emit skill failures. Duplicate claims retain their original provenance
+and token-rotation rules without reading archives, subject to the existing dispatcher fences.
+
+Missing or tampered blobs refuse the claim before token, slot, owner or planning/release-start effects.
+A separate durable `skill_fetch_failed` audit, deduplicated by content digest across restart, is
+committed under the lock even though the unsuccessful claim is discarded. Failure to record that
+audit also refuses the claim. Failure messages are credential-free; selected work remains claimable.
+
+`GET`/`HEAD /v1/runs/{id}/skill` verifies the archive before writing success headers or bytes and
+serves the run's original persisted pin, independently of later registry or dispatcher changes.
+Delivery uses gzip content type, compressed content length and `Cache-Control: no-store`. With
+authentication enabled, only the run's own valid grant, trusted in-process requests and instance
+operators may download. Other runs' tokens, signed-in non-operator readers, anonymous board reads
+and all board sessions are refused. No-auth operation remains supported.
+
+`POST /v1/runs/{id}/release` optionally accepts `skill_fetch_error` only under that run's own grant,
+including before replay resolution. The run must be skill-bound. Text must be valid UTF-8, at most
+500 bytes, without control characters, run tokens or configured secrets; rejection never reflects
+it. A successful report releases the run and records a digest-deduplicated `skill_fetch_failed` in
+one batch. Existing empty/bodyless releases remain valid. Released work can be claimed again.
+
+Runners use a capped streaming HTTP client with HTTPS credential rules and no redirects. The
+compressed cache publishes atomically by digest after validation; every hit revalidates content.
+`internal/skill` validates and unpacks a fresh directory per run with compressed/expanded/entry caps.
+Files and directories lose write bits, preserving executable bits; cleanup restores permissions
+without following symlinks. Source credentials stay server-side. A bound fresh run exports absolute
+`METRONOME_SKILL_DIR`, stable `METRONOME_SKILL_REF` and, for remote submission, absolute
+`METRONOME_SKILL_ARCHIVE`. A recovered remote task skips download/unpack even without a run token
+and exports only REF. Inherited delivery variables cannot override these values. Delivery failure
+starts no child and releases using the run's own grant and a sanitized fixed failure reason.
+Read-only delivery is not process isolation; `sandboxed: true` remains an unverified operator assertion.
+
+Claim events, extracted claims, runs, fresh/live briefs and all board run lists retain `skill_pin`
+and `bundle_hash`. Plan and amend proposal events snapshot the proposing run's pin, projected as
+`Item.ProposalSkill` and `PlanAmend.Skill`; hand/authored proposals have none. Replacement and
+withdrawal clear unrelated attribution. Generated PR bodies and METRONOME_SKILL_REF display
+`repo@<first 12 commit hex> digest`, prefixed with `<source host>/` when it is not github.com.
+Structured pins always retain the full commit, digest, source URL, repository, subtree and scripts policy.
+
+`bundle_hash` is new and covers only tracked claim/skill inputs; the full context resolver remains
+unimplemented. It is `sha256:<lowercase hex>` over compact UTF-8 JSON with fields in this exact order:
+`stage` (`plan`, `execute`, `release`), `workstream`, `target` (slice ID for execute, item ID otherwise),
+and optional `skill_pin`. The pin's field order is `name`, `repo`, `source_url`, `path`, `commit`,
+`digest`, optional `scripts`; JSON uses Go encoding/json escaping with no trailing newline.
+An absent pin omits `skill_pin`; empty scripts omit `scripts`. No run ID, token, lease, credential
+name/value, timestamps or untracked resolver context enters the hash. Reclaims with the same inputs
+have the same hash. Historical events without these additive fields are never backfilled.
 
 ## 10. Local connector and tool adapters
 

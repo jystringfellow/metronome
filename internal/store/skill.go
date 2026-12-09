@@ -441,3 +441,18 @@ func (s *SQLite) CollectSkillBlobs(ctx context.Context, cutoff time.Time, keep m
 func (s *Postgres) CollectSkillBlobs(ctx context.Context, cutoff time.Time, keep map[string]bool) error {
 	return s.skillTx(ctx, func(q skillQueries) error { return collectSkillBlobs(ctx, q, cutoff, keep) })
 }
+
+func (s *Memory) VerifiedSkillArchive(ctx context.Context, digest string) ([]byte, error) {
+	b, err := s.GetSkillBlob(ctx, digest)
+	return b.Archive, err
+}
+
+func (s *SQLite) VerifiedSkillArchive(ctx context.Context, digest string) ([]byte, error) {
+	b, err := s.GetSkillBlob(ctx, digest)
+	return b.Archive, err
+}
+
+func (s *Postgres) VerifiedSkillArchive(ctx context.Context, digest string) ([]byte, error) {
+	b, err := s.GetSkillBlob(ctx, digest)
+	return b.Archive, err
+}

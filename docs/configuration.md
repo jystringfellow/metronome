@@ -134,9 +134,10 @@ workstream owner or instance operator; run tokens cannot change either setting. 
 `dispatcher set default build --skill= --sandboxed=false` to clear a binding. Dispatcher audit events
 retain the resolved pin and sandbox flag; board loop status includes `skill` and `sandboxed`.
 
-**Interim warning:** binding any skill to a dispatcher stops its claims until runner delivery lands
-in Slice 3. Plan, execute and release claims all fail closed before a run or token is allocated.
-Unbound dispatchers continue claiming normally.
+Selected Plan, Execute and Release claims verify the bound archive in the database before
+allocating a run or token. Missing or changed bytes refuse the claim and record a deduplicated
+`skill_fetch_failed`; the work remains claimable. Idle polls do not read archives. Runners download
+through Metronome without source Git credentials; see [skill runners](runners.md#pinned-skill-runners).
 
 ## Check an instance before startup
 

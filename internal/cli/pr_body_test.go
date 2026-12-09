@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
 )
 
 func TestPRBodyQuotesSourceText(t *testing.T) {
@@ -56,5 +57,20 @@ func TestPRBodyBounds(t *testing.T) {
 	}
 	if body := prBody(brief{}, "branch", "", ""); !strings.Contains(body, "The run wrote no summary.") || !strings.Contains(body, "none given") {
 		t.Fatal(body)
+	}
+}
+
+func TestPRBodySkillProvenance(t *testing.T) {
+	for _, host := range []string{"github.com", "skills.example.com", "github.com:8443"} {
+		pin := flow.SkillPin{Repo: "acme/skills", SourceURL: "https://" + host + "/acme/skills.git", Commit: strings.Repeat("a", 40), Digest: "sha256:" + strings.Repeat("b", 64)}
+		b := brief{Brief: api.Brief{Claim: briefClaim{RunID: "R1", SkillPin: &pin}}}
+		body := prBody(b, "example/branch", "summary", "")
+		want := "acme/skills@aaaaaaaaaaaa " + pin.Digest
+		if host != "github.com" {
+			want = host + "/" + want
+		}
+		if !strings.Contains(body, "Skill provenance:") || !strings.Contains(body, want) {
+			t.Fatal(body)
+		}
 	}
 }
