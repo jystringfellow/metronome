@@ -1,4 +1,4 @@
-import type { Ask, Board, Gate, Item, Run, Slice, Subject, Workstream } from './api';
+import type { Ask, Board, Gate, Item, Run, SkillPin, Slice, Subject, Workstream } from './api';
 import type { BoardEvent, EventState } from './events';
 import type { Selection } from './route';
 import type { Tone } from './theme';
@@ -14,6 +14,21 @@ export function groupBy<Value, Key>(values: Value[], keyOf: (value: Value) => Ke
     else groups.set(key, [value]);
   }
   return groups;
+}
+
+export function skillRef(pin: SkillPin) {
+  let host = '';
+  try {
+    const url = new URL(pin.source_url);
+    if (url.hostname && url.host.toLowerCase() !== 'github.com') host = `${url.host}/`;
+  } catch {
+    host = '';
+  }
+  return `${host}${pin.repo}@${pin.commit.slice(0, 12)}`;
+}
+
+export function skillText(pin: SkillPin) {
+  return `skill ${pin.name} · ${skillRef(pin)}${pin.scripts === 'sandboxed' ? ' · sandboxed' : ''}`;
 }
 
 export function lookupBoard(board: Board, events: EventState) {

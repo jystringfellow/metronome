@@ -79,6 +79,7 @@ type Blob struct {
 	ArchiveSHA256 string
 	Size          int64
 	ScriptBearing bool
+	Files         []string
 	Scripts       []string
 	Warnings      []Warning
 }

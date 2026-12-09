@@ -38,6 +38,9 @@ func TestSkillStaticValidation(t *testing.T) {
 			c.SkillSources[0].URL = "file:///tmp/skills.git"
 			c.SkillSources[0].TokenEnv = "EXAMPLE_SOURCE"
 		}},
+		{"empty resolver", "skill_resolver.command", func(c *Config) { c.SkillResolver = &SkillResolver{} }},
+		{"blank resolver", "skill_resolver.command", func(c *Config) { c.SkillResolver = &SkillResolver{Command: []string{" "}} }},
+		{"resolver NUL", "skill_resolver.command.1", func(c *Config) { c.SkillResolver = &SkillResolver{Command: []string{"resolve", "a\x00b"}} }},
 		{"sandbox", "workstreams.0.dispatch.0.sandboxed", func(c *Config) {
 			c.Skills[0].Scripts = "sandboxed"
 			d := DefaultDispatcher()
@@ -107,6 +110,31 @@ func TestSkillDecodePaths(t *testing.T) {
 		p, _ := DecodeIssue([]byte(tt.body), err)
 		if p != tt.path {
 			t.Fatalf("%s: got %s", tt.path, p)
+		}
+	}
+}
+
+func TestSkillResolverAndRefParsing(t *testing.T) {
+	c := skillConfig()
+	c.SkillResolver = &SkillResolver{Command: []string{"./resolve-skill", "--catalog"}}
+	data, _ := json.Marshal(c)
+	parsed, err := ParseWith(data)
+	if err != nil || !slices.Equal(parsed.SkillResolver.Command, c.SkillResolver.Command) {
+		t.Fatal(parsed.SkillResolver, err)
+	}
+	if _, err := ParseWith([]byte(`{"version":1,"actor":"example","skill_resolver":{"command":["x"],"unknown":1}}`)); err == nil {
+		t.Fatal("unknown skill_resolver field accepted")
+	}
+	repo, path, ref, ok, err := ParseSkillRef("acme/skills//skills/review@release/v1")
+	if !ok || err != nil || repo != "acme/skills" || path != "skills/review" || ref != "release/v1" {
+		t.Fatal(repo, path, ref, ok, err)
+	}
+	if _, _, _, ok, err := ParseSkillRef("review-catalog"); ok || err != nil {
+		t.Fatal("catalog name parsed as a reference", ok, err)
+	}
+	for _, bad := range []string{"acme//review@main", "acme/skills//../x@main", "acme/skills//review", "acme/skills//review@", "acme/skills//review@-x", "acme/skills//review@a..b", "acme/skills//@main"} {
+		if _, _, _, ok, err := ParseSkillRef(bad); !ok || err == nil {
+			t.Fatalf("%q: ok=%v err=%v", bad, ok, err)
 		}
 	}
 }

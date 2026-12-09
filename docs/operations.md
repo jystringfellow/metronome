@@ -297,6 +297,18 @@ registered `scripts: none`. A path-bearing error, including `skills.0.scripts`, 
 source access or correct the reviewed configuration before retrying. Standby/takeover probe statuses
 remain as described above; they do not indicate that active hydration has finished.
 
+**Pre-stage new pins before deploying.** Run `metronome skill add` or `skill update` against the
+running server (see [configuration](configuration.md#manage-pins-with-the-cli)). The server fetches,
+verifies and stores the archive and its exact verified tuple at that point, and retention keeps it for
+`skill_retention`. When the reviewed instance file is deployed, startup hydration finds the verified
+tuple and stored blob and starts without contacting Git, so a Git outage at deploy time cannot block
+startup. A pin that was not pre-staged, or whose blob was collected or no longer verifies, still needs
+Git at startup. Run `metronome skill verify` before a deploy, after restoring a backup, or when
+investigating `skill_fetch_failed`: it re-verifies every stored blob and reports any registry entry,
+stored dispatcher binding, open run or in-window closed run whose blob is missing or tampered, exiting
+`1` if it finds any. Repair by restoring the database backup or re-running `skill add`/`update` for
+that pin (a valid fetch replaces a corrupt row).
+
 Successful file reconciliation records replayable `skill_registered`, `skill_updated` and
 `skill_removed` events under the resolved instance actor. Updates record old/new commits and digests.
 An unchanged restart emits nothing. Starting without `--config` preserves the persisted registry; an

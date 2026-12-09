@@ -29,6 +29,7 @@ type Service struct {
 	brand           atomic.Pointer[brand.Assets]
 	reviews         atomic.Pointer[ReviewReader]
 	sources         atomic.Pointer[SourceReader]
+	skills          atomic.Pointer[SkillAdmin]
 	canceller       atomic.Pointer[DispatcherCanceller]
 	cancelWait      atomic.Int64
 	reviewReads     *reviewReadStore

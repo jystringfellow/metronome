@@ -23,6 +23,7 @@ import (
 type Config struct {
 	SkillSources       []SkillSource       `json:"skill_sources,omitempty"`
 	Skills             []SkillEntry        `json:"skills,omitempty"`
+	SkillResolver      *SkillResolver      `json:"skill_resolver,omitempty"`
 	SkillMaxBytes      *int64              `json:"skill_max_bytes,omitempty"`
 	SkillRetention     *string             `json:"skill_retention,omitempty"`
 	WorkstreamCreation string              `json:"workstream_creation,omitempty"`

@@ -2707,7 +2707,8 @@ unverified exact `(source URL, path, commit, digest)` pin, verify its digest and
 and verified tuple. Skip Git only when that exact tuple was verified previously and its stored
 blob still verifies under current limits. On both fetch and cache hit, refuse script-bearing trees
 registered `none` at the entry's dotted `skills.<index>.scripts` path. Failure stops startup.
-New pins therefore depend on Git availability during deployment; no pre-staging CLI is shipped yet.
+Pins pre-staged with `skill add`/`update` (section 9.4) are exact verified tuples, so their
+hydration needs no Git; other new pins depend on Git availability during deployment.
 Standby/takeover probe statuses retain their documented lifecycle meanings.
 
 Source credential variables join startup secret capture, private secret-file classification,
@@ -2804,6 +2805,46 @@ and optional `skill_pin`. The pin's field order is `name`, `repo`, `source_url`,
 An absent pin omits `skill_pin`; empty scripts omit `scripts`. No run ID, token, lease, credential
 name/value, timestamps or untracked resolver context enters the hash. Reclaims with the same inputs
 have the same hash. Historical events without these additive fields are never backfilled.
+
+### 9.4 Skill CLI, resolver hook and board provenance (I155.4)
+
+`metronome skill add|update|verify|list` call the server; only the server contacts Git, using the
+running instance file's `skill_sources`, path prefixes, limits and captured source credentials.
+`POST /v1/skills/pin`, `/diff` and `/verify` refuse run tokens and board sessions and, with
+authentication enabled, require an instance operator or a trusted in-process request.
+`GET /v1/skills` returns the active registry sorted by name.
+
+`skill add NAME OWNER/REPO//PATH@REF --config FILE` validates the reference (repository, safe
+non-empty subtree, and a ref that is a full SHA or a Git-fetchable name without `-` prefix, `..`,
+`@{`, control, space or `~^:?*[\` characters). The server resolves the ref by a shallow fetch to
+`FETCH_HEAD^{commit}`, fetches that full commit under section 9.1's rules, refuses a script-bearing
+tree unless `scripts: sandboxed`, then stores the blob and verified tuple before responding with the
+commit, digest, archive size, sorted file list with script-bearing entries, and guidance warnings.
+The CLI writes the entry (`kind: skill`, full commit, digest, scripts) into the `skills` member of
+`FILE`, replacing only that member's bytes, validates the result with the offline instance checks
+and replaces the file atomically with its previous mode; `--print` prints the patch instead. Adding
+an existing name or updating a missing one is refused. `skill update NAME [@REF]` (default `HEAD`)
+prints the server's `git diff --stat --patch` of the entry's subtree between the pinned and resolved
+commits, capped at 1 MiB, before pinning the resolved full commit. Registry state changes only when
+the reviewed file is deployed and reconciled (section 9.2).
+
+`skill verify` reads every stored blob through the verifying store read and computes referenced pins
+with the same rules as retention: active registry entries, every stored dispatcher's active and
+pending pin, open runs and runs closed within `skill_retention`. It reports tampered blobs
+(verification or limit failures) and referenced digests with no stored blob, each with its
+references, and the CLI exits 1 when either list is nonempty. Storage errors fail the command.
+
+`skill_resolver: {command: [...]}` is optional. Only `skill add`, given an argument that is not a
+repository reference, runs it: on the CLI host, with `METRONOME_SKILL_QUERY` set to the catalog name,
+an environment without Metronome, GitHub or configured source credentials, no stdin, a 30-second
+timeout and 4 KiB of output. Its single output line must be a repository reference whose source and
+path the local file allowlists; the server re-checks its own allowlist. Claims, hydration,
+dispatchers and runners never run it.
+
+The board renders `repo@<first 12 commit hex>` (with `<host>/` for a non-github.com source) on run
+views of Plan, Execute and Release runs, on proposed plans (`proposal_skill`) and amends
+(`amend.skill_pin`), adds `skill` and `sandboxed` to dispatcher loop health, and writes sentences for
+`skill_registered`, `skill_updated`, `skill_removed` and `skill_fetch_failed`.
 
 ## 10. Local connector and tool adapters
 

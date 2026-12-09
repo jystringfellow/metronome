@@ -91,7 +91,11 @@ func Build(entries []Entry, limits Limits) (Blob, error) {
 		return Blob{}, sizeError("compressed bytes", sink.count, l.MaxBytes, entries)
 	}
 	archive := sink.Bytes()
-	return Blob{Digest: d, Archive: archive, ArchiveSHA256: Hash(archive), Size: int64(len(archive)), ScriptBearing: len(scripts) > 0, Scripts: scripts, Warnings: warnings}, nil
+	files := make([]string, len(entries))
+	for i, e := range entries {
+		files[i] = e.Path
+	}
+	return Blob{Files: files, Digest: d, Archive: archive, ArchiveSHA256: Hash(archive), Size: int64(len(archive)), ScriptBearing: len(scripts) > 0, Scripts: scripts, Warnings: warnings}, nil
 }
 
 func Verify(b Blob, limits Limits) error {

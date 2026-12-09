@@ -79,32 +79,75 @@ func (e *Engine) ReconcileSkills(ctx context.Context, actor string, pins map[str
 	}
 	return result, err
 }
+func (e *Engine) skillCutoff(now time.Time) time.Time {
+	retention := e.cfg.SkillRetention
+	if retention <= 0 {
+		retention = 720 * time.Hour
+	}
+	return now.Add(-retention)
+}
+
+type SkillReference struct {
+	Digest string   `json:"digest"`
+	Kind   string   `json:"kind"`
+	Name   string   `json:"name"`
+	Pin    SkillPin `json:"pin"`
+}
+
+func (e *Engine) skillReferencesLocked(cutoff time.Time) []SkillReference {
+	var refs []SkillReference
+	add := func(kind, name string, pin SkillPin) {
+		if pin.Digest != "" {
+			refs = append(refs, SkillReference{Digest: pin.Digest, Kind: kind, Name: name, Pin: pin})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(e.state.Skills)) {
+		add("registry", name, e.state.Skills[name])
+	}
+	for _, wsName := range slices.Sorted(maps.Keys(e.state.Workstreams)) {
+		w := e.state.Workstreams[wsName]
+		for _, name := range slices.Sorted(maps.Keys(w.Dispatchers)) {
+			d := w.Dispatchers[name]
+			add("dispatcher", wsName+"/"+name, d.SkillPin)
+			if d.Pending != nil {
+				add("pending_dispatcher", wsName+"/"+name, d.Pending.SkillPin)
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(e.state.Runs)) {
+		r := e.state.Runs[id]
+		if r.SkillPin != nil && (!r.Closed || r.ClosedAt.IsZero() || !r.ClosedAt.Before(cutoff)) {
+			add("run", id, *r.SkillPin)
+		}
+	}
+	return refs
+}
+
+func (e *Engine) SkillReferences() []SkillReference {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.skillReferencesLocked(e.skillCutoff(e.clock()))
+}
+
+func (e *Engine) SkillRegistry() []SkillPin {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	pins := make([]SkillPin, 0, len(e.state.Skills))
+	for _, name := range slices.Sorted(maps.Keys(e.state.Skills)) {
+		pins = append(pins, e.state.Skills[name])
+	}
+	return pins
+}
+
 func (e *Engine) collectSkillsLocked(ctx context.Context, now time.Time) error {
 	gc, ok := e.store.(SkillCollector)
 	if !ok {
 		return nil
 	}
-	retention := e.cfg.SkillRetention
-	if retention <= 0 {
-		retention = 720 * time.Hour
-	}
-	cutoff := now.Add(-retention)
+	cutoff := e.skillCutoff(now)
 	keep := map[string]bool{}
-	for _, p := range e.state.Skills {
-		keep[p.Digest] = true
-	}
-	for _, w := range e.state.Workstreams {
-		for _, d := range w.Dispatchers {
-			keep[d.SkillPin.Digest] = true
-			if d.Pending != nil {
-				keep[d.Pending.SkillPin.Digest] = true
-			}
-		}
-	}
-	for _, r := range e.state.Runs {
-		if r.SkillPin != nil && (!r.Closed || r.ClosedAt.IsZero() || !r.ClosedAt.Before(cutoff)) {
-			keep[r.SkillPin.Digest] = true
-		}
+	for _, ref := range e.skillReferencesLocked(cutoff) {
+		keep[ref.Digest] = true
 	}
 	return gc.CollectSkillBlobs(ctx, cutoff, keep)
 }
