@@ -34,12 +34,13 @@ type SkillCollector interface {
 	CollectSkillBlobs(context.Context, time.Time, map[string]bool) error
 }
 type skillChange struct {
-	Name      string   `json:"name"`
-	Pin       SkillPin `json:"pin"`
-	OldCommit string   `json:"old_commit,omitempty"`
-	OldDigest string   `json:"old_digest,omitempty"`
-	NewCommit string   `json:"new_commit,omitempty"`
-	NewDigest string   `json:"new_digest,omitempty"`
+	Name        string   `json:"name"`
+	Pin         SkillPin `json:"pin"`
+	OldCommit   string   `json:"old_commit,omitempty"`
+	OldDigest   string   `json:"old_digest,omitempty"`
+	NewCommit   string   `json:"new_commit,omitempty"`
+	NewDigest   string   `json:"new_digest,omitempty"`
+	ByReference bool     `json:"by_reference,omitempty"`
 }
 
 func (e *Engine) ReconcileSkills(ctx context.Context, actor string, pins map[string]SkillPin) (Result, error) {
@@ -58,7 +59,7 @@ func (e *Engine) ReconcileSkills(ctx context.Context, actor string, pins map[str
 	for _, name := range slices.Sorted(maps.Keys(pins)) {
 		pin := pins[name]
 		old, ok := e.state.Skills[name]
-		if ok && old == pin {
+		if ok && old == pin && !e.state.SkillsByReference[name] {
 			continue
 		}
 		kind := EvSkillRegistered
@@ -68,7 +69,7 @@ func (e *Engine) ReconcileSkills(ctx context.Context, actor string, pins map[str
 		d.emit(kind, skillChange{Name: name, Pin: pin, OldCommit: old.Commit, OldDigest: old.Digest, NewCommit: pin.Commit, NewDigest: pin.Digest})
 	}
 	for _, name := range slices.Sorted(maps.Keys(e.state.Skills)) {
-		if _, ok := pins[name]; !ok {
+		if _, ok := pins[name]; !ok && !e.state.SkillsByReference[name] {
 			old := e.state.Skills[name]
 			d.emit(EvSkillRemoved, skillChange{Name: name, Pin: old, OldCommit: old.Commit, OldDigest: old.Digest})
 		}
@@ -268,4 +269,87 @@ func SkillRef(pin SkillPin) string {
 		commit = commit[:12]
 	}
 	return repo + "@" + commit + " " + pin.Digest
+}
+
+const (
+	SkillBindingRegistered = "registered"
+	SkillBindingUpdated    = "updated"
+	SkillBindingBound      = "bound"
+)
+
+type SkillBinding struct {
+	Outcome   string   `json:"outcome"`
+	Pin       SkillPin `json:"pin"`
+	OldCommit string   `json:"old_commit,omitempty"`
+}
+
+func (e *Engine) CanManageWorkstream(ctx context.Context, actor, ws string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		return fail(CodeForbidden, "a run token cannot manage workstream loops")
+	}
+	state := e.state.Workstreams[ws]
+	if state == nil {
+		return errUnknown("workstream", ws)
+	}
+	if !e.canManage(state, actor) {
+		return fail(CodeForbidden, "workstream management requires an owner or operator")
+	}
+	return archivedConflict(state)
+}
+
+func (e *Engine) BindDispatcherSkill(ctx context.Context, actor, requestID, ws, name string, patch DispatcherPatch, pin SkillPin, previous string) (Result, error) {
+	if err := skill.ValidatePin(pin.SourceURL, pin.Path, pin.Commit, pin.Digest); err != nil || !ValidWorkstreamName(pin.Name) || pin.Repo == "" {
+		return Result{}, fail(CodeInvalid, "invalid skill pin")
+	}
+	if patch.Skill != nil {
+		return Result{}, fail(CodeInvalid, "skill and skill_ref cannot be used together")
+	}
+	binding := &SkillBinding{Outcome: SkillBindingBound, Pin: pin}
+	result, err := e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
+		old := state.Dispatchers[name]
+		if old == nil {
+			return errUnknown("dispatcher", name)
+		}
+		current, registered := d.s.Skills[pin.Name]
+		if registered && current.Commit != previous || !registered && previous != "" {
+			return fail(CodeConflict, "skill %q changed in the registry while binding; review it again", pin.Name)
+		}
+		var change *skillChange
+		switch {
+		case !registered:
+			binding.Outcome = SkillBindingRegistered
+			change = &skillChange{Name: pin.Name, Pin: pin, NewCommit: pin.Commit, NewDigest: pin.Digest, ByReference: true}
+		case current != pin:
+			if !d.s.SkillsByReference[pin.Name] {
+				return fail(CodeConflict, "skill %q is declared in the instance file; re-pin it with skill update", pin.Name)
+			}
+			binding.Outcome, binding.OldCommit = SkillBindingUpdated, current.Commit
+			change = &skillChange{Name: pin.Name, Pin: pin, OldCommit: current.Commit, OldDigest: current.Digest, NewCommit: pin.Commit, NewDigest: pin.Digest, ByReference: true}
+		}
+		spec := old.DispatcherSpec
+		if old.Pending != nil {
+			spec = old.Pending.Spec
+		}
+		patch.Skill = &pin.Name
+		patch.Apply(&spec)
+		d.boundSkill = &pin
+		if err := d.saveDispatcher(ws, spec, old); err != nil {
+			return err
+		}
+		if change != nil {
+			kind := EvSkillRegistered
+			if registered {
+				kind = EvSkillUpdated
+			}
+			d.emit(kind, *change)
+		}
+		return nil
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	result.Skill = binding
+	return result, nil
 }

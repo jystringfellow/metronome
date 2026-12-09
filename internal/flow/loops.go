@@ -673,6 +673,35 @@ func (e *Engine) SetDispatcher(ctx context.Context, actor, requestID, ws, name s
 	})
 }
 
+type SkillSourcePolicy interface {
+	SkillSourceAllowed(repo, path string) bool
+}
+
+func (d *decider) resolveSkill(name string, sandboxed bool) (SkillPin, error) {
+	pin, ok := d.s.Skills[name]
+	byReference := ok && d.s.SkillsByReference[name]
+	if d.boundSkill != nil && d.boundSkill.Name == name {
+		pin, byReference = *d.boundSkill, true
+	}
+	if byReference {
+		if pin.Scripts == "sandboxed" && !sandboxed {
+			return SkillPin{}, fail(CodeInvalid, "sandboxed skill requires sandboxed: true")
+		}
+		if policy, ok := d.cfg.Skills.(SkillSourcePolicy); ok && !policy.SkillSourceAllowed(pin.Repo, pin.Path) {
+			return SkillPin{}, fail(CodeInvalid, "skill source %q is not allowlisted in skill_sources", pin.Repo)
+		}
+		return pin, nil
+	}
+	if d.cfg.Skills == nil {
+		return SkillPin{}, fail(CodeInvalid, "unknown skill")
+	}
+	pin, err := d.cfg.Skills.ResolveSkill(name, sandboxed)
+	if err != nil {
+		return SkillPin{}, fail(CodeInvalid, "%s", err)
+	}
+	return pin, nil
+}
+
 func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDispatcher) error {
 	if spec.LinkTemplate != "" && (len(spec.LinkTemplate) > 2048 || !safeLinkValue(d.cfg, spec.LinkTemplate)) {
 		return fail(CodeInvalid, "invalid link template")
@@ -685,13 +714,9 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 	}
 	pin := SkillPin{}
 	if spec.Skill != "" {
-		if d.cfg.Skills == nil {
-			return fail(CodeInvalid, "unknown skill")
-		}
 		var err error
-		pin, err = d.cfg.Skills.ResolveSkill(spec.Skill, spec.Sandboxed)
-		if err != nil {
-			return fail(CodeInvalid, "%s", err)
+		if pin, err = d.resolveSkill(spec.Skill, spec.Sandboxed); err != nil {
+			return err
 		}
 	}
 	change := &DispatcherChange{Workstream: ws, Name: spec.Name, Outcome: "applied", AffectedRuns: []string{}, CancelledRuns: []string{}, PendingRuns: []string{}}

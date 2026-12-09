@@ -498,21 +498,22 @@ func (f *Flag) answerTimedOut(now time.Time) bool {
 }
 
 type State struct {
-	SkillFailures map[string]bool     `json:"-"`
-	Skills        map[string]SkillPin `json:"skills,omitempty"`
-	repoRenames   map[string]string
-	repoTargets   map[string]string
-	defaults      *settingDefaults
-	byRef         map[string]string
-	adoptedFrom   map[sourceProvenance]map[string]int64
-	Publishers    map[string]PublisherCursor `json:"-"`
-	Workstreams   map[string]*Workstream     `json:"workstreams"`
-	Items         map[string]*Item           `json:"items"`
-	Slices        map[string]*Slice          `json:"slices"`
-	Runs          map[string]*Run            `json:"runs"`
-	Flags         map[string]*Flag           `json:"flags"`
-	Handoffs      map[string]*Handoff        `json:"handoffs"`
-	Proposals     map[string]*Proposal       `json:"-"`
+	SkillFailures     map[string]bool     `json:"-"`
+	Skills            map[string]SkillPin `json:"skills,omitempty"`
+	SkillsByReference map[string]bool     `json:"skills_by_reference,omitempty"`
+	repoRenames       map[string]string
+	repoTargets       map[string]string
+	defaults          *settingDefaults
+	byRef             map[string]string
+	adoptedFrom       map[sourceProvenance]map[string]int64
+	Publishers        map[string]PublisherCursor `json:"-"`
+	Workstreams       map[string]*Workstream     `json:"workstreams"`
+	Items             map[string]*Item           `json:"items"`
+	Slices            map[string]*Slice          `json:"slices"`
+	Runs              map[string]*Run            `json:"runs"`
+	Flags             map[string]*Flag           `json:"flags"`
+	Handoffs          map[string]*Handoff        `json:"handoffs"`
+	Proposals         map[string]*Proposal       `json:"-"`
 
 	personSettings  map[string]PersonSettings
 	slackDigests    map[string]slackDigestBasis

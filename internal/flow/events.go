@@ -420,6 +420,14 @@ func (s *State) apply(e Event) error {
 		} else {
 			s.Skills[p.Name] = p.Pin
 		}
+		if e.Type != EvSkillRemoved && p.ByReference {
+			if s.SkillsByReference == nil {
+				s.SkillsByReference = map[string]bool{}
+			}
+			s.SkillsByReference[p.Name] = true
+		} else {
+			delete(s.SkillsByReference, p.Name)
+		}
 	case EvCriteriaRevised, EvCriteriaPRSynced:
 		return s.applyCriteria(e)
 	case EvTriageAskRecorded, EvTriageAskCleared:

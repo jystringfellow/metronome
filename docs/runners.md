@@ -2723,6 +2723,11 @@ see [upgrade and rollback precautions](github-app.md#scoped-dispatch-tokens).
 ## Pinned skill runners
 
 A dispatcher can bind a reviewed skill from the instance registry with `skill: NAME`.
+A workstream owner or instance operator can also bind a stored dispatcher by reference in one step,
+`metronome dispatcher set WORKSTREAM NAME --skill OWNER/REPO//PATH@REF`. This registers the pin at
+the ref's full commit if needed, subject to `skill_sources`, and asks before re-pinning a moved ref.
+Run tokens are refused, so a runner cannot rebind its own dispatcher; see
+[configuration](configuration.md#bind-a-stored-dispatcher-to-a-skill-by-reference).
 Claims for Plan, Execute and Release snapshot its immutable `skill_pin` and `bundle_hash` in the
 claim, run and brief. The pin carries the source URL, repository, subtree, full commit and content
 digest; it never carries a credential or credential environment variable name. Plan proposals and

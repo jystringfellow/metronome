@@ -81,6 +81,10 @@ func TestDispatcherSkillAuthorization(t *testing.T) {
 
 type stubSkillAdmin struct{ calls int }
 
+func (s *stubSkillAdmin) ResolveSkillRef(context.Context, string) (api.SkillRefResolution, error) {
+	s.calls++
+	return api.SkillRefResolution{}, nil
+}
 func (s *stubSkillAdmin) PinSkill(context.Context, api.SkillPinRequest) (api.SkillPinResponse, error) {
 	s.calls++
 	return api.SkillPinResponse{}, nil

@@ -53,6 +53,7 @@ type setDispatcherInput struct {
 	Name       string  `json:"name" jsonschema:"dispatcher name"`
 	Command    *string `json:"command,omitempty" jsonschema:"name of a command the operator registered for dispatch; raw command lines are not accepted"`
 	Runner     *string `json:"runner,omitempty" jsonschema:"runner the dispatcher claims for"`
+	SkillRef   *string `json:"skill_ref,omitempty" jsonschema:"bind a skill by owner/repo//path@ref; registers the pin first if needed, subject to skill_sources"`
 	dispatcherFields
 }
 
@@ -63,6 +64,8 @@ type dispatcherPin struct {
 	Current    *api.DispatcherView
 	Paused     bool
 	Result     *flow.DispatcherSpec
+	SkillRef   string
+	Skill      *api.DispatcherSkillPreview
 }
 
 var dispatcherCLI = map[string]string{
@@ -227,7 +230,42 @@ func prepareSetDispatcher(ctx context.Context, client api.Client, _ string, inpu
 	}
 	spec.Params = maps.Clone(spec.Params)
 	patch.Apply(&spec)
-	return dispatcherConfirmation("set", input.Workstream, current, &spec)
+	if input.SkillRef == nil {
+		return dispatcherConfirmation("set", input.Workstream, current, &spec)
+	}
+	var preview api.DispatcherSkillPreview
+	if err := client.Post(ctx, dispatcherPath(input.Workstream, input.Name)+"/skill-preview", "", api.DispatcherSkillRequest{SkillRef: *input.SkillRef}, &preview); err != nil {
+		return confirmation[dispatcherPin]{}, err
+	}
+	spec.Skill = preview.Name
+	confirm, err := dispatcherConfirmation("set", input.Workstream, current, &spec)
+	if err != nil {
+		return confirmation[dispatcherPin]{}, err
+	}
+	confirm.pin.SkillRef, confirm.pin.Skill = *input.SkillRef, &preview
+	confirm.message += "\n" + skillPreviewText(preview)
+	return confirm, nil
+}
+
+func skillPreviewText(preview api.DispatcherSkillPreview) string {
+	source := preview.Repo + "//" + preview.Path + "@" + preview.Ref
+	switch preview.Status {
+	case api.SkillRefNew:
+		return fmt.Sprintf("Skill: registers %s from %s at commit %s and binds it", preview.Name, source, preview.Commit)
+	case api.SkillRefMoved:
+		text := fmt.Sprintf("Skill: re-pins %s from %s to %s (%s moved) and binds it\nDiff:\n", preview.Name, preview.OldCommit, preview.Commit, source)
+		if preview.Diff == "" {
+			text += "no content changes"
+		} else {
+			text += strings.TrimSuffix(preview.Diff, "\n")
+		}
+		if preview.Truncated {
+			text += "\n(diff truncated)"
+		}
+		return text
+	default:
+		return fmt.Sprintf("Skill: binds %s, already registered from %s at commit %s; the registry is unchanged", preview.Name, source, preview.Commit)
+	}
 }
 
 func prepareDispatcherRef(action string) func(context.Context, api.Client, string, dispatcherRefInput) (confirmation[dispatcherPin], error) {
@@ -311,6 +349,7 @@ func dispatcherChanges(before, after flow.DispatcherSpec) []string {
 		{"idle", before.Idle == after.Idle}, {"max_idle", before.MaxIdle == after.MaxIdle}, {"max_failures", before.MaxFailures == after.MaxFailures},
 		{"remote", before.Remote == after.Remote}, {"poll", before.Poll == after.Poll}, {"open_pr", before.OpenPR == after.OpenPR},
 		{"pr_base", before.PRBase == after.PRBase}, {"draft", before.Draft == after.Draft}, {"link_template", before.LinkTemplate == after.LinkTemplate},
+		{"skill", before.Skill == after.Skill},
 	} {
 		if !field.same {
 			changed = append(changed, field.name)
@@ -338,6 +377,9 @@ func commitDispatcher(ctx context.Context, client api.Client, _ string, pin disp
 		}
 		patch.Command, patch.Every, patch.Params = &spec.Command, &spec.Every, &params
 		payload = patch
+		if pin.Skill != nil {
+			payload = api.DispatcherSetRequest{DispatcherPatch: patch, SkillRef: &pin.SkillRef, SkillCommit: &pin.Skill.Commit}
+		}
 	default:
 		path += "/" + pin.Action
 	}
@@ -358,6 +400,9 @@ func commitDispatcher(ctx context.Context, client api.Client, _ string, pin disp
 		output["dispatcher"] = view
 		if result.Dispatcher != nil {
 			output["dispatcher_change"] = result.Dispatcher
+		}
+		if result.Skill != nil {
+			output["skill"] = result.Skill
 		}
 	case "pause", "resume":
 		var status flow.DispatcherStatus
