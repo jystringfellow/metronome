@@ -465,7 +465,7 @@ for chart checks and image upgrades.
   listed bots or unverified listed Users cannot delegate there.
 
   With empty `merge.approvers`, `merge.auto_tiers` still requires a write-access human approval and only
-  skips the merge click once automated execution arrives. Unset settings preserve current manual
+  skips the manual merge click after the veto hold. Unset settings preserve current manual
   `AskMerge` behavior on all tiers, including tier 0, distinct from SPEC §6's tier-0 design.
   Approval lookup outages are retryable and record no events at hold start or veto override.
   A missing approval verifier also returns a retryable error: existing holds, vetoes and kept human
@@ -496,8 +496,26 @@ for chart checks and image upgrades.
   Review readiness checks and unready ask withdrawal continue; verifier errors retry without backoff.
   The board shows the countdown, provenance and signed-in Veto reason action. Veto queues branch-bound
   rework and survives new heads. Only an authorized explicit clear or a live verified write-access human
-  approval clears it; a human override keeps that head manual. Interim: due holds fall back to a manual
-  merge ask. No GitHub merge write occurs until Slice 3. Existing checks and review gates remain.
+  approval clears it; a human override keeps that head manual. Due holds now execute a fenced,
+  SHA-pinned merge using the poller integration identity after fresh live PR/check/review/approval reads
+  for every unmerged sibling, repeated immediately before PUT. Human permission revocation or read
+  errors and deterministic refusals pin manual recovery. This includes non-rate-limit HTTP 403 reads
+  of branch rules, classic protection or repository merge methods; restoring access on the same head
+  does not resume automation. Missing or dismissed counted reviews on any
+  unmerged sibling cancel readiness without raising a merge ask in the expiry round.
+  After an item has entered a hold on an opted-in confirmed tier, later polls keep manual asks
+  withdrawn while any unmerged sibling's counted approval or required AI reviews are missing.
+  Attempted-head manual recovery keeps this check after settings changes. Restored live evidence
+  allows an ask or a fresh unattempted hold; it never permits a second automatic attempt on that head.
+  A null or omitted PR snapshot review decision is unknown, even when GraphQL activity explicitly
+  reports null for no required reviews. Activity evidence cannot fill in an unknown snapshot decision.
+  Generic transient reads retry without a PUT.
+  An attempt is persisted first; duplicate responses, races and restarts never authorize a second PUT.
+  Unknown outcomes require observation/manual recovery. Settings changes retain in-flight provenance;
+  removed delegates are reconciled on failed/unknown results. Unset settings remain manual.
+  Automatic merge events record identity, kind, tier, policy and approval evidence; manual PRs retain
+  approved_kind/approved_by. Back up before enabling: older binaries cannot replay these forward-only
+  events; rollback requires restoring a pre-upgrade backup and loses subsequent events.
   See [merge readiness](runners.md#merge-readiness) for update outcomes and recovery.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`

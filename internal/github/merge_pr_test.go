@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -172,6 +173,189 @@ func TestMergePROutcome(t *testing.T) {
 			out, err := gh.putMerge(t.Context(), MergeTarget{Host: "github.com", Repo: "acme/app", Number: 7, Head: mergeFixtureHead}, "merge")
 			if err != nil || out.Merged || out.Unknown != test.unknown {
 				t.Fatalf("merge = %+v, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestAutomatedPutMergeClassificationAndHost(t *testing.T) {
+	for _, test := range []struct {
+		name, body, message string
+		unknown, merged     bool
+	}{
+		{name: "403 permission", message: "forbidden (HTTP 403)"},
+		{name: "405", message: "refused (HTTP 405)"},
+		{name: "409", message: "head changed (HTTP 409)"},
+		{name: "422", message: "validation (HTTP 422)"},
+		{name: "rate limited 403", message: "API rate limit exceeded (HTTP 403)", unknown: true},
+		{name: "secondary limit", message: "secondary rate limit (HTTP 403)", unknown: true},
+		{name: "429", message: "too many requests (HTTP 429)", unknown: true},
+		{name: "500", message: "failed (HTTP 500)", unknown: true},
+		{name: "timeout", message: "context deadline exceeded", unknown: true},
+		{name: "malformed", body: `{}`, unknown: true},
+		{name: "missing sha", body: `{"merged":true}`, unknown: true},
+		{name: "invalid sha", body: `{"merged":true,"sha":"example-sha"}`, unknown: true},
+		{name: "success", body: `{"merged":true,"sha":"` + mergeFixtureHead + `"}`, merged: true},
+		{name: "refused body", body: `{"merged":false,"message":"refused"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			g := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				calls++
+				if !slices.Equal(args, []string{"api", "--hostname", "git.example.com", "-X", "PUT", "repos/acme/app/pulls/7/merge", "-f", "sha=" + mergeFixtureHead, "-f", "merge_method=squash"}) {
+					t.Fatal(args)
+				}
+				if test.message != "" {
+					return nil, errors.New(test.message)
+				}
+				return []byte(test.body), nil
+			}}
+			out, err := g.PutMerge(t.Context(), MergeTarget{Host: "git.example.com", Repo: "acme/app", Number: 7, Head: mergeFixtureHead}, "squash")
+			if err != nil || out.Unknown != test.unknown || out.Merged != test.merged || calls != 1 {
+				t.Fatal(out, err, calls)
+			}
+		})
+	}
+}
+func TestAutomatedPutMergeValidatesBeforeWrite(t *testing.T) {
+	for _, mode := range []string{"host", "repo", "head", "number", "method"} {
+		t.Run(mode, func(t *testing.T) {
+			target := MergeTarget{Host: "github.com", Repo: "acme/app", Number: 7, Head: mergeFixtureHead}
+			method := "merge"
+			switch mode {
+			case "host":
+				target.Host = "bad/host"
+			case "repo":
+				target.Repo = "bad"
+			case "head":
+				target.Head = "short"
+			case "number":
+				target.Number = 0
+			case "method":
+				method = "bad"
+			}
+			g := GH{Run: func(context.Context, ...string) ([]byte, error) { t.Fatal("unexpected PUT"); return nil, nil }}
+			if _, err := g.PutMerge(t.Context(), target, method); err == nil {
+				t.Fatal("invalid target accepted")
+			}
+		})
+	}
+}
+func TestMergeHostUsesConfiguredGHES(t *testing.T) {
+	t.Setenv("GH_HOST", "git.example.com")
+	if MergeHost() != "git.example.com" {
+		t.Fatal(MergeHost())
+	}
+	t.Setenv("GH_HOST", "")
+	if MergeHost() != "github.com" {
+		t.Fatal(MergeHost())
+	}
+}
+
+func TestAutoMergePreviewStrictReads(t *testing.T) {
+	for _, mode := range []string{"100 reviews", "checks unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				fixture := ""
+				switch {
+				case args[0] == "pr":
+					fixture = "pr_view"
+				case slices.Contains(args, "query="+requiredChecksQuery):
+					return nil, errors.New("unavailable")
+				case slices.Contains(args, "graphql"):
+					fixture = "graphql_merge_flags"
+				case slices.Contains(args, "repos/acme/app/rules/branches/trunk"):
+					fixture = "rules_branches"
+				case slices.Contains(args, "repos/acme/app/branches/trunk"):
+					fixture = "branches"
+				default:
+					t.Fatalf("unexpected call %q", args)
+				}
+				data, err := os.ReadFile(filepath.Join("testdata", "merge", fixture+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fixture == "pr_view" && mode == "100 reviews" {
+					var pr map[string]json.RawMessage
+					if err := json.Unmarshal(data, &pr); err != nil {
+						t.Fatal(err)
+					}
+					pr["reviews"] = json.RawMessage("[" + strings.TrimSuffix(strings.Repeat(`{},`, 100), ",") + "]")
+					data, err = json.Marshal(pr)
+				}
+				return data, err
+			}}
+			_, err := gh.MergePreview(t.Context(), MergeTarget{Host: "github.com", Repo: "acme/app", Number: 7, Head: mergeFixtureHead, RequireChecksRead: true})
+			if err == nil || errors.Is(err, ErrMergeRefused) != (mode == "100 reviews") {
+				t.Fatal("wrong failure classification", err)
+			}
+		})
+	}
+}
+
+func TestAutoMergePreviewReviewDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name, snapshot, activity string
+		allowed, refused         bool
+	}{
+		{"approved", `"APPROVED"`, `"APPROVED"`, true, false},
+		{"explicit empty", `""`, `""`, true, false},
+		{"review required", `"REVIEW_REQUIRED"`, `"REVIEW_REQUIRED"`, false, true},
+		{"changes requested", `"CHANGES_REQUESTED"`, `"CHANGES_REQUESTED"`, false, true},
+		{"unknown decision", `"FUTURE"`, `"FUTURE"`, false, true},
+		{"missing snapshot", "", `"APPROVED"`, false, false},
+		{"null snapshot", `null`, `"APPROVED"`, false, false},
+		{"missing activity", `"APPROVED"`, "", false, false},
+		{"null activity disagrees", `"APPROVED"`, `null`, false, false},
+		{"activity requires review", `"APPROVED"`, `"REVIEW_REQUIRED"`, false, false},
+		{"snapshot requires review", `"REVIEW_REQUIRED"`, `"APPROVED"`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				fixture := ""
+				query := strings.Join(args, " ")
+				switch {
+				case args[0] == "pr":
+					fixture = "pr_view"
+				case slices.Contains(args, "repos/acme/app/rules/branches/trunk"):
+					fixture = "rules_branches"
+				case slices.Contains(args, "repos/acme/app/branches/trunk"):
+					fixture = "branches"
+				case strings.Contains(query, "mergeCommitAllowed"):
+					fixture = "graphql_merge_flags"
+				case strings.Contains(query, "reviewThreads"):
+					fixture = "review_activity"
+				case strings.Contains(query, "isRequired("):
+					fixture = "graphql_required_checks"
+				default:
+					t.Fatalf("unexpected GitHub call: %q", args)
+				}
+				data, err := os.ReadFile(filepath.Join("testdata", "merge", fixture+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fixture == "pr_view" || fixture == "review_activity" {
+					var body map[string]any
+					if err := json.Unmarshal(data, &body); err != nil {
+						t.Fatal(err)
+					}
+					pr := body
+					decision := tc.snapshot
+					if fixture == "review_activity" {
+						pr = body["data"].(map[string]any)["repository"].(map[string]any)["pullRequest"].(map[string]any)
+						decision = tc.activity
+					}
+					delete(pr, "reviewDecision")
+					if decision != "" {
+						pr["reviewDecision"] = json.RawMessage(decision)
+					}
+					return json.Marshal(body)
+				}
+				return data, nil
+			}}
+			_, err := g.MergePreview(t.Context(), MergeTarget{Host: "github.com", Repo: "acme/app", Number: 7, Head: mergeFixtureHead, RequireChecksRead: true})
+			if (err == nil) != tc.allowed || errors.Is(err, ErrMergeRefused) != tc.refused {
+				t.Fatal("incorrect review decision outcome", err)
 			}
 		})
 	}

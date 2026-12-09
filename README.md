@@ -83,11 +83,15 @@ Each action needs confirmation in an MCP client that can show a form; changed de
 With verified sign-in, `--write` also lists and shows proposed actions, drafts, confirms, declines or withdraws
 them, and lists, adds, removes, shares, unshares or copies personal rules. Confirming in your own MCP client
 grants no new permission: it lets the client send the request, and the tracker decides whether you can act.
-Merges use your cached `gh` login and refuse merge queues, classic branch protection, and unknown queue status. See
+Human-confirmed MCP merges use your cached `gh` login. Configured `merge.auto_tiers` merges use the
+poller's integration identity after a veto hold and fresh live gates, with one durable attempt per head.
+Both refuse merge queues, classic branch protection, and unknown queue status. See
 [connect an agent over MCP](docs/runners.md#connect-an-agent-over-mcp).
 
 An item owner, workstream owner or operator can permanently drop an unmerged executing slice with
 `metronome slice drop ID [--reason TEXT]`, or confirmed person-only MCP `drop_slice` through `mcp --write`.
+A drop returns 409 naming the blocking slice and attempt while any slice of the item has an automated
+merge attempt in flight; wait for its result or recovery, including before dropping the last slice.
 Unlike `metronome drop RUN`, which leaves a resumable stalled slice, this closes its active run first,
 frees its slots and closes its asks. The external PR stays untouched. CLI/API results and MCP confirmation
 name the retained PR as recorded open
@@ -196,7 +200,8 @@ unknown or an applicable conflict or behind policy is `rework`. The merge ask re
 An update that moves the head withdraws approval. When a PR is ready and its trusted review threads are answered,
 the poller puts a merge ask in the item approver's inbox (or the owner's inbox if there is no approver) and
 highlights it on the board.
-A person still merges the PR. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
+A person merges by default; configured `merge.auto_tiers` lets the poller merge after the veto hold
+and fresh live checks. See [merge readiness](docs/runners.md#merge-readiness) for the workstream settings.
 
 With required AI reviewers configured, the poller asks the item owner to review on GitHub once the current
 head is green under these rules, all required AI reviewers have reviewed it, and no thread they opened remains

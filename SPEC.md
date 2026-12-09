@@ -166,6 +166,10 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 
 ## 3. Orchestrator and WIP limits
 
+Workstream `merge.auto_tiers`, `merge.approvers` and `merge.auto_merge_delay` opt into the fenced
+automatic execution described in §6. Holds release Execute/Review capacity; active attempts preserve
+their fence until finalization even if current settings change. Unset auto tiers remain manual.
+
 Pull, never push. A stage starts new work only when the next capped stage is under its limit.
 
 - Defaults (Default): ready backlog 10, Plan 3, Execute 5 slices (local or cloud, never above the free Review slots), Review 8 (pipeline depth), 2 PRs in review per approver, Release 2. Test and Monitor have no cap because they are automated.
@@ -287,8 +291,11 @@ is not a security control. A creator remains the first owner.
 
 An item owner, workstream owner or instance operator may drop a non-merged executing slice, with an
 optional single-line reason (at most 500 bytes). Run tokens cannot drop slices. A merged, already dropped
-or amend-held slice cannot be dropped; resolve the amendment first. Conditional drops check the expected
-slice status and run, and request IDs replay only the same actor and arguments. An open execution run
+or amend-held slice cannot be dropped; resolve the amendment first. A drop also conflicts while any slice
+of the item has an automated merge attempt in flight, identifying the blocking slice and AttemptID.
+Wait for its result or timed unknown-outcome recovery before dropping a slice or the last slice of an item.
+Conditional drops check the expected slice status and run, and request IDs replay only the same actor
+and arguments. An open execution run
 is closed with `slice_dropped` before the slice drop in the same transaction. The dropped slice records
 actor, time and reason, frees execution and review reservations (including per-approver usage), closes
 its asks and lifts merge holds on it or waiting for it. Its PR identity remains recorded; the drop neither
@@ -1873,7 +1880,7 @@ Touchpoints by stage, with what the agent does while waiting and what happens wi
 - Plan, Approve: the human signs off the plan and slices. The agent does nothing, since work is gated. Reminder, then escalate to the workstream owner.
 - Execute, Answer: the human unblocks a runner that hit ambiguity. The run is released and the agent may claim another slice, while the flagged slice keeps its slots. The slice parks.
 - Test, Verify: the human judges what automation cannot, such as UX feel. The agent runs remaining checks. The item stays red and does not advance.
-- Review, Approve: tiers 2 and 3, the human approves the PR after reading ranked findings. Tier 1, the human skims ranked findings and merges, since there is no auto-merge at tier 1. Tier 0, the human can veto the automated approval before the auto-merge. The fixer repairs CI, conflicts, and feedback, 3 passes max. Reminder, then reassign the reviewer.
+- Review, Approve: tiers 2 and 3, the human approves the PR after reading ranked findings. Tier 1, the human skims ranked findings and merges, unless the owner explicitly opts into auto-merge. Tier 0, the human can veto the automated approval before the auto-merge. The fixer repairs CI, conflicts, and feedback, 3 passes max. Reminder, then reassign the reviewer.
 - Review, Answer: the human takes over after the fixer hits its cap, or settles a gap between predicted and effective tier. The agent holds the PR and logs the gap. Reminder, then reassign the reviewer.
 - Release, Verify: tiers 2 and 3, the human runs UAT and signs off. The agent prepares GTM drafts. The rollout does not start.
 - Release, Approve: tiers 2 and 3, the human approves the rollout through a hook. Tiers 0 and 1, the human is notified and can veto, otherwise the rollout proceeds once review is approved. The agent holds at the gate. For tiers 2 and 3 the rollout does not start without approval.
@@ -1919,11 +1926,13 @@ passing `CanApprove`. With both policy lists unset, polling makes no additional 
 and preserves today's manual approval and merge asks. Old approval events replay as unverified.
 
 For poller approval recording and merge readiness, the PR snapshot must also report a known GitHub
-review decision: `APPROVED` or an explicitly empty decision. A missing decision cannot authorize
-either action. GraphQL must explicitly include `reviewDecision`: null and an empty string mean
-no required reviews, while omission, incomplete pages, or disagreement between the snapshot and
-any same-head activity/review page fail closed. This applies to live approval verification,
-auto-merge holds, veto overrides, same-head recovery and merge readiness as well.
+review decision: `APPROVED` or an explicitly empty string in `gh pr list/view`.
+A null or omitted PR snapshot decision is unknown and cannot authorize approval, a hold or a PUT.
+Complete GraphQL activity pages must explicitly include `reviewDecision`: null and an empty string
+represent no required reviews and can agree with an explicitly empty snapshot string. Activity evidence
+cannot repair a null or omitted snapshot decision. Omission, incomplete pages, or disagreement between
+the snapshot and any same-head activity/review page fail closed. This applies to live approval
+verification, auto-merge holds, veto overrides, same-head recovery and merge readiness as well.
 Delegate eligibility does not replace the GitHub decision requirement: delegate auto-merge approvals
 do not reach approved where repository rules require reviews the delegate does not satisfy.
 Required AI reviewers and fallback approvers remain additional workstream conditions, never substitutes.
@@ -1941,7 +1950,7 @@ Legacy direct `metronome github approved` reports omitting `--review-decision` r
 but the next poll can withdraw them. A supplied nonempty decision other than `APPROVED` is refused.
 
 `merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
-skips the merge click once automated execution is available. All existing gates remain: green checks,
+skips the merge click after the veto hold. All existing gates remain: green checks,
 complete settled reviews, no blocking findings, every PR of the item approved, and GitHub branch rules.
 One eligible approval suffices on an opted-in tier, including tier 3; repositories needing more enforce
 that count in GitHub rules. Eligible single-repository items enter an event-sourced `auto_merge_hold` after ordinary readiness passes.
@@ -1970,7 +1979,9 @@ DropPlan applies only to items still in planning and cannot encounter an active 
 Polling continues to evaluate trusted current-head change requests after approval. With complete review
 evidence and request-changes rework enabled, a qualifying request withdraws approval, queues rework with
 its feedback and cancels every auto-merge hold of the item, including sibling holds.
-Dropping a slice cancels its item's holds; surviving slices re-evaluate readiness without the dropped sibling.
+Dropping a slice cancels its item's unattempted holds; surviving slices re-evaluate readiness without
+the dropped sibling.
+An in-flight attempt on any sibling blocks the drop until its result or recovery ends the attempt.
 On opted-in confirmed tiers, ready polling reconsiders an existing manual merge ask against fresh
 live approval evidence after structural rejection checks. It can become a hold when missing sibling
 reviews arrive or the last unmerged foreign-repository sibling merges. An active hold keeps its original deadline; a head pinned to manual
@@ -2006,10 +2017,55 @@ The board shows the countdown and approval provenance. Signed-in item owners, it
 and workstream owners see a Veto reason action on active holds. Veto reasons accompany the real next
 step without hiding review, merge or claim work; merged slices show no active veto or hold. Hold asks cannot
 be answered, including by proposals or MCP. Anonymous board views remain read-only. Slack hold notices
-point to the board and CLI veto command. Interim semantics: the poller posts a due hold to
-`POST /v1/github/auto-merge-hold-expire`, closing the hold into a manual `AskMerge` and recording
-`AutoMergeManualHead`. No GitHub merge write occurs until Slice 3. Manual fallback survives observations
-of the same PR/head and resets only on a real PR identity or head change.
+point to the board and CLI veto command. At expiry the poller re-reads every unmerged sibling's
+PR state, current-head required checks, mergeability, complete settled review activity and pinned
+approval evidence. A real current-head APPROVED review must match the author and `__typename`;
+human write permission is read live without the round cache. Missing, dismissed or ineligible
+approvals, vetoes and changed heads prevent a merge write. Missing or dismissed counted reviews on
+any unmerged sibling cancel readiness in the expiry round without raising a ready merge ask.
+Once an item has entered a hold on an opted-in confirmed tier, later polls must keep its manual
+merge asks withdrawn while any unmerged sibling lacks its counted current-head approval or required
+AI review, even after every hold has ended. The same live readiness check applies to manual recovery
+on an attempted head after settings changes. Complete live review evidence is checked again before
+reopening an ask or restarting a hold; a recorded approval alone cannot reopen it. Restored evidence
+may restart an unattempted hold with a fresh delay, while an attempted head stays pinned to manual
+recovery. Permission loss or permission-read errors still permit manual recovery when the review
+readiness gates pass; they never grant another automatic PUT.
+A non-rate-limit HTTP 403 reading branch rules, classic protection or repository merge methods is
+a deterministic preview refusal. Restoring access on the same head does not resume automation.
+Deterministic refusals and approval permission errors end the hold through
+`/v1/github/auto-merge-hold-expire` with a manual head pin;
+generic transient read failures leave an unattempted hold retryable. Unready work cannot acquire a
+ready merge ask. Manual fallback survives the same PR/head and resets only on a real identity/head change.
+
+`POST /v1/github/auto-merge-start` atomically fences the hold ask, generation, head, tracker-clock
+expiry and current eligibility, after fresh live approval verification for every unmerged sibling.
+An `auto_merge_attempted` event persists a nonce AttemptID and manual head pin before any PUT.
+Only a non-duplicate response containing that exact attempt authorizes a single SHA-pinned merge PUT.
+The poller refreshes tracker state and repeats all live gates immediately before PUT. Each pass
+requires the PR snapshot and complete activity read to agree on the GitHub review decision, for
+every unmerged sibling. `REVIEW_REQUIRED` and `CHANGES_REQUESTED` withdraw merge readiness even
+when the pinned individual review still says APPROVED. An omitted or null snapshot decision,
+omitted activity decision or conflicting reads cannot authorize an attempt or PUT. Explicit empty
+and `APPROVED` decisions still require all other gates. Incomplete reads before attempt authorization
+leave the hold retryable; a failed re-check after authorization finalizes the attempt without a PUT.
+Concurrent pollers, lost responses and crashes cannot obtain a second write authorization on that head.
+During an attempt veto, same-head rework and dropping any slice of the item conflict; drop conflicts
+name the blocking slice and AttemptID. Cancellation and settings changes preserve the attempt.
+New heads invalidate callbacks. `/v1/github/auto-merge-result` accepts only matching attempt, PR and head. Both routes refuse run tokens. Success records `auto_merge_succeeded` and normal merge
+bookkeeping. Non-rate-limit HTTP 403/405/409/422 fail deterministically to manual recovery;
+timeouts, transport errors, rate limits and 5xx record `auto_merge_unknown`, never another PUT.
+A crash before PUT sacrifices automatic progress. After five minutes from the tracker-recorded
+attempt start, a later poll finalizes an orphaned attempt as unknown without a PUT.
+The tracker clock enforces the recovery bound. This clears the hold, reconciles removed
+delegates and opens a manual ask when ready; inspect GitHub before merging manually.
+
+Automatic merge events carry an immutable `auto_merge` record: approving identity and kind, tier,
+effective policy and verified sibling evidence. Later status/settings changes cannot erase it.
+Observed merges on an attempted head recover this provenance after an unknown result or lost callback.
+Manual merges retain `approved_kind`/`approved_by` on the PR without invented automatic provenance.
+Removed delegates are reconciled after failed/unknown attempt finalization. GitHub branch rules and
+the SHA precondition remain the final enforcement; reads and PUT cannot be atomic across services.
 Runner credentials must not approve PRs; GitHub also blocks PR author self-approval.
 
 The human-confirmed MCP `merge_pr` uses complete live review evidence rather than recorded approval kind.
@@ -2019,7 +2075,7 @@ live people counts and cannot be replaced by delegates. Effective delegates are 
 removing a delegate or its auto tier requires fresh consent and prevents the merge write.
 
 - Tier 0 Routine: docs, copy, dependency patches, flagged-off code. Evidence: green tests, no findings. Automated approval, then a short hold (Default 10m), then auto-merge where the policy allows, once every PR of the item is approved. The human is notified. A veto before merge revokes the approval. A veto after merge opens a revert item in the expedite lane, because an approval cannot be revoked once the change has merged.
-- Tier 1 Standard: a contained feature or fix behind a flag. Evidence: green tests, confidence report, no blocking findings. Automated approval in active mode. Auto-merge is off at this tier. The human skims ranked findings and merges.
+- Tier 1 Standard: a contained feature or fix behind a flag. Evidence: green tests, confidence report, no blocking findings. Automated approval in active mode. Auto-merge is off by default at this tier. The human skims ranked findings and merges.
 - Tier 2 Sensitive: shared services, schema changes, user-facing behavior. Evidence: full evidence plus UAT. The reviewer runs in shadow mode. One named approver reads the diff and approves.
 - Tier 3 Critical: auth, payments, data migrations, public API. Evidence: full evidence, UAT, and a rollback rehearsal. Always-human guards. Two approvers, one a domain owner, with a staged rollout.
 
@@ -2041,6 +2097,10 @@ How a tier is set:
   failed audit doubles that change type's rate, up to 100%, until 5 consecutive audits are clean.
 
 ## 7. Review: one contract, swappable reviewers
+
+`merge.approvers` is an owner-authored deterministic delegation rule, consistent with “rules decide
+approvals”. Prefer rules-gated approvers that enforce repository policy; advisory AI reviewers alone
+should not be granted approval authority. Explicit auto-tier policy overrides the tier defaults below.
 
 Reviewer contract inputs: pr_ref (repo, PR number, head SHA), plan_ref (approved plan and acceptance criteria), and predicted_tier (logging only). An adapter may start a review or observe one the approver ran on its own GitHub events; either way the result is for that exact head SHA.
 
@@ -2287,6 +2347,12 @@ Upgrade to a supporting image before enabling it, accounting for `image.digest` 
 
 ## 10. Local connector and tool adapters
 
+Automated merge uses the poller integration identity; manual MCP merge uses the person’s cached gh
+identity. Live review verification defends against self-asserted `by`, `author_type` and
+`author_can_write` in `/v1/github/approved`: recorded metadata is not proof of a GitHub approval.
+Every unmerged sibling is verified again at decision time along with current checks and mergeability.
+Runner credentials must not approve PRs. Never grant ruleset bypass to enable automated merging.
+
 `metronome workstream collaborators list|add|remove WS [ACTOR]` manages collaborator records;
 `workstream show WS [--json]` includes active collaborators. HTTP exposes
 `GET /v1/workstreams/{name}/collaborators` with `{"collaborators":["sam"]}`, and POSTs to
@@ -2471,6 +2537,11 @@ Rules:
 - Unclaimed eligible work: if nobody pulls it within a set time (one working day proposed, Default) and the policy allows, the orchestrator claims a free Execute slot for a cloud runner. It never exceeds the Execute limit.
 
 ## 12. Status of defaults and open items
+
+Automated merge installation permissions remain **Unverified**; mocks establish behavior, not live
+App grants. Attempt/result events are forward-only. Older binaries cannot replay the new auto-merge
+events: back up before upgrading; rollback requires restoring the pre-upgrade backup and loses later
+events. Upgrade standby readers before enabling this policy.
 
 Default (validate):
 

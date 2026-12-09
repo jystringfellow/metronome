@@ -2,9 +2,15 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+)
+
+var (
+	ErrApprovalPermission    = errors.New("live approval permission unavailable")
+	ErrApprovalReviewMissing = fmt.Errorf("%w: no matching GitHub approval", flow.ErrApprovalDenied)
 )
 
 func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
@@ -46,7 +52,7 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 		if authorType == "User" {
 			write, err = l.Source.CanWrite(ctx, pr.Repo, review.Author)
 			if err != nil {
-				return none, err
+				return none, fmt.Errorf("%w: %v", ErrApprovalPermission, err)
 			}
 		}
 		kind, allowed := scope.Merge.ApprovalKind(scope.Item, scope.Review, sl.Approvers, review.Author, authorType, write)
@@ -79,5 +85,5 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 		}
 		return flow.ApprovalEvidence{SliceID: sl.ID, ReviewID: review.ID, HeadSHA: pr.HeadSHA, By: review.Author, AuthorType: authorType, CanWrite: write, Kind: kind}, nil
 	}
-	return none, fmt.Errorf("%w: no matching GitHub approval", flow.ErrApprovalDenied)
+	return none, ErrApprovalReviewMissing
 }

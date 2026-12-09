@@ -404,7 +404,18 @@ On explicitly configured `merge.auto_tiers`, plan-confirmed single-repository it
 `auto_merge_hold` once every PR is approved, checks are green and review activity is settled. Human
 and plan-gate plan approvals both confirm the tier. The tracker verifies real current-head GitHub
 reviews for every unmerged sibling, including author account type, APPROVED state, head SHA and
-current repository permission; recorded approval fields alone are insufficient. Structural checks for
+current repository permission; recorded approval fields alone are insufficient. Both the expiry pass
+and the pass immediately before the merge PUT require coherent live GitHub review decisions for
+every unmerged sibling. A new `REVIEW_REQUIRED` or `CHANGES_REQUESTED` decision blocks the PUT
+even if the approving review remains APPROVED. Missing or conflicting decision evidence fails
+closed; an incomplete read before attempt authorization can retry, while a failed re-check after
+authorization consumes that head's automatic attempt without a PUT. After an item has entered a hold
+on an opted-in confirmed tier, subsequent polls continue to check every unmerged sibling's live
+counted approval and required AI reviews before reopening a manual merge ask. Dismissed sibling
+approvals and missing required AI reviews keep the asks withdrawn across later polls and restarts,
+including manual recovery on an attempted head after settings changes. Restored evidence can start
+a fresh unattempted hold; an attempted head retains its manual pin. Permission failures still allow
+manual recovery once review readiness passes, without another automatic PUT. Structural checks for
 the entire sibling set run before GitHub reads. Already merged PRs in another repository do not block
 a hold. Every unmerged sibling needs recorded green checks; preserved approval during a failed-check
 rerun cannot start a new hold. Required AI reviews must be current even for a human-approved
@@ -441,10 +452,20 @@ is available.
 On veto overrides, unavailable live evidence remains retryable even if the submitted approval metadata
 does not establish write access. Retrying still requires a real eligible GitHub approval.
 
-Interim expiry is manual: the poller observes `expires_at`, closes the hold into a merge ask and pins
-that head to manual merge. No GitHub merge write occurs until Slice 3. Repeated head observations do
+After `expires_at`, the poller repeats live checks, mergeability, settled complete reviews and
+approval verification for every unmerged sibling, persists a nonce attempt, and repeats the gates
+immediately before one SHA-pinned merge PUT. A duplicate start response never permits a PUT.
+Missing or dismissed counted reviews on any unmerged sibling cancel readiness without raising a
+merge ask in the expiry round. Revoked write permission, permission-read errors and deterministic
+preview refusals block merging and pin manual recovery. Non-rate-limit HTTP 403 reads of branch rules,
+classic protection or repository merge methods also pin manual recovery; restoring access on the same
+head does not restart automation. Generic transient reads retry later without
+a PUT.
+Attempted heads never retry a PUT, including after timeout, unknown outcome or restart. Repeated head observations do
 not reset this fallback. Holds cancelled by failed gates or changed policy may restart on the same head.
-Dropping a slice cancels the item's holds; surviving slices recheck readiness without the dropped sibling.
+Dropping a slice cancels the item's unattempted holds; surviving slices recheck readiness without the
+dropped sibling.
+A drop conflicts while any sibling has an in-flight attempt; wait for its result or recovery.
 A manual ask without this fallback is reconsidered on ready polls of an opted-in confirmed tier. Once
 missing sibling review evidence arrives, or a foreign-repository sibling merges leaving one repository,
 it can become a hold on the same head. Polling does not extend an active hold's deadline.
@@ -481,10 +502,23 @@ as verified humans; bots, read-only Users and permission failures cannot delegat
 lists unset, there are zero extra permission calls and the existing manual behavior is preserved.
 
 `merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
-skips the merge click when automated execution is available. The hold lifecycle is available now; due
-holds fall back to manual merge. Automatic merge execution is deferred to Slice 3; policy alone does not
-merge a PR. Green checks, settled complete review, no blocking findings and every PR of the item approved
+skips the manual merge click after the hold and fresh live gates. Green checks, settled complete review, no blocking findings and every PR of the item approved
 remain required. Runner credentials must not approve PRs; GitHub already prevents PR author self-approval.
+
+Dependent slices cannot auto-merge early: prerequisites, all sibling approvals and land-older-first
+holds/rechecks must permit readiness. During an active attempt veto, same-head rework and dropping any
+slice of the item return 409. Drop conflicts identify the blocking slice and attempt.
+A new PR head rejects old result callbacks. An unknown result or a crash between attempt and PUT
+requires inspecting GitHub and manual recovery; observing a merge preserves the attempt's provenance.
+
+An attempt left without a result is finalized as unknown on a later poll once five minutes
+have elapsed since its tracker-recorded start. The tracker enforces this recovery bound.
+Recovery never sends a merge PUT; it clears the hold, reconciles removed delegates and
+opens a manual ask when ready. Inspect GitHub before merging manually.
+
+Automatic merge events record approving identity/kind, tier and effective policy; manual merges retain
+approval identity/kind on the PR. Back up before upgrading: older binaries cannot replay the new
+auto-merge events, so rollback restores a pre-upgrade backup and loses subsequent events.
 
 Workstreams choose these readiness policies with `workstream set`:
 
@@ -603,10 +637,12 @@ items approved under `--release-claim-tiers none` need no slot.
 A PR GitHub reports as blocked is not ready.
 
 GitHub `reviewDecision` gates slice approval, same-head recovery, live verification for auto-merge
-holds and veto overrides, and merge readiness. It must be known `APPROVED`, or explicitly empty
-(`gh pr list/view` empty string or GraphQL null) in a repository requiring no reviews, with an
-eligible approval at the current head. Missing fields, incomplete pages and decision disagreement
-between snapshot and activity or across pages hold approval. Required AI reviewers and fallback
+holds and veto overrides, and merge readiness. The `gh pr list/view` snapshot must report `APPROVED`
+or an explicitly empty string, with an eligible approval at the current head.
+A null or omitted PR snapshot decision is unknown and blocks approval, holds and merge PUTs.
+Complete GraphQL activity pages can explicitly report null or an empty string for no required reviews,
+but that evidence cannot repair a null or omitted snapshot decision. Missing fields, incomplete pages
+and decision disagreement between snapshot and activity or across pages hold approval. Required AI reviewers and fallback
 approvers remain additional workstream conditions. Delegate auto-merge approvals do not reach
 approved when GitHub rules require reviews the delegate cannot satisfy.
 
@@ -1042,7 +1078,9 @@ metronome slice drop I1.1 --reason "Refile with corrected criteria"
 
 The reason is optional. This closes an active execution run as `slice_dropped` before dropping the slice
 in the same transaction, releases its slots and closes its asks. It leaves the external PR alone.
-Merged, already dropped and amend-held slices are refused; resolve the active amend first. The CLI board
+Merged, already dropped and amend-held slices are refused; resolve the active amend first. Any active
+automated merge attempt in the item blocks a slice drop, including a last-slice item drop, with a 409
+naming the blocking slice and attempt. Wait for its result or timed unknown-outcome recovery. The CLI board
 and MCP `list_work` omit dropped slices from active work. `get_item` keeps their status, `dropped_by`,
 `dropped_at`, `dropped_reason` and the item's terminal `dropped_slices` history.
 The route is live in production `serve`; the board shows read-only drop attribution and completion IDs.

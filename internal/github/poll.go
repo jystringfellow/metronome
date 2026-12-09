@@ -19,6 +19,8 @@ import (
 )
 
 type Poller struct {
+	Merger                PRMerger
+	MergeHost             string
 	DroppedPRClosedWindow time.Duration
 	DroppedPRs            *DroppedPRTracker
 	ReviewCache           *ReviewCache
@@ -892,6 +894,10 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 		res.Errors = append(res.Errors, err.Error())
 		return
 	}
+	if p.Merger != nil && sl.AutoMergeHold != nil && !p.now().Before(sl.AutoMergeHold.ExpiresAt) {
+		p.executeAutoMerge(ctx, sl, res)
+		return
+	}
 	candidate := func(sl flow.Slice, board api.Board, holdEvaluated bool) *Action {
 		if sl.PR == nil {
 			return nil
@@ -950,6 +956,19 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 				default:
 					return nil
 				}
+			}
+		}
+		autoMergeReviewed := slices.ContainsFunc(board.Slices, func(sibling flow.Slice) bool {
+			return sibling.ItemID == sl.ItemID && sibling.AutoMergeHoldGen > 0
+		})
+		if req.Success && ((autoMergeReviewed && item.PlanConfirmedTier && policy.AutoTierAllowed(item.ConfirmedTier)) ||
+			(sl.LastAutoMergeAttempt != nil && sl.LastAutoMergeAttempt.HeadSHA == req.HeadSHA)) {
+			if err := p.itemLiveMergeReadiness(ctx, item, board, policy, review); err != nil {
+				if !errors.Is(err, errAutoMergeUnready) {
+					res.Notes = append(res.Notes, sl.ID+": merge readiness held: "+err.Error())
+					return nil
+				}
+				req.Success, req.Reason = false, errAutoMergeUnready.Error()
 			}
 		}
 		if req.Success && sl.AutoMergeHold != nil {
