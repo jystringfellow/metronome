@@ -1498,6 +1498,16 @@ runtime-added RuntimeMembers grant no permissions or driver eligibility. Explici
 `workstream_creation: operators` restricts runtime creation; the default `anyone` preserves it.
 The collaborator MCP tools pin active state and re-read before posting; the read and POST are not atomic.
 
+A person without a role asks for collaborator access with
+`metronome workstream access request WS [MESSAGE]` (or the board, or `POST /v1/workstreams/{name}/access/request`).
+Owners and operators list requests with `workstream access list WS` and decide with
+`workstream access approve WS ID` (adds the collaborator) or `workstream access decline WS ID [REASON]`;
+the requester can `workstream access withdraw WS ID`. A requester never decides their own request,
+collaborators cannot decide, and run tokens can neither file nor decide, so a runner that needs a role must
+ask a person to request it. Limits: one pending request per workstream, 3 per person, 20 per workstream,
+and 24 hours after a decline before asking again. See
+[Collaborator access requests](authentication.md#collaborator-access-requests).
+
 ### Clear your inbox over MCP
 
 For a separate local session as yourself, sign in to the tracker and enable `--write` in the MCP client:

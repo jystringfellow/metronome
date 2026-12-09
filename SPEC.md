@@ -286,6 +286,34 @@ In sign-in mode, active collaborators can contribute on their workstream and qua
 File members and RuntimeMembers grant no permissions or driver eligibility. Board admission defaults to verified people; `auth.board_sign_in: roles` retains the owner/operator gate.
 The engine enforces the [permission matrix](docs/authentication.md#permission-matrix) before housekeeping or replay.
 
+**Collaborator access requests.** A signed-in person with no role on a workstream (not an operator,
+owner or active collaborator) can ask for collaborator access from the board, `metronome workstream access request WS [MESSAGE]` or
+`POST /v1/workstreams/{name}/access/request` with an optional `{"message":"..."}`. The request is one ask,
+`A1`, `A2` and so on, addressed to the workstream's owners at filing time and answerable by those owners
+and instance operators. The message is trimmed, at most 500 bytes of text, and refused if it holds a run
+token or a GitHub credential. With sign-in on the request needs a verified sign-in; run tokens can never
+file, decide or withdraw one. A second request while one is pending is a no-op with a note.
+
+An owner or operator approves with `POST /v1/workstreams/{name}/access/{id}/approve`, which records
+`workstream_access_approved` and, in the same append, adds the requester through the collaborator command's
+`workstream_collaborator_added` event and checks. `/decline` records `workstream_access_declined` with an
+optional `{"reason":"..."}` under the same text rules. The requester alone may `/withdraw` a pending
+request (`workstream_access_withdrawn`). A requester cannot decide their own request, even after gaining
+a role; collaborators and people with no role cannot decide any request. Decisions on an archived
+workstream are refused.
+
+Limits: one pending request per person per workstream, at most 3 pending requests per person and 20 per
+workstream, and a 24-hour cooldown after a decline before the same person may ask that workstream again.
+These are fixed in this version.
+
+`GET /v1/workstreams/{name}/access` returns `{"requests":[...],"can_decide":bool}`: every request on the
+workstream for its owners and operators, and only the caller's own requests (pending, approved, declined
+or withdrawn, with decider and reason) for anyone else. The event feed keeps access events but drops their
+`message` and `reason` for callers who are neither the requester nor a decider. Board workstream views carry
+`access_requesters` (everyone with a recorded request) and `access_pending` (a count), without text, so
+the board fetches `/access` only for a requester or for a decider with pending requests. The four access events
+are forward-only additions: logs written before them replay to identical state.
+
 Instance `workstream_creation` accepts `anyone` (default) or `operators`. Explicit `operators` requires
 an operator to create workstreams, even with auth off; startup instance declarations remain allowed.
 Run tokens cannot create workstreams. With auth off actor headers are self-asserted, so this setting
@@ -2890,6 +2918,8 @@ Runner credentials must not approve PRs. Never grant ruleset bypass to enable au
 owner check; POST requires a workstream owner or operator. Exact event-backed Idempotency-Key retries
 bind caller, action, workstream and target. No-op writes consume no durable key. Aggregate workstream
 and board views also expose active collaborators; they do not expose inactive stored entries.
+`metronome workstream access list|request|withdraw|approve|decline WS [ID] [MESSAGE|REASON]` drives
+collaborator access requests (section 4) over the same `/access` routes.
 
 Read-only MCP `list_collaborators` takes `workstream`. Person-only `--write` tools
 `add_collaborator` and `remove_collaborator` take `workstream` and `actor`, require form elicitation,
