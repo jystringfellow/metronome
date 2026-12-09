@@ -54,7 +54,7 @@ func prHead(b brief, branch string) string {
 
 func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summary io.Reader, options runOptions) error {
 	var live brief
-	if err := a.client.Get(ctx, "/v1/runs/"+b.Claim.RunID+"/brief", &live); err != nil {
+	if err := a.client.Get(ctx, "/v1/runs/"+escapePathSegment(b.Claim.RunID)+"/brief", &live); err != nil {
 		return fmt.Errorf("read current criteria before opening PR: %w", err)
 	}
 	claimedPush, livePush := b.Slice.PushRepo, live.Slice.PushRepo

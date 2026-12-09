@@ -106,8 +106,6 @@ func (az AZ) childItems(ctx context.Context, o PublishOptions, id int) ([]WorkIt
 	return []WorkItem{item}, nil
 }
 
-// transientLinkError reports whether a failed predecessor link PATCH may succeed when retried: a revision
-// conflict from the test /rev guard, a timeout, a server error, or a failure without an HTTP status.
 func transientLinkError(err error) bool {
 	var exit *azExitError
 	if !errors.As(err, &exit) {

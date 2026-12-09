@@ -408,7 +408,6 @@ func (raw rawWorkItem) workItem() (WorkItem, error) {
 	return item, nil
 }
 
-// relationTargetID returns the work item ID at the end of a work item relation URL.
 func relationTargetID(value string) (int, bool) {
 	parsed, err := url.Parse(value)
 	if err != nil {

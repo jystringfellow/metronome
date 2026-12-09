@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/github"
 )
 
@@ -16,6 +17,10 @@ func (a *app) githubAdopt(ctx context.Context, args []string) error {
 	repo, number, err := github.ParsePRRef(fs.Arg(0))
 	if err != nil {
 		return usagef("%v", err)
+	}
+	var who api.Identity
+	if err := a.client.Get(ctx, "/v1/whoami", &who); err != nil {
+		return err
 	}
 	ref := github.FormatPRRef(repo, number)
 	if a.pullRequests == nil {
@@ -50,6 +55,10 @@ func (a *app) githubAdopt(ctx context.Context, args []string) error {
 		return nil
 	}
 	fmt.Fprintln(a.out, "recorded "+action.String())
+	if who.Authenticated {
+		fmt.Fprintln(a.out, "note checks and review will be updated by the GitHub poller")
+		return nil
+	}
 	result, err := poller.Follow(ctx, action.Request.SliceID)
 	if err != nil {
 		return err

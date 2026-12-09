@@ -712,3 +712,98 @@ func TestManualReleaseOwnerApproverRequiresActiveRole(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimPermissionPreservesGitHubIdentity(t *testing.T) {
+	for _, assigned := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unassigned", true: "assigned"}[assigned], func(t *testing.T) {
+			h := permissionHarness(t)
+			claim := h.eng.Claim
+			if assigned {
+				h.ok(h.eng.Assign(ctx(), "sam", "", "I1", "runner"))
+				claim = h.eng.ClaimAssigned
+			}
+			for _, actor := range []string{"visitor", "lee"} {
+				before := h.eng.LastSeq()
+				result, err := claim(ctx(), actor, "", "runner", "team", "I1.1", "Example-Runner")
+				if flow.CodeOf(err) != flow.CodeForbidden || len(result.Events) != 0 || h.eng.LastSeq() != before {
+					t.Fatal(result, err)
+				}
+			}
+			before := h.eng.LastSeq()
+			result, err := claim(ctx(), "sam", "", "runner", "team", "I1.1", "REV")
+			if flow.CodeOf(err) != flow.CodeInvalid || len(result.Events) != 0 || h.eng.LastSeq() != before {
+				t.Fatal(result, err)
+			}
+			result = h.ok(claim(ctx(), "sam", "identity-claim", "runner", "team", "I1.1", "Example-Runner"))
+			run, ok := flow.ClaimFrom(result)
+			if !ok {
+				t.Fatal(result)
+			}
+			h.eng = h.reload()
+			claim = h.eng.Claim
+			if assigned {
+				claim = h.eng.ClaimAssigned
+			}
+			h.eng.View(func(st *flow.State) {
+				if st.Runs[run.RunID].GitHubLogin != "example-runner" || st.Slices[run.SliceID].RunWindows[0].Login != "example-runner" {
+					t.Fatal("claim identity was not preserved")
+				}
+			})
+			h.ok(h.eng.RemoveCollaborator(ctx(), "pat", "", "team", "sam"))
+			before = h.eng.LastSeq()
+			result, err = claim(ctx(), "sam", "identity-claim", "runner", "team", "I1.1", "Example-Runner")
+			if flow.CodeOf(err) != flow.CodeForbidden || len(result.Events) != 0 || h.eng.LastSeq() != before {
+				t.Fatal(result, err)
+			}
+		})
+	}
+}
+
+func TestGitHubWritePermissionPreservesRunnerNotes(t *testing.T) {
+	for _, changes := range []bool{false, true} {
+		for _, local := range []bool{false, true} {
+			t.Run(map[bool]string{false: "rework", true: "changes-requested"}[changes]+map[bool]string{false: "/operator", true: "/local"}[local], func(t *testing.T) {
+				h := newHarness(t, nil)
+				h.workstream("team", flow.PartialLimits{})
+				h.backlogIn("team", "ACME-1")
+				h.approvedItem("I1", 1)
+				h.claim("runner")
+				h.toReview("I1.1")
+				h.ok(h.eng.AddCollaborator(ctx(), "pat", "", "team", "sam"))
+				h.cfg.SignIn = true
+				h.eng = h.reload()
+				feedback := []flow.ReviewComment{{ID: "review", Kind: "thread", Author: "rev", Text: "Please clarify"}}
+				notes := []flow.ReviewComment{{ID: "self", Kind: "conversation", Author: "runner", Text: "Earlier explanation"}}
+				write := func(c context.Context, actor string, entries []flow.ReviewComment) (flow.Result, error) {
+					if changes {
+						return h.eng.PRChangesRequestedWith(c, actor, "", "I1.1", "rev", feedback, flow.ReviewOverflow{}, entries)
+					}
+					return h.eng.ReviewReworkWith(c, actor, "", "I1.1", "sha-I1.1", "comments", "rev", feedback, flow.ReviewOverflow{}, entries)
+				}
+				for _, actor := range []string{"sam", "visitor"} {
+					before := h.eng.LastSeq()
+					result, err := write(ctx(), actor, notes)
+					if flow.CodeOf(err) != flow.CodeForbidden || len(result.Events) != 0 || h.eng.LastSeq() != before {
+						t.Fatal(result, err)
+					}
+				}
+				c, actor := ctx(), "operator"
+				if local {
+					c, actor = flow.WithLocalLoop(c), "service"
+				}
+				before := h.eng.LastSeq()
+				result, err := write(c, actor, []flow.ReviewComment{{ID: "invalid", Kind: "invalid"}})
+				if flow.CodeOf(err) != flow.CodeInvalid || len(result.Events) != 0 || h.eng.LastSeq() != before {
+					t.Fatal(result, err)
+				}
+				h.ok(write(c, actor, notes))
+				h.eng = h.reload()
+				result = h.ok(h.eng.Claim(ctx(), "sam", "", "runner", "team", "I1.1"))
+				run, _ := flow.ClaimFrom(result)
+				if history := h.history(run.RunID); !reflect.DeepEqual(history.RunnerNotes, notes) || !reflect.DeepEqual(history.ReviewComments, feedback) {
+					t.Fatal(history)
+				}
+			})
+		}
+	}
+}

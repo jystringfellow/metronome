@@ -166,7 +166,9 @@ configure `metronome workstream set default --adopt-label metronome:adopt` and r
 GitHub PR normally goes to adoption. A taken Azure Boards item with a complete PR list is offered for
 planning instead once all those PRs are merged or closed; the brief lists them as `earlier_prs`.
 Reopening a PR blocks the offer once observed while Ready, not after planning starts. Adoption reserves
-Review capacity, follows the PR's own branch, and is idempotent. Other forks are refused. Rework runners
+Review capacity, follows the PR's own branch, and is idempotent. Signed-in `github adopt` records
+the adoption without polling checks or reviews, including for operators; a supervised GitHub poller or
+operator-run `github poll` updates those afterward. Other forks are refused. Rework runners
 update the shared branch in the pinned push repository first; see [adopted PRs](docs/runners.md#adopted-prs).
 
 Each item belongs to one workstream, with independent Ready, Plan, Execute, Review and Release limits.

@@ -201,3 +201,69 @@ func TestAutoMergeUnroledApproverPermissionHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimAndRunnerNotesPermissionHTTP(t *testing.T) {
+	for _, event := range []string{"changes-requested", "review-rework"} {
+		t.Run(event, func(t *testing.T) {
+			cfg := flow.DefaultConfig()
+			cfg.Operators = []string{"operator"}
+			storage := store.NewMemory()
+			eng, err := flow.NewEngine(t.Context(), cfg, storage, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			must := boardRequireResult(t)
+			must(eng.CreateWorkstream(t.Context(), "owner", "", "team", flow.PartialLimits{}))
+			must(eng.AddCollaborator(t.Context(), "owner", "", "team", "sam"))
+			must(eng.SyncBacklog(t.Context(), "owner", "", "team", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "owner"}}))
+			must(eng.StartPlan(t.Context(), "planner", "", "team", "I1"))
+			must(eng.ProposePlan(t.Context(), "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
+			must(eng.ApprovePlan(t.Context(), "owner", "", "I1", nil))
+			cfg.SignIn = true
+			eng, err = flow.NewEngine(t.Context(), cfg, storage, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			issuer := oidctest.New(t)
+			svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"}}}})
+			svc.Ready(eng, storage)
+			post := func(actor, path, body string, want int) {
+				t.Helper()
+				req := httptest.NewRequest("POST", path, strings.NewReader(body))
+				token := oidctest.Sign(t, "RS256", "first", map[string]any{"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": actor + "-id", "preferred_username": actor})
+				req.Header.Set("Authorization", "Bearer "+token)
+				before := eng.LastSeq()
+				rec := httptest.NewRecorder()
+				svc.ServeHTTP(rec, req)
+				if rec.Code != want || want == 403 && eng.LastSeq() != before {
+					t.Fatalf("%s %s: %d %s; seq %d -> %d", actor, path, rec.Code, rec.Body, before, eng.LastSeq())
+				}
+			}
+			claimBody := `{"runner_id":"runner","workstream":"team","slice_id":"I1.1","github_login":"Example-Runner"}`
+			post("visitor", "/v1/claims", claimBody, 403)
+			post("sam", "/v1/claims", strings.ReplaceAll(claimBody, "Example-Runner", "REV"), 400)
+			post("sam", "/v1/claims", claimBody, 200)
+			eng.View(func(st *flow.State) {
+				if st.Runs["R1"].GitHubLogin != "example-runner" {
+					t.Fatal("HTTP claim lost normalized identity")
+				}
+			})
+			must(eng.Submit(t.Context(), "sam", "", "R1", "topic"))
+			must(eng.PROpened(t.Context(), "operator", "", "I1.1", "acme/app", 1, "head"))
+			must(eng.ChecksCompleted(t.Context(), "operator", "", "I1.1", "head", true))
+			must(eng.ReadyForReview(t.Context(), "operator", "", "I1.1"))
+			body := `{"slice_id":"I1.1","head_sha":"head","trigger":"comments","by":"rev","comments":[{"id":"review","kind":"thread","text":"Please clarify"}],"runner_notes":[{"id":"self","kind":"conversation","author":"example-runner","text":"Earlier explanation"}]}`
+			for _, actor := range []string{"visitor", "sam"} {
+				post(actor, "/v1/github/"+event, body, 403)
+			}
+			post("operator", "/v1/github/"+event, body, 200)
+			post("sam", "/v1/claims", claimBody, 200)
+			eng.View(func(st *flow.State) {
+				history := st.Runs["R2"].History
+				if len(history.RunnerNotes) != 1 || history.RunnerNotes[0].Text != "Earlier explanation" || len(history.ReviewComments) != 1 || history.ReviewComments[0].ID != "review" {
+					t.Fatal(history)
+				}
+			})
+		})
+	}
+}

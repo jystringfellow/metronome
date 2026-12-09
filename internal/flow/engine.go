@@ -272,6 +272,9 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 			return Result{}, err
 		}
 	}
+	if err := e.checkHandoffReplayPermission(ctx, actor, requestID); err != nil {
+		return Result{}, err
+	}
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}
@@ -358,14 +361,6 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 				return Result{}, errWorkstreamReplay
 			}
 			return Result{}, fail(CodeConflict, "request ID was already used by a different operation or actor")
-		}
-		if e.cfg.SignIn && op != "" {
-			items, _ := handoffIDs(prior)
-			for _, id := range items {
-				if it := e.state.Items[id]; it != nil && !canContribute(e.state, e.cfg, e.state.Workstreams[it.Workstream], actor) {
-					return Result{}, fail(CodeForbidden, "handoff replay requires a workstream collaborator, owner or operator")
-				}
-			}
 		}
 		if check, ok := ctx.Value(handoffReplayKey{}).(handoffReplayCheck); ok && !check(prior) {
 			return Result{}, fail(CodeConflict, "request ID was already used with different handoff arguments or candidates")
@@ -536,8 +531,9 @@ type decider struct {
 	runGrant         RunGrant
 	proposalID       string
 
-	closedFlags map[string]bool
-	gateEvents  map[int]bool
+	closedFlags    map[string]bool
+	gateEvents     map[int]bool
+	endedAutoHolds map[string]bool
 }
 
 func (d *decider) note(format string, args ...any) {

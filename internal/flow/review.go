@@ -28,6 +28,77 @@ const (
 	ReviewOverflowTextRunes  = 1000
 )
 
+const (
+	UnreportedReplyReason = "the run did not report on this comment"
+	MissingReplyReason    = "the run did not give a reason"
+)
+
+func EffectiveReviewReply(reply ReviewReply, sameHead bool) ReviewReply {
+	if !sameHead {
+		return reply
+	}
+	if reply.Addressed && strings.TrimSpace(reply.Note) != "" {
+		return reply
+	}
+	reason := strings.TrimSpace(reply.Reason)
+	if reply.Addressed || reason == "" || reason == UnreportedReplyReason || reason == MissingReplyReason {
+		reply.Reason = "run pushed no new commit"
+	}
+	reply.Addressed = false
+	return reply
+}
+
+func (pending PendingReplies) AllEffectivelyAddressed() bool {
+	for _, reply := range pending.Replies {
+		if !EffectiveReviewReply(reply, pending.Head == pending.StartHead).Addressed {
+			return false
+		}
+	}
+	return true
+}
+
+func NormalizeGitHubLogin(login string) (string, error) {
+	if login == "" {
+		return "", nil
+	}
+	normalized := NormalizeBotLogin(login)
+	if len(normalized) > 39 || !loginPattern.MatchString(normalized) {
+		return "", fail(CodeInvalid, "github_login must be a GitHub login")
+	}
+	return normalized, nil
+}
+
+func (sl *Slice) hasReviewerLogin(login string) bool {
+	matches := func(author string) bool { return login == NormalizeBotLogin(author) }
+	for _, author := range append(slices.Clone(sl.Approvers), sl.ReworkBy, sl.ChangesRequestedBy) {
+		if matches(author) {
+			return true
+		}
+	}
+	commentsMatch := func(comments []ReviewComment) bool {
+		for _, comment := range comments {
+			if matches(comment.Author) {
+				return true
+			}
+		}
+		return false
+	}
+	if commentsMatch(sl.ReviewComments) || commentsMatch(sl.ReviewOverflow) {
+		return true
+	}
+	for _, pending := range sl.PendingReplies {
+		if commentsMatch(pending.Comments) {
+			return true
+		}
+	}
+	for _, command := range sl.ReviewCommands {
+		if matches(command.Author) {
+			return true
+		}
+	}
+	return false
+}
+
 type ReviewReply struct {
 	Comment   string `json:"comment"`
 	Addressed bool   `json:"addressed"`
@@ -36,6 +107,7 @@ type ReviewReply struct {
 }
 
 type ReviewScope struct {
+	RunWindows                  []RunWindow
 	Repo, HeadSHA, SliceID      string
 	Number                      int
 	Cutoff, FirstSeenAt         time.Time
@@ -50,6 +122,7 @@ func (h SliceHistory) ReviewScope() (ReviewScope, bool) {
 		return ReviewScope{}, false
 	}
 	scope := *h.reviewScope
+	scope.RunWindows = slices.Clone(scope.RunWindows)
 	scope.Approvers = slices.Clone(scope.Approvers)
 	scope.Handled = slices.Clone(scope.Handled)
 	scope.Replies = slices.Clone(scope.Replies)
@@ -472,6 +545,7 @@ type ReviewComment struct {
 }
 
 type ReviewReworkRequest struct {
+	RunnerNotes     []ReviewComment `json:"runner_notes,omitempty"`
 	SliceID         string          `json:"slice_id"`
 	HeadSHA         string          `json:"head_sha"`
 	Trigger         string          `json:"trigger"`
@@ -479,6 +553,13 @@ type ReviewReworkRequest struct {
 	Comments        []ReviewComment `json:"comments"`
 	Overflow        []ReviewComment `json:"overflow,omitempty"`
 	OverflowOmitted int             `json:"overflow_omitted,omitempty"`
+}
+
+func notesFrom(pages [][]ReviewComment) []ReviewComment {
+	if len(pages) == 0 {
+		return nil
+	}
+	return pages[0]
 }
 
 type ReviewOverflow struct {
@@ -652,7 +733,7 @@ func (e *Engine) ReviewRework(ctx context.Context, actor, requestID, sliceID, he
 	return e.ReviewReworkWith(ctx, actor, requestID, sliceID, headSHA, trigger, by, comments, ReviewOverflow{})
 }
 
-func (e *Engine) ReviewReworkWith(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment, overflow ReviewOverflow) (Result, error) {
+func (e *Engine) ReviewReworkWith(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment, overflow ReviewOverflow, runnerNotes ...[]ReviewComment) (Result, error) {
 	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
@@ -665,6 +746,9 @@ func (e *Engine) ReviewReworkWith(ctx context.Context, actor, requestID, sliceID
 		if (trigger != "command" && trigger != "comments") || len(comments) == 0 {
 			return fail(CodeInvalid, "invalid review rework trigger or empty comments")
 		}
+		if err := validateComments(notesFrom(runnerNotes)); err != nil {
+			return err
+		}
 		if err := validateComments(comments); err != nil {
 			return err
 		}
@@ -673,7 +757,7 @@ func (e *Engine) ReviewReworkWith(ctx context.Context, actor, requestID, sliceID
 		}
 		d.closeReviewAsks(sl.ID, "review rework requested")
 		d.emit(EvReviewReworkRequested, ReviewReworkRequest{SliceID: sliceID, HeadSHA: headSHA, Trigger: trigger, By: by,
-			Comments: comments, Overflow: overflow.Entries, OverflowOmitted: overflow.Omitted})
+			RunnerNotes: notesFrom(runnerNotes), Comments: comments, Overflow: overflow.Entries, OverflowOmitted: overflow.Omitted})
 		return nil
 	})
 }

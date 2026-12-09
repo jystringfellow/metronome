@@ -161,12 +161,6 @@ func (e *Engine) executeClaim(ctx context.Context, actor, requestID, workstream,
 	if err := e.checkPermission(ctx, actor); err != nil {
 		return Result{}, err
 	}
-	if err := e.reconcileSlackReceipt(ctx); err != nil {
-		return Result{}, err
-	}
-	if err := e.checkDispatcherRevision(ctx, workstream); err != nil {
-		return Result{}, err
-	}
 	if start, ok := e.requestStart(requestID); ok && e.cfg.SignIn && !isLocalLoop(ctx) {
 		for i := start; i < len(e.events) && e.events[i].ID == eventID(requestID, i-start); i++ {
 			id, err := claimEventRun(e.events[i], DispatcherFrom(ctx), actor, AuthFrom(ctx), eventType)
@@ -190,6 +184,12 @@ func (e *Engine) executeClaim(ctx context.Context, actor, requestID, workstream,
 				return Result{}, fail(CodeForbidden, "claim replay requires a workstream collaborator, owner or operator")
 			}
 		}
+	}
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
+	if err := e.checkDispatcherRevision(ctx, workstream); err != nil {
+		return Result{}, err
 	}
 	ref := DispatcherFrom(ctx)
 	if ref != nil {

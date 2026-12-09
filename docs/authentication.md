@@ -473,6 +473,10 @@ service actors or any runtime `run_as` make the recorded role inactive immediate
 An unseeded file collaborator colliding with replayed runtime `run_as` is seeded inactive so startup succeeds.
 
 Remote standalone `github poll` now requires an operator; use supervised local loops for service actors.
+Signed-in `github adopt` records only the adoption, including when invoked by an operator, and exits
+successfully without attempting operator-only checks or review reporting. Ensure a supervised GitHub
+poller is running, or have an operator run `github poll` afterward. Auth-off and trusted local adoption
+retain immediate follow-up polling.
 Workstream owners can no longer run HTTP/CLI tick unless also operators. Generic `flags resolve` narrows
 to addressed ordinary asks or workstream contributors. Hand-proposed plan approval narrows to the active
 item owner or distinct named approver. Intake owners without a role under `owner_on_claim: keep` need an

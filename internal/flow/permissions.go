@@ -214,3 +214,25 @@ func (e *Engine) CheckRunWrite(ctx context.Context, actor, runID string) error {
 	defer e.mu.Unlock()
 	return e.checkPermission(e.requirePermission(ctx, "run", Subject{ID: runID}, ""), actor)
 }
+
+func (e *Engine) checkHandoffReplayPermission(ctx context.Context, actor, requestID string) error {
+	if !e.cfg.SignIn {
+		return nil
+	}
+	op, _ := ctx.Value(handoffOpKey{}).(string)
+	start, ok := e.requestStart(requestID)
+	if op == "" || !ok || op != handoffOp(e.events[start]) || e.events[start].Actor != actor {
+		return nil
+	}
+	var prior []Event
+	for i := start; i < len(e.events) && e.events[i].ID == eventID(requestID, i-start); i++ {
+		prior = append(prior, e.events[i])
+	}
+	items, _ := handoffIDs(prior)
+	for _, id := range items {
+		if it := e.state.Items[id]; it != nil && !canContribute(e.state, e.cfg, e.state.Workstreams[it.Workstream], actor) {
+			return fail(CodeForbidden, "handoff replay requires a workstream collaborator, owner or operator")
+		}
+	}
+	return nil
+}

@@ -491,6 +491,9 @@ for chart checks and image upgrades.
   including through inheritance. A cancelled hold can restart on the same head with a fresh delay.
   Ready polls reconsider existing manual asks on opted-in confirmed tiers when live sibling reviews or
   repository scope improve. This never extends an active hold or removes a head's manual-expiry fallback.
+  Clean no-event denials back off live approval rechecks on unchanged inputs from one minute to one
+  hour. Changed inputs allow immediate reconsideration, and periodic checks recover permission grants.
+  Review readiness checks and unready ask withdrawal continue; verifier errors retry without backoff.
   The board shows the countdown, provenance and signed-in Veto reason action. Veto queues branch-bound
   rework and survives new heads. Only an authorized explicit clear or a live verified write-access human
   approval clears it; a human override keeps that head manual. Interim: due holds fall back to a manual
@@ -628,6 +631,48 @@ Names of configured publishers and dispatchers are reserved within their workstr
 change introduces a clash, that file loop runs on restart and the stored loop shows as stopped. For a
 pair, a clash with its single source name disables both intake and publishing; the file publisher keeps
 its own cursor.
+
+A file dispatcher can set `"link_template": "https://runner.example.com/tasks/{task}?run={run}"`.
+Stored dispatchers expose the same field through `dispatcher add/set --link-template URL`;
+`--link-template ''` clears it. These writes require a workstream owner or instance operator,
+and refuse run tokens. Omitting the flag preserves the current template.
+
+Dispatchers accept an optional `link_template`, for example
+`https://runner.example.com/tasks/{task}?run={run}`. It is allowed with or without remote mode;
+a link requires a recorded remote task. Templates support `{task}`, `{run}` and `{slice}` only
+in the path or query, never in the scheme, host or port. HTTPS is required except for loopback
+HTTP (localhost or a loopback IP). Userinfo, fragments (even a trailing `#`), raw whitespace,
+invalid UTF-8 (including raw bytes in instance files), control characters, malformed or unknown
+placeholders and unsafe static paths are refused.
+Static paths cannot contain traversal segments, encoded slashes or percent signs, double slashes,
+backslashes, question marks, hashes or semicolons.
+
+Stored non-empty templates are limited to 2048 bytes and screened before saving for run tokens,
+credential redaction, the configured identity checker and temporary run directory paths. Unsafe or
+oversized writes are refused as invalid input without exposing the value.
+
+Placeholder values use path escaping in the path and query percent-encoding in the query, including
+`&`, `=`, `+`, `/`, `?`, `#` and `%`, with spaces encoded as `%20`. Values cannot change the host
+or introduce query parameters. Missing tasks or templates omit the link; `{slice}` also omits it
+for item-scoped plan and release runs. Links containing run tokens, redacted secrets or temporary
+run directory paths are omitted, including credentials assembled during expansion. The private
+status command is never used in a link. The supervised dispatcher also declines resumable recording
+if task references or status arguments contain a `metronome-run-` path under the native temporary
+directory or `/tmp`, even when it differs from the current run directory. It continues polling
+without recording the task and hides unsafe task references in diagnostics.
+A link is also omitted if any expanded path segment decodes once to `.` or `..`, including encoded
+dots assembled with placeholder values.
+
+`GET /v1/board` returns output-only `remote_url` on open runs in `runs`, `plan_runs` and
+`release_runs`. Ordinary `GET /v1/runs/{id}` responses and remote task event schemas are unchanged.
+Anyone allowed to read the board, including anonymous readers when `anonymous_reads` is enabled,
+can see the destination link. The destination must enforce its own access control; templates and
+task references must contain no credentials.
+
+Template-only stored dispatcher updates emit `workstream_dispatcher_set` for audit while keeping
+the execution Revision across replay. They do not release recorded runs or restart active or stopped
+dispatchers, and board links change immediately. Execution field changes still advance Revision,
+release recorded runs and replace the supervised loop. File template edits take effect on service restart.
 
 `metronome dispatcher pause WS NAME` persists a pause for a file or stored dispatcher across restarts.
 The tracker allows only replays of the dispatcher's matching open claims with live leases until

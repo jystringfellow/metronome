@@ -717,6 +717,35 @@ gh issue list --repo acme/app --label ready --limit 1000 --json number,title,bod
 If more issues exist than the command can read, treat that as a failure or paginate to completion rather
 than returning a truncated list.
 
+### Example: a Beads source
+
+[Beads](https://github.com/gastownhall/beads) is an agent-facing task graph. Treat it as a source, like any
+other: it supplies ranked, unblocked work and Metronome decides what runs. This command reads `bd ready`,
+which already excludes in-progress, blocked and deferred issues, and does not write back to Beads.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+limit=500
+bd ready --json --limit "$limit" --label ready |
+  jq --argjson limit "$limit" 'if length >= $limit then error("source may be truncated") else
+        {items: (sort_by(.priority) | map({
+           ref: .id, title, intent: (.description // ""),
+           criteria: [(.acceptance_criteria // "") | split("\n")[] | select(length > 0)],
+           owner: (.assignee // .owner // "team"), owner_defaulted: ((.assignee // "") == ""),
+           labels: (.labels // [])}))}
+      end'
+```
+
+Notes:
+
+- The `ready` label is an example opt-in convention: it keeps agents' scratch beads out of the backlog.
+- Beads priority 0 is highest, so ascending priority gives Metronome's rank order.
+- `ready` hides blocked beads, so a blocked bead appears only after its blockers close. To keep a blocked bead
+  visible and ordered, map its `blocks` dependencies to `after` and read all open beads instead.
+- A bead's status is not Metronome's status. Do not mirror Metronome's progress into Beads; a runner may use
+  Beads privately inside a slice.
+
 ## Publishing back to the source
 
 ```sh
@@ -1132,7 +1161,10 @@ sequence, is pre-cutover: no link is added or queued for it.
 
 - **Ownership.** The successor's binding records the predecessor child IDs Metronome added
   (`predecessors`). Only those links are ever removed. A matching Dependency-Reverse link a person added
-  is left alone and never recorded, and links to other work items are never touched.
+  is left alone and never recorded, and links to other work items are never touched. IDs are recorded
+  only after a successful add PATCH. A recorded desired ID absent on a live read is durably cleared
+  before replacement. If ADO accepts an add but the response is lost or the process crashes before
+  ownership is committed, the link remains unowned and is left alone on amendment.
 - **Deferral.** If a predecessor child is still queued for creation or lookup, the successor keeps
   link-only work in Pending (counted toward the 100-operation and 240 KiB caps like other work) and adds
   the link once both children are bound: later in the same run when the predecessor binds then, otherwise in
@@ -1140,11 +1172,13 @@ sequence, is pre-cutover: no link is added or queued for it.
   a replay after `queue_full`, is waited on. A predecessor that can no longer bind, such as
   a rejected create or a retired slice, is dropped rather than waited on.
 - **Ordering.** Link changes are fenced in Pending before each PATCH, so a crash leaves them to the next
-  drain, which re-adds a recorded link that ADO does not show. Obsolete recorded links are removed first,
+  drain. Obsolete recorded links are removed first,
   in one PATCH of `remove /relations/<index>` operations in descending index order after a fresh
   `$expand=relations` read. Across every `slice_updated` record of one sequence, and across the startup
   drain, all removals run before any add, so an amend that reverses an edge never adds the new edge
-  while the old one remains. Each add is its own PATCH guarded by `test /rev`.
+  while the old one remains. A removal left pending for retry pauses adds only for that item's generation
+  until a later run; terminal failures do not pause adds. Global round holds still apply.
+  Each add is its own PATCH guarded by `test /rev`.
 - **Failures.** 401/403/407/429 hold the round and 404 reports `child_missing`. A child the fresh read shows
   in another project, of another type or under another parent ends as `marker_elsewhere` and keeps its
   relations. Timeouts, 409/412 revision conflicts, 5xx and unclassified failures keep the link work pending as

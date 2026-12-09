@@ -320,7 +320,7 @@ func TestServePostgresStandbyRehearsal(t *testing.T) {
 			}
 			admin := postgresAdmin(t, dsn)
 			var version int
-			if err := admin.QueryRow(t.Context(), `SELECT max(version) FROM metronome_schema`).Scan(&version); err != nil || version != 2 {
+			if err := admin.QueryRow(t.Context(), `SELECT max(version) FROM metronome_schema`).Scan(&version); err != nil || version != 3 {
 				t.Fatalf("schema version %d: %v", version, err)
 			}
 			rollbackBin := os.Getenv("METRONOME_TEST_ROLLBACK_BINARY")
