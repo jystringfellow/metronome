@@ -7,6 +7,7 @@ do not add to it.
 ## How to work
 
 - If Metronome handed you work through a claim or `metronome run`, follow [docs/runners.md](docs/runners.md).
+- Run the local checks in [Before you push](CONTRIBUTING.md#before-you-push).
 - Do not guess at anything SPEC.md marks Open or Unverified. Ask the maintainer.
 - When a decision changes how Metronome behaves, update SPEC.md and the docs where that behaviour is described,
   in the same PR.
