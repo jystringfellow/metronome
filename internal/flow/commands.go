@@ -1129,6 +1129,7 @@ type Claim struct {
 	RunID      string    `json:"run_id"`
 	SliceID    string    `json:"slice_id"`
 	LeaseUntil time.Time `json:"lease_until"`
+	StartedAt  time.Time `json:"started_at,omitzero"`
 }
 
 func ClaimFrom(r Result) (Claim, bool) {
@@ -1139,7 +1140,7 @@ func ClaimFrom(r Result) (Claim, bool) {
 				if p.Workstream == "" {
 					p.Workstream = DefaultWorkstream
 				}
-				return Claim{RunID: p.RunID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil, Workstream: p.Workstream, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy}, true
+				return Claim{RunID: p.RunID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil, Workstream: p.Workstream, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: ev.At}, true
 			}
 		}
 	}
@@ -1349,6 +1350,10 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 }
 
 func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch string, replies []ReviewReply, live LiveReplies) (Result, error) {
+	return e.SubmitHead(ctx, actor, requestID, runID, branch, "", replies, live)
+}
+
+func (e *Engine) SubmitHead(ctx context.Context, actor, requestID, runID, branch, head string, replies []ReviewReply, live LiveReplies) (Result, error) {
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		live.Repo = d.s.CanonicalRepo(live.Repo)
 
@@ -1365,6 +1370,9 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		d.noteCriteriaDrift(r)
 		if branch == "" {
 			return fail(CodeInvalid, "submit needs the branch the work will be shipped to")
+		}
+		if head != "" && !validHeadSHA(head) {
+			return fail(CodeInvalid, "submit head must be a full commit SHA in hexadecimal")
 		}
 		if HoldsRunToken(branch) {
 			return fail(CodeInvalid, "submit branch must not contain a credential")
@@ -1428,7 +1436,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		if (r.History.ReviewTrigger != "" || baseRework(r.History.ReworkReason) || r.History.ReworkReason == ResumeAutoMergeVeto) && r.History.Branch != "" && branch != r.History.Branch {
 			return fail(CodeConflict, "rework must be submitted on the recorded PR branch")
 		}
-		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseSubmitted, Branch: branch})
+		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseSubmitted, Branch: branch, Head: head})
 		if len(pending.Comments) > 0 {
 			d.emit(EvReviewRepliesSubmitted, reviewRepliesSubmitted{r.SliceID, pending})
 		}
@@ -2274,4 +2282,16 @@ func sortedFlags(s *State) []*Flag {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func validHeadSHA(head string) bool {
+	if len(head) != 40 && len(head) != 64 {
+		return false
+	}
+	for _, c := range head {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }

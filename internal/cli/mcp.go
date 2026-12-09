@@ -377,6 +377,7 @@ type askInput struct {
 type submitInput struct {
 	RunID     string             `json:"run_id" jsonschema:"an execution run this session holds"`
 	Branch    string             `json:"branch" jsonschema:"the pushed branch holding the work"`
+	Head      string             `json:"head_sha,omitempty" jsonschema:"the commit pushed to the branch; lets discovery ignore an older merged PR on a reused branch name"`
 	Replies   []flow.ReviewReply `json:"replies,omitempty" jsonschema:"replies to review comments in the brief, each comment ID at most once"`
 	RequestID string             `json:"request_id,omitempty" jsonschema:"makes the call safe to repeat"`
 }
@@ -745,7 +746,7 @@ func (s *mcpSession) submitWork(ctx context.Context, _ *mcp.CallToolRequest, in 
 	if err := flow.ValidateReplyNotes(in.Replies); err != nil {
 		return s.fail(fmt.Errorf("%w; the run is still open", err))
 	}
-	_, res, err := s.post(ctx, in.RunID, "submit", in.RequestID, api.SubmitRequest{Branch: in.Branch, Replies: in.Replies})
+	_, res, err := s.post(ctx, in.RunID, "submit", in.RequestID, api.SubmitRequest{Branch: in.Branch, Head: in.Head, Replies: in.Replies})
 	s.finish(in.RunID, err)
 	if err != nil {
 		if len(in.Replies) > 0 && flow.CodeOf(err) == flow.CodeInvalid {

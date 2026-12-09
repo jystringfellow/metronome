@@ -46,6 +46,7 @@ type fakeGitHub map[string]*github.Snapshot
 
 type discoverySource struct {
 	legacy, discovered []string
+	scopes             []github.BranchPRScope
 	lookup             func(repo, branch string) (*github.PullRequest, error)
 	snapshot           *github.Snapshot
 }
@@ -58,7 +59,7 @@ type forkDiscoverySource struct {
 	forkErr   error
 }
 
-func (source *forkDiscoverySource) ForkPR(_ context.Context, repo, pushRepo, branch string, includeClosed bool) (*github.PullRequest, error) {
+func (source *forkDiscoverySource) ForkPR(_ context.Context, repo, pushRepo, branch string, includeClosed bool, _ github.BranchPRScope) (*github.PullRequest, error) {
 	source.forkReads = append(source.forkReads, fmt.Sprintf("%s %s %s %t", repo, pushRepo, branch, includeClosed))
 	return source.pr, source.forkErr
 }
@@ -68,7 +69,8 @@ func (source *discoverySource) PRForBranch(_ context.Context, repo, branch strin
 	return source.snapshot, nil
 }
 
-func (source *discoverySource) BranchPR(_ context.Context, repo, branch string) (*github.PullRequest, error) {
+func (source *discoverySource) BranchPR(_ context.Context, repo, branch string, scope github.BranchPRScope) (*github.PullRequest, error) {
+	source.scopes = append(source.scopes, scope)
 	source.discovered = append(source.discovered, repo+" "+branch)
 	return source.lookup(repo, branch)
 }
@@ -2868,5 +2870,28 @@ func TestPollReviewRequestAlreadyActedOnAfterRename(t *testing.T) {
 				t.Fatal("fresh review did not queue rework")
 			}
 		})
+	}
+}
+
+func TestPollLeavesASliceWithoutAPRWhenBranchDiscoveryFindsOnlyAStaleMerge(t *testing.T) {
+	eng := discoveryEngine(t, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+	before := slice(t, eng)
+	stale := &github.StaleBranchPRError{Repo: "acme/app", Branch: before.Branch, Stale: []github.StalePR{{Number: 7, Reason: "merged long ago"}}}
+	source := &discoverySource{lookup: func(_, _ string) (*github.PullRequest, error) { return nil, stale }}
+	transport, poll := discoveryPoll(t, eng, source)
+	status, usage := discoveryItemState(eng)
+	res := poll()
+	if len(res.Recorded) != 0 || !reflect.DeepEqual(slice(t, eng), before) {
+		t.Fatal("a stale merge changed the slice", res.Recorded, slice(t, eng))
+	}
+	if len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "I1.1: not adopting stale merged PR acme/app#7") {
+		t.Fatal(res.Notes)
+	}
+	if afterStatus, afterUsage := discoveryItemState(eng); afterStatus != status || afterUsage != usage || before.PR != nil {
+		t.Fatal(afterStatus, afterUsage)
+	}
+	_ = transport
+	if len(source.scopes) != 1 || !source.scopes[0].Since.Equal(before.ClaimedAt()) || source.scopes[0].Since.IsZero() {
+		t.Fatalf("discovery was not scoped to the claim time: %+v", source.scopes)
 	}
 }

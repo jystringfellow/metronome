@@ -1,0 +1,118 @@
+{
+  "workstreams": {
+    "default": {
+      "name": "default"
+    }
+  },
+  "items": {
+    "I1": {
+      "criteria_revision": 0,
+      "plan_confirmed_tier": true,
+      "plan_approved_by": "pat",
+      "pr_check": 1,
+      "workstream": "default",
+      "id": "I1",
+      "ref": "ACME-1",
+      "title": "item 1",
+      "intent": "",
+      "labels": [],
+      "owner": "pat",
+      "source_owner": "pat",
+      "value": 0,
+      "predicted_tier": 2,
+      "confirmed_tier": 2,
+      "rank": 1,
+      "status": "releasing",
+      "holds_plan": false,
+      "holds_release": true,
+      "front": false,
+      "approver": "pat",
+      "slices": [
+        "I1.1"
+      ],
+      "added_at": "2026-11-26T09:00:00Z",
+      "proposal_revision": 3
+    }
+  },
+  "slices": {
+    "I1.1": {
+      "run_windows": [
+        {
+          "run_id": "R1",
+          "login": "",
+          "start": "2026-11-26T09:00:00Z",
+          "end": "2026-11-26T09:02:00Z"
+        }
+      ],
+      "push_repo": "acme/app",
+      "criteria_revision": 0,
+      "criteria_pr_body_synced_rev": 0,
+      "workstream": "default",
+      "id": "I1.1",
+      "item_id": "I1",
+      "seq": 1,
+      "title": "slice 1",
+      "repo": "acme/app",
+      "criteria": null,
+      "approvers": [
+        "rev"
+      ],
+      "status": "merged",
+      "holds_execute": false,
+      "holds_review": false,
+      "rework": false,
+      "last_run_id": "R1",
+      "front": false,
+      "submitted_at": "2026-11-26T09:01:00Z",
+      "branch": "metronome/I1.1",
+      "version": 6,
+      "pr": {
+        "merged_at": "2026-10-27T09:00:00Z",
+        "head_seen_at": "2026-11-26T09:02:00Z",
+        "first_seen_at": "2026-11-26T09:02:00Z",
+        "commands_from": "2026-11-26T09:01:00Z",
+        "repo": "acme/app",
+        "number": 7,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "approved_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "approved_by": "pat",
+        "checks_green": false,
+        "checks_recorded": false
+      }
+    }
+  },
+  "runs": {
+    "R1": {
+      "criteria_revision": 0,
+      "id": "R1",
+      "slice_id": "I1.1",
+      "runner_id": "runner",
+      "started_at": "2026-11-26T09:00:00Z",
+      "lease_until": "2026-11-26T09:15:00Z",
+      "closed": true,
+      "closed_reason": "submitted"
+    }
+  },
+  "flags": {
+    "F1": {
+      "criteria_revision": 0,
+      "current_criteria_revision": 0,
+      "id": "F1",
+      "subject": {
+        "kind": "item",
+        "id": "I1"
+      },
+      "ask": "approve",
+      "question": "Approve the plan for item 1 (1 slices) and confirm tier 2? test proposed it and cannot approve or decline it. Approve with: metronome plan approve I1. Decline with: metronome plan send-back I1 --reason TEXT.",
+      "owner": "pat",
+      "raised_at": "2026-11-26T09:00:00Z",
+      "timeout_at": "2026-11-27T09:00:00Z",
+      "closed": true,
+      "outcome": "resolved",
+      "answer": "plan approved",
+      "answered_by": "pat",
+      "answered_at": "2026-11-26T09:00:00Z"
+    }
+  },
+  "handoffs": {}
+}

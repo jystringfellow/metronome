@@ -276,6 +276,7 @@ type Slice struct {
 	RunID               string           `json:"run_id,omitempty"`
 	StalledAt           time.Time        `json:"stalled_at,omitzero"`
 	SubmittedAt         time.Time        `json:"submitted_at,omitzero"`
+	SubmittedHead       string           `json:"submitted_head,omitempty"`
 	Branch              string           `json:"branch,omitempty"`
 	Version             int              `json:"version"`
 	PR                  *PR              `json:"pr,omitempty"`
@@ -1161,4 +1162,11 @@ func (s *State) WorkstreamViews() []WorkstreamView {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+func (s Slice) ClaimedAt() time.Time {
+	if len(s.RunWindows) == 0 {
+		return time.Time{}
+	}
+	return s.RunWindows[len(s.RunWindows)-1].Start
 }

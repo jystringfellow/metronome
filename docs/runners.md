@@ -1083,6 +1083,18 @@ checks on its head, review and merge. If the run recorded no PR, for example bec
 name, so another fork's PR on the same branch is ignored.
 It links an open PR or, if there is none, records the most recently merged one when it merged after the slice
 was submitted and GitHub names who merged it. The poller reports earlier merges for a person to look at.
+A merged PR found this way counts only when it merged at or after the claim of the slice's latest run and, when
+the run reported its head with `metronome submit --head SHA` (or the MCP `submit_work` `head_sha`), its head is
+that commit. A merged PR that fails either test is a stale PR from an earlier instance of the same branch name:
+the poller does not adopt it or record a merge. The slice stays without a PR, and each poll adds a note naming
+the stale PR and why it was refused. An open PR on the branch always counts. A slice with no recorded head is limited by claim time only.
+Replaying a log written earlier gives the same state: the head is a new optional field on the submit event,
+and stale PRs are refused at poll time, not recorded.
+
+Branch names must be unique per instance. `metronome/<slice id>` repeats across instances, so a branch name that
+includes the instance or run ID (for example `metronome/<instance>/<slice id>/<run id>`) never meets an earlier
+instance's merged PR. Pass `--head` on submit so the poller can also tell this run's merge from an older one on
+a reused name.
 For same-repository slices, it also reports PRs found on that branch only under a different repository name,
 such as after a rename or transfer.
 Otherwise, the slice stays in Review and the poller keeps looking. A change request that sends the slice back
@@ -1290,7 +1302,9 @@ Without upstream write access, automatic branch updates or check
 reruns may be refused and require rework or a person with permission. A thread-resolution refusal does not
 resolve the thread: the poller reports the error, leaves the posted reply and keeps acknowledgement pending.
 Retries reuse the reply marker without duplicates; an authorised person can resolve the thread upstream.
-If the branch has only closed or merged PRs, no new one is created. A new PR targets the repository's
+If the branch has only closed or merged PRs, no new one is created, unless every one of them ended before the
+run claimed the slice. Those are stale PRs from earlier work on a reused branch name: `--open-pr` logs that it is
+ignoring them and opens a new PR. A closed or merged PR from after the claim still stops the run. A new PR targets the repository's
 default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. Both
 flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
 Source text is length-limited and quoted. The host reads `review.pr_footer` at opening time and appends

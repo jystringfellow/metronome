@@ -48,7 +48,7 @@ func (source discoveringPRs) PRForBranch(context.Context, string, string) (*gith
 	return nil, nil
 }
 
-func (source discoveringPRs) BranchPR(_ context.Context, repo, branch string) (*github.PullRequest, error) {
+func (source discoveringPRs) BranchPR(_ context.Context, repo, branch string, _ github.BranchPRScope) (*github.PullRequest, error) {
 	select {
 	case source.calls <- repo + " " + branch:
 	default:

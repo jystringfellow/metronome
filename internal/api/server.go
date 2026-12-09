@@ -267,6 +267,7 @@ type ReportRequest struct {
 type SubmitRequest struct {
 	Replies []flow.ReviewReply `json:"replies,omitempty"`
 	Branch  string             `json:"branch"`
+	Head    string             `json:"head_sha,omitempty"`
 }
 
 type AutoMergeVetoRequest struct {
@@ -1186,7 +1187,7 @@ func executionBrief(st *flow.State, run *flow.Run) (*Brief, error) {
 			after = append(after, *other)
 		}
 	}
-	claim := flow.Claim{RunID: run.ID, SliceID: run.SliceID, Workstream: sl.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil}
+	claim := flow.Claim{RunID: run.ID, SliceID: run.SliceID, Workstream: sl.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil, StartedAt: run.StartedAt}
 	if claim.Workstream == "" {
 		claim.Workstream = flow.DefaultWorkstream
 	}
