@@ -448,7 +448,7 @@ the subsequent board slice; collaborator management POSTs still refuse board ses
 | Source adopt, archival and repository rename | Operator |
 | Backlog sync, unnamed intake, publisher advance | Workstream owner/operator or trusted in-process loop |
 | Named-source intake, source publisher writes | Trusted in-process loop only |
-| GitHub reporting/poller writes, including PR approval/merge observations, review-approvals, approval-withdrawn and review-read | Operator or trusted in-process loop; adoption has the contributor exception |
+| GitHub reporting/poller writes, including PR approval/merge observations, review-approvals, approval-withdrawn, review-read and automated merge start/result/recovery | Operator or trusted in-process loop; adoption has the contributor exception |
 | Auto-merge veto/clear | Active item owner, recorded item/slice approver with current contribution on the workstream, workstream owner or operator |
 | MCP `merge_pr` | Exact merge-ask addressee, plus live GitHub merge gates; collaborator status alone grants nothing |
 | HTTP tick / CLI tick | Operator; trusted local-loop context alone does not qualify |
@@ -476,6 +476,8 @@ service actors or any runtime `run_as` make the recorded role inactive immediate
 An unseeded file collaborator colliding with replayed runtime `run_as` is seeded inactive so startup succeeds.
 
 Remote standalone `github poll` now requires an operator; use supervised local loops for service actors.
+Automated merge start, result recording and timed unknown-outcome recovery use the same operator/local-loop
+gate, including retries. A run token cannot authorize them; refused starts do not read live approvals.
 Signed-in `github adopt` records only the adoption, including when invoked by an operator, and exits
 successfully without attempting operator-only checks or review reporting. Ensure a supervised GitHub
 poller is running, or have an operator run `github poll` afterward. Auth-off and trusted local adoption

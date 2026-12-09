@@ -307,6 +307,9 @@ func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSH
 		if err != nil {
 			return err
 		}
+		if autoMergeInFlight(sl) {
+			return fail(CodeConflict, "auto-merge attempt in flight")
+		}
 		if !baseRework(reason) && reason != ResumeChecksFailedAfterApproval {
 			return fail(CodeInvalid, "invalid PR rework reason")
 		}

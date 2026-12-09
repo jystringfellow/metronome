@@ -1146,6 +1146,7 @@ type Claim struct {
 	RunID      string    `json:"run_id"`
 	SliceID    string    `json:"slice_id"`
 	LeaseUntil time.Time `json:"lease_until"`
+	StartedAt  time.Time `json:"started_at,omitzero"`
 }
 
 func ClaimFrom(r Result) (Claim, bool) {
@@ -1156,7 +1157,7 @@ func ClaimFrom(r Result) (Claim, bool) {
 				if p.Workstream == "" {
 					p.Workstream = DefaultWorkstream
 				}
-				return Claim{RunID: p.RunID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil, Workstream: p.Workstream, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy}, true
+				return Claim{RunID: p.RunID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil, Workstream: p.Workstream, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: ev.At}, true
 			}
 		}
 	}
@@ -1375,6 +1376,10 @@ func (e *Engine) Submit(ctx context.Context, actor, requestID, runID, branch str
 }
 
 func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch string, replies []ReviewReply, live LiveReplies) (Result, error) {
+	return e.SubmitHead(ctx, actor, requestID, runID, branch, "", replies, live)
+}
+
+func (e *Engine) SubmitHead(ctx context.Context, actor, requestID, runID, branch, head string, replies []ReviewReply, live LiveReplies) (Result, error) {
 	ctx = e.requirePermission(ctx, "run", Subject{ID: runID}, "")
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		live.Repo = d.s.CanonicalRepo(live.Repo)
@@ -1392,6 +1397,9 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		d.noteCriteriaDrift(r)
 		if branch == "" {
 			return fail(CodeInvalid, "submit needs the branch the work will be shipped to")
+		}
+		if head != "" && !validHeadSHA(head) {
+			return fail(CodeInvalid, "submit head must be a full commit SHA in hexadecimal")
 		}
 		if HoldsRunToken(branch) {
 			return fail(CodeInvalid, "submit branch must not contain a credential")
@@ -1455,7 +1463,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 		if (r.History.ReviewTrigger != "" || baseRework(r.History.ReworkReason) || r.History.ReworkReason == ResumeAutoMergeVeto) && r.History.Branch != "" && branch != r.History.Branch {
 			return fail(CodeConflict, "rework must be submitted on the recorded PR branch")
 		}
-		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseSubmitted, Branch: branch})
+		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseSubmitted, Branch: branch, Head: head})
 		if len(pending.Comments) > 0 {
 			d.emit(EvReviewRepliesSubmitted, reviewRepliesSubmitted{r.SliceID, pending})
 		}
@@ -1514,6 +1522,9 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		d.closeReviewAsks(sl.ID, reason)
 		d.closeReplyAsks(sl.ID, reason)
 		if sl.PR != nil && (sl.PR.Repo != repo || sl.PR.Number != number || sl.PR.HeadSHA != headSHA) {
+			if autoMergeInFlight(sl) {
+				d.finishAutoMergeHold(sl, reason)
+			}
 			for _, id := range d.s.Items[sl.ItemID].Slices {
 				d.cancelAutoMergeHold(d.s.Slices[id], reason)
 			}
@@ -1828,8 +1839,9 @@ func (e *Engine) PRChangesRequestedWith(ctx context.Context, actor, requestID, s
 }
 
 type MergeDetails struct {
-	MergeCommit string    `json:"merge_commit,omitempty"`
-	MergedAt    time.Time `json:"merged_at,omitzero"`
+	AutoMerge   *AutoMergeRecord `json:"auto_merge,omitempty"`
+	MergeCommit string           `json:"merge_commit,omitempty"`
+	MergedAt    time.Time        `json:"merged_at,omitzero"`
 }
 
 type MergedPR struct {
@@ -1853,94 +1865,123 @@ func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by str
 func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by string, pr MergedPR, merge MergeDetails) (Result, error) {
 	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
-		pr.Repo = d.s.CanonicalRepo(pr.Repo)
+		return d.recordPRMerged(sliceID, by, pr, merge, false)
+	})
+}
 
-		if merge.MergeCommit != "" && !mergeCommitSHA.MatchString(merge.MergeCommit) {
-			return fail(CodeInvalid, "merge commit must be a 40-hex SHA")
-		}
-		sl, err := d.sliceWithPR(sliceID)
+func (d *decider) recordPRMerged(sliceID, by string, pr MergedPR, merge MergeDetails, attempted bool) error {
+	merge.AutoMerge = nil
+	pr.Repo = d.s.CanonicalRepo(pr.Repo)
+
+	if merge.MergeCommit != "" && !mergeCommitSHA.MatchString(merge.MergeCommit) {
+		return fail(CodeInvalid, "merge commit must be a 40-hex SHA")
+	}
+	sl := d.s.Slices[sliceID]
+	if !attempted {
+		var err error
+		sl, err = d.sliceWithPR(sliceID)
 		if err != nil {
 			return err
 		}
-		if pr.Number < 0 {
-			return fail(CodeInvalid, "merge PR number cannot be negative")
+	}
+	if sl == nil || sl.PR == nil {
+		return errUnknown("slice PR", sliceID)
+	}
+	if pr.Number < 0 {
+		return fail(CodeInvalid, "merge PR number cannot be negative")
+	}
+	if (pr.Repo != "" && pr.Repo != sl.PR.Repo) || (pr.Number != 0 && pr.Number != sl.PR.Number) {
+		return fail(CodeConflict, "merged PR %s#%d is not slice %s's recorded PR %s#%d", pr.Repo, pr.Number, sl.ID, sl.PR.Repo, sl.PR.Number)
+	}
+	effectiveHead := pr.HeadSHA
+	if effectiveHead == "" && (sl.Status == SlicePROpen || sl.Status == SliceInReview || sl.Status == SliceApproved) {
+		effectiveHead = sl.PR.HeadSHA
+	}
+	if attempt := sl.LastAutoMergeAttempt; attempt != nil && attempt.Outcome != "failed" && attempt.Repo == sl.PR.Repo && attempt.Number == sl.PR.Number && attempt.HeadSHA == sl.PR.HeadSHA && effectiveHead == attempt.HeadSHA {
+		merge.AutoMerge = &attempt.Record
+	}
+	d.finishAutoMergeHold(sl, "PR merged")
+	d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "PR merged")
+	d.closeReviewAsks(sl.ID, "PR merged")
+	d.closeReplyAsks(sl.ID, "PR merged")
+	switch sl.Status {
+	case SlicePROpen, SliceInReview, SliceApproved:
+		if pr.HeadSHA != "" && pr.HeadSHA != sl.PR.HeadSHA {
+			return fail(CodeConflict, "merged head %s is not slice %s's recorded head %s", pr.HeadSHA, sl.ID, sl.PR.HeadSHA)
 		}
-		if (pr.Repo != "" && pr.Repo != sl.PR.Repo) || (pr.Number != 0 && pr.Number != sl.PR.Number) {
-			return fail(CodeConflict, "merged PR %s#%d is not slice %s's recorded PR %s#%d", pr.Repo, pr.Number, sl.ID, sl.PR.Repo, sl.PR.Number)
+	}
+	entersRelease := false
+	status := sl.Status
+	if attempted && status != SliceMerged {
+		if status != SliceApproved && d.s.Items[sl.ItemID].Status == ItemExecuting {
+			entersRelease = d.approve(sl, sl.PR.HeadSHA, sl.LastAutoMergeAttempt.Record.ApprovedBy, sl.LastAutoMergeAttempt.Record.ApprovedKind)
 		}
-		d.cancelAutoMergeHold(sl, "PR merged")
-		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "PR merged")
-		d.closeReviewAsks(sl.ID, "PR merged")
-		d.closeReplyAsks(sl.ID, "PR merged")
-		switch sl.Status {
-		case SlicePROpen, SliceInReview, SliceApproved:
-			if pr.HeadSHA != "" && pr.HeadSHA != sl.PR.HeadSHA {
-				return fail(CodeConflict, "merged head %s is not slice %s's recorded head %s", pr.HeadSHA, sl.ID, sl.PR.HeadSHA)
-			}
+		status = SliceApproved
+		if run := d.s.Runs[sl.RunID]; run != nil && !run.Closed {
+			d.emit(EvRunClosed, runClosed{RunID: run.ID, Reason: CloseSuperseded})
 		}
-		entersRelease := false
-		switch sl.Status {
-		case SliceMerged:
-			return nil
-		case SliceApproved:
-		case SlicePROpen, SliceInReview:
-			if by == "" {
-				return fail(CodeInvalid, "slice %s merged before approval; the merge needs the user who merged, who approves it", sl.ID)
-			}
-			if sl.Status == SlicePROpen {
-				d.emit(EvPRReadyForReview, prReadyForReview{SliceID: sl.ID})
-			}
-			entersRelease = d.approve(sl, sl.PR.HeadSHA, by)
-		case SliceQueued, SliceStalled, SliceRunning:
-			run := d.s.Runs[sl.RunID]
-			if !sl.Rework || (sl.Status == SliceRunning && (run == nil || run.Closed)) {
-				return fail(CodeConflict, "slice %s is %s without waiting or active rework", sl.ID, sl.Status)
-			}
-			if by == "" || pr.Repo == "" || pr.Number == 0 || pr.HeadSHA == "" {
-				return fail(CodeConflict, "slice %s is %s for rework; a merge is recorded only with the user who merged it and the recorded PR's repo, number and merged head", sl.ID, sl.Status)
-			}
-			if sl.Status == SliceRunning {
-				d.emit(EvRunClosed, runClosed{RunID: sl.RunID, Reason: CloseSuperseded})
-			}
-			moved := pr.HeadSHA != sl.PR.HeadSHA
-			if moved {
-				d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA})
-			}
-			if sl.Status != SliceRunning && moved && pr.ChecksGreen {
-				d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: pr.HeadSHA, Success: true})
-				d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: pr.HeadSHA, By: pr.PushedBy})
-			} else {
-				d.emit(EvReworkMerged, reworkMerged{SliceID: sl.ID, HeadSHA: pr.HeadSHA, By: by})
-			}
-			entersRelease = d.approve(sl, pr.HeadSHA, by)
-		default:
-			return fail(CodeConflict, "slice %s is %s; a merge is recorded from pr_open, in_review or approved", sl.ID, sl.Status)
-		}
-		it := d.s.Items[sl.ItemID]
-		finishesWithoutRelease := !entersRelease && it.Status == ItemExecuting
-		if sl.AutoMergeVeto != nil {
-			d.emit(EvAutoMergeVetoCleared, autoMergeEvent{SliceID: sl.ID})
-		}
-		d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease, MergeDetails: merge})
-		for _, waiting := range sortedSlices(d.s) {
-			if waiting.ID == sl.ID {
-				if waiting.MergeHold != nil || waiting.mergeHoldHandoff != nil {
-					d.liftMergeHold(waiting, false, "PR merged")
-				}
-			} else if hold := waiting.MergeHold; hold != nil && hold.WaitsOnSlice == sl.ID && hold.Repo == sl.PR.Repo && hold.WaitsOnPR == sl.PR.Number {
-				d.emit(EvMergeHoldLifted, mergeHoldLifted{SliceID: waiting.ID, KeepLifetime: true, Reason: "blocker PR merged"})
-			}
-		}
-		if finishesWithoutRelease {
-			for _, sib := range d.s.itemSlices(it.ID) {
-				if sib.ID != sl.ID && sib.Status != SliceMerged && sib.Status != SliceDropped {
-					return nil
-				}
-			}
-			d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
-		}
+	}
+	switch status {
+	case SliceMerged:
 		return nil
-	})
+	case SliceApproved:
+	case SlicePROpen, SliceInReview:
+		if by == "" {
+			return fail(CodeInvalid, "slice %s merged before approval; the merge needs the user who merged, who approves it", sl.ID)
+		}
+		if sl.Status == SlicePROpen {
+			d.emit(EvPRReadyForReview, prReadyForReview{SliceID: sl.ID})
+		}
+		entersRelease = d.approve(sl, sl.PR.HeadSHA, by)
+	case SliceQueued, SliceStalled, SliceRunning:
+		run := d.s.Runs[sl.RunID]
+		if !sl.Rework || (sl.Status == SliceRunning && (run == nil || run.Closed)) {
+			return fail(CodeConflict, "slice %s is %s without waiting or active rework", sl.ID, sl.Status)
+		}
+		if by == "" || pr.Repo == "" || pr.Number == 0 || pr.HeadSHA == "" {
+			return fail(CodeConflict, "slice %s is %s for rework; a merge is recorded only with the user who merged it and the recorded PR's repo, number and merged head", sl.ID, sl.Status)
+		}
+		if sl.Status == SliceRunning {
+			d.emit(EvRunClosed, runClosed{RunID: sl.RunID, Reason: CloseSuperseded})
+		}
+		moved := pr.HeadSHA != sl.PR.HeadSHA
+		if moved {
+			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA})
+		}
+		if sl.Status != SliceRunning && moved && pr.ChecksGreen {
+			d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: pr.HeadSHA, Success: true})
+			d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: pr.HeadSHA, By: pr.PushedBy})
+		} else {
+			d.emit(EvReworkMerged, reworkMerged{SliceID: sl.ID, HeadSHA: pr.HeadSHA, By: by})
+		}
+		entersRelease = d.approve(sl, pr.HeadSHA, by)
+	default:
+		return fail(CodeConflict, "slice %s is %s; a merge is recorded from pr_open, in_review or approved", sl.ID, sl.Status)
+	}
+	it := d.s.Items[sl.ItemID]
+	finishesWithoutRelease := !entersRelease && it.Status == ItemExecuting
+	if sl.AutoMergeVeto != nil {
+		d.emit(EvAutoMergeVetoCleared, autoMergeEvent{SliceID: sl.ID})
+	}
+	d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease, MergeDetails: merge})
+	for _, waiting := range sortedSlices(d.s) {
+		if waiting.ID == sl.ID {
+			if waiting.MergeHold != nil || waiting.mergeHoldHandoff != nil {
+				d.liftMergeHold(waiting, false, "PR merged")
+			}
+		} else if hold := waiting.MergeHold; hold != nil && hold.WaitsOnSlice == sl.ID && hold.Repo == sl.PR.Repo && hold.WaitsOnPR == sl.PR.Number {
+			d.emit(EvMergeHoldLifted, mergeHoldLifted{SliceID: waiting.ID, KeepLifetime: true, Reason: "blocker PR merged"})
+		}
+	}
+	if finishesWithoutRelease {
+		for _, sib := range d.s.itemSlices(it.ID) {
+			if sib.ID != sl.ID && sib.Status != SliceMerged && sib.Status != SliceDropped {
+				return nil
+			}
+		}
+		d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
+	}
+	return nil
 }
 
 func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID string) (Result, error) {
@@ -2316,4 +2357,16 @@ func sortedFlags(s *State) []*Flag {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func validHeadSHA(head string) bool {
+	if len(head) != 40 && len(head) != 64 {
+		return false
+	}
+	for _, c := range head {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }

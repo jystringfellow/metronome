@@ -308,7 +308,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 	case PRMerged:
 		if sl.Status == flow.SliceApproved {
 			if sl.PR.HeadSHA == snap.HeadSHA {
-				add("merged", "merged", api.GitHubRequest{SliceID: sl.ID, MergeCommit: snap.MergeCommit, MergedAt: snap.MergedAt})
+				add("merged", "merged", api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA, MergeCommit: snap.MergeCommit, MergedAt: snap.MergedAt})
 				return actions, notes
 			}
 			if snap.MergedBy == "" {
@@ -325,7 +325,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 			if sl.Status == flow.SliceSubmitted || sl.PR.HeadSHA != snap.HeadSHA {
 				add("pr-opened", fmt.Sprintf("opened:%s:v%d", snap.HeadSHA, sl.Version), base)
 			}
-			add("merged", "merged", api.GitHubRequest{SliceID: sl.ID, By: snap.MergedBy, MergeCommit: snap.MergeCommit, MergedAt: snap.MergedAt})
+			add("merged", "merged", api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA, By: snap.MergedBy, MergeCommit: snap.MergeCommit, MergedAt: snap.MergedAt})
 		default:
 			note("merged while %s in Metronome; nothing recorded", sl.Status)
 		}

@@ -212,6 +212,22 @@ func TestForgedApprovedAPIRequestCannotStartAutoMergeHold(t *testing.T) {
 			if sl := slice(t, eng); sl.AutoMergeHold != nil || sl.Status != flow.SliceApproved || sl.PR.ApprovedKind != "human" || openMergeAsk(eng) == nil || writes != 0 {
 				t.Fatal("forged approval escaped verification", sl, writes)
 			}
+
+			merger := &executionMerger{}
+			source := fakeGitHub{}
+			for i := 1; i <= count; i++ {
+				source[fmt.Sprintf("acme/app metronome/I1.%d", i)] = &github.Snapshot{Repo: "acme/app", Number: 6 + i, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "CLEAN"}
+			}
+			poller := github.Poller{Client: &client, Source: source, Reviews: reviews, Merger: merger, Now: func() time.Time { return time.Now().Add(time.Hour) }}
+			for range 2 {
+				_, err := poller.Once(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if merger.puts != 0 || slice(t, eng).AutoMergeHold != nil {
+				t.Fatal("forged API approval authorized GitHub merge")
+			}
 		})
 	}
 }
@@ -320,7 +336,7 @@ func TestPollClosedDifferentHeadCancelsAutoMergeHold(t *testing.T) {
 	}
 }
 
-func TestAutoMergeDecisionNeverWritesGitHubMerge(t *testing.T) {
+func TestAutoMergeHoldLiveEvidenceAndMissingMergerFallback(t *testing.T) {
 	for _, mode := range []string{"missing review", "unknown author type", "human missing required review", "valid expiry"} {
 		t.Run(mode, func(t *testing.T) {
 			now := time.Now().UTC()

@@ -119,7 +119,7 @@ func checkAutoMergeRoutesRejectRunTokens(t *testing.T) {
 	service := api.NewService()
 	service.Ready(eng, storage)
 	client := api.Client{BaseURL: "http://127.0.0.1", Actor: "pat", HTTP: api.LocalHTTP(service), Token: func(context.Context) (string, error) { return claim.RunToken, nil }}
-	for _, path := range []string{"/v1/slices/I1.1/auto-merge/veto", "/v1/slices/I1.1/auto-merge/veto/clear", "/v1/github/auto-merge-hold-expire"} {
+	for _, path := range []string{"/v1/github/auto-merge-start", "/v1/github/auto-merge-result", "/v1/slices/I1.1/auto-merge/veto", "/v1/slices/I1.1/auto-merge/veto/clear", "/v1/github/auto-merge-hold-expire"} {
 		if err := client.Post(t.Context(), path, "", nil, nil); flow.CodeOf(err) != flow.CodeForbidden || !strings.Contains(err.Error(), "run token") {
 			t.Fatal(path, err)
 		}
@@ -350,5 +350,77 @@ func TestAutoMergeApprovalOutageAPI(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestAutoMergeAttemptAPI(t *testing.T) {
+	cfg := operatedConfig()
+	cfg.ApprovalVerifier = boardApprovalVerifier{}
+	storage := store.NewMemory()
+	now := time.Now()
+	eng, err := flow.NewEngine(t.Context(), cfg, storage, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedAutoMergeHold(t, eng, false)
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	client := api.Client{BaseURL: "http://127.0.0.1", Actor: "github", HTTP: api.LocalHTTP(svc)}
+	var sl flow.Slice
+	eng.View(func(s *flow.State) { sl = s.SliceView("I1.1") })
+	hold := sl.AutoMergeHold
+	req := flow.AutoMergeStart{SliceID: sl.ID, Repo: hold.Repo, Number: hold.Number, HoldID: sl.AutoMergeHoldAsk.ID, Generation: hold.Generation, HeadSHA: hold.HeadSHA, AttemptID: "nonce", Method: "merge"}
+	var out flow.Result
+	refused := func(t *testing.T, requestID string, request flow.AutoMergeStart) {
+		t.Helper()
+		before := eng.LastSeq()
+		var response flow.Result
+		err := client.Post(t.Context(), "/v1/github/auto-merge-start", requestID, request, &response)
+		var status *api.StatusError
+		if !errors.As(err, &status) || status.Code != http.StatusConflict || eng.LastSeq() != before || eng.Seen(requestID) {
+			t.Fatal("invalid start must return 409 without recording events", response, err)
+		}
+	}
+	refused(t, "early", req)
+	now = hold.ExpiresAt
+	for _, field := range []string{"hold", "head", "generation", "repo", "number", "nonce", "method"} {
+		t.Run(field, func(t *testing.T) {
+			stale := req
+			switch field {
+			case "hold":
+				stale.HoldID = "wrong"
+			case "head":
+				stale.HeadSHA = "wrong"
+			case "generation":
+				stale.Generation++
+			case "repo":
+				stale.Repo = "example/other"
+			case "number":
+				stale.Number++
+			case "nonce":
+				stale.AttemptID = ""
+			case "method":
+				stale.Method = "invalid"
+			}
+			refused(t, "stale-"+field, stale)
+		})
+	}
+	if err = client.Post(t.Context(), "/v1/github/auto-merge-start", "start", req, &out); err != nil || len(out.Events) != 1 || out.Events[0].Type != flow.EvAutoMergeAttempted {
+		t.Fatal(out, err)
+	}
+	eng.View(func(s *flow.State) { sl = s.SliceView(sl.ID) })
+	if sl.AutoMergeHold.AttemptID != req.AttemptID || sl.AutoMergeManualHead != req.HeadSHA {
+		t.Fatal(sl)
+	}
+	if err = client.Post(t.Context(), "/v1/github/auto-merge-start", "start", req, &out); err != nil || !out.Duplicate {
+		t.Fatal(out, err)
+	}
+	result := flow.AutoMergeResult{AutoMergeStart: req, Outcome: "succeeded", MergeDetails: flow.MergeDetails{MergeCommit: strings.Repeat("a", 40)}}
+	if err = client.Post(t.Context(), "/v1/github/auto-merge-result", "result", result, &out); err != nil {
+		t.Fatal(err)
+	}
+	eng.View(func(s *flow.State) { sl = s.SliceView(sl.ID) })
+	if sl.Status != flow.SliceMerged || sl.AutoMergeHold != nil || sl.LastAutoMergeAttempt.Outcome != "succeeded" {
+		t.Fatal(sl)
 	}
 }

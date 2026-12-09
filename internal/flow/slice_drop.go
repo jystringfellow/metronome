@@ -80,6 +80,11 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 			return fail(CodeConflict, "slice %s changed", sliceID)
 		}
 		it := d.s.Items[sl.ItemID]
+		for _, sibling := range d.s.itemSlices(it.ID) {
+			if autoMergeInFlight(sibling) {
+				return fail(CodeConflict, "slice %s has auto-merge attempt %s in flight; wait for its result or recovery before dropping a slice", sibling.ID, sibling.AutoMergeHold.AttemptID)
+			}
+		}
 		for _, id := range it.Slices {
 			d.cancelAutoMergeHold(d.s.Slices[id], "slice dropped")
 		}

@@ -972,8 +972,9 @@ old-binary compatibility.
 Before upgrading, audit automation against the [permission matrix](authentication.md#permission-matrix).
 File `workstreams[].members` and runtime-added RuntimeMembers no longer grant driver eligibility; migrate
 eligible people to collaborators. Remote standalone GitHub pollers need an operator, and owner-only `tick`
-callers need operator authority. GitHub review-approvals and approval-withdrawn reports also require an
-operator or trusted in-process loop. Supervised in-process loops retain their explicit service exceptions.
+callers need operator authority. GitHub review-approvals, approval-withdrawn, automated merge start and
+result reports (including timed unknown-outcome recovery) also require an operator or trusted in-process
+loop, including retries. Run tokens cannot authorize these reports; unauthorized starts make no live approval reads. Supervised in-process loops retain their explicit service exceptions.
 Ordinary flag answers and hand-proposed plan approval now require the documented addressed/role authority.
 Recover items with unroled intake owners through a workstream owner/operator assigning an eligible owner.
 Failed-release `release fix`, `answer --choice fix-forward|release-done|drop`, MCP `fix_forward_release`

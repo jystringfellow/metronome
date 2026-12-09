@@ -27,7 +27,7 @@ func TestForkPRExactHeadAcrossPages(t *testing.T) {
 		t.Fatalf("unexpected lookup: %v", args)
 		return nil, nil
 	}}
-	pr, err := gh.ForkPR(t.Context(), "acme/app", "example/app", "topic/x", false)
+	pr, err := gh.ForkPR(t.Context(), "acme/app", "example/app", "topic/x", false, BranchPRScope{})
 	if err != nil || pr == nil || pr.Number != 101 {
 		t.Fatal(pr, err)
 	}
@@ -62,7 +62,7 @@ func TestForkPROpenerCandidatesAndDetail(t *testing.T) {
 				}
 				return []byte(fmt.Sprintf(`{"number":%d,"state":%q,"headRefName":%q,"headRepository":{"name":"app"},"headRepositoryOwner":{"login":%q}}`, number, detailState, ref, owner)), nil
 			}}
-			pr, err := gh.ForkPR(t.Context(), "acme/app", "example/app", "topic", true)
+			pr, err := gh.ForkPR(t.Context(), "acme/app", "example/app", "topic", true, BranchPRScope{})
 			if mode == "missing repo" || mode == "wrong branch" || mode == "wrong number" {
 				if err == nil || pr != nil {
 					t.Fatal(pr, err)
@@ -152,7 +152,7 @@ func TestGHBranchPRRepoMismatch(t *testing.T) {
 		}
 		return []byte(`[{"number":1,"state":"open","head":{"ref":"topic","repo":{"full_name":"acme/renamed"}}}]`), nil
 	}}
-	pr, err := gh.BranchPR(t.Context(), "acme/app", "topic")
+	pr, err := gh.BranchPR(t.Context(), "acme/app", "topic", BranchPRScope{})
 	var mismatch *BranchRepoMismatchError
 	if pr != nil || !errors.As(err, &mismatch) || mismatch.Repo != "acme/app" || mismatch.Branch != "topic" || !slices.Equal(mismatch.Found, []string{"acme/renamed"}) {
 		t.Fatal(pr, err)
@@ -193,7 +193,7 @@ func TestGHBranchPR(t *testing.T) {
 				t.Fatalf("unexpected call %d: %v", calls, args)
 				return nil, nil
 			}}
-			pr, err := gh.BranchPR(t.Context(), "acme/app", "metronome/I1.1")
+			pr, err := gh.BranchPR(t.Context(), "acme/app", "metronome/I1.1", BranchPRScope{})
 			if (tt.wantErr == "" && err != nil) || (tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr))) || (tt.listErr != nil && err != tt.listErr) {
 				t.Fatalf("error = %v, want %q", err, tt.wantErr)
 			}
@@ -204,5 +204,54 @@ func TestGHBranchPR(t *testing.T) {
 				t.Fatalf("got %d calls, want listing and view", calls)
 			}
 		})
+	}
+}
+
+func TestChooseBranchPRScope(t *testing.T) {
+	const branch, repo = "metronome/I1.1", "acme/app"
+	claimed := t0.Add(24 * time.Hour)
+	merged := func(number int, at time.Time, head string) BranchPRCandidate {
+		return BranchPRCandidate{Number: number, State: "closed", UpdatedAt: at, MergedAt: at, HeadRef: branch, HeadRepo: repo, HeadSHA: head}
+	}
+	open := BranchPRCandidate{Number: 3, State: "open", UpdatedAt: t0, HeadRef: branch, HeadRepo: repo, HeadSHA: "other"}
+	for _, tt := range []struct {
+		name       string
+		scope      BranchPRScope
+		candidates []BranchPRCandidate
+		want       int
+		stale      []int
+	}{
+		{"merged before the claim is stale", BranchPRScope{Since: claimed}, []BranchPRCandidate{merged(1, t0, "aaa")}, 0, []int{1}},
+		{"merged after the claim is adopted", BranchPRScope{Since: claimed}, []BranchPRCandidate{merged(1, claimed.Add(time.Hour), "aaa")}, 1, nil},
+		{"merged at another head is stale", BranchPRScope{Head: "bbb"}, []BranchPRCandidate{merged(1, claimed, "aaa")}, 0, []int{1}},
+		{"merged at the submitted head is adopted", BranchPRScope{Since: claimed, Head: "AAA"}, []BranchPRCandidate{merged(1, claimed.Add(time.Hour), "aaa")}, 1, nil},
+		{"an open PR always counts", BranchPRScope{Since: claimed, Head: "bbb"}, []BranchPRCandidate{merged(1, t0, "aaa"), open}, 3, []int{1}},
+		{"the fresh merge beats a stale one", BranchPRScope{Since: claimed}, []BranchPRCandidate{merged(2, claimed.Add(time.Hour), "aaa"), merged(9, t0, "old")}, 2, []int{9}},
+		{"no scope keeps the earlier behaviour", BranchPRScope{}, []BranchPRCandidate{merged(1, t0, "aaa")}, 1, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			number, ok, stale := chooseBranchPR(repo, branch, tt.candidates, tt.scope)
+			var got []int
+			for _, entry := range stale {
+				got = append(got, entry.Number)
+			}
+			if number != tt.want || ok != (tt.want != 0) || !slices.Equal(got, tt.stale) {
+				t.Fatalf("got %d %t %v, want %d %v", number, ok, got, tt.want, tt.stale)
+			}
+		})
+	}
+}
+
+func TestGHBranchPRReportsAStaleMerge(t *testing.T) {
+	const list = `[{"number":5,"state":"closed","merged_at":"2026-01-01T00:00:00Z","head":{"ref":"metronome/I1.1","sha":"aaa","repo":{"full_name":"acme/app"}}}]`
+	calls := 0
+	gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		calls++
+		return []byte(list), nil
+	}}
+	pr, err := gh.BranchPR(t.Context(), "acme/app", "metronome/I1.1", BranchPRScope{Since: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)})
+	var stale *StaleBranchPRError
+	if pr != nil || !errors.As(err, &stale) || len(stale.Stale) != 1 || stale.Stale[0].Number != 5 || !strings.Contains(err.Error(), "acme/app#5") || calls != 1 {
+		t.Fatal(pr, err, calls)
 	}
 }
