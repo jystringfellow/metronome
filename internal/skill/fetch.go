@@ -21,7 +21,6 @@ import (
 const DefaultFetchTimeout = 2 * time.Minute
 
 type FetchOptions struct {
-	// Getenv supplies captured startup credentials without restoring process environment.
 	Getenv                      func(string) string
 	URL, Commit, Path, TokenEnv string
 	Limits                      Limits
@@ -100,7 +99,6 @@ func gitOutput(ctx context.Context, dir string, env []string, args ...string) (s
 	return strings.TrimSpace(sink.String()), nil
 }
 
-// ValidCommit reports whether a ref is an immutable full SHA-1 commit identifier.
 func ValidCommit(s string) bool {
 	b, err := hex.DecodeString(s)
 	return len(s) == 40 && err == nil && len(b) == 20
@@ -378,13 +376,11 @@ func fetchBlobs(ctx context.Context, dir string, env []string, entries []Entry, 
 	return nil
 }
 
-// ValidateSource checks URL and credential transport policy without contacting Git.
 func ValidateSource(raw, tokenEnv string) error {
 	_, err := sourceURL(raw, tokenEnv)
 	return err
 }
 
-// ValidSubtree checks a selected repository subtree without normalizing unsafe paths.
 func ValidSubtree(subtree string) bool {
 	return subtree == "" || subtree == "." || validPath(subtree)
 }

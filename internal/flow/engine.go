@@ -53,8 +53,6 @@ func CodeOf(err error) ErrorCode {
 }
 
 type Result struct {
-	// HousekeepingError reports optional cleanup failure after a successful explicit tick.
-	// It does not invalidate committed events and is excluded from API diagnostics.
 	HousekeepingError error    `json:"-"`
 	DroppedItems      []string `json:"dropped_items,omitempty"`
 	CriteriaRevision  *int64   `json:"criteria_revision,omitempty"`

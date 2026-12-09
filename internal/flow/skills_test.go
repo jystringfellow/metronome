@@ -181,7 +181,6 @@ func TestSkillGCOpenRunBeyondRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := flow.SkillPin{Name: "review", Repo: "acme/skills", SourceURL: "https://example.com/acme/skills.git", Path: "review", Commit: strings.Repeat("a", 40), Digest: blob.Digest}
-	// Replay a historical pinned run; this slice intentionally cannot issue new bound claims.
 	events := h.eng.EventsAfter(0, 1000)
 	st := store.NewMemory()
 	for i := range events {
@@ -212,7 +211,6 @@ func TestSkillGCOpenRunBeyondRetention(t *testing.T) {
 			t.Fatal("historical pin/open state lost")
 		}
 	})
-	// Housekeeping closes the expired run now; retention starts at closure, not claim time.
 	h.ok(h.eng.Tick(ctx()))
 	h.eng.View(func(s *flow.State) {
 		if !s.Runs[claim.RunID].ClosedAt.Equal(h.clock.now) {
@@ -229,7 +227,6 @@ func TestSkillGCOpenRunBeyondRetention(t *testing.T) {
 	}
 }
 
-// A failing collector must not participate in ordinary command housekeeping.
 type commandCollectionProbe struct {
 	*store.Memory
 	calls  int
@@ -258,7 +255,6 @@ func TestSkillCollectionOnlyOnExplicitTicksAndRegistry(t *testing.T) {
 	if probe.calls != 0 {
 		t.Fatal("ordinary commands collected blobs", probe.calls)
 	}
-	// Tick events remain committed and request binding is stripped even if cleanup fails.
 	h.clock.advance(h.cfg.Lease + time.Second)
 	result, err := h.eng.TickRequest(ctx(), "explicit-tick")
 	if err != nil || !errors.Is(result.HousekeepingError, failure) || len(result.Notes) != 1 {
@@ -284,7 +280,6 @@ func TestSkillCollectionOnlyOnExplicitTicksAndRegistry(t *testing.T) {
 	if err != nil || strings.Contains(string(encoded), failure.Error()) {
 		t.Fatal("raw housekeeping error exposed", string(encoded), err)
 	}
-	// Retrying still succeeds, and Tick also invokes collection, without replaying housekeeping events.
 	h.ok(h.eng.TickRequest(ctx(), "explicit-tick"))
 	h.ok(h.eng.Tick(ctx()))
 	if probe.calls != 3 {

@@ -184,7 +184,6 @@ func (cfg Config) checkSkills(issues *validation.Issues) {
 	}
 }
 
-// FileDispatcherSkill resolves the authoritative file binding used at claim time.
 func (cfg Config) FileDispatcherSkill(ws, name string) string {
 	for _, w := range cfg.Workstreams {
 		if w.Name == ws {
@@ -198,7 +197,6 @@ func (cfg Config) FileDispatcherSkill(ws, name string) string {
 	return ""
 }
 
-// SecretProfiles includes source credentials in the existing private credential policy.
 func (cfg Config) SecretProfiles() []Connector {
 	out := append([]Connector(nil), cfg.Connectors...)
 	for _, s := range cfg.SkillSources {

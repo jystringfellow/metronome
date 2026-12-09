@@ -363,7 +363,6 @@ func (s *Postgres) GetSkillVerifiedPin(ctx context.Context, p SkillVerifiedPin) 
 	return
 }
 
-// SetSkillLimits configures verification before the handle is published to serving code.
 func (m *Memory) SetSkillLimits(l SkillLimits) error {
 	resolved, err := skill.ResolveLimits(l)
 	if err != nil {

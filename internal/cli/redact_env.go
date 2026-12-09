@@ -117,7 +117,6 @@ func redactEnvironmentSecrets(value string, environ []string) string {
 	return redactSecrets(value, environmentSecrets(environ))
 }
 
-// diagnosticSecretForms covers raw credentials and the encodings used by configuration errors.
 func diagnosticSecretForms(value string) []string {
 	var forms []string
 	add := func(value string) {

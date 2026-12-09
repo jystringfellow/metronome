@@ -45,7 +45,6 @@ func hydrationBlob(t *testing.T, script bool) skill.Blob {
 	return b
 }
 func TestHydrateSkillsFreshAndCachedScripts(t *testing.T) {
-	// Use a real local repository: static validation accepts it without inspecting content.
 	dir := t.TempDir()
 	home := t.TempDir()
 	git := func(args ...string) string {
@@ -87,7 +86,6 @@ func TestHydrateSkillsFreshAndCachedScripts(t *testing.T) {
 	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil {
 		t.Fatal(err)
 	}
-	// Taking git away proves the exact verified pin uses only its verified stored archive.
 	old := fetchSkill
 	t.Cleanup(func() { fetchSkill = old })
 	fetchSkill = func(context.Context, skill.FetchOptions) (skill.Blob, error) {
@@ -210,7 +208,6 @@ func TestSkillSourceSecretIsolation(t *testing.T) {
 	if !slices.Contains(secrets, sentinel) || !slices.Contains(a.envSecrets, sentinel) || redact("prefix"+sentinel) != "" {
 		t.Fatal("source value not private/redacted")
 	}
-	// Real handoff captures a neutral credential name even though it matches no secret-name regex.
 	config := startupConfig(t, string(data))
 	called := false
 	deps := Deps{Handoff: func(s secretenv.Snapshot) error {
@@ -224,7 +221,6 @@ func TestSkillSourceSecretIsolation(t *testing.T) {
 	if code := RunWithDeps(t.Context(), []string{"serve", "--config=" + config, "--db=:memory:"}, io.Discard, &notes, deps); code != 1 || !called || strings.Contains(notes.String(), sentinel) {
 		t.Fatalf("handoff exit %d, called %v: %s", code, called, &notes)
 	}
-	// Decode failures must redact the same neutral-name credential, including JSON-escaped forms.
 	bad := strings.TrimSuffix(string(data), "}") + `,"unknown":` + string(mustJSON(t, sentinel)) + `}`
 	notes.Reset()
 	if code := RunWithDeps(t.Context(), []string{"config", "check", writeCheckFile(t, bad)}, io.Discard, &notes, Deps{}); code != 3 || strings.Contains(notes.String(), sentinel) {
@@ -409,7 +405,6 @@ func TestServeHydratesBeforeReadyAndUsesCapturedSource(t *testing.T) {
 			cfg := hydrationConfig(b)
 			cfg.Actor = ""
 			cfg.SkillSources[0].TokenEnv = name
-			// Exercise instance settings application after startup hydration and registry reconciliation.
 			cfg.Workstreams = []instance.Workstream{{Name: "default", Limits: flow.PartialLimits{Execute: new(2)}}}
 			data, _ := json.Marshal(cfg)
 			file := writeCheckFile(t, string(data))
@@ -662,7 +657,7 @@ func TestSkillSourceRedactorIgnoresBlankAndKeepsAmbientSecrets(t *testing.T) {
 	cfg.SkillSources[0].TokenEnv = source
 	for _, value := range []string{" ", "  ", "\t\n", "example-source-sentinel"} {
 		t.Run(strings.ReplaceAll(value, "\n", "newline"), func(t *testing.T) {
-			local := &app{} // A nil secret cache must preserve ambient environment secrets.
+			local := &app{}
 			secrets, _, redact := local.connectorRedactor(cfg, func(name string) string {
 				if name == source {
 					return value
@@ -684,7 +679,6 @@ func TestSkillSourceRedactorIgnoresBlankAndKeepsAmbientSecrets(t *testing.T) {
 			}
 		})
 	}
-	// Config check still diagnoses missing/blank credentials at their own path.
 	t.Setenv(source, "  ")
 	data, _ := json.Marshal(cfg)
 	var notes bytes.Buffer

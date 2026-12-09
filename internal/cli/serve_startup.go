@@ -182,8 +182,6 @@ func (a *app) prepareServe(args []string) error {
 		redactionEnv = append(redactionEnv, name+"="+value)
 	}
 	a.envSecrets = environmentSecrets(redactionEnv)
-	// Decode errors can quote arbitrary config fields before connectorRedactor runs.
-	// Resolve declared credentials from the raw snapshot, including neutral env names.
 	add := func(value string) {
 		for _, form := range diagnosticSecretForms(value) {
 			if !slices.Contains(a.envSecrets, form) {

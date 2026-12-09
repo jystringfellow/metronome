@@ -13,7 +13,6 @@ const (
 	EvSkillRemoved    = "skill_removed"
 )
 
-// SkillPin is the immutable provenance retained independently of registry changes.
 type SkillPin struct {
 	Name      string `json:"name"`
 	Repo      string `json:"repo"`
@@ -39,7 +38,6 @@ type skillChange struct {
 	NewDigest string   `json:"new_digest,omitempty"`
 }
 
-// ReconcileSkills publishes only a completely hydrated registry. Call before admission.
 func (e *Engine) ReconcileSkills(ctx context.Context, actor string, pins map[string]SkillPin) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -13,8 +13,6 @@ import (
 
 var fetchSkill = skill.Fetch
 
-// hydrateSkills is intentionally separate from offline configuration validation.
-// No registry events are published until all configured trees have passed inspection.
 func hydrateSkills(ctx context.Context, cfg instance.Config, st store.SkillStorage, getenv func(string) string) (map[string]flow.SkillPin, error) {
 	pins := map[string]flow.SkillPin{}
 	for i, entry := range cfg.Skills {

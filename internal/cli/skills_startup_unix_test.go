@@ -15,7 +15,6 @@ import (
 )
 
 func TestServeSourceCredentialDecodeDiagnostics(t *testing.T) {
-	// Exercise Main and the real secret handoff, rather than only config check's redactor.
 	binary := filepath.Join(t.TempDir(), "metronome")
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../../cmd/metronome")
 	if output, err := build.CombinedOutput(); err != nil {
@@ -34,7 +33,7 @@ func TestServeSourceCredentialDecodeDiagnostics(t *testing.T) {
 					"version":       1,
 					"actor":         "example",
 					"skill_sources": []any{map[string]string{"repo": "acme/skills", "token_env": name}},
-					value:           true, // The decoder includes unknown field names in its error.
+					value:           true,
 				})
 				if err != nil {
 					t.Fatal(err)

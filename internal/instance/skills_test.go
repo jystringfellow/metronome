@@ -76,7 +76,6 @@ func TestSkillStaticValidation(t *testing.T) {
 	if parsed.Retention().Hours() != 720 || parsed.SkillLimits().MaxBytes != 0 {
 		t.Fatal("defaults changed")
 	}
-	// Static checks do not infer script content from paths or contact the source.
 	c.Skills[0].Path = "skills/scripts"
 	data, _ = json.Marshal(c)
 	if _, err := ParseWith(data); err != nil {
