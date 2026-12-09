@@ -2737,4 +2737,4 @@ conflict. Fix forward is refused while the item has an amend in progress or anot
 dropped-PR merge flag), so resolve those first. Auto-merge holds belong to slices, and every earlier slice has
 merged, so the new slice starts with none and the usual veto and hold rules apply to it. The event is
 forward-only: logs written before it replay unchanged, and old failed-release asks keep working with any answer.
-The board does not yet offer the choice; use the CLI or API.
+The board's next-step line for a failed release shows the `answer --choice` command and names the four choices; MCP offers `fix_forward_release`. Fix forward uses the owner's choice in place of a fresh plan approval; it does not dispatch a plan run.
