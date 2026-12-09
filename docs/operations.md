@@ -277,6 +277,47 @@ container's `tini` PID 1 can retain injected secrets in `/proc/1/environ`: accou
 same-UID threat model or mount credentials as files where supported. Standalone `intake`, `poll` and
 `publish` do not perform the `serve` handoff.
 
+## Skill hydration and retention
+
+The instance registry's `skill_sources` allowlists exact repositories, optional relative `path_prefix`
+values and optional source `url`/HTTPS `token_env` credentials. `skills` supplies named full-commit and
+digest pins with `scripts: none` (default) or `sandboxed`. `skill_max_bytes` defaults to 25 MiB and
+`skill_retention` to `720h`; both must be positive. See [configuration](configuration.md#pinned-skill-registry)
+for the complete schema and dispatcher `skill`/`sandboxed` settings. `sandboxed: true` is an unverified
+operator statement, not sandbox provisioning. Skill-bound dispatchers currently refuse claims until
+delivery is implemented.
+
+Offline `config check` validates only configuration and referenced credential presence. At active
+startup, before admitting traffic or starting loops, serve hydrates the entire configured registry.
+New or unverified `(source URL, path, commit, digest)` tuples require Git access using only the
+server's captured source credential. Exact verified tuples may reuse a stored blob only after its
+archive, digest, size and script classification verify under the configured limits. A digest-only
+cache hit never substitutes for source verification. Cached script-bearing content still cannot be
+registered `scripts: none`. A path-bearing error, including `skills.0.scripts`, fails startup; restore
+source access or correct the reviewed configuration before retrying. Standby/takeover probe statuses
+remain as described above; they do not indicate that active hydration has finished.
+
+Successful file reconciliation records replayable `skill_registered`, `skill_updated` and
+`skill_removed` events under the resolved instance actor. Updates record old/new commits and digests.
+An unchanged restart emits nothing. Starting without `--config` preserves the persisted registry; an
+explicit configuration with no skills removes its entries. Registry writes require a valid instance actor.
+Removing or updating an entry does not erase historical dispatcher
+or run pins. Source credentials are private under startup handoff and secret-file delivery and never
+pass to runner children.
+
+Blob GC runs under the engine mutex after successful file-driven startup reconciliation and explicit
+`Tick`/`TickRequest` housekeeping (including the scheduled service tick), never during ordinary commands'
+implicit housekeeping. A periodic GC failure is logged separately and adds a generic result note; it
+cannot turn a committed tick into a command failure. Collection retries on the next explicit tick.
+It retains active registry pins, all stored dispatcher pins, **every open run's pin regardless of
+age or lease expiry**, and closed runs for `skill_retention` after `ClosedAt`. Missing closure times
+are retained conservatively. It also retains every blob younger than the retention window, allowing
+staged content time for review. Only expired unreferenced blobs are deleted; their exact verified-pin
+rows are deleted in the same transaction. PostgreSQL's writer role needs `DELETE` on both
+`skill_verified_pins` and `skill_blobs` in addition to its existing read/write privileges. Back up
+both skill tables together with the event log. PostgreSQL schema v3 prevents rollback to v2 binaries;
+restore a compatible pre-upgrade backup with all writers stopped for that rollback.
+
 ## PostgreSQL
 
 This version upgrades PostgreSQL schemas from empty v0, v1 or v2 to v3 under the writer lock,

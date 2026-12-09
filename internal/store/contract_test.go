@@ -161,6 +161,10 @@ func contractRuleReplay(t *testing.T, factory storeFactory) {
 
 type loopPolicy struct{}
 
+func (loopPolicy) ResolveSkill(name string, _ bool) (flow.SkillPin, error) {
+	return flow.SkillPin{Name: name, Repo: "acme/skills", Commit: strings.Repeat("a", 40), Digest: "sha256:" + strings.Repeat("b", 64)}, nil
+}
+
 func (loopPolicy) ValidateLoop(_, _, _, _ string, _ map[string]string) error { return nil }
 
 func (loopPolicy) SourceTarget(_, _, command string, params map[string]string) (string, string, error) {
@@ -192,6 +196,7 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	}
 	cfg := flow.DefaultConfig()
 	cfg.Loops = loopPolicy{}
+	cfg.Skills = loopPolicy{}
 	open := func() *flow.Engine {
 		t.Helper()
 		e, err := flow.NewEngine(ctx, cfg, s, func() time.Time { return now })
@@ -266,7 +271,7 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	hosted := flow.WithDispatcher(ctx, ref)
 	held, _ := flow.ClaimFrom(check(e.Claim(hosted, "legacy", "", "team", "team", "I5.1")))
 	check(e.RecordRemoteTask(hosted, "legacy", "", held.RunID, "T1", []string{"status"}))
-	check(e.SetDispatcher(ctx, "legacy", "pending", "team", "drain", flow.DispatcherPatch{Runner: new("replacement")}))
+	check(e.SetDispatcher(ctx, "legacy", "pending", "team", "drain", flow.DispatcherPatch{Runner: new("replacement"), Skill: new("review")}))
 	check(e.SetDispatcher(ctx, "legacy", "template", "team", "drain", flow.DispatcherPatch{LinkTemplate: new("https://example.com/{task}")}))
 	if reopen != nil {
 		s = reopen()
@@ -274,13 +279,13 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	}
 	e.View(func(st *flow.State) {
 		d := st.Workstreams["team"].Dispatchers["drain"]
-		if d.Pending == nil || d.Pending.Spec.Runner != "replacement" || d.Pending.Spec.LinkTemplate != "https://example.com/{task}" || d.LinkTemplate != d.Pending.Spec.LinkTemplate || d.Revision != ref.Revision || st.Runs[held.RunID].Closed {
+		if d.Pending == nil || d.Pending.Spec.Runner != "replacement" || d.Pending.SkillPin.Name != "review" || d.SkillPin.Name != "" || d.Pending.Spec.LinkTemplate != "https://example.com/{task}" || d.LinkTemplate != d.Pending.Spec.LinkTemplate || d.Revision != ref.Revision || st.Runs[held.RunID].Closed {
 			t.Fatalf("pending metadata did not replay: %+v", d)
 		}
 	})
 	dropSeq = check(e.ReleaseRun(hosted, "legacy", "", held.RunID)).Events[0].Seq
 	e.View(func(st *flow.State) {
-		if d := st.Workstreams["team"].Dispatchers["drain"]; d.Pending != nil || d.LinkTemplate != "https://example.com/{task}" {
+		if d := st.Workstreams["team"].Dispatchers["drain"]; d.Pending != nil || d.SkillPin.Name != "review" || d.LinkTemplate != "https://example.com/{task}" {
 			t.Fatal("pending did not promote with its template")
 		}
 		found := false

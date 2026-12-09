@@ -12,6 +12,8 @@ import (
 var ErrLoopStopped = errors.New("loop stopped")
 
 type Loop struct {
+	Skill                                         string
+	Sandboxed                                     bool
 	Name, Kind, Workstream, Target, Stage, Origin string
 	Every                                         time.Duration
 	Revision                                      int64

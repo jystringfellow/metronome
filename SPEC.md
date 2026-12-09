@@ -224,7 +224,7 @@ when a fresh merge ask is open. Out-of-date merge asks show a warning with their
 criteria revisions on both slice and item cards, even when a merge-order hold is present.
 The web and CLI boards also show a recorded review-entry hold on a `pr_open` slice. It retains its
 Execute slot and does not put the slice in the Held lane or the `hold_asks` field. An eligible thread hold
-can raise a separate reply ask for the item owner.
+queues review triage after the quiet period, or raises one tracked owner decision ask when triage is off.
 The board turns off transitions and animations when the browser prefers reduced motion.
 Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the document root.
 The Light/Dark switch stores `light` or `dark` in `localStorage` under `metronome.theme` and sets `data-theme` to
@@ -1147,7 +1147,7 @@ Their IDs cannot be submitted as reply targets. Stored claim history is stable a
 Runners report outcomes through the replies file rather than direct GitHub comments. A true entry's
 note explains “answered, no change needed” on an unchanged head, or “fixed” on a new head; a false
 entry's reason records what remains unresolved. The poller owns posting and thread resolution.
-The existing triggers, review-status scope and approval policies are unchanged by these conventions.
+The triage and standing-approval rules below extend these conventions to held and approved PRs.
 
 ### Review command tracking
 
@@ -1189,15 +1189,60 @@ The existing triggers, review-status scope and approval policies are unchanged b
   refusals also explain every enabled release route.
   A snapshot with no checks can update this observation only when the tracker already has green checks on
   that head; it cannot admit the slice. A generation fence protects both read-based hold updates and poller admission.
-- A complete current-head `threads` round may raise one `reply` ask to the item owner after
-  `review.hold_ask_after` (default 30 minutes, zero disables) on the engine clock since `threads_since`.
-  The ask names the PR and every unanswered thread URL. Ownerless holds are reported in loop health, not sent
-  to fallback approvers. A changed nonempty set updates board evidence, not the open ask. Unknown evidence
-  or a pending round with threads neither raises nor closes the ask; a complete empty set ends the episode
-  and closes the ask even if pending replies still block admission. A subsequent episode earns a new grace
-  period. Admission, other hold endings and disabling hold asks close the ask in the corresponding command.
-  While the hold is active on a non-draft PR, a same-head change from green to pending checks resets the
-  recorded checks and closes the ask with `PR checks reset` in the same command, without discarding the hold.
+- Held `pr_open` slices with complete current-head `threads` evidence and approved slices also triage
+  unresolved trusted feedback. `pending` and `unknown` holds never start triage. With
+  `review.quiet_period > 0`, the newest eligible comment starts the quiet-period deadline; another comment
+  resets it. The event is `review_rework_requested` with `trigger: triage`, and the brief carries
+  `history.review_trigger: triage`, `history.rework_reason: review_triage` and a notice that comments need
+  a reasoned reply or a fix, without requiring a code change. Explicit fix commands remain immediate.
+  Routine `APPROVED` review bodies are excluded unless they carry the configured fix command; unanswered
+  inline threads in an approving review still count, even when their comments predate approval
+  recording. Unanswered threads also remain eligible after an earlier rework cycle. Inline fix commands
+  are evaluated independently of whether a thread is already answered.
+  On held `pr_open` slices, command coverage still governs review entry: equal-time or newer
+  unanswered threads remain held and use quiet-period triage or a triage-off owner ask.
+- Triage started from approved keeps standing approval, including manual approval, and closes only this
+  slice's merge ask. It preserves an existing Release slot or awaiting-Release position. Completed
+  reply-only work on the same head restores approval after green checks, complete reviews without
+  `CHANGES_REQUESTED`, a satisfied GitHub review decision, settled activity, posted replies and no
+  uncarried commands. `REVIEW_REQUIRED` withdraws standing approval before review entry; an unknown
+  or inconsistent decision holds admission. An empty decision retains compatibility with PRs without
+  a GitHub review requirement. A new PR/head,
+  failed checks, parking, or any effectively unaddressed reply emits `approval_withdrawn`, closes item
+  merge asks and frees Release capacity. Blank-note addressed entries and omitted replies count as
+  unaddressed on an unchanged head; explicit false outcomes remain unaddressed and retain a nonblank
+  reason. The decider records withdrawal immediately after recording the submitted PR/head, before
+  acknowledging replies or restoring approval. An unsuccessful unchanged-head completion requires
+  an approval newer than the withdrawal. A new change request or
+  uncarried fix command during standing triage withdraws approval and admits normal review/rework;
+  incomplete reviews continue to hold admission.
+- Approved branch updates (`update_behind: approved`) and merge readiness share the pending-feedback
+  guard. The quiet period, an open triage owner ask and triage in flight block updates and merge asks;
+  definite feedback closes stale merge asks and automatic merge holds. Live automatic merge checks
+  apply this guard when verifying approvals, before creating an initial hold and before and after
+  recording an attempt, including feedback on sibling slices. Complete current-head comment and thread pages with known
+  viewer, trust and review decision still establish that blocker when only reviews are incomplete.
+  Those partial observations cannot start triage or establish that feedback is absent.
+  Incomplete activity, reviews, viewer or permission evidence
+  cannot authorize updates or advertise readiness. `PR.TriageSince` preserves the old feedback floor
+  across approval-withdrawing head moves, so comments posted on H1 are not hidden by H2's recording
+  time. Rework boundaries and fresh approval consume that boundary; a standing approval restore keeps
+  the triage-start boundary so comments posted during the run remain pending. Replacement PRs do not
+  inherit it. Approval freshness after withdrawal applies only to the unchanged head, and superseded
+  change requests do not become active again when an old approval cannot be reused.
+- With `review.quiet_period == 0`, eligible feedback instead raises one durable tracked `decide` ask
+  without a timeout.
+  Routing selects the first available tier: item owner, review fallback approvers, workstream owners,
+  instance operators, then poller actor with a warning note (deterministic selection within a tier).
+  This path supersedes delayed `hold_ask_after` reply asks for the same feedback. Thread asks cannot be
+  answered directly in Metronome or Slack: reply to or resolve the threads on GitHub, or request a fix.
+  Slack omits or disables their Answer buttons and refuses stale PR/head/status targets. Answering
+  a conversation/review-comment-only ask, including through Slack, marks those exact IDs handled and
+  records the ask clearance, unblocking updates and readiness;
+  only newer feedback starts another episode. Complete blocker removal, PR/head/status changes and
+  confirmed draft/closed/missing observations close the ask without an answer. An automatic-merge veto
+  closes it immediately when requeuing the slice. Unknown evidence does not.
+  Ask record/clear events and standing approval replay without GitHub reads; legacy logs remain readable.
 - The hold ends when the slice leaves `pr_open` or changes PR or head. It also ends on confirmed draft,
   closure, merge or absence of the held PR itself, even if no merge is recorded. Failed lookups and unrelated
   branch snapshots are not evidence of that PR's state. Manual review entry ends the hold through the normal
@@ -2167,7 +2212,8 @@ Both models run at the same time through one claim protocol.
   leases. Loop health every_seconds updates immediately. Limits and intervals apply to subsequent claims;
   existing polling and renewal intervals stay intact. Raising concurrency wakes the claimer; lowering it
   drains toward the limit without closing runs. Changed settings restart a stopped loop after held runs drain.
-- Command, params, runner, stage, remote, assigned, open_pr, pr_base and draft require a restart. Local
+- Command, params, runner, stage, remote, assigned, open_pr, pr_base, draft, skill, sandboxed and
+  changes to the resolved immutable skill pin require a restart. Local
   definitions apply immediately. A remote definition with any open attributed run instead records
   `workstream_dispatcher_update_pending` containing desired Spec and sorted AffectedRuns, keeping the active
   Revision. Partial sets patch Pending.Spec; scheduling changes during a drain remain desired settings
@@ -2177,6 +2223,10 @@ Both models run at the same time through one claim protocol.
   specification. Tick retries promotion after interruption. Reverting restart fields to active values clears
   pending; remove retains immediate release semantics; pause/resume is independent. Previously committed
   verification holds survive these operations.
+- The pending update durably records its validated desired skill pin alongside Spec. Active runs retain
+  the active pin while draining; promotion uses the recorded desired pin even if the registry changes or
+  removes it. Skill collection retains both active and pending pins. Unknown skills and incompatible
+  sandbox policy are rejected before the update is recorded.
 - Tracker closure is distinct from platform termination. Only the matching in-process hosted dispatcher
   can assert `remote_terminated: true` on release, submit, propose or release-report of its attributed run.
   Terminal platform status or failure before submit starts establishes termination/no launch; a started
@@ -2452,9 +2502,9 @@ Upgrade to a supporting image before enabling it, accounting for `image.digest` 
 
 ### 9.1 Pinned skill ingestion and storage foundation (I155.1)
 
-`internal/skill` supplies ingestion, verification and unpacking; registry/configuration,
-claim hydration, API delivery, runner exports and sandbox binding are later slices. Script
-classification never supplies a sandbox or proves an operator's sandbox assertion.
+`internal/skill` supplies ingestion, verification and unpacking. Registry/configuration, startup
+hydration and dispatcher binding are shipped in I155.2 below; API delivery and runner exports
+remain later work. Script classification never supplies a sandbox or proves an operator's sandbox assertion.
 
 The canonical digest is `sha256:` followed by lowercase hex. Sort entries by raw UTF-8 path
 bytes, relative to the selected subtree. For each entry hash, in order: uint64 big-endian
@@ -2552,6 +2602,63 @@ The auxiliary copy is transactional, checks source snapshots/fingerprints for ch
 safe to retry after interruption; it never uses corrupt-row repair to resolve a copy conflict.
 Board sessions are excluded from copying; existing destination sessions survive and source
 sessions are untouched. Whole-database SQLite and PostgreSQL backups include both auxiliary data sets.
+
+### 9.2 Skill registry and startup hydration (I155.2)
+
+The instance file accepts `skill_sources: [{repo, path_prefix?, url?, token_env?}]` and
+`skills: [{name, kind, repo, path, commit, digest, scripts}]`. Sources allow exact owner/repository
+identities and optional subtree prefixes at component boundaries. URL defaults to
+`https://github.com/<owner>/<repo>.git`; explicit HTTPS, credential-free HTTP and local file URLs
+are supported under §9.1's URL rules. Credentials require HTTPS. Entries have unique names,
+`kind: skill` (default), a full 40-hex commit, canonical SHA-256 digest, safe relative subtree and
+`scripts: none` (default) or `sandboxed`. `skill_max_bytes` defaults to 25 MiB compressed and
+`skill_retention` to `720h`; explicit nonpositive values are refused.
+
+Config check and pre-database validation remain offline: no database, Git, commands or provider
+contact. They validate static registry/source/path/ref/digest and dispatcher sandbox declarations.
+Config check requires nonblank referenced source credentials. Content-dependent refusal happens
+in serve startup hydration before active readiness, traffic or loops: fetch every missing or
+unverified exact `(source URL, path, commit, digest)` pin, verify its digest and store its archive
+and verified tuple. Skip Git only when that exact tuple was verified previously and its stored
+blob still verifies under current limits. On both fetch and cache hit, refuse script-bearing trees
+registered `none` at the entry's dotted `skills.<index>.scripts` path. Failure stops startup.
+New pins therefore depend on Git availability during deployment; no pre-staging CLI is shipped yet.
+Standby/takeover probe statuses retain their documented lifecycle meanings.
+
+Source credential variables join startup secret capture, private secret-file classification,
+child-environment stripping and diagnostic redaction. Startup initializes redaction from raw declared
+credential names and captured or mounted values before strict configuration decoding, including
+quoted/escaped forms in early errors. Fetch uses an explicit captured lookup and
+never restores credentials to the process environment. `METRONOME_SKILL_DIR`, `METRONOME_SKILL_REF`,
+`METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY` are reserved against credential/database use.
+
+Dispatcher file/API/CLI settings accept `skill` and `sandboxed` (default false), including explicit
+clearing. A `scripts: sandboxed` skill requires a `sandboxed: true` dispatcher. This flag is an
+**unverified operator statement**, not isolation provided or checked by Metronome. Only workstream
+owners and operators can edit stored bindings; run tokens cannot. `workstream_dispatcher_set`
+retains the resolved immutable skill pin and sandbox flag, and changes fence execution revisions
+without weakening existing pause/revision semantics. Board loop status exposes both settings.
+Until Slice 3 provides delivery, skill-bound dispatchers' plan/execute/release claims fail closed
+before allocating runs, tokens or slots; ordinary unbound claims are unchanged.
+
+After all configured trees hydrate successfully, registry reconciliation emits `skill_registered`,
+`skill_updated` (old/new commit and digest) and `skill_removed` under the resolved instance actor.
+Unchanged restarts emit nothing. Serving without an instance file preserves the persisted registry;
+an explicitly empty registry removes entries. Reconciliation refuses invalid actors before audit writes.
+Registry state replays from events; dispatcher and run pins retain
+historical provenance independently. Run claim replay accepts optional skill pins for retention;
+this slice does not issue skill-bound claims. `run_closed` always stamps `ClosedAt` for all stages.
+
+GC runs under `Engine.mu` after file-driven startup reconciliation and successful explicit
+`Tick`/`TickRequest` calls, including scheduled ticks. Ordinary commands' implicit housekeeping never
+collects blobs. A periodic collection failure leaves the committed tick successful, reports a generic
+result note and a separate internal housekeeping error for operator logging, and retries on the next
+explicit tick. Retain digests from
+the active registry, every stored dispatcher, every open run (`!Closed`) regardless of age or lease,
+closed runs within `skill_retention` of closure, and blobs younger than the window. Retain unknown
+closure/creation times conservatively. Delete only expired unreferenced blobs together with their
+verified tuples, transactionally on SQL stores and under the PostgreSQL writer fence. Registry
+removal alone never overrides these references. GC requires DELETE privileges on both skill tables.
 
 ## 10. Local connector and tool adapters
 

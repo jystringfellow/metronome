@@ -27,6 +27,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/instance"
+	"github.com/jystringfellow/metronome/internal/secretenv"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -213,10 +214,16 @@ func TestDispatchSecretOutputAndArtifacts(t *testing.T) {
 }
 
 func TestDispatchChildReceivesTokenAndRefusesArtifacts(t *testing.T) {
+	const sourceName = "EXAMPLE_SOURCE"
+	const sourceSecret = "example-source-sentinel"
+	t.Setenv(sourceName, sourceSecret)
 	for _, artifact := range []string{"branch", "replies", "none"} {
 		t.Run(artifact, func(t *testing.T) {
 			engine := diagnosticEngine(t, time.Now, true)
 			a, posts := dispatchAppFixture(t, "")
+			a.startup = &serveStartup{snapshot: secretenv.Snapshot{Entries: map[string]secretenv.Entry{
+				sourceName: {Set: true, Value: sourceSecret},
+			}}}
 			a.client = &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: api.LocalHTTP(api.Handler(engine))}
 			a.now = time.Now
 			a.wait = waitDelay
@@ -228,6 +235,7 @@ func TestDispatchChildReceivesTokenAndRefusesArtifacts(t *testing.T) {
 			}
 			options := runOptions{runner: "example", every: time.Minute, githubToken: &instance.GitHubToken{Permissions: map[string]string{"actions": "read"}}, args: []string{"sh", "-ec", `
    test -n "$METRONOME_GITHUB_TOKEN"
+   test -z "${EXAMPLE_SOURCE+x}"
    test -z "${GH_TOKEN-}"
    ! cat "$METRONOME_BRIEF" | grep -F "$METRONOME_GITHUB_TOKEN"
    printf '%s\n' "$METRONOME_GITHUB_TOKEN"

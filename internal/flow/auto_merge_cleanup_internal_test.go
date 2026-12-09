@@ -73,3 +73,30 @@ func TestFinishAutoMergeHoldEndsOncePerCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoMergeStructuralGuardBlocksSiblingTriage(t *testing.T) {
+	for _, mode := range []string{"clean", "standing", "open ask", "closed ask"} {
+		t.Run(mode, func(t *testing.T) {
+			s := NewState()
+			tiers := []int{1}
+			s.Workstreams["default"].OwnMerge.AutoTiers = &tiers
+			it := &Item{ID: "I1", Status: ItemExecuting, PlanConfirmedTier: true, ConfirmedTier: 1, Slices: []string{"I1.1", "I1.2"}}
+			s.Items[it.ID] = it
+			for _, id := range it.Slices {
+				s.Slices[id] = &Slice{ID: id, ItemID: it.ID, Workstream: "default", Status: SliceApproved, PR: &PR{Repo: "acme/app", HeadSHA: "H1", ApprovedSHA: "H1", ApprovedKind: "human", ChecksRecorded: true, ChecksGreen: true}}
+			}
+			sib := s.Slices["I1.2"]
+			switch mode {
+			case "standing":
+				sib.keptApproval = keptApproval{Standing: true, Head: "H1"}
+			case "open ask", "closed ask":
+				sib.TriageAsk = &TriageAsk{FlagID: "F1", Closed: mode == "closed ask"}
+			}
+			d := &decider{s: s}
+			want := mode == "clean" || mode == "closed ask"
+			if got := d.autoMergeStructurallyEligible(s.Slices["I1.1"], it); got != want {
+				t.Fatalf("structural eligibility = %v, want %v", got, want)
+			}
+		})
+	}
+}

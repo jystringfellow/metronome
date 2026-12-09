@@ -13,12 +13,12 @@ import (
 
 func TestHealthUpdateEvery(t *testing.T) {
 	health := NewHealth(nil, nil)
-	loop := Loop{Name: "dispatch", Every: time.Minute, Revision: 42}
+	loop := Loop{Name: "dispatch", Every: time.Minute, Revision: 42, Skill: "review", Sandboxed: true}
 	health.Register([]Loop{loop})
 	version := health.Version()
 	health.UpdateEvery(loop.Name, time.Second)
 	status := health.Snapshot().Loops[0]
-	if status.EverySeconds != 1 || status.Revision != 42 || health.Version() != version+1 {
+	if status.EverySeconds != 1 || status.Revision != 42 || status.Skill != "review" || !status.Sandboxed || health.Version() != version+1 {
 		t.Fatalf("unexpected updated status: %+v", status)
 	}
 	health.UpdateEvery(loop.Name, time.Second)

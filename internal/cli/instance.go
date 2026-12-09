@@ -324,7 +324,7 @@ func (a *app) instanceLoops(cfg instance.Config) []supervise.Loop {
 		}
 		for _, dispatcher := range ws.Dispatch {
 			ref := flow.DispatcherRef{Workstream: ws.Name, Name: dispatcher.Name, Origin: "config"}
-			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage}, dispatcher.Schedule, dispatcherRound(ref, dispatcher, nil))
+			add(supervise.Loop{Name: "dispatch " + ws.Name + "/" + dispatcher.Name, Kind: "dispatch", Workstream: ws.Name, Target: dispatcher.Name, Stage: dispatcher.Stage, Skill: dispatcher.Skill, Sandboxed: dispatcher.Sandboxed}, dispatcher.Schedule, dispatcherRound(ref, dispatcher, nil))
 		}
 		for _, pub := range ws.Publish {
 			notice := &publishNotice{}

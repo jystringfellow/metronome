@@ -299,6 +299,7 @@ func renameFieldClassification() map[string]string {
 	classes := map[string]string{}
 	for class, fields := range map[string]string{
 		"traverse": `
+			Slice.TriageAsk{struct} Slice.withdrawnApproval{struct}
  AutoMergeAttempt.AutoMergeStart{struct} AutoMergeAttempt.Record{struct}
  AutoMergeRecord.Approvals[]{struct} AutoMergeRecord.Policy{struct} Slice.LastAutoMergeAttempt{struct}
 			ReviewScope.RunWindows[]{struct} Slice.RunWindows[]{struct} Slice.RunnerNotes[]{struct} SliceHistory.RunnerNotes[]{struct}
@@ -338,7 +339,7 @@ func renameFieldClassification() map[string]string {
 			State.defaults{struct} State.lastEvent{struct} State.liveRules{key}{struct}
 			State.personSettings{value}{struct} State.prRegistry{value}{struct} State.rulePending{value}{struct}
 			State.rules{value}{struct} State.seen{value}{struct} State.slackAskOwners{value}[]{struct}
-			State.slackDigests{value}{struct} StoredDispatcher.Pending{struct} PendingDispatcherUpdate.Spec{struct} Flag.UnconfirmedRemote{struct} UnconfirmedRemoteHold.Dispatcher{struct} StoredDispatcher.DispatcherSpec{struct} StoredSource.SourceSpec{struct}
+			State.slackDigests{value}{struct} StoredDispatcher.Pending{struct} PendingDispatcherUpdate.Spec{struct} PendingDispatcherUpdate.SkillPin{struct} Flag.UnconfirmedRemote{struct} UnconfirmedRemoteHold.Dispatcher{struct} StoredDispatcher.DispatcherSpec{struct} StoredSource.SourceSpec{struct}
 			Workstream.Dispatchers{value}{struct} Workstream.OwnLimits{struct} Workstream.OwnMerge{struct}
 			Workstream.OwnPlanGate{struct} Workstream.OwnRelease{struct} Workstream.OwnReview{struct}
 			Workstream.Sources{value}{struct} Workstream.defaults{struct} Workstream.stored{struct}
@@ -350,6 +351,7 @@ func renameFieldClassification() map[string]string {
 		`,
 
 		"identity": `
+			TriageAsk.Repo
  AutoMergeStart.Repo
 			AutoMergeHold.Repo AutoMergeVeto.Repo
 			AdoptedPR.Repo CommandTracking.Repo DroppedPRObservation.Repo HistoryPR.Repo
@@ -376,6 +378,7 @@ func renameFieldClassification() map[string]string {
 			SourceSpec.Params{value}
 		`,
 		"immutable-or-opaque": `
+ DispatcherSettings.Skill Run.SkillPin{struct} SkillPin.Commit SkillPin.Digest SkillPin.Name SkillPin.Path SkillPin.Repo SkillPin.Scripts SkillPin.SourceURL State.Skills{key} State.Skills{value}{struct} StoredDispatcher.SkillPin{struct}
 			DispatchTokenFingerprint.SHA256 Run.DispatchTokenFingerprints[]{struct}
 			Event.Actor Event.Data{bytes} Event.ID Event.Type
 			EventAuth.Issuer EventAuth.Request EventAuth.RunToken EventAuth.Subject
@@ -403,6 +406,7 @@ func renameFieldClassification() map[string]string {
 			slackAskOwner.postedTitle slackAskOwner.fallbackTitle
 		`,
 		"metadata": `
+			Slice.KeptApprovalHead TriageAsk.CommentIDs[] TriageAsk.FlagID TriageAsk.HeadSHA TriageAsk.LatestCommentID
  AutoMergeAttempt.Outcome AutoMergeHold.AttemptID AutoMergeRecord.ApprovedBy AutoMergeRecord.ApprovedKind
  AutoMergeStart.AttemptID AutoMergeStart.HeadSHA AutoMergeStart.HoldID AutoMergeStart.Method AutoMergeStart.SliceID
 			Run.GitHubLogin RunWindow.Login RunWindow.RunID

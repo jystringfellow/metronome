@@ -12,6 +12,8 @@ import (
 )
 
 type Dispatcher struct {
+	Skill        string       `json:"skill,omitempty"`
+	Sandboxed    bool         `json:"sandboxed"`
 	GitHubToken  *GitHubToken `json:"github_token,omitempty"`
 	LinkTemplate string       `json:"link_template,omitempty"`
 	GitHubLogin  *string      `json:"-"`
@@ -41,7 +43,7 @@ func NewDispatcher(spec flow.DispatcherSpec, cmd RegisteredCommand) Dispatcher {
 		GitHubToken: cmd.GitHubToken, Schedule: Schedule{Every: spec.Every, Actor: cmd.Actor}, Name: spec.Name, Command: cmd.Command,
 		Runner: spec.Runner, Stage: spec.Stage, Assigned: spec.Assigned, Concurrency: spec.Concurrency,
 		Idle: spec.Idle, MaxIdle: spec.MaxIdle, MaxFailures: spec.MaxFailures, Remote: spec.Remote,
-		LinkTemplate: spec.LinkTemplate, Poll: spec.Poll, OpenPR: spec.OpenPR, PRBase: spec.PRBase, Draft: spec.Draft,
+		Skill: spec.Skill, Sandboxed: spec.Sandboxed, LinkTemplate: spec.LinkTemplate, Poll: spec.Poll, OpenPR: spec.OpenPR, PRBase: spec.PRBase, Draft: spec.Draft,
 	}
 }
 func (dispatcher *Dispatcher) UnmarshalJSON(data []byte) error {
@@ -86,7 +88,7 @@ func (dispatcher Dispatcher) check(issues *validation.Issues) {
 		}
 	}
 	settings := flow.DispatcherSettings{
-		Runner: dispatcher.Runner, Stage: dispatcher.Stage, Assigned: dispatcher.Assigned, Concurrency: dispatcher.Concurrency,
+		Skill: dispatcher.Skill, Sandboxed: dispatcher.Sandboxed, Runner: dispatcher.Runner, Stage: dispatcher.Stage, Assigned: dispatcher.Assigned, Concurrency: dispatcher.Concurrency,
 		Idle: dispatcher.Idle, MaxIdle: dispatcher.MaxIdle, MaxFailures: dispatcher.MaxFailures, Remote: dispatcher.Remote,
 		LinkTemplate: dispatcher.LinkTemplate, Poll: dispatcher.Poll, OpenPR: dispatcher.OpenPR, PRBase: dispatcher.PRBase, Draft: dispatcher.Draft,
 	}

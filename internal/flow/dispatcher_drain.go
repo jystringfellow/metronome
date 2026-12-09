@@ -67,7 +67,7 @@ func (e *Engine) promoteDispatchers(ctx context.Context) error {
 					d = e.newDecider(e.clock(), "metronome", "")
 					d.promotingDispatcher = true
 				}
-				d.emit(EvDispatcherSet, dispatcherSet{Workstream: wsName, DispatcherSpec: old.Pending.Spec})
+				d.emit(EvDispatcherSet, dispatcherSet{SkillPin: old.Pending.SkillPin, Workstream: wsName, DispatcherSpec: old.Pending.Spec})
 			}
 		}
 	}

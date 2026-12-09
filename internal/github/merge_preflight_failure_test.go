@@ -138,6 +138,7 @@ func TestMergeEffectsBoardReadFailure(t *testing.T) {
 				})
 				merges := &preflightMerges{t: t, kind: kind, scope: snap.RerunScope}
 				poller.Merges, poller.Now = merges, func() time.Time { return now }
+				poller.Reviews = &cacheReviews{activity: Activity{Viewer: "viewer", HeadSHA: snap.HeadSHA}}
 				poller.mergeEffects(t.Context(), sl, snap, flow.DefaultMergeSettings(), res)
 				wantCalls, wantPosts := 0, 1
 				if mode == "http" || mode == "transport" || mode == "decode" {
@@ -283,6 +284,7 @@ func TestMergeEffectsReworkAfterIntent(t *testing.T) {
 					return rec.Result(), nil
 				})
 				poller.Merges, poller.Now = merges, func() time.Time { return now }
+				poller.Reviews = &cacheReviews{activity: Activity{Viewer: "viewer", HeadSHA: snap.HeadSHA}}
 				poller.mergeEffects(t.Context(), sl, snap, flow.DefaultMergeSettings(), res)
 				wantPosts := []string{intent}
 				wantRework := mode == "working" || mode == "http" || mode == "transport" || mode == "decode"

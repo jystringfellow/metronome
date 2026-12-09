@@ -650,3 +650,21 @@ func TestConflictReworkEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestWithdrawnApprovalDoesNotResurrectSupersededChangeRequest(t *testing.T) {
+	sl := inReview("abc")
+	sl.PR.ApprovalWithdrawnAt = t0.Add(3 * time.Minute)
+	snap := &Snapshot{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: "abc", State: PROpen, HeadChecks: ChecksSuccess, Reviews: []Review{
+		{ID: "old-change-request", Author: "rev", State: ReviewChangesRequested, CommitSHA: "abc", SubmittedAt: t0},
+		{ID: "withdrawn-approval", Author: "rev", State: ReviewApproved, CommitSHA: "abc", SubmittedAt: t0.Add(2 * time.Minute)},
+	}}
+	actions, notes := reconcileInPhase(sl, snap, flow.DefaultMergeSettings(), flow.DefaultReviewSettings(), false, phaseVerdicts)
+	if len(actions) != 0 {
+		t.Fatal("superseded verdict resurfaced", actions, notes)
+	}
+	snap.Reviews = append(snap.Reviews, Review{ID: "fresh-approval", Author: "rev", State: ReviewApproved, CommitSHA: "abc", SubmittedAt: t0.Add(4 * time.Minute)})
+	actions, notes = reconcileInPhase(sl, snap, flow.DefaultMergeSettings(), flow.DefaultReviewSettings(), false, phaseVerdicts)
+	if len(actions) != 1 || actions[0].Event != "approved" {
+		t.Fatal(actions, notes)
+	}
+}

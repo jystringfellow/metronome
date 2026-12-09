@@ -1971,3 +1971,20 @@ func TestErrorsExitNonZeroWithTheirCode(t *testing.T) {
 		t.Fatalf("next without a runner exited %d:\n%s", code, out)
 	}
 }
+
+func TestTriageInTextAndServedBrief(t *testing.T) {
+	e := newBriefEnv(t)
+	e.submittedBrief()
+	e.ok("github", "github", "checks", "--slice", "I1.1", "--head", "abc123", "--success")
+	e.ok("github", "github", "ready-for-review", "--slice", "I1.1")
+	e.ok("github", "github", "approved", "--slice", "I1.1", "--head", "abc123", "--by", "rev")
+	client := api.Client{BaseURL: e.serverURL(), Actor: "github", HTTP: e.http}
+	req := api.GitHubRequest{SliceID: "I1.1", Repo: "acme/app", Number: 7, HeadSHA: "abc123", Trigger: "triage", Comments: []flow.ReviewComment{{ID: "C1", Kind: "conversation", Author: "rev", Text: "Why is this safe?"}}}
+	if err := client.Post(t.Context(), "/v1/github/review-rework", "", req, nil); err != nil {
+		t.Fatal(err)
+	}
+	history := e.resumedBrief("triage", "resume:    review comments need a reasoned reply or a fix\n", "rework:    review comments need a reasoned reply or a fix\n", "Why is this safe?")
+	if history["review_trigger"] != "triage" || history["rework_reason"] != flow.ResumeReviewTriage || history["review_comments_notice"] != api.TriageCommentsNotice {
+		t.Fatal(history)
+	}
+}

@@ -70,6 +70,8 @@ type SourcePatch struct {
 }
 
 type DispatcherSettings struct {
+	Skill        string `json:"skill,omitempty"`
+	Sandboxed    bool   `json:"sandboxed"`
 	LinkTemplate string `json:"link_template,omitempty"`
 	Runner       string `json:"runner"`
 	Stage        string `json:"stage"`
@@ -135,6 +137,8 @@ func DefaultDispatcherSpec() DispatcherSpec {
 }
 
 type DispatcherPatch struct {
+	Skill        *string `json:"skill,omitempty"`
+	Sandboxed    *bool   `json:"sandboxed,omitempty"`
 	LinkTemplate *string `json:"link_template,omitempty"`
 	SourcePatch
 	Runner      *string `json:"runner,omitempty"`
@@ -164,6 +168,8 @@ func (p SourcePatch) apply(s *SourceSpec) {
 }
 
 func (p DispatcherPatch) Apply(d *DispatcherSpec) {
+	assign(&d.Skill, p.Skill)
+	assign(&d.Sandboxed, p.Sandboxed)
 	p.SourcePatch.apply(&d.SourceSpec)
 	assign(&d.LinkTemplate, p.LinkTemplate)
 	assign(&d.Runner, p.Runner)
@@ -190,6 +196,7 @@ type StoredSource struct {
 }
 
 type StoredDispatcher struct {
+	SkillPin SkillPin `json:"skill_pin,omitzero"`
 	DispatcherSpec
 	Revision       int64                    `json:"revision"`
 	ConfigRevision int64                    `json:"config_revision"`
@@ -197,6 +204,7 @@ type StoredDispatcher struct {
 }
 
 type PendingDispatcherUpdate struct {
+	SkillPin     SkillPin       `json:"skill_pin,omitzero"`
 	Spec         DispatcherSpec `json:"spec"`
 	AffectedRuns []string       `json:"affected_runs"`
 }
@@ -244,6 +252,7 @@ func intakeTargetFromLegacy(target string) string {
 }
 
 type dispatcherSet struct {
+	SkillPin   SkillPin                 `json:"skill_pin,omitzero"`
 	Pending    *PendingDispatcherUpdate `json:"pending,omitempty"`
 	Change     *DispatcherChange        `json:"change,omitempty"`
 	Workstream string                   `json:"workstream"`
@@ -356,7 +365,7 @@ func (s *State) applyManagement(ev Event) error {
 		}
 		revision := ev.Seq
 		configRevision := ev.Seq
-		if prev := ws.Dispatchers[p.Name]; ev.Type == EvDispatcherSet && prev != nil && sameDispatcherScheduling(prev.DispatcherSpec, p.DispatcherSpec) {
+		if prev := ws.Dispatchers[p.Name]; ev.Type == EvDispatcherSet && prev != nil && prev.SkillPin == p.SkillPin && sameDispatcherScheduling(prev.DispatcherSpec, p.DispatcherSpec) {
 			revision, configRevision = prev.Revision, prev.ConfigRevision
 		}
 		if ev.Type == EvDispatcherTuned {
@@ -365,7 +374,7 @@ func (s *State) applyManagement(ev Event) error {
 			}
 			revision = ws.Dispatchers[p.Name].Revision
 		}
-		ws.Dispatchers[p.Name] = &StoredDispatcher{DispatcherSpec: p.DispatcherSpec, Revision: revision, ConfigRevision: configRevision, Pending: p.Pending}
+		ws.Dispatchers[p.Name] = &StoredDispatcher{SkillPin: p.SkillPin, DispatcherSpec: p.DispatcherSpec, Revision: revision, ConfigRevision: configRevision, Pending: p.Pending}
 	case EvDispatcherUpdatePending:
 		var p dispatcherUpdatePending
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
@@ -642,10 +651,21 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 	if err := d.validateLoop(ws, "dispatch", &spec.SourceSpec); err != nil {
 		return err
 	}
+	pin := SkillPin{}
+	if spec.Skill != "" {
+		if d.cfg.Skills == nil {
+			return fail(CodeInvalid, "unknown skill")
+		}
+		var err error
+		pin, err = d.cfg.Skills.ResolveSkill(spec.Skill, spec.Sandboxed)
+		if err != nil {
+			return fail(CodeInvalid, "%s", err)
+		}
+	}
 	change := &DispatcherChange{Workstream: ws, Name: spec.Name, Outcome: "applied", AffectedRuns: []string{}, PendingRuns: []string{}}
 	d.dispatcherChange = change
 	if old == nil {
-		d.emit(EvDispatcherSet, dispatcherSet{Workstream: ws, DispatcherSpec: spec, Change: change})
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
 		return nil
 	}
 	openRuns := []string{}
@@ -656,10 +676,12 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		}
 	}
 	desired := old.DispatcherSpec
+	desiredPin := old.SkillPin
 	if old.Pending != nil {
 		desired = old.Pending.Spec
+		desiredPin = old.Pending.SkillPin
 	}
-	if sameDispatcher(desired, spec) {
+	if desiredPin == pin && sameDispatcher(desired, spec) {
 		change.Outcome = "unchanged"
 		if old.Pending != nil {
 			change.Outcome = "pending"
@@ -672,12 +694,12 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		}
 		return nil
 	}
-	if sameDispatcherScheduling(desired, spec) {
+	if desiredPin == pin && sameDispatcherScheduling(desired, spec) {
 		active := old.DispatcherSpec
 		active.LinkTemplate = spec.LinkTemplate
 		var pending *PendingDispatcherUpdate
 		if old.Pending != nil {
-			pending = &PendingDispatcherUpdate{Spec: spec, AffectedRuns: slices.Clone(old.Pending.AffectedRuns)}
+			pending = &PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(old.Pending.AffectedRuns)}
 			change.Outcome = "pending"
 			change.AffectedRuns = slices.Clone(pending.AffectedRuns)
 			for _, id := range pending.AffectedRuns {
@@ -688,14 +710,14 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		} else {
 			change.Outcome = "applied_in_place"
 		}
-		d.emit(EvDispatcherSet, dispatcherSet{Workstream: ws, DispatcherSpec: active, Pending: pending, Change: change})
-	} else if sameDispatcherExecution(old.DispatcherSpec, spec) {
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: old.SkillPin, Workstream: ws, DispatcherSpec: active, Pending: pending, Change: change})
+	} else if old.SkillPin == pin && sameDispatcherExecution(old.DispatcherSpec, spec) {
 		change.Outcome = "applied_in_place"
 		change.AffectedRuns = openRuns
 		if old.Pending != nil {
 			change.AffectedRuns = slices.Clone(old.Pending.AffectedRuns)
 		}
-		d.emit(EvDispatcherTuned, dispatcherSet{Workstream: ws, DispatcherSpec: spec, Change: change})
+		d.emit(EvDispatcherTuned, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
 	} else if old.Remote && len(openRuns) != 0 {
 		change.AffectedRuns = openRuns
 		change.Outcome = "pending"
@@ -709,10 +731,10 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 				change.PendingRuns = append(change.PendingRuns, id)
 			}
 		}
-		d.emit(EvDispatcherUpdatePending, dispatcherUpdatePending{Change: change, Workstream: ws, Name: spec.Name, PendingDispatcherUpdate: PendingDispatcherUpdate{Spec: spec, AffectedRuns: slices.Clone(change.AffectedRuns)}})
+		d.emit(EvDispatcherUpdatePending, dispatcherUpdatePending{Change: change, Workstream: ws, Name: spec.Name, PendingDispatcherUpdate: PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(change.AffectedRuns)}})
 	} else {
 		change.AffectedRuns = openRuns
-		d.emit(EvDispatcherSet, dispatcherSet{Workstream: ws, DispatcherSpec: spec, Change: change})
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
 		d.releaseDispatcherRuns(ws, spec.Name, old.Revision, "dispatcher definition changed")
 	}
 	return nil

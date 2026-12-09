@@ -178,31 +178,34 @@ type SliceSpec struct {
 }
 
 type PR struct {
-	Approvals      []string  `json:"approvals,omitempty"`
-	ReviewDecision string    `json:"review_decision,omitempty"`
-	MergeCommit    string    `json:"merge_commit,omitempty"`
-	MergedAt       time.Time `json:"merged_at,omitzero"`
-	HeadSeenAt     time.Time `json:"head_seen_at,omitzero"`
-	ReadySince     time.Time `json:"ready_since,omitzero"`
-	FirstSeenAt    time.Time `json:"first_seen_at,omitzero"`
-	CommandsFrom   time.Time `json:"commands_from,omitzero"`
-	Repo           string    `json:"repo"`
-	Number         int       `json:"number"`
-	HeadSHA        string    `json:"head_sha"`
-	ApprovedSHA    string    `json:"approved_sha,omitempty"`
-	approvedAt     time.Time
-	inReviewSHA    string
-	inReviewAt     time.Time
-	ApprovedKind   string `json:"approved_kind,omitempty"`
-	ApprovedBy     string `json:"approved_by,omitempty"`
-	ChecksGreen    bool   `json:"checks_green"`
-	ChecksRecorded bool   `json:"checks_recorded"`
+	Approvals           []string  `json:"approvals,omitempty"`
+	ReviewDecision      string    `json:"review_decision,omitempty"`
+	ApprovalWithdrawnAt time.Time `json:"approval_withdrawn_at,omitzero"`
+	MergeCommit         string    `json:"merge_commit,omitempty"`
+	MergedAt            time.Time `json:"merged_at,omitzero"`
+	HeadSeenAt          time.Time `json:"head_seen_at,omitzero"`
+	ReadySince          time.Time `json:"ready_since,omitzero"`
+	FirstSeenAt         time.Time `json:"first_seen_at,omitzero"`
+	CommandsFrom        time.Time `json:"commands_from,omitzero"`
+	Repo                string    `json:"repo"`
+	Number              int       `json:"number"`
+	HeadSHA             string    `json:"head_sha"`
+	ApprovedSHA         string    `json:"approved_sha,omitempty"`
+	ApprovedAt          time.Time `json:"approved_at,omitzero"`
+	TriageSince         time.Time `json:"triage_since,omitzero"`
+	inReviewSHA         string
+	inReviewAt          time.Time
+	ApprovedKind        string `json:"approved_kind,omitempty"`
+	ApprovedBy          string `json:"approved_by,omitempty"`
+	ChecksGreen         bool   `json:"checks_green"`
+	ChecksRecorded      bool   `json:"checks_recorded"`
 }
 
 type keptApproval struct {
-	Kind string
-	Head string
-	By   string
+	Standing bool
+	Kind     string
+	Head     string
+	By       string
 }
 
 type RunWindow struct {
@@ -214,6 +217,8 @@ type RunWindow struct {
 }
 
 type Slice struct {
+	KeptApprovalHead     string                `json:"kept_approval_head,omitempty"`
+	TriageAsk            *TriageAsk            `json:"triage_ask,omitempty"`
 	RunWindows           []RunWindow           `json:"run_windows,omitempty"`
 	RunnerNotes          []ReviewComment       `json:"runner_notes,omitempty"`
 	LastAutoMergeAttempt *AutoMergeAttempt     `json:"last_auto_merge_attempt,omitempty"`
@@ -303,10 +308,11 @@ type Slice struct {
 	ReviewOverflowOmitted int             `json:"-"`
 	ReviewOverflowPR      *HistoryPR      `json:"-"`
 
-	holdSavedReview bool
-	keptApproval    keptApproval
-	planGen         int
-	createdSeq      int64
+	holdSavedReview   bool
+	keptApproval      keptApproval
+	withdrawnApproval keptApproval
+	planGen           int
+	createdSeq        int64
 }
 
 func (sl *Slice) clearKeptApproval() {
@@ -345,6 +351,7 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
+	SkillPin                  *SkillPin                  `json:"skill_pin,omitempty"`
 	DispatchTokensTracked     bool                       `json:"-"`
 	DispatchTokenFingerprints []DispatchTokenFingerprint `json:"-"`
 	RemoteURL                 string                     `json:"remote_url,omitempty"`
@@ -469,6 +476,7 @@ func (f *Flag) answerTimedOut(now time.Time) bool {
 }
 
 type State struct {
+	Skills      map[string]SkillPin `json:"skills,omitempty"`
 	repoRenames map[string]string
 	repoTargets map[string]string
 	defaults    *settingDefaults
@@ -612,7 +620,7 @@ func (s *State) sliceHistory(sl *Slice, recorded *ReviewSettings) SliceHistory {
 	}
 	var flags []*Flag
 	for _, flag := range s.Flags {
-		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskAutoMergeHold && flag.Ask != AskMerge && flag.Ask != AskReview && flag.Ask != AskReply {
+		if flag.resolution != flagClosedWithoutAnswer && !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskAutoMergeHold && flag.Ask != AskMerge && flag.Ask != AskReview && flag.Ask != AskReply {
 			flags = append(flags, flag)
 		}
 	}

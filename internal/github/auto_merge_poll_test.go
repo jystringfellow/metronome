@@ -843,8 +843,8 @@ func TestPollApprovedUntrustedChangesAvoidRepeatedActivity(t *testing.T) {
 				t.Fatal("untrusted verdict changed approval", slice(t, eng), writes)
 			}
 			if mode == "bot" || mode == "read only" {
-				if reviews.activityCalls != 1 {
-					t.Fatal("repeated activity reads", reviews.activityCalls)
+				if reviews.activityCalls != 3 {
+					t.Fatal("approved feedback must be re-read", reviews.activityCalls)
 				}
 			} else if reviews.activityCalls != 3 {
 				t.Fatal("unknown evidence must retry", reviews.activityCalls)
@@ -855,7 +855,7 @@ func TestPollApprovedUntrustedChangesAvoidRepeatedActivity(t *testing.T) {
 				if _, err := poller.Once(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				if reviews.activityCalls != 2 || slice(t, eng).Status != flow.SliceApproved {
+				if reviews.activityCalls != 4 || slice(t, eng).Status != flow.SliceApproved {
 					t.Fatal("new verdict must be read again", reviews.activityCalls)
 				}
 			}

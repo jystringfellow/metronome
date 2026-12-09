@@ -154,6 +154,14 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	if sl.keptApproval.Standing {
+		sl.KeptApprovalHead = sl.keptApproval.Head
+	}
+	if sl.TriageAsk != nil {
+		ask := *sl.TriageAsk
+		ask.CommentIDs = slices.Clone(ask.CommentIDs)
+		sl.TriageAsk = &ask
+	}
 	if sl.LastAutoMergeAttempt != nil {
 		a := *sl.LastAutoMergeAttempt
 		a.Record.Policy = a.Record.Policy.clone()

@@ -270,14 +270,22 @@ func (p Poller) liveMergeSnapshot(ctx context.Context, sibling flow.Slice) (*Sna
 func (p Poller) liveMergeReviewReadiness(ctx context.Context, sibling flow.Slice, item flow.Item, policy flow.MergeSettings, review flow.ReviewSettings, fresh *Snapshot) error {
 	pr := sibling.PR
 	read := ReadReviewActivity(ctx, p.Reviews, fresh)
-	settled, err := ReviewSettled(review, sibling, item.Owner, fresh, read, func(login string) (bool, error) { return p.Reviews.CanWrite(ctx, pr.Repo, login) })
+	permission := func(login string) (bool, error) { return p.Reviews.CanWrite(ctx, pr.Repo, login) }
+	settled, err := ReviewSettled(review, sibling, item.Owner, fresh, read, permission)
 	if err != nil {
 		return err
 	}
-	if settled.Readiness == ReadinessUnknown {
+	feedback, err := assessFeedback(sibling, review, item.Owner, fresh, read, p.now(), permission)
+	if err != nil {
+		return err
+	}
+	if settled.Readiness == ReadinessNotReady || feedback.pending() || feedback.Command != nil || sibling.KeptApprovalHead != "" || (sibling.TriageAsk != nil && !sibling.TriageAsk.Closed) {
+		return errAutoMergeUnready
+	}
+	if settled.Readiness == ReadinessUnknown || !feedback.Known {
 		return ErrIncompleteActivity
 	}
-	if settled.Readiness != ReadinessReady || (fresh.ReviewDecision != "" && fresh.ReviewDecision != "APPROVED") {
+	if fresh.ReviewDecision != "" && fresh.ReviewDecision != "APPROVED" {
 		return errAutoMergeUnready
 	}
 	var verdicts []Review

@@ -133,7 +133,7 @@ Workstreams:
   source adopt WORKSTREAM NAME [--dry-run] [--json] REF...
   dispatcher add|set WORKSTREAM NAME [--command REG] [--runner ID] [--link-template URL] [--param KEY=VALUE ... | --no-params]
              [--stage execute|plan|release] [--assigned] [--concurrency N] [--idle D] [--max-idle D] [--max-failures N]
-             [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft]
+             [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft] [--skill NAME] [--sandboxed]
   dispatcher set accepts --json for the outcome and affected/pending run IDs.
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
   dispatcher pause|resume|status WORKSTREAM NAME [--json]
@@ -790,6 +790,7 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	defer finishStartup()
 	engineConfig := flow.DefaultConfig()
+	engineConfig.Skills, engineConfig.SkillRetention = cfg, cfg.Retention()
 	engineConfig.Forks = cfg.Forks
 	engineConfig.WorkstreamDefaults = defaults
 	engineConfig.WorkstreamCreation = cfg.WorkstreamCreation
@@ -839,9 +840,28 @@ func (a *app) serve(parent context.Context) (result error) {
 	if a.reviews != nil {
 		engineConfig.ApprovalVerifier = a.liveReviews(cfg)
 	}
+	if limits, ok := st.(interface{ SetSkillLimits(store.SkillLimits) error }); ok {
+		if err := limits.SetSkillLimits(cfg.SkillLimits()); err != nil {
+			return err
+		}
+	}
+	var skillPins map[string]flow.SkillPin
+	if storage, ok := st.(store.SkillStorage); ok {
+		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv)
+		if err != nil {
+			return fmt.Errorf("config %s: %w", *configPath, err)
+		}
+	} else if len(cfg.Skills) > 0 {
+		return fmt.Errorf("skills: store does not support skills")
+	}
 	eng, err := flow.NewEngine(ctx, engineConfig, st, nil)
 	if err != nil {
 		return err
+	}
+	if *configPath != "" {
+		if _, err := eng.ReconcileSkills(flow.WithInstanceConfig(ctx), cfg.Actor, skillPins); err != nil {
+			return fmt.Errorf("skills: %w", err)
+		}
 	}
 	if *configPath != "" {
 		loops = serveInstanceLoops(a, cfg)
@@ -910,8 +930,11 @@ func (a *app) serve(parent context.Context) (result error) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if _, err := eng.Tick(ctx); err != nil {
+				result, err := eng.Tick(ctx)
+				if err != nil {
 					fmt.Fprintf(a.errOut, "tick: %v\n", err)
+				} else if result.HousekeepingError != nil {
+					fmt.Fprintf(a.errOut, "skill blob GC: %s\n", a.redact(result.HousekeepingError.Error()))
 				}
 			}
 		}
@@ -1816,6 +1839,8 @@ func describeHistory(h briefHistory, reason string) string {
 		return "checks failed after approval on " + h.FailedHead + "; the approval was withdrawn: fix the failure and push"
 	case flow.ResumeReviewCommand:
 		return "review command from " + h.ReworkBy
+	case flow.ResumeReviewTriage:
+		return "review comments need a reasoned reply or a fix"
 	case flow.ResumeReviewComments:
 		return "new review comments after a quiet period"
 	case flow.ResumeChangesRequested:

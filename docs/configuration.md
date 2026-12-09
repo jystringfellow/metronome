@@ -72,6 +72,76 @@ signal drain. See [operations](operations.md) for shutdown budgets and rollout p
 }
 ```
 
+## Pinned skill registry
+
+Declare sources and immutable skill pins in the instance file:
+
+```json
+{
+  "skill_sources": [
+    {"repo": "acme/skills", "path_prefix": "skills", "token_env": "EXAMPLE_SOURCE"}
+  ],
+  "skills": [
+    {"name": "review", "kind": "skill", "repo": "acme/skills", "path": "skills/review",
+     "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "scripts": "none"}
+  ],
+  "skill_max_bytes": 26214400,
+  "skill_retention": "720h"
+}
+```
+
+Use the actual full 40-hex commit and canonical SHA-256 tree digest; the example pins are placeholders.
+`skill_sources` allowlists exact `owner/repo` values. An optional `path_prefix` restricts entries to
+that relative subtree, including the subtree itself, at path-component boundaries. An omitted prefix
+allows the repository root. Paths must be safe relative Git tree paths: no leading slash, parent or
+dot components, backslashes or ambiguous names; empty or `.` selects the root. Names must be unique.
+`kind` defaults to `skill`; `scripts` defaults to `none` and also accepts `sandboxed`.
+
+A source's optional `url` defaults to `https://github.com/<owner>/<repo>.git`. HTTPS and credential-free
+HTTP or local `file:///absolute/path` sources are supported. URLs cannot contain credentials, query
+strings or fragments. `token_env` names the server's read credential and requires HTTPS, even when
+unset. Startup captures these values through the secret handoff, strips their variables from child
+environments and redacts diagnostics, including quoted or escaped credential values in early
+configuration decode errors. `--secret-file` treats them as private credentials;
+`--secret-files-only` refuses direct values. They cannot double as `--db-env`.
+`METRONOME_SKILL_DIR`, `METRONOME_SKILL_REF`, `METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY`
+are reserved runtime names and cannot be database or source credential names.
+
+`skill_max_bytes` defaults to 25 MiB (26,214,400 compressed bytes); it must be positive. Expanded
+payload is capped at four times that limit, with at most 10,000 entries. `skill_retention` defaults
+to `720h` (30 days) and must be a positive duration. Nothing is truncated to fit.
+
+`config check` and pre-database load validation are strictly offline: they check the registry,
+source allowlist, paths, full commits, digest syntax and dispatcher bindings, without opening a
+database, inspecting Git trees, running commands or contacting providers. Config check also requires
+nonblank values for source `token_env` references. Content checks happen during **serve startup
+hydration before active readiness**, not during config check. The server fetches new or unverified
+pins from Git, verifies their digest and stores their archive. It skips Git only for a previously
+verified exact `(source URL, path, commit, digest)` tuple whose stored blob still verifies. A blob
+with a matching digest alone is insufficient. Both fresh and cached trees are refused at
+`skills.0.scripts` (using the entry's zero-based index) if script-bearing content is declared `none`.
+Hydration failure stops startup before traffic or loops start; Git availability is therefore a
+startup dependency for new pins. Standby readiness retains its documented standby/takeover semantics.
+
+File dispatchers and stored dispatchers accept `skill` (a registry name) and `sandboxed` (default
+`false`). A skill declared `scripts: sandboxed` requires `sandboxed: true`, regardless of whether its
+current content contains scripts. **`sandboxed: true` is an unverified operator statement** that the
+runner is isolated; Metronome does not provision or verify a sandbox. Stored changes require a
+workstream owner or instance operator; run tokens cannot change either setting. CLI examples are
+`dispatcher set default build --skill review --sandboxed` and
+`dispatcher set default build --skill= --sandboxed=false` to clear a binding. Dispatcher audit events
+retain the resolved pin and sandbox flag; board loop status includes `skill` and `sandboxed`.
+Changing skill, sandboxed or the resolved pin is an execution change: remote dispatchers with open
+runs drain through a pending update, retaining the active pin until promotion. Pending records its
+validated desired pin, and promotion uses it even if the registry changes. Both pins remain retained
+by skill collection during the drain. Scheduling-only tuning preserves the active pin and revision.
+
+**Interim warning:** binding any skill to a dispatcher stops its claims until runner delivery lands
+in Slice 3. Plan, execute and release claims all fail closed before a run or token is allocated.
+Unbound dispatchers continue claiming normally.
+
 ## Check an instance before startup
 
 Run `metronome config check FILE` to run the pre-database checks without opening a store, starting
@@ -88,7 +158,7 @@ overrides listed for `serve` in `metronome help`. Use the global `--as WHO` befo
 
 Failures go to stderr. Decoding stops at the first issue; after a successful decode the command
 reports independent errors together, with dotted field paths and zero-based list indices. The
-check requires nonblank values for every referenced connector `token_envs` or `token_env` (stricter
+check requires nonblank values for every referenced connector `token_envs` or `token_env` and skill source `token_env` (stricter
 than `serve`), the Slack bot token when Slack is configured, declared secret mounts and explicit
 `--db-env`. The Slack app token is optional. When any of the four `METRONOME_GITHUB_APP_*` trigger
 settings activates the App, the check requires an App ID and exactly one valid local key source;
@@ -376,7 +446,7 @@ for chart checks and image upgrades.
   and `/v1/board`, so when `anonymous_reads` is enabled, group names and memberships are visible to
   unauthenticated readers alongside workstream names.
 - `review`: optional partial settings for reviews and rework. `changes_requested` defaults to true, `fix_command`
-  to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables; whole seconds up to seven
+  to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables automatic triage; whole seconds up to seven
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
   private/internal repositories and writers on public repositories. `trusted_bots` is an array of logins,
   empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
@@ -391,12 +461,12 @@ for chart checks and image upgrades.
   replies under the review admission rules. The setting applies in both delivery modes and never holds
   terminal notices. Set it with `workstream set NAME --ready-requires VALUE` or restore inheritance with
   `workstream set NAME --inherit review.ready_requires`.
-  `hold_ask_after` is a string duration (`"30m"` by default; whole seconds up to seven days) before a
-  complete unanswered-thread hold may open a `reply` ask to the item owner. A per-workstream `"0"`
+  `hold_ask_after` is the legacy delayed reply-ask duration (`"30m"` by default; whole seconds up to
+  seven days). Held-thread triage below supersedes that poller path. A per-workstream `"0"`
   explicitly disables it even when `workstream_defaults` enables it. Use `workstream set NAME
   --hold-ask-after 0` to disable it or `workstream set NAME --inherit review.hold_ask_after` to restore
   inheritance. Disabling closes any open reply asks; it does not change review admission or open asks
-  for fallback approvers. See [review comments](runners.md#review-comments).
+  for triage or fallback approvers. See [review comments](runners.md#review-comments).
   `fallback_approvers` lists Metronome identities for review-ready notices on items with no owner. It
   defaults to empty, preserves case and suffixes, rejects surrounding whitespace, and sorts and deduplicates
   exact identities. Each fallback approver gets a separate ask when an ownerless item's PR is ready for human review.
@@ -408,6 +478,30 @@ for chart checks and image upgrades.
   no controls except newline, no Unicode format characters, and no HTML comment delimiters (`<!--`, `-->`).
   Lines starting with three backticks or three tildes after up to three spaces are also refused to keep
   the reply marker hidden.
+  The quiet period also governs held `pr_open` and post-approval triage. Existing `quiet_period: 0`
+  workstreams now receive one durable owner `decide` ask for eligible feedback. Routing falls back from
+  item owner to `fallback_approvers`, workstream owners, instance operators and finally poller actor
+  (with a warning note). This supersedes `hold_ask_after` reply asks for the same episode. Inline-thread
+  asks require a GitHub reply/resolution or fix command; conversation/review-only asks can be answered
+  in Metronome or Slack, recording their IDs handled and clearing the tracked ask. Complete observations refresh thread membership and
+  comment IDs on the same ask, so a conversation-only remainder can be answered once threads clear.
+  Cleared blockers or changed PR/head/status auto-close asks without marking comment IDs handled.
+  Triage briefs use `review_trigger: triage` and `rework_reason: review_triage`: a reasoned reply or a fix
+  is sufficient. Standing approval and Release capacity survive clean unchanged-head reply-only work;
+  pushes, failed checks, parking or unaddressed replies withdraw approval. Routine `APPROVED` review
+  bodies without the fix command do not trigger triage. Pending feedback blocks `update_behind: approved`
+  and merge readiness during the quiet period and owner-ask/rework episode. Automatic merge repeats
+  this guard when verifying approvals, before the initial hold and before and after recording an attempt,
+  including feedback on sibling slices. Complete current-head
+  comment and thread pages can establish definite trusted feedback and close stale merge asks even
+  when reviews alone are incomplete; partial evidence cannot start triage or restore readiness.
+  Incomplete evidence fails closed. The feedback boundary survives head updates and standing restores
+  so earlier and in-flight
+  comments are retained; other rework boundaries reset it. Unanswered inline threads remain eligible
+  even when they predate approval or an earlier rework. New change requests or uncarried commands
+  withdraw standing approval and proceed into normal review/rework. Standing restoration also requires
+  a satisfied GitHub review decision: `REVIEW_REQUIRED` withdraws approval, unknown or inconsistent
+  evidence holds admission, and an empty decision remains compatible with PRs without review requirements.
   Omitted fields leave existing settings unmanaged. See [review comments](runners.md#review-comments).
 - `merge`: optional partial settings for PR merge readiness. `on_conflict` is `rework` (default) or `ignore`;
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`

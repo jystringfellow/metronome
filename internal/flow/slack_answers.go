@@ -26,6 +26,9 @@ func (e *Engine) canAnswerSlackFlag(f *Flag, span SlackAskSpan, now time.Time) b
 	default:
 		return false
 	}
+	if sl := e.state.Slices[f.Subject.ID]; f.Subject.Kind == SubjectSlice && sl != nil && sl.TriageAsk != nil && sl.TriageAsk.FlagID == f.ID && !sl.TriageAsk.Closed && sl.TriageAsk.HasThreads {
+		return false
+	}
 	_, it := e.state.waitSubject(f.Subject)
 	if it == nil || it.ReleaseSignoff == f.ID {
 		return false
@@ -146,7 +149,13 @@ func (e *Engine) AnswerSlackAskChoice(ctx context.Context, actor, flagID string,
 	}
 	d := e.newDecider(now, actor, requestID)
 	if choice == "" {
+		f := d.s.Flags[flagID]
+		sl := d.s.Slices[f.Subject.ID]
+		triage := f.Subject.Kind == SubjectSlice && sl != nil && sl.TriageAsk != nil && sl.TriageAsk.FlagID == f.ID && !sl.TriageAsk.Closed
 		d.emit(EvFlagResolved, flagResolved{FlagID: flagID, Owner: actor, Answer: answer, Resolution: flagAnswered, SlackDecisionAudit: &audit})
+		if triage {
+			d.emit(EvTriageAskCleared, TriageAskRequest{SliceID: sl.ID, TriageAsk: *sl.TriageAsk})
+		}
 	} else {
 		if !d.s.isReleaseFailureAsk(flagID) {
 			return Result{}, fail(CodeConflict, "flag %s is not a failed-release ask", flagID)

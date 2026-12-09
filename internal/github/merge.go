@@ -317,12 +317,23 @@ func mergeDetail(text string) string {
 	return text
 }
 
-func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, res *PollResult) {
+func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.MergeSettings, res *PollResult, reads ...*ActivityRead) {
 	now := time.Now()
 	if p.Now != nil {
 		now = p.Now()
 	}
 	step := MergeStep(sl, snap, settings, now, func() string { return p.observedBase(ctx, sl, snap, res) })
+	if settings.UpdateBehind == "approved" && step.Kind == "update" && sl.Status == flow.SliceApproved {
+		read := &ActivityRead{}
+		if len(reads) > 0 {
+			read = reads[0]
+		}
+		f := p.feedback(ctx, sl, snap, read, res)
+		if !f.Known || f.pending() || f.Command != nil || sl.KeptApprovalHead != "" || (sl.TriageAsk != nil && !sl.TriageAsk.Closed) {
+			res.Notes = append(res.Notes, sl.ID+": branch-update deferred: pending or incomplete review feedback")
+			return
+		}
+	}
 	if step.Kind == "" {
 		return
 	}
@@ -342,6 +353,10 @@ func (p Poller) mergeEffects(ctx context.Context, sl flow.Slice, snap *Snapshot,
 	}
 	next := MergeStep(current, snap, settings, now, func() string { return p.observedBase(ctx, current, snap, res) })
 	if step != next {
+		return
+	}
+	if settings.UpdateBehind == "approved" && step.Kind == "update" && (current.KeptApprovalHead != "" || (current.TriageAsk != nil && !current.TriageAsk.Closed)) {
+		res.Notes = append(res.Notes, current.ID+": branch-update deferred: review triage pending")
 		return
 	}
 	sl = current
