@@ -340,6 +340,7 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
+	RemoteURL        string          `json:"remote_url,omitempty"`
 	GitHubLogin      string          `json:"github_login,omitempty"`
 	CriteriaRevision int64           `json:"criteria_revision"`
 	Dispatcher       *DispatcherRef  `json:"-"`

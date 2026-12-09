@@ -1,6 +1,7 @@
 package instance
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/validation"
@@ -99,5 +100,45 @@ func TestDispatcherTokenAndLoginValidation(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestDispatcherTokenAndLinkTemplate(t *testing.T) {
+	const template = "https://example.com/tasks/{task}?run={run}"
+	for _, tc := range []struct {
+		name, permission, template string
+		valid                      bool
+	}{
+		{"valid", "read", template, true},
+		{"write permission", "write", template, false},
+		{"invalid template", "read", "https://{task}/", false},
+		{"invalid UTF-8", "read", "https://example.com/\xff/{task}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Keep raw bytes so the UTF-8 case reaches the strict decoder.
+			data := []byte(fmt.Sprintf(`{"runner":"example","command":["example"],"github_token":{"permissions":{"actions":%q}},"link_template":"%s"}`, tc.permission, tc.template))
+			var d Dispatcher
+			err := json.Unmarshal(data, &d)
+			if err == nil {
+				err = d.Validate()
+			}
+			if (err == nil) != tc.valid {
+				t.Fatalf("combined dispatcher validation: %v", err)
+			}
+			if tc.valid && (d.GitHubToken == nil || d.GitHubToken.Permissions["actions"] != "read" || d.LinkTemplate != template) {
+				t.Fatal("combined dispatcher lost token policy or template")
+			}
+		})
+	}
+	policy := &GitHubToken{Permissions: map[string]string{"actions": "read"}}
+	spec := flow.DefaultDispatcherSpec()
+	spec.LinkTemplate = template
+	spec.Runner = "example"
+	d := NewDispatcher(spec, RegisteredCommand{Command: []string{"example"}, GitHubToken: policy})
+	if d.GitHubToken != policy || d.LinkTemplate != template {
+		t.Fatal("constructor lost token policy or template")
+	}
+	if err := d.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

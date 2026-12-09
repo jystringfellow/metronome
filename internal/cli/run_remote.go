@@ -223,7 +223,8 @@ func (a *app) recordRemoteTask(ctx context.Context, b brief, task *remoteTask, d
 		return false
 	}
 	unsafe := func(value string) bool {
-		return strings.Contains(value, dir) || (b.runToken != "" && strings.Contains(value, b.runToken)) || flow.HoldsRunToken(value) || a.redact(value) != value
+		return strings.Contains(value, dir) || strings.Contains(value, filepath.Join(filepath.Clean(os.TempDir()), "metronome-run-")) ||
+			strings.Contains(value, "/tmp/metronome-run-") || (b.runToken != "" && strings.Contains(value, b.runToken)) || flow.HoldsRunToken(value) || a.redact(value) != value
 	}
 	task.hideRef = unsafe(task.Task)
 	if task.hideRef || slices.ContainsFunc(task.Status, unsafe) {

@@ -2057,7 +2057,7 @@ Both models run at the same time through one claim protocol.
   claimant provenance; a sign-off owner must be distinct from the claimant and reporter. The host status
   command has no run token and cannot ask on the run; the remote agent can still ask with the original token.
   A superseded run cannot record a late result,
-  and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Replacing or removing
+  and counts as a dispatcher failure if already adopted. Unmatched runs expire normally. Changing execution fields or removing
   a stored dispatcher releases its recorded runs in the tracker transaction and names the remote task in each
   close note; it does not cancel the task.
   A task reference that prevents recording because it contains a credential or run directory is omitted
@@ -2116,6 +2116,48 @@ stopping polling does not cancel the platform task.
 The live execution brief includes `slice.status`. Before opening a submitted PR, the wrapper refreshes
 that brief and refuses a dropped slice before GitHub lookup or creation. This covers drops between submit
 and the live read; remote PR creation cannot be atomic with a later tracker drop.
+
+### Dispatcher task links
+
+Workstream owners and instance operators can add or set dispatcher templates; run tokens and
+non-owners cannot. An empty string clears the template, while an omitted patch field preserves it.
+
+Dispatchers accept an optional `link_template`, for example
+`https://runner.example.com/tasks/{task}?run={run}`. It is allowed with or without remote mode;
+a link requires a recorded remote task. Templates support `{task}`, `{run}` and `{slice}` only
+in the path or query, never in the scheme, host or port. HTTPS is required except for loopback
+HTTP (localhost or a loopback IP). Userinfo, fragments (even a trailing `#`), raw whitespace,
+invalid UTF-8 (including raw bytes in instance files), control characters, malformed or unknown
+placeholders and unsafe static paths are refused.
+Static paths cannot contain traversal segments, encoded slashes or percent signs, double slashes,
+backslashes, question marks, hashes or semicolons.
+
+Stored non-empty templates are limited to 2048 bytes and screened before saving for run tokens,
+credential redaction, the configured identity checker and temporary run directory paths. Unsafe or
+oversized writes are refused as invalid input without exposing the value.
+
+Placeholder values use path escaping in the path and query percent-encoding in the query, including
+`&`, `=`, `+`, `/`, `?`, `#` and `%`, with spaces encoded as `%20`. Values cannot change the host
+or introduce query parameters. Missing tasks or templates omit the link; `{slice}` also omits it
+for item-scoped plan and release runs. Links containing run tokens, redacted secrets or temporary
+run directory paths are omitted, including credentials assembled during expansion. The private
+status command is never used in a link. The supervised dispatcher also declines resumable recording
+if task references or status arguments contain a `metronome-run-` path under the native temporary
+directory or `/tmp`, even when it differs from the current run directory. It continues polling
+without recording the task and hides unsafe task references in diagnostics.
+A link is also omitted if any expanded path segment decodes once to `.` or `..`, including encoded
+dots assembled with placeholder values.
+
+`GET /v1/board` returns output-only `remote_url` on open runs in `runs`, `plan_runs` and
+`release_runs`. Ordinary `GET /v1/runs/{id}` responses and remote task event schemas are unchanged.
+Anyone allowed to read the board, including anonymous readers when `anonymous_reads` is enabled,
+can see the destination link. The destination must enforce its own access control; templates and
+task references must contain no credentials.
+
+Template-only stored dispatcher updates emit `workstream_dispatcher_set` for audit while keeping
+the execution Revision across replay. They do not release recorded runs or restart active or stopped
+dispatchers, and board links change immediately. Execution field changes still advance Revision,
+release recorded runs and replace the supervised loop. File template edits take effect on service restart.
 
 ## 9. Context bundle and resolution
 

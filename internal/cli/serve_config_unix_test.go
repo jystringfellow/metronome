@@ -54,7 +54,7 @@ func TestServeStoredDispatcher(t *testing.T) {
 	assign("I2", "first")
 	assign("I3", "second")
 	runLoopCLI(t, client, 0, "dispatcher", "add", "default", "alpha", "--command", "worker",
-		"--param", "mode=live", "--every", "17s", "--runner", "first", "--stage", "plan",
+		"--link-template", "https://example.com/{task}", "--param", "mode=live", "--every", "17s", "--runner", "first", "--stage", "plan",
 		"--assigned", "--concurrency", "2", "--idle", "5ms", "--max-idle", "10ms", "--max-failures", "2")
 	got := runLoopCLI(t, client, 0, "dispatcher", "list", "default", "--json")
 	var list []flow.StoredDispatcher
@@ -63,7 +63,7 @@ func TestServeStoredDispatcher(t *testing.T) {
 	}
 	first := list[0]
 	if first.Name != "alpha" || first.Command != "worker" || first.Every != "17s" || first.Params["mode"] != "live" ||
-		first.DispatcherSettings != (flow.DispatcherSettings{Runner: "first", Stage: "plan", Assigned: true,
+		first.DispatcherSettings != (flow.DispatcherSettings{LinkTemplate: "https://example.com/{task}", Runner: "first", Stage: "plan", Assigned: true,
 			Concurrency: 2, Idle: "5ms", MaxIdle: "10ms", MaxFailures: 2}) {
 		t.Fatalf("dispatcher settings did not round-trip: %+v", first)
 	}
@@ -134,6 +134,12 @@ func TestServeStoredDispatcher(t *testing.T) {
 		return fileExists(filepath.Join(dir, "polls")) && client.Get(ctx, "/v1/board", &board) == nil &&
 			len(board.Loops) == 1 && board.Loops[0].State == "stopped"
 	})
+	oldRevision := board.Loops[0].Revision
+	runLoopCLI(t, client, 0, "dispatcher", "set", "default", "remote", "--link-template", "https://example.com/{task}")
+	runLoopCLI(t, client, 0, "dispatcher", "set", "default", "remote", "--link-template", "")
+	if err := client.Get(ctx, "/v1/board", &board); err != nil || len(board.Loops) != 1 || board.Loops[0].Revision != oldRevision || board.Loops[0].State != "stopped" {
+		t.Fatalf("template edit restarted stopped loop: %+v %v", board.Loops, err)
+	}
 	post(path+"/remote/remove", struct{}{})
 	waitFor(t, func() bool { return client.Get(ctx, "/v1/board", &board) == nil && len(board.Loops) == 0 })
 }
