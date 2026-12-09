@@ -76,6 +76,7 @@ const (
 	EvChecksCompleted           = "checks_completed"
 	EvPRReadyForReview          = "pr_ready_for_review"
 	EvPRApproved                = "pr_approved"
+	EvPRApprovalsRecorded       = "pr_approvals_recorded"
 	EvApprovalWithdrawn         = "approval_withdrawn"
 	EvPRChangesRequested        = "pr_changes_requested"
 	EvReworkFixed               = "rework_fixed"
@@ -354,9 +355,10 @@ type prMerged struct {
 }
 
 type approvalWithdrawn struct {
-	SliceID      string `json:"slice_id"`
-	WithdrawnSHA string `json:"withdrawn_sha"`
-	HeadSHA      string `json:"head_sha"`
+	ClearApproved bool   `json:"clear_approved,omitempty"`
+	SliceID       string `json:"slice_id"`
+	WithdrawnSHA  string `json:"withdrawn_sha"`
+	HeadSHA       string `json:"head_sha"`
 }
 
 func (s *State) Apply(e Event) error {
@@ -1524,6 +1526,17 @@ func (s *State) apply(e Event) error {
 			sl.CommandTracking.Held = false
 		}
 		sl.Version++
+	case EvPRApprovalsRecorded:
+		var p PRApprovals
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil || sl.PR == nil {
+			return errUnknown("slice PR", p.SliceID)
+		}
+		sl.PR.Approvals, sl.PR.ReviewDecision = slices.Clone(p.Approvals), p.ReviewDecision
+		sl.Version++
 	case EvPRApproved:
 		var p prApproved
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1533,7 +1546,6 @@ func (s *State) apply(e Event) error {
 		if sl == nil || sl.PR == nil {
 			return errUnknown("slice PR", p.SliceID)
 		}
-		// A standing restore must not hide comments posted during the triage run.
 		triageSince := time.Time{}
 		if sl.keptApproval.Standing && sl.keptApproval.Head == p.HeadSHA {
 			triageSince = sl.ReworkAt
@@ -1567,11 +1579,14 @@ func (s *State) apply(e Event) error {
 		sl.withdrawnApproval = keptApproval{}
 		if sl.keptApproval.Standing {
 			sl.PR.ApprovalWithdrawnAt = e.At
-		} else {
+		} else if !p.ClearApproved {
 			sl.withdrawnApproval = keptApproval{Head: sl.PR.ApprovedSHA, By: sl.PR.ApprovedBy, Kind: sl.PR.ApprovedKind}
 		}
+		if p.ClearApproved || sl.keptApproval.Standing {
+			sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.PR.ApprovedKind = "", "", ""
+			sl.PR.ApprovedAt = time.Time{}
+		}
 		sl.clearKeptApproval()
-		sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.PR.ApprovedKind = "", "", ""
 		sl.holdSavedReview = false
 		sl.Version++
 		it := s.Items[sl.ItemID]
@@ -1608,6 +1623,9 @@ func (s *State) apply(e Event) error {
 		case EvChecksRerunRequested:
 			sl.ChecksRerun = &HeadAttempt{HeadSHA: p.HeadSHA, At: e.At, FailedAt: p.FailedAt}
 		case EvPRReworkRequested:
+			if sl.PR != nil {
+				sl.PR.Approvals, sl.PR.ReviewDecision = nil, ""
+			}
 			if sl.PR == nil {
 				return errUnknown("slice PR", p.SliceID)
 			}
@@ -1654,6 +1672,7 @@ func (s *State) apply(e Event) error {
 		}
 		sl.clearKeptApproval()
 		if sl.PR != nil {
+			sl.PR.Approvals, sl.PR.ReviewDecision = nil, ""
 			sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.PR.ApprovedKind = "", "", ""
 			sl.PR.ApprovedAt = time.Time{}
 			sl.PR.TriageSince = time.Time{}
@@ -1709,6 +1728,7 @@ func (s *State) apply(e Event) error {
 		}
 		if sl.PR != nil {
 			sl.PR.TriageSince = time.Time{}
+			sl.PR.Approvals, sl.PR.ReviewDecision = nil, ""
 		}
 		sl.Status, sl.Rework = SliceQueued, true
 		sl.Resume, sl.ReworkReason = ResumeReviewComments, ResumeReviewComments

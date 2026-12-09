@@ -258,6 +258,16 @@ pills and slices and asks as inset bordered list cards.
 
 ## 4. Work model and backward transitions
 
+Approval reconciliation runs continuously in `github poll`, including for pre-upgrade logs.
+On an open, unchanged approved head with known `REVIEW_REQUIRED`, the idempotent
+`/v1/github/approval-withdrawn` command appends `approval_withdrawn` with explicit provenance
+clearing. It returns the slice to `in_review` when checks are recorded and green, otherwise
+`pr_open`; it restores Review capacity without taking Execute. The item returns to executing,
+its merge asks and auto-merge holds close, and a freed Release slot goes to the next waiting item
+in the workstream. Historical withdrawal events retain their original replay meaning.
+Unknown or conflicting evidence waits for another poll. Trusted actionable change requests keep
+using rework; non-actionable `CHANGES_REQUESTED` on an already-approved slice retains its phase.
+
 Workstreams record sorted, deduplicated collaborators through `workstream_collaborator_added`,
 `workstream_collaborator_removed` and `workstream_collaborators_seeded` events. Instance
 `workstreams[].collaborators` is a one-time seed like owners, including an explicit empty seed;
@@ -1178,7 +1188,10 @@ The triage and standing-approval rules below extend these conventions to held an
 - Triage started from approved keeps standing approval, including manual approval, and closes only this
   slice's merge ask. It preserves an existing Release slot or awaiting-Release position. Completed
   reply-only work on the same head restores approval after green checks, complete reviews without
-  `CHANGES_REQUESTED`, settled activity, posted replies and no uncarried commands. A new PR/head,
+  `CHANGES_REQUESTED`, a satisfied GitHub review decision, settled activity, posted replies and no
+  uncarried commands. `REVIEW_REQUIRED` withdraws standing approval before review entry; an unknown
+  or inconsistent decision holds admission. An empty decision retains compatibility with PRs without
+  a GitHub review requirement. A new PR/head,
   failed checks, parking, or any effectively unaddressed reply emits `approval_withdrawn`, closes item
   merge asks and frees Release capacity. Blank-note addressed entries and omitted replies count as
   unaddressed on an unchanged head; explicit false outcomes remain unaddressed and retain a nonblank
@@ -1189,7 +1202,10 @@ The triage and standing-approval rules below extend these conventions to held an
   incomplete reviews continue to hold admission.
 - Approved branch updates (`update_behind: approved`) and merge readiness share the pending-feedback
   guard. The quiet period, an open triage owner ask and triage in flight block updates and merge asks;
-  definite feedback closes stale merge asks. Incomplete activity, reviews, viewer or permission evidence
+  definite feedback closes stale merge asks. Complete current-head comment and thread pages with known
+  viewer, trust and review decision still establish that blocker when only reviews are incomplete.
+  Those partial observations cannot start triage or establish that feedback is absent.
+  Incomplete activity, reviews, viewer or permission evidence
   cannot authorize updates or advertise readiness. `PR.TriageSince` preserves the old feedback floor
   across approval-withdrawing head moves, so comments posted on H1 are not hidden by H2's recording
   time. Rework boundaries and fresh approval consume that boundary; a standing approval restore keeps
@@ -1936,6 +1952,28 @@ On non-auto or unconfirmed tiers a listed identity can approve only as a verifie
 passing `CanApprove`. With both policy lists unset, polling makes no additional permission calls
 and preserves today's manual approval and merge asks. Old approval events replay as unverified.
 
+For poller approval recording and merge readiness, the PR snapshot must also report a known GitHub
+review decision: `APPROVED` or an explicitly empty decision. A missing decision cannot authorize
+either action. GraphQL must explicitly include `reviewDecision`: null and an empty string mean
+no required reviews, while omission, incomplete pages, or disagreement between the snapshot and
+any same-head activity/review page fail closed. This applies to live approval verification,
+auto-merge holds, veto overrides, same-head recovery and merge readiness as well.
+Delegate eligibility does not replace the GitHub decision requirement: delegate auto-merge approvals
+do not reach approved where repository rules require reviews the delegate does not satisfy.
+Required AI reviewers and fallback approvers remain additional workstream conditions, never substitutes.
+
+For known `REVIEW_REQUIRED` or `CHANGES_REQUESTED`, an in-review PR records sorted, deduplicated
+Metronome-eligible current-head approvers in `PR.Approvals`, with `PR.ReviewDecision`, through
+`pr_approvals_recorded` only when evidence changes. These are eligible approvers, not every raw
+GitHub approval. Dismissals remove evidence; an initially empty set creates no extra event.
+Partial recording is independent of non-actionable change requests and does not suppress human-review
+asks. With required AI reviewers configured, known `REVIEW_REQUIRED` or `CHANGES_REQUESTED` can
+explain GitHub's `BLOCKED` state for human-review readiness: a non-actionable change request still
+permits an ask when all other readiness gates pass. This does not relax approval or merge gates.
+Actionable requests still queue rework and clear partial evidence; head changes clear it too.
+Legacy direct `metronome github approved` reports omitting `--review-decision` remain compatible,
+but the next poll can withdraw them. A supplied nonempty decision other than `APPROVED` is refused.
+
 `merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
 skips the merge click once automated execution is available. All existing gates remain: green checks,
 complete settled reviews, no blocking findings, every PR of the item approved, and GitHub branch rules.
@@ -1982,7 +2020,9 @@ A complete read denying eligibility returns the slice to review without restorin
 Unavailable or incomplete GitHub reads return a retryable error without recording events or consuming
 the kept approval; a retry verifies it again. An unconfigured verifier also returns a retryable error.
 Verification runs outside the writer lock and is fenced against changed PR, rework and policy state.
-Uncarried review commands retain precedence over restoring approval.
+Uncarried review commands retain precedence over restoring approval. A known unsatisfied GitHub
+review decision returns both kept human and delegate approvals to review after recording green
+checks and rework completion, without restoring approval or taking Release; unknown decisions retry.
 
 The item owner, named item/slice approver, workstream owner or operator can veto with a required reason
 through `POST /v1/slices/{id}/auto-merge/veto`; run tokens are refused. Veto revokes approval and queues

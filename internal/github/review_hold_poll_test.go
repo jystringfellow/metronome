@@ -1404,7 +1404,6 @@ func TestPollMissingThreadReplyTimestamp(t *testing.T) {
 	}
 }
 
-// Exercise legacy delayed-ask replay independently of the triage poller's replacement path.
 func legacyHoldAsk(test *commandPoll) {
 	test.t.Helper()
 	sl := slice(test.t, test.engine)

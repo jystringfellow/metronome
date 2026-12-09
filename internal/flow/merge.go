@@ -493,7 +493,7 @@ func (d *decider) withdrawApproval(sl *Slice, headSHA string, prior ...string) {
 	if sha == "" && len(prior) > 0 {
 		sha = prior[0]
 	}
-	d.emit(EvApprovalWithdrawn, approvalWithdrawn{SliceID: sl.ID, WithdrawnSHA: sha, HeadSHA: headSHA})
+	d.emit(EvApprovalWithdrawn, approvalWithdrawn{SliceID: sl.ID, WithdrawnSHA: sha, HeadSHA: headSHA, ClearApproved: sl.keptApproval.Standing})
 	if releasing {
 		d.fillReleaseSlot(sl.Workstream)
 	}

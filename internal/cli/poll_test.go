@@ -30,7 +30,7 @@ func (b branchPRs) Activity(_ context.Context, repo string, number int) (*github
 }
 
 func fixtureActivity(snap *github.Snapshot) *github.Activity {
-	return &github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]", HeadSHA: snap.HeadSHA}
+	return &github.Activity{ReviewDecision: snap.ReviewDecision, ReviewDecisionUnknown: snap.ReviewDecisionUnknown, Visibility: "PRIVATE", Viewer: "example[bot]", HeadSHA: snap.HeadSHA}
 }
 
 func (branchPRs) CanWrite(context.Context, string, string) (bool, error) { return false, nil }
@@ -239,19 +239,19 @@ func TestGitHubPollReviewPageBudget(t *testing.T) {
 	var fail bool
 	gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		if strings.Contains(strings.Join(args, " "), "isRequired") {
-			return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"aaa","commits":{"nodes":[{"commit":{"oid":"aaa","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
+			return []byte(`{"data":{"repository":{"pullRequest":{"reviewDecision":"","headRefOid":"aaa","commits":{"nodes":[{"commit":{"oid":"aaa","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
 		}
 		if args[0] == "pr" && args[1] == "list" {
-			return []byte(`[{"number":7,"state":"OPEN","headRefOid":"aaa","statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS"}]}]`), nil
+			return []byte(`[{"number":7,"state":"OPEN","reviewDecision":"","headRefOid":"aaa","statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS"}]}]`), nil
 		}
 		calls++
 		if fail {
 			return nil, errors.New("unavailable")
 		}
 		if !strings.Contains(strings.Join(args, " "), "withThreads=") {
-			return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"aaa","reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","comments":{}}],"pageInfo":{"hasNextPage":true}},"comments":{},"reviews":{}}}}}`), nil
+			return []byte(`{"data":{"repository":{"pullRequest":{"reviewDecision":"","headRefOid":"aaa","reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","comments":{}}],"pageInfo":{"hasNextPage":true}},"comments":{},"reviews":{}}}}}`), nil
 		}
-		return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"aaa","reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","comments":{}}]},"comments":{},"reviews":{}}}}}`), nil
+		return []byte(`{"data":{"repository":{"pullRequest":{"reviewDecision":"","headRefOid":"aaa","reviewThreads":{"totalCount":1,"nodes":[{"id":"T1","comments":{}}]},"comments":{},"reviews":{}}}}}`), nil
 	}}
 	if out, code := e.poll(gh, "--review-page-budget", "1"); code != 1 || calls != 1 || strings.Contains(out, fallback) || !strings.Contains(out, "reviewThreads 1/1 (budget exhausted)") {
 		t.Fatal(out, code, calls)

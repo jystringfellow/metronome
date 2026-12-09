@@ -74,6 +74,8 @@ func TestStandingTriageReplyCompletion(t *testing.T) {
 					t.Fatal(v)
 				}
 				h.wantSlots(0, 1)
+				_, updateErr := h.eng.BranchUpdateRequested(ctx(), "github", "", id, sl.PR.HeadSHA, "", 0)
+				wantCode(t, updateErr, flow.CodeConflict)
 				if triageView(h, sibling).MergeAsk == nil {
 					t.Fatal("triage closed sibling merge ask")
 				}
@@ -265,7 +267,6 @@ func TestTriageAskRoutingAndAutomaticCleanup(t *testing.T) {
 			id := h.claimAndApprove()
 			sl := h.slice(id)
 			if tier != "owner" {
-				// Replay the legacy ownerless state: current owner edits require a name.
 				if _, err := h.store.Append(ctx(), []flow.Event{{ID: "ownerless", Type: flow.EvItemOwnerChanged, Actor: "operator", At: h.clock.Now(), Data: json.RawMessage(`{"item_id":"I1","previous":"pat","owner":""}`)}}); err != nil {
 					t.Fatal(err)
 				}
@@ -292,7 +293,6 @@ func TestTriageAskRoutingAndAutomaticCleanup(t *testing.T) {
 			if (len(result.Notes) > 0) != (tier == "actor") {
 				t.Fatal(result.Notes)
 			}
-			// Public views must not alias the durable ID list.
 			ask.CommentIDs[0] = "mutated"
 			if h.slice(id).TriageAsk.CommentIDs[0] != "C1" {
 				t.Fatal("aliased comment IDs")
@@ -486,7 +486,6 @@ func TestLegacyTriageFieldsAbsentAndApprovalRecoveryReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// These are legacy event payloads, rather than snapshots produced by new code.
 	raw := `[
  {"id":"legacy-approved","type":"pr_approved","at":"2026-11-26T09:01:00Z","actor":"github","data":{"slice_id":"I1.1","head_sha":"sha-I1.1","by":"rev","keeps_review":false}},
  {"id":"legacy-red","type":"checks_completed","at":"2026-11-26T09:02:00Z","actor":"github","data":{"slice_id":"I1.1","head_sha":"sha-I1.1","success":false}},
@@ -507,7 +506,6 @@ func TestLegacyTriageFieldsAbsentAndApprovalRecoveryReplay(t *testing.T) {
 			t.Fatal("fixture contains a new field", field)
 		}
 	}
-	// Round-trip the complete log as raw JSON before replaying it in a fresh engine.
 	if err := json.Unmarshal(encoded, &events); err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +542,6 @@ func TestTriageAskSupersedesReplyAsk(t *testing.T) {
 	ask := triageView(h, sl.ID).TriageAsk
 	_, err := h.eng.ResolveFlag(ctx(), "pat", "", ask.FlagID, "Handled")
 	wantCode(t, err, flow.CodeConflict)
-	// A complete observation can leave only conversation feedback, retaining the flag.
 	req.FlagID, req.ExpectedLatestCommentID = ask.FlagID, ask.LatestCommentID
 	req.HasThreads, req.CommentIDs = false, []string{"C1"}
 	h.ok(h.eng.TriageAskNeeded(ctx(), "github", "", req))
@@ -556,13 +553,13 @@ func TestTriageAskSupersedesReplyAsk(t *testing.T) {
 }
 
 func TestTriageAskClosesOnStatusChange(t *testing.T) {
-	for _, transition := range []string{"review entry", "triage", "changes requested", "merge rework", "merged"} {
+	for _, transition := range []string{"review entry", "triage", "changes requested", "merge rework", "merged", "approval withdrawn", "checks failed", "dropped"} {
 		t.Run(transition, func(t *testing.T) {
 			h, hold := recordedHoldFixture(t)
 			h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{QuietSeconds: new(0)}))
 			h.ok(h.eng.RecordReviewHold(ctx(), "github", "", hold))
 			sl := h.slice(hold.SliceID)
-			if transition == "changes requested" {
+			if transition == "changes requested" || transition == "approval withdrawn" {
 				h.ok(h.eng.ReadyForReview(ctx(), "operator", "", sl.ID))
 				h.ok(h.eng.PRApproved(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, "rev"))
 				sl = h.slice(sl.ID)
@@ -574,6 +571,13 @@ func TestTriageAskClosesOnStatusChange(t *testing.T) {
 				h.ok(h.eng.ReadyForReview(ctx(), "operator", "", sl.ID))
 			case "triage":
 				h.ok(h.eng.ReviewReworkFenced(ctx(), "github", "", flow.ReviewReworkRequest{SliceID: sl.ID, HeadSHA: sl.PR.HeadSHA, Trigger: "triage", ReviewHoldGen: new(sl.ReviewHoldGen), Comments: []flow.ReviewComment{{ID: "T1", Kind: "thread", Text: "Explain"}}}))
+			case "checks failed":
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", sl.ID, sl.PR.HeadSHA, false))
+			case "dropped":
+				h.ok(h.eng.DropSlice(ctx(), "operator", "", sl.ID, "No longer needed"))
+			case "approval withdrawn":
+				sl = h.slice(sl.ID)
+				h.ok(h.eng.PRApprovalWithdrawn(ctx(), "github", "", sl.ID, sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA, sl.Version, new("REVIEW_REQUIRED")))
 			case "changes requested":
 				h.ok(h.eng.PRChangesRequested(ctx(), "github", "", sl.ID, "rev"))
 			case "merge rework":
@@ -596,5 +600,44 @@ func TestTriageAskClosesOnStatusChange(t *testing.T) {
 			})
 			assertTriageReplay(t, h, sl.ID)
 		})
+	}
+}
+
+func TestStandingTriageRespectsReviewDecision(t *testing.T) {
+	for _, kind := range []string{"manual", "human"} {
+		for _, decision := range []string{"", "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED", "UNKNOWN"} {
+			t.Run(kind+"/"+decision, func(t *testing.T) {
+				h := newHarness(t, nil)
+				h.backlog(1)
+				h.approvedItem("I1", 1)
+				id := h.claim("runner").SliceID
+				h.toReview(id)
+				sl := h.slice(id)
+				if kind == "human" {
+					h.ok(h.eng.PRApprovedWith(ctx(), "github", "", id, sl.PR.HeadSHA, "rev", "User", true))
+				} else {
+					h.ok(h.eng.PRApproved(ctx(), "github", "", id, sl.PR.HeadSHA, "rev"))
+				}
+				h.clock.advance(time.Minute)
+				h.ok(h.eng.ReviewRework(ctx(), "github", "", id, sl.PR.HeadSHA, "triage", "", []flow.ReviewComment{{ID: "C1", Kind: "conversation", Text: "Explain"}}))
+				run := h.claim("runner")
+				h.ok(h.eng.Submit(ctx(), "runner", "", run.RunID, sl.Branch, []flow.ReviewReply{{Comment: "C1", Addressed: true, Note: "The caller validates this"}}))
+				h.ok(h.eng.PROpened(ctx(), "github", "", id, sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA))
+				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, sl.PR.HeadSHA, true))
+				h.ok(h.eng.ReviewRepliesPosted(ctx(), "github", "", flow.ReviewRepliesRequest{SliceID: id, RunID: run.RunID, Replied: []string{"C1"}, Posted: []string{"reply"}}))
+				result := h.ok(h.eng.ReadyForReviewWithDecision(ctx(), "github", "", id, sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA, nil, &decision))
+				approved := decision == "" || decision == "APPROVED"
+				if approved {
+					wantEventTypes(t, result, flow.EvPRReadyForReview, flow.EvPRApproved)
+				} else {
+					wantEventTypes(t, result, flow.EvApprovalWithdrawn, flow.EvPRReadyForReview)
+				}
+				got := triageView(h, id)
+				if (got.Status == flow.SliceApproved) != approved || h.item("I1").HoldsRelease != approved || (!approved && (got.Status != flow.SliceInReview || got.PR.ApprovedSHA != "" || got.PR.ApprovalWithdrawnAt.IsZero())) {
+					t.Fatal(got, h.item("I1"))
+				}
+				assertTriageReplay(t, h, id)
+			})
+		}
 	}
 }

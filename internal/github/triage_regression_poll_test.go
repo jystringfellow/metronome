@@ -308,3 +308,164 @@ func TestPollRemainingThreadsAfterCommandUseTriagePolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestPollStandingTriageRespectsReviewDecision(t *testing.T) {
+	for _, decision := range []string{"", "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED", "unknown", "disagreement"} {
+		t.Run(decision, func(t *testing.T) {
+			test := newCommandPoll(t, true)
+			r, err := test.engine.SetReleaseSettings(t.Context(), "operator", "", "default", flow.ReleaseSettings{ClaimTiers: "all"})
+			must(t, r, err)
+			test.approveTriage()
+			test.triageComment("conversation")
+			test.clock = test.clock.Add(10 * time.Minute)
+			test.poll("review-rework")
+			run := test.claim()
+			test.submit(run, flow.ReviewReply{Comment: "C1", Addressed: true, Note: "The caller validates this"})
+			test.snap.ReviewDecision = decision
+			if decision == "unknown" {
+				test.snap.ReviewDecision, test.snap.ReviewDecisionUnknown = "", true
+			}
+			if decision == "disagreement" {
+				test.snap.ReviewDecision = "APPROVED"
+				test.reviews.decision = nil
+				test.reviews.activity.ReviewDecision = "REVIEW_REQUIRED"
+			}
+			unknown := decision == "unknown" || decision == "disagreement"
+			before := test.engine.LastSeq()
+			out, err := test.poller.Once(t.Context())
+			if err != nil || (!unknown && len(out.Errors) != 0) {
+				t.Fatal(out, err)
+			}
+			got := slice(t, test.engine)
+			test.engine.View(func(s *flow.State) { got = s.SliceView(got.ID) })
+			events := test.engine.EventsAfter(before, 0)
+			approved := decision == "" || decision == "APPROVED"
+			if (got.Status == flow.SliceApproved) != approved {
+				t.Fatal(got, out)
+			}
+			if unknown {
+				if (got.Status != flow.SlicePROpen && got.Status != flow.SliceSubmitted) || got.KeptApprovalHead == "" || slices.ContainsFunc(events, func(e flow.Event) bool { return e.Type == flow.EvPRApproved || e.Type == flow.EvApprovalWithdrawn }) {
+					t.Fatal("unknown review evidence must hold restoration", got, events)
+				}
+			} else if !approved {
+				withdrawn := slices.IndexFunc(events, func(e flow.Event) bool { return e.Type == flow.EvApprovalWithdrawn })
+				admitted := slices.IndexFunc(events, func(e flow.Event) bool { return e.Type == flow.EvPRReadyForReview })
+				if got.Status != flow.SliceInReview || got.PR.ApprovedSHA != "" || withdrawn < 0 || admitted <= withdrawn {
+					t.Fatal("unsatisfied review decision restored standing approval", got, events)
+				}
+			}
+			test.engine.View(func(s *flow.State) {
+				if s.Items[got.ItemID].HoldsRelease != (approved || unknown) {
+					t.Fatal("review evidence disagrees with Release allocation")
+				}
+			})
+			if unknown {
+				test.snap.ReviewDecision, test.snap.ReviewDecisionUnknown = "APPROVED", false
+				test.reviews.decision = func() (string, bool) { return "APPROVED", false }
+				out, err = test.poller.Once(t.Context())
+				if err != nil || len(out.Errors) != 0 || slice(t, test.engine).Status != flow.SliceApproved {
+					t.Fatal("complete review evidence did not release the hold", out, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPollDefiniteFeedbackClosesMergeAskWithIncompleteReviews(t *testing.T) {
+	for _, kind := range []string{"conversation", "thread", "conversation fix", "thread fix", "thread fix text"} {
+		for _, gap := range []string{"count mismatch", "page budget"} {
+			t.Run(kind+"/"+gap, func(t *testing.T) {
+				poll := newCommandPoll(t, true)
+				poll.approveTriage()
+				poll.poll("merge-ready")
+				ask := openMergeAsk(poll.engine)
+				if ask == nil {
+					t.Fatal("missing initial merge ask")
+				}
+				poll.clock = poll.clock.Add(time.Minute)
+				pages := newReviewPages(t)
+				pages.threads, pages.nested, pages.comments, pages.reviews = 0, 1, 0, 1
+				pages.review = func(index int) pageObject {
+					review := pagedVerdict(pages, poll.clock.Add(-time.Minute), "APPROVED")
+					review["id"] = fmt.Sprintf("review-%d", index)
+					return review
+				}
+				commentAt := poll.clock
+				body := "Please explain the edge case"
+				fix := strings.Contains(kind, "fix")
+				if fix {
+					body = "/metronome fix"
+				}
+				if kind == "thread fix text" {
+					body += "\nPlease explain the edge case"
+				}
+				comment := func() pageObject {
+					return pageObject{"id": "feedback", "body": body, "createdAt": commentAt, "author": pageObject{"login": "rev", "__typename": "User"}}
+				}
+				if strings.HasPrefix(kind, "thread") {
+					pages.threads = 1
+					pages.threadComment = func(int, int) pageObject { return comment() }
+				} else {
+					pages.comments = 1
+					pages.conversationComment = func(int) pageObject { return comment() }
+				}
+				if gap == "page budget" {
+					pages.reviews = 101
+				} else {
+					pages.editPage = func(_ string, pr pageObject) error {
+						if reviews, ok := pr["reviews"].(pageObject); ok {
+							reviews["totalCount"] = 2
+						}
+						return nil
+					}
+				}
+				gh := github.GH{Run: pages.run, ReviewPageBudget: 1}
+				poll.poller.Source, poll.poller.Reviews = branchSnapshot{gh}, gh
+				out, err := poll.poller.Once(t.Context())
+				if err != nil || len(out.Coverage) != 1 || !slices.ContainsFunc(out.Coverage[0].Gaps, func(g github.Gap) bool { return g.Part == "reviews" }) {
+					t.Fatal("expected incomplete review evidence", out, err)
+				}
+				poll.engine.View(func(s *flow.State) {
+					if !s.Flags[ask.ID].Closed || s.SliceView("I1.1").MergeAsk != nil || s.Slices["I1.1"].Status != flow.SliceApproved {
+						t.Fatal("definite feedback retained stale merge readiness", s.Flags[ask.ID])
+					}
+				})
+				if !slices.ContainsFunc(out.Recorded, func(a github.Action) bool {
+					return a.Event == "merge-ready" && !a.Request.Success && strings.Contains(a.Request.Reason, "reply or a fix")
+				}) {
+					t.Fatal("missing feedback-specific readiness withdrawal", out)
+				}
+				poll.clock = poll.clock.Add(11 * time.Minute)
+				out, err = poll.poller.Once(t.Context())
+				if err != nil || slice(t, poll.engine).Status != flow.SliceApproved || openMergeAsk(poll.engine) != nil {
+					t.Fatal("incomplete reviews started triage or restored readiness after quiet period", out, err)
+				}
+				merges := &fakeMerges{}
+				poll.poller.Merges = merges
+				pages.mergeState = "BEHIND"
+				out, err = poll.poller.Once(t.Context())
+				if err != nil || merges.updates != 0 || !strings.Contains(strings.Join(out.Notes, "\n"), "branch-update deferred") {
+					t.Fatal("incomplete reviews allowed branch update", out, err)
+				}
+				if fix {
+					pages.mergeState, pages.reviews, pages.editPage = "CLEAN", 1, nil
+					out = poll.poll("review-rework")
+					if slice(t, poll.engine).Status != flow.SliceQueued || len(out.Recorded) != 1 || out.Recorded[0].Request.Trigger != "command" {
+						t.Fatal("complete review evidence did not start command rework", out)
+					}
+					return
+				}
+				pages.mergeState, pages.threads, pages.comments = "CLEAN", 0, 0
+				out, err = poll.poller.Once(t.Context())
+				if err != nil || openMergeAsk(poll.engine) != nil || slice(t, poll.engine).Status != flow.SliceApproved {
+					t.Fatal("incomplete evidence advertised readiness or started triage", out, err)
+				}
+				pages.reviews, pages.editPage = 1, nil
+				poll.poll("merge-ready")
+				if openMergeAsk(poll.engine) == nil {
+					t.Fatal("complete handled evidence did not restore readiness")
+				}
+			})
+		}
+	}
+}

@@ -84,7 +84,7 @@ func TestPollTriageBlocksUpdateAndMergeReadiness(t *testing.T) {
 					test.poll()
 				} else {
 					test.poll("merge-ready")
-				} // Close stale readiness before handling feedback.
+				}
 				sl := slice(t, test.engine)
 				var board api.Board
 				if err := test.poller.Client.Get(t.Context(), "/v1/board", &board); err != nil {
@@ -233,7 +233,6 @@ func TestPollStandingTriageRejectsUnsuccessfulReplies(t *testing.T) {
 			if !slices.ContainsFunc(events, func(e flow.Event) bool { return e.Type == flow.EvApprovalWithdrawn }) || slices.ContainsFunc(events, func(e flow.Event) bool { return e.Type == flow.EvPRApproved }) {
 				t.Fatal(events)
 			}
-			// The old GitHub verdict must not approve the unsuccessful reply on a later poll.
 			test.poll()
 			if slice(t, test.engine).Status != flow.SliceInReview {
 				t.Fatal("old approval restored")
@@ -345,7 +344,6 @@ func TestPollTriageNeverAdvertisesInitialReadiness(t *testing.T) {
 						res, err := test.engine.Submit(t.Context(), "runner", "", sl.RunID, sl.Branch, []flow.ReviewReply{{Comment: map[string]string{"thread": "T1", "conversation": "C1"}[kind], Addressed: true, Note: "The caller validates this"}})
 						must(t, res, err)
 					}
-					// Pending checks keep submitted work in pr_open after recording.
 					test.snap.HeadChecks = github.ChecksPending
 					out, err := test.poller.Once(t.Context())
 					if err != nil || len(out.Errors) != 0 || merges.updates != 0 || openMergeAsk(test.engine) != nil {
@@ -402,7 +400,7 @@ func TestPollTriageQuietPeriodRestartsForNewFeedback(t *testing.T) {
 			newer := github.Comment{ID: "C2", Author: github.Author{Login: "rev", Person: true}, Body: "Please explain another case", CreatedAt: test.clock}
 			test.reviews.activity.Threads[0].Comments = append(test.reviews.activity.Threads[0].Comments, newer)
 			test.clock = test.clock.Add(time.Minute)
-			test.poll() // The original deadline no longer triggers triage.
+			test.poll()
 			test.clock = newer.CreatedAt.Add(10*time.Minute - time.Nanosecond)
 			test.poll()
 			test.clock = test.clock.Add(time.Nanosecond)

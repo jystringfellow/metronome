@@ -289,7 +289,7 @@ func (r mergeEligibilityReviews) Activity(_ context.Context, repo string, number
 	if pr == nil {
 		return nil, fmt.Errorf("unexpected review read: %s#%d", repo, number)
 	}
-	activity := &github.Activity{HeadSHA: pr.HeadSHA, Visibility: "PRIVATE", Viewer: "poller", Author: github.Author{Login: "runner", Person: true}}
+	activity := &github.Activity{ReviewDecision: pr.ReviewDecision, ReviewDecisionUnknown: pr.ReviewDecisionUnknown, HeadSHA: pr.HeadSHA, Visibility: "PRIVATE", Viewer: "poller", Author: github.Author{Login: "runner", Person: true}}
 	for _, review := range pr.Reviews {
 		activity.ReviewBodies = append(activity.ReviewBodies, github.ReviewBody{
 			Comment: github.Comment{ID: review.ID, Author: github.Author{Login: review.Author, Person: review.AuthorPerson, Bot: review.AuthorBot}, CreatedAt: review.SubmittedAt},

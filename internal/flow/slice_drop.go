@@ -86,6 +86,7 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 		if sl.RunID != "" {
 			d.emit(EvRunClosed, runClosed{RunID: sl.RunID, Reason: CloseSliceDropped})
 		}
+		d.closeTriageAsk(sl, "slice dropped")
 		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sliceID}, "", "slice dropped")
 		for _, waiting := range sortedSlices(d.s) {
 			hold := waiting.MergeHold

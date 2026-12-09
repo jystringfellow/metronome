@@ -225,11 +225,11 @@ GitHub:
   github pr-opened --slice S --repo OWNER/NAME --number N --head SHA
   github checks --slice S --head SHA (--success | --failure)
   github ready-for-review --slice S
-  github approved --slice S --head SHA --by WHO
+  github approved --slice S --head SHA --by WHO [--review-decision VALUE]
   github changes-requested --slice S --by WHO
   github merged --slice S [--repo OWNER/NAME --number N --head SHA] [--by WHO] [--pushed-by WHO] [--checks-green] [--merge-commit SHA] [--merged-at TIME]
                          WHO merged it; before approval or during rework of the recorded PR, WHO approves it
-  github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO] [--rework-event ID]   a green head pushed outside a run returns rework to review; WHO pushed it
+  github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO] [--rework-event ID] [--review-decision VALUE]   a green head pushed outside a run returns rework to review; WHO pushed it
          when the failed head of a checks_failed slice turns green on a rerun, it returns to review with no pusher
          on that head, this command records a person's assertion that checks are green, fetches no checks, and refuses --by
          when the failed head of a checks_failed_after_approval slice turns green on a rerun, it restores the recorded approval without a pusher
@@ -2037,6 +2037,7 @@ func (a *app) github(ctx context.Context, args []string) error {
 	fs.IntVar(&req.Number, "number", 0, "")
 	fs.StringVar(&req.HeadSHA, "head", "", "")
 	fs.StringVar(&req.By, "by", "", "")
+	fs.Func("review-decision", "", func(value string) error { req.ReviewDecision = &value; return nil })
 	if event == "rework-fixed" {
 		fs.StringVar(&req.ReworkEvent, "rework-event", "", "")
 	}

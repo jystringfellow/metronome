@@ -11,8 +11,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-// feedbackAssessment is shared by triage, approved branch updates and merge readiness.
-// Unknown evidence cannot establish the absence of feedback.
 type feedbackAssessment struct {
 	Known              bool
 	Comments, Overflow []flow.ReviewComment
@@ -29,7 +27,8 @@ func (f feedbackAssessment) pending() bool { return len(f.Comments) > 0 }
 func assessFeedback(sl flow.Slice, settings flow.ReviewSettings, owner string, snap *Snapshot, read *ActivityRead, now time.Time, canWrite func(string) (bool, error)) (feedbackAssessment, error) {
 	var result feedbackAssessment
 	complete, err := ReviewActivityComplete(snap, read)
-	if complete.Readiness != ReadinessReady || snap.ReviewsIncomplete || read.stage != readFull {
+	known := complete.Readiness == ReadinessReady && !snap.ReviewsIncomplete && read.stage == readFull
+	if !known && !feedbackPagesComplete(snap, read) {
 		return result, err
 	}
 	activity := *read.Activity
@@ -59,8 +58,6 @@ func assessFeedback(sl flow.Slice, settings flow.ReviewSettings, owner string, s
 		if opener == nil {
 			continue
 		}
-		// Unanswered threads remain blockers even when their comments predate
-		// approval or a rework boundary. The floor only limits new top-level feedback.
 		latest(*opener)
 		for _, c := range thread.Comments {
 			counted, err := Counted(c, settings, sl, read.Activity, canWrite)
@@ -107,7 +104,6 @@ func assessFeedback(sl flow.Slice, settings flow.ReviewSettings, owner string, s
 		result.IDs = append(result.IDs, entry.comment.ID)
 	}
 	result.Comments, result.Overflow, result.Omitted = reviewBrief(entries, false, nil)
-	// Commands still take precedence over the quiet-period trigger.
 	commandSlice := sl
 	if sl.Status == flow.SlicePROpen {
 		_, commandFloor, _ := reviewTriggerFloor(sl)
@@ -116,19 +112,40 @@ func assessFeedback(sl flow.Slice, settings flow.ReviewSettings, owner string, s
 	noQuiet := settings
 	noQuiet.QuietSeconds = 0
 	noQuiet.ChangesRequested = false
-	// Command coverage and timing differ from unanswered-feedback eligibility:
-	// commands can live in answered threads or between submit and head recording.
 	commandActivity := *read.Activity
+	commandActivity.Truncated = false
+	commandSnap := *snap
+	commandSnap.ReviewsIncomplete = false
 	commandActivity.ReviewBodies = slices.DeleteFunc(slices.Clone(read.Activity.ReviewBodies), func(r ReviewBody) bool {
 		matched, _ := commandBody(r.Body, settings.Command)
 		return r.State == ReviewApproved && !matched
 	})
-	result.Command, _, _, err = reviewTrigger(commandSlice, noQuiet, &commandActivity, snap, now, canWrite, owner)
+	result.Command, _, _, err = reviewTrigger(commandSlice, noQuiet, &commandActivity, &commandSnap, now, canWrite, owner)
 	if err != nil {
 		return result, err
 	}
-	result.Known = true
+	result.Known = known
 	return result, nil
+}
+
+func feedbackPagesComplete(snap *Snapshot, read *ActivityRead) bool {
+	if read == nil || read.Activity == nil || read.stage != readFull {
+		return false
+	}
+	activity := *read.Activity
+	if (read.Truncated || activity.Truncated) && len(activity.Gaps) == 0 {
+		return false
+	}
+	for _, gap := range activity.Gaps {
+		if gap.Part != "reviews" {
+			return false
+		}
+	}
+	activity.Truncated, activity.Gaps = false, nil
+	feedbackRead := *read
+	feedbackRead.Activity, feedbackRead.Truncated = &activity, false
+	complete, _ := ReviewActivityComplete(snap, &feedbackRead)
+	return complete.Readiness == ReadinessReady
 }
 
 func (p Poller) feedback(ctx context.Context, sl flow.Slice, snap *Snapshot, read *ActivityRead, res *PollResult) feedbackAssessment {
@@ -156,7 +173,6 @@ func (p Poller) triage(ctx context.Context, sl flow.Slice, snap *Snapshot, setti
 	if !eligible || snap == nil || snap.State != PROpen || snap.Draft || !matchesMergeHead(sl, snap) {
 		return
 	}
-	// Formal change requests retain precedence over comment triage.
 	if sl.Status == flow.SliceApproved && settings.ChangesRequested && p.approvedChangeRequest(ctx, sl, snap, settings, read, res) {
 		return
 	}
@@ -165,8 +181,6 @@ func (p Poller) triage(ctx context.Context, sl flow.Slice, snap *Snapshot, setti
 		return
 	}
 	if sl.Status == flow.SlicePROpen {
-		// Review entry owns command coverage: equal-time or newer threads
-		// still hold admission and use quiet-period triage or an owner ask.
 		f.Command = nil
 	}
 	if !f.pending() && f.Command == nil {
@@ -217,8 +231,6 @@ func (p Poller) clearTriageAsk(ctx context.Context, sl flow.Slice, res *PollResu
 	}
 }
 
-// endTriageAsk requires an observation of the tracked PR itself. A branch lookup
-// can omit that PR or find a replacement without proving the tracked PR closed.
 func (p Poller) endTriageAsk(ctx context.Context, sl flow.Slice, snap *Snapshot, res *PollResult) (flow.Slice, bool) {
 	ask := sl.TriageAsk
 	if ask == nil || ask.Closed {

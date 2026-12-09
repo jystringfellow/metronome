@@ -419,11 +419,16 @@ for chart checks and image upgrades.
   is sufficient. Standing approval and Release capacity survive clean unchanged-head reply-only work;
   pushes, failed checks, parking or unaddressed replies withdraw approval. Routine `APPROVED` review
   bodies without the fix command do not trigger triage. Pending feedback blocks `update_behind: approved`
-  and merge readiness during the quiet period and owner-ask/rework episode; incomplete evidence fails
-  closed. The feedback boundary survives head updates and standing restores so earlier and in-flight
+  and merge readiness during the quiet period and owner-ask/rework episode. Complete current-head
+  comment and thread pages can establish definite trusted feedback and close stale merge asks even
+  when reviews alone are incomplete; partial evidence cannot start triage or restore readiness.
+  Incomplete evidence fails closed. The feedback boundary survives head updates and standing restores
+  so earlier and in-flight
   comments are retained; other rework boundaries reset it. Unanswered inline threads remain eligible
   even when they predate approval or an earlier rework. New change requests or uncarried commands
-  withdraw standing approval and proceed into normal review/rework.
+  withdraw standing approval and proceed into normal review/rework. Standing restoration also requires
+  a satisfied GitHub review decision: `REVIEW_REQUIRED` withdraws approval, unknown or inconsistent
+  evidence holds admission, and an empty decision remains compatible with PRs without review requirements.
   Omitted fields leave existing settings unmanaged. See [review comments](runners.md#review-comments).
 - `merge`: optional partial settings for PR merge readiness. `on_conflict` is `rework` (default) or `ignore`;
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`

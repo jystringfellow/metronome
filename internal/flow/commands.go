@@ -1542,6 +1542,7 @@ func (e *Engine) ChecksCompletedWith(ctx context.Context, actor, requestID, slic
 			d.closeItemMergeAsks(d.s.Items[sl.ItemID], "PR checks failed")
 			d.closeReviewAsks(sl.ID, "PR checks failed")
 			d.closeReplyAsks(sl.ID, "PR checks failed")
+			d.closeTriageAsk(sl, "PR checks failed")
 		}
 		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: success, Ready: success && ready})
 		return nil
@@ -1552,7 +1553,7 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 	return e.ReworkFixedWith(ctx, actor, requestID, sliceID, repo, number, headSHA, by, "")
 }
 
-func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, by, reworkEvent string) (Result, error) {
+func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, by, reworkEvent string, decisions ...*string) (Result, error) {
 	var kept keptApproval
 	var fence string
 	var evidence []ApprovalEvidence
@@ -1566,7 +1567,7 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 				inputsValid = validateApprovalRestore(sl, headSHA, by, reworkEvent) == nil
 			}
 		})
-		if kept.Kind == "human" && inputsValid {
+		if kept.Kind == "human" && inputsValid && decisionAllowsApproval(decisions) {
 			fence, evidence, verificationErr = e.liveApprovals(ctx, sliceID, kept.By)
 		}
 	}
@@ -1599,11 +1600,11 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 			if headSHA != sl.PR.HeadSHA {
 				return fail(CodeConflict, "cannot restore approval at %s; the recorded PR head is %s", headSHA, sl.PR.HeadSHA)
 			}
-			return d.restoreApproval(sl, headSHA, by, reworkEvent, kept, evidence, verificationErr)
+			return d.restoreApproval(sl, headSHA, by, reworkEvent, kept, evidence, verificationErr, decisions...)
 		}
 		if headSHA == sl.PR.HeadSHA {
 			if sl.ReworkReason == ResumeChecksFailedAfterApproval {
-				return d.restoreApproval(sl, headSHA, by, reworkEvent, kept, evidence, verificationErr)
+				return d.restoreApproval(sl, headSHA, by, reworkEvent, kept, evidence, verificationErr, decisions...)
 			}
 			if sl.ReworkReason != ResumeChecksFailed || sl.FailedHead != headSHA {
 				return fail(CodeConflict, "the head %s is the one sent back for rework", headSHA)
@@ -1642,7 +1643,7 @@ func validateApprovalRestore(sl *Slice, headSHA, by, reworkEvent string) error {
 	return nil
 }
 
-func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string, kept keptApproval, evidence []ApprovalEvidence, verificationErr error) error {
+func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string, kept keptApproval, evidence []ApprovalEvidence, verificationErr error, decisions ...*string) error {
 	if sl.keptApproval.Kind == "human" && sl.keptApproval != kept {
 		return fail(CodeConflict, "approval evidence changed during verification")
 	}
@@ -1674,6 +1675,9 @@ func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string, ke
 		d.emit(EvReviewReworkRequested, request)
 		return nil
 	}
+	if !decisionAllowsApproval(decisions) {
+		return nil
+	}
 	ws := d.s.Workstreams[sl.Workstream]
 	authorType, canWrite := "", false
 	if sl.keptApproval.Kind == "human" {
@@ -1698,6 +1702,10 @@ func (e *Engine) ReadyForReviewAt(ctx context.Context, actor, requestID, sliceID
 }
 
 func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, gen *int, changesRequested ...bool) (Result, error) {
+	return e.ReadyForReviewWithDecision(ctx, actor, requestID, sliceID, repo, number, head, gen, nil, changesRequested...)
+}
+
+func (e *Engine) ReadyForReviewWithDecision(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, gen *int, decision *string, changesRequested ...bool) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		repo = d.s.CanonicalRepo(repo)
 
@@ -1744,7 +1752,7 @@ func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sli
 				break
 			}
 		}
-		if standing.Standing && len(changesRequested) > 0 && changesRequested[0] {
+		if standing.Standing && (!decisionAllowsApproval([]*string{decision}) || (len(changesRequested) > 0 && changesRequested[0])) {
 			d.withdrawApproval(sl, sl.PR.HeadSHA)
 			standing = keptApproval{}
 		}
@@ -1760,7 +1768,7 @@ func (e *Engine) PRApproved(ctx context.Context, actor, requestID, sliceID, head
 	return e.PRApprovedWith(ctx, actor, requestID, sliceID, headSHA, by, "", false)
 }
 
-func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, headSHA, by, authorType string, canWrite bool) (Result, error) {
+func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, headSHA, by, authorType string, canWrite bool, decisions ...*string) (Result, error) {
 	var veto bool
 	e.View(func(s *State) {
 		if sl := s.Slices[sliceID]; sl != nil {
@@ -1774,6 +1782,9 @@ func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, 
 		fence, evidence, verificationErr = e.liveApprovals(ctx, sliceID, by)
 	}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		if !decisionAllowsApproval(decisions) {
+			return fail(CodeConflict, "GitHub review decision does not allow approval")
+		}
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err

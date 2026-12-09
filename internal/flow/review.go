@@ -782,8 +782,6 @@ func (e *Engine) reviewReworkFenced(ctx context.Context, actor, requestID, slice
 	})
 }
 
-// pendingRepliesAtHead projects the same head recording used by EvPROpened, so
-// the decider can emit withdrawal after opening and before reply acknowledgement.
 func pendingRepliesAtHead(pending []PendingReplies, repo string, number int, head string) []PendingReplies {
 	projected := slices.Clone(pending)
 	for i := range projected {

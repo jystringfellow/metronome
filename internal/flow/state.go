@@ -177,6 +177,8 @@ type SliceSpec struct {
 }
 
 type PR struct {
+	Approvals           []string  `json:"approvals,omitempty"`
+	ReviewDecision      string    `json:"review_decision,omitempty"`
 	ApprovalWithdrawnAt time.Time `json:"approval_withdrawn_at,omitzero"`
 	MergeCommit         string    `json:"merge_commit,omitempty"`
 	MergedAt            time.Time `json:"merged_at,omitzero"`
@@ -303,9 +305,8 @@ type Slice struct {
 	ReviewOverflowOmitted int             `json:"-"`
 	ReviewOverflowPR      *HistoryPR      `json:"-"`
 
-	holdSavedReview bool
-	keptApproval    keptApproval
-	// Preserve legacy failed-check recovery evidence across explicit withdrawal.
+	holdSavedReview   bool
+	keptApproval      keptApproval
 	withdrawnApproval keptApproval
 	planGen           int
 	createdSeq        int64

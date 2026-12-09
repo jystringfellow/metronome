@@ -57,14 +57,16 @@ type ReviewBody struct {
 	CommitSHA string
 }
 type Activity struct {
-	Visibility, Viewer string
-	HeadSHA            string
-	Author             Author
-	Threads            []Thread
-	Conversation       []Comment
-	ReviewBodies       []ReviewBody
-	Truncated          bool
-	Gaps               []Gap
+	ReviewDecision        string
+	ReviewDecisionUnknown bool
+	Visibility, Viewer    string
+	HeadSHA               string
+	Author                Author
+	Threads               []Thread
+	Conversation          []Comment
+	ReviewBodies          []ReviewBody
+	Truncated             bool
+	Gaps                  []Gap
 }
 type connection[T any] struct {
 	Nodes      []T
@@ -81,7 +83,7 @@ func (c connection[T]) truncated() bool {
 
 const commentFields = `id url body createdAt author { login __typename }`
 const pageFields = `totalCount pageInfo { hasNextPage hasPreviousPage }`
-const activityQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + pageFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + pageFields + ` nodes{` + commentFields + `}}}} comments(last:100){` + pageFields + ` nodes{` + commentFields + `}} reviews(last:100){` + pageFields + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}} author{login __typename}}}}`
+const activityQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){reviewDecision headRefOid reviewThreads(first:100){` + pageFields + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + pageFields + ` nodes{` + commentFields + `}}}} comments(last:100){` + pageFields + ` nodes{` + commentFields + `}} reviews(last:100){` + pageFields + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}} author{login __typename}}}}`
 
 func ParseActivity(data []byte) (*Activity, error) {
 	wire, err := parseActivityPage(data)
@@ -90,6 +92,10 @@ func ParseActivity(data []byte) (*Activity, error) {
 	}
 	pr := wire.Data.Repository.PullRequest
 	activity := &Activity{HeadSHA: pr.HeadRefOid, Author: pr.Author, Visibility: wire.Data.Repository.Visibility, Viewer: wire.Data.Viewer.Login, Conversation: pageNodes(pr.Comments)}
+	activity.ReviewDecision, activity.ReviewDecisionUnknown = pr.ReviewDecision.Value, !pr.ReviewDecision.Present
+	if activity.ReviewDecisionUnknown {
+		activity.Gaps = append(activity.Gaps, Gap{"activity", 0, -1, "review decision omitted"})
+	}
 	activity.Gaps = appendInitialGap(activity.Gaps, "reviewThreads", pr.ReviewThreads)
 	for _, thread := range pageNodes(pr.ReviewThreads) {
 		activity.Threads = append(activity.Threads, thread.thread(pageNodes(thread.Comments)))
