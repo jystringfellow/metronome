@@ -671,6 +671,7 @@ func (a *app) serve(parent context.Context) (result error) {
 			writer, err = servePostgresWriter(sigCtx, db, *startup.drainDelay > 0)
 			if err == nil {
 				st, description = writer, writer.Description()
+				reportMigrations(a.out, writer.AppliedMigrations())
 			}
 		} else {
 			st, description, err = serveOpenStore(sigCtx, db)
@@ -743,6 +744,7 @@ func (a *app) serve(parent context.Context) (result error) {
 			return err
 		}
 		st, description = writer, writer.Description()
+		reportMigrations(a.out, writer.AppliedMigrations())
 	}
 	var fenced <-chan struct{}
 	if writer != nil {

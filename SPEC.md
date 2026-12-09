@@ -2639,6 +2639,21 @@ atomic upgrades from empty v0, v1 and v2 under the writer/schema gates. **Schema
 skill is registered. Back up before upgrading; rollback requires restoring a compatible
 pre-upgrade backup with all writers stopped. Standby creates an empty v3 schema but refuses
 existing v2 schemas; it validates and locks sessions and both skill relations alongside events/version.
+Every later PostgreSQL schema change is a new schema version with one ordered, forward-only
+migration step after the v3 baseline. A writer runs pending steps in one transaction under the
+writer lock and schema gate, and logs each step it applies. A second start, or a writer that loses
+the race for the writer lock, applies nothing. Standbys never migrate an existing schema; they refuse
+pending steps and create the current schema only when the target is empty. Each step records a minimum
+reader version in `metronome_schema.min_reader`. Additive steps (new table, nullable or defaulted
+column, index) keep the previous minimum, so a binary meeting it still starts as a writer or standby
+and rollback needs no restore. Any other step raises the minimum to its own version, and older binaries
+refuse it with an error naming the version they need. Binaries built before versioned migrations
+refuse every version above v3, so the first bump past v3 cannot be rolled back to them. There is no
+down-migration; a backup restore is the rollback for a non-additive step. Frozen DDL snapshots of
+every released shape (v1, v2, session-only v3, v3 and each later version) are upgraded by a current
+writer in the PostgreSQL tests and must keep their events and match a fresh schema. A recorded digest
+of the fresh-schema DDL fails the tests when the DDL changes without a version bump.
+[Operations](docs/operations.md#schema-migrations) describes how to add a schema change.
 SQLite adds the tables without an event-schema/version change. `CopySQLite` detects the
 optional tables independently on its read-only source (including legacy databases), copies
 and verifies exact rows even for an already-copied event prefix or complete log, preserves

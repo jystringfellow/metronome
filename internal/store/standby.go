@@ -17,7 +17,7 @@ var standbyAttempts atomic.Uint64
 // standbyChecked is a barrier for package-local protocol tests.
 var standbyChecked = func() {}
 
-func checkStandbyColumns(ctx context.Context, tx pgx.Tx, schema, table string, expected []string) error {
+func checkStandbyColumns(ctx context.Context, tx pgx.Tx, schema, table string, expected []string, newer bool) error {
 	rows, err := tx.Query(ctx, `SELECT a.attname || ':' || pg_catalog.format_type(a.atttypid,a.atttypmod) || CASE WHEN a.attnotnull THEN '' ELSE ':nullable' END
 		FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
 		JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
@@ -37,6 +37,9 @@ func checkStandbyColumns(ctx context.Context, tx pgx.Tx, schema, table string, e
 	}
 	if err := rows.Err(); err != nil {
 		return postgresError("standby catalog check", err)
+	}
+	if newer && len(columns) > len(expected) {
+		columns = columns[:len(expected)]
 	}
 	if !slices.Equal(columns, expected) {
 		return fmt.Errorf("standby: incompatible %s columns", table)
@@ -61,56 +64,70 @@ func postgresLockHolder(ctx context.Context, tx pgx.Tx, key, marker int64) (int3
 	return pid, marked, postgresError("check writer holder", err)
 }
 
-func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, error) {
+func checkStandby(ctx context.Context, tx pgx.Tx, schema string, migrations []postgresMigration) (bool, int64, int, error) {
+	current := postgresSchemaVersion(migrations)
 	versionExists, err := postgresRelationExists(ctx, tx, schema, "metronome_schema")
 	if err != nil {
-		return false, 0, err
+		return false, 0, 0, err
 	}
 	eventsExist, err := postgresRelationExists(ctx, tx, schema, "events")
 	if err != nil {
-		return false, 0, err
+		return false, 0, 0, err
 	}
 	if !versionExists {
 		for _, table := range []string{"board_sessions", "skill_blobs", "skill_verified_pins"} {
 			exists, err := postgresRelationExists(ctx, tx, schema, table)
 			if err != nil {
-				return false, 0, err
+				return false, 0, 0, err
 			}
 			if exists {
-				return false, 0, fmt.Errorf("standby: foreign %s table", table)
+				return false, 0, 0, fmt.Errorf("standby: foreign %s table", table)
 			}
 		}
 		if eventsExist {
-			return false, 0, errors.New("standby: foreign events table")
+			return false, 0, 0, errors.New("standby: foreign events table")
 		}
-		return true, 0, nil
+		return true, 0, 0, nil
 	}
 	// Keep the inspected relations stable through validation and create-only
 	// setup. ACCESS SHARE is legal in the read-only attempt and permits appends.
 	if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
-		return false, 0, postgresError("standby metadata lock", err)
+		return false, 0, 0, postgresError("standby metadata lock", err)
 	}
 	var version *int
 	if err := tx.QueryRow(ctx, `SELECT MAX(version) FROM `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()).Scan(&version); err != nil {
-		return false, 0, postgresError("standby schema version", err)
+		return false, 0, 0, postgresError("standby schema version", err)
 	}
 	if version == nil {
-		return false, 0, errors.New("standby: empty version table")
+		return false, 0, 0, errors.New("standby: empty version table")
 	}
-	if *version != postgresVersion {
-		return false, 0, fmt.Errorf("standby: incompatible schema version %d", *version)
+	newer := *version > current
+	if newer {
+		minReader, err := postgresMinReader(ctx, tx, schema, *version)
+		if err != nil {
+			return false, 0, 0, err
+		}
+		if minReader > current {
+			return false, 0, 0, fmt.Errorf("standby: incompatible schema version %d needs a metronome that supports at least v%d (this one supports v%d)", *version, minReader, current)
+		}
+	} else if *version != current {
+		return false, 0, 0, fmt.Errorf("standby: incompatible schema version %d; start a writer without --standby to migrate it to v%d", *version, current)
 	}
 	if !eventsExist {
-		return false, 0, errors.New("standby: missing events table")
+		return false, 0, 0, errors.New("standby: missing events table")
 	}
 	if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, "events"}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
-		return false, 0, postgresError("standby events lock", err)
+		return false, 0, 0, postgresError("standby events lock", err)
 	}
-	if err := checkStandbyColumns(ctx, tx, schema, "metronome_schema", []string{"version:integer", "applied_at:timestamp with time zone"}); err != nil {
-		return false, 0, err
+	metadata := []string{"version:integer", "applied_at:timestamp with time zone"}
+	if current > postgresBaseVersion {
+		metadata = append(metadata, "min_reader:integer:nullable")
 	}
-	if err := checkStandbyColumns(ctx, tx, schema, "events", []string{"seq:bigint", "id:text", "type:text", "at:text", "actor:text", "data:bytea", "auth:text"}); err != nil {
-		return false, 0, err
+	if err := checkStandbyColumns(ctx, tx, schema, "metronome_schema", metadata, newer); err != nil {
+		return false, 0, 0, err
+	}
+	if err := checkStandbyColumns(ctx, tx, schema, "events", []string{"seq:bigint", "id:text", "type:text", "at:text", "actor:text", "data:bytea", "auth:text"}, newer); err != nil {
+		return false, 0, 0, err
 	}
 	for _, relation := range []struct {
 		name    string
@@ -123,52 +140,57 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 		table, columns := relation.name, relation.columns
 		exists, err := postgresRelationExists(ctx, tx, schema, table)
 		if err != nil {
-			return false, 0, err
+			return false, 0, 0, err
 		}
 		if !exists {
-			return false, 0, fmt.Errorf("standby: missing %s table", table)
+			return false, 0, 0, fmt.Errorf("standby: missing %s table", table)
 		}
 		if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, table}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
-			return false, 0, postgresError("standby auxiliary lock", err)
+			return false, 0, 0, postgresError("standby auxiliary lock", err)
 		}
-		if err := checkStandbyColumns(ctx, tx, schema, table, columns); err != nil {
-			return false, 0, err
+		if err := checkStandbyColumns(ctx, tx, schema, table, columns, newer); err != nil {
+			return false, 0, 0, err
 		}
 	}
 	var hasSessions bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM `+pgx.Identifier{schema, "board_sessions"}.Sanitize()+`)`).Scan(&hasSessions); err != nil {
-		return false, 0, postgresError("standby board_sessions read", err)
+		return false, 0, 0, postgresError("standby board_sessions read", err)
 	}
 	name := pgx.Identifier{schema, "events"}.Sanitize()
 	rows, err := tx.Query(ctx, `SELECT DISTINCT type FROM `+name)
 	if err != nil {
-		return false, 0, postgresError("standby event types", err)
+		return false, 0, 0, postgresError("standby event types", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var eventType string
 		if err := rows.Scan(&eventType); err != nil {
-			return false, 0, postgresError("standby event type", err)
+			return false, 0, 0, postgresError("standby event type", err)
 		}
 		if !flow.KnownEventType(eventType) {
-			return false, 0, errors.New("standby: unknown stored event type")
+			return false, 0, 0, errors.New("standby: unknown stored event type")
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return false, 0, postgresError("standby event types", err)
+		return false, 0, 0, postgresError("standby event types", err)
 	}
 	var seq int64
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+name).Scan(&seq); err != nil {
-		return false, 0, postgresError("standby sequence", err)
+		return false, 0, 0, postgresError("standby sequence", err)
 	}
-	return false, seq, nil
+	return false, seq, *version, nil
 }
 
 func OpenPostgresStandby(ctx context.Context, url string, advertise bool, waiting, acquired func()) (*Postgres, error) {
+	return openPostgresStandby(ctx, url, advertise, waiting, acquired, postgresMigrations)
+}
+
+func openPostgresStandby(ctx context.Context, url string, advertise bool, waiting, acquired func(), migrations []postgresMigration) (*Postgres, error) {
 	s, err := newPostgres(url, advertise)
 	if err != nil {
 		return nil, err
 	}
+	s.migrations = migrations
 	conn, err := pgx.ConnectConfig(ctx, s.config.Copy())
 	if err != nil {
 		return nil, postgresError("standby connect", err)
@@ -200,7 +222,7 @@ func OpenPostgresStandby(ctx context.Context, url string, advertise bool, waitin
 		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock_shared($1)`, gate); err != nil {
 			return nil, postgresError("standby gate", err)
 		}
-		locked, err := standbyAttempt(ctx, conn, schema, main, marker)
+		locked, err := standbyAttempt(ctx, conn, schema, main, marker, migrations)
 		if err != nil {
 			return nil, err
 		}
@@ -230,14 +252,14 @@ func OpenPostgresStandby(ctx context.Context, url string, advertise bool, waitin
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, gate); err != nil {
 		return nil, postgresError("standby exclusive gate", err)
 	}
-	empty, seq, err := checkStandby(ctx, tx, schema)
+	empty, seq, version, err := checkStandby(ctx, tx, schema, migrations)
 	if err != nil {
 		return nil, err
 	}
 	if empty {
 		if _, err := tx.Exec(ctx, `CREATE TABLE `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+` (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
 			CREATE TABLE `+pgx.Identifier{schema, "events"}.Sanitize()+` (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '');
-			INSERT INTO `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+`(version) VALUES (3)`); err != nil {
+			INSERT INTO `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+`(version) VALUES (`+fmt.Sprint(postgresBaseVersion)+`)`); err != nil {
 			return nil, postgresError("standby create schema", err)
 		}
 		for _, ddl := range []string{postgresBoardSessionsDDL, boardSessionsActorIndex, boardSessionsExpiryIndex} {
@@ -248,22 +270,26 @@ func OpenPostgresStandby(ctx context.Context, url string, advertise bool, waitin
 		if _, err := tx.Exec(ctx, postgresSkillsSchemaDDL(schema)); err != nil {
 			return nil, postgresError("standby create skills", err)
 		}
+		if s.applied, err = applyPostgresMigrations(ctx, tx, schema, postgresBaseVersion, migrations); err != nil {
+			return nil, err
+		}
+		version = postgresSchemaVersion(migrations)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, postgresError("standby commit", err)
 	}
-	s.conn, s.schema, s.lastSeq = conn, schema, seq
+	s.conn, s.schema, s.lastSeq, s.version = conn, schema, seq, version
 	keep = true
 	return s, nil
 }
 
-func standbyAttempt(ctx context.Context, conn *pgx.Conn, schema string, main, marker int64) (bool, error) {
+func standbyAttempt(ctx context.Context, conn *pgx.Conn, schema string, main, marker int64, migrations []postgresMigration) (bool, error) {
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return false, postgresError("standby check", err)
 	}
 	defer rollbackPostgres(tx)
-	if _, _, err := checkStandby(ctx, tx, schema); err != nil {
+	if _, _, _, err := checkStandby(ctx, tx, schema, migrations); err != nil {
 		return false, err
 	}
 	standbyChecked()
