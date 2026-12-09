@@ -51,14 +51,23 @@ regenerate the golden files with `go test ./scripts/release -update`.
   `permission-contents: write`. The token is masked in logs, is revoked when the job ends, and reaches git
   only through `GIT_CONFIG_*` environment variables, never a command line or output. No personal token is
   used.
-- **Workflow:** `.github/workflows/release.yml` carries the `cli` job and one image tag line, shown below as
-  the change from the previous workflow. Agent runners often cannot push workflow files; when a branch
-  arrives without it, a maintainer applies this snippet by hand.
+- **Workflow:** `.github/workflows/release.yml` carries the `cli` job, one image tag line and the image build
+  stamps, shown below as the change from the previous workflow. Agent runners often cannot push workflow
+  files; when a branch arrives without it, a maintainer applies this snippet by hand.
 
 ### Workflow snippet
 
 ```diff
-@@ -88,6 +88,7 @@ jobs:
+@@ -77,6 +77,8 @@ jobs:
+       - uses: actions/checkout@v4
+         with:
+           persist-credentials: false
++      - id: stamps
++        run: sh .github/release/stamps.sh >> "$GITHUB_OUTPUT"
+       - uses: docker/setup-qemu-action@v3
+       - uses: docker/setup-buildx-action@v3
+       - id: meta
+@@ -88,6 +90,7 @@ jobs:
            flavor: latest=auto
            tags: |
              type=semver,pattern={{version}}
@@ -66,7 +75,18 @@ regenerate the golden files with `go test ./scripts/release -update`.
              type=semver,pattern={{major}}.{{minor}}
              type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
              type=edge,branch=main
-@@ -117,3 +118,38 @@ jobs:
+@@ -106,6 +109,10 @@ jobs:
+           tags: ${{ steps.meta.outputs.tags }}
+           labels: ${{ steps.meta.outputs.labels }}
+           annotations: ${{ steps.meta.outputs.annotations }}
++          build-args: |
++            VERSION=${{ steps.stamps.outputs.version }}
++            COMMIT=${{ steps.stamps.outputs.commit }}
++            MODIFIED=${{ steps.stamps.outputs.modified }}
+           sbom: true
+           provenance: mode=max
+           cache-from: |
+@@ -117,3 +124,38 @@ jobs:
          env:
            DIGEST: ${{ steps.build.outputs.digest }}
          run: cosign sign --yes --recursive "${IMAGE}@${DIGEST}"
@@ -111,9 +131,11 @@ The added `type=semver,pattern={{version}},prefix=v` line also tags the image `v
 the image and the CLI share the release tag. The `cli` job needs `contents: write` to create the release and
 `id-token: write` and `attestations: write` for provenance; the image job's permissions are unchanged.
 
-The version warning compares the CLI's stamped version with the version the server's `/healthz` reports. The
-image build does not pass build stamps yet (see below), so until it does a released server reports no release
-version and `metronome version` prints no warning.
+The image job runs `.github/release/stamps.sh` and passes its `version`, `commit` and `modified` outputs to
+the Dockerfile's `VERSION`, `COMMIT` and `MODIFIED` build args. A server built from tag `v1.4.2` reports
+`"version": "v1.4.2"` from `/healthz`, the same string the CLI from that tag carries, so `metronome version`
+warns on stderr when the CLI and server differ in major or minor version. Main builds report `devel` with
+their commit, and the warning ignores `devel`.
 
 ## Server image
 
@@ -124,12 +146,12 @@ It publishes a multi-platform index with BuildKit SBOM and provenance attestatio
 the published digest with keyless Cosign using the GitHub Actions OIDC identity. Main builds are
 published separately; pull requests test the image without publishing or signing.
 
-The release workflow does not yet pass build stamps or run the probes. Until the first publication by a stamping workflow,
-published builds that support `/healthz` build reporting show `commit: ""` and `modified: null`.
-A follow-up will stamp builds and add probes of both architectures before merge and after publication.
+The image job stamps builds with `stamps.sh` but does not run the probes yet. Images published before the
+stamping workflow show `version: "devel"`, `commit: ""` and `modified: null` from `/healthz`.
+A follow-up will add probes of both architectures before merge and after publication.
 The planned post-push check gates signing, not publication: a failed probe leaves the tags published and does not sign.
 
-The helpers in `.github/release/` compute and check stamps ahead of workflow wiring:
+The helpers in `.github/release/` compute and check stamps:
 
 | Trigger | Version stamp |
 | --- | --- |
@@ -144,7 +166,7 @@ from stdin or a file argument and resolves a unique child digest, excluding atte
 children of the published index, and calls `probe-healthz.sh --pull --platform <platform> --version <version>
 --commit <commit> <image>@<child-digest>` for each. The probe checks the image architecture and HTTP 200
 `/healthz` response for the exact stamps and boolean `modified: false`.
-These checks will be wired into `release.yml` in a follow-up.
+The probe checks will be wired into `release.yml` in a follow-up.
 
 Run `sh .github/release/test.sh` locally, or run `TestReleaseScripts` through Go tests. Both require
 `sh`, `git` and `jq`; the stub tests need neither Docker nor network access.

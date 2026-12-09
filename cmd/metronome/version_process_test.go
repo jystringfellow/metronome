@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -33,18 +34,23 @@ func TestServeReportsStampedBuild(t *testing.T) {
 	var revision [20]byte
 	rand.Read(revision[:])
 	commit := hex.EncodeToString(revision[:])
-	version := "v0.0.0-test." + commit[:8]
+	const version, olderVersion = "v1.4.2", "v1.2.0"
 	const stamp = "-X github.com/jystringfellow/metronome/internal/buildinfo."
-	ldflags := stamp + "version=" + version + " " + stamp + "commit=" + commit + " " + stamp + "modified=false"
-	bin := filepath.Join(tmp, "metronome")
 	buildCtx, stopBuild := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer stopBuild()
-	build := exec.CommandContext(buildCtx, goTool, "build", "-o", bin, "-ldflags", ldflags, "./")
-	build.Env = append(os.Environ(), "GOTMPDIR="+tmp)
-	build.WaitDelay = 5 * time.Second
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build stamped binary: %v\n%s", err, output)
+	buildStamped := func(name, version string) string {
+		bin := filepath.Join(tmp, name)
+		ldflags := stamp + "version=" + version + " " + stamp + "commit=" + commit + " " + stamp + "modified=false"
+		build := exec.CommandContext(buildCtx, goTool, "build", "-o", bin, "-ldflags", ldflags, "./")
+		build.Env = append(os.Environ(), "GOTMPDIR="+tmp)
+		build.WaitDelay = 5 * time.Second
+		if output, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build stamped binary %s: %v\n%s", version, err, output)
+		}
+		return bin
 	}
+	bin := buildStamped("metronome", version)
+	olderCLI := buildStamped("metronome-older", olderVersion)
 
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
@@ -175,4 +181,15 @@ func TestServeReportsStampedBuild(t *testing.T) {
 	}
 	assertBuild("cli", reported.CLI)
 	assertBuild("server", reported.Server)
+
+	skew := exec.CommandContext(versionCtx, olderCLI, "--server", serverURL, "version")
+	skew.Dir, skew.Env, skew.WaitDelay = tmp, env, 5*time.Second
+	var skewOut, skewErr bytes.Buffer
+	skew.Stdout, skew.Stderr = &skewOut, &skewErr
+	if err := skew.Run(); err != nil {
+		t.Fatalf("older CLI version: %v\n%s%s", err, &skewOut, &skewErr)
+	}
+	if !strings.Contains(skewErr.String(), "warning: this CLI is "+olderVersion+" but the server is "+version) {
+		t.Fatalf("older CLI against %s server printed no skew warning: stdout %q stderr %q", version, &skewOut, &skewErr)
+	}
 }
