@@ -53,13 +53,14 @@ func CodeOf(err error) ErrorCode {
 }
 
 type Result struct {
-	DroppedItems     []string `json:"dropped_items,omitempty"`
-	CriteriaRevision *int64   `json:"criteria_revision,omitempty"`
-	ProposalID       string   `json:"proposal_id,omitempty"`
-	Events           []Event  `json:"events"`
-	Duplicate        bool     `json:"duplicate,omitempty"`
-	Notes            []string `json:"notes,omitempty"`
-	RunToken         string   `json:"run_token,omitempty"`
+	HousekeepingError error    `json:"-"`
+	DroppedItems      []string `json:"dropped_items,omitempty"`
+	CriteriaRevision  *int64   `json:"criteria_revision,omitempty"`
+	ProposalID        string   `json:"proposal_id,omitempty"`
+	Events            []Event  `json:"events"`
+	Duplicate         bool     `json:"duplicate,omitempty"`
+	Notes             []string `json:"notes,omitempty"`
+	RunToken          string   `json:"run_token,omitempty"`
 }
 
 var errWorkstreamReplay = fail(CodeForbidden, "request ID belongs to workstream management")
@@ -224,7 +225,15 @@ func (e *Engine) TickRequest(ctx context.Context, requestID string) (Result, err
 		}
 		requestID = ""
 	}
-	return e.tickLocked(ctx, e.clock(), requestID)
+	now := e.clock()
+	result, err := e.tickLocked(ctx, now, requestID)
+	if err == nil {
+		if gcErr := e.collectSkillsLocked(ctx, now); gcErr != nil {
+			result.HousekeepingError = gcErr
+			result.Notes = append(result.Notes, "skill blob collection failed; will retry on the next explicit tick")
+		}
+	}
+	return result, err
 }
 
 func (e *Engine) tickLocked(ctx context.Context, now time.Time, requestID string) (Result, error) {

@@ -119,7 +119,7 @@ func TestDispatcherTokenAndLinkTemplate(t *testing.T) {
 		{"invalid UTF-8", "read", "https://example.com/\xff/{task}", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data := []byte(fmt.Sprintf(`{"runner":"example","command":["example"],"github_token":{"permissions":{"actions":%q}},"link_template":"%s"}`, tc.permission, tc.template))
+			data := []byte(fmt.Sprintf(`{"runner":"example","command":["example"],"github_token":{"permissions":{"actions":%q}},"link_template":"%s","skill":"review","sandboxed":true}`, tc.permission, tc.template))
 			var d Dispatcher
 			err := json.Unmarshal(data, &d)
 			if err == nil {
@@ -128,18 +128,19 @@ func TestDispatcherTokenAndLinkTemplate(t *testing.T) {
 			if (err == nil) != tc.valid {
 				t.Fatalf("combined dispatcher validation: %v", err)
 			}
-			if tc.valid && (d.GitHubToken == nil || d.GitHubToken.Permissions["actions"] != "read" || d.LinkTemplate != template) {
-				t.Fatal("combined dispatcher lost token policy or template")
+			if tc.valid && (d.GitHubToken == nil || d.GitHubToken.Permissions["actions"] != "read" || d.LinkTemplate != template || d.Skill != "review" || !d.Sandboxed) {
+				t.Fatal("combined dispatcher lost token policy, template or skill binding")
 			}
 		})
 	}
 	policy := &GitHubToken{Permissions: map[string]string{"actions": "read"}}
 	spec := flow.DefaultDispatcherSpec()
 	spec.LinkTemplate = template
+	spec.Skill, spec.Sandboxed = "review", true
 	spec.Runner = "example"
 	d := NewDispatcher(spec, RegisteredCommand{Command: []string{"example"}, GitHubToken: policy})
-	if d.GitHubToken != policy || d.LinkTemplate != template {
-		t.Fatal("constructor lost token policy or template")
+	if d.GitHubToken != policy || d.LinkTemplate != template || d.Skill != "review" || !d.Sandboxed {
+		t.Fatal("constructor lost token policy, template or skill binding")
 	}
 	if err := d.Validate(); err != nil {
 		t.Fatal(err)

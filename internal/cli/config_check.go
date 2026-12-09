@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -83,24 +82,8 @@ func (a *app) configCheck(args []string) error {
 
 func (a *app) configDiagnosticRedactor(startup *serveStartup) func(string) string {
 	var secrets []string
-	addForm := func(value string) {
-		if strings.TrimSpace(value) == "" {
-			return
-		}
-		quoted := strconv.Quote(value)
-		encoded, _ := json.Marshal(value)
-		secrets = append(secrets, value, quoted[1:len(quoted)-1], string(encoded[1:len(encoded)-1]))
-	}
 	add := func(value string) {
-		addForm(value)
-		if trimmed := strings.TrimSpace(value); trimmed != value {
-			addForm(trimmed)
-		}
-		for _, line := range strings.Split(value, "\n") {
-			if line != value && len(strings.TrimSpace(line)) >= 16 {
-				addForm(strings.TrimSpace(line))
-			}
-		}
+		secrets = append(secrets, diagnosticSecretForms(value)...)
 	}
 	for _, entry := range startup.original {
 		name, value, _ := strings.Cut(entry, "=")
@@ -109,12 +92,18 @@ func (a *app) configDiagnosticRedactor(startup *serveStartup) func(string) strin
 		}
 	}
 	var refs struct {
+		SkillSources []struct {
+			TokenEnv string `json:"token_env"`
+		} `json:"skill_sources"`
 		Connectors []struct {
 			TokenEnvs []string `json:"token_envs"`
 			TokenEnv  string   `json:"token_env"`
 		} `json:"connectors"`
 	}
 	_ = json.Unmarshal(startup.snapshot.Config, &refs)
+	for _, source := range refs.SkillSources {
+		add(a.serveGetenv(source.TokenEnv))
+	}
 	for _, profile := range refs.Connectors {
 		for _, name := range append(profile.TokenEnvs, profile.TokenEnv) {
 			add(a.serveGetenv(name))

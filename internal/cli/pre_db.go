@@ -31,7 +31,14 @@ func loadInstanceBranding(cfg instance.Config, path string, issues *validation.I
 }
 
 func (a *app) connectorRedactor(cfg instance.Config, getenv func(string) string) ([]string, map[string]string, func(string) string) {
+	a.envSecrets = a.environmentSecrets()
 	var secrets []string
+	for _, source := range cfg.SkillSources {
+		if value := getenv(source.TokenEnv); source.TokenEnv != "" && strings.TrimSpace(value) != "" {
+			secrets = append(secrets, value)
+			a.envSecrets = append(a.envSecrets, value)
+		}
+	}
 	for _, profile := range cfg.Connectors {
 		for _, name := range profile.TokenEnvs {
 			if value := getenv(name); value != "" {
@@ -117,7 +124,7 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 	if filesOnly && configErr != nil {
 		return prepared, configErr
 	}
-	a.configureSecretFilesWith(*dbEnv, cfg.Connectors, filesOnly, issues)
+	a.configureSecretFilesWith(*dbEnv, cfg.SecretProfiles(), filesOnly, issues)
 	if issues.Stopped() {
 		return prepared, issues.First()
 	}
@@ -236,6 +243,11 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 }
 
 func checkConnectorSecrets(cfg instance.Config, getenv func(string) string, issues *validation.Issues) {
+	for i, source := range cfg.SkillSources {
+		if source.TokenEnv != "" && strings.TrimSpace(getenv(source.TokenEnv)) == "" {
+			issues.Add(validation.Path("skill_sources", i)+".token_env", fmt.Errorf("referenced environment variable is unset or blank"))
+		}
+	}
 	for index, profile := range cfg.Connectors {
 		path := validation.Path("connectors", index)
 		for tokenIndex, name := range profile.TokenEnvs {

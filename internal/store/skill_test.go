@@ -309,7 +309,9 @@ func TestPostgresSkillFence(t *testing.T) {
 				}
 				want = ErrFenced
 			}
-			calls := []func() error{func() error { return s.PutSkillBlob(ctx, b) }, func() error { _, err := s.GetSkillBlob(ctx, b.Digest); return err }, func() error { return s.PutSkillVerifiedPin(ctx, p) }, func() error { _, err := s.GetSkillVerifiedPin(ctx, p); return err }}
+			calls := []func() error{func() error {
+				return s.CollectSkillBlobs(ctx, time.Now().Add(-24*time.Hour), map[string]bool{b.Digest: true})
+			}, func() error { return s.PutSkillBlob(ctx, b) }, func() error { _, err := s.GetSkillBlob(ctx, b.Digest); return err }, func() error { return s.PutSkillVerifiedPin(ctx, p) }, func() error { _, err := s.GetSkillVerifiedPin(ctx, p); return err }}
 			for _, call := range calls {
 				err := call()
 				if !errors.Is(err, want) {
@@ -595,5 +597,94 @@ func TestSQLiteBackupRetainsSkillsAndSessions(t *testing.T) {
 	row.Generation = 1
 	if got, found, err := restored.GetBoardSession(ctx, row.KeyHash); err != nil || !found || !reflect.DeepEqual(got, row) {
 		t.Fatal("backup changed session", err)
+	}
+}
+
+func TestSkillBlobCollection(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			var st interface {
+				SkillStorage
+				CollectSkillBlobs(context.Context, time.Time, map[string]bool) error
+			}
+			switch backend {
+			case "memory":
+				st = NewMemory()
+			case "sqlite":
+				s, err := OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "gc.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { s.Close() })
+				st = s
+			case "postgres":
+				st = testPostgres(t, pgtest.URL(t))
+			}
+			now := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+			cutoff := now.Add(-24 * time.Hour)
+			old := testSkillBlob(t, "expired")
+			kept := testSkillBlob(t, "referenced")
+			young := testSkillBlob(t, "young")
+			boundary := testSkillBlob(t, "boundary")
+			young.CreatedAt = now.Format(time.RFC3339Nano)
+			boundary.CreatedAt = cutoff.Format(time.RFC3339Nano)
+			for _, b := range []SkillBlob{old, kept, young, boundary} {
+				if err := st.PutSkillBlob(t.Context(), b); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.PutSkillVerifiedPin(t.Context(), testSkillPin(b)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := st.CollectSkillBlobs(t.Context(), cutoff, map[string]bool{kept.Digest: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := st.GetSkillBlob(t.Context(), old.Digest); !errors.Is(err, ErrSkillNotFound) {
+				t.Fatal("expired blob", err)
+			}
+			if _, err := st.GetSkillVerifiedPin(t.Context(), testSkillPin(old)); !errors.Is(err, ErrSkillNotFound) {
+				t.Fatal("verified tuple survived collection", err)
+			}
+			for _, b := range []SkillBlob{kept, young, boundary} {
+				if _, err := st.GetSkillBlob(t.Context(), b.Digest); err != nil {
+					t.Fatal("retained blob", err)
+				}
+			}
+			cancelled, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := st.CollectSkillBlobs(cancelled, now, nil); err == nil {
+				t.Fatal("ignored cancellation")
+			}
+		})
+	}
+}
+
+func TestSkillCollectionRollback(t *testing.T) {
+	st, err := OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "rollback.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b := testSkillBlob(t, "rollback")
+	p := testSkillPin(b)
+	if err := st.PutSkillBlob(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSkillVerifiedPin(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(t.Context(), `CREATE TRIGGER refuse_skill_delete BEFORE DELETE ON skill_blobs BEGIN SELECT RAISE(ABORT, 'test refusal'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CollectSkillBlobs(t.Context(), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), nil); err == nil {
+		t.Fatal("ignored deletion failure")
+	}
+	if _, err := st.GetSkillVerifiedPin(t.Context(), p); err != nil {
+		t.Fatal("partial verified-pin deletion", err)
+	}
+	if _, err := st.GetSkillBlob(t.Context(), b.Digest); err != nil {
+		t.Fatal("partial blob deletion", err)
 	}
 }

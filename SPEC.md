@@ -2444,9 +2444,9 @@ Upgrade to a supporting image before enabling it, accounting for `image.digest` 
 
 ### 9.1 Pinned skill ingestion and storage foundation (I155.1)
 
-`internal/skill` supplies ingestion, verification and unpacking; registry/configuration,
-claim hydration, API delivery, runner exports and sandbox binding are later slices. Script
-classification never supplies a sandbox or proves an operator's sandbox assertion.
+`internal/skill` supplies ingestion, verification and unpacking. Registry/configuration, startup
+hydration and dispatcher binding are shipped in I155.2 below; API delivery and runner exports
+remain later work. Script classification never supplies a sandbox or proves an operator's sandbox assertion.
 
 The canonical digest is `sha256:` followed by lowercase hex. Sort entries by raw UTF-8 path
 bytes, relative to the selected subtree. For each entry hash, in order: uint64 big-endian
@@ -2544,6 +2544,63 @@ The auxiliary copy is transactional, checks source snapshots/fingerprints for ch
 safe to retry after interruption; it never uses corrupt-row repair to resolve a copy conflict.
 Board sessions are excluded from copying; existing destination sessions survive and source
 sessions are untouched. Whole-database SQLite and PostgreSQL backups include both auxiliary data sets.
+
+### 9.2 Skill registry and startup hydration (I155.2)
+
+The instance file accepts `skill_sources: [{repo, path_prefix?, url?, token_env?}]` and
+`skills: [{name, kind, repo, path, commit, digest, scripts}]`. Sources allow exact owner/repository
+identities and optional subtree prefixes at component boundaries. URL defaults to
+`https://github.com/<owner>/<repo>.git`; explicit HTTPS, credential-free HTTP and local file URLs
+are supported under §9.1's URL rules. Credentials require HTTPS. Entries have unique names,
+`kind: skill` (default), a full 40-hex commit, canonical SHA-256 digest, safe relative subtree and
+`scripts: none` (default) or `sandboxed`. `skill_max_bytes` defaults to 25 MiB compressed and
+`skill_retention` to `720h`; explicit nonpositive values are refused.
+
+Config check and pre-database validation remain offline: no database, Git, commands or provider
+contact. They validate static registry/source/path/ref/digest and dispatcher sandbox declarations.
+Config check requires nonblank referenced source credentials. Content-dependent refusal happens
+in serve startup hydration before active readiness, traffic or loops: fetch every missing or
+unverified exact `(source URL, path, commit, digest)` pin, verify its digest and store its archive
+and verified tuple. Skip Git only when that exact tuple was verified previously and its stored
+blob still verifies under current limits. On both fetch and cache hit, refuse script-bearing trees
+registered `none` at the entry's dotted `skills.<index>.scripts` path. Failure stops startup.
+New pins therefore depend on Git availability during deployment; no pre-staging CLI is shipped yet.
+Standby/takeover probe statuses retain their documented lifecycle meanings.
+
+Source credential variables join startup secret capture, private secret-file classification,
+child-environment stripping and diagnostic redaction. Startup initializes redaction from raw declared
+credential names and captured or mounted values before strict configuration decoding, including
+quoted/escaped forms in early errors. Fetch uses an explicit captured lookup and
+never restores credentials to the process environment. `METRONOME_SKILL_DIR`, `METRONOME_SKILL_REF`,
+`METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY` are reserved against credential/database use.
+
+Dispatcher file/API/CLI settings accept `skill` and `sandboxed` (default false), including explicit
+clearing. A `scripts: sandboxed` skill requires a `sandboxed: true` dispatcher. This flag is an
+**unverified operator statement**, not isolation provided or checked by Metronome. Only workstream
+owners and operators can edit stored bindings; run tokens cannot. `workstream_dispatcher_set`
+retains the resolved immutable skill pin and sandbox flag, and changes fence execution revisions
+without weakening existing pause/revision semantics. Board loop status exposes both settings.
+Until Slice 3 provides delivery, skill-bound dispatchers' plan/execute/release claims fail closed
+before allocating runs, tokens or slots; ordinary unbound claims are unchanged.
+
+After all configured trees hydrate successfully, registry reconciliation emits `skill_registered`,
+`skill_updated` (old/new commit and digest) and `skill_removed` under the resolved instance actor.
+Unchanged restarts emit nothing. Serving without an instance file preserves the persisted registry;
+an explicitly empty registry removes entries. Reconciliation refuses invalid actors before audit writes.
+Registry state replays from events; dispatcher and run pins retain
+historical provenance independently. Run claim replay accepts optional skill pins for retention;
+this slice does not issue skill-bound claims. `run_closed` always stamps `ClosedAt` for all stages.
+
+GC runs under `Engine.mu` after file-driven startup reconciliation and successful explicit
+`Tick`/`TickRequest` calls, including scheduled ticks. Ordinary commands' implicit housekeeping never
+collects blobs. A periodic collection failure leaves the committed tick successful, reports a generic
+result note and a separate internal housekeeping error for operator logging, and retries on the next
+explicit tick. Retain digests from
+the active registry, every stored dispatcher, every open run (`!Closed`) regardless of age or lease,
+closed runs within `skill_retention` of closure, and blobs younger than the window. Retain unknown
+closure/creation times conservatively. Delete only expired unreferenced blobs together with their
+verified tuples, transactionally on SQL stores and under the PostgreSQL writer fence. Registry
+removal alone never overrides these references. GC requires DELETE privileges on both skill tables.
 
 ## 10. Local connector and tool adapters
 

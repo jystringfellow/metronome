@@ -378,6 +378,7 @@ func renameFieldClassification() map[string]string {
 			SourceSpec.Params{value}
 		`,
 		"immutable-or-opaque": `
+ DispatcherSettings.Skill Run.SkillPin{struct} SkillPin.Commit SkillPin.Digest SkillPin.Name SkillPin.Path SkillPin.Repo SkillPin.Scripts SkillPin.SourceURL State.Skills{key} State.Skills{value}{struct} StoredDispatcher.SkillPin{struct}
 			DispatchTokenFingerprint.SHA256 Run.DispatchTokenFingerprints[]{struct}
 			Event.Actor Event.Data{bytes} Event.ID Event.Type
 			EventAuth.Issuer EventAuth.Request EventAuth.RunToken EventAuth.Subject

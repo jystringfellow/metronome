@@ -21,6 +21,7 @@ import (
 const DefaultFetchTimeout = 2 * time.Minute
 
 type FetchOptions struct {
+	Getenv                      func(string) string
 	URL, Commit, Path, TokenEnv string
 	Limits                      Limits
 	Timeout                     time.Duration
@@ -28,7 +29,7 @@ type FetchOptions struct {
 
 func sourceURL(raw, tokenEnv string) (string, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" || strings.IndexFunc(raw, unicode.IsControl) >= 0 || strings.Contains(raw, "\\") {
+	if err != nil || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.IndexFunc(raw, unicode.IsControl) >= 0 || strings.Contains(raw, "\\") {
 		return "", fmt.Errorf("invalid skill source URL")
 	}
 	switch u.Scheme {
@@ -97,7 +98,8 @@ func gitOutput(ctx context.Context, dir string, env []string, args ...string) (s
 	}
 	return strings.TrimSpace(sink.String()), nil
 }
-func validCommit(s string) bool {
+
+func ValidCommit(s string) bool {
 	b, err := hex.DecodeString(s)
 	return len(s) == 40 && err == nil && len(b) == 20
 }
@@ -107,7 +109,7 @@ func Fetch(ctx context.Context, opts FetchOptions) (Blob, error) {
 	if err != nil {
 		return Blob{}, err
 	}
-	if !validCommit(opts.Commit) {
+	if !ValidCommit(opts.Commit) {
 		return Blob{}, fmt.Errorf("skill commit must be a full 40-character SHA")
 	}
 	if opts.Path != "" && opts.Path != "." && !validPath(opts.Path) {
@@ -133,7 +135,11 @@ func Fetch(ctx context.Context, opts FetchOptions) (Blob, error) {
 	defer os.RemoveAll(dir)
 	header := ""
 	if opts.TokenEnv != "" {
-		token := os.Getenv(opts.TokenEnv)
+		getenv := opts.Getenv
+		if getenv == nil {
+			getenv = os.Getenv
+		}
+		token := getenv(opts.TokenEnv)
 		if token == "" {
 			return Blob{}, fmt.Errorf("skill source token is unavailable")
 		}
@@ -222,7 +228,7 @@ func treeMetadata(ctx context.Context, dir string, env []string, tree string, l 
 			err = fmt.Errorf("%w: %q", ErrSubmodule, record[tab+1:])
 			break
 		}
-		if fields[1] != "blob" || !validCommit(fields[2]) {
+		if fields[1] != "blob" || !ValidCommit(fields[2]) {
 			err = ErrVerification
 			break
 		}
@@ -370,14 +376,23 @@ func fetchBlobs(ctx context.Context, dir string, env []string, entries []Entry, 
 	return nil
 }
 
+func ValidateSource(raw, tokenEnv string) error {
+	_, err := sourceURL(raw, tokenEnv)
+	return err
+}
+
+func ValidSubtree(subtree string) bool {
+	return subtree == "" || subtree == "." || validPath(subtree)
+}
+
 func ValidatePin(source, subtree, commit, digest string) error {
 	if _, err := sourceURL(source, ""); err != nil {
 		return err
 	}
-	if subtree != "" && subtree != "." && !validPath(subtree) {
+	if !ValidSubtree(subtree) {
 		return ErrPath
 	}
-	if !validCommit(commit) {
+	if !ValidCommit(commit) {
 		return fmt.Errorf("skill commit must be a full 40-character SHA")
 	}
 	if !ValidDigest(digest) {

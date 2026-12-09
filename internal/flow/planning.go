@@ -64,6 +64,7 @@ func (s *State) planHistory(it *Item) PlanHistory {
 }
 
 type itemClaimed struct {
+	SkillPin   *SkillPin      `json:"skill_pin,omitempty"`
 	Dispatcher *DispatcherRef `json:"dispatcher,omitempty"`
 	TokenHash  string         `json:"token_hash,omitempty"`
 	RunAs      string         `json:"run_as,omitempty"`
