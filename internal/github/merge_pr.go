@@ -62,10 +62,9 @@ func (g GH) MergePreview(ctx context.Context, target MergeTarget) (MergePreview,
 	}
 	var pr struct {
 		ghPR
-		Title          string  `json:"title"`
-		Base           string  `json:"baseRefName"`
-		IsDraft        *bool   `json:"isDraft"`
-		ReviewDecision *string `json:"reviewDecision"`
+		Title   string `json:"title"`
+		Base    string `json:"baseRefName"`
+		IsDraft *bool  `json:"isDraft"`
 	}
 	if err := json.Unmarshal(data, &pr); err != nil {
 		return MergePreview{}, fmt.Errorf("cannot read the GitHub PR: %w", err)
@@ -79,7 +78,7 @@ func (g GH) MergePreview(ctx context.Context, target MergeTarget) (MergePreview,
 	if pr.IsDraft == nil || pr.ReviewDecision == nil {
 		return MergePreview{}, errors.New("the GitHub PR draft or review status is unavailable")
 	}
-	pr.ghPR.IsDraft, pr.ghPR.ReviewDecision = *pr.IsDraft, *pr.ReviewDecision
+	pr.ghPR.IsDraft = *pr.IsDraft
 	snap := snapshotOf(target.Repo, pr.ghPR)
 	if snap.State != PROpen || snap.Draft {
 		return MergePreview{}, errors.New("PR is not open and ready for review")
