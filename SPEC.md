@@ -1927,7 +1927,10 @@ Metronome-eligible current-head approvers in `PR.Approvals`, with `PR.ReviewDeci
 `pr_approvals_recorded` only when evidence changes. These are eligible approvers, not every raw
 GitHub approval. Dismissals remove evidence; an initially empty set creates no extra event.
 Partial recording is independent of non-actionable change requests and does not suppress human-review
-asks. Actionable requests still queue rework and clear partial evidence; head changes clear it too.
+asks. With required AI reviewers configured, known `REVIEW_REQUIRED` or `CHANGES_REQUESTED` can
+explain GitHub's `BLOCKED` state for human-review readiness: a non-actionable change request still
+permits an ask when all other readiness gates pass. This does not relax approval or merge gates.
+Actionable requests still queue rework and clear partial evidence; head changes clear it too.
 Legacy direct `metronome github approved` reports omitting `--review-decision` remain compatible,
 but the next poll can withdraw them. A supplied nonempty decision other than `APPROVED` is refused.
 

@@ -77,7 +77,7 @@ func TestHumanReviewReadiness(t *testing.T) {
 		{"blocked approved", func(snap *Snapshot, _ *ActivityRead) { snap.MergeState, snap.ReviewDecision = "BLOCKED", "APPROVED" }, ReadinessNotReady},
 		{"blocked changes", func(snap *Snapshot, _ *ActivityRead) {
 			snap.MergeState, snap.ReviewDecision = "BLOCKED", "CHANGES_REQUESTED"
-		}, ReadinessNotReady},
+		}, ReadinessReady},
 		{"blocked unknown decision", func(snap *Snapshot, _ *ActivityRead) { snap.MergeState, snap.ReviewDecisionUnknown = "BLOCKED", true }, ReadinessUnknown},
 		{"blocked no decision", func(snap *Snapshot, _ *ActivityRead) { snap.MergeState = "BLOCKED" }, ReadinessNotReady},
 		{"blocked required", func(snap *Snapshot, _ *ActivityRead) {
@@ -192,5 +192,34 @@ func TestEvaluateHumanReviewIncompleteActivityParity(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHumanReviewBlockedDecisionEvidence(t *testing.T) {
+	for _, decision := range []string{"REVIEW_REQUIRED", "CHANGES_REQUESTED"} {
+		for _, evidence := range []string{"coherent", "snapshot unknown", "activity unknown", "mismatch"} {
+			t.Run(decision+"/"+evidence, func(t *testing.T) {
+				snap := &Snapshot{State: PROpen, HeadSHA: "head", HeadChecks: ChecksSuccess, Mergeable: "MERGEABLE", MergeState: "BLOCKED", ReviewDecision: decision}
+				read := &ActivityRead{stage: readFull, Activity: &Activity{HeadSHA: "head", ReviewDecision: decision,
+					ReviewBodies: []ReviewBody{{Comment: Comment{Author: Author{Login: "ai", Bot: true}}, State: ReviewCommented, CommitSHA: "head"}},
+				}}
+				switch evidence {
+				case "snapshot unknown":
+					snap.ReviewDecisionUnknown = true
+				case "activity unknown":
+					read.Activity.ReviewDecisionUnknown = true
+				case "mismatch":
+					read.Activity.ReviewDecision = "APPROVED"
+				}
+				want := ReadinessUnknown
+				if evidence == "coherent" {
+					want = ReadinessReady
+				}
+				got := HumanReviewReadiness(flow.ReviewSettings{RequiredAIReviewers: []string{"ai"}}, flow.DefaultMergeSettings(), snap, read)
+				if got.Readiness != want {
+					t.Fatalf("got %+v, want %v", got, want)
+				}
+			})
+		}
 	}
 }

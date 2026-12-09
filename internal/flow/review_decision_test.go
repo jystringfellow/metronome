@@ -87,7 +87,6 @@ func TestReviewDecisionWithdrawalReleasesSlotAndReplays(t *testing.T) {
 				h.ok(h.eng.ChecksCompleted(ctx(), "github", "", id, h.slice(id).PR.HeadSHA, false))
 			}
 			if checks == "unrecorded" {
-				// Simulate an older log whose approved event predated recorded checks.
 				events := h.eng.EventsAfter(0, 0)
 				for i := range events {
 					if events[i].Type == flow.EvChecksCompleted {
@@ -95,7 +94,6 @@ func TestReviewDecisionWithdrawalReleasesSlotAndReplays(t *testing.T) {
 						break
 					}
 				}
-				// Replay the modified fixture, never a production log.
 				replacement := newHarness(t, func(c *flow.Config) { c.Limits.Release = 1 })
 				if _, err := replacement.store.Append(ctx(), events); err != nil {
 					t.Fatal(err)

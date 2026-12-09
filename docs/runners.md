@@ -671,7 +671,9 @@ closes or stops being ready. Metronome opens a new ask if the PR becomes ready a
 With a non-empty `required_ai_reviewers` list and a GitHub review activity source, the poller can raise a
 `review` ask without approving the slice or changing `in_review`. The PR must be open and not a draft, with
 green checks on the snapshot head under the [merge readiness](#merge-readiness) rules. It must be mergeable
-and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a `REVIEW_REQUIRED` decision. `UNSTABLE` is allowed only when a
+and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a known `REVIEW_REQUIRED` or `CHANGES_REQUESTED` decision.
+A non-actionable change request permits the ask when all other readiness gates pass; an actionable
+request still takes precedence and queues rework. `UNSTABLE` is allowed only when a
 complete read shows at least one required check, all required checks green, and at least one optional check
 failing or pending. The all-checks fallback does not qualify for this exception. `BEHIND` is allowed for
 human review only when GitHub reports `MERGEABLE` and the workstream uses `on_behind: update` and

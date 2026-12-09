@@ -42,7 +42,6 @@ type ReviewLister interface {
 	Reviews(context.Context, string, int, string) (ReviewList, []Gap, error)
 }
 
-// A value decoder distinguishes omitted GraphQL evidence from an explicit null.
 type reviewDecision struct {
 	Value   string
 	Present bool

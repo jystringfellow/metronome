@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -113,7 +114,7 @@ func TestSnapshotToFirstActivityPageDecisionDisagreement(t *testing.T) {
 	for _, decision := range []string{"", "APPROVED", "REVIEW_REQUIRED", "omitted"} {
 		for _, multi := range []bool{false, true} {
 			if multi && decision == "REVIEW_REQUIRED" {
-				continue // Coherent paging is covered by the paging tests.
+				continue
 			}
 			for _, want := range []readStage{readFirst, readFull} {
 				t.Run(fmt.Sprintf("%s/multipage=%t/stage=%d", decision, multi, want), func(t *testing.T) {
@@ -193,5 +194,41 @@ func TestSnapshotToReviewListerDecisionCoherence(t *testing.T) {
 				t.Fatal(snap, coverage)
 			}
 		})
+	}
+}
+
+func TestReconcileUnknownReviewDecisionHoldsOpenPR(t *testing.T) {
+	for _, phase := range []reconcilePhase{phaseAll, phaseLifecycle, phaseVerdicts} {
+		for _, status := range []flow.SliceStatus{flow.SlicePROpen, flow.SliceInReview, flow.SliceApproved, flow.SliceQueued, flow.SliceStalled} {
+			for _, decision := range []string{"", "APPROVED", "REVIEW_REQUIRED"} {
+				t.Run(fmt.Sprintf("%d/%s/%s", phase, status, decision), func(t *testing.T) {
+					sl := inReview("head")
+					sl.Status = status
+					if status == flow.SlicePROpen {
+						sl.PR.ChecksRecorded, sl.PR.ChecksGreen = false, false
+					}
+					if status != flow.SliceInReview && status != flow.SlicePROpen {
+						sl.PR.ApprovedSHA, sl.PR.ApprovedBy, sl.PR.ApprovedKind = "head", "rev", "human"
+					}
+					if status == flow.SliceQueued || status == flow.SliceStalled {
+						sl.Rework, sl.PR.ChecksGreen = true, false
+						sl.ReworkReason, sl.FailedHead, sl.ReworkEvent = flow.ResumeChecksFailedAfterApproval, "head", "rework-event"
+					}
+					before := sl
+					beforePR := *sl.PR
+					snap := open("head", ChecksSuccess, review("approval", "rev", ReviewApproved, "head", 1))
+					snap.Mergeable, snap.MergeState = "MERGEABLE", "CLEAN"
+					snap.ReviewDecision, snap.ReviewDecisionUnknown = decision, true
+					actions, notes := reconcileInPhase(sl, snap, flow.DefaultMergeSettings(), flow.DefaultReviewSettings(), false, phase)
+					if len(actions) != 0 || !reflect.DeepEqual(sl, before) || !reflect.DeepEqual(*sl.PR, beforePR) {
+						t.Fatal("unknown decision changed approval or emitted commands", sl, actions)
+					}
+					wantNotes := []string{"I1.1 acme/app#7: GitHub review decision unavailable; open-PR reports held, retrying next round"}
+					if !reflect.DeepEqual(notes, wantNotes) {
+						t.Fatalf("got hold notes %v, want %v", notes, wantNotes)
+					}
+				})
+			}
+		}
 	}
 }

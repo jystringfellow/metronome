@@ -533,7 +533,6 @@ func TestLiveReviewDecisionBlocksHoldAndVetoOverride(t *testing.T) {
 			ok(eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc"))
 			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", true))
 			ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
-			// Legacy caller metadata cannot replace live evidence at either gate.
 			ok(eng.PRApprovedWith(t.Context(), "github", "", "I1.1", "abc", "pat", "User", true))
 			ok(eng.MergeReadiness(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc", "", true, ""))
 			if slice(t, eng).AutoMergeHold != nil {

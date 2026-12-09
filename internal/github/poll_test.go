@@ -432,7 +432,7 @@ func TestPollRecordedForkRejectsInconsistentURL(t *testing.T) {
 					return []byte(`[{"number":91,"state":"open","head":{"ref":"metronome/I1.1","repo":{"full_name":"example/app"}}}]`), nil
 				case len(args) == 7 && slices.Equal(args[:6], []string{"pr", "view", "91", "--repo", "acme/app", "--json"}):
 					detailReads++
-					return fmt.Appendf(nil, `{"number":91,"url":%q,"state":%q,"headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"example"},"isCrossRepository":true,"mergedBy":{"login":"pat"},"statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"PENDING"}]}`, link, state), nil
+					return fmt.Appendf(nil, `{"number":91,"url":%q,"state":%q,"reviewDecision":"","headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"example"},"isCrossRepository":true,"mergedBy":{"login":"pat"},"statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"PENDING"}]}`, link, state), nil
 				case len(args) > 1 && args[0] == "api" && args[1] == "graphql":
 					return requiredNodesPage("abc", `{"__typename":"StatusContext","context":"CI","state":"PENDING","isRequired":true}`), nil
 				default:

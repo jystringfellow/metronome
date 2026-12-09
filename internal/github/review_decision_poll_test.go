@@ -1,6 +1,7 @@
 package github_test
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -44,31 +45,97 @@ func TestPollRequiredApprovalsAndPushDismissal(t *testing.T) {
 	}
 }
 
-func TestPollPartialApprovalsIndependentOfChangeRequests(t *testing.T) {
-	for _, actionable := range []bool{false, true} {
-		t.Run(fmt.Sprint(actionable), func(t *testing.T) {
-			f := newReviewPollFixture(t, []string{"ai"}, nil)
-			enabled, trust, logins := actionable, "logins", []string{"sam"}
-			r, err := f.engine.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{ChangesRequested: &enabled, Trust: &trust, Logins: &logins})
-			must(t, r, err)
-			f.decision, f.state = "CHANGES_REQUESTED", "CLEAN"
-			f.reviews = "[" + f.reviews[1:len(f.reviews)-1] + "," + decisionReview("approve", "pat", "APPROVED", f.head) + "," + decisionReview("changes", "sam", "CHANGES_REQUESTED", f.head) + "]"
-			_, _, sl := f.poll()
-			if actionable {
-				if sl.Status != flow.SliceQueued || !sl.Rework || len(sl.PR.Approvals) != 0 {
-					t.Fatal("actionable change request lost rework", sl)
-				}
-			} else {
-				if sl.Status != flow.SliceInReview || !reflect.DeepEqual(sl.PR.Approvals, []string{"pat"}) || len(sl.ReviewAsks) != 1 {
-					t.Fatal("non-actionable changes suppressed evidence or ask", sl)
-				}
-				f.reviews = "[" + f.reviews[1:len(f.reviews)-1] + "," + decisionReview("dismissed", "pat", "DISMISSED", f.head) + "]"
-				_, _, sl = f.poll()
-				if len(sl.PR.Approvals) != 0 {
-					t.Fatal("dismissal kept partial approval", sl)
-				}
+func TestPollRulesetOnlyReviewDecision(t *testing.T) {
+	f := newReviewPollFixture(t, nil, nil)
+	activityReads := 0
+	gh := github.GH{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+		for _, arg := range args {
+			lower := strings.ToLower(arg)
+			if strings.Contains(lower, "protection") || strings.Contains(lower, "/branches/") {
+				t.Fatalf("classic branch protection consulted: %v", args)
 			}
-		})
+		}
+		if args[0] == "api" && args[1] == "graphql" && strings.Contains(strings.Join(args, " "), "headRefOid reviewThreads") {
+			if !strings.Contains(strings.Join(args, " "), "reviewDecision") {
+				t.Fatal("activity query omitted reviewDecision", args)
+			}
+			activityReads++
+		}
+		return f.run(ctx, args...)
+	}}
+	f.poller.Source, f.poller.Reviews = gh, gh
+	first := decisionReview("one", "pat", "APPROVED", f.head)
+	f.reviews = "[" + first + "]"
+	res, _, sl := f.poll()
+	if len(res.Errors) != 0 || activityReads == 0 || sl.Status != flow.SliceInReview || !reflect.DeepEqual(sl.PR.Approvals, []string{"pat"}) || sl.PR.ReviewDecision != "REVIEW_REQUIRED" {
+		t.Fatal(sl, res, activityReads)
+	}
+	f.engine.View(func(s *flow.State) {
+		if s.Items[sl.ItemID].HoldsRelease {
+			t.Fatal("partial approval took Release")
+		}
+	})
+	before := activityReads
+	f.reviews = "[" + first + "," + decisionReview("two", "sam", "APPROVED", f.head) + "]"
+	f.decision, f.state = "APPROVED", "CLEAN"
+	res, _, sl = f.poll()
+	if len(res.Errors) != 0 || activityReads <= before || sl.Status != flow.SliceApproved {
+		t.Fatal(sl, res, activityReads)
+	}
+	approved := false
+	for _, action := range res.Recorded {
+		if action.Event == "approved" {
+			approved = action.Request.ReviewDecision != nil && *action.Request.ReviewDecision == "APPROVED"
+		}
+	}
+	if !approved {
+		t.Fatal("missing GraphQL-confirmed approval action", res)
+	}
+}
+
+func TestPollPartialApprovalsIndependentOfChangeRequests(t *testing.T) {
+	for _, state := range []string{"CLEAN", "BLOCKED"} {
+		for _, actionable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/actionable=%t", state, actionable), func(t *testing.T) {
+				f := newReviewPollFixture(t, []string{"ai"}, nil)
+				enabled, trust, logins := actionable, "logins", []string{"sam"}
+				r, err := f.engine.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{ChangesRequested: &enabled, Trust: &trust, Logins: &logins})
+				must(t, r, err)
+				f.decision, f.state = "CHANGES_REQUESTED", state
+				f.reviews = "[" + f.reviews[1:len(f.reviews)-1] + "," + decisionReview("approve", "pat", "APPROVED", f.head) + "," + decisionReview("changes", "sam", "CHANGES_REQUESTED", f.head) + "]"
+				res, requests, sl := f.poll()
+				if actionable {
+					if sl.Status != flow.SliceQueued || !sl.Rework || len(sl.PR.Approvals) != 0 || len(sl.ReviewAsks) != 0 || len(requests) != 0 {
+						t.Fatal("actionable change request lost rework", sl, requests)
+					}
+				} else {
+					if sl.Status != flow.SliceInReview || !reflect.DeepEqual(sl.PR.Approvals, []string{"pat"}) || sl.PR.ReviewDecision != "CHANGES_REQUESTED" || len(sl.ReviewAsks) != 1 || sl.ReviewAsks[0].Owner != "pat" || len(requests) != 1 || requests[0].Event != "human-review" {
+						t.Fatal("non-actionable changes suppressed evidence or ask", sl, requests)
+					}
+					recorded := false
+					for _, action := range res.Recorded {
+						recorded = recorded || action.Event == "review-approvals"
+					}
+					if !recorded {
+						t.Fatal("partial approval action missing", res)
+					}
+					res, requests, sl = f.poll()
+					if len(requests) != 0 || len(sl.ReviewAsks) != 1 {
+						t.Fatal("review ask repeated", requests, sl)
+					}
+					for _, action := range res.Recorded {
+						if action.Event == "review-approvals" {
+							t.Fatal("unchanged approvals appended evidence")
+						}
+					}
+					f.reviews = "[" + f.reviews[1:len(f.reviews)-1] + "," + decisionReview("dismissed", "pat", "DISMISSED", f.head) + "]"
+					_, _, sl = f.poll()
+					if len(sl.PR.Approvals) != 0 || sl.PR.ReviewDecision != "CHANGES_REQUESTED" {
+						t.Fatal("dismissal kept partial approval", sl)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -120,8 +187,6 @@ func TestPollSameHeadRecoveryReviewRequired(t *testing.T) {
 	for _, kind := range []string{"human", "delegate"} {
 		for _, decision := range []string{"REVIEW_REQUIRED", "APPROVED"} {
 			t.Run(kind+"/"+decision, func(t *testing.T) {
-				// Supply independently valid live human evidence so REVIEW_REQUIRED,
-				// rather than an unrelated verifier denial, prevents restoration.
 				live := &approvalReviews{fakeReviews: &fakeReviews{activity: github.Activity{
 					HeadSHA: "head-a", Viewer: "poller", ReviewDecision: "APPROVED",
 					ReviewBodies: []github.ReviewBody{{Comment: github.Comment{ID: "kept-review", Author: github.Author{Login: "rev", Person: true}}, State: github.ReviewApproved, CommitSHA: "head-a"}},

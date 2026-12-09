@@ -241,7 +241,9 @@ func TestHumanReviewPollDoesNotRaise(t *testing.T) {
 		edit      func(*reviewPollFixture)
 	}{
 		{"blocked approved", settings, func(fixture *reviewPollFixture) { fixture.decision = "APPROVED" }},
-		{"blocked changes", settings, func(fixture *reviewPollFixture) { fixture.decision = "CHANGES_REQUESTED" }},
+		{"blocked changes without required reviewer", settings, func(fixture *reviewPollFixture) {
+			fixture.decision, fixture.reviews = "CHANGES_REQUESTED", "[]"
+		}},
 		{"blocked empty", settings, func(fixture *reviewPollFixture) { fixture.decision = "" }},
 		{"behind unknown", settings, func(fixture *reviewPollFixture) { fixture.state, fixture.mergeable = "BEHIND", "UNKNOWN" }},
 		{"empty reviewers", nil, func(*reviewPollFixture) {}},

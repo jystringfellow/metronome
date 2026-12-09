@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// Legacy direct reports may omit a decision; GitHub readers must verify presence.
 func decisionAllowsApproval(decisions []*string) bool {
 	return len(decisions) == 0 || decisions[0] == nil || *decisions[0] == "" || *decisions[0] == "APPROVED"
 }
@@ -49,7 +48,6 @@ func (e *Engine) PRApprovalsRecorded(ctx context.Context, actor, requestID strin
 	})
 }
 
-// PRApprovalWithdrawn reconciles old and newly invalid approvals through the log.
 func (e *Engine) PRApprovalWithdrawn(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, version int, decision *string) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)

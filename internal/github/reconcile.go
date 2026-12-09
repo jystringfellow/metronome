@@ -156,6 +156,13 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 		return nil, nil
 	}
 	pr := snap.Repo + "#" + fmt.Sprint(snap.Number)
+	appendNote := func(format string, args ...any) {
+		notes = append(notes, sl.ID+" "+pr+": "+fmt.Sprintf(format, args...))
+	}
+	if snap.State == PROpen && snap.ReviewDecisionUnknown {
+		appendNote("GitHub review decision unavailable; open-PR reports held, retrying next round")
+		return actions, notes
+	}
 	base := api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA}
 	if !snap.ReviewDecisionUnknown {
 		decision := snap.ReviewDecision
@@ -170,9 +177,6 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 			return
 		}
 		actions = append(actions, Action{Event: event, RequestID: id(fact), Request: req})
-	}
-	appendNote := func(format string, args ...any) {
-		notes = append(notes, sl.ID+" "+pr+": "+fmt.Sprintf(format, args...))
 	}
 	note := func(format string, args ...any) {
 		if phase != phaseVerdicts {
@@ -264,7 +268,7 @@ func reconcileInPhase(sl flow.Slice, snap *Snapshot, settings flow.MergeSettings
 					return actions, notes
 				}
 				switch {
-				case snap.ReviewsIncomplete || snap.ReviewDecisionUnknown:
+				case snap.ReviewsIncomplete:
 					appendNote(recoveryHold, short(snap.HeadSHA))
 				case snap.unknown():
 					appendNote("checks are green again at %s after approval, but GitHub is still computing mergeability; retrying next round", short(snap.HeadSHA))

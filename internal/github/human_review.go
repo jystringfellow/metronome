@@ -339,7 +339,7 @@ func HumanReviewReadiness(settings flow.ReviewSettings, merge flow.MergeSettings
 		return reviewNotReady("PR is behind its base")
 	case snap.MergeState == "BLOCKED" && snap.ReviewDecisionUnknown:
 		return unknown("review decision unavailable")
-	case snap.MergeState == "BLOCKED" && snap.ReviewDecision != "REVIEW_REQUIRED":
+	case snap.MergeState == "BLOCKED" && snap.ReviewDecision != "REVIEW_REQUIRED" && snap.ReviewDecision != "CHANGES_REQUESTED":
 		return reviewNotReady("PR is blocked for a reason other than required review")
 	}
 	if read == nil || read.Activity == nil || (read.capturedStage != readNone && !read.captured) {
