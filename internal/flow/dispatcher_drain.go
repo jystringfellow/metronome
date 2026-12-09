@@ -95,8 +95,6 @@ func dispatcherCancelNote(task string) string {
 	return "dispatcher update pending; remote task " + task + " cancelled by the registered cancel command"
 }
 
-// CompleteDispatcherCancel records registered cancel results for runs held by a pending update. Confirmed
-// cancellations close their runs as released with remote termination, and the update is promoted once no held run is open.
 func (e *Engine) CompleteDispatcherCancel(ctx context.Context, workstream, name string, outcomes []DispatcherCancelOutcome) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

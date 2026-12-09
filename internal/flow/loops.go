@@ -216,7 +216,6 @@ const (
 	CancelFailed    = "failed"
 )
 
-// DispatcherCancellation is the final result of one registered cancel command for a held run.
 type DispatcherCancellation struct {
 	RunID  string `json:"run_id"`
 	Task   string `json:"task"`

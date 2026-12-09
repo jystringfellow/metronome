@@ -14,7 +14,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-// Task references are T-<run>. The platform reports a cancelled task only once "$dir/platform" exists.
 const cancelStatus = `if [ -f "$1/platform" ] && [ -f "$1/$METRONOME_TASK.cancelled" ]; then echo cancelled by cancel command
 elif [ -f "$1/$METRONOME_RUN_ID.done" ]; then printf '%s\n' example/finished > "$METRONOME_BRANCH_FILE"; echo succeeded
 else : > "$1/$METRONOME_RUN_ID.polling"; echo running; fi`
@@ -153,7 +152,7 @@ func TestServeCancelsRemoteTaskBeforeReclaim(t *testing.T) {
 				t.Fatalf("retry = %+v %+v", retry, retry.Dispatcher)
 			}
 			if got := cancelLines(t, dir); len(got) != 1 {
-				t.Fatalf("retry cancelled again: %q", got)
+				t.Fatalf("retry cancelled again; retries and repeated reconciles must never cancel a task twice: %q", got)
 			}
 		})
 	}
@@ -209,7 +208,7 @@ func TestServePartialCancelKeepsUncancelledRunsOpen(t *testing.T) {
 	}
 	var board api.Board
 	if err := client.Get(t.Context(), "/v1/board", &board); err != nil || len(board.Loops) != 1 || board.Loops[0].State == "stopped" {
-		t.Fatalf("partial cancel tripped max_failures: %+v, %v", board.Loops, err)
+		t.Fatalf("a run whose task was cancelled must not count as a dispatch failure, but partial cancel tripped max_failures: %+v, %v", board.Loops, err)
 	}
 	noVerificationHolds(t, client)
 	writeServeConfig(t, filepath.Join(dir, "R2.done"), "")
@@ -243,10 +242,10 @@ func TestServeSlowCancelReturnsPendingWithinWaitBudget(t *testing.T) {
 		t.Fatalf("change = %+v", c)
 	}
 	if elapsed < api.DefaultDispatcherCancelWait-time.Second || elapsed >= 20*time.Second {
-		t.Fatalf("waited %s", elapsed)
+		t.Fatalf("waited %s; a dispatcher update must return after DefaultDispatcherCancelWait (%s), well inside the CLI's 30s client timeout", elapsed, api.DefaultDispatcherCancelWait)
 	}
 	if !fileExists(filepath.Join(dir, "cancel-started")) || remoteRestartRun(t, client, "R1").Closed {
-		t.Fatal("cancel did not stay in flight")
+		t.Fatal("cancellation must continue in the background after the update request returns, but the cancel did not stay in flight")
 	}
 
 	retried := make(chan flow.Result, 1)

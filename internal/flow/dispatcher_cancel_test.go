@@ -10,7 +10,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-func TestCompleteDispatcherCancel(t *testing.T) {
+func TestCompleteDispatcherCancelReleasesConfirmedRunsAndPromotesOnceNoHeldRunIsOpen(t *testing.T) {
 	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
 	h.ok(h.eng.SeedOwners(ctx(), "pat", map[string][]string{"default": {"pat"}}))
 	h.backlog(1)
@@ -31,10 +31,9 @@ func TestCompleteDispatcherCancel(t *testing.T) {
 		t.Fatalf("staged = %+v", staged.Dispatcher)
 	}
 
-	// A wrong task for a recorded run and a run outside the update are ignored.
 	ignored := h.ok(h.eng.CompleteDispatcherCancel(ctx(), "default", "build", []flow.DispatcherCancelOutcome{{RunID: runs[0], Task: "other"}, {RunID: "R99", Task: "T9"}}))
 	if len(ignored.Events) != 0 || ignored.Dispatcher.Outcome != "pending" {
-		t.Fatalf("ignored = %+v", ignored)
+		t.Fatalf("a wrong task for a recorded run and a run outside the update must be ignored: %+v", ignored)
 	}
 
 	partial := h.ok(h.eng.CompleteDispatcherCancel(ctx(), "default", "build", []flow.DispatcherCancelOutcome{

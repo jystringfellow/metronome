@@ -287,7 +287,6 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		}
 		fmt.Fprintln(s.app.out, name+action)
 	}
-	// Resumes cancellation after a restart; attempts already made in this process are not repeated.
 	for _, loop := range pending {
 		s.startCancels(loop[0], loop[1], 0)
 	}

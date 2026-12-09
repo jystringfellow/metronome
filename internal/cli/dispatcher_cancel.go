@@ -27,7 +27,6 @@ type cancelAttempt struct {
 	failed bool
 }
 
-// dispatcherCancels tracks registered cancel commands so retries and repeated reconciles never cancel a task twice.
 type dispatcherCancels struct {
 	mu        sync.Mutex
 	attempts  map[string]*cancelAttempt
@@ -51,7 +50,6 @@ func remoteTaskObserverFrom(ctx context.Context) (remoteTaskObserver, bool) {
 	return observer, ok
 }
 
-// observe remembers a submitted task reference, which may exist only in memory, and cancels it if an update is pending.
 func (o remoteTaskObserver) observe(runID, task string) {
 	c := o.loops.cancelState()
 	c.mu.Lock()
@@ -67,7 +65,6 @@ func (o remoteTaskObserver) forget(runID string) {
 	c.mu.Unlock()
 }
 
-// cancelled reports a run whose task this process cancelled or is cancelling, so its end is not a dispatch failure.
 func (o remoteTaskObserver) cancelled(runID string) bool {
 	c := o.loops.cancelState()
 	c.mu.Lock()
@@ -96,8 +93,6 @@ type cancelHeld struct {
 	task string
 }
 
-// startCancels launches the old definition's registered cancel command for every open held run with a known task.
-// A zero seq uses the staged update's ConfigRevision. It returns the attempts covering held runs.
 func (s *storedLoops) startCancels(ws, name string, seq int64) map[string]*cancelAttempt {
 	var active flow.DispatcherSpec
 	var affected []string
@@ -186,7 +181,6 @@ func (s *storedLoops) cancelRemoteTask(ws, name, runID string, attempt *cancelAt
 	}
 }
 
-// CancelPending is the api.DispatcherCanceller: it waits for the staged runs' cancellations until ctx ends.
 func (s *storedLoops) CancelPending(ctx context.Context, staged flow.DispatcherChange, pendingSeq int64) *flow.DispatcherChange {
 	attempts := s.startCancels(staged.Workstream, staged.Name, pendingSeq)
 wait:

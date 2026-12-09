@@ -137,11 +137,8 @@ func registerLoopRoutes[S, P any](mux *routeMux, kind string,
 	}))
 }
 
-// DefaultDispatcherCancelWait keeps a dispatcher update request well inside the CLI's 30s client timeout.
 const DefaultDispatcherCancelWait = 10 * time.Second
 
-// DispatcherCanceller cancels the remote tasks held by the pending update staged at pendingSeq. It returns when every
-// held run in staged is settled or ctx ends, reporting the change as it stands; cancellation continues in the background.
 type DispatcherCanceller func(ctx context.Context, staged flow.DispatcherChange, pendingSeq int64) *flow.DispatcherChange
 
 func (s *server) setDispatcher(ctx context.Context, actor, requestID, ws, name string, patch flow.DispatcherPatch) (flow.Result, error) {

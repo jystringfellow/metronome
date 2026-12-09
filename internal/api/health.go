@@ -155,13 +155,10 @@ func (s *Service) sourceReader() SourceReader {
 	return nil
 }
 
-// DispatcherCanceller wires the background canceller that POST /v1/workstreams/{name}/dispatchers/{loop} waits on
-// after it stages a pending update.
 func (s *Service) DispatcherCanceller(canceller DispatcherCanceller) {
 	s.canceller.Store(&canceller)
 }
 
-// SetDispatcherCancelWait bounds how long one dispatcher update request waits for cancellation; zero restores the default.
 func (s *Service) SetDispatcherCancelWait(wait time.Duration) {
 	s.cancelWait.Store(int64(wait))
 }
