@@ -282,7 +282,6 @@ func TestSignInUnroledDispatcherResumesOverLocalLoop(t *testing.T) {
 	if !local.recordRemoteTask(ctx, claim, &task, t.TempDir()) {
 		t.Fatal("remote task was not recorded")
 	}
-	// Reload persisted state and recover without retaining the claim's token.
 	engine, err = flow.NewEngine(t.Context(), cfg, storage, time.Now)
 	if err != nil {
 		t.Fatal(err)

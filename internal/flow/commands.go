@@ -1951,7 +1951,7 @@ func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID str
 				}
 				return fail(CodeForbidden, "only the release sign-off owner or an instance operator can finish release of %s by hand", itemID)
 			}
-			if canActAsItemOwner(s, e.cfg, it, actor) || distinctApprover(it, actor) {
+			if canActAsItemOwner(s, e.cfg, it, actor) || recordedDistinctApprover(it, actor) {
 				return nil
 			}
 			return fail(CodeForbidden, "only the item owner, named approver or an instance operator can finish release of %s by hand", itemID)

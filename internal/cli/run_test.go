@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"reflect"
@@ -39,6 +40,10 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(code)
 	}
+	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 
@@ -50,6 +55,9 @@ type helperEnvironment struct {
 func runHelper(args []string) (int, error) {
 	for len(args) > 0 {
 		switch args[0] {
+		case "race-options":
+			fmt.Fprintln(os.Stdout, os.Getenv("GORACE"))
+			return 0, nil
 		case "server-stop-helper":
 			return serverStopHelper(args[1:])
 		case "metronome":
@@ -1608,5 +1616,21 @@ func TestRunRefusedReworkSubmitDoesNotReportClosed(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestHelperProcessesInheritRaceExitOptions(t *testing.T) {
+	command := exec.CommandContext(t.Context(), os.Args[0], "race-options")
+	command.Env = append(os.Environ(), "METRONOME_TEST_HELPER=1")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatal(err, string(output))
+	}
+	options := strings.Fields(string(output))
+	if len(options) == 0 || options[len(options)-1] != "atexit_sleep_ms=0" {
+		t.Fatalf("helper retains race detector exit sleep: %q", output)
+	}
+	if strings.TrimSpace(string(output)) != strings.TrimSpace(os.Getenv("GORACE")) {
+		t.Fatalf("helper lost configured race options: %q", output)
 	}
 }

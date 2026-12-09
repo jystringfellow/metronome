@@ -118,7 +118,6 @@ func TestGitHubAndManagementPermissionHTTP(t *testing.T) {
 	must := boardRequireResult(t)
 	must(eng.CreateWorkstream(t.Context(), "owner", "", "team", flow.PartialLimits{}))
 	must(eng.AddCollaborator(t.Context(), "owner", "", "team", "sam"))
-	// Auth is exercised separately above; this fixture probes all engine-backed routes using actors.
 	svc := api.NewService()
 	svc.Ready(eng, storage)
 	paths := []string{"/v1/repos/rename", "/v1/workstreams/team/sources/example/adopt", "/v1/tick", "/v1/backlog/sync", "/v1/backlog/intake", "/v1/workstreams/team/publishers/example/advance"}
@@ -147,6 +146,58 @@ func TestGitHubAndManagementPermissionHTTP(t *testing.T) {
 					t.Fatalf("%d %s; seq %d -> %d", rec.Code, rec.Body, before, eng.LastSeq())
 				}
 			})
+		}
+	}
+}
+
+func TestAutoMergeUnroledApproverPermissionHTTP(t *testing.T) {
+	issuer := oidctest.New(t)
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	cfg.ApprovalVerifier = boardApprovalVerifier{}
+	storage := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), cfg, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := boardRequireResult(t)
+	must(eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: "EX-1", Title: "Example", Owner: "pat"}}))
+	must(eng.StartPlan(t.Context(), "pat", "", "", "I1"))
+	must(eng.ProposePlan(t.Context(), "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "example/app", Approvers: []string{"visitor", "pat"}}}, "pat"))
+	seedAutoMergeHold(t, eng, true)
+	cfg.SignIn = true
+	eng, err = flow.NewEngine(t.Context(), cfg, storage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"}}}})
+	svc.Ready(eng, storage)
+	snapshot := func() string {
+		var data []byte
+		eng.View(func(st *flow.State) { data, err = json.Marshal(st) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	for _, path := range []string{"/v1/slices/I1.1/auto-merge/veto", "/v1/slices/I1.1/auto-merge/veto/clear"} {
+		if strings.HasSuffix(path, "/clear") {
+			must(eng.VetoAutoMerge(t.Context(), "operator", "", "I1.1", "Revise"))
+		}
+		for _, actor := range []string{"visitor", "pat"} {
+			token := oidctest.Sign(t, "RS256", "first", map[string]any{"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": actor + "-id", "preferred_username": actor})
+			before, state := eng.LastSeq(), snapshot()
+			body := `{"reason":"Revise"}`
+			if strings.HasSuffix(path, "/clear") {
+				body = `{}`
+			}
+			req := httptest.NewRequest("POST", path, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			svc.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "role") || eng.LastSeq() != before || snapshot() != state {
+				t.Fatalf("%s %s: %d %s", actor, path, rec.Code, rec.Body)
+			}
 		}
 	}
 }

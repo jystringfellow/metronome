@@ -463,7 +463,6 @@ func TestProposalAuthorizationAndReplay(t *testing.T) {
 				if other.name != op.name {
 					_, err := other.call(proposalAuth(actor), actor, key, id)
 					want := flow.CodeConflict
-					// Close authorization precedes request-ID replay checks.
 					if other.name != "confirm" && !slices.Contains(other.allowed, actor) {
 						want = flow.CodeForbidden
 					}

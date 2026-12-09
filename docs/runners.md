@@ -391,7 +391,10 @@ metronome merge veto I1.1 --reason "Please revise the implementation"
 metronome merge veto --clear I1.1
 ```
 
-Run tokens cannot veto or clear. Veto withdraws approval and queues `auto_merge_veto` rework. Its
+In sign-in mode named item/slice approvers need current contribution on the workstream to veto or clear.
+Only the recorded item approver qualifies through item approval; a pending amend nomination grants no
+veto, clear or manual release-done authority. Run tokens cannot veto or clear.
+Veto withdraws approval and queues `auto_merge_veto` rework. Its
 reason is in `history.auto_merge_veto_reason`; submit the recorded PR branch. New heads do not clear
 the veto. Explicit clear restores no approval; a real write-access human GitHub approval can also clear
 it and requests manual merge on that head, even after the auto tier setting is removed. Delegates

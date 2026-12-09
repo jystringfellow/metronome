@@ -441,20 +441,22 @@ the subsequent board slice; collaborator management POSTs still refuse board ses
 | Plan approve/send-back/decide, release sign-off | Item owner with an active workstream role; only plan approve/send-back permit a distinct named approver without a role |
 | Collaborator item-owner plan approve/send-back | Allowed under existing plan-gate and self-approval rules; another collaborator cannot approve/refuse that item |
 | Change item owner | Current item owner with a role, or operator; owner/operator may recover an unroled current owner; target needs a role |
-| Manual release-done | Active item owner, existing distinct named approver, or operator, preserving sign-off ownership checks |
+| Manual release-done | Active item owner, distinct recorded item approver, or operator, preserving sign-off ownership checks |
 | Revise criteria / permanently drop slice | Active item owner; slice drop also permits workstream owner/operator |
 | Limits, inherit, settings, repos, groups, sources, dispatchers, owners, collaborators, members, merge-hold release | Workstream owner/operator |
 | Source adopt, archival and repository rename | Operator |
 | Backlog sync, unnamed intake, publisher advance | Workstream owner/operator or trusted in-process loop |
 | Named-source intake, source publisher writes | Trusted in-process loop only |
 | GitHub reporting/poller writes, including PR approval/merge observations and review-read | Operator or trusted in-process loop; adoption has the contributor exception |
-| Auto-merge veto/clear | Active item owner, existing named item/slice approver, workstream owner or operator |
+| Auto-merge veto/clear | Active item owner, recorded item/slice approver with current contribution on the workstream, workstream owner or operator |
 | MCP `merge_pr` | Exact merge-ask addressee, plus live GitHub merge gates; collaborator status alone grants nothing |
 | HTTP tick / CLI tick | Operator; trusted local-loop context alone does not qualify |
 
 Generic ask answers cannot replace plan approval, release sign-off, merge, review, reply or auto-merge
 hold decisions. Hand-proposed plans now require the active item owner or distinct named approver,
 preserving the separate-person rule. Contribution never grants arbitrary plan or PR approval.
+A pending amend nomination grants plan-decision powers only; veto/clear and manual release use the
+recorded item approver, never the pending amend approver.
 
 Run callbacks (heartbeat, flag, submit, release, release-report and propose) accept a run's own token
 or trusted local loop for a dispatcher run. Other runs require current contribution eligibility; bearer

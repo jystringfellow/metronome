@@ -116,8 +116,8 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   leases leave the item holding its slot. Remote status `succeeded` collects a release file and counts either
   reported outcome as dispatch success. Platform failure, cancellation, and invalid reports drop the run
   as a dispatch failure. Manual `release-done` is allowed only for the owner of the open ask linked by
-  `Item.ReleaseSignoff` or an instance operator. Without an open linked sign-off, the item owner, named
-  approver, or an instance operator can finish by hand, even with an open release claim. Manual completion
+  `Item.ReleaseSignoff` or an instance operator. Without an open linked sign-off, the active item owner, distinct recorded
+  item approver, or an instance operator can finish by hand, even with an open release claim. Manual completion
   supersedes that claim and prevents a late report or ask. Generic `AskVerify` flags neither grant nor
   block permission to finish by hand. Run tokens cannot finish a release by hand.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
@@ -1875,9 +1875,11 @@ the kept approval; a retry verifies it again. An unconfigured verifier also retu
 Verification runs outside the writer lock and is fenced against changed PR, rework and policy state.
 Uncarried review commands retain precedence over restoring approval.
 
-The item owner, named item/slice approver, workstream owner or operator can veto with a required reason
+The active item owner, recorded item/slice approver, workstream owner or operator can veto with a required reason
 through `POST /v1/slices/{id}/auto-merge/veto`; run tokens are refused. Veto revokes approval and queues
 rework on the recorded PR branch with the reason in the execution brief. The veto survives new heads.
+In sign-in mode named approvers must currently contribute to the workstream. A pending amend nomination
+grants no veto, clear or manual release-done authority; those use the recorded item approver.
 Only the same authorized roles using `/auto-merge/veto/clear`, or a live verified write-access human
 GitHub approval, clear it. Recording the PR merge also clears the veto in the same event batch.
 Archived workstreams refuse explicit clear. Fresh explicit clear requests on merged slices return

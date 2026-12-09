@@ -5,7 +5,6 @@ import (
 	"slices"
 )
 
-// Local loops are trusted in-process service calls, never a workstream role.
 type localLoopKey struct{}
 
 func WithLocalLoop(ctx context.Context) context.Context {
@@ -32,6 +31,9 @@ func hasAnyWorkstreamRole(st *State, cfg Config, actor string) bool {
 }
 func canActAsItemOwner(st *State, cfg Config, it *Item, actor string) bool {
 	return it != nil && actor != "" && actor == it.Owner && (!cfg.SignIn || canContribute(st, cfg, st.Workstreams[it.Workstream], actor))
+}
+func recordedDistinctApprover(it *Item, actor string) bool {
+	return it != nil && actor != "" && actor != it.Owner && it.Approver == actor
 }
 func distinctApprover(it *Item, actor string) bool {
 	approver := it.Approver
@@ -78,7 +80,6 @@ func canActOnRun(ctx context.Context, st *State, cfg Config, r *Run, actor strin
 type permissionKey struct{}
 type permissionCheck func(*State, string) error
 
-// withPermission installs a check evaluated under the engine lock before replay or housekeeping.
 func withPermission(ctx context.Context, check permissionCheck) context.Context {
 	prior, _ := ctx.Value(permissionKey{}).(permissionCheck)
 	return context.WithValue(ctx, permissionKey{}, permissionCheck(func(st *State, actor string) error {
@@ -154,7 +155,7 @@ func (e *Engine) requirePermission(ctx context.Context, kind string, subject Sub
 				allowed = canSendBackPlan(st, e.cfg, it, actor)
 			}
 			if kind == "release-done" {
-				allowed = allowed || (it != nil && distinctApprover(it, actor)) || e.cfg.isOperator(actor)
+				allowed = allowed || recordedDistinctApprover(it, actor) || e.cfg.isOperator(actor)
 			}
 			if kind == "set-owner" {
 				allowed = allowed || e.cfg.isOperator(actor) || (it != nil && !canContribute(st, e.cfg, ws, it.Owner) && e.canManage(ws, actor))
@@ -192,7 +193,6 @@ func (e *Engine) requirePermission(ctx context.Context, kind string, subject Sub
 	})
 }
 
-// CheckGitHubWrite protects GitHub observations that live outside the event log.
 func (e *Engine) CheckGitHubWrite(ctx context.Context, actor string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -209,7 +209,6 @@ func (d *decider) mayContribute(ctx context.Context, workstream string) bool {
 	return !d.cfg.SignIn || isLocalLoop(ctx) || canContribute(d.s, d.cfg, d.s.Workstreams[workstream], d.actor)
 }
 
-// CheckRunWrite authorizes before a transport fetches live callback evidence.
 func (e *Engine) CheckRunWrite(ctx context.Context, actor, runID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

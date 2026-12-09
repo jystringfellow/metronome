@@ -553,7 +553,6 @@ func commitDropPlan(ctx context.Context, client api.Client, _ string, pin dropPl
 	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/drop", nonce, request, "")
 }
 
-// Ordinary asks may be answered by contributors as well as their addressee.
 func boardAndAnswerableFlag(ctx context.Context, client api.Client, id string) (api.Board, flow.Flag, error) {
 	var board api.Board
 	if err := client.Get(ctx, "/v1/board", &board); err != nil {
