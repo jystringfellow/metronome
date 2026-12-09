@@ -11,8 +11,16 @@ whose CLI is a minor version or more away from the server.
 2. Tag the chosen commit and push the tag: `git tag v1.4.2 <commit> && git push origin v1.4.2`.
 3. Watch the release workflow. The `cli` job builds the archives, attests them, creates the GitHub release
    with generated notes, and commits the new formula and manifest to the tap.
-4. Check the result: `brew update && brew install playlist-tech/public/metronome` (or `brew upgrade`) and
-   `metronome version` should print the tag for the CLI, and for the server once it runs the new image.
+4. Check the result by installing or upgrading the CLI as the [README install section](../README.md#install)
+   describes, then running `metronome version`. It should print the tag and the tagged commit on its CLI line,
+   and the tag for the server once the server runs the new image. When checking an install:
+   - **Trust:** newer Homebrew refuses to load the formula until the third-party tap, or this one formula, has
+     been trusted once. A fresh machine needs that step before the install works.
+   - **Shadowing:** a copy installed earlier with `go install`, in `$GOPATH/bin` and often earlier on `PATH`,
+     runs in place of the package-manager install. If the CLI line does not show the new tag, remove that copy
+     or reorder `PATH`.
+   - **Upgrades:** a machine that already has the CLI needs the README's upgrade command after each release;
+     the tap update alone does not replace the installed binary.
 
 A prerelease tag such as `v1.5.0-rc.1` creates a GitHub prerelease but leaves the tap unchanged.
 
@@ -41,9 +49,8 @@ regenerate the golden files with `go test ./scripts/release -update`.
 ## One-time setup
 
 - **Tap repository:** `playlist-tech/homebrew-public`, which holds `Formula/metronome.rb` for Homebrew and
-  `bucket/metronome.json` for Scoop. Users run `brew install playlist-tech/public/metronome`, or
-  `scoop bucket add playlist-tech https://github.com/playlist-tech/homebrew-public` and then
-  `scoop install metronome`.
+  `bucket/metronome.json` for Scoop. The [README install section](../README.md#install) has the commands
+  users run.
 - **Releaser GitHub App:** install the organization's releaser App on `homebrew-public` only, with
   **Contents: read and write**. Store its App ID as the repository secret `RELEASER_APP_ID` and its private
   key (PEM) as `RELEASER_APP_PRIVATE_KEY` in this repository. The workflow mints an installation token with
