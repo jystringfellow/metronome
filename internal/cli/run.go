@@ -345,7 +345,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	files, env, cleanup, err := a.prepareRun(ctx, b, options)
 	if err != nil {
 		if errors.Is(err, errSkillDelivery) && !b.resumed {
-			started = true // The grant-authenticated release replaces the pre-start close.
+			started = true
 			releaseErr := a.releaseSkillFailure(ctx, b)
 			return errors.Join(err, releaseErr)
 		}

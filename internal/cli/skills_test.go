@@ -95,8 +95,6 @@ func TestHydrateSkillsFreshAndCachedScripts(t *testing.T) {
 	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil {
 		t.Fatal(err)
 	}
-	// Remove the source Git repository after registration. Claims and archive
-	// delivery must use the independently verified stored bytes.
 	if err := os.Rename(dir, filepath.Join(t.TempDir(), "removed-source")); err != nil {
 		t.Fatal(err)
 	}

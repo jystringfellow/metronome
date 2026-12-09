@@ -106,8 +106,6 @@ func (e *Engine) collectSkillsLocked(ctx context.Context, now time.Time) error {
 	return gc.CollectSkillBlobs(ctx, cutoff, keep)
 }
 
-// SkillArchiveReader returns only stored archives whose compressed hash and content
-// have both been verified. Claims and delivery never contact the source repository.
 type SkillArchiveReader interface {
 	VerifiedSkillArchive(context.Context, string) ([]byte, error)
 }
@@ -201,8 +199,6 @@ func (e *Engine) claimSkill(ctx context.Context) (*SkillPin, error) {
 		return nil, fail(CodeConflict, "invalid dispatcher skill binding")
 	}
 	if _, err := e.archive(ctx, &pin); err != nil {
-		// A failed decider is discarded. Persist this independent audit under the
-		// engine lock, without consuming the unsuccessful claim's request ID.
 		if !e.state.SkillFailures[pin.Digest] {
 			d := e.newDecider(e.clock(), "metronome", "skill-fetch:"+pin.Digest)
 			d.emit(EvSkillFetchFailed, skillFetchFailed{Pin: pin, Reason: "stored skill archive unavailable or invalid"})
@@ -216,7 +212,6 @@ func (e *Engine) claimSkill(ctx context.Context) (*SkillPin, error) {
 	return &pin, nil
 }
 
-// SkillRef is stable provenance shared by runners and generated PR bodies.
 func SkillRef(pin SkillPin) string {
 	repo := pin.Repo
 	if u, err := url.Parse(pin.SourceURL); err == nil && u.Hostname() != "" && !strings.EqualFold(u.Host, "github.com") {

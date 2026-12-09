@@ -106,7 +106,6 @@ func TestSkillClaimVerificationAndFences(t *testing.T) {
 	}
 	storage.broken = true
 	reads := storage.reads
-	// Active/blocked work and a full planning stage must not touch storage.
 	_, err = claim("blocked")
 	wantCode(t, err, flow.CodeNoWork)
 	if storage.reads != reads {
@@ -120,7 +119,6 @@ func TestSkillClaimVerificationAndFences(t *testing.T) {
 	if storage.reads != reads {
 		t.Fatal("capacity poll verified storage")
 	}
-	// Registry edits must not rewrite the already selected run's pin on replay.
 	policy.Skills[0].Commit = strings.Repeat("c", 40)
 	h.cfg.Skills = policy
 	reload()
@@ -129,7 +127,6 @@ func TestSkillClaimVerificationAndFences(t *testing.T) {
 	if storage.reads != reads || !replay.Duplicate || c.BundleHash != c2.BundleHash {
 		t.Fatal("duplicate verified storage or lost provenance")
 	}
-	// Updating execution revision must fence replay before touching blob storage.
 	command := "other"
 	h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", ref.Name, flow.DispatcherPatch{SourcePatch: flow.SourcePatch{Command: &command}}))
 	_, err = claim("selected")
@@ -273,7 +270,6 @@ func TestSkillStoredBlobTampering(t *testing.T) {
 			if failures != 1 {
 				t.Fatal("failure not deduplicated", failures)
 			}
-			// Repairing the durable blob makes the original unsuccessful request claimable.
 			if err := storage.PutSkillBlob(t.Context(), store.BlobRecord(blob)); err != nil {
 				t.Fatal(err)
 			}
@@ -376,8 +372,6 @@ func TestSkillReleasePermissionsBeforeReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := flow.WithRunGrant(ctx(), grant)
-	// A dispatcher grant works without a workstream role. Role-only and trusted
-	// local callers may release normally but cannot attribute skill failures.
 	refused := func(c context.Context, actor, key, message string, code flow.ErrorCode) {
 		t.Helper()
 		before := h.eng.LastSeq()
@@ -401,7 +395,6 @@ func TestSkillReleasePermissionsBeforeReplay(t *testing.T) {
 	if releaseEventCount(result, flow.EvSkillFetchFailed) != 1 || releaseEventCount(result, flow.EvRunClosed) != 1 {
 		t.Fatal("release and audit were not committed together")
 	}
-	// Invalid or unauthorized retries must not recover the successful result.
 	refused(ctx(), "visitor", "release", "", flow.CodeForbidden)
 	refused(ctx(), "operator", "release", "failed", flow.CodeForbidden)
 	refused(own, "service", "release", "line\nbreak", flow.CodeInvalid)

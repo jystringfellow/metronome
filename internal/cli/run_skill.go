@@ -12,8 +12,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/skill"
 )
 
-// WalkDir never follows symlinks. Restore directory permissions before descending
-// during cleanup; read-only delivery preserves executable bits on regular files.
 func skillTreeMode(path string, readonly bool) error {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -69,8 +67,6 @@ func (a *app) prepareSkill(ctx context.Context, b brief, options runOptions, dir
 		return nil, errors.New("invalid skill digest")
 	}
 	env := []string{"METRONOME_SKILL_REF=" + flow.SkillRef(*pin)}
-	// Recovered remote tasks already received their skill during submission. Their
-	// run token and temporary delivery directory deliberately do not survive restart.
 	if b.resumed {
 		return env, nil
 	}
@@ -109,8 +105,6 @@ func (a *app) prepareSkill(ctx context.Context, b brief, options runOptions, dir
 		}
 		return info, skill.Unpack(f, pin.Digest, "", destination, limits)
 	}
-	// Every hit validates the content digest through the same unpacker used on
-	// downloads. Each run gets a new extraction, never a shared mutable tree.
 	if opened, err := unpack(cache); err != nil {
 		discardSkillCache(cache, opened)
 		tmp, err := os.CreateTemp(cacheRoot, ".download-")
@@ -150,8 +144,6 @@ func (a *app) prepareSkill(ctx context.Context, b brief, options runOptions, dir
 	return env, nil
 }
 
-// A miss observed before another runner publishes is not a file to discard.
-// Likewise, a repaired archive must survive a stale reader's verification failure.
 func discardSkillCache(path string, opened fs.FileInfo) {
 	if opened == nil {
 		return
@@ -170,8 +162,6 @@ func (a *app) releaseSkillFailure(ctx context.Context, b brief) error {
 	client := *a.client
 	client.ExplicitActor = false
 	client.Token = func(context.Context) (string, error) { return b.runToken, nil }
-	// Diagnostics are fixed text: source, archive and filesystem errors may contain
-	// untrusted names or credentials and must not become event data.
 	if err := client.Post(ctx, "/v1/runs/"+escapePathSegment(b.Claim.RunID)+"/release", "", map[string]string{"skill_fetch_error": "runner skill delivery failed"}, nil); err != nil {
 		return errors.New("skill failure release failed")
 	}

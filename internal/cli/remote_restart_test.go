@@ -162,8 +162,6 @@ func TestServeResumesRemoteRun(t *testing.T) {
 				t.Fatal(log)
 			}
 			if origin == "skill" {
-				// Remove the compressed cache too: restart must neither download nor
-				// unpack the skill delivered to the already-running remote task.
 				cache := filepath.Join(dir, "cache", "metronome", "skills")
 				entries, err := os.ReadDir(cache)
 				if err != nil {

@@ -108,7 +108,6 @@ func TestRunSkillArchiveAccessAndRelease(t *testing.T) {
 	request(svc, "GET", "/v1/runs/unknown/skill", "operator-login", "", 404)
 	otherClaim, _ := flow.PlanClaimFrom(other)
 	request(svc, "GET", "/v1/runs/"+otherClaim.RunID+"/skill", other.RunToken, "", 404)
-	// In-process transport is explicitly trusted, including with authentication on.
 	client := api.Client{BaseURL: "http://127.0.0.1", HTTP: api.LocalHTTP(svc)}
 	var archive bytes.Buffer
 	if err := client.Download(t.Context(), path+"/skill", &archive, skill.DefaultMaxBytes); err != nil || !bytes.Equal(archive.Bytes(), blob.Archive) {
@@ -117,7 +116,6 @@ func TestRunSkillArchiveAccessAndRelease(t *testing.T) {
 	open := api.NewService()
 	open.Ready(eng, storage)
 	request(open, "GET", path+"/skill", "", "", 200)
-	// All returned projections carry the exact original pin and bundle hash.
 	for _, route := range []string{path, path + "/brief", "/v1/board"} {
 		rec := request(svc, "GET", route, "operator-login", "", 200)
 		if !strings.Contains(rec.Body.String(), blob.Digest) || !strings.Contains(rec.Body.String(), claim.BundleHash) || !strings.Contains(rec.Body.String(), "example.com") {
@@ -175,6 +173,5 @@ func TestRunSkillArchiveAccessAndRelease(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("failure events: %d", count)
 	}
-	// Empty legacy release bodies retain their contract.
 	request(svc, "POST", "/v1/runs/"+otherClaim.RunID+"/release", other.RunToken, "", 200)
 }

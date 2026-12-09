@@ -138,8 +138,6 @@ func (c *Client) do(ctx context.Context, method, path, requestID string, body, o
 	return json.Unmarshal(data, out)
 }
 
-// Download streams a bounded binary response and refuses all redirects, even
-// without credentials. It never includes a remote error body in diagnostics.
 func (c *Client) Download(ctx context.Context, path string, dst io.Writer, limit int64) error {
 	if limit <= 0 || limit == 1<<63-1 {
 		return errors.New("invalid download limit")

@@ -59,7 +59,6 @@ func TestRunnerSkillCacheFreshReadOnlyAndResume(t *testing.T) {
 	b := serverClosureBrief("execute")
 	b.Claim.SkillPin = &pin
 	b.runToken = "own-grant"
-	// Reserved environment values supplied by the loop or parent cannot win.
 	t.Setenv("METRONOME_SKILL_DIR", "inherited")
 	options := runOptions{runner: "runner", remote: true, env: []string{"METRONOME_SKILL_REF=override", "METRONOME_SKILL_DIR=override", "METRONOME_SKILL_ARCHIVE=override"}}
 	first, env, cleanup, err := a.prepareRun(t.Context(), b, options)
@@ -100,7 +99,6 @@ func TestRunnerSkillCacheFreshReadOnlyAndResume(t *testing.T) {
 	if _, err := os.Stat(archive); err != nil {
 		t.Fatal("cleanup removed cache", err)
 	}
-	// A different, valid archive at the same digest path must fail verification.
 	other := hydrationBlob(t, false)
 	if err := os.WriteFile(archive, other.Archive, 0600); err != nil {
 		t.Fatal(err)
@@ -303,8 +301,6 @@ func TestRunnerSkillCacheDiscardPreservesConcurrentPublication(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// The first preparation observes a miss or opens a corrupt archive.
-			// Keep its descriptor alive so replacement cannot reuse its identity.
 			var opened os.FileInfo
 			f, err := os.Open(cache)
 			if scenario == "cold miss" {
@@ -321,8 +317,6 @@ func TestRunnerSkillCacheDiscardPreservesConcurrentPublication(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Interleave a second preparation's atomic publication before the
-			// first handles its failed cache check, without timing or sleeps.
 			if scenario != "unchanged corrupt hit" {
 				staged := filepath.Join(filepath.Dir(cache), "download")
 				if err := os.WriteFile(staged, blob.Archive, 0600); err != nil {

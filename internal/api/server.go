@@ -1356,7 +1356,6 @@ func parseArchivedQuery(r *http.Request) (bool, error) {
 	return value, nil
 }
 
-// Archive access is narrower than ordinary board reads, including in cookie sessions.
 func (s *server) runSkill(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	grant, scoped := flow.RunGrantFrom(r.Context())
