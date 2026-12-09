@@ -27,12 +27,10 @@ type SkillEntry struct {
 	Scripts string `json:"scripts,omitempty"`
 }
 
-// SkillResolver maps a catalog name, passed in METRONOME_SKILL_QUERY, to one owner/repo//path@ref line.
 type SkillResolver struct {
 	Command []string `json:"command"`
 }
 
-// ParseSkillRef splits owner/repo//path@ref. ok is false when s is not shaped like a repository reference.
 func ParseSkillRef(s string) (repo, path, ref string, ok bool, err error) {
 	repo, rest, found := strings.Cut(s, "//")
 	if !found {
@@ -55,7 +53,6 @@ func ParseSkillRef(s string) (repo, path, ref string, ok bool, err error) {
 	return repo, path, ref, true, nil
 }
 
-// SkillPathAllowed reports whether path lies under the source's allowed prefix.
 func (s SkillSource) SkillPathAllowed(path string) bool {
 	return safeSkillPath(path) && (s.PathPrefix == "" || s.PathPrefix == "." || path == s.PathPrefix || strings.HasPrefix(path, s.PathPrefix+"/"))
 }

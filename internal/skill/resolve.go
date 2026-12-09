@@ -10,7 +10,6 @@ import (
 
 const DefaultDiffLimit int64 = 1 << 20
 
-// ValidRef accepts a full commit SHA or a branch, tag or HEAD name Git can fetch as a single refspec source.
 func ValidRef(ref string) bool {
 	if ValidCommit(ref) {
 		return true
@@ -46,7 +45,6 @@ func gitStart(ctx context.Context, opts FetchOptions) (context.Context, context.
 	return ctx, func() { cancel(); os.RemoveAll(dir) }, dir, env, nil
 }
 
-// ResolveRef returns the full commit SHA that ref names at the source.
 func ResolveRef(ctx context.Context, opts FetchOptions, ref string) (string, error) {
 	if !ValidRef(ref) {
 		return "", fmt.Errorf("invalid skill ref")
@@ -72,7 +70,6 @@ func ResolveRef(ctx context.Context, opts FetchOptions, ref string) (string, err
 	return strings.ToLower(commit), nil
 }
 
-// Diff fetches both commits and returns Git's stat and patch for the subtree, capped at limit bytes.
 func Diff(ctx context.Context, opts FetchOptions, oldCommit, newCommit string, limit int64) (string, bool, error) {
 	if !ValidCommit(oldCommit) || !ValidCommit(newCommit) {
 		return "", false, fmt.Errorf("skill commit must be a full 40-character SHA")

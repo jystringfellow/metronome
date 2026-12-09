@@ -18,7 +18,6 @@ type skillBlobLister interface {
 	SkillBlobDigests(context.Context) ([]string, error)
 }
 
-// skillAdmin runs registry operations inside serve, with the running instance file's allowlist and credentials.
 type skillAdmin struct {
 	cfg     instance.Config
 	storage store.SkillStorage

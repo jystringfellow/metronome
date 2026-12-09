@@ -87,7 +87,6 @@ func (e *Engine) skillCutoff(now time.Time) time.Time {
 	return now.Add(-retention)
 }
 
-// SkillReference names one pin that storage must keep: a registry entry, a stored dispatcher binding or a run.
 type SkillReference struct {
 	Digest string   `json:"digest"`
 	Kind   string   `json:"kind"`
@@ -124,15 +123,12 @@ func (e *Engine) skillReferencesLocked(cutoff time.Time) []SkillReference {
 	return refs
 }
 
-// SkillReferences lists every pin retention keeps: active registry entries, stored dispatcher bindings,
-// open runs and runs closed within the retention window.
 func (e *Engine) SkillReferences() []SkillReference {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.skillReferencesLocked(e.skillCutoff(e.clock()))
 }
 
-// SkillRegistry returns the active registry sorted by name.
 func (e *Engine) SkillRegistry() []SkillPin {
 	e.mu.Lock()
 	defer e.mu.Unlock()

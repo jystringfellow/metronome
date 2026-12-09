@@ -271,7 +271,6 @@ func printSkillPin(w io.Writer, name string, res api.SkillPinResponse) {
 	}
 }
 
-// replaceTopLevel swaps one top-level member's value, or appends the member, leaving every other byte unchanged.
 func replaceTopLevel(data []byte, key string, value []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -347,7 +346,6 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
-// resolveSkillQuery runs the instance's skill_resolver for a catalog name. Only skill add calls it; claims never do.
 func (a *app) resolveSkillQuery(ctx context.Context, cfg instance.Config, query string) (string, error) {
 	if cfg.SkillResolver == nil {
 		return "", usagef("%q is not owner/repo//path@ref and no skill_resolver is configured", query)

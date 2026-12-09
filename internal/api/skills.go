@@ -69,7 +69,6 @@ type SkillListResponse struct {
 	Skills []flow.SkillPin `json:"skills"`
 }
 
-// SkillAdmin performs the server-side registry operations: Git access uses only the server's source credentials.
 type SkillAdmin interface {
 	PinSkill(context.Context, SkillPinRequest) (SkillPinResponse, error)
 	DiffSkill(context.Context, SkillDiffRequest) (SkillDiffResponse, error)
