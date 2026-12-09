@@ -22,7 +22,7 @@ func observedPR(ref, state string, at time.Time) flow.PRObservation {
 
 func observeItem(h *harness, check int64, observations ...flow.PRObservation) flow.Result {
 	h.t.Helper()
-	return h.ok(h.eng.ObservePRs(ctx(), "github", "", flow.PRObservationRequest{ItemID: "I1", Check: check, Observations: observations}))
+	return h.ok(h.eng.ObservePRs(flow.WithLocalLoop(ctx()), "github", "", flow.PRObservationRequest{ItemID: "I1", Check: check, Observations: observations}))
 }
 
 func earlierItem(h *harness) flow.Item {

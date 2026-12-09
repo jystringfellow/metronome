@@ -48,6 +48,9 @@ func (e *Engine) FixForward(ctx context.Context, actor, requestID, itemID, reaso
 }
 
 func (e *Engine) ResolveReleaseFailure(ctx context.Context, actor, requestID, flagID, choice, text string) (Result, error) {
+	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+		return Result{}, fail(CodeForbidden, "a run token cannot choose how a failed release continues; requires an item owner, recorded distinct approver or operator")
+	}
 	switch choice {
 	case "", ReleaseChoiceRunAgain:
 		return e.ResolveFlag(ctx, actor, requestID, flagID, text)
@@ -70,6 +73,7 @@ func (e *Engine) releaseFailureChoice(ctx context.Context, actor, requestID, ite
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot choose how a failed release continues")
 	}
+	ctx = e.requirePermission(ctx, "release-choice", Subject{Kind: SubjectItem, ID: itemID}, "")
 	eventTypes := map[string]string{ReleaseChoiceFixForward: EvReleaseFixForward, ReleaseChoiceReleaseDone: EvReleaseDone, ReleaseChoiceDrop: EvItemDropped}
 	check := commandCheck{
 		precheck: func(s *State, actor string) error {
@@ -77,13 +81,10 @@ func (e *Engine) releaseFailureChoice(ctx context.Context, actor, requestID, ite
 			if it == nil {
 				return errUnknown("item", itemID)
 			}
-			if e.cfg.isOperator(actor) || (actor != "" && (actor == it.Owner || actor == it.Approver)) {
+			if canChooseReleaseFailure(s, e.cfg, it, actor) {
 				return nil
 			}
-			if f := s.Flags[it.ReleaseFailure]; f != nil && actor != "" && actor == f.Owner {
-				return nil
-			}
-			return fail(CodeForbidden, "only the item owner, named approver or an instance operator can choose %s for the failed release of %s", choice, itemID)
+			return fail(CodeForbidden, "failed-release choices require an item owner with an active workstream role, a distinct recorded approver or an instance operator")
 		},
 		matchRetry: func(events []Event, actor string) bool {
 			for _, event := range events {
@@ -189,7 +190,7 @@ func (d *decider) fixForward(it *Item, failure *Flag, text string) error {
 	d.emit(EvReleaseFixForward, event)
 	if event.Gate == nil {
 		actor := d.actor
-		d.actor = planGateActor
+		d.actor = SystemActor
 		d.emit(EvAmendQueued, amendQueued{ItemID: it.ID})
 		d.emit(EvAmendProposed, planProposed{ItemID: it.ID, Slices: []SliceSpec{spec}, Approver: it.Owner, Source: proposalFixForward})
 		d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, it.Owner, fmt.Sprintf(

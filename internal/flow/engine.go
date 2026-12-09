@@ -273,6 +273,17 @@ func (e *Engine) executeChecked(ctx context.Context, actor, requestID string, ch
 }
 
 func (e *Engine) executeScoped(ctx context.Context, actor, requestID, managementWS string, creating bool, proposal proposalOp, check *commandCheck, fn func(d *decider) error) (Result, error) {
+	if err := e.checkPermission(ctx, actor); err != nil {
+		return Result{}, err
+	}
+	if check != nil && e.cfg.SignIn {
+		if err := check.precheck(e.state, actor); CodeOf(err) == CodeForbidden {
+			return Result{}, err
+		}
+	}
+	if err := e.checkHandoffReplayPermission(ctx, actor, requestID); err != nil {
+		return Result{}, err
+	}
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}

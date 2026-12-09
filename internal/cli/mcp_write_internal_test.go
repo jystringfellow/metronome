@@ -229,3 +229,28 @@ func TestSignoffPinsCriteriaAndFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPAnswerTriageBeforeConfirmation(t *testing.T) {
+	for _, threads := range []bool{false, true} {
+		t.Run(map[bool]string{false: "conversation", true: "threads"}[threads], func(t *testing.T) {
+			flag := flow.Flag{ID: "F1", Ask: flow.AskDecide, Owner: "pat", Subject: flow.Subject{Kind: flow.SubjectSlice, ID: "I1.1"}}
+			board := api.Board{Flags: []flow.Flag{flag}, Slices: []flow.Slice{{ID: "I1.1", TriageAsk: &flow.TriageAsk{FlagID: "F1", HasThreads: threads}}}}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Error("prepare wrote before confirmation")
+				}
+				json.NewEncoder(w).Encode(board)
+			}))
+			defer server.Close()
+			client := api.Client{BaseURL: server.URL, Actor: "sam", HTTP: server.Client()}
+			_, err := prepareAnswer(t.Context(), client, "sam", answerAskInput{AskID: "F1", Answer: "Handled"})
+			if threads {
+				if err == nil || !strings.Contains(err.Error(), "threads") {
+					t.Fatal(err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

@@ -121,7 +121,7 @@ func (e *Engine) ReviseCriteria(ctx context.Context, actor, requestID string, re
 		if err != nil {
 			return err
 		}
-		if who == "" || who != it.Owner {
+		if !canActAsItemOwner(s, e.cfg, it, who) {
 			return fail(CodeForbidden, "only the current item owner can revise criteria")
 		}
 		return nil
@@ -176,6 +176,7 @@ func (e *Engine) ReviseCriteria(ctx context.Context, actor, requestID string, re
 }
 
 func (e *Engine) CriteriaPRSynced(ctx context.Context, actor, requestID string, req CriteriaPRSyncedRequest) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "run credentials cannot acknowledge criteria sync")
 	}
@@ -184,7 +185,10 @@ func (e *Engine) CriteriaPRSynced(ctx context.Context, actor, requestID string, 
 	req.Repo = e.state.CanonicalRepo(req.Repo)
 
 	authorize := func(who string) error {
-		if who == "" || (!e.cfg.isOperator(who) && who != e.cfg.CriteriaSyncActor) {
+		if e.cfg.SignIn && isLocalLoop(ctx) {
+			return nil
+		}
+		if who == "" || (!e.cfg.isOperator(who) && (e.cfg.SignIn || who != e.cfg.CriteriaSyncActor)) {
 			return fail(CodeForbidden, "only an operator or the configured GitHub poller can acknowledge criteria sync")
 		}
 		return nil

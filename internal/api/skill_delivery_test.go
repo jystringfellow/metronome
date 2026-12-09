@@ -2,7 +2,9 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -14,17 +16,32 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
+type skillAccessStore struct {
+	*store.Memory
+	reads  int
+	broken bool
+}
+
+func (s *skillAccessStore) VerifiedSkillArchive(ctx context.Context, digest string) ([]byte, error) {
+	s.reads++
+	if s.broken {
+		return nil, errors.New("private storage diagnostic")
+	}
+	return s.Memory.VerifiedSkillArchive(ctx, digest)
+}
+
 func TestRunSkillArchiveAccessAndRelease(t *testing.T) {
 	blob, err := skill.Build([]skill.Entry{{Path: "SKILL.md", Mode: 0100644, Data: []byte("reviewed guidance")}}, skill.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	storage := store.NewMemory()
+	storage := &skillAccessStore{Memory: store.NewMemory()}
 	if err := storage.PutSkillBlob(t.Context(), store.BlobRecord(blob)); err != nil {
 		t.Fatal(err)
 	}
 	policy := instance.Config{SkillSources: []instance.SkillSource{{Repo: "acme/skills", URL: "https://example.com/acme/skills.git"}}, Skills: []instance.SkillEntry{{Name: "review", Repo: "acme/skills", Path: "review", Commit: strings.Repeat("a", 40), Digest: blob.Digest}}, Workstreams: []instance.Workstream{{Name: "default", Dispatch: []instance.Dispatcher{{Name: "build", Skill: "review"}}}}}
 	cfg := operatedConfig()
+	cfg.SignIn = true
 	cfg.Skills = policy
 	cfg.SafeIdentity = func(s string) bool { return !strings.Contains(s, "configured-sentinel") }
 	eng, err := flow.NewEngine(t.Context(), cfg, storage, nil)
@@ -39,6 +56,8 @@ func TestRunSkillArchiveAccessAndRelease(t *testing.T) {
 		return r
 	}
 	must(eng.SyncBacklog(t.Context(), "operator", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "owner"}, {Ref: "ACME-2", Title: "Other", Owner: "owner"}}))
+	must(eng.SeedOwners(t.Context(), "operator", map[string][]string{"default": {"owner"}}))
+	must(eng.AddCollaborator(t.Context(), "operator", "", "default", "runner"))
 	hosted := flow.WithDispatcher(t.Context(), flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"})
 	own := must(eng.ClaimPlan(hosted, "runner", "", "runner", "default", "I1"))
 	other := must(eng.ClaimPlan(t.Context(), "runner", "", "runner", "default", "I2"))
@@ -71,9 +90,21 @@ func TestRunSkillArchiveAccessAndRelease(t *testing.T) {
 			t.Fatal("HEAD body")
 		}
 	}
+	reads := storage.reads
 	request(svc, "GET", path+"/skill", other.RunToken, "", 403)
 	request(svc, "GET", path+"/skill", "reader-login", "", 403)
 	request(svc, "GET", path+"/skill", "", "", 401)
+	if storage.reads != reads {
+		t.Fatal("unauthorized archive request read storage")
+	}
+	storage.broken = true
+	for _, method := range []string{"GET", "HEAD"} {
+		rec := request(svc, method, path+"/skill", own.RunToken, "", 409)
+		if bytes.Contains(rec.Body.Bytes(), blob.Archive) || strings.Contains(rec.Body.String(), "private storage") || rec.Header().Get("Content-Type") == "application/gzip" {
+			t.Fatal("corrupt delivery exposed bytes or success metadata")
+		}
+	}
+	storage.broken = false
 	request(svc, "GET", "/v1/runs/unknown/skill", "operator-login", "", 404)
 	otherClaim, _ := flow.PlanClaimFrom(other)
 	request(svc, "GET", "/v1/runs/"+otherClaim.RunID+"/skill", other.RunToken, "", 404)
@@ -116,7 +147,17 @@ func TestRunSkillArchiveAccessAndRelease(t *testing.T) {
 		}
 	}
 	request(svc, "POST", path+"/release", own.RunToken, "{\"skill_fetch_error\":\"\xff\"}", 400)
-	request(svc, "POST", path+"/release", own.RunToken, `{"skill_fetch_error":"runner verification failed"}`, 200)
+	request(svc, "POST", path+"/release", "reader-login", "", 403)
+	if eng.LastSeq() != before {
+		t.Fatal("invalid or unauthorized release wrote events")
+	}
+	eng.View(func(s *flow.State) {
+		if s.Runs[claim.RunID].Closed {
+			t.Fatal("rejected release closed the run")
+		}
+	})
+	body, _ := json.Marshal(map[string]string{"skill_fetch_error": strings.Repeat("é", 250)})
+	request(svc, "POST", path+"/release", own.RunToken, string(body), 200)
 	request(svc, "GET", path+"/skill", own.RunToken, "", 401)
 	request(svc, "GET", path+"/skill", "operator-login", "", 200)
 	second := must(eng.ClaimPlan(hosted, "runner", "", "runner", "default", "I1"))

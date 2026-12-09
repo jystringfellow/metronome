@@ -51,9 +51,10 @@ func autoMergeInFlight(sl *Slice) bool {
 }
 
 func (e *Engine) StartAutoMerge(ctx context.Context, actor, requestID string, req AutoMergeStart) (Result, error) {
-	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
-		return Result{}, fail(CodeForbidden, "run tokens cannot start auto-merge")
+	if err := e.CheckGitHubWrite(ctx, actor); err != nil {
+		return Result{}, err
 	}
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	var fence string
 	var evidence []ApprovalEvidence
 	var verifyErr error
@@ -95,9 +96,7 @@ func (d *decider) finishAutoMergeHold(sl *Slice, reason string) {
 	d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskAutoMergeHold, reason)
 }
 func (e *Engine) RecordAutoMergeResult(ctx context.Context, actor, requestID string, req AutoMergeResult) (Result, error) {
-	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
-		return Result{}, fail(CodeForbidden, "run tokens cannot record auto-merge results")
-	}
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.executeChecked(ctx, actor, requestID, commandCheck{precheck: func(*State, string) error { return nil }, matchRetry: func(events []Event, who string) bool {
 		return matchesCommandEvent(events, who, []string{EvAutoMergeSucceeded, EvAutoMergeFailed, EvAutoMergeUnknown}, func(p AutoMergeResult) bool {
 			return p.AutoMergeStart == req.AutoMergeStart && p.Recover == req.Recover && p.Outcome == req.Outcome && p.MergeCommit == req.MergeCommit && p.MergedAt.Equal(req.MergedAt)

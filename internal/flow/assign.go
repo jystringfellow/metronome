@@ -65,6 +65,9 @@ func (e *Engine) assignmentCheck(itemID, eventType, runner string) commandCheck 
 }
 
 func (e *Engine) canAssign(s *State, it *Item, actor string) bool {
+	if e.cfg.SignIn {
+		return canContribute(s, e.cfg, s.Workstreams[it.Workstream], actor)
+	}
 	if e.cfg.isOperator(actor) || (it.Owner != "" && actor == it.Owner) {
 		return true
 	}

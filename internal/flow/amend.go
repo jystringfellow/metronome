@@ -159,15 +159,12 @@ func (e *Engine) DecidePlan(ctx context.Context, actor, requestID, itemID string
 	overrides = sortDecisionOverrides(overrides)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.reconcileSlackReceipt(ctx); err != nil {
-		return Result{}, err
-	}
 	it := e.state.Items[itemID]
 	if it == nil {
 		return Result{}, errUnknown("item", itemID)
 	}
-	if actor != it.Owner {
-		return Result{}, fail(CodeForbidden, "only the item owner can decide plan answers")
+	if !canActAsItemOwner(e.state, e.cfg, it, actor) {
+		return Result{}, fail(CodeForbidden, "only the item owner with an active workstream role can decide plan answers")
 	}
 	res, err := e.executeLocked(ctx, actor, requestID, func(d *decider) error {
 		if it.Status != ItemExecuting || it.ApprovedRevision == 0 || it.DecisionRevision != *revision {
@@ -328,6 +325,9 @@ func (it *Item) AmendApprovalRefusal(actor string) error {
 }
 
 func (d *decider) approveAmend(it *Item, revision *int64, tier *int, overrides []DecisionOverride) error {
+	if d.cfg.SignIn && !canApprovePlan(d.s, d.cfg, it, d.actor) {
+		return fail(CodeForbidden, "amend approval requires an item owner with an active workstream role or distinct named approver")
+	}
 	if err := amendRevision(it, revision); err != nil {
 		return err
 	}
@@ -362,7 +362,7 @@ func (d *decider) declineAmend(it *Item, revision *int64, reason string) error {
 	if err := amendRevision(it, revision); err != nil {
 		return err
 	}
-	if !it.CanDeclineAmend(d.actor) {
+	if !it.CanDeclineAmend(d.actor) || (d.cfg.SignIn && !canSendBackPlan(d.s, d.cfg, it, d.actor)) {
 		return fail(CodeForbidden, "only the owner or named approver who did not propose the amend by hand can decline it")
 	}
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "amend declined")

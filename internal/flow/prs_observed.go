@@ -64,6 +64,7 @@ func (it *Item) checkPRObservation(itemID string, check int64) error {
 }
 
 func (e *Engine) ObservePRs(ctx context.Context, actor, requestID string, req PRObservationRequest) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		req.Observations = slices.Clone(req.Observations)
 		for i := range req.Observations {

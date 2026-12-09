@@ -272,7 +272,7 @@ func dispatcherWriteCases() []dispatcherWriteCase {
 
 func TestMCPDispatcherWrites(t *testing.T) {
 	for _, test := range dispatcherWriteCases() {
-		for _, variant := range []string{"accept", "decline", "stale", "no form", "non-owner"} {
+		for _, variant := range []string{"accept", "decline", "stale", "no form", "non-owner", "collaborator"} {
 			t.Run(test.tool+"/"+variant, func(t *testing.T) {
 				env, engine := newDispatcherEnv(t)
 				if test.setup != nil {
@@ -310,8 +310,11 @@ func TestMCPDispatcherWrites(t *testing.T) {
 					return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}
 				})
 				actor := "pat"
-				if variant == "non-owner" {
+				if variant == "non-owner" || variant == "collaborator" {
 					actor = "sam"
+				}
+				if variant == "collaborator" {
+					mustDispatch(t)(engine.AddCollaborator(t.Context(), "pat", "", "default", actor))
 				}
 				if variant == "no form" {
 					options = mcpClientOptions{}
@@ -347,7 +350,7 @@ func TestMCPDispatcherWrites(t *testing.T) {
 					if !result.IsError || !strings.Contains(text, cliName) || posts.Load() != 0 || engine.LastSeq() != before {
 						t.Fatalf("no form: %s", text)
 					}
-				case "non-owner":
+				case "non-owner", "collaborator":
 					assertToolError(t, result, err, "forbidden", 403)
 					if !strings.Contains(text, "owner or operator") || engine.LastSeq() != before {
 						t.Fatalf("non-owner: %s", text)

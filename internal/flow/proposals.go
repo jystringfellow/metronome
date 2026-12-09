@@ -273,6 +273,17 @@ func decodeProposalArgs(raw json.RawMessage, target any) error {
 func (d *decider) nextProposalID() string { return fmt.Sprintf("P%d", len(d.s.Proposals)+1) }
 
 func (e *Engine) ProposeAction(ctx context.Context, actor, requestID string, req ProposalRequest) (Result, error) {
+	ctx = withPermission(ctx, func(st *State, actor string) error {
+		if !e.cfg.SignIn || req.Kind != ProposalPlanApprove {
+			return nil
+		}
+		if it := st.Items[req.ItemID]; it != nil {
+			if flag := st.Flags[it.ProposalFlag]; flag != nil && !canApprovePlan(st, e.cfg, it, flag.Owner) {
+				return fail(CodeForbidden, "plan approval addressee requires an active item-owner role or distinct named approver")
+			}
+		}
+		return nil
+	})
 	return e.executeProposal(ctx, actor, requestID, proposalOp{op: "propose"}, func(d *decider) error {
 		if !ValidActor(actor) || !validNoteText(req.Note) {
 			return fail(CodeInvalid, "invalid proposer or proposal note")
@@ -355,6 +366,9 @@ func (d *decider) preparePlanApproval(req ProposalRequest, data *actionProposed)
 	if len(it.Proposal) == 0 || flag == nil || flag.Closed || flag.Ask != AskApprove || flag.Subject != (Subject{Kind: SubjectItem, ID: it.ID}) {
 		return fail(CodeConflict, "item %s has no open approval ask for its current plan", it.ID)
 	}
+	if d.cfg.SignIn && !canApprovePlan(d.s, d.cfg, it, flag.Owner) {
+		return fail(CodeForbidden, "plan approval requires an item owner with an active workstream role or a distinct named approver")
+	}
 	if err := d.s.planApprovalRefusal(it, flag.Owner); err != nil {
 		return err
 	}
@@ -368,6 +382,21 @@ func (d *decider) preparePlanApproval(req ProposalRequest, data *actionProposed)
 }
 
 func (e *Engine) ConfirmAction(ctx context.Context, actor, requestID, proposalID string) (Result, error) {
+	baseCtx := ctx
+	ctx = withPermission(ctx, func(st *State, actor string) error {
+		p := st.Proposal(proposalID)
+		if p == nil {
+			return nil
+		}
+		if e.cfg.SignIn && actor != p.Addressee {
+			return fail(CodeForbidden, "only the addressee can confirm a proposal")
+		}
+		kind, subject := "answer", Subject{ID: p.FlagID}
+		if p.Kind == ProposalPlanApprove {
+			kind, subject = "approve", Subject{Kind: SubjectItem, ID: p.ItemID}
+		}
+		return e.checkPermission(e.requirePermission(baseCtx, kind, subject, ""), actor)
+	})
 	return e.executeProposal(ctx, actor, requestID, proposalOp{op: "confirm", proposalID: proposalID}, func(d *decider) error {
 		p := d.s.Proposal(proposalID)
 		if p == nil {
@@ -397,6 +426,9 @@ func (e *Engine) ConfirmAction(ctx context.Context, actor, requestID, proposalID
 				return err
 			}
 			it := d.s.Items[p.ItemID]
+			if d.cfg.SignIn && !canApprovePlan(d.s, d.cfg, it, actor) {
+				return fail(CodeForbidden, "plan approval requires an item owner with an active workstream role or a distinct named approver")
+			}
 			if err := d.s.planApprovalRefusal(it, actor); err != nil {
 				return err
 			}
@@ -422,6 +454,23 @@ func (e *Engine) WithdrawAction(ctx context.Context, actor, requestID, proposalI
 }
 
 func (e *Engine) closeProposal(ctx context.Context, actor, requestID string, op proposalOp, status, reason string) (Result, error) {
+	ctx = withPermission(ctx, func(st *State, actor string) error {
+		if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
+			return fail(CodeForbidden, "proposal decline/withdraw requires the addressee, proposer or operator, without a run token")
+		}
+		p := st.Proposal(op.proposalID)
+		if p == nil {
+			return nil
+		}
+		allowed, role := p.Addressee, "addressee"
+		if status == proposalWithdrawn {
+			allowed, role = p.Proposer.Actor, "proposer"
+		}
+		if actor != allowed && !e.cfg.isOperator(actor) {
+			return fail(CodeForbidden, "proposal %s requires its %s or an instance operator", op.op, role)
+		}
+		return nil
+	})
 	return e.executeProposal(ctx, actor, requestID, op, func(d *decider) error {
 		p := d.s.Proposal(op.proposalID)
 		if p == nil {

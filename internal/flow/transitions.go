@@ -479,6 +479,7 @@ func (e *Engine) AdvanceSourcePublisher(ctx context.Context, actor, workstream, 
 }
 
 func (e *Engine) AdvancePublisher(ctx context.Context, actor, workstream, name string, after, seq int64, state json.RawMessage) (Result, error) {
+	ctx = e.requirePermission(ctx, "manage", Subject{}, workstream)
 	return e.execute(ctx, actor, "", func(d *decider) error {
 		if d.s.Workstreams[workstream] == nil {
 			return errUnknown("workstream", workstream)

@@ -20,7 +20,7 @@ func (d *decider) ownerDriver(it *Item, actor string, auth *EventAuth, granted, 
 	} else if selfClaim {
 		return "", false
 	}
-	if slices.Contains(d.cfg.IntakeActors, actor) {
+	if slices.Contains(d.cfg.IntakeActors, actor) || d.cfg.ServiceActors[actor] {
 		return "", false
 	}
 	for _, candidate := range d.s.Workstreams {
@@ -38,9 +38,7 @@ func (d *decider) ownerDriver(it *Item, actor string, auth *EventAuth, granted, 
 		return "", false
 	}
 	if !slices.Contains(ws.Owners, actor) && !d.cfg.isOperator(actor) {
-		if !d.cfg.SignIn || !requestVerified || !slices.ContainsFunc(d.s.WorkstreamMembers(d.cfg, it.Workstream), func(member MemberView) bool {
-			return member.Active && member.Actor == actor
-		}) {
+		if !d.cfg.SignIn || !requestVerified || !d.s.IsActiveCollaborator(d.cfg, it.Workstream, actor) {
 			return "", false
 		}
 	}

@@ -348,3 +348,173 @@ func TestSkillAmendProposalProvenance(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillReleasePermissionsBeforeReplay(t *testing.T) {
+	blob, err := skill.Build([]skill.Entry{{Path: "SKILL.md", Mode: 0100644, Data: []byte("reviewed")}}, skill.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := skillPolicy("none")
+	policy.Skills[0].Digest = blob.Digest
+	h := newHarness(t, func(c *flow.Config) { c.Skills = policy })
+	h.backlog(2)
+	h.ok(h.eng.SeedOwners(ctx(), "operator", map[string][]string{"default": {"pat"}}))
+	h.cfg.SignIn = true
+	h.eng = h.reload()
+	if err := h.store.PutSkillBlob(ctx(), store.BlobRecord(blob)); err != nil {
+		t.Fatal(err)
+	}
+	hosted := flow.WithLocalLoop(flow.WithDispatcher(ctx(), flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"}))
+	claim := h.ok(h.eng.ClaimPlan(hosted, "service", "", "runner", "default", "I1"))
+	grant, err := h.eng.RunGrant(claim.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := h.ok(h.eng.ClaimPlan(ctx(), "operator", "", "runner", "default", "I2"))
+	otherGrant, err := h.eng.RunGrant(other.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := flow.WithRunGrant(ctx(), grant)
+	// A dispatcher grant works without a workstream role. Role-only and trusted
+	// local callers may release normally but cannot attribute skill failures.
+	refused := func(c context.Context, actor, key, message string, code flow.ErrorCode) {
+		t.Helper()
+		before := h.eng.LastSeq()
+		res, err := h.eng.ReleaseRun(c, actor, key, grant.RunID, message)
+		wantCode(t, err, code)
+		if res.Duplicate || h.eng.LastSeq() != before {
+			t.Fatal("refused release replayed or changed events")
+		}
+	}
+	refused(ctx(), "visitor", "release", "", flow.CodeForbidden)
+	refused(flow.WithRunGrant(ctx(), otherGrant), "operator", "release", "failed", flow.CodeForbidden)
+	refused(ctx(), "operator", "release", "failed", flow.CodeForbidden)
+	refused(hosted, "service", "release", "failed", flow.CodeForbidden)
+	refused(own, "service", "release", strings.Repeat("x", 501), flow.CodeInvalid)
+	h.eng.View(func(s *flow.State) {
+		if s.Runs[grant.RunID].Closed || s.Items["I1"].PlanRunID != grant.RunID {
+			t.Fatal("refusal changed active work")
+		}
+	})
+	result := h.ok(h.eng.ReleaseRun(own, "service", "release", grant.RunID, strings.Repeat("é", 250)))
+	if releaseEventCount(result, flow.EvSkillFetchFailed) != 1 || releaseEventCount(result, flow.EvRunClosed) != 1 {
+		t.Fatal("release and audit were not committed together")
+	}
+	// Invalid or unauthorized retries must not recover the successful result.
+	refused(ctx(), "visitor", "release", "", flow.CodeForbidden)
+	refused(ctx(), "operator", "release", "failed", flow.CodeForbidden)
+	refused(own, "service", "release", "line\nbreak", flow.CodeInvalid)
+	h.ok(h.eng.ReleaseRun(ctx(), "pat", "owner-release", otherGrant.RunID))
+	next := h.ok(h.eng.ClaimPlan(hosted, "service", "", "runner", "default", "I1"))
+	nextGrant, err := h.eng.RunGrant(next.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result = h.ok(h.eng.ReleaseRun(flow.WithRunGrant(ctx(), nextGrant), "service", "", nextGrant.RunID, "failed again"))
+	if releaseEventCount(result, flow.EvSkillFetchFailed) != 0 {
+		t.Fatal("repeated digest failure was not deduplicated")
+	}
+	next = h.ok(h.eng.ClaimPlan(hosted, "service", "", "runner", "default", "I1"))
+	nextClaim, _ := flow.PlanClaimFrom(next)
+	h.ok(h.eng.ReleaseRun(ctx(), "operator", "", nextClaim.RunID))
+}
+
+func TestSkillClaimsVerifyOnlySelectedAuthorizedWork(t *testing.T) {
+	for _, stage := range []string{"plan", "execute", "release"} {
+		for _, explicit := range []bool{false, true} {
+			t.Run(stage+map[bool]string{false: "/automatic", true: "/explicit"}[explicit], func(t *testing.T) {
+				blob, err := skill.Build([]skill.Entry{{Path: "SKILL.md", Mode: 0100644, Data: []byte("reviewed")}}, skill.Limits{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				policy := skillPolicy("none")
+				policy.Skills[0].Digest = blob.Digest
+				h := newHarness(t, func(c *flow.Config) { c.Skills = policy })
+				storage := &deliveryStore{Memory: h.store, broken: true}
+				reload := func() {
+					h.eng, err = flow.NewEngine(ctx(), h.cfg, storage, h.clock.Now)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				reload()
+				hosted := flow.WithDispatcher(ctx(), flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"})
+				claim := func(actor, key, target string) (flow.Result, error) {
+					switch stage {
+					case "plan":
+						return h.eng.ClaimPlan(hosted, actor, key, "runner", "default", target)
+					case "execute":
+						return h.eng.Claim(hosted, actor, key, "runner", "default", target)
+					default:
+						return h.eng.ClaimRelease(hosted, actor, key, flow.ReleaseClaimRequest{Runner: "runner", Workstream: "default", Item: target})
+					}
+				}
+				before := h.eng.LastSeq()
+				_, err = claim("runner", "idle", "")
+				wantCode(t, err, flow.CodeNoWork)
+				if storage.reads != 0 || h.eng.LastSeq() != before {
+					t.Fatal("idle poll accessed archive or wrote events")
+				}
+				if stage == "release" {
+					h.readyRelease(2)
+				} else {
+					h.backlog(1)
+					if stage == "execute" {
+						h.approvedItem("I1", 1)
+					}
+				}
+				h.ok(h.eng.SeedOwners(ctx(), "operator", map[string][]string{"default": {"pat"}}))
+				h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "runner"))
+				h.cfg.SignIn = true
+				reload()
+				target := ""
+				if explicit {
+					target = "I1"
+					if stage == "execute" {
+						target = "I1.1"
+					}
+				}
+				before = h.eng.LastSeq()
+				_, err = claim("visitor", "selected", target)
+				wantCode(t, err, flow.CodeForbidden)
+				if storage.reads != 0 || h.eng.LastSeq() != before {
+					t.Fatal("unauthorized claim accessed archive or wrote events")
+				}
+				var runs int
+				h.eng.View(func(s *flow.State) { runs = len(s.Runs) })
+				_, err = claim("runner", "selected", target)
+				wantCode(t, err, flow.CodeConflict)
+				if storage.reads != 1 || h.eng.LastSeq() != before+1 || h.eng.EventsAfter(before, 10)[0].Type != flow.EvSkillFetchFailed {
+					t.Fatal("selected failure did not verify and audit once")
+				}
+				h.eng.View(func(s *flow.State) {
+					if len(s.Runs) != runs || s.Items["I1"].PlanRunID != "" || s.Items["I1"].ReleaseRunID != "" {
+						t.Fatal("failed claim created a run")
+					}
+					if stage == "execute" && (s.Slices["I1.1"].Status != flow.SliceQueued || s.Slices["I1.1"].HoldsExecute || s.Slices["I1.1"].HoldsReview) {
+						t.Fatal("failed execute claim changed status or allocated slots")
+					}
+				})
+				if err := storage.PutSkillBlob(ctx(), store.BlobRecord(blob)); err != nil {
+					t.Fatal(err)
+				}
+				storage.broken = false
+				fresh := h.ok(claim("runner", "selected", target))
+				storage.broken = true
+				reads := storage.reads
+				duplicate := h.ok(claim("runner", "selected", target))
+				if !duplicate.Duplicate || storage.reads != reads || duplicate.RunToken == "" || fresh.RunToken == "" {
+					t.Fatal("duplicate claim lost token or verified storage")
+				}
+				h.ok(h.eng.RemoveCollaborator(ctx(), "operator", "", "default", "runner"))
+				before = h.eng.LastSeq()
+				_, err = claim("runner", "selected", target)
+				wantCode(t, err, flow.CodeForbidden)
+				if storage.reads != reads || h.eng.LastSeq() != before {
+					t.Fatal("revoked replay accessed archive or wrote events")
+				}
+			})
+		}
+	}
+}

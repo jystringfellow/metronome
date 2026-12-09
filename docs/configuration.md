@@ -392,8 +392,8 @@ for chart checks and image upgrades.
   or `workstream show NAME [--json]`. The API returns active collaborators on `/v1/workstreams`, `/v1/board`
   and `GET /v1/workstreams/{name}/collaborators`, with owners' read visibility. POST `/collaborators/add`
   and `/collaborators/remove` under that workstream path accept `{"actor":"sam"}`; only owners and
-  operators may write, never run tokens. Collaborator write and driver powers are inactive until Slice 2;
-  members retain their current driver behavior and the default changes no existing command's permissions.
+  operators may write, never run tokens. Active collaborators can contribute and qualify as drivers in sign-in mode;
+  see the [permission matrix](authentication.md#permission-matrix).
 - `owners`: optional initial actors for a workstream, including `default`. Applied once, even if the
   list is empty; a later restart does not undo owner changes. A workstream creator becomes an owner.
 - `members`: optional per-workstream list of identities, for example `["pat@example.com"]`. Entries
@@ -410,9 +410,9 @@ for chart checks and image upgrades.
   `run_as`, blocks runtime adds. Existing entries with those collisions stay listed as inactive
   until the collision clears; they do not prevent startup. `metronome workstream show NAME [--json]`
   and the board show the union and mark inactive entries. With `anonymous_reads`, this list is
-  visible on the board and workstream reads. Active members qualify for `owner_on_claim: driver` when
-  verified and signed in as described below. Membership grants no other permissions, including board
-  sessions, management, approvals or assignment.
+  visible on the board and workstream reads. File `workstreams[].members`, runtime-added RuntimeMembers and `/members` routes
+  grant no permissions or driver eligibility. `config check` warns on non-empty file members and exits 0.
+  Migrate eligible people to collaborators; replay and member CRUD remain supported.
 - `limits`: optional nonnegative integers, including zero. The built-in defaults are Ready 10, Plan 3,
   Execute 5, Review 8 and Release 2. Omitted limits leave existing overrides alone.
 - `adopt_label`: omitted leaves the label alone; an empty string clears it. Nonempty labels must be unique,
@@ -427,9 +427,9 @@ for chart checks and image upgrades.
   or `POST /v1/workstreams/{name}/owner-on-claim` with `{"owner_on_claim":"driver"}`. It is workstream-only,
   so `--inherit` does not apply. `workstream list --json`, `/v1/workstreams` and `/v1/board` show the effective
   value. Only a workstream owner or an operator can set it at runtime, never a run token. In addition
-  to eligible owners and operators, active members of the item's workstream can become the driver on
+  to eligible owners and operators, active collaborators of the item's workstream can become the driver on
   `plan start` or an unassigned planning claim with their own verified sign-in. Header-only callers
-  with auth off, run tokens and recorded assignments do not qualify through membership. See
+  with auth off, run tokens and recorded assignments do not qualify through collaborator status. See
   [who can become the driver](authentication.md#ownership-on-claim).
 - `repos`: optional list of planning repositories (`OWNER/NAME`, case-insensitive, at most 50).
   Omit to leave unchanged; an empty array clears the restriction.

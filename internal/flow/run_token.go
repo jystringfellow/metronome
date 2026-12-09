@@ -163,6 +163,33 @@ func (e *Engine) dispatcherClaimFence(ctx context.Context, ref *DispatcherRef, a
 func (e *Engine) executeClaim(ctx context.Context, actor, requestID, workstream, eventType string, fn func(*decider) error) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.checkPermission(ctx, actor); err != nil {
+		return Result{}, err
+	}
+	if start, ok := e.requestStart(requestID); ok && e.cfg.SignIn && !isLocalLoop(ctx) {
+		for i := start; i < len(e.events) && e.events[i].ID == eventID(requestID, i-start); i++ {
+			id, err := claimEventRun(e.events[i], DispatcherFrom(ctx), actor, AuthFrom(ctx), eventType)
+			if err != nil {
+				return Result{}, err
+			}
+			if id == "" {
+				continue
+			}
+			r := e.state.Runs[id]
+			ws := ""
+			if r != nil {
+				if it := e.state.Items[r.ItemID]; it != nil {
+					ws = it.Workstream
+				}
+				if sl := e.state.Slices[r.SliceID]; sl != nil {
+					ws = sl.Workstream
+				}
+			}
+			if !canContribute(e.state, e.cfg, e.state.Workstreams[ws], actor) {
+				return Result{}, fail(CodeForbidden, "claim replay requires a workstream collaborator, owner or operator")
+			}
+		}
+	}
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}

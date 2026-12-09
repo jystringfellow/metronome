@@ -156,23 +156,25 @@ func TestLegacyUnauthorizedWritesReplay(t *testing.T) {
 	h.ok(h.eng.Unassign(ctx(), "former-operator", "unassigned", "I1"))
 	h.ok(h.eng.Assign(ctx(), "former-operator", "assigned-and-kept", "I2", "runner"))
 	h.ok(h.eng.ReleaseDone(ctx(), "former-operator", "finished", "I1"))
-	var historical *flow.State
-	h.eng.View(func(s *flow.State) { historical = s })
-	if historical.Items["I1"].Status != flow.ItemDone || historical.Items["I1"].Assignment != nil || historical.Items["I2"].Assignment.By != "former-operator" {
-		t.Fatal("incomplete historical fixture")
-	}
+	historical := permissionSnapshot(t, h.eng)
+	h.eng.View(func(s *flow.State) {
+		if s.Items["I1"].Status != flow.ItemDone || s.Items["I1"].Assignment != nil || s.Items["I2"].Assignment.By != "former-operator" {
+			t.Fatal("incomplete historical fixture")
+		}
+	})
 	events := h.eng.EventsAfter(0, 0)
 	h.store = store.NewMemory()
 	if _, err := h.store.Append(ctx(), events); err != nil {
 		t.Fatal(err)
 	}
+	original := h.eng
 	h.cfg.Operators = []string{"operator"}
+	h.cfg.SignIn = true
 	h.eng = h.reload()
-	h.eng.View(func(s *flow.State) {
-		if !reflect.DeepEqual(historical, s) {
-			t.Fatal("replay changed historical state")
-		}
-	})
+	identicalPermissionReplay(t, original, h.eng)
+	if historical != permissionSnapshot(t, h.eng) {
+		t.Fatal("replay changed historical state")
+	}
 	loaded, err := h.store.Load(ctx())
 	if err != nil || !reflect.DeepEqual(events, loaded) {
 		t.Fatal("replay changed historical events", err)
