@@ -137,3 +137,67 @@ func (c *Client) do(ctx context.Context, method, path, requestID string, body, o
 	}
 	return json.Unmarshal(data, out)
 }
+
+func (c *Client) Download(ctx context.Context, path string, dst io.Writer, limit int64) error {
+	if limit <= 0 || limit == 1<<63-1 {
+		return errors.New("invalid download limit")
+	}
+	if err := validateRequestPath(http.MethodGet, path); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+path, nil)
+	if err != nil {
+		return errors.New("invalid download URL")
+	}
+	token := ""
+	if c.Token != nil {
+		token, err = c.Token(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if token == "" || c.ExplicitActor {
+		req.Header.Set(HeaderActor, c.Actor)
+	}
+	if token != "" {
+		if !oidc.SecureURL(req.URL.String()) {
+			return errors.New("refusing download credentials without HTTPS")
+		}
+		if strings.ContainsAny(token, " \t\r\n") {
+			return errors.New("invalid bearer token format")
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	hc := c.HTTP
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	safe := *hc
+	safe.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := safe.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("skill download failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return &StatusError{Code: resp.StatusCode, Err: fmt.Errorf("skill download: HTTP %d", resp.StatusCode)}
+	}
+	if resp.ContentLength > limit {
+		return errors.New("skill download exceeds limit")
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("skill download stream failed")
+	}
+	if n > limit {
+		return errors.New("skill download exceeds limit")
+	}
+	return nil
+}

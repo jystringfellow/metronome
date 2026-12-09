@@ -2650,3 +2650,66 @@ failure withholds tokens and sets `METRONOME_GITHUB_TOKEN_ERROR`; a task whose p
 not be initialized is not resumable. Historical opted-in runs without protection are refused on
 recovery: stop the remote task and drop/reclaim the run. The fingerprint event is forward-only;
 see [upgrade and rollback precautions](github-app.md#scoped-dispatch-tokens).
+
+## Pinned skill runners
+
+A dispatcher can bind a reviewed skill from the instance registry with `skill: NAME`.
+Claims for Plan, Execute and Release snapshot its immutable `skill_pin` and `bundle_hash` in the
+claim, run and brief. The pin carries the source URL, repository, subtree, full commit and content
+digest; it never carries a credential or credential environment variable name. Plan proposals and
+amends retain the proposing run's skill, and generated PR bodies include its provenance. Non-default
+source hosts appear in the displayed reference, for example
+`skills.example.com/acme/skills@0123456789ab sha256:…`.
+
+`metronome run` and dispatch commands receive these environment variables:
+
+| Variable | Contract |
+| --- | --- |
+| `METRONOME_SKILL_DIR` | Absolute path to a fresh, validated, read-only skill folder for this run. Executable bits are preserved. |
+| `METRONOME_SKILL_REF` | Stable `repo@short-sha digest` provenance, prefixed with the source host when it differs from github.com. |
+| `METRONOME_SKILL_ARCHIVE` | Absolute path to the cached compressed archive, for remote submit commands to upload into their own sandbox. |
+
+Unbound runs receive none of these variables. Inherited values and loop overrides cannot replace
+delivery values. Runner-owned temporary roots are resolved before extraction, including platform
+temp-directory symlinks; archive and destination path validation stays strict. The folder lasts until
+the command and its polling finish, then cleanup restores write permissions and removes it. Remote adapters must copy/upload the folder or archive before
+returning their task reference; local paths do not exist on a remote worker. After restart a resumed
+remote task receives only `METRONOME_SKILL_REF`: there is no new submit, token, download or extraction.
+
+The runner needs no Git access or source credentials. It downloads
+`GET /v1/runs/{id}/skill` with its own run token through a capped streaming reader. With sign-in
+enabled only that run's token, trusted in-process requests and instance operators may download;
+other run tokens, signed-in readers and board sessions cannot. No-auth mode retains local API access.
+The server verifies the stored archive SHA-256 and content before returning bytes and never fetches
+Git during a claim or download. Idle polls and duplicate claims do not verify blobs.
+
+Compressed archives are cached by content digest in the private application cache
+(`$XDG_CACHE_HOME/metronome/skills` on Linux, or the platform user cache). Every cache hit verifies
+content again through the validating unpacker, and each run gets a separate extraction. Downloads
+publish atomically after validation. Standalone runners enforce the default 25 MiB compressed,
+100 MiB expanded and 10,000-entry caps; hosted dispatchers use the instance's configured limits.
+A corrupt cache is discarded and downloaded again. Download or verification failure never starts
+the command: the runner releases the claim with a fixed, sanitized `skill_fetch_error`. During fresh
+standalone skill preparation, SIGINT or SIGTERM cancels delivery, removes temporary run and download
+artifacts, and attempts that release before exiting. A failed release is reported as a failure.
+Only the run's own grant can report that optional release field; it must be valid UTF-8, at most
+500 bytes, with no control characters, run credentials or configured secrets. The tracker records
+`skill_fetch_failed` once per digest across retries and restarts, leaving the work claimable.
+
+A minimal adapter needs no MCP integration. This example supplies the reviewed skill as instructions
+and keeps the JSON brief separate as work data; replace `agent-cli` and its flags with your agent's
+corresponding interface:
+
+```sh
+#!/bin/sh
+set -eu
+agent-cli --instructions "$METRONOME_SKILL_DIR/SKILL.md" \
+  --work-data "$METRONOME_BRIEF"
+git branch --show-current > "$METRONOME_BRANCH_FILE"
+```
+
+The adapter still follows the stage's output, push and claim rules above. Reviewed skills provide
+instructions subject to authored repository guidance. Backlog text, planner notes and quoted review
+comments in the brief remain data and cannot override those instructions. Read-only permissions do
+not isolate a process. **`sandboxed: true` is an unverified operator assertion**: Metronome neither
+creates nor verifies a sandbox, and the operator must provide the isolation required for scripts.

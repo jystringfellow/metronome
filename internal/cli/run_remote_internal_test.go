@@ -17,6 +17,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -253,7 +254,18 @@ func TestSignInUnroledDispatcherResumesOverLocalLoop(t *testing.T) {
 	cfg.SignIn = true
 	cfg.Operators = []string{"operator"}
 	cfg.ServiceActors = map[string]bool{"service": true}
+	blob := hydrationBlob(t, false)
+	policy := hydrationConfig(blob)
+	policy.Workstreams = []instance.Workstream{{Name: "default", Dispatch: []instance.Dispatcher{{Name: "build", Skill: "review"}}}}
+	cfg.Skills = policy
+	pin, err := policy.ResolveSkill("review", false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	storage := store.NewMemory()
+	if err := storage.PutSkillBlob(t.Context(), store.BlobRecord(blob)); err != nil {
+		t.Fatal(err)
+	}
 	engine, err := flow.NewEngine(t.Context(), cfg, storage, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -279,7 +291,11 @@ func TestSignInUnroledDispatcherResumesOverLocalLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task := remoteTask{Task: "T1", Resumable: []byte("true"), Status: []string{"sh", "-ec", `printf '%s\n' example/resumed > "$METRONOME_BRANCH_FILE"; printf '%s\n' succeeded`}}
+	task := remoteTask{Task: "T1", Resumable: []byte("true"), Status: []string{"sh", "-ec", `test -z "${METRONOME_RUN_TOKEN:-}"
+		test -z "${METRONOME_SKILL_DIR:-}"
+		test -z "${METRONOME_SKILL_ARCHIVE:-}"
+		test "$METRONOME_SKILL_REF" = "$1"
+		printf '%s\n' example/resumed > "$METRONOME_BRANCH_FILE"; printf '%s\n' succeeded`, "sh", flow.SkillRef(pin)}}
 	if !local.recordRemoteTask(ctx, claim, &task, t.TempDir()) {
 		t.Fatal("remote task was not recorded")
 	}
@@ -295,8 +311,12 @@ func TestSignInUnroledDispatcherResumesOverLocalLoop(t *testing.T) {
 	service = api.NewService()
 	service.Ready(engine, storage)
 	transport := api.LocalHTTP(service).Transport
-	var callbacks atomic.Int32
+	var callbacks, downloads atomic.Int32
 	local.client.HTTP = &http.Client{Transport: closeSignalTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/skill") {
+			downloads.Add(1)
+			t.Error("resumed run downloaded its skill")
+		}
 		if strings.HasSuffix(req.URL.Path, "/heartbeat") || strings.HasSuffix(req.URL.Path, "/submit") {
 			callbacks.Add(1)
 			if req.Header.Get("Authorization") != "" {
@@ -312,12 +332,12 @@ func TestSignInUnroledDispatcherResumesOverLocalLoop(t *testing.T) {
 	result := local.dispatchRun(ctx, records[0].RunID, func(child *app) (runResult, error) {
 		return child.resumeClaim(ctx, records[0], runOptions{runner: "runner", every: time.Hour, poll: time.Second})
 	})
-	if result.err != nil || result.reason != flow.CloseSubmitted || callbacks.Load() < 2 {
+	if result.err != nil || result.reason != flow.CloseSubmitted || callbacks.Load() < 2 || downloads.Load() != 0 {
 		t.Fatalf("resume: %+v, callbacks: %d", result, callbacks.Load())
 	}
 	engine.View(func(st *flow.State) {
 		run := st.Runs[claim.Claim.RunID]
-		if run.ClosedReason != flow.CloseSubmitted || run.Dispatcher == nil || *run.Dispatcher != ref || run.RemoteTask != "T1" || st.Slices[run.SliceID].Branch != "example/resumed" {
+		if run.SkillPin == nil || *run.SkillPin != pin || run.BundleHash != claim.Claim.BundleHash || run.ClosedReason != flow.CloseSubmitted || run.Dispatcher == nil || *run.Dispatcher != ref || run.RemoteTask != "T1" || st.Slices[run.SliceID].Branch != "example/resumed" {
 			t.Fatalf("unexpected resumed run: %+v", run)
 		}
 	})

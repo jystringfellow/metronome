@@ -53,20 +53,22 @@ func (b Brief) MarshalJSON() ([]byte, error) {
 }
 
 type BriefClaim struct {
-	Stage      string    `json:"stage,omitempty"`
-	ItemID     string    `json:"item_id,omitempty"`
-	RunAs      string    `json:"run_as"`
-	AssignedTo string    `json:"assigned_to"`
-	AssignedBy string    `json:"assigned_by"`
-	Workstream string    `json:"workstream"`
-	RunID      string    `json:"run_id"`
-	SliceID    string    `json:"slice_id"`
-	LeaseUntil time.Time `json:"lease_until"`
-	StartedAt  time.Time `json:"started_at,omitzero"`
+	SkillPin   *flow.SkillPin `json:"skill_pin,omitempty"`
+	BundleHash string         `json:"bundle_hash,omitempty"`
+	Stage      string         `json:"stage,omitempty"`
+	ItemID     string         `json:"item_id,omitempty"`
+	RunAs      string         `json:"run_as"`
+	AssignedTo string         `json:"assigned_to"`
+	AssignedBy string         `json:"assigned_by"`
+	Workstream string         `json:"workstream"`
+	RunID      string         `json:"run_id"`
+	SliceID    string         `json:"slice_id"`
+	LeaseUntil time.Time      `json:"lease_until"`
+	StartedAt  time.Time      `json:"started_at,omitzero"`
 }
 
 func NewBriefClaim(c flow.Claim) BriefClaim {
-	return BriefClaim{Workstream: c.Workstream, RunID: c.RunID, SliceID: c.SliceID, LeaseUntil: c.LeaseUntil.UTC(), RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, StartedAt: c.StartedAt.UTC()}
+	return BriefClaim{SkillPin: c.SkillPin, BundleHash: c.BundleHash, Workstream: c.Workstream, RunID: c.RunID, SliceID: c.SliceID, LeaseUntil: c.LeaseUntil.UTC(), RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, StartedAt: c.StartedAt.UTC()}
 }
 
 type BriefSlice struct {
@@ -267,7 +269,7 @@ type PlanningBrief struct {
 
 // PlanBriefClaim is the claim section a planning brief has before its context is read.
 func PlanBriefClaim(c flow.PlanClaim) Brief {
-	return Brief{Claim: BriefClaim{Stage: "plan", ItemID: c.ItemID, RunID: c.RunID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
+	return Brief{Claim: BriefClaim{SkillPin: c.SkillPin, BundleHash: c.BundleHash, Stage: "plan", ItemID: c.ItemID, RunID: c.RunID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
 }
 
 // PlanningContext projects the item and workstream repositories of a planning claim from items, slices and
@@ -344,7 +346,7 @@ type ReleaseBrief struct {
 
 // ReleaseBriefClaim is the claim section a release brief has before its context is read.
 func ReleaseBriefClaim(c flow.ReleaseClaim) Brief {
-	return Brief{Claim: BriefClaim{Stage: c.Stage, ItemID: c.ItemID, RunID: c.RunID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
+	return Brief{Claim: BriefClaim{SkillPin: c.SkillPin, BundleHash: c.BundleHash, Stage: c.Stage, ItemID: c.ItemID, RunID: c.RunID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
 }
 
 // ReleaseContext projects the item, its merged PRs and earlier attempts from board and release history views.

@@ -95,6 +95,30 @@ func TestHydrateSkillsFreshAndCachedScripts(t *testing.T) {
 	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Rename(dir, filepath.Join(t.TempDir(), "removed-source")); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Workstreams = []instance.Workstream{{Name: "default", Dispatch: []instance.Dispatcher{{Name: "build", Skill: "review", Sandboxed: true}}}}
+	engineCfg := flow.DefaultConfig()
+	engineCfg.Skills = cfg
+	engine, err := flow.NewEngine(t.Context(), engineCfg, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.SyncBacklog(t.Context(), "owner", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "owner"}}); err != nil {
+		t.Fatal(err)
+	}
+	claimCtx := flow.WithDispatcher(t.Context(), flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"})
+	claimed, err := engine.ClaimPlan(claimCtx, "runner", "", "runner", "default", "I1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, _ := flow.PlanClaimFrom(claimed)
+	client := api.Client{BaseURL: "http://127.0.0.1", HTTP: api.LocalHTTP(api.Handler(engine)), Token: func(context.Context) (string, error) { return claimed.RunToken, nil }}
+	var delivered bytes.Buffer
+	if err := client.Download(t.Context(), "/v1/runs/"+claim.RunID+"/skill", &delivered, skill.DefaultMaxBytes); err != nil || !bytes.Equal(delivered.Bytes(), b.Archive) {
+		t.Fatal("stored delivery after source removal", err)
+	}
 	cfg.Skills[0].Scripts = "none"
 	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err == nil || !strings.Contains(err.Error(), "skills.0.scripts") {
 		t.Fatal("cached script tree:", err)

@@ -27,6 +27,7 @@ type DecisionChange struct {
 }
 
 type PlanAmend struct {
+	Skill      *SkillPin        `json:"skill_pin,omitempty"`
 	Flag       string           `json:"-"`
 	Affected   []int            `json:"affected"`
 	Changes    []DecisionChange `json:"changes"`
@@ -288,7 +289,7 @@ func (d *decider) proposeAmend(it *Item, patch []SliceSpec, decisions []PlanDeci
 		d.emit(EvRunClosed, runClosed{RunID: runID, Reason: CloseProposed, RemoteTerminated: remoteTerminated})
 	}
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "superseded by an amend proposal")
-	d.emit(EvAmendProposed, planProposed{ItemID: it.ID, Slices: patch, Approver: approver, Source: source, RunID: runID})
+	d.emit(EvAmendProposed, planProposed{Skill: d.runSkill(runID), ItemID: it.ID, Slices: patch, Approver: approver, Source: source, RunID: runID})
 	question := fmt.Sprintf("Approve the amend for %s (affected positions %v)? Use the amend revision from the board or my_inbox to approve or decline.", it.Title, it.Amend.Affected)
 	for _, spec := range patch {
 		if spec.Replaces > 0 {
@@ -409,6 +410,7 @@ func (s *State) applyAmend(e Event) error {
 		if err := json.Unmarshal(e.Data, &payload); err != nil {
 			return err
 		}
+		it.Amend.Skill = payload.Skill
 		it.Amend.Flag = ""
 		it.Amend.Phase, it.Amend.Revision, it.Amend.Patch = "proposed", e.Seq, payload.Slices
 		it.Amend.ProposedBy, it.Amend.Source, it.Amend.Approver, it.Amend.RunID = e.Actor, payload.Source, payload.Approver, payload.RunID

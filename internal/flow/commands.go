@@ -773,7 +773,7 @@ func validDetails(text string) bool {
 
 func (d *decider) proposePlan(it *Item, slices []SliceSpec, decisions []PlanDecision, approver, source, runID string) {
 	d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, AskApprove, "superseded by a new proposal")
-	proposal := planProposed{RunID: runID, ItemID: it.ID, Slices: slices, Decisions: decisions, Approver: approver, Source: source}
+	proposal := planProposed{Skill: d.runSkill(runID), RunID: runID, ItemID: it.ID, Slices: slices, Decisions: decisions, Approver: approver, Source: source}
 	if source == proposalRun {
 		proposal.RunnerID = d.s.Runs[runID].RunnerID
 	}
@@ -1156,6 +1156,8 @@ func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
 }
 
 type Claim struct {
+	SkillPin   *SkillPin `json:"skill_pin,omitempty"`
+	BundleHash string    `json:"bundle_hash,omitempty"`
 	RunAs      string    `json:"run_as"`
 	AssignedTo string    `json:"assigned_to"`
 	AssignedBy string    `json:"assigned_by"`
@@ -1174,7 +1176,7 @@ func ClaimFrom(r Result) (Claim, bool) {
 				if p.Workstream == "" {
 					p.Workstream = DefaultWorkstream
 				}
-				return Claim{RunID: p.RunID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil, Workstream: p.Workstream, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: ev.At}, true
+				return Claim{SkillPin: p.SkillPin, BundleHash: p.BundleHash, RunID: p.RunID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil, Workstream: p.Workstream, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: ev.At}, true
 			}
 		}
 	}
@@ -1288,6 +1290,10 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 		if login != "" && chosen.hasReviewerLogin(login) {
 			return fail(CodeInvalid, "github_login must not match a slice reviewer")
 		}
+		pin, err := e.claimSkill(ctx)
+		if err != nil {
+			return err
+		}
 		for _, dep := range d.s.ItemDependencies(chosen.ID) {
 			if !dep.Waiting && dep.Reason != "" {
 				d.note("%s does not wait on %s: %s", chosen.ID, dep.Ref, dep.Reason)
@@ -1309,6 +1315,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 			pushRepo = chosen.Repo
 		}
 		d.emit(EvSliceClaimed, sliceClaimed{
+			SkillPin: pin, BundleHash: claimBundleHash("execute", chosen.Workstream, chosen.ID, pin),
 			GitHubLogin:    login,
 			ReviewSettings: reviewSettings,
 			PushRepo:       pushRepo,
@@ -1497,16 +1504,37 @@ func (e *Engine) SubmitHeadWithConfirmation(ctx context.Context, actor, requestI
 	return e.criteriaDriftResult(res, err, runID)
 }
 
-func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string) (Result, error) {
-	return e.ReleaseRunWith(ctx, actor, requestID, runID, false)
+func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string, skillError ...string) (Result, error) {
+	return e.ReleaseRunWith(ctx, actor, requestID, runID, false, skillError...)
 }
 
-func (e *Engine) ReleaseRunWith(ctx context.Context, actor, requestID, runID string, remoteTerminated bool) (Result, error) {
+func (e *Engine) ReleaseRunWith(ctx context.Context, actor, requestID, runID string, remoteTerminated bool, skillError ...string) (Result, error) {
 	ctx = e.requirePermission(ctx, "run", Subject{ID: runID}, "")
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
+	message := ""
+	if len(skillError) > 0 {
+		message = skillError[0]
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if message != "" {
+		grant, ok := RunGrantFrom(ctx)
+		if !ok || grant.RunID != runID {
+			return Result{}, fail(CodeForbidden, "skill failure requires the run's own grant")
+		}
+		if len(message) > 500 || !utf8.ValidString(message) || strings.ContainsFunc(message, unicode.IsControl) || HoldsRunToken(message) || e.cfg.SafeIdentity != nil && !e.cfg.SafeIdentity(message) {
+			return Result{}, fail(CodeInvalid, "invalid skill fetch error")
+		}
+		if r := e.state.Runs[runID]; r == nil || r.SkillPin == nil {
+			return Result{}, fail(CodeInvalid, "run has no bound skill")
+		}
+	}
+	return e.executeLocked(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
 			return err
+		}
+		if message != "" && !d.s.SkillFailures[r.SkillPin.Digest] {
+			d.emit(EvSkillFetchFailed, skillFetchFailed{Pin: *r.SkillPin, Reason: message})
 		}
 		confirmed := remoteTerminated && r.Dispatcher == nil
 		if ref := DispatcherFrom(ctx); remoteTerminated && ref != nil && r.Dispatcher != nil && *ref == *r.Dispatcher {

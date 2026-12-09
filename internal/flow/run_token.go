@@ -42,6 +42,11 @@ func WithRunGrant(ctx context.Context, grant RunGrant) context.Context {
 	return context.WithValue(ctx, runGrantKey{}, grant)
 }
 
+func RunGrantFrom(ctx context.Context) (RunGrant, bool) {
+	g, ok := ctx.Value(runGrantKey{}).(RunGrant)
+	return g, ok
+}
+
 func runTokenHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
@@ -197,21 +202,6 @@ func (e *Engine) executeClaim(ctx context.Context, actor, requestID, workstream,
 		return Result{}, err
 	}
 	ref := DispatcherFrom(ctx)
-	if ref != nil {
-		bound := false
-		if ref.Origin == "stored" {
-			if ws := e.state.Workstreams[ref.Workstream]; ws != nil {
-				if d := ws.Dispatchers[ref.Name]; d != nil {
-					bound = d.Skill != ""
-				}
-			}
-		} else if p, ok := e.cfg.Skills.(FileSkillPolicy); ok {
-			bound = p.FileDispatcherSkill(ref.Workstream, ref.Name) != ""
-		}
-		if bound {
-			return Result{}, fail(CodeConflict, "skill delivery is not available; dispatcher claims are disabled")
-		}
-	}
 	if ref != nil {
 		if err := e.dispatcherClaimFence(ctx, ref, actor, requestID, eventType); err != nil {
 			return Result{}, err

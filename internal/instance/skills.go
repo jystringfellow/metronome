@@ -206,3 +206,16 @@ func (cfg Config) SecretProfiles() []Connector {
 	}
 	return out
 }
+
+func (cfg Config) FileDispatcherSandboxed(ws, name string) bool {
+	for _, w := range cfg.Workstreams {
+		if w.Name == ws {
+			for _, d := range w.Dispatch {
+				if d.Name == name {
+					return d.Sandboxed
+				}
+			}
+		}
+	}
+	return false
+}

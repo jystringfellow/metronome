@@ -30,6 +30,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/github"
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/secretenv"
+	"github.com/jystringfellow/metronome/internal/skill"
 	"github.com/jystringfellow/metronome/internal/store"
 	"github.com/jystringfellow/metronome/internal/supervise"
 	"github.com/mattn/go-isatty"
@@ -263,6 +264,8 @@ Global flags (before the command): --server URL (or METRONOME_URL), --as WHO (or
 `
 
 type app struct {
+	cacheDir           string
+	skillLimits        skill.Limits
 	self               []string
 	prOpener           github.PROpener
 	openBrowser        func(string) error
@@ -307,6 +310,7 @@ type app struct {
 type Deps struct {
 	Self           []string
 	ConfigDir      string
+	CacheDir       string
 	PROpener       github.PROpener
 	OpenBrowser    func(url string) error
 	ListenLoopback func() (net.Listener, error)
@@ -402,7 +406,7 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 			return 2
 		}
 	}
-	a := &app{self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser, listenLoopback: deps.ListenLoopback, loginTimeout: deps.LoginTimeout,
+	a := &app{cacheDir: deps.CacheDir, self: deps.Self, envSecrets: environmentSecrets(os.Environ()), auth: &appAuth{getenv: deps.Getenv, customGetenv: customGetenv, log: errOut}, out: out, errOut: errOut, requestID: *requestID, prs: deps.GitHub, pullRequests: deps.PullRequests, issues: deps.Issues, boards: deps.Boards, projects: deps.Projects, stdin: deps.Stdin, terminal: deps.Terminal, now: deps.Now, wait: deps.Wait, openBrowser: deps.OpenBrowser, listenLoopback: deps.ListenLoopback, loginTimeout: deps.LoginTimeout,
 		client: &api.Client{BaseURL: *server, Actor: *actor, HTTP: deps.HTTP}, secretHandoff: deps.Handoff, received: deps.Received}
 	configDir := os.UserConfigDir
 	if deps.ConfigDir != "" {
@@ -791,6 +795,7 @@ func (a *app) serve(parent context.Context) (result error) {
 	defer finishStartup()
 	engineConfig := flow.DefaultConfig()
 	engineConfig.Skills, engineConfig.SkillRetention = cfg, cfg.Retention()
+	a.skillLimits = cfg.SkillLimits()
 	engineConfig.Forks = cfg.Forks
 	engineConfig.WorkstreamDefaults = defaults
 	engineConfig.WorkstreamCreation = cfg.WorkstreamCreation

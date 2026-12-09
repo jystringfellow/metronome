@@ -188,7 +188,7 @@ func TestNextPlanningBriefTextAndJSON(t *testing.T) {
 		}
 	}
 	brief := decodeBrief(t, e.ok("planner", "--request-id", "planning-brief", "next", "--stage", "plan", "--runner", "laptop", "--json"))
-	for section, keys := range map[string][]string{"claim": {"stage", "run_as", "assigned_to", "assigned_by", "workstream", "run_id", "item_id", "lease_until"}, "item": {"id", "ref", "title", "intent", "details", "criteria", "criteria_revision", "labels", "owner", "predicted_tier", "tier_defaulted", "dependencies", "notice"}, "workstream": {"name", "repos", "known_repos"}, "history": {"reason", "previous_run", "asks", "handoff"}} {
+	for section, keys := range map[string][]string{"claim": {"stage", "run_as", "assigned_to", "assigned_by", "workstream", "run_id", "item_id", "lease_until", "bundle_hash"}, "item": {"id", "ref", "title", "intent", "details", "criteria", "criteria_revision", "labels", "owner", "predicted_tier", "tier_defaulted", "dependencies", "notice"}, "workstream": {"name", "repos", "known_repos"}, "history": {"reason", "previous_run", "asks", "handoff"}} {
 		if len(brief[section]) != len(keys) {
 			t.Fatal(section, brief)
 		}

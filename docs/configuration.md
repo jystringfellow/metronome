@@ -138,9 +138,10 @@ runs drain through a pending update, retaining the active pin until promotion. P
 validated desired pin, and promotion uses it even if the registry changes. Both pins remain retained
 by skill collection during the drain. Scheduling-only tuning preserves the active pin and revision.
 
-**Interim warning:** binding any skill to a dispatcher stops its claims until runner delivery lands
-in Slice 3. Plan, execute and release claims all fail closed before a run or token is allocated.
-Unbound dispatchers continue claiming normally.
+Selected Plan, Execute and Release claims verify the bound archive in the database before
+allocating a run or token. Missing or changed bytes refuse the claim and record a deduplicated
+`skill_fetch_failed`; the work remains claimable. Idle polls do not read archives. Runners download
+through Metronome without source Git credentials; see [skill runners](runners.md#pinned-skill-runners).
 
 ## Check an instance before startup
 

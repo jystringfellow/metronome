@@ -68,7 +68,8 @@ type Assignment struct {
 }
 
 type Item struct {
-	DroppedSlices []string `json:"dropped_slices,omitempty"`
+	ProposalSkill *SkillPin `json:"proposal_skill,omitempty"`
+	DroppedSlices []string  `json:"dropped_slices,omitempty"`
 	CriteriaMetadata
 	RetiredCriteria     map[string]RetiredCriteria `json:"retired_criteria,omitempty"`
 	PlanConfirmedTier   bool                       `json:"plan_confirmed_tier"`
@@ -351,6 +352,7 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
+	BundleHash                string                     `json:"bundle_hash,omitempty"`
 	SkillPin                  *SkillPin                  `json:"skill_pin,omitempty"`
 	DispatchTokensTracked     bool                       `json:"-"`
 	DispatchTokenFingerprints []DispatchTokenFingerprint `json:"-"`
@@ -476,20 +478,21 @@ func (f *Flag) answerTimedOut(now time.Time) bool {
 }
 
 type State struct {
-	Skills      map[string]SkillPin `json:"skills,omitempty"`
-	repoRenames map[string]string
-	repoTargets map[string]string
-	defaults    *settingDefaults
-	byRef       map[string]string
-	adoptedFrom map[sourceProvenance]map[string]int64
-	Publishers  map[string]PublisherCursor `json:"-"`
-	Workstreams map[string]*Workstream     `json:"workstreams"`
-	Items       map[string]*Item           `json:"items"`
-	Slices      map[string]*Slice          `json:"slices"`
-	Runs        map[string]*Run            `json:"runs"`
-	Flags       map[string]*Flag           `json:"flags"`
-	Handoffs    map[string]*Handoff        `json:"handoffs"`
-	Proposals   map[string]*Proposal       `json:"-"`
+	SkillFailures map[string]bool     `json:"-"`
+	Skills        map[string]SkillPin `json:"skills,omitempty"`
+	repoRenames   map[string]string
+	repoTargets   map[string]string
+	defaults      *settingDefaults
+	byRef         map[string]string
+	adoptedFrom   map[sourceProvenance]map[string]int64
+	Publishers    map[string]PublisherCursor `json:"-"`
+	Workstreams   map[string]*Workstream     `json:"workstreams"`
+	Items         map[string]*Item           `json:"items"`
+	Slices        map[string]*Slice          `json:"slices"`
+	Runs          map[string]*Run            `json:"runs"`
+	Flags         map[string]*Flag           `json:"flags"`
+	Handoffs      map[string]*Handoff        `json:"handoffs"`
+	Proposals     map[string]*Proposal       `json:"-"`
 
 	personSettings  map[string]PersonSettings
 	slackDigests    map[string]slackDigestBasis

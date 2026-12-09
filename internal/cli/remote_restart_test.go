@@ -16,6 +16,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/skill"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -23,6 +24,15 @@ const restartStatus = `
 	if [ -n "${METRONOME_RUN_TOKEN-}" ]; then token=present; else token=absent; fi
 	printf '%s' "$token" > "$1/$METRONOME_RUN_ID.token"
 	test "$METRONOME_TASK" = T1
+ if [ -n "${METRONOME_SKILL_REF-}" ]; then
+  printf '%s' "$METRONOME_SKILL_REF" > "$1/$METRONOME_RUN_ID.skill-ref"
+  if [ "$token" = absent ]; then
+   test -z "${METRONOME_SKILL_DIR+x}${METRONOME_SKILL_ARCHIVE+x}"
+  else
+   test -f "$METRONOME_SKILL_DIR/SKILL.md"
+   test -f "$METRONOME_SKILL_ARCHIVE"
+  fi
+ fi
 	if [ -f "$1/block" ]; then
 		: > "$1/status-blocked"
 		exec sleep 60
@@ -94,13 +104,36 @@ func remoteRestartRun(t *testing.T, client api.Client, id string) flow.Run {
 }
 
 func TestServeResumesRemoteRun(t *testing.T) {
-	for _, origin := range []string{"stored", "config"} {
+	for _, origin := range []string{"stored", "config", "skill"} {
 		t.Run(origin, func(t *testing.T) {
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
+			deps := cli.Deps{CacheDir: filepath.Join(dir, "cache")}
 			data := remoteRestartConfig(dir, origin, "10ms", "true", 1, nil)
+			if origin == "skill" {
+				blob, err := skill.Build([]skill.Entry{{Path: "SKILL.md", Mode: 0100644, Data: []byte("reviewed guidance")}}, skill.Limits{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				storage, err := store.OpenSQLite(t.Context(), db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := storage.PutSkillBlob(t.Context(), store.BlobRecord(blob)); err != nil {
+					t.Fatal(err)
+				}
+				tuple := store.SkillVerifiedPin{SourceURL: "https://skills.example.com/acme/skills.git", Path: "review", CommitSHA: strings.Repeat("a", 40), Digest: blob.Digest}
+				if err := storage.PutSkillVerifiedPin(t.Context(), tuple); err != nil {
+					t.Fatal(err)
+				}
+				storage.Close()
+				data["skill_sources"] = []any{map[string]any{"repo": "acme/skills", "url": tuple.SourceURL}}
+				data["skills"] = []any{map[string]any{"name": "review", "repo": "acme/skills", "path": tuple.Path, "commit": tuple.CommitSHA, "digest": blob.Digest}}
+				workstream := data["workstreams"].([]any)[0].(map[string]any)
+				workstream["dispatch"].([]any)[0].(map[string]any)["skill"] = "review"
+			}
 			writeServeConfig(t, filepath.Join(dir, "block"), "")
-			client, firstLog, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+			client, firstLog, stop := startStoredLoopService(t, db, config, data, deps)
 			seedRemoteRestart(t, client, 1)
 			if origin == "stored" {
 				runLoopCLI(t, client, 0, "dispatcher", "add", "default", "build", "--command", "worker", "--runner", "builder", "--remote", "--poll", "10ms", "--idle", "5ms", "--max-idle", "10ms")
@@ -128,10 +161,22 @@ func TestServeResumesRemoteRun(t *testing.T) {
 			if log := firstLog.String(); !strings.Contains(log, "left run R1 open") || strings.Contains(log, "run R1 failed") {
 				t.Fatal(log)
 			}
+			if origin == "skill" {
+				cache := filepath.Join(deps.CacheDir, "metronome", "skills")
+				entries, err := os.ReadDir(cache)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					if err := os.Remove(filepath.Join(cache, entry.Name())); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			if err := os.Remove(filepath.Join(dir, "block")); err != nil {
 				t.Fatal(err)
 			}
-			client, log, _ := startStoredLoopService(t, db, config, data, cli.Deps{})
+			client, log, _ := startStoredLoopService(t, db, config, data, deps)
 			waitFor(t, func() bool {
 				return strings.Contains(log.String(), "resumed polling remote task T1 after service restart")
 			})
@@ -142,7 +187,21 @@ func TestServeResumesRemoteRun(t *testing.T) {
 				t.Fatalf("adopted dispatcher status: %+v", status)
 			}
 			writeServeConfig(t, filepath.Join(dir, "R1.done"), "")
-			assertRemoteRestartSubmitted(t, client, dir, origin)
+			expectedOrigin := origin
+			if origin == "skill" {
+				expectedOrigin = "config"
+			}
+			assertRemoteRestartSubmitted(t, client, dir, expectedOrigin)
+			if origin == "skill" {
+				ref, err := os.ReadFile(filepath.Join(dir, "R1.skill-ref"))
+				if err != nil || !strings.HasPrefix(string(ref), "skills.example.com/acme/skills@aaaaaaaaaaaa sha256:") {
+					t.Fatal("resumed skill reference", err)
+				}
+				entries, err := os.ReadDir(filepath.Join(deps.CacheDir, "metronome", "skills"))
+				if err != nil || len(entries) != 0 {
+					t.Fatal("restart fetched skill", err)
+				}
+			}
 			if status := readPauseStatus(t, client); !status.Drained {
 				t.Fatalf("dispatcher with closed adopted run: %+v", status)
 			}

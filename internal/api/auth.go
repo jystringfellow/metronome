@@ -209,7 +209,7 @@ func runTokenRoute(r *http.Request) string {
 	id, action, subpath := strings.Cut(path, "/")
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
-		if !subpath || action == "history" || action == "plan-history" || action == "brief" {
+		if !subpath || action == "history" || action == "plan-history" || action == "brief" || action == "skill" {
 			return id
 		}
 	case http.MethodPost:

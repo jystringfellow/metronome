@@ -536,6 +536,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("GET /v1/runs/{id}", s.run)
 	mux.HandleFunc("GET /v1/runs/{id}/history", s.history)
 	mux.HandleFunc("GET /v1/runs/{id}/brief", s.brief)
+	mux.HandleFunc("GET /v1/runs/{id}/skill", s.runSkill)
 	s.registerRemoteTaskRoutes(mux)
 	mux.HandleFunc("POST /v1/tick", s.tick)
 	mux.HandleFunc("POST /v1/backlog/sync", command(func(r *http.Request, c call, req BacklogRequest) (flow.Result, error) {
@@ -629,7 +630,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		return s.submit(r, c, req)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/release", command(func(r *http.Request, c call, req ReleaseRequest) (flow.Result, error) {
-		return eng.ReleaseRunWith(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.RemoteTerminated)
+		return eng.ReleaseRunWith(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.RemoteTerminated, req.SkillFetchError)
 	}))
 	mux.HandleFunc("POST /v1/github/adopt", command(func(r *http.Request, c call, req AdoptRequest) (flow.Result, error) {
 		return eng.AdoptPR(r.Context(), c.actor, c.requestID, req)
@@ -1208,7 +1209,7 @@ func executionBrief(st *flow.State, run *flow.Run) (*Brief, error) {
 			after = append(after, *other)
 		}
 	}
-	claim := flow.Claim{RunID: run.ID, SliceID: run.SliceID, Workstream: sl.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil, StartedAt: run.StartedAt}
+	claim := flow.Claim{SkillPin: run.SkillPin, BundleHash: run.BundleHash, RunID: run.ID, SliceID: run.SliceID, Workstream: sl.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil, StartedAt: run.StartedAt}
 	if claim.Workstream == "" {
 		claim.Workstream = flow.DefaultWorkstream
 	}
@@ -1221,7 +1222,7 @@ func planBrief(st *flow.State, run *flow.Run) (*Brief, error) {
 	if it == nil {
 		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "item " + run.ItemID + " missing from board"}
 	}
-	claim := flow.PlanClaim{Stage: "plan", RunID: run.ID, ItemID: run.ItemID, Workstream: it.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil.UTC()}
+	claim := flow.PlanClaim{SkillPin: run.SkillPin, BundleHash: run.BundleHash, Stage: "plan", RunID: run.ID, ItemID: run.ItemID, Workstream: it.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil.UTC()}
 	if claim.Workstream == "" {
 		claim.Workstream = flow.DefaultWorkstream
 	}
@@ -1251,7 +1252,7 @@ func releaseRunBrief(st *flow.State, run *flow.Run) (*Brief, error) {
 		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "item " + run.ItemID + " missing from board"}
 	}
 	it := st.ItemView(run.ItemID)
-	claim := flow.ReleaseClaim{Stage: "release", RunID: run.ID, ItemID: run.ItemID, Workstream: it.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil.UTC()}
+	claim := flow.ReleaseClaim{SkillPin: run.SkillPin, BundleHash: run.BundleHash, Stage: "release", RunID: run.ID, ItemID: run.ItemID, Workstream: it.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil.UTC()}
 	if claim.Workstream == "" {
 		claim.Workstream = flow.DefaultWorkstream
 	}
@@ -1361,6 +1362,39 @@ func parseArchivedQuery(r *http.Request) (bool, error) {
 	return value, nil
 }
 
+func (s *server) runSkill(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	grant, scoped := flow.RunGrantFrom(r.Context())
+	auth := flow.VerifiedAuth(r.Context())
+	operator := r.Context().Value(boardSessionKey{}) == nil && auth != nil && auth.Request == "" && slices.Contains(s.eng.Config().Operators, r.Header.Get(HeaderActor))
+	if scoped && grant.RunID != id || s.authEnabled && !scoped && r.Context().Value(localRequest{}) != true && !operator {
+		writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "skill archive access denied"})
+		return
+	}
+	data, err := s.eng.RunSkillArchive(r.Context(), id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, bytes.NewReader(data))
+	}
+}
+
 type ReleaseRequest struct {
-	RemoteTerminated bool `json:"remote_terminated,omitempty"`
+	RemoteTerminated bool   `json:"remote_terminated,omitempty"`
+	SkillFetchError  string `json:"skill_fetch_error,omitempty"`
+}
+
+func (req *ReleaseRequest) UnmarshalJSON(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("invalid release request")
+	}
+	type plain ReleaseRequest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*plain)(req))
 }
