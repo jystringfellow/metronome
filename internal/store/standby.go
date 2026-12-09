@@ -17,8 +17,6 @@ var standbyAttempts atomic.Uint64
 // standbyChecked is a barrier for package-local protocol tests.
 var standbyChecked = func() {}
 
-// checkStandbyColumns requires exactly the expected columns, or with newer set
-// (a newer schema this binary may still read) those columns followed by others.
 func checkStandbyColumns(ctx context.Context, tx pgx.Tx, schema, table string, expected []string, newer bool) error {
 	rows, err := tx.Query(ctx, `SELECT a.attname || ':' || pg_catalog.format_type(a.atttypid,a.atttypmod) || CASE WHEN a.attnotnull THEN '' ELSE ':nullable' END
 		FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid

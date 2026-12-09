@@ -25,14 +25,8 @@ var (
 	ErrReleased           = errors.New("PostgreSQL writer lock released")
 )
 
-// postgresBaseVersion is the v3 shape every older layout upgrades to before
-// postgresMigrations run. Never change it; add a migration step instead.
 const postgresBaseVersion = 3
 
-// postgresMigration is one ordered, forward-only schema step. minReader is the
-// oldest schema version a binary may support and still run against the result:
-// keep the previous step's value for an additive change (new table, nullable or
-// defaulted column, index) and raise it to version for any other change.
 type postgresMigration struct {
 	version   int
 	minReader int
@@ -40,8 +34,6 @@ type postgresMigration struct {
 	ddl       func(schema string) []string
 }
 
-// postgresMigrations must stay ordered by version, one step per version after
-// postgresBaseVersion. Released steps are never edited or removed.
 var postgresMigrations = []postgresMigration{}
 
 var postgresVersion = postgresSchemaVersion(postgresMigrations)
@@ -53,7 +45,6 @@ func postgresSchemaVersion(migrations []postgresMigration) int {
 	return migrations[len(migrations)-1].version
 }
 
-// AppliedMigration describes one schema step a writer applied while opening.
 type AppliedMigration struct {
 	From, To, MinReader int
 	Name                string
@@ -81,7 +72,6 @@ type Postgres struct {
 	applied        []AppliedMigration
 }
 
-// AppliedMigrations lists the schema steps this store applied when it opened.
 func (s *Postgres) AppliedMigrations() []AppliedMigration { return slices.Clone(s.applied) }
 
 func OpenPostgres(ctx context.Context, url string) (*Postgres, error) {
@@ -230,9 +220,6 @@ func (s *Postgres) connect(ctx context.Context, initial bool) error {
 	return nil
 }
 
-// setupPostgres brings the schema to the version migrations describe, or
-// accepts a newer schema whose minimum reader this binary satisfies. expect is
-// the version seen at the initial connection; a reconnect never migrates.
 func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial bool, expect int, migrations []postgresMigration) ([]AppliedMigration, int, error) {
 	current := postgresSchemaVersion(migrations)
 	tx, err := conn.Begin(ctx)
@@ -293,8 +280,6 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	return applied, current, postgresError("commit schema migration", tx.Commit(ctx))
 }
 
-// postgresRequireTables refuses a schema at or above v3 that lacks a required
-// table. repair creates the skill tables missing from the session-only v3 shape.
 func postgresRequireTables(ctx context.Context, tx pgx.Tx, schema string, version int, repair bool) error {
 	var missing []string
 	for _, table := range []string{"events", "board_sessions", "skill_blobs", "skill_verified_pins"} {
@@ -324,7 +309,6 @@ const (
 	postgresEventsAuthDDL  = `ALTER TABLE events ADD COLUMN auth text NOT NULL DEFAULT ''`
 )
 
-// createPostgresBaseline upgrades an empty, v1 or v2 schema to the v3 baseline.
 func createPostgresBaseline(ctx context.Context, tx pgx.Tx, schema string, version int, hasVersionTable bool) error {
 	exists, err := postgresRelationExists(ctx, tx, schema, "events")
 	if err != nil {
@@ -378,8 +362,6 @@ func postgresMinReaderDDL(schema string) string {
 	return `ALTER TABLE ` + pgx.Identifier{schema, "metronome_schema"}.Sanitize() + ` ADD COLUMN IF NOT EXISTS min_reader integer`
 }
 
-// applyPostgresMigrations runs every step after version inside the caller's
-// gated transaction, recording each step's version and minimum reader.
 func applyPostgresMigrations(ctx context.Context, tx pgx.Tx, schema string, version int, migrations []postgresMigration) ([]AppliedMigration, error) {
 	var applied []AppliedMigration
 	for _, step := range migrations {
@@ -406,8 +388,6 @@ func applyPostgresMigrations(ctx context.Context, tx pgx.Tx, schema string, vers
 	return applied, nil
 }
 
-// postgresMinReader reads the oldest schema version a binary must support to
-// run against this schema. Without a recorded minimum, assume the version itself.
 func postgresMinReader(ctx context.Context, tx pgx.Tx, schema string, version int) (int, error) {
 	var hasColumn bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname='metronome_schema' AND a.attname='min_reader' AND a.attnum>0 AND NOT a.attisdropped)`, schema).Scan(&hasColumn); err != nil {

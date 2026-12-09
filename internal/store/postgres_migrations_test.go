@@ -20,16 +20,10 @@ import (
 	"github.com/jystringfellow/metronome/internal/store/pgtest"
 )
 
-// postgresSchemaDigests records the digest of the fresh-schema DDL for each
-// schema version. A DDL change without a new version and entry fails
-// TestPostgresSchemaDDLHasVersion. Never edit an existing entry.
 var postgresSchemaDigests = map[int]string{
 	3: "e9d46d439ebb0f7f70f50ab70d12bf3468d9e1fce303f38c98a5b2574c5dd719",
 }
 
-// frozenPostgresShapes lists every released schema shape under
-// testdata/postgres with the digest of its frozen DDL. Never edit a frozen
-// file or its digest; add a new vN.sql for each new schema version.
 var frozenPostgresShapes = []struct {
 	file    string
 	version int
@@ -44,7 +38,7 @@ var frozenPostgresShapes = []struct {
 func postgresFreshDDL(migrations []postgresMigration) string {
 	parts := []string{postgresSchemaTableDDL, postgresEventsDDL, postgresBoardSessionsDDL, boardSessionsActorIndex, boardSessionsExpiryIndex, postgresSkillsDDL}
 	for _, step := range migrations {
-		parts = append(parts, fmt.Sprintf("-- v%d min_reader=%d", step.version, step.minReader), postgresMinReaderDDL("schema"))
+		parts = append(parts, fmt.Sprintf("-- v%d min_reader=%d name=%s", step.version, step.minReader, step.name), postgresMinReaderDDL("schema"))
 		parts = append(parts, step.ddl("schema")...)
 	}
 	return strings.Join(parts, "\n;\n")
@@ -63,7 +57,7 @@ func checkPostgresMigrationList(t *testing.T, migrations []postgresMigration) {
 			t.Fatalf("migration v%d does not follow v%d", step.version, version)
 		}
 		if step.minReader < minReader || step.minReader > step.version {
-			t.Fatalf("migration v%d minimum reader v%d must be between v%d and v%d", step.version, step.minReader, minReader, step.version)
+			t.Fatalf("migration v%d minimum reader v%d must be between v%d and v%d: keep the previous step's minimum reader for an additive change (new table, nullable or defaulted column, index) and raise it to the step's version for any other change", step.version, step.minReader, minReader, step.version)
 		}
 		if step.name == "" || len(step.ddl("schema")) == 0 {
 			t.Fatalf("migration v%d needs a name and DDL", step.version)
@@ -73,6 +67,9 @@ func checkPostgresMigrationList(t *testing.T, migrations []postgresMigration) {
 }
 
 func TestPostgresMigrationsOrdered(t *testing.T) {
+	if postgresBaseVersion != 3 {
+		t.Fatalf("postgresBaseVersion is %d: it is the v3 shape every older layout upgrades to and never changes; add a migration step instead", postgresBaseVersion)
+	}
 	checkPostgresMigrationList(t, postgresMigrations)
 	checkPostgresMigrationList(t, examplePostgresMigrations)
 	if postgresVersion != postgresSchemaVersion(postgresMigrations) {
@@ -87,7 +84,7 @@ func TestPostgresSchemaDDLHasVersion(t *testing.T) {
 		t.Fatalf("schema v%d has no recorded DDL digest; record %s after adding testdata/postgres/v%d.sql", postgresVersion, got, postgresVersion)
 	}
 	if got != want {
-		t.Fatalf("the PostgreSQL schema DDL changed without a version bump (digest %s, v%d recorded %s): add a migration step, a frozen testdata/postgres/vN.sql and a digest for the new version", got, postgresVersion, want)
+		t.Fatalf("the PostgreSQL schema DDL changed without a version bump (digest %s, v%d recorded %s): released migration steps and recorded digests are never edited; add a migration step, a frozen testdata/postgres/vN.sql and a digest for the new version", got, postgresVersion, want)
 	}
 	latest := 0
 	for _, shape := range frozenPostgresShapes {
@@ -101,7 +98,7 @@ func TestPostgresSchemaDDLHasVersion(t *testing.T) {
 		latest = max(latest, shape.version)
 	}
 	if latest != postgresVersion {
-		t.Fatalf("no frozen shape for schema v%d; add testdata/postgres/v%d.sql", postgresVersion, postgresVersion)
+		t.Fatalf("the newest frozen shape is v%d but the migrations reach v%d: released migration steps are never removed, and each new version needs testdata/postgres/v%d.sql", latest, postgresVersion, postgresVersion)
 	}
 	entries, err := os.ReadDir(filepath.Join("testdata", "postgres"))
 	if err != nil {
@@ -119,8 +116,6 @@ func TestAppliedMigrationString(t *testing.T) {
 	}
 }
 
-// examplePostgresMigrations stand in for future steps: v4 is additive, so its
-// minimum reader stays v3; v5 renames a column, so it raises it to v5.
 var examplePostgresMigrations = append(slices.Clone(postgresMigrations),
 	postgresMigration{version: 4, minReader: 3, name: "add example notes", ddl: func(schema string) []string {
 		return []string{
