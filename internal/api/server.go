@@ -370,7 +370,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux := &routeMux{ServeMux: http.NewServeMux(), boardCache: s.boardCache}
 	registerBoard(mux, branding)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
-	mux.HandleFunc("GET /v1/whoami", whoami)
+	mux.HandleFunc("GET /v1/whoami", s.whoami)
 	mux.HandleFunc("GET /v1/board", s.board)
 	mux.HandleFunc("POST /v1/slices/{id}/drop", command(func(r *http.Request, c call, req SliceDropRequest) (flow.Result, error) {
 		if flow.HoldsRunToken(req.Reason) || githubapp.Redact(req.Reason) != req.Reason {

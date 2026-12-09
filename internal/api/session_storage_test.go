@@ -1,0 +1,219 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/store"
+)
+
+func sessionStorageEngine(t *testing.T) (*flow.Engine, time.Time) {
+	t.Helper()
+	now := time.Now().UTC()
+	cfg := flow.DefaultConfig()
+	cfg.SignIn = true
+	cfg.Operators = []string{"operator"}
+	eng, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(eng.CreateWorkstream(t.Context(), "owner", "", "team", flow.PartialLimits{}))
+	must(eng.AddCollaborator(t.Context(), "owner", "", "team", "collaborator"))
+	return eng, now
+}
+
+func TestBoardSessionActorCapConcurrent(t *testing.T) {
+	eng, now := sessionStorageEngine(t)
+	s := NewService(AuthOptions{Now: func() time.Time { return now }})
+	req := httptest.NewRequest("POST", "/v1/session/poll", nil)
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			session := boardSession{Identity: oidc.Identity{Actor: "reader", Subject: fmt.Sprint(i)}, Expires: now.Add(time.Hour + time.Duration(i)*time.Minute)}
+			if _, ok := s.installBoardSession(req, nil, session, eng); !ok {
+				t.Error("actor replacement refused")
+			}
+		}(i)
+	}
+	wg.Wait()
+	if len(s.sessions) != sessionsPerActor {
+		t.Fatalf("session count: %d", len(s.sessions))
+	}
+	// Different subjects map to one actor. The earliest remaining session is replaced.
+	var oldest [32]byte
+	var expires time.Time
+	for key, session := range s.sessions {
+		if expires.IsZero() || session.Expires.Before(expires) {
+			oldest, expires = key, session.Expires
+		}
+	}
+	_, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: "reader"}, Expires: now.Add(3 * time.Hour)}, eng)
+	if !ok || len(s.sessions) != sessionsPerActor {
+		t.Fatal("cap changed")
+	}
+	if _, exists := s.sessions[oldest]; exists {
+		t.Fatal("earliest session retained")
+	}
+}
+
+func TestBoardSessionCapacityProtectsRoles(t *testing.T) {
+	for _, actor := range []string{"operator", "owner", "collaborator"} {
+		t.Run(actor, func(t *testing.T) {
+			eng, now := sessionStorageEngine(t)
+			s := NewService(AuthOptions{Now: func() time.Time { return now }})
+			req := httptest.NewRequest("POST", "/v1/session/poll", nil)
+			for i := 0; i < sessionLimit; i++ {
+				if _, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: fmt.Sprintf("reader-%d", i)}, Expires: now.Add(time.Hour)}, eng); !ok {
+					t.Fatal("unroled capacity refused early")
+				}
+			}
+			id, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: actor}, Expires: now.Add(time.Minute)}, eng)
+			if !ok || len(s.sessions) != sessionLimit {
+				t.Fatal("role holder locked out")
+			}
+			for i := 0; i < 8; i++ {
+				_, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: fmt.Sprintf("new-reader-%d", i)}, Expires: now.Add(time.Hour)}, eng)
+				if !ok {
+					t.Fatal("unroled replacement refused")
+				}
+			}
+			if _, exists := s.sessions[boardID(id)]; !exists {
+				t.Fatal("role-holder session evicted before unroled")
+			}
+		})
+	}
+}
+
+func TestBoardSessionAllRoleCapacityAndReplacement(t *testing.T) {
+	eng, now := sessionStorageEngine(t)
+	s := NewService(AuthOptions{Now: func() time.Time { return now }})
+	// Seed the global bound directly to exercise the all-role-holder fallback without 256 workstreams.
+	s.sessions = make(map[[32]byte]boardSession)
+	for i := 0; i < sessionLimit; i++ {
+		s.sessions[boardID(fmt.Sprint(i))] = boardSession{Identity: oidc.Identity{Actor: "operator"}, Expires: now.Add(time.Hour)}
+	}
+	prior := boardID("0")
+	req := httptest.NewRequest("POST", "/v1/session/poll", nil)
+	if _, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: "reader"}, Expires: now.Add(time.Hour)}, eng); ok {
+		t.Fatal("unroled arrival evicted a role holder")
+	}
+	if len(s.sessions) != sessionLimit {
+		t.Fatal("refusal removed sessions")
+	}
+	if _, exists := s.sessions[prior]; !exists {
+		t.Fatal("refusal removed prior session")
+	}
+	if _, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: "owner"}, Expires: now.Add(time.Hour)}, eng); !ok {
+		t.Fatal("role holder refused")
+	}
+	// An expired slot is reclaimed before any live role holder.
+	for key := range s.sessions {
+		prior = key
+		break
+	}
+	s.sessions[prior] = boardSession{Identity: oidc.Identity{Actor: "operator"}, Expires: now}
+	id, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: "reader"}, Expires: now.Add(time.Hour)}, eng)
+	if !ok {
+		t.Fatal("expired slot not reclaimed")
+	}
+	// Both captured redirect IDs and duplicate completing cookies are replaced.
+	req.AddCookie(&http.Cookie{Name: s.boardCookieName(false), Value: id})
+	other, ok := s.installBoardSession(req, [][32]byte{prior}, boardSession{Identity: oidc.Identity{Actor: "reader"}, Expires: now.Add(time.Hour)}, eng)
+	if !ok || other == id {
+		t.Fatal("replacement refused")
+	}
+	if _, exists := s.sessions[boardID(id)]; exists {
+		t.Fatal("completing cookie retained")
+	}
+}
+
+func TestBoardSessionRevokedCollaboratorEviction(t *testing.T) {
+	for _, change := range []string{"revoked", "archived", "collision"} {
+		t.Run(change, func(t *testing.T) {
+			eng, now := sessionStorageEngine(t)
+			switch change {
+			case "revoked":
+				if _, err := eng.RemoveCollaborator(t.Context(), "owner", "", "team", "collaborator"); err != nil {
+					t.Fatal(err)
+				}
+			case "archived":
+				if _, err := eng.ArchiveWorkstream(t.Context(), "operator", "", "team"); err != nil {
+					t.Fatal(err)
+				}
+			case "collision":
+				if _, err := eng.SetRunAs(t.Context(), "owner", "", "team", "collaborator"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if eng.HasAnyRole("collaborator") || eng.RoleHolders()["collaborator"] {
+				t.Fatal("inactive collaborator protected")
+			}
+			s := NewService(AuthOptions{Now: func() time.Time { return now }})
+			s.sessions = make(map[[32]byte]boardSession)
+			for i := 0; i < sessionLimit; i++ {
+				s.sessions[boardID(fmt.Sprint(i))] = boardSession{Identity: oidc.Identity{Actor: "operator"}, Expires: now.Add(time.Minute)}
+			}
+			victim := boardID("0")
+			s.sessions[victim] = boardSession{Identity: oidc.Identity{Actor: "collaborator"}, Expires: now.Add(time.Hour)}
+			if _, ok := s.installBoardSession(httptest.NewRequest("POST", "/", nil), nil, boardSession{Identity: oidc.Identity{Actor: "reader"}, Expires: now.Add(time.Hour)}, eng); !ok {
+				t.Fatal("inactive collaborator not evictable")
+			}
+			if _, exists := s.sessions[victim]; exists {
+				t.Fatal("role holder evicted before inactive collaborator")
+			}
+		})
+	}
+}
+
+func TestBoardSessionFlatCollaboratorProjectionCost(t *testing.T) {
+	var checks atomic.Int64
+	cfg := flow.DefaultConfig()
+	cfg.SignIn = true
+	cfg.Operators = []string{"operator"}
+	cfg.SafeIdentity = func(string) bool { checks.Add(1); return true }
+	now := time.Now().UTC()
+	eng, err := flow.NewEngine(t.Context(), cfg, store.NewMemory(), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	collaborators := make([]string, sessionLimit)
+	for i := range collaborators {
+		collaborators[i] = fmt.Sprintf("person-%d", i)
+	}
+	if _, err := eng.SeedCollaborators(t.Context(), "operator", map[string][]string{"default": collaborators}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(AuthOptions{Now: func() time.Time { return now }})
+	s.sessions = make(map[[32]byte]boardSession)
+	for _, actor := range collaborators {
+		s.sessions[boardID(actor)] = boardSession{Identity: oidc.Identity{Actor: actor}, Expires: now.Add(time.Hour)}
+	}
+	checks.Store(0)
+	req := httptest.NewRequest("POST", "/v1/session/poll", nil)
+	if _, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: "reader"}, Expires: now.Add(time.Hour)}, eng); ok {
+		t.Fatal("unroled arrival evicted an active collaborator")
+	}
+	// Count eligibility work instead of imposing a machine-dependent latency threshold.
+	// One install must project each collaborator at most once, not once per stored actor.
+	if got := checks.Load(); got > sessionLimit {
+		t.Fatalf("one completion checked collaborator eligibility %d times; want at most %d", got, sessionLimit)
+	}
+	if len(s.sessions) != sessionLimit {
+		t.Fatal("capacity refusal removed sessions")
+	}
+}

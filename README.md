@@ -40,6 +40,12 @@ against the upstream repository. See [instance configuration](docs/configuration
 
 ## What runs today
 
+Board sign-in defaults to any verified person (`auth.board_sign_in: anyone`), widening read access within
+`actor_domain`; `roles` keeps operator/active-owner admission. Pair `roles` with
+`workstream_creation: operators` for restricted creation. Sessions grant identity; engine roles decide writes.
+The board offers workstream creation, owner/operator collaborator controls and ordinary ask answers for
+active collaborators. API `POST /v1/workstreams` takes `{"name":"example"}`; creation makes the caller owner.
+
 Use `metronome workstream collaborators list|add|remove WS [ACTOR]` to manage persistent per-workstream
 collaborators as an owner or operator, and `workstream show WS [--json]` to see active collaborators.
 API reads `/v1/workstreams`, `/v1/board` and `/v1/workstreams/{name}/collaborators` show active identities
@@ -460,7 +466,9 @@ go test ./...
 
 The React + MUI board at `/` ships inside the Go binary. Item links use `/items/<id>`; old `/ui-v2`
 board and item links redirect to the new URLs. With [board sign-in](docs/authentication.md#board-sign-in), people
-can approve and send back plans, assign and unassign items, and answer asks as themselves. Mine shows items the
+can create workstreams when permitted, manage collaborators as owners/operators, approve and send back plans,
+assign and unassign items, and answer asks as themselves. `whoami` and device completion expose
+`operator` and `can_create_workstream`; server role refusals keep open-mode sessions signed in. Mine shows items the
 signed-in actor owns or is assigned to. Without a board session, the board stays read-only and Mine uses local Me.
 Go builds and tests do not need Node. To change the React board, use the Node version pinned in
 `ui/.nvmrc`, run `(cd ui && npm ci && npm run build)`, and include the generated `internal/api/board/`

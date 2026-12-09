@@ -80,6 +80,7 @@ func (a *app) serviceAuth(ctx context.Context, cfg *instance.Auth) api.AuthOptio
 		Config:             api.AuthConfig{CLISignIn: cfg.CLISignIn, CLICodeClientID: cfg.CLICodeClientID, IDPHint: cfg.IDPHint, IDPHintParam: cfg.IDPHintParam, Issuer: cfg.Issuer, Audience: cfg.Audience, ClientID: cfg.ClientID, Scopes: cfg.Scopes, CLIToken: cfg.CLIToken, BrowserSessions: cfg.BoardOrigin != ""},
 		AnonymousReads:     cfg.AnonymousReads,
 		BoardOrigin:        cfg.BoardOrigin,
+		BoardSignIn:        cfg.BoardSignIn,
 		BoardSignInTimeout: cfg.BoardSignInDuration(),
 		TrustedProxies:     cfg.TrustedProxyPrefixes(),
 		Context:            ctx,

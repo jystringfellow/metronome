@@ -282,7 +282,7 @@ clearing it restores eligibility. An owner or operator may still remove a collid
 collisions. Both mutations require an owner or operator even with auth off, and refuse run tokens.
 Active lists have the same read visibility as owners, including aggregate anonymous reads when enabled.
 In sign-in mode, active collaborators can contribute on their workstream and qualify as drivers.
-File members and RuntimeMembers grant no permissions or driver eligibility. Board sign-in remains role-gated in this slice.
+File members and RuntimeMembers grant no permissions or driver eligibility. Board admission defaults to verified people; `auth.board_sign_in: roles` retains the owner/operator gate.
 The engine enforces the [permission matrix](docs/authentication.md#permission-matrix) before housekeeping or replay.
 
 Instance `workstream_creation` accepts `anyone` (default) or `operators`. Explicit `operators` requires
@@ -1718,7 +1718,7 @@ trusted local requests first, then disabled board mode and public reads. Enabled
 configured Origin and the board marker, never forwarded identity, and reject mixed bearer/session
 credentials. Unmarked bearers keep their usual behavior; a cookie without a bearer is checked on
 protected GET/HEAD requests, not on unmarked POSTs. Stale cookies cannot fall back to anonymous reads.
-Operators and current workstream owners can use sessions to read whoami, board, events and workstreams,
+Verified people admitted by `auth.board_sign_in` can use sessions to read whoami, board, events and workstreams,
 and to approve or send back plans, assign or unassign items, answer flags, and revise criteria as the item
 owner across workstreams under the existing command rules. Sessions can also read individual proposals subject to proposal visibility;
 only the addressee can confirm or decline a pending proposal from the board. Plan approval requires the
@@ -1726,6 +1726,26 @@ displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
 CLI and run-token replay keep their old rules. Until the later opt-in durable-session integration, sessions expire with the verified token, live in one
 replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
+`auth.board_sign_in` is exactly `anyone` (default) or `roles`; a nonempty setting requires
+`board_origin` and unknown values fail startup/config check. Direct API construction fails closed to
+`roles` for unknown nonempty values. `anyone` admits all verified actors passing issuer, audience,
+actor-domain and required-email-verification checks and retains sessions after role loss. This widens
+board read access within `actor_domain`. `roles` admits only operators and owners of active workstreams
+and revokes sessions after loss of those roles. Slice 2's engine permission matrix remains authoritative:
+unauthorized writes return a role-specific 403 without dropping open-mode sessions.
+
+Sessions expose `operator` and `can_create_workstream` on whoami and device completion. The board offers
+POST `/v1/workstreams` under the instance creation policy, and owner/operator collaborator add/remove
+controls using POST `/v1/workstreams/{name}/collaborators/add|remove`. Active collaborators can answer
+ordinary asks on their stream; release sign-off retains the item-owner requirement. Collaborator added,
+removed and seeded events render in activity. Idempotency fingerprints include the workstream name.
+
+Each mapped actor holds at most four live sessions, replacing its soonest-expiring session on arrival.
+The replica cap is 1024. Expired sessions are cleared first, then unroled sessions are evicted before
+operators, active owners or active collaborators. Unroled arrivals receive 429 when all slots are held
+by role holders; role holders may evict the soonest-expiring role-holder session as a last resort.
+Both device and redirect completion use this atomic policy and preserve prior sessions on refusal.
+
 Successful sign-in replaces all local sessions identified by session cookies on the completing poll,
 before session-capacity eviction. Unsuccessful or pending sign-in leaves existing sessions intact.
 
@@ -1823,7 +1843,7 @@ the access token verified as an API bearer, which must have the same `iss` and n
 token, and the session expires at the earlier of the two tokens. The API verifier refuses any token whose
 `aud` names `board_client_id` (`ExcludeAudience`), so board ID tokens are never accepted as bearers.
 Before eligibility, replacement, eviction or install, a session that has already expired (possible
-within the verifier's skew) is refused. Eligibility is the device flow's operator or current owner rule.
+within the verifier's skew) is refused. Eligibility uses the same `auth.board_sign_in` policy as device completion and session requests.
 Success sets the `Strict` session cookie and redirects `303` to the start's `return_to`, validated again.
 A refusal after a match never reveals the issuer's `error_description`, the code or any token: a silent
 flow redirects `303` quietly to its `return_to`, and an interactive flow gets the HTML page with an
@@ -1856,7 +1876,7 @@ and exact read-back; storage uncertainty refuses an attempt.
 Restart recovery is the bounded exception. Each API Service with authentication enabled generates a fresh
 random, non-secret 128-bit `instance_id`, stable across config requests and Bootstrap-to-Ready transitions.
 `GET /v1/auth/config` publishes it, including with board sessions disabled. Board-session `GET /v1/whoami`
-returns the matching ID; bearer and auth-off identities omit it, and `POST /v1/session/poll` is unchanged.
+and device `POST /v1/session/poll` return the matching ID; bearer and auth-off identities omit it.
 Entering a session records only its whoami ID and finite parsed `session_expires` together in
 `metronome.session_instance`, in memory and sessionStorage; absent/invalid metadata invalidates any old
 record and suppresses ordinary initial sign-in. Signed-in landing still makes no config request.
@@ -1875,8 +1895,8 @@ or suppression retain the initial-attempt behavior; a recorded expired session i
 use that behavior to bypass the expiry guard.
 
 A changed ID indicates only a process change, not the absence of revocation. Server authentication and
-callback token/expiry/BoardActor checks remain authoritative: an actor revoked before an unobserved restart
-may trigger one attempt, but the callback refuses a session. Same-instance expiry and revocation, a local
+callback token/expiry/admission-policy checks remain authoritative: in `roles` mode an actor revoked
+before an unobserved restart may trigger one attempt, but the callback refuses a session. Same-instance expiry and revocation, a local
 expiry timer, `403`, non-`401`/exceptional session checks and sign-out invalidate evidence without recovery.
 Later restarts/reloads cannot revive consumed evidence. Sign-in required renders immediately while the
 asynchronous check runs, so there can be a brief flash before silent redirect. Manual Sign in cancels pending
@@ -2979,8 +2999,8 @@ CLI equivalents are `workstream archive NAME`, `workstream unarchive NAME`, `wor
 and `board --archived`. MCP `list_work` accepts `archived: true`; `get_item` and browser `/items/ID`
 fall back to an inclusive board only after a successful primary miss. The browser keeps the overview
 and rail filtered and renders historical details read-only. Existing authentication and recent-history
-bounds apply: archived ownership alone no longer grants BoardActor access; operators and owners of
-other active streams remain eligible. Anonymous reads expose archive metadata and history. Archiving
+bounds apply: in `roles` mode archived ownership alone no longer grants BoardActor access; operators
+and owners of other active streams remain eligible. Open-mode sessions retain verified read access. Anonymous reads expose archive metadata and history. Archiving
 is not a confidentiality boundary and adds no board-cookie access to run/release history endpoints.
 Both archive events are forward-only; unarchive cannot restore compatibility with older binaries.
 See operations for pre-upgrade backups, rollback and publisher handoff before ref reuse.

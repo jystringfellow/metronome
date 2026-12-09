@@ -35,7 +35,10 @@ const (
 	watchConfigFetches = `(() => { const fetch = window.fetch; window.configPending = 0; window.configSettled = 0; window.fetch = (path, options) => { const response = fetch(path, options); if (path !== '/v1/auth/config') return response; window.configPending++; response.then(() => {}, () => {}).finally(() => { window.configPending--; window.configSettled++; }); return response; }; return true; })()`
 )
 
-type redirectBrowserOptions struct{ anonymous, auto bool }
+type redirectBrowserOptions struct {
+	anonymous, auto bool
+	policy          string
+}
 
 type redirectCode struct {
 	nonce, challenge, redirectURI, actor string
@@ -173,7 +176,7 @@ func newBoardRedirectBrowser(t *testing.T, options redirectBrowserOptions) *boar
 		Authenticator: oidc.Issuers{fixture.issuer.URL: {Keys: keys, Audience: "metronome", ExcludeAudience: boardClient, Mapping: mapping}},
 		Config: api.AuthConfig{Issuer: fixture.issuer.URL, Audience: "metronome", ClientID: "board", CLIToken: "id_token",
 			Scopes: []string{"openid", "profile"}},
-		BoardOrigin: fixture.origin, BoardClientID: boardClient, BoardAutoSignIn: options.auto,
+		BoardSignIn: options.policy, BoardOrigin: fixture.origin, BoardClientID: boardClient, BoardAutoSignIn: options.auto,
 		BoardIDVerifier: &oidc.IDTokenVerifier{Keys: keys, ClientID: boardClient, Mapping: mapping},
 		AnonymousReads:  options.anonymous, Now: now, Context: ctx,
 	}
@@ -759,7 +762,7 @@ func TestBoardPageAutoSignInFallback(t *testing.T) {
 	} {
 		for _, anonymous := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s anonymous reads %t", test.name, anonymous), func(t *testing.T) {
-				fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{anonymous: anonymous, auto: true})
+				fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{policy: "roles", anonymous: anonymous, auto: true})
 				test.setup(fixture)
 				page := fixture.page
 				fallback := requiredUI
@@ -851,7 +854,7 @@ func TestBoardPageAutoSignInSuppressed(t *testing.T) {
 	for _, transition := range []string{"sign-out", "expiry", "revocation"} {
 		for _, anonymous := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s anonymous reads %t", transition, anonymous), func(t *testing.T) {
-				fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{anonymous: anonymous, auto: true})
+				fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{policy: "roles", anonymous: anonymous, auto: true})
 				fixture.signedInAtIssuer("pat")
 				page := fixture.page
 				session := fixture.seedSession("pat")
@@ -921,7 +924,7 @@ func TestBoardPageAutoSignInStorageRefused(t *testing.T) {
 	for _, transition := range []string{"landing", "sign-out", "expiry", "revocation"} {
 		for _, anonymous := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s anonymous reads %t", transition, anonymous), func(t *testing.T) {
-				fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{anonymous: anonymous, auto: true})
+				fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{policy: "roles", anonymous: anonymous, auto: true})
 				fixture.signedInAtIssuer("pat")
 				page := fixture.page
 				page.call("Page.addScriptToEvaluateOnNewDocument", map[string]string{"source": refuseSessionStorageWrites}, true)
@@ -1179,7 +1182,7 @@ func TestBoardPageRestartFailureDoesNotLoop(t *testing.T) {
 	boardBrowserPath(t)
 	for _, failure := range []string{"login_required", "visitor", "revoked actor", "start 503", "malformed body", "invalid URL", "network failure"} {
 		t.Run(failure, func(t *testing.T) {
-			fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{anonymous: true, auto: true})
+			fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{policy: "roles", anonymous: true, auto: true})
 			page := fixture.page
 			fixture.openLiveSession("/")
 			var beforeRestart func()
@@ -1285,7 +1288,7 @@ func TestBoardPageRestartActionSessionChecks(t *testing.T) {
 	boardBrowserPath(t)
 	for _, loss := range []string{"revoked", "403 check", "500 check", "exception check", "401 check restart", "action 401 restart"} {
 		t.Run(loss, func(t *testing.T) {
-			fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{anonymous: true, auto: true})
+			fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{policy: "roles", anonymous: true, auto: true})
 			page := fixture.page
 			fixture.openLiveSession("/items/I1")
 			page.waitFor(actionButton("assign"))
@@ -1436,4 +1439,25 @@ func TestBoardPageRestartConfigFlight(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBoardPageRedirectOpenAdmission(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{auto: true})
+	fixture.signedInAtIssuer("visitor")
+	page := fixture.page
+	page.call("Page.navigate", map[string]string{"url": fixture.origin + "/?workstream=default"}, true)
+	page.waitAcross(liveSession + ` && ` + sessionUI + `.textContent === 'Signed in as visitor'`)
+	page.waitFor(actionButton("create-workstream"))
+	page.check(`!` + actionButton("add-collaborator"))
+}
+
+func TestBoardPageRedirectOpenRoleLoss(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardRedirectBrowser(t, redirectBrowserOptions{auto: true})
+	fixture.openLiveSession("/?workstream=default")
+	boardRequireResult(t)(fixture.eng.RemoveOwner(t.Context(), "operator", "", "default", "pat"))
+	boardRefresh(fixture.page)
+	fixture.page.waitFor(liveSession + ` && !` + actionButton("add-collaborator"))
+	fixture.page.check(`!` + requiredUI)
 }

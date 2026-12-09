@@ -2503,7 +2503,8 @@ POSTs to `/v1/workstreams/NAME/archive` or `/unarchive`. MCP `list_work` accepts
 history read-only, subject to current sign-in eligibility. Old events and authorized run/release
 history stay readable by ID, even after the ref is imported as a new item elsewhere. The overview
 and rail remain filtered. Archival does not extend board-cookie permissions or guarantee session
-eligibility for an owner whose only stream is archived.
+eligibility under `auth.board_sign_in: roles` for an owner whose only stream is archived.
+Default `anyone` sessions retain verified read access after archival.
 
 These events are forward-only: unarchive does not make an older binary safe. Before archiving, remove
 instance declarations and stored loops and finish work/asks. Drain and stop the old publisher before

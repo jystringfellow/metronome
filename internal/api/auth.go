@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ type AuthConfig struct {
 }
 
 type AuthOptions struct {
+	BoardSignIn        string
 	Authenticator      oidc.Authenticator
 	Config             AuthConfig
 	AnonymousReads     bool
@@ -227,13 +229,25 @@ func trustLocal(r *http.Request) *http.Request {
 
 type Identity struct {
 	oidc.Identity
-	Authenticated  bool       `json:"authenticated"`
-	Session        bool       `json:"session,omitempty"`
-	InstanceID     string     `json:"instance_id,omitempty"`
-	SessionExpires *time.Time `json:"session_expires,omitempty"`
+	Operator            bool       `json:"operator"`
+	CanCreateWorkstream bool       `json:"can_create_workstream"`
+	Authenticated       bool       `json:"authenticated"`
+	Session             bool       `json:"session,omitempty"`
+	InstanceID          string     `json:"instance_id,omitempty"`
+	SessionExpires      *time.Time `json:"session_expires,omitempty"`
 }
 
-func whoami(w http.ResponseWriter, r *http.Request) {
+func buildIdentity(eng *flow.Engine, identity oidc.Identity, authenticated bool, expires *time.Time, instanceID string) Identity {
+	id := Identity{Identity: identity, Authenticated: authenticated, Session: expires != nil, SessionExpires: expires, InstanceID: instanceID}
+	if authenticated && eng != nil {
+		cfg := eng.Config()
+		id.Operator = slices.Contains(cfg.Operators, identity.Actor)
+		id.CanCreateWorkstream = id.Operator || cfg.WorkstreamCreation != "operators"
+	}
+	return id
+}
+
+func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 	id := Identity{Identity: oidc.Identity{Actor: r.Header.Get(HeaderActor)}}
 	if auth := flow.AuthFrom(r.Context()); auth != nil {
 		id.Authenticated = true
@@ -243,5 +257,10 @@ func whoami(w http.ResponseWriter, r *http.Request) {
 		id.Session, id.SessionExpires = true, &session.Expires
 		id.InstanceID, _ = r.Context().Value(boardInstanceKey{}).(string)
 	}
-	writeJSON(w, http.StatusOK, id)
+	writeJSON(w, http.StatusOK, buildIdentity(s.eng, id.Identity, id.Authenticated, id.SessionExpires, id.InstanceID))
+}
+
+// boardEligible is called only after token verification and expiry checks.
+func (s *Service) boardEligible(eng *flow.Engine, actor string) bool {
+	return actor != "" && (s.auth.BoardSignIn == "anyone" || eng.BoardActor(actor))
 }

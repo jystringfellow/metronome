@@ -337,7 +337,7 @@ func TestBoardDependencies(t *testing.T) {
 func TestBoardRoutesUnchanged(t *testing.T) {
 	eng, _ := boardEngine(t)
 	for _, fixture := range []struct{ target, content, body string }{
-		{"/v1/whoami", "application/json", "{\"actor\":\"pat\",\"issuer\":\"\",\"subject\":\"\",\"authenticated\":false}\n"},
+		{"/v1/whoami", "application/json", "{\"actor\":\"pat\",\"issuer\":\"\",\"subject\":\"\",\"operator\":false,\"can_create_workstream\":false,\"authenticated\":false}\n"},
 		{"/v1/workstreams/default/owners", "application/json", "{\"owners\":[]}\n"},
 		{"/v1/workstreams/default/sources", "application/json", "[]\n"},
 	} {

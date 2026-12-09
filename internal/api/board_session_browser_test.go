@@ -50,10 +50,13 @@ type boardSessionBrowser struct {
 }
 
 func newBoardSessionBrowser(t *testing.T, anonymous, complete bool, options ...any) *boardSessionBrowser {
+	var policy string
 	var tweaks []func(*flow.Config)
 	var wrappers []func(http.Handler) http.Handler
 	for _, option := range options {
 		switch option := option.(type) {
+		case string:
+			policy = option
 		case func(*flow.Config):
 			tweaks = append(tweaks, option)
 		case func(http.Handler) http.Handler:
@@ -127,7 +130,7 @@ func newBoardSessionBrowser(t *testing.T, anonymous, complete bool, options ...a
 		Authenticator: oidc.Issuers{fixture.issuer.URL: {Keys: &oidc.KeySet{Issuer: fixture.issuer.URL, Now: now},
 			Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"}}},
 		Config:      api.AuthConfig{Issuer: fixture.issuer.URL, Audience: "metronome", ClientID: "board", CLIToken: "id_token"},
-		BoardOrigin: fixture.page.origin, AnonymousReads: anonymous, Now: now, Context: ctx,
+		BoardSignIn: policy, BoardOrigin: fixture.page.origin, AnonymousReads: anonymous, Now: now, Context: ctx,
 		Wait: func(ctx context.Context, _ time.Duration) error {
 			device := fixture.device.Load()
 			if device.tokens.Load() < 2 {
@@ -903,7 +906,7 @@ func TestBoardPageSessionActions(t *testing.T) {
 		page.check(actionButton("assign") + `.disabled && ` + actionButton("send-back") + `.disabled`)
 		page.check(`Array.from(` + boardDialogSection("Asks") + `.querySelectorAll('li')).some(row =>
 			row.querySelector('strong')?.textContent.endsWith(' · pat · approve · I1') && !row.querySelector('[data-action]'))`)
-		page.check(`Array.from(document.querySelectorAll('[role="dialog"] li')).some(row => row.textContent.includes('Which label?') && !row.querySelector('[data-action]'))`)
+		page.check(`Array.from(document.querySelectorAll('[role="dialog"] li')).some(row => row.textContent.includes('Which label?') && row.querySelector('[data-action^="answer:"]'))`)
 		fillBoardAction(page, "runner", "laptop")
 		before := fixture.eng.LastSeq()
 		fixture.losePost.Store(true)
@@ -942,7 +945,7 @@ func TestBoardPageSessionActions(t *testing.T) {
 			t.Fatal("missing open answer ask")
 		}
 		before = fixture.eng.LastSeq()
-		fillBoardAction(page, "answer", "Use CSV")
+		fillWorkstreamAction(page, "answer:"+flagID, "answer", "Use CSV")
 		page.click(actionSelector("answer:" + flagID))
 		page.waitFor(`document.querySelector('[data-history]')?.textContent.includes('Use CSV') && !` + actionButton("answer:"+flagID))
 		fixture.eventSince(before, flow.EvFlagResolved)
@@ -982,7 +985,7 @@ func TestBoardPageSessionActions(t *testing.T) {
 	})
 
 	t.Run("invalid and forbidden action, then revoked session", func(t *testing.T) {
-		fixture := newBoardSessionBrowser(t, true, false)
+		fixture := newBoardSessionBrowser(t, true, false, "roles")
 		page, ctx := fixture.page, t.Context()
 		ok := boardRequireResult(t)
 		ok(fixture.eng.ProposePlan(ctx, "pat", "", "I1", []flow.SliceSpec{{Title: "Owner proposal", Repo: "example/app"}}, "lee"))
@@ -1087,4 +1090,124 @@ func TestBoardPageAutoMergeVetoRoles(t *testing.T) {
 			page.check("!document.querySelector('[data-action^=\"answer:\"]')")
 		})
 	}
+}
+
+func fillWorkstreamAction(page *boardBrowser, action, field, text string) {
+	selector := `form:has([data-action="` + action + `"]) `
+	page.focus(selector + `input[name="` + field + `"], ` + selector + `textarea[name="` + field + `"]:not([aria-hidden])`)
+	page.eval(`document.activeElement.select()`)
+	page.typeText(text)
+}
+
+func TestBoardPageOpenWorkstreamCreationAndCollaborators(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	page := fixture.page
+	fixture.issue("reader", time.Now().Add(time.Hour))
+	page.open("/")
+	fixture.signIn()
+	page.waitFor(actionButton("create-workstream"))
+	fillWorkstreamAction(page, "create-workstream", "name", "team")
+	page.click(actionSelector("create-workstream"))
+	page.waitFor(`document.querySelector('#view-title')?.textContent === 'team' && ` + actionButton("add-collaborator"))
+	page.check(`document.body.textContent.includes('Owners: reader')`)
+	before := fixture.eng.LastSeq()
+	fillWorkstreamAction(page, "add-collaborator", "actor", "sam")
+	page.click(actionSelector("add-collaborator"))
+	page.waitFor(`document.body.textContent.includes('Collaborators: sam')`)
+	events := fixture.eng.EventsAfter(before, 0)
+	if len(events) != 1 || events[0].Type != flow.EvCollaboratorAdded {
+		t.Fatal(events)
+	}
+	fillWorkstreamAction(page, "remove-collaborator", "actor", "sam")
+	page.click(actionSelector("remove-collaborator"))
+	page.waitFor(`document.body.textContent.includes('Collaborators: none')`)
+	// Removing an owner's last role leaves the verified open-mode session alive and refuses its writes.
+	page.eval(`Object.defineProperty(document,'hidden',{value:true})`)
+	boardRequireResult(t)(fixture.eng.RemoveOwner(t.Context(), "operator", "", "team", "reader"))
+	page.allowErrors(browserErrorEntry{"/v1/workstreams/team/collaborators/add", 403})
+	fillWorkstreamAction(page, "add-collaborator", "actor", "lee")
+	page.click(actionSelector("add-collaborator"))
+	page.waitFor(`document.querySelector('[data-workstream-status]')?.textContent.includes('owner or operator') && ` + sessionUI)
+	page.check(`!` + requiredUI)
+}
+
+func TestBoardPageOpenRoleRefusalKeepsSession(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	page := fixture.page
+	page.open("/")
+	fixture.signIn()
+	fixture.item("I1", "assign")
+	page.allowErrors(browserErrorEntry{boardAssign, 403})
+	page.eval(`Object.defineProperty(document,'hidden',{value:true,configurable:true})`)
+	boardRequireResult(t)(fixture.eng.RemoveOwner(t.Context(), "operator", "", "default", "pat"))
+	fillBoardAction(page, "runner", "laptop")
+	page.click(actionSelector("assign"))
+	page.waitFor(actionStatus + `?.includes('collaborator, owner or operator') && ` + sessionUI)
+	page.check(`!` + requiredUI)
+	page.eval(`Object.defineProperty(document,'hidden',{value:false})`)
+	fixture.checkPolling()
+}
+
+func TestBoardPageRestrictedCreationAndCollaboratorAsk(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) {
+		cfg.SignIn = true
+		cfg.WorkstreamCreation = "operators"
+		cfg.Operators = append(cfg.Operators, "planner")
+	})
+	ok := boardRequireResult(t)
+	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+	ok(fixture.eng.RaiseFlag(t.Context(), "operator", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, "Ordinary collaborator question", "pat"))
+	var flag string
+	fixture.eng.View(func(st *flow.State) {
+		for id, f := range st.Flags {
+			if f.Question == "Ordinary collaborator question" {
+				flag = id
+			}
+		}
+	})
+	fixture.issue("sam", time.Now().Add(time.Hour))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.check(`!` + actionButton("create-workstream") + ` && !` + actionButton("add-collaborator"))
+	page.waitFor(`document.body.textContent.includes('Collaborators: sam')`)
+	fixture.item("I1", "answer:"+flag)
+	fillBoardAction(page, "answer", "JSON")
+	page.click(actionSelector("answer:" + flag))
+	page.waitFor(`!` + actionButton("answer:"+flag))
+	page.check(sessionUI)
+}
+
+func TestBoardPageCollaboratorActivity(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false)
+	ok := boardRequireResult(t)
+	ok(fixture.eng.SeedCollaborators(t.Context(), "operator", map[string][]string{"default": {"sam"}}))
+	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "lee"))
+	ok(fixture.eng.RemoveCollaborator(t.Context(), "operator", "", "default", "lee"))
+	fixture.page.open("/?workstream=default")
+	fixture.signIn()
+	fixture.checkPolling()
+	for _, text := range []string{"operator seeded collaborators of default: sam", "operator added lee as a collaborator of default", "operator removed lee as a collaborator of default"} {
+		fixture.page.waitFor(`document.querySelector('#events')?.textContent.includes(` + strconv.Quote(text) + `)`)
+	}
+}
+
+func TestBoardPageOperatorCollaboratorControls(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.WorkstreamCreation = "operators" })
+	fixture.issue("operator", time.Now().Add(time.Hour))
+	fixture.page.open("/?workstream=default")
+	fixture.signIn()
+	page := fixture.page
+	page.waitFor(actionButton("create-workstream") + ` && ` + actionButton("add-collaborator"))
+	fillWorkstreamAction(page, "add-collaborator", "actor", "sam")
+	page.click(actionSelector("add-collaborator"))
+	page.waitFor(`document.body.textContent.includes('Collaborators: sam')`)
+	fillWorkstreamAction(page, "remove-collaborator", "actor", "sam")
+	page.click(actionSelector("remove-collaborator"))
+	page.waitFor(`document.body.textContent.includes('Collaborators: none')`)
 }

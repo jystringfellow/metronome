@@ -94,7 +94,7 @@ func (requests *boardRequests) apiPosts() []browserPost {
 }
 
 var (
-	boardActionPath   = regexp.MustCompile(`^/v1/(items/[^/]+/(assign|unassign|plan/(approve|send-back))|slices/[^/]+/auto-merge/veto|flags/[^/]+/resolve|proposals/P[1-9][0-9]*/(confirm|decline))$`)
+	boardActionPath   = regexp.MustCompile(`^/v1/(workstreams(/[^/]+/collaborators/(add|remove))?|items/[^/]+/(assign|unassign|plan/(approve|send-back))|slices/[^/]+/auto-merge/veto|flags/[^/]+/resolve|proposals/P[1-9][0-9]*/(confirm|decline))$`)
 	boardProposalPath = regexp.MustCompile(`^/v1/proposals/P[1-9][0-9]*$`)
 )
 
@@ -103,6 +103,11 @@ func TestBoardActionPathAutoMergeVeto(t *testing.T) {
 		path string
 		want bool
 	}{
+		{"/v1/workstreams", true},
+		{"/v1/workstreams/team/collaborators/add", true},
+		{"/v1/workstreams/team/collaborators/remove", true},
+		{"/v1/workstreams/team/owners/add", false},
+		{"/v1/workstreams/team/collaborators/add/unknown", false},
 		{"/v1/slices/I1.1/auto-merge/veto", true},
 		{"/v1/slices/I1.1/auto-merge/veto/clear", false},
 	} {

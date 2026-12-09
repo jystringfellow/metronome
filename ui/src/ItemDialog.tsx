@@ -260,7 +260,9 @@ function Details({ item, lookup, events, selection, actions }: {
             ask.question.replace(` Veto with metronome merge veto ${ask.subject.id} --reason TEXT.`, '') : ask.question}</Typography>
         {ask.ask === 'merge' && ask.criteria_out_of_date && <Typography data-criteria-ask sx={{ color: 'var(--warn)' }}>{criteriaAskText(ask)}</Typography>}
         {ask.raised_at && <Typography variant="body2" color="text.secondary" mt={0.5}>Waiting since <RelativeTime at={ask.raised_at} /></Typography>}
-        {actions?.actor === ask.owner && canAnswerAsk(ask) &&
+        {actions && canAnswerAsk(ask) && (ask.id === item.release_signoff
+          ? actions.actor === item.owner && (actions.operator || lookup.workstreams.get(item.workstream)?.owners?.includes(actions.actor) || lookup.workstreams.get(item.workstream)?.collaborators?.includes(actions.actor))
+          : actions.actor === ask.owner || actions.operator || lookup.workstreams.get(item.workstream)?.owners?.includes(actions.actor) || lookup.workstreams.get(item.workstream)?.collaborators?.includes(actions.actor)) &&
           <ActionForm name={`answer:${ask.id}`} path={`/v1/flags/${encodeURIComponent(ask.id)}/resolve`} field="answer" label="Answer ask" />}
       </Box>;
     })}</Box> : <Typography color="text.secondary">No open asks.</Typography>}</Section>

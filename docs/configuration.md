@@ -332,6 +332,11 @@ for chart checks and image upgrades.
   Cached login refresh uses either configured CLI client regardless of the fresh-login flow.
   Invalid server hint settings permit device-page launch on fallback; unsafe authorization URLs do not.
   See [CLI sign-in](authentication.md) for fallback triggers, launch boundaries and client setup.
+  `board_sign_in` accepts exactly `anyone` (default) or `roles`; any nonempty value requires
+  `board_origin`. Unknown, padded or differently cased values fail validation. Open admission widens board
+  reads to verified people in `actor_domain`; `roles` admits only operators/current active-workstream owners.
+  Combine `roles` with `workstream_creation: operators` for restricted admission and creation. This
+  instance-file policy differs from `/v1/auth/config`’s `board_sign_in: device|redirect` flow selector.
   `board_origin` enables board sign-in and
   requires `client_id` unless `board_client_id` is set. It must be the exact external HTTPS origin (HTTP only on loopback), with a
   lowercase host and no path, even `/`, query, fragment or user info. Omit default ports (HTTPS 443,

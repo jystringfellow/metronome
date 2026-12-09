@@ -100,6 +100,11 @@ func NewService(options ...AuthOptions) *Service {
 			s.auth.BoardSignInTimeout = 15 * time.Minute
 		}
 	}
+	if s.auth.BoardSignIn == "" || s.auth.BoardSignIn == "anyone" {
+		s.auth.BoardSignIn = "anyone"
+	} else {
+		s.auth.BoardSignIn = "roles"
+	}
 	return s
 }
 

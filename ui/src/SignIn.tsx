@@ -56,7 +56,6 @@ export function SignIn({ complete, disabled, mode, ensureConfig, start: onStart 
           return;
         }
         if (poll.status === 401) throw new Error('Sign-in expired or was denied.');
-        if (poll.status === 403) throw new Error('This sign-in is not an operator or workstream owner.');
         throw new Error(await responseMessage(poll, `Sign-in failed (${poll.status}).`));
       }
     } finally {

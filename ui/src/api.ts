@@ -9,7 +9,7 @@ export { stages } from './derive';
 type Counts = Record<Lowercase<Stage>, number>;
 export type Gate = { approval?: string; human_from_tier?: number };
 export type Member = { actor: string; file: boolean; runtime: boolean; active: boolean; reason: string };
-export type Workstream = { owners?: string[]; review?: { command?: string }; archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
+export type Workstream = { owners?: string[]; collaborators?: string[]; review?: { command?: string }; archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
 export type UnroutablePR = { pr: string; head: string; base: string; reason: string };
 export type TeamNotifyUnroutable = { count: number; prs: UnroutablePR[]; next?: { repo: string; number: number }; exhausted: boolean };
 export type Loop = { workstream?: string; kind: string; target?: string; stage?: string; state: string;
@@ -100,7 +100,7 @@ export type Board = {
   limits?: { per_approver: number }; usage?: { per_approver: Record<string, number> };
 };
 
-export type Session = { session: true; actor: string; session_expires: string; instance_id?: string };
+export type Session = { operator: boolean; can_create_workstream: boolean; session: true; actor: string; session_expires: string; instance_id?: string };
 export type PendingAction = {
   id: string; kind: 'answer' | 'plan_approve'; flag_id: string; item_id: string; addressee: string;
   status: string; stale_reason?: string; redacted?: boolean; plan_seq?: number; note?: string;
@@ -114,7 +114,7 @@ type ConfigResult = { ok: boolean; mode?: BoardSignIn; instanceID?: string; serv
 type SignInMode = { browserSessions: boolean; boardSignIn?: BoardSignIn; boardAutoSignIn: boolean };
 type Auth = { state: 'none' } | ({ state: 'anonymous' } & SignInMode) |
   ({ state: 'sign-in-required'; reason?: SignInReason } & SignInMode) |
-  { state: 'signed-in'; actor: string } | { state: 'session'; actor: string; expires: string };
+  { state: 'signed-in'; actor: string } | { state: 'session'; actor: string; expires: string; operator: boolean; can_create_workstream: boolean };
 type Snapshot = { board: Board; updated: Date; now: number; events: EventState; changes: Set<string>; previous?: Date };
 type Controls = {
   refresh: (immediate?: boolean) => Promise<void>;
@@ -275,7 +275,7 @@ export function useBoard() {
       session = identity;
       whoamiUnauthorized = false;
       browserSessions = true;
-      setAuth({ state: 'session', actor: identity.actor, expires: identity.session_expires });
+      setAuth({ state: 'session', actor: identity.actor, expires: identity.session_expires, operator: identity.operator, can_create_workstream: identity.can_create_workstream });
       scheduleExpiry();
     }
     function resume(next: Session | 'signed-out') {
@@ -306,7 +306,10 @@ export function useBoard() {
       try {
         const response = await get('/v1/whoami');
         const who = response.ok ? await response.json() : undefined;
-        if (epoch === generation && who?.session !== true) requireSignIn('revoked', response.status === 401);
+        if (epoch === generation) {
+          if (who?.session !== true) requireSignIn('revoked', response.status === 401);
+          else enterSession(who);
+        }
       } catch {
         if (epoch === generation) requireSignIn('revoked');
       }
