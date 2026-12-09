@@ -778,6 +778,12 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
   slices. When adopting a linked PR for a Ready item from any source, use the first pre-planned slice if
   present; otherwise use the item's title and criteria with no named approvers.
+- GitHub intake ready statuses: `github issues --ready-statuses LIST` (source parameter `ready_statuses`)
+  requires a project and reads the single-select `--status-field` (default `Status`) in the same query as
+  Rank. Only issues whose Status matches a listed value, ignoring case, are listed; issues missing from the
+  project or without a Status are left out, so Ready items that leave the list are shelved as missing.
+  Issues carrying any claim, and refs the intake snapshot shows as planning or later, stay listed whatever
+  their Status. Without the option, intake is unchanged. See [ready statuses](docs/intake.md#ready-statuses).
 - Notion intake and publisher (2026-12-03): one standalone feed per data source; a person assigned on the
   page is its owner, not a claim. Intake rejects incomplete query, block or property reads and any query reaching
   500 rows. Without `--intent-property`, top-level paragraphs supply intent (capped at 500 runes). Paragraphs,
