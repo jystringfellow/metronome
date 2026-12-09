@@ -78,7 +78,7 @@ func (s *Service) authenticate(w http.ResponseWriter, r *http.Request, eng *flow
 		}
 	}
 	if r.Context().Value(localRequest{}) == true {
-		return r
+		return r.Clone(flow.WithLocalLoop(r.Context()))
 	}
 	marked := r.Method == http.MethodPost && r.Header.Get("X-Metronome-Board") == "1"
 	sessionPath := strings.HasPrefix(r.URL.Path, "/v1/session/")

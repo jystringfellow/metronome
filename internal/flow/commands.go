@@ -55,14 +55,14 @@ func ValidWorkstreamName(name string) bool { return workstreamName.MatchString(n
 func (e *Engine) CreateWorkstream(ctx context.Context, actor, requestID, name string, limits PartialLimits) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.reconcileSlackReceipt(ctx); err != nil {
-		return Result{}, err
-	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot create a workstream")
 	}
 	if e.cfg.WorkstreamCreation == "operators" && !e.cfg.isOperator(actor) && ctx.Value(instanceConfigKey{}) != true {
 		return Result{}, fail(CodeForbidden, "workstream creation requires an operator")
+	}
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
 	}
 	if !ValidActor(actor) {
 		return Result{}, fail(CodeInvalid, "invalid owner actor")
@@ -116,6 +116,7 @@ func (e *Engine) SetWorkstreamLimits(ctx context.Context, actor, requestID, name
 }
 
 func (e *Engine) SyncBacklog(ctx context.Context, actor, requestID, workstream string, items []BacklogItem) (Result, error) {
+	ctx = e.requirePermission(ctx, "manage", Subject{}, workstream)
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		items = d.s.canonicalBacklog(items)
 
@@ -307,8 +308,12 @@ func (e *Engine) IntakeSource(ctx context.Context, actor, requestID, workstream,
 
 // IntakeSourceWithIgnored reconciles a source while retaining deliberately excluded refs.
 func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, workstream, source string, items []BacklogItem, ignoredRefs []string) (Result, error) {
+	ctx = e.requirePermission(ctx, "manage", Subject{}, workstream)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.checkPermission(ctx, actor); err != nil {
+		return Result{}, err
+	}
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err
 	}
@@ -580,6 +585,7 @@ func equalSliceSpec(left, right SliceSpec) bool {
 }
 
 func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workstream, itemID string, pre PlanPreconditions, expected *PlanStartAuthored) (Result, error) {
+	ctx = e.requirePermission(ctx, "claim", Subject{Kind: SubjectItem, ID: itemID}, workstream)
 	if (pre.hasAny() || expected != nil) && strings.TrimSpace(itemID) == "" {
 		return Result{}, fail(CodeInvalid, "a conditioned plan start requires an item ID")
 	}
@@ -598,6 +604,9 @@ func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workst
 		if itemID == "" {
 			var firstErr error
 			for _, candidate := range d.s.readyItemsByPriority() {
+				if !d.mayContribute(ctx, candidate.Workstream) {
+					continue
+				}
 				if len(candidate.PRs) > 0 && !candidate.hasEarlierWork() {
 					continue
 				}
@@ -676,6 +685,7 @@ func (e *Engine) ProposePlan(ctx context.Context, actor, requestID, itemID strin
 }
 
 func (e *Engine) ProposePlanWithDecisions(ctx context.Context, actor, requestID, itemID string, slices []SliceSpec, decisions []PlanDecision, approver string) (Result, error) {
+	ctx = e.requirePermission(ctx, "contribute", Subject{Kind: SubjectItem, ID: itemID}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		slices = d.s.canonicalSpecs(slices)
 
@@ -859,6 +869,7 @@ func (e *Engine) ApprovePlanAtRevision(ctx context.Context, actor, requestID, it
 }
 
 func (e *Engine) ApprovePlanDecisions(ctx context.Context, actor, requestID, itemID string, confirmedTier *int, revision *int64, overrides []DecisionOverride) (Result, error) {
+	ctx = e.requirePermission(ctx, "approve", Subject{Kind: SubjectItem, ID: itemID}, "")
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot approve plans")
 	}
@@ -963,6 +974,7 @@ func (e *Engine) DropPlan(ctx context.Context, actor, requestID, itemID string) 
 }
 
 func (e *Engine) DropPlanExpected(ctx context.Context, actor, requestID, itemID string, pre PlanPreconditions) (Result, error) {
+	ctx = e.requirePermission(ctx, "contribute", Subject{Kind: SubjectItem, ID: itemID}, "")
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		it := d.s.Items[itemID]
 		if it == nil {
@@ -995,6 +1007,7 @@ func (e *Engine) DropPlanExpected(ctx context.Context, actor, requestID, itemID 
 }
 
 func (e *Engine) RaiseFlag(ctx context.Context, actor, requestID string, subject Subject, ask AskType, question, owner string) (Result, error) {
+	ctx = e.requirePermission(ctx, "contribute", subject, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		stream, _ := d.s.waitSubject(subject)
 		if err := archivedConflict(d.s.Workstreams[stream]); err != nil {
@@ -1045,8 +1058,12 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 }
 
 func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagID, answer, owner string) (Result, error) {
+	ctx = e.requirePermission(ctx, "answer", Subject{ID: flagID}, "")
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.checkPermission(ctx, actor); err != nil {
+		return Result{}, err
+	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		if err := e.reconcileSlackReceipt(ctx); err != nil {
 			return Result{}, err
@@ -1111,7 +1128,7 @@ func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
 	}
 	if f.Subject.Kind == SubjectItem {
 		if it := d.s.Items[f.Subject.ID]; it != nil && it.ReleaseSignoff == f.ID {
-			if d.actor != it.Owner {
+			if !canActAsItemOwner(d.s, d.cfg, it, d.actor) {
 				return fail(CodeConflict, "only the item owner can sign off a release")
 			}
 			if !it.ReleaseVerified && (d.actor == it.ReleaseReporter || d.actor == d.s.Runs[it.LastReleaseRun].Claimant) {
@@ -1164,6 +1181,7 @@ func (e *Engine) ClaimAssigned(ctx context.Context, actor, requestID, runnerID, 
 }
 
 func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, workstream, sliceID string, assigned bool, githubLogin ...string) (Result, error) {
+	ctx = e.requirePermission(ctx, "claim", Subject{Kind: SubjectSlice, ID: sliceID}, workstream)
 	login := ""
 	if len(githubLogin) > 0 {
 		login = githubLogin[0]
@@ -1215,6 +1233,9 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 			candidates := d.s.claimableByPriority(runnerID, assigned)
 			var firstErr error
 			for _, sl := range candidates {
+				if !d.mayContribute(ctx, sl.Workstream) {
+					continue
+				}
 				if workstream != "" && sl.Workstream != workstream {
 					continue
 				}
@@ -1231,6 +1252,9 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 				if firstErr == nil {
 					var waiting []string
 					for _, sl := range d.s.Slices {
+						if !d.mayContribute(ctx, sl.Workstream) {
+							continue
+						}
 						if (sl.Status == SliceQueued || sl.Status == SliceStalled) && (workstream == "" || sl.Workstream == workstream) {
 							it := d.s.Items[sl.ItemID]
 							if assignmentBlock(it, runnerID, assigned) != "" {
@@ -1293,6 +1317,7 @@ func (e *Engine) claimSlice(ctx context.Context, actor, requestID, runnerID, wor
 }
 
 func (e *Engine) Heartbeat(ctx context.Context, actor, requestID, runID, note string) (Result, error) {
+	ctx = e.requirePermission(ctx, "run", Subject{ID: runID}, "")
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
@@ -1306,6 +1331,7 @@ func (e *Engine) Heartbeat(ctx context.Context, actor, requestID, runID, note st
 }
 
 func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, ask AskType, question, owner string) (Result, error) {
+	ctx = e.requirePermission(ctx, "run", Subject{ID: runID}, "")
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
@@ -1362,6 +1388,7 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 }
 
 func (e *Engine) SubmitHead(ctx context.Context, actor, requestID, runID, branch, head string, replies []ReviewReply, live LiveReplies) (Result, error) {
+	ctx = e.requirePermission(ctx, "run", Subject{ID: runID}, "")
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		live.Repo = d.s.CanonicalRepo(live.Repo)
 
@@ -1454,6 +1481,7 @@ func (e *Engine) SubmitHead(ctx context.Context, actor, requestID, runID, branch
 }
 
 func (e *Engine) ReleaseRun(ctx context.Context, actor, requestID, runID string) (Result, error) {
+	ctx = e.requirePermission(ctx, "run", Subject{ID: runID}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {
@@ -1469,6 +1497,7 @@ func (d *decider) releaseRun(run *Run, via, itemID, handoffID, note string) {
 }
 
 func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA string) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		repo = d.s.CanonicalRepo(repo)
 
@@ -1538,6 +1567,7 @@ func (e *Engine) ChecksCompleted(ctx context.Context, actor, requestID, sliceID,
 }
 
 func (e *Engine) ChecksCompletedWith(ctx context.Context, actor, requestID, sliceID, headSHA string, success, ready bool) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1565,6 +1595,10 @@ func (e *Engine) ReworkFixed(ctx context.Context, actor, requestID, sliceID, rep
 }
 
 func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID, repo string, number int, headSHA, by, reworkEvent string, decisions ...*string) (Result, error) {
+	if err := e.CheckGitHubWrite(ctx, actor); err != nil {
+		return Result{}, err
+	}
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	var kept keptApproval
 	var fence string
 	var evidence []ApprovalEvidence
@@ -1717,6 +1751,7 @@ func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sli
 }
 
 func (e *Engine) ReadyForReviewWithDecision(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, gen *int, decision *string, changesRequested ...bool) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		repo = d.s.CanonicalRepo(repo)
 
@@ -1780,6 +1815,10 @@ func (e *Engine) PRApproved(ctx context.Context, actor, requestID, sliceID, head
 }
 
 func (e *Engine) PRApprovedWith(ctx context.Context, actor, requestID, sliceID, headSHA, by, authorType string, canWrite bool, decisions ...*string) (Result, error) {
+	if err := e.CheckGitHubWrite(ctx, actor); err != nil {
+		return Result{}, err
+	}
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	var veto bool
 	e.View(func(s *State) {
 		if sl := s.Slices[sliceID]; sl != nil {
@@ -1836,6 +1875,7 @@ func (e *Engine) PRChangesRequested(ctx context.Context, actor, requestID, slice
 }
 
 func (e *Engine) PRChangesRequestedWith(ctx context.Context, actor, requestID, sliceID, by string, comments []ReviewComment, overflow ReviewOverflow, runnerNotes ...[]ReviewComment) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
@@ -1889,6 +1929,7 @@ func (e *Engine) PRMerged(ctx context.Context, actor, requestID, sliceID, by str
 }
 
 func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by string, pr MergedPR, merge MergeDetails) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		return d.recordPRMerged(sliceID, by, pr, merge, false)
 	})
@@ -2015,6 +2056,7 @@ func (e *Engine) ReleaseDone(ctx context.Context, actor, requestID, itemID strin
 }
 
 func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID string, expected *ReleaseWaitRef) (Result, error) {
+	ctx = e.requirePermission(ctx, "release-done", Subject{Kind: SubjectItem, ID: itemID}, "")
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot finish a release by hand")
 	}
@@ -2033,12 +2075,12 @@ func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID str
 				return nil
 			}
 			if flag := s.Flags[it.ReleaseSignoff]; flag != nil && !flag.Closed {
-				if flag.Owner != "" && actor == flag.Owner {
+				if flag.Owner != "" && actor == flag.Owner && (!e.cfg.SignIn || canActAsItemOwner(s, e.cfg, it, actor)) {
 					return nil
 				}
 				return fail(CodeForbidden, "only the release sign-off owner or an instance operator can finish release of %s by hand", itemID)
 			}
-			if actor != "" && (actor == it.Owner || actor == it.Approver) {
+			if canActAsItemOwner(s, e.cfg, it, actor) || recordedDistinctApprover(it, actor) {
 				return nil
 			}
 			return fail(CodeForbidden, "only the item owner, named approver or an instance operator can finish release of %s by hand", itemID)

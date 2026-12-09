@@ -9,7 +9,7 @@ import (
 
 func TestOwnerDriverMemberRunGrant(t *testing.T) {
 	h := driverHarness(t, true, "driver")
-	h.ok(h.eng.AddMember(proposalAuth("operator"), "operator", "", "default", "member"))
+	h.ok(h.eng.AddCollaborator(proposalAuth("operator"), "operator", "", "default", "member"))
 	other := driverItem()
 	other.Ref = "ACME-2"
 	h.driverIntake(driverItem(), other)
@@ -21,14 +21,15 @@ func TestOwnerDriverMemberRunGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	scoped := flow.WithRunGrant(person, grant)
-	result := h.ok(h.eng.StartPlan(scoped, "member", "", "", "I1"))
-	wantEventTypes(t, result, flow.EvPlanStarted)
+	result, err := h.eng.StartPlan(scoped, "member", "", "", "I1")
+	wantCode(t, err, flow.CodeForbidden)
+	wantEventTypes(t, result)
 	checkDriverOwner(h, result, "acme-team", false)
 }
 
 func TestOwnerDriverMemberAssignedClaim(t *testing.T) {
 	h := driverHarness(t, true, "driver")
-	h.ok(h.eng.AddMember(proposalAuth("operator"), "operator", "", "default", "member"))
+	h.ok(h.eng.AddCollaborator(proposalAuth("operator"), "operator", "", "default", "member"))
 	h.driverIntake(driverItem())
 	_, err := h.store.Append(ctx(), []flow.Event{{ID: "historical-assignment", Actor: "member", At: h.clock.Now(),
 		Type: flow.EvItemAssigned, Auth: flow.VerifiedAuth(proposalAuth("member")),

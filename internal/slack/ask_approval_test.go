@@ -931,3 +931,32 @@ func TestAskApprovalRedactsPersistedDecisionCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestSlackCollaboratorItemOwnerRevocation(t *testing.T) {
+	f, ask := newAskApprovalFixture(t)
+	cfg := flow.DefaultConfig()
+	cfg.SignIn = true
+	cfg.Operators = []string{"operator"}
+	engine, err := flow.NewEngine(t.Context(), cfg, f.storage, func() time.Time { return f.now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.engine = engine
+	f.ok(engine.AddCollaborator(t.Context(), "operator", "", "default", "pat"))
+	offered := false
+	for _, candidate := range engine.SlackAsks() {
+		if candidate.FlagID == ask.FlagID && candidate.Action == "approve" {
+			offered = true
+		}
+	}
+	if !offered {
+		t.Fatal("collaborator item owner was not offered approval")
+	}
+	recordApproval(f, ask, true)
+	f.ok(engine.RemoveCollaborator(t.Context(), "operator", "", "default", "pat"))
+	before := engine.LastSeq()
+	result, err := engine.ApproveSlackPlan(t.Context(), "pat", ask.FlagID, ask.OwnedSeq, flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"})
+	if flow.CodeOf(err) != flow.CodeForbidden || len(result.Events) != 0 || engine.LastSeq() != before {
+		t.Fatal(result, err)
+	}
+}

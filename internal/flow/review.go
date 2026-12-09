@@ -220,6 +220,7 @@ func ValidateReplyNotes(replies []ReviewReply) error {
 	return nil
 }
 func (e *Engine) ReviewRepliesPosted(ctx context.Context, actor, requestID string, req ReviewRepliesRequest) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl := d.s.Slices[req.SliceID]
 		if sl == nil {
@@ -584,6 +585,7 @@ type reviewCommandRecorded struct {
 }
 
 func (e *Engine) ReviewCommandsTracked(ctx context.Context, actor, requestID, sliceID, repo string, number int) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		repo = d.s.CanonicalRepo(repo)
 
@@ -609,6 +611,7 @@ func (e *Engine) ReviewCommandsTracked(ctx context.Context, actor, requestID, sl
 }
 
 func (e *Engine) HoldReviewCommands(ctx context.Context, actor, requestID, sliceID, repo string, number int) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		repo = d.s.CanonicalRepo(repo)
 
@@ -635,6 +638,7 @@ func (e *Engine) HoldReviewCommands(ctx context.Context, actor, requestID, slice
 }
 
 func (e *Engine) ReviewCommandRecorded(ctx context.Context, actor, requestID, sliceID string, cmd RecordedCommand) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		cmd.Repo = d.s.CanonicalRepo(cmd.Repo)
 
@@ -745,6 +749,7 @@ func (e *Engine) ReviewReworkFenced(ctx context.Context, actor, requestID string
 }
 
 func (e *Engine) reviewReworkFenced(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment, overflow ReviewOverflow, notes []ReviewComment, gen *int, targets ...HistoryPR) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	runnerNotes := [][]ReviewComment{notes}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)

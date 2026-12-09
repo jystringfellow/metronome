@@ -254,8 +254,8 @@ metronome unassign I1
 An assignment covers planning and all existing and future slices of the item, including rework. The board
 shows the runner and who assigned it. With sign-in on, the assigner is the mapped sign-in identity (for
 example, `pat@example.com`); otherwise it is the request actor (`--as`, `METRONOME_ACTOR` or `$USER`).
-Only the item owner, an owner of its workstream, or an instance operator can assign or unassign it.
-Workstream members will also be eligible once #233 lands. Run tokens are refused. Assign requires an
+With sign-in on, an active collaborator, workstream owner or instance operator can assign or unassign it.
+File members and runtime-added RuntimeMembers grant no permissions or driver eligibility. Run tokens are refused. Assign requires an
 open item; authorized people can unassign a closed item too.
 
 With the workstream setting `owner_on_claim: driver`, a planning claim that takes a source-owned item out
@@ -286,7 +286,8 @@ not atomic. If the tracker treats the command as a no-op, the result has `change
 ### Change an item's owner
 
 `metronome owner ITEM WHO` or confirmed MCP `change_owner` changes the owner of an open item. Only the
-current owner or an instance operator can do this. Open asks addressed to that owner on the item and its
+current owner with an active workstream role or an instance operator can do this. Workstream owners
+and operators can also recover items whose current owner has no active role; the new owner needs an active role. Open asks addressed to that owner on the item and its
 slices move to the new owner, except that a hand amend's approval ask stays with its named approver.
 Pending proposals on the moved asks close as stale. The tool shows the
 board-visible asks that will move. It sends `expected_owner` with the owner shown in the form to
@@ -347,6 +348,10 @@ An unconditioned handoff or take-back stores no `request` object; a conditioned 
 the handoff ID and restored item IDs from its events.
 
 ## Plan gate
+
+In sign-in mode, item-owner plan approval and send-back require an active workstream role
+(collaborator, workstream owner or operator). A distinct named approver retains the plan-specific
+exception without a workstream role; existing self-approval and authored-plan restrictions still apply.
 
 By default, a person approves each plan. Workstream owners and instance operators can change the gate at
 runtime with `metronome workstream set NAME --plan-approval VALUE`:
@@ -438,7 +443,10 @@ metronome merge veto I1.1 --reason "Please revise the implementation"
 metronome merge veto --clear I1.1
 ```
 
-Run tokens cannot veto or clear. Veto withdraws approval and queues `auto_merge_veto` rework. Its
+In sign-in mode named item/slice approvers need current contribution on the workstream to veto or clear.
+Only the recorded item approver qualifies through item approval; a pending amend nomination grants no
+veto, clear or manual release-done authority. Run tokens cannot veto or clear.
+Veto withdraws approval and queues `auto_merge_veto` rework. Its
 reason is in `history.auto_merge_veto_reason`; submit the recorded PR branch. New heads do not clear
 the veto. Explicit clear restores no approval; a real write-access human GitHub approval can also clear
 it and requests manual merge on that head, even after the auto tier setting is removed. Delegates
@@ -658,7 +666,9 @@ known `REVIEW_REQUIRED`. `/v1/github/approval-withdrawn` appends events returnin
 `in_review` with recorded green checks, otherwise `pr_open`, restoring Review without taking
 Execute. It clears approval provenance, closes the item's merge asks and auto-merge holds, returns
 the item to executing and gives its freed Release slot to the next waiting item in that workstream.
-Replay produces the same state. Unknown or conflicting evidence waits for a later poll.
+Replay produces the same state. In sign-in mode, both `POST /v1/github/review-approvals` and
+`POST /v1/github/approval-withdrawn` require an operator or trusted in-process loop, including retries.
+Unknown or conflicting evidence waits for a later poll.
 Non-actionable `CHANGES_REQUESTED` on an already-approved slice keeps its phase under this policy.
 Same-head rework recovery with an unsatisfied decision records green checks and returns to review
 without restoring either kept human or delegate approval or taking Release; unknown evidence retries.
@@ -1204,6 +1214,12 @@ An active run closes as superseded; its later heartbeat or submit is refused.
 
 ## Adopted PRs
 
+With sign-in enabled, `github adopt` permits active contributors on the target workstream and records
+the adoption without follow-up GitHub reporting. This applies to operators too. A supervised GitHub
+poller or operator-run `github poll` subsequently updates checks and review state. The command reports
+success once adoption is recorded; repeating it is idempotent. Auth-off and trusted local adoption
+continue polling immediately.
+
 The instance can adopt open PRs from upstream or its explicitly configured fork. The fork setting is not
 proof of push permission: runners must actually have permission to push to the recorded head repository.
 Adoption refuses missing or invalid head repository metadata. The adopted head is pinned in `slice.push_repo`
@@ -1422,7 +1438,7 @@ either, `next_work` explains how to set one. The flag wins over the environment.
 | --- | --- |
 | `list_work` | Workstreams with groups, limits and usage, open items and slices, and open asks (optionally filtered by `workstream`, `group`, or `label`). Read-only. |
 | `get_item` | One item by ID, including its slices, open asks, and any pending `proposal_decisions` or recorded `decisions`. Read-only. |
-| `list_collaborators` | Active collaborators in the explicit `workstream`, with owners' read visibility. No write or driver powers until Slice 2. |
+| `list_collaborators` | Active collaborators in the explicit `workstream`, with owners' read visibility. Contribution and driver powers apply on that workstream in sign-in mode. |
 | `get_brief` | A run's brief, as `next --json` prints it. Read-only; never claims. |
 | `my_inbox` | Open asks for the current tracker actor, with a tool where applicable. Plan approval asks show decisions and assumed answers and suggest send-back only when the actor can decline. Automatic plan verification notices show recorded answers. Human review and reply asks have no tool; take the requested action on GitHub. Read-only. |
 | `next_work` | Claims the next slice (`stage: execute`) or item to plan (`stage: plan`) and returns its brief. Takes the same filters as `next`. |
@@ -1455,8 +1471,8 @@ accept `{"actor":"sam"}` and require an owner or operator, never a run token. Ru
 service identities or any workstream's run_as dynamically exclude recorded collaborators, and clearing
 a collision restores eligibility. Owners/operators can remove collided records. File
 `workstreams[].collaborators` seeds once like owners and does not restore runtime removals on restart.
-Collaborator write and driver powers are inactive until Slice 2, and members keep their current driver
-behavior. No existing command's permissions change under the default configuration. Explicit instance
+Active collaborators can contribute and qualify as drivers on their workstream. File members and
+runtime-added RuntimeMembers grant no permissions or driver eligibility. Explicit instance
 `workstream_creation: operators` restricts runtime creation; the default `anyone` preserves it.
 The collaborator MCP tools pin active state and re-read before posting; the read and POST are not atomic.
 
@@ -2312,11 +2328,18 @@ handing it to the best-ranked item awaiting release. While the slice is in fligh
 Release limit. It takes a slot again when the new slice's PR is approved, like any item, and waits as
 awaiting-release if the limit is then full. Choosing release-done or drop also frees the slot.
 
-Authority: the item owner, the item's named approver, the ask's owner and instance operators may choose
-`fix-forward`, `release-done` and `drop`; a run token never may. Same request ID retried adds no second slice (the
-engine returns the recorded events); a new request ID after the item has left the failed release is refused with a
-conflict. Fix forward is refused while the item has an amend in progress or another open ask (for example a
-dropped-PR merge flag), so resolve those first. It is also refused with a conflict while any slice of the item
+In sign-in mode, `release fix`, `answer --choice fix-forward|release-done|drop`, MCP
+`fix_forward_release` and the corresponding API and Slack decisions require the item owner with an active
+workstream role, a distinct recorded item approver, or an instance operator. An ask addressee without that
+authority may still answer normally or choose `run-again`; collaborator or workstream-owner status alone
+never grants the other choices. Slack also requires the matching delivered receipt and addressee. A pending
+amend's approver gains no release-decision authority. Run tokens are refused, and trusted local-loop context
+alone grants nothing. Auth-off keeps the existing item-owner, named-approver, ask-owner and operator rules.
+
+Current authority is checked before housekeeping and request-ID replay: a revoked item owner gets 403 with
+zero events even on a formerly successful retry. An authorized same-request-ID retry adds no second slice;
+a new request ID after the item has left the failed release is refused with a conflict. Fix forward is refused
+while the item has an amend in progress or another open ask (for example a dropped-PR merge flag), so resolve those first. It is also refused with a conflict while any slice of the item
 holds an auto-merge hold or a running attempt. A release runs only once every slice has merged or dropped, which ends
 any hold or attempt, so this refusal guards against state no current command produces; the new slice starts with no
 hold and the usual veto and hold rules apply to it. The event is
@@ -2486,6 +2509,20 @@ These events are forward-only: unarchive does not make an older binary safe. Bef
 instance declarations and stored loops and finish work/asks. Drain and stop the old publisher before
 ref reuse. See [operations](operations.md#retiring-a-workstream-and-rollback) for backup, rollback and
 handoff requirements; declaring an archived stream makes serve fail startup before configuration writes.
+
+### Workstream permissions for runners
+
+With sign-in on, `next`, `run` and `dispatch` at every stage require contribution on the target workstream.
+Wildcard selection only considers authorized workstreams and returns 403 for an actor with no role anywhere.
+Callbacks require current contribution and claimant/management authority, except own tokens and local callbacks
+for supervised dispatcher runs. Losing a collaborator role refuses renewal; background tick expires the lease.
+
+Active collaborators may start/propose/drop plans and answer ordinary asks on their workstream. Approval,
+send-back and release sign-off require item ownership with an active role; a distinct named approver retains
+plan-specific authority. MCP `answer_ask` can answer another person's ordinary ask on that workstream. Conversation-only triage
+asks follow that rule; triage with unresolved threads requires a reply or fix on GitHub before confirmation.
+The tools `merge_pr` and `sign_off_release` keep their exact addressee checks before confirmation. See the
+[permission matrix and upgrade notes](authentication.md#permission-matrix) before updating automation.
 
 ## Dispatch GitHub tokens
 

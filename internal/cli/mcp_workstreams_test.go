@@ -39,7 +39,7 @@ func TestMCPCollaborators(t *testing.T) {
 					return transport.RoundTrip(req)
 				})
 				options := mcpClientOptions{caps: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{}}, elicit: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
-					for _, part := range []string{action, `"sam"`, `"team"`, "Active collaborators:", "Owners:", "Slice 2"} {
+					for _, part := range []string{action, `"sam"`, `"team"`, "Active collaborators:", "Owners:", "Active collaborators can contribute and act as item drivers"} {
 						if !strings.Contains(req.Params.Message, part) {
 							t.Errorf("form missing %s: %s", part, req.Params.Message)
 						}

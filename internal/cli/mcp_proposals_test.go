@@ -240,8 +240,8 @@ func TestMCPProposalReadsAndCloseAuthorization(t *testing.T) {
 	if fixture.posts.Load() != posts {
 		t.Fatal("lookup sent a write")
 	}
-	verifiedToolFailure(t, outsider, "decline_proposal", id, "forbidden", 403, "cannot decline proposal "+partyID)
-	verifiedToolFailure(t, outsider, "withdraw_proposal", id, "forbidden", 403, "cannot withdraw proposal "+partyID)
+	verifiedToolFailure(t, outsider, "decline_proposal", id, "forbidden", 403, "proposal decline requires its addressee or an instance operator")
+	verifiedToolFailure(t, outsider, "withdraw_proposal", id, "forbidden", 403, "proposal withdraw requires its proposer or an instance operator")
 	if fixture.engine.LastSeq() != before || fixture.posts.Load() != posts+2 {
 		t.Fatal("pending close authorization did not go through the tracker without changes")
 	}
@@ -285,11 +285,11 @@ func TestMCPProposalReadsAndCloseAuthorization(t *testing.T) {
 	if fixture.posts.Load() != posts {
 		t.Fatal("lookup sent a write")
 	}
-	verifiedToolFailure(t, outsider, "decline_proposal", id, "forbidden", 403, "cannot decline proposal "+partyID)
-	verifiedToolFailure(t, outsider, "withdraw_proposal", id, "forbidden", 403, "cannot withdraw proposal "+partyID)
-	verifiedToolFailure(t, bot, "decline_proposal", id, "forbidden", 403, "cannot decline proposal "+partyID)
+	verifiedToolFailure(t, outsider, "decline_proposal", id, "forbidden", 403, "proposal decline requires its addressee or an instance operator")
+	verifiedToolFailure(t, outsider, "withdraw_proposal", id, "forbidden", 403, "proposal withdraw requires its proposer or an instance operator")
+	verifiedToolFailure(t, bot, "decline_proposal", id, "forbidden", 403, "proposal decline requires its addressee or an instance operator")
 	verifiedToolFailure(t, bot, "withdraw_proposal", id, "conflict", 409, "proposal "+partyID+" is declined")
-	verifiedToolFailure(t, pat, "withdraw_proposal", id, "forbidden", 403, "cannot withdraw proposal "+partyID)
+	verifiedToolFailure(t, pat, "withdraw_proposal", id, "forbidden", 403, "proposal withdraw requires its proposer or an instance operator")
 	verifiedToolFailure(t, operator, "decline_proposal", id, "conflict", 409, "proposal "+partyID+" is declined")
 	if fixture.engine.LastSeq() != before || fixture.posts.Load() != posts+6 {
 		t.Fatal("close authorization did not go through the tracker without changes")

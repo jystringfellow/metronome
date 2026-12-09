@@ -185,38 +185,12 @@ func writeAmend(message *strings.Builder, item *flow.Item, action string) {
 }
 
 func prepareAnswer(ctx context.Context, client api.Client, actor string, input answerAskInput) (confirmation[askPin], error) {
-	board, flag, err := boardAndFlag(ctx, client, actor, input.AskID)
+	board, flag, err := boardAndAnswerableFlag(ctx, client, input.AskID)
 	if err != nil {
 		return confirmation[askPin]{}, err
 	}
-	if flag.Ask == flow.AskAutoMergeHold {
-		return confirmation[askPin]{}, errors.New("auto-merge holds cannot be answered; use metronome merge veto SLICE --reason TEXT")
-	}
-	if flag.Ask == flow.AskReply {
-		command := ""
-		for _, sl := range board.Slices {
-			if sl.ID == flag.Subject.ID {
-				command = reviewHoldCommand(board, sl.Workstream)
-			}
-		}
-		return confirmation[askPin]{}, errors.New(flow.ReplyAskRefusal(command))
-	}
 	item := boardItem(board, flag.Subject.ID)
-	tool, otherTools, revision := inboxTools(board, flag, item)
-	switch tool {
-	case "":
-		if flag.Ask == flow.AskApprove {
-			return confirmation[askPin]{}, fmt.Errorf("this approval ask cannot be answered directly: %s", flag.Question)
-		}
-		return confirmation[askPin]{}, errors.New("this ask is a human review; review the PR on GitHub — it closes by itself")
-	case "approve_plan":
-		if slices.Contains(otherTools, "send_back_plan") {
-			return confirmation[askPin]{}, errors.New("this ask is for plan approval; use approve_plan or send_back_plan")
-		}
-		return confirmation[askPin]{}, errors.New("this ask is for plan approval; use approve_plan")
-	case "merge_pr", "send_back_plan", "sign_off_release":
-		return confirmation[askPin]{}, fmt.Errorf("this ask cannot be answered directly; use %s", tool)
-	}
+	_, otherTools, revision := inboxTools(board, flag, item)
 	message := fmt.Sprintf("Answer ask %s?\nQuestion: %q", flag.ID, inboxQuestion(flag, item, otherTools))
 	if revision != 0 {
 		slices, err := materialisedSlices(board, item, false)
@@ -542,7 +516,7 @@ func mcpCommitResult(result flow.Result) map[string]any {
 }
 
 func commitAnswer(ctx context.Context, client api.Client, actor string, pin askPin, answer, nonce string) (any, error) {
-	return postInboxAction(ctx, client, "/v1/flags/"+url.PathEscape(pin.Flag.ID)+"/resolve", nonce, api.AnswerRequest{Answer: answer, Owner: actor}, "answered")
+	return postInboxAction(ctx, client, "/v1/flags/"+url.PathEscape(pin.Flag.ID)+"/resolve", nonce, api.AnswerRequest{Answer: answer, Owner: pin.Flag.Owner}, "answered")
 }
 
 func commitSignoff(ctx context.Context, client api.Client, actor string, pin askPin, _, nonce string) (any, error) {
@@ -577,4 +551,54 @@ func commitDropPlan(ctx context.Context, client api.Client, _ string, pin dropPl
 		ExpectedStatus: &pin.Status, ExpectedRevision: &pin.Revision, ExpectedPlanRun: &pin.RunID,
 	}}
 	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/plan/drop", nonce, request, "")
+}
+
+func boardAndAnswerableFlag(ctx context.Context, client api.Client, id string) (api.Board, flow.Flag, error) {
+	var board api.Board
+	if err := client.Get(ctx, "/v1/board", &board); err != nil {
+		return board, flow.Flag{}, err
+	}
+	for _, f := range board.Flags {
+		if f.ID == id && !f.Closed {
+			return board, f, answerableFlagError(board, f)
+		}
+	}
+	return board, flow.Flag{}, fmt.Errorf("ask %s is not open", id)
+}
+
+func answerableFlagError(board api.Board, flag flow.Flag) error {
+	for _, sl := range board.Slices {
+		if ask := sl.TriageAsk; ask != nil && !ask.Closed && ask.FlagID == flag.ID && ask.HasThreads {
+			return errors.New("review triage has unresolved threads; reply or fix on GitHub before answering")
+		}
+	}
+	if flag.Ask == flow.AskAutoMergeHold {
+		return errors.New("auto-merge holds cannot be answered; use metronome merge veto SLICE --reason TEXT")
+	}
+	if flag.Ask == flow.AskReply {
+		command := ""
+		for _, sl := range board.Slices {
+			if sl.ID == flag.Subject.ID {
+				command = reviewHoldCommand(board, sl.Workstream)
+			}
+		}
+		return errors.New(flow.ReplyAskRefusal(command))
+	}
+	item := boardItem(board, flag.Subject.ID)
+	tool, otherTools, _ := inboxTools(board, flag, item)
+	switch tool {
+	case "":
+		if flag.Ask == flow.AskApprove {
+			return fmt.Errorf("this approval ask cannot be answered directly: %s", flag.Question)
+		}
+		return errors.New("this ask is a human review; review the PR on GitHub — it closes by itself")
+	case "approve_plan":
+		if slices.Contains(otherTools, "send_back_plan") {
+			return errors.New("this ask is for plan approval; use approve_plan or send_back_plan")
+		}
+		return errors.New("this ask is for plan approval; use approve_plan")
+	case "merge_pr", "send_back_plan", "sign_off_release":
+		return fmt.Errorf("this ask cannot be answered directly; use %s", tool)
+	}
+	return nil
 }

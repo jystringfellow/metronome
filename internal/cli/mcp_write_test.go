@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -1351,7 +1352,6 @@ func TestMCPAnswerAndSendBackRefusals(t *testing.T) {
 			{"approve_plan", "answer_ask", "pat", "use approve_plan or send_back_plan"},
 			{"merge_pr", "answer_ask", "pat", "use merge_pr"},
 			{"sign_off_release", "answer_ask", "pat", "use sign_off_release"},
-			{"answer_ask", "answer_ask", "sam", "not owned"},
 			{"closed", "answer_ask", "pat", "not open"},
 			{"send_back_pr", "send_back_plan", "pat", "slice I1.1 has a PR"},
 		} {
@@ -1675,5 +1675,154 @@ func TestMCPDropPlanListsAutoMergeHold(t *testing.T) {
 	}
 	if code := peer.close(); code != 0 {
 		t.Fatal(code, peer.stderr.String())
+	}
+}
+
+func TestMCPContributorAnswersAnotherPersonsAsk(t *testing.T) {
+	scenario := writeFixture(t, "answer_ask")
+	if _, err := scenario.engine.AddCollaborator(t.Context(), "operator", "", "default", "sam"); err != nil {
+		t.Fatal(err)
+	}
+	deps := scenario.env.deps()
+	transport := deps.HTTP.Transport
+	var owner string
+	deps.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/resolve") {
+			var body api.AnswerRequest
+			data, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = json.Unmarshal(data, &body); err != nil {
+				t.Fatal(err)
+			}
+			owner = body.Owner
+			req.Body = io.NopCloser(bytes.NewReader(data))
+		}
+		return transport.RoundTrip(req)
+	})}
+	peer := startMCPWith(t, deps, mcpClientOptions{elicit: acceptMCP}, mcpArgs("sam", "--write")...)
+	_, failed := peer.call("answer_ask", scenario.args)
+	if failed || owner != "pat" {
+		t.Fatalf("failed=%v, posted owner=%q", failed, owner)
+	}
+	for _, event := range scenario.engine.EventsAfter(0, 100) {
+		if event.Type == flow.EvFlagResolved && event.Actor == "sam" {
+			return
+		}
+	}
+	t.Fatal("contributor answer was not recorded")
+}
+
+func TestMCPContributorCannotMergeOrSignoffOthersAsk(t *testing.T) {
+	for _, kind := range []string{"merge_pr", "sign_off_release"} {
+		t.Run(kind, func(t *testing.T) {
+			scenario := writeFixture(t, kind)
+			if _, err := scenario.engine.AddCollaborator(t.Context(), "operator", "", "default", "sam"); err != nil {
+				t.Fatal(err)
+			}
+			before := scenario.engine.LastSeq()
+			peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				t.Fatal("opened confirmation for someone else's ask")
+				return nil, nil
+			}}, mcpArgs("sam", "--write")...)
+			peer.fails(kind, scenario.args, "not owned")
+			if scenario.fake != nil && scenario.fake.log(t) != "" {
+				t.Fatal("GitHub was called before ask authorization")
+			}
+			assertNoWrite(t, scenario, before)
+		})
+	}
+}
+
+func TestMCPFixForwardReleasePermissions(t *testing.T) {
+	for _, role := range []string{"unroled owner", "visitor", "collaborator", "other workstream", "active owner", "named approver", "operator", "revoked during confirmation"} {
+		t.Run(role, func(t *testing.T) {
+			var offset atomic.Int64
+			clock := func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+			e, eng := newWriteEnvAt(t, clock)
+			seedReleaseWithApprover(e, "approver")
+			check := func(result flow.Result, err error) { t.Helper(); mustWrite(t, result, err) }
+			check(eng.ClaimRelease(t.Context(), "runner", "", flow.ReleaseClaimRequest{Runner: "release", Item: "I1"}))
+			check(eng.ReportRelease(t.Context(), "runner", "", "R2", flow.ReleaseReport{Outcome: "failed", Reason: "Health check failed"}))
+			check(eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+			check(eng.CreateWorkstream(t.Context(), "other-owner", "", "other", flow.PartialLimits{}))
+			check(eng.AddCollaborator(t.Context(), "other-owner", "", "other", "lee"))
+			check(eng.SyncBacklog(t.Context(), "other-owner", "", "other", []flow.BacklogItem{{Ref: "ACME-2", Title: "Other", Owner: "other-owner"}}))
+			check(eng.ClaimPlan(t.Context(), "lee", "", "planner", "other", "I2"))
+			if role == "active owner" || role == "revoked during confirmation" {
+				check(eng.AddCollaborator(t.Context(), "operator", "", "default", "pat"))
+			}
+			storage := store.NewMemory()
+			if _, err := storage.Append(t.Context(), eng.EventsAfter(0, 0)); err != nil {
+				t.Fatal(err)
+			}
+			cfg := flow.DefaultConfig()
+			cfg.SignIn = true
+			cfg.Operators = []string{"operator"}
+			var err error
+			eng, err = flow.NewEngine(t.Context(), cfg, storage, clock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.http = &http.Client{Transport: handlerTransport{api.Handler(eng)}}
+			actor := map[string]string{"visitor": "visitor", "collaborator": "sam", "other workstream": "lee", "named approver": "approver", "operator": "operator"}[role]
+			if actor == "" {
+				actor = "pat"
+			}
+			snapshot := func() string {
+				var data []byte
+				eng.View(func(st *flow.State) { data, _ = json.Marshal(st) })
+				return string(data)
+			}
+			var before atomic.Int64
+			var state atomic.Value
+			before.Store(eng.LastSeq())
+			state.Store(snapshot())
+			options := confirmingClient(t, func(*mcp.ElicitRequest) {
+				if role == "revoked during confirmation" {
+					check(eng.RemoveCollaborator(t.Context(), "operator", "", "default", "pat"))
+				}
+				offset.Store(int64(2 * cfg.Lease))
+				before.Store(eng.LastSeq())
+				state.Store(snapshot())
+			}, nil)
+			peer := startMCPWith(t, e.deps(), options, mcpArgs(actor, "--write")...)
+			result, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "fix_forward_release", Arguments: map[string]any{"item_id": "I1", "reason": "Patch the failure"}})
+			if role == "active owner" || role == "named approver" || role == "operator" {
+				if err != nil || result.IsError || eng.LastSeq() == before.Load() {
+					t.Fatal(result, err)
+				}
+				eng.View(func(st *flow.State) {
+					if it := st.Items["I1"]; it.Status != flow.ItemExecuting || !it.AmendPending() {
+						t.Fatal(it)
+					}
+				})
+			} else {
+				assertToolError(t, result, err, "forbidden", 403)
+				if eng.LastSeq() != before.Load() || snapshot() != state.Load().(string) {
+					t.Fatal("refused MCP choice changed state or expired a lease")
+				}
+			}
+		})
+	}
+}
+
+func TestMCPFixForwardReleaseRunTokenRefused(t *testing.T) {
+	e, eng := newWriteEnv(t)
+	seedRelease(e)
+	claim, err := eng.ClaimRelease(t.Context(), "runner", "", flow.ReleaseClaimRequest{Runner: "release", Item: "I1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("METRONOME_RUN_TOKEN", claim.RunToken)
+	before := eng.LastSeq()
+	peer := startMCP(t, e.deps(), mcpArgs("runner")...)
+	result, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "fix_forward_release", Arguments: map[string]any{"item_id": "I1", "reason": "Patch the failure"}})
+	if err == nil && (result == nil || !result.IsError) {
+		t.Fatal("run token reached fix_forward_release", result)
+	}
+	if eng.LastSeq() != before {
+		t.Fatal("run token wrote events")
 	}
 }

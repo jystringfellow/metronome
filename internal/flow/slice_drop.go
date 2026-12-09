@@ -57,7 +57,7 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 			if sl == nil {
 				return errUnknown("slice", sliceID)
 			}
-			if !e.canAssign(s, s.Items[sl.ItemID], actor) {
+			if !canActAsItemOwner(s, e.cfg, s.Items[sl.ItemID], actor) && !e.canManage(s.Workstreams[sl.Workstream], actor) {
 				return fail(CodeForbidden, "only an item owner, workstream owner or operator can drop a slice")
 			}
 			if len(reason) > 500 || !utf8.ValidString(reason) || HoldsRunToken(reason) || strings.ContainsFunc(reason, func(char rune) bool { return unicode.IsControl(char) || char == '\u2028' || char == '\u2029' }) {

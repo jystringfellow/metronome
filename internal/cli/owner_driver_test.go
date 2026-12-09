@@ -62,7 +62,14 @@ func TestOwnerOnClaimSignedInCLI(t *testing.T) {
 				return ""
 			}}
 			args := []string{"--server", server.URL, "--as", test.actor, "next", "--stage", "plan", "--runner", test.actor, "--item", "I1", "--json"}
-			if code := cli.RunWithDeps(ctx, args, &output, &diagnostics, deps); code != 0 {
+			code := cli.RunWithDeps(ctx, args, &output, &diagnostics, deps)
+			if test.actor == "visitor" {
+				if code == 0 {
+					t.Fatal("unroled caller claimed work")
+				}
+				return
+			}
+			if code != 0 {
 				t.Fatalf("next exited %d: %s", code, diagnostics.String())
 			}
 			engine.View(func(state *flow.State) {

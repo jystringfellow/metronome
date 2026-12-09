@@ -45,8 +45,9 @@ collaborators as an owner or operator, and `workstream show WS [--json]` to see 
 API reads `/v1/workstreams`, `/v1/board` and `/v1/workstreams/{name}/collaborators` show active identities
 with owners' visibility. POST `/v1/workstreams/{name}/collaborators/add` or `/remove` takes `{"actor":"sam"}`.
 MCP `list_collaborators` reads them; person-only `mcp --write` adds form-confirmed `add_collaborator` and
-`remove_collaborator`. Collaborator write and driver powers are inactive until Slice 2. No existing
-command's permissions change under the default configuration. Instance `workstream_creation` defaults
+`remove_collaborator`. Active collaborators can contribute and qualify as drivers on their workstream.
+Item-owner plan powers require an active role; distinct named approvers retain their plan-specific exception.
+File and runtime members grant no permissions or driver eligibility. See the [permission matrix and upgrade notes](docs/authentication.md#permission-matrix). Instance `workstream_creation` defaults
 to `anyone`; explicitly setting `operators` restricts runtime creation. See [configuration](docs/configuration.md#file-contract).
 
 Planning runners can claim items with `next --stage plan`, or use `run --stage plan` to renew a lease
@@ -113,10 +114,12 @@ assignments and passes the assigner's identity to the remote adapter. See [assig
 Use `metronome handoff --from laptop --to cloud` to move your work in one step, and `metronome handoff take-back H1`
 to restore its previous assignments. See [runner handoff](docs/runners.md#hand-off-to-another-runner).
 
-Use `metronome owner I1 sam` as the current owner or an instance operator to change an item's owner.
+Use `metronome owner I1 sam` as the current owner with an active workstream role or an instance operator
+to change an item's owner. Workstream owners/operators can recover an item whose current owner has no role;
+the new owner must have an active workstream role in sign-in mode.
 Open asks and plan approvals addressed to the old owner move to the new one; active runs continue.
 Use `metronome workstream set NAME --owner-on-claim driver` to let eligible workstream owners, operators
-or verified signed-in active workstream members take item ownership when they drive work out of Ready
+or verified signed-in active workstream collaborators take item ownership when they drive work out of Ready
 into planning. The default is `keep`; a new source owner still wins. See
 [workstream settings](docs/configuration.md#file-contract).
 
@@ -168,7 +171,9 @@ configure `metronome workstream set default --adopt-label metronome:adopt` and r
 GitHub PR normally goes to adoption. A taken Azure Boards item with a complete PR list is offered for
 planning instead once all those PRs are merged or closed; the brief lists them as `earlier_prs`.
 Reopening a PR blocks the offer once observed while Ready, not after planning starts. Adoption reserves
-Review capacity, follows the PR's own branch, and is idempotent. Other forks are refused. Rework runners
+Review capacity, follows the PR's own branch, and is idempotent. Signed-in `github adopt` records
+the adoption without polling checks or reviews, including for operators; a supervised GitHub poller or
+operator-run `github poll` updates those afterward. Other forks are refused. Rework runners
 update the shared branch in the pinned push repository first; see [adopted PRs](docs/runners.md#adopted-prs).
 
 Each item belongs to one workstream, with independent Ready, Plan, Execute, Review and Release limits.

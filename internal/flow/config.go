@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const SystemActor = "metronome"
+
 type Limits struct {
 	Ready            int `json:"ready"`
 	ReadyRefillBelow int `json:"ready_refill_below"`

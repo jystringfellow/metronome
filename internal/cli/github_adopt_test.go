@@ -3,6 +3,8 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +14,8 @@ import (
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -316,5 +320,91 @@ func TestGitHubAdoptRefusesInvalidHeadMetadata(t *testing.T) {
 				t.Fatal(code, out, e.board())
 			}
 		})
+	}
+}
+
+func TestSignedInGitHubAdoptDoesNotReportGitHubFacts(t *testing.T) {
+	issuer := oidctest.New(t)
+	for _, actor := range []string{"sam", "pat", "operator", "visitor", "lee"} {
+		for _, checks := range []github.Checks{github.ChecksSuccess, github.ChecksFailure} {
+			t.Run(actor+"/"+string(checks), func(t *testing.T) {
+				cfg := operatedConfig()
+				cfg.SignIn = true
+				storage := store.NewMemory()
+				engine, err := flow.NewEngine(t.Context(), cfg, storage, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				seed := func(result flow.Result, err error) { mustWrite(t, result, err) }
+				seed(engine.CreateWorkstream(t.Context(), "pat", "", "team", flow.PartialLimits{}))
+				seed(engine.CreateWorkstream(t.Context(), "other-owner", "", "other", flow.PartialLimits{}))
+				seed(engine.AddCollaborator(t.Context(), "pat", "", "team", "sam"))
+				seed(engine.AddCollaborator(t.Context(), "other-owner", "", "other", "lee"))
+				service := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {
+					Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"},
+				}}})
+				service.Ready(engine, storage)
+				server := httptest.NewServer(service)
+				defer server.Close()
+				token := oidctest.Sign(t, "RS256", "first", map[string]any{
+					"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(),
+					"sub": actor + "-id", "preferred_username": actor,
+				})
+				var posts []string
+				transport := server.Client().Transport
+				client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if req.Method == http.MethodPost {
+						posts = append(posts, req.URL.Path)
+					}
+					return transport.RoundTrip(req)
+				})}
+				pr := adoptablePR()
+				pr.HeadChecks = checks
+				deps := cli.Deps{HTTP: client, PullRequests: adoptionPRs{12: pr}, ConfigDir: t.TempDir(), Getenv: func(key string) string {
+					if key == "METRONOME_TOKEN" {
+						return token
+					}
+					return ""
+				}}
+				args := []string{"--server", server.URL, "--as", actor, "github", "adopt", "acme/app#12", "--workstream", "team"}
+				var out, diagnostics bytes.Buffer
+				before := engine.LastSeq()
+				code := cli.RunWithDeps(t.Context(), args, &out, &diagnostics, deps)
+				if !reflect.DeepEqual(posts, []string{"/v1/github/adopt"}) {
+					t.Fatalf("adoption attempted other writes: %v; exit %d: %s", posts, code, diagnostics.String())
+				}
+				if actor == "visitor" || actor == "lee" {
+					if code != 1 || !strings.Contains(diagnostics.String(), "forbidden") || engine.LastSeq() != before {
+						t.Fatalf("unauthorized adoption: exit %d: %s", code, diagnostics.String())
+					}
+					return
+				}
+				if code != 0 || diagnostics.Len() != 0 || !strings.Contains(out.String(), "adopted as I1") || !strings.Contains(out.String(), "updated by the GitHub poller") {
+					t.Fatalf("adoption: exit %d: %s %s", code, out.String(), diagnostics.String())
+				}
+				if events := engine.EventsAfter(before, 0); len(events) != 1 || events[0].Type != flow.EvPRAdopted {
+					t.Fatal("adoption recorded unexpected events")
+				}
+				engine.View(func(st *flow.State) {
+					sl := st.Slices["I1.1"]
+					if sl == nil || sl.Workstream != "team" || sl.PR == nil || sl.PR.Number != 12 || sl.PR.ChecksRecorded {
+						t.Fatal("adoption did not preserve the PR for subsequent polling")
+					}
+				})
+				before = engine.LastSeq()
+				posts, out, diagnostics = nil, bytes.Buffer{}, bytes.Buffer{}
+				if code = cli.RunWithDeps(t.Context(), args, &out, &diagnostics, deps); code != 0 || engine.LastSeq() != before || !strings.Contains(out.String(), "already followed") || !reflect.DeepEqual(posts, []string{"/v1/github/adopt"}) {
+					t.Fatalf("repeat adoption: exit %d, writes %v: %s %s", code, posts, out.String(), diagnostics.String())
+				}
+				if actor == "sam" || actor == "pat" {
+					apiClient := api.Client{BaseURL: server.URL, Actor: actor, HTTP: client, Token: func(context.Context) (string, error) { return token, nil }}
+					var result flow.Result
+					err := apiClient.Post(t.Context(), "/v1/github/checks", "", api.GitHubRequest{SliceID: "I1.1", HeadSHA: pr.HeadSHA, Success: true}, &result)
+					if status, ok := err.(*api.StatusError); !ok || status.Code != http.StatusForbidden || len(result.Events) != 0 || engine.LastSeq() != before {
+						t.Fatalf("GitHub reporting gate changed: %v", err)
+					}
+				}
+			})
+		}
 	}
 }

@@ -10,7 +10,7 @@ import (
 
 // This shared predicate mirrors board answering and tick's invalidations without writes.
 func (e *Engine) canAnswerSlackFlag(f *Flag, span SlackAskSpan, now time.Time) bool {
-	if f == nil || f.Closed || f.Owner != span.Person || !e.boardActorLocked(span.Person) {
+	if f == nil || f.Closed || f.Owner != span.Person || (!e.cfg.SignIn && !e.boardActorLocked(span.Person)) {
 		return false
 	}
 	owners := e.state.slackAskOwners[f.ID]
@@ -118,6 +118,15 @@ func (e *Engine) AnswerSlackAskChoice(ctx context.Context, actor, flagID string,
 	defer e.mu.Unlock()
 	if err := checkSlackAnswerContext(ctx); err != nil {
 		return Result{}, err
+	}
+	if choice != "" && e.cfg.SignIn {
+		itemID := ""
+		if f := e.state.Flags[flagID]; f != nil && f.Subject.Kind == SubjectItem {
+			itemID = f.Subject.ID
+		}
+		if err := e.checkPermission(e.requirePermission(ctx, "release-choice", Subject{Kind: SubjectItem, ID: itemID}, ""), actor); err != nil {
+			return Result{}, err
+		}
 	}
 	if err := e.reconcileSlackReceipt(ctx); err != nil {
 		return Result{}, err

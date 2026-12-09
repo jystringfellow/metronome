@@ -56,6 +56,8 @@ func TestOwnerDriverOwnerPermissions(t *testing.T) {
 	h.ok(h.eng.StartPlan(proposalAuth("alice"), "alice", "", "", "I1"))
 	_, err := h.eng.SetOwner(proposalAuth("acme-team"), "acme-team", "", "I1", "bob")
 	wantCode(t, err, flow.CodeForbidden)
+	h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "bob"))
+	h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "carol"))
 	h.ok(h.eng.SetOwner(proposalAuth("alice"), "alice", "", "I1", "bob"))
 	h.ok(h.eng.SetOwner(ctx(), "operator", "", "I1", "carol"))
 	if owner := h.item("I1").Owner; owner != "carol" {
@@ -90,6 +92,7 @@ func TestOwnerDriverSourceTakeoverApproval(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h := driverHarness(t, true, "driver", "alice")
+			h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "acme-ops"))
 			item := driverItem()
 			specs := plannedBacklogItem().Slices
 			if test.authored {
@@ -123,10 +126,16 @@ func TestOwnerDriverSourceTakeoverApproval(t *testing.T) {
 			if !test.authored {
 				before := h.eng.LastSeq()
 				_, err := h.eng.ApprovePlan(auth, "alice", "", "I1", nil)
-				wantCode(t, err, flow.CodeConflict)
+				wantCode(t, err, flow.CodeForbidden)
 				if h.eng.LastSeq() != before {
 					t.Fatal("refused approval wrote events")
 				}
+			}
+			if test.approver != item.Owner {
+				before := h.eng.LastSeq()
+				result, err := h.eng.ApprovePlan(proposalAuth(test.approver), test.approver, "", "I1", nil)
+				h.wantForbiddenWrite(before, result, err)
+				return
 			}
 			result := h.ok(h.eng.ApprovePlan(proposalAuth(test.approver), test.approver, "", "I1", nil))
 			wantEventTypes(t, result, flow.EvFlagResolved, flow.EvPlanApproved)

@@ -59,6 +59,9 @@ func (s *server) fillLiveReviewPage(ctx context.Context, id string, scope flow.R
 
 func (s *server) submit(r *http.Request, c call, req SubmitRequest) (flow.Result, error) {
 	ctx, id := r.Context(), r.PathValue("id")
+	if err := s.eng.CheckRunWrite(ctx, c.actor, id); err != nil {
+		return flow.Result{}, err
+	}
 	submit := func() (flow.Result, error) {
 		return s.eng.SubmitHead(ctx, c.actor, c.requestID, id, req.Branch, req.Head, req.Replies, flow.LiveReplies{})
 	}

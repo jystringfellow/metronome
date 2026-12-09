@@ -33,6 +33,7 @@ type TriageAskRequest struct {
 }
 
 func (e *Engine) TriageAskNeeded(ctx context.Context, actor, requestID string, req TriageAskRequest) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl := d.s.Slices[req.SliceID]
 		req.Repo = d.s.CanonicalRepo(req.Repo)
@@ -121,6 +122,7 @@ func (d *decider) closeTriageAsk(sl *Slice, reason string) {
 }
 
 func (e *Engine) TriageAskCleared(ctx context.Context, actor, requestID string, req TriageAskRequest) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl := d.s.Slices[req.SliceID]
 		if sl == nil {

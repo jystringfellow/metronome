@@ -17,6 +17,7 @@ func DroppedPRMergedID(req DroppedPRObservation) string {
 }
 
 func (e *Engine) DroppedPRMerged(ctx context.Context, actor, requestID string, req DroppedPRObservation) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped || HoldsRunToken(actor) {
 		return Result{}, fail(CodeForbidden, "run tokens cannot observe dropped PR merges")
 	}
