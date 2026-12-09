@@ -77,6 +77,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - id: stamps
+        run: sh .github/release/stamps.sh >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - id: meta
@@ -88,6 +90,7 @@ jobs:
           flavor: latest=auto
           tags: |
             type=semver,pattern={{version}}
+            type=semver,pattern={{version}},prefix=v
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
             type=edge,branch=main
@@ -106,6 +109,10 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
+          build-args: |
+            VERSION=${{ steps.stamps.outputs.version }}
+            COMMIT=${{ steps.stamps.outputs.commit }}
+            MODIFIED=${{ steps.stamps.outputs.modified }}
           sbom: true
           provenance: mode=max
           cache-from: |
@@ -117,3 +124,38 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes --recursive "${IMAGE}@${DIGEST}"
+
+  cli:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go run ./scripts/release build -version "$GITHUB_REF_NAME" -out dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+      - run: go run ./scripts/release github-release -version "$GITHUB_REF_NAME" -repo "$GITHUB_REPOSITORY" -dir dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: tap-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASER_APP_ID }}
+          private-key: ${{ secrets.RELEASER_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: homebrew-public
+          permission-contents: write
+      - run: go run ./scripts/release publish -version "$GITHUB_REF_NAME" -repo "$GITHUB_REPOSITORY" -dir dist -tap "$GITHUB_REPOSITORY_OWNER/homebrew-public"
+        env:
+          TAP_TOKEN: ${{ steps.tap-token.outputs.token }}

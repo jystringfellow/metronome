@@ -142,7 +142,8 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   if a release run is open, otherwise sign-off, an answerable ask, or claiming a release run, in that order.
 - `/healthz` reports the answering process's version, commit and modified state; a null modified state
   is unknown, not clean. `metronome version` reports the CLI and server builds without sending Metronome
-  credentials or following redirects. A runner can compare a verified clean revision with the merged
+  credentials or following redirects, and warns on stderr when both are release versions whose major or minor
+  numbers differ. A runner can compare a verified clean revision with the merged
   commits of this repository, but must verify each required replica separately.
 
 ### 2.7 Monitor
@@ -1700,6 +1701,10 @@ no-store, no-referrer, nosniff and restrictive CSP; the listener closes before e
 are required and nonce-verified even when the API bearer is an access token. Tokens use the existing
 0600 cache and refresh silently with the cached client ID while it still matches either configured
 CLI client, regardless of the selected fresh-login flow; whoami confirmation precedes saving.
+A successful login to a server named by `--server` saves it as the default server for later commands, in
+`metronome/defaults.json` under the user config directory. `--server` and then `METRONOME_URL` override the
+saved default, which overrides `http://127.0.0.1:7340`. A login whose server came only from `METRONOME_URL`
+does not change the saved default.
 Configured `offline_access` is preserved on CLI code requests, while board redirects omit it.
 The issuer's public code client needs standard flow, mandatory PKCE S256 and loopback redirect URIs
 on any port. `auth.client_id` must enable the device authorization grant for fallback and manual use.
