@@ -440,6 +440,8 @@ func (s *State) apply(e Event) error {
 		return s.applySlackDigestSent(e)
 	case EvPersonSettingSet:
 		return s.applyPersonSetting(e)
+	case EvAccessRequested, EvAccessApproved, EvAccessDeclined, EvAccessWithdrawn:
+		return s.applyAccess(e)
 	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherTuned, EvDispatcherUpdatePending, EvDispatcherCancelRecorded, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed:
 		return s.applyManagement(e)

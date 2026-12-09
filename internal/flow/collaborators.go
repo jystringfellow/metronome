@@ -47,23 +47,32 @@ func (e *Engine) changeCollaborator(ctx context.Context, actor, requestID, name,
 	change := collaboratorChange{Workstream: name, Actor: collaborator}
 	ctx = context.WithValue(ctx, collaboratorReplayKey{}, collaboratorOperation{change: change, kind: kind})
 	return e.manageChecked(ctx, actor, requestID, name, func() error {
-		if !ValidMember(collaborator) || (e.cfg.SafeIdentity != nil && !e.cfg.SafeIdentity(collaborator)) {
-			return fail(CodeInvalid, "invalid collaborator identity")
-		}
-		if kind == EvCollaboratorAdded {
-			if reason := memberCollision(e.state, e.cfg, collaborator); reason != "" {
-				return fail(CodeInvalid, "cannot add collaborator: %s", reason)
-			}
-		}
-		return nil
+		return e.checkCollaboratorChange(collaborator, kind)
 	}, func(d *decider, ws *Workstream) error {
-		inRuntime := slices.Contains(ws.Collaborators, collaborator)
-		if (kind == EvCollaboratorAdded) == inRuntime {
-			return nil
-		}
-		d.emit(kind, change)
+		e.emitCollaboratorChange(d, ws, collaborator, kind)
 		return nil
 	})
+}
+
+func (e *Engine) checkCollaboratorChange(collaborator, kind string) error {
+	if !ValidMember(collaborator) || (e.cfg.SafeIdentity != nil && !e.cfg.SafeIdentity(collaborator)) {
+		return fail(CodeInvalid, "invalid collaborator identity")
+	}
+	if kind == EvCollaboratorAdded {
+		if reason := memberCollision(e.state, e.cfg, collaborator); reason != "" {
+			return fail(CodeInvalid, "cannot add collaborator: %s", reason)
+		}
+	}
+	return nil
+}
+
+// emitCollaboratorChange reports false when the workstream already matches the change.
+func (e *Engine) emitCollaboratorChange(d *decider, ws *Workstream, collaborator, kind string) bool {
+	if (kind == EvCollaboratorAdded) == slices.Contains(ws.Collaborators, collaborator) {
+		return false
+	}
+	d.emit(kind, collaboratorChange{Workstream: ws.Name, Actor: collaborator})
+	return true
 }
 
 // ActiveCollaborators projects eligibility against current config and all workstream run identities.

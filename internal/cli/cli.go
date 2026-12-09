@@ -127,6 +127,10 @@ Workstreams:
   workstream collaborators list|add|remove WORKSTREAM [ACTOR]
         Active collaborators can contribute and qualify as drivers on their workstream;
         explicit workstream_creation: operators restricts runtime workstream creation.
+  workstream access list|request|withdraw|approve|decline WORKSTREAM [ID] [MESSAGE|REASON]
+        A signed-in person with no role requests collaborator access with an optional message;
+        owners and operators approve (adds the collaborator) or decline with an optional reason.
+        Limits: one open request per workstream, 3 open per person, 20 open per workstream, 24h after a decline.
   workstream members list|add|remove WORKSTREAM [ACTOR]
         Legacy file and runtime members grant no permissions or driver eligibility; use collaborators.
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
@@ -2301,7 +2305,7 @@ func mergeFilesSource(source github.Source, adopt github.PRSource) github.MergeC
 
 func (a *app) workstream(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators")
+		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators|access")
 	}
 	sub := args[0]
 	if sub == "owners" {
@@ -2309,6 +2313,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	}
 	if sub == "collaborators" {
 		return a.workstreamCollaborators(ctx, args[1:])
+	}
+	if sub == "access" {
+		return a.workstreamAccess(ctx, args[1:])
 	}
 	if sub == "members" {
 		return a.workstreamMembers(ctx, args[1:])
@@ -2407,7 +2414,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return nil
 	}
 	if sub != "create" && sub != "set" {
-		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators")
+		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators|access")
 	}
 	var p flow.PartialLimits
 	var adoptLabel, runAs, repos, groups, ownerOnClaim *string

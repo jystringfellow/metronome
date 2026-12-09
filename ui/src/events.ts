@@ -2,7 +2,7 @@ import type { Board, CriteriaChange, Gate, Subject } from './api';
 import { lookupBoard, planGateText, stages, subjectItem, type Lookup } from './derive';
 
 type EventData = Partial<CriteriaChange> & {
-  actor?: string; collaborators?: string[]; dropped_items?: string[]; handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
+  actor?: string; requester?: string; collaborators?: string[]; dropped_items?: string[]; handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
  hold?: import('./api').AutoMergeHold; veto?: import('./api').AutoMergeVeto; approved_by?: string; approved_kind?: string;
   restored?: { runner: string; by: string } | null;
   answer?: string; approver?: string; ask?: string; branch?: string; by?: string; claimed_by?: string;
@@ -125,6 +125,10 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
     case 'workstream_collaborator_added': text = `${actor} added ${data.actor} as a collaborator of ${ws}`; break;
     case 'workstream_collaborator_removed': text = `${actor} removed ${data.actor} as a collaborator of ${ws}`; break;
     case 'workstream_collaborators_seeded': text = `${actor} seeded collaborators of ${ws}: ${(data.collaborators ?? []).join(', ') || 'none'}`; break;
+    case 'workstream_access_requested': text = `${data.requester} requested collaborator access to ${ws}`; break;
+    case 'workstream_access_approved': text = `${actor} approved ${data.requester} as a collaborator of ${ws}`; break;
+    case 'workstream_access_declined': text = `${actor} declined ${data.requester}'s access request for ${ws}`; break;
+    case 'workstream_access_withdrawn': text = `${data.requester} withdrew their access request for ${ws}`; break;
     case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
     case 'workstream_groups_set': if (ws) text = data.groups?.length ? `${actor} set groups for ${ws}: ${data.groups.join(', ')}` : `${actor} cleared groups for ${ws}`; break;
     case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;

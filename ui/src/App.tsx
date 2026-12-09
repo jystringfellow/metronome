@@ -410,7 +410,7 @@ export function App() {
       <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere' }}>
         {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
-        {!signedOut && route.proposal === undefined && board && <WorkstreamControls workstream={selected}
+        {!signedOut && route.proposal === undefined && board && <WorkstreamControls workstream={selected} revision={snapshot?.events.recent.at(-1)?.seq}
           canCreate={auth.state === 'session' && auth.can_create_workstream}
           created={name => { history.pushState(null, '', boardURL({ workstream: name })); window.dispatchEvent(new PopStateEvent('popstate')); }}
           actions={actor === undefined || signingOut ? undefined : {
