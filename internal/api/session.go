@@ -22,6 +22,7 @@ const (
 	pendingLimit     = 64
 	pendingPerClient = 4
 	sessionLimit     = 1024
+	sessionsPerActor = 4
 )
 
 type boardSessionKey struct{}
@@ -150,6 +151,7 @@ func (s *Service) signInClient(r *http.Request) netip.Addr {
 }
 
 type boardSessions struct {
+	installMu sync.Mutex
 	mu        sync.Mutex
 	pending   map[[sha256.Size]byte]*pendingFlow
 	sessions  map[[sha256.Size]byte]boardSession
@@ -206,12 +208,17 @@ func boardAction(r *http.Request) bool {
 	if r.URL.RawPath != "" {
 		return false
 	}
+	if r.URL.Path == "/v1/workstreams" {
+		return true
+	}
 	group, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 	id, action, _ := strings.Cut(path, "/")
 	if !strings.HasPrefix(r.URL.Path, "/v1/") || id == "" || id == "." || id == ".." {
 		return false
 	}
 	switch group {
+	case "workstreams":
+		return action == "collaborators/add" || action == "collaborators/remove"
 	case "criteria":
 		return id == "revise" && action == "" && path == "revise"
 	case "items":
@@ -247,7 +254,7 @@ func boardFingerprint(r *http.Request, req any) (string, error) {
 		}
 		req = ApproveRequest{Tier: approve.Tier, Revision: revision, Decisions: approve.Decisions}
 	}
-	body, err := json.Marshal([]any{r.Pattern, r.PathValue("id"), req})
+	body, err := json.Marshal([]any{r.Pattern, r.PathValue("id"), r.PathValue("name"), req})
 	if err != nil {
 		return "", err
 	}
@@ -278,7 +285,7 @@ func (s *Service) authenticateBoard(w http.ResponseWriter, r *http.Request, eng 
 		signInRequired(w)
 		return nil
 	}
-	if !eng.BoardActor(session.Actor) {
+	if !s.boardEligible(eng, session.Actor) {
 		s.mu.Lock()
 		delete(s.sessions, key)
 		s.mu.Unlock()
@@ -589,42 +596,94 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 		signInRequired(w)
 		return
 	}
-	if !eng.BoardActor(session.Actor) {
+	if !s.boardEligible(eng, session.Actor) {
 		writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "sign-in is not an operator or workstream owner"})
 		return
 	}
-	id := s.installBoardSession(r, nil, session)
+	id, installed := s.installBoardSession(r, nil, session, eng)
+	if !installed {
+		writeJSON(w, http.StatusTooManyRequests, flow.Error{Code: "rate_limited", Message: "board session capacity reserved for workstream role holders"})
+		return
+	}
 	s.boardCookie(w, false, id)
-	writeJSON(w, http.StatusOK, Identity{Identity: session.Identity, Authenticated: true, Session: true, SessionExpires: &session.Expires})
+	writeJSON(w, http.StatusOK, buildIdentity(eng, session.Identity, true, &session.Expires, s.auth.Config.InstanceID))
 }
 
-// installBoardSession replaces the sessions in replace and those named by the request's session cookies,
-// evicts the soonest-expiring session at the limit, and installs session under a new ID.
-func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]byte, session boardSession) string {
+func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]byte, session boardSession, eng *flow.Engine) (string, bool) {
+	s.installMu.Lock()
+	defer s.installMu.Unlock()
+	s.mu.Lock()
+	atCapacity := len(s.sessions) >= sessionLimit
+	s.mu.Unlock()
+	var actors map[string]bool
+	if atCapacity {
+		actors = eng.RoleHolders()
+	}
+	now := s.boardNow()
 	id := newBoardID()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sessions == nil {
 		s.sessions = make(map[[sha256.Size]byte]boardSession)
 	}
+	remove := make(map[[sha256.Size]byte]bool)
 	for _, key := range replace {
-		delete(s.sessions, key)
+		remove[key] = true
 	}
 	for _, cookie := range r.Cookies() {
 		if cookie.Name == s.boardCookieName(false) {
-			delete(s.sessions, boardID(cookie.Value))
+			remove[boardID(cookie.Value)] = true
 		}
 	}
-	if len(s.sessions) >= sessionLimit {
-		var oldestKey [sha256.Size]byte
-		var oldest time.Time
-		for key, current := range s.sessions {
-			if oldest.IsZero() || current.Expires.Before(oldest) {
-				oldestKey, oldest = key, current.Expires
+	for key, current := range s.sessions {
+		if !now.Before(current.Expires) {
+			delete(s.sessions, key)
+		}
+	}
+	var actorKey, unroledKey, oldestKey [sha256.Size]byte
+	var actorExpiry, unroledExpiry, oldestExpiry time.Time
+	count, actorCount := 0, 0
+	hasUnroled := false
+	for key, current := range s.sessions {
+		if !actors[current.Actor] {
+			hasUnroled = true
+		}
+		if remove[key] {
+			continue
+		}
+		count++
+		if oldestExpiry.IsZero() || current.Expires.Before(oldestExpiry) {
+			oldestKey, oldestExpiry = key, current.Expires
+		}
+		if !actors[current.Actor] && (unroledExpiry.IsZero() || current.Expires.Before(unroledExpiry)) {
+			unroledKey, unroledExpiry = key, current.Expires
+		}
+		if current.Actor == session.Actor {
+			actorCount++
+			if actorExpiry.IsZero() || current.Expires.Before(actorExpiry) {
+				actorKey, actorExpiry = key, current.Expires
 			}
 		}
-		delete(s.sessions, oldestKey)
+	}
+	if len(s.sessions) >= sessionLimit && !actors[session.Actor] && !hasUnroled {
+		return "", false
+	}
+	if actorCount >= sessionsPerActor {
+		remove[actorKey] = true
+		count--
+	}
+	if count >= sessionLimit {
+		if !unroledExpiry.IsZero() {
+			remove[unroledKey] = true
+		} else if actors[session.Actor] {
+			remove[oldestKey] = true
+		} else {
+			return "", false
+		}
+	}
+	for key := range remove {
+		delete(s.sessions, key)
 	}
 	s.sessions[boardID(id)] = session
-	return id
+	return id, true
 }

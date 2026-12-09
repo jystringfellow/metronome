@@ -1036,3 +1036,37 @@ func TestUnroledFailedReleaseOwnerCanRunAgain(t *testing.T) {
 		t.Fatal(it)
 	}
 }
+
+func TestRoleHoldersSnapshotMatchesCurrentAuthority(t *testing.T) {
+	h := permissionHarness(t)
+	check := func() {
+		t.Helper()
+		snapshot := h.eng.RoleHolders()
+		for _, actor := range []string{"pat", "operator", "sam", "lee", "visitor", ""} {
+			if snapshot[actor] != h.eng.HasAnyRole(actor) {
+				t.Fatalf("snapshot disagrees with current role for %q", actor)
+			}
+		}
+		delete(snapshot, "sam")
+		if h.eng.HasAnyRole("sam") && !h.eng.RoleHolders()["sam"] {
+			t.Fatal("snapshot aliases engine state")
+		}
+	}
+	check()
+	h.ok(h.eng.SetRunAs(ctx(), "pat", "", "other", "sam"))
+	check()
+	h.ok(h.eng.SetRunAs(ctx(), "pat", "", "other", ""))
+	check()
+	h.ok(h.eng.RemoveCollaborator(ctx(), "pat", "", "team", "sam"))
+	check()
+	h.ok(h.eng.ArchiveWorkstream(ctx(), "operator", "", "other"))
+	check()
+	h.ok(h.eng.AddCollaborator(ctx(), "pat", "", "team", "sam"))
+	h.cfg.ServiceActors = map[string]bool{"sam": true}
+	h.eng = h.reload()
+	check()
+	h.cfg.ServiceActors = nil
+	h.cfg.SafeIdentity = func(actor string) bool { return actor != "sam" }
+	h.eng = h.reload()
+	check()
+}

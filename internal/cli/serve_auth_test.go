@@ -50,13 +50,13 @@ func TestServiceAuthRequiresVerifiedEmail(t *testing.T) {
 func TestServiceAuthBoardOrigin(t *testing.T) {
 	issuer := oidctest.New(t)
 	app := &app{errOut: io.Discard}
-	cfg, err := instance.Parse(strings.NewReader(fmt.Sprintf(`{"version":1,"auth":{"issuer":%q,"client_id":"board","audience":"metronome","actor_claim":"email","board_origin":"https://board.example.com","board_sign_in_timeout":"2m","trusted_proxies":["127.0.0.1/32","::1/128"]}}`, issuer.URL)))
+	cfg, err := instance.Parse(strings.NewReader(fmt.Sprintf(`{"version":1,"auth":{"issuer":%q,"client_id":"board","audience":"metronome","actor_claim":"email","board_origin":"https://board.example.com","board_sign_in":"roles","board_sign_in_timeout":"2m","trusted_proxies":["127.0.0.1/32","::1/128"]}}`, issuer.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	config := cfg.Auth
 	options := app.serviceAuth(t.Context(), config)
-	if options.BoardOrigin != config.BoardOrigin || !options.Config.BrowserSessions || options.Context != t.Context() {
+	if options.BoardSignIn != "roles" || options.BoardOrigin != config.BoardOrigin || !options.Config.BrowserSessions || options.Context != t.Context() {
 		t.Fatal("service auth did not enable browser sessions at the configured origin")
 	}
 	if options.BoardSignInTimeout != 2*time.Minute || !slices.Equal(options.TrustedProxies, []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("::1/128")}) {
@@ -68,7 +68,7 @@ func TestServiceAuthBoardOrigin(t *testing.T) {
 	}
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	authFlags(flags)
-	for _, name := range []string{"auth-cli-sign-in", "auth-cli-code-client-id", "auth-idp-hint", "auth-idp-hint-param", "auth-board-origin", "auth-board-sign-in-timeout", "auth-trusted-proxies", "auth-board-client-id", "auth-board-auto-sign-in"} {
+	for _, name := range []string{"auth-cli-sign-in", "auth-cli-code-client-id", "auth-idp-hint", "auth-idp-hint-param", "auth-board-origin", "auth-board-sign-in", "auth-board-sign-in-timeout", "auth-trusted-proxies", "auth-board-client-id", "auth-board-auto-sign-in"} {
 		if flags.Lookup(name) != nil {
 			t.Fatalf("%s must only be configurable in the instance file", name)
 		}

@@ -6,6 +6,7 @@ import { ClockContext } from './clock';
 import { CapacityChip, Columns, ItemCard, RelativeTime } from './Columns';
 import { active, groupStreams, groupWorkstreams, lookupBoard, mineItems, planGateText, scopedBoard, sessionMine, type Lookup } from './derive';
 import { eventPlacement, eventSentence, type BoardEvent } from './events';
+import { WorkstreamControls } from './WorkstreamControls';
 import { WorkstreamHealth } from './Health';
 import { EventRow, ItemDialog } from './ItemDialog';
 import { BoardLink, EmptyFinder, hasIdentity, Navigation, Rail, Star, type Open, type StreamCount } from './Rail';
@@ -409,6 +410,15 @@ export function App() {
       <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere' }}>
         {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
+        {!signedOut && route.proposal === undefined && board && <WorkstreamControls workstream={selected}
+          canCreate={auth.state === 'session' && auth.can_create_workstream}
+          created={name => { history.pushState(null, '', boardURL({ workstream: name })); window.dispatchEvent(new PopStateEvent('popstate')); }}
+          actions={actor === undefined || signingOut ? undefined : {
+            actor, operator: auth.state === 'session' && auth.operator,
+            refresh: () => { void controls.current?.refresh(true); },
+            expired: () => controls.current?.requireSignIn('expired', true),
+            checkSession: async () => { await controls.current?.checkSession(); },
+          }} />}
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
         {route.proposal !== undefined && <ProposalPanel key={`${route.proposal}:${actor ?? ''}:${signingOut}`} id={route.proposal}
           actor={actor} active={!signingOut} refreshRevision={refreshRevision} refresh={() => { void controls.current?.refresh(true); }}
@@ -538,7 +548,7 @@ export function App() {
       readError={archiveRead?.key === archiveKey ? archiveRead.error : undefined}
       pending={(!board && !error) || (!!route.item && !candidate && !!board && (archiveRead?.key !== archiveKey || !!archiveRead.pending))}
       events={snapshot?.events.recent ?? []} actions={actor === undefined || signingOut || !candidate ? undefined : {
-        actor, proposal: item && board?.proposals?.[item.id], refresh: () => { void controls.current?.refresh(true); },
+        actor, operator: auth.state === 'session' && auth.operator, proposal: item && board?.proposals?.[item.id], refresh: () => { void controls.current?.refresh(true); },
         expired: () => controls.current?.requireSignIn('expired', true), checkSession: async () => { await controls.current?.checkSession(); },
       }} />}
   </Navigation.Provider></ClockContext.Provider>;

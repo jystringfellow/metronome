@@ -4,15 +4,15 @@ import type { Proposal } from './api';
 import { postAction, requestID, responseMessage } from './session';
 
 export type BoardActions = {
-  actor: string; proposal?: Proposal; refresh: () => void; expired: () => void; checkSession: () => Promise<void>;
+  actor: string; operator?: boolean; proposal?: Proposal; refresh: () => void; expired: () => void; checkSession: () => Promise<void>;
 };
-type Action = { name: string; path: string; body?: string };
+type Action = { name: string; path: string; body?: string; onSaved?: () => void };
 type Attempt = Action & { id: string };
 type Status = { text: string; error?: boolean; retry?: Attempt };
 type ActionState = { busy: boolean; status: Status; submit: (action: Action, retry?: string) => void; clearRetry: () => void };
 const ActionContext = createContext<ActionState | null>(null);
 
-export function ActionScope({ actions, children }: { actions?: BoardActions; children: ReactNode }) {
+export function ActionScope({ actions, children, workstream }: { actions?: BoardActions; children: ReactNode; workstream?: boolean }) {
   const running = useRef<AbortController>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>({ text: '' });
@@ -38,6 +38,7 @@ export function ActionScope({ actions, children }: { actions?: BoardActions; chi
         if (controller.signal.aborted) return;
         setStatus({ text: result.events?.length ? 'Saved.' : result.notes?.join(' ') || 'Already up to date.' });
         actions.refresh();
+        action.onSaved?.();
         return;
       }
       const text = await responseMessage(response, `Action failed (${response.status}).`);
@@ -55,20 +56,20 @@ export function ActionScope({ actions, children }: { actions?: BoardActions; chi
   }
 
   return <ActionContext.Provider value={actions ? { busy, status, submit, clearRetry: () => setStatus(previous => ({ ...previous, retry: undefined })) } : null}>
-    {actions && <Typography data-action-status aria-live="polite" color={status.error ? 'error' : 'text.secondary'}
+    {actions && <Typography data-action-status={workstream ? undefined : true} data-workstream-status={workstream || undefined} aria-live="polite" color={status.error ? 'error' : 'text.secondary'}
       sx={{ position: 'sticky', top: 0, zIndex: 1, bgcolor: 'background.paper' }}>{status.text}</Typography>}
     {children}
   </ActionContext.Provider>;
 }
 
-export function ActionForm({ name, path, label, field, args }: {
-  name: string; path: string; label: string; field?: 'reason' | 'runner' | 'answer'; args?: Record<string, number>;
+export function ActionForm({ name, path, label, field, args, onSaved }: {
+  name: string; path: string; label: string; field?: 'reason' | 'runner' | 'answer' | 'name' | 'actor'; args?: Record<string, number>; onSaved?: (value: string) => void;
 }) {
   const actions = useContext(ActionContext);
   const [value, setValue] = useState('');
   if (!actions) return null;
   const text = value.trim();
-  const action: Action = { name, path, body: field || args ? JSON.stringify({ ...args, ...(field ? { [field]: text } : {}) }) : undefined };
+  const action: Action = { name, path, onSaved: () => onSaved?.(text), body: field || args ? JSON.stringify({ ...args, ...(field ? { [field]: text } : {}) }) : undefined };
   const retry = actions.status.retry;
   const matchingRetry = retry && retry.name === name && retry.path === path && retry.body === action.body ? retry : undefined;
   return <Box component="form" onSubmit={event => {
@@ -76,8 +77,8 @@ export function ActionForm({ name, path, label, field, args }: {
     if (!field || text) actions.submit(action, matchingRetry?.id);
   }}>
     <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap" mt={1}>
-      {field && <TextField name={field} label={{ reason: 'Reason', runner: 'Runner name', answer: 'Answer' }[field]}
-        size="small" multiline={field !== 'runner'} required value={value} disabled={actions.busy}
+      {field && <TextField name={field} label={{ reason: 'Reason', runner: 'Runner name', answer: 'Answer', name: 'Workstream name', actor: 'Collaborator' }[field]}
+        size="small" multiline={field === 'answer' || field === 'reason'} required value={value} disabled={actions.busy}
         onChange={event => { setValue(event.target.value); if (retry?.name === name) actions.clearRetry(); }} />}
       <Button type="submit" disabled={actions.busy || (!!field && !text)} data-action={name}>{matchingRetry ? `Retry: ${label}` : label}</Button>
     </Stack>

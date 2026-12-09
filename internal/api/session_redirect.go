@@ -427,11 +427,15 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request, eng *flow.Eng
 		refuse(http.StatusForbidden, callbackExpired)
 		return
 	}
-	if !eng.BoardActor(session.Actor) {
+	if !s.boardEligible(eng, session.Actor) {
 		refuse(http.StatusForbidden, callbackIneligible)
 		return
 	}
-	id := s.installBoardSession(r, redirect.replace, session)
+	id, installed := s.installBoardSession(r, redirect.replace, session, eng)
+	if !installed {
+		refuse(http.StatusTooManyRequests, "Board session capacity is reserved for workstream role holders. Try again later.")
+		return
+	}
 	s.boardCookie(w, false, id)
 	seeOther(w, returnTo)
 }

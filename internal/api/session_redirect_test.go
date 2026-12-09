@@ -782,7 +782,8 @@ func TestBoardRedirectTokens(t *testing.T) {
 						response := f.callback(started.callbackQuery(), started.cookie)
 						if test.ok[mode] {
 							assertSignedIn(t, response, started, "/items/I1")
-							f.assertSession(response.cookies[1], "operator")
+							prior = response.cookies[1]
+							f.assertSession(prior, "operator")
 							return
 						}
 						if silent {
@@ -879,6 +880,8 @@ func TestBoardRedirectSkewExpiry(t *testing.T) {
 
 func TestBoardRedirectEligibility(t *testing.T) {
 	f := newRedirectFixture(t, redirectOptions{auto: true})
+	f.options.BoardSignIn = "roles"
+	f.use(f.options, false)
 	prior, _ := f.redirectSignIn("operator")
 	operator := oidctest.Sign(t, "RS256", "first", map[string]any{"iss": f.issuer.URL, "aud": "metronome", "sub": "operator-sub",
 		"preferred_username": "operator@example.com", "email_verified": true, "exp": f.now().Add(time.Hour).Unix()})

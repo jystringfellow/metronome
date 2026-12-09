@@ -71,7 +71,7 @@ func TestBoardConditionalAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := api.NewService(api.AuthOptions{Authenticator: ruleAuthenticator{"reader": "pat"}, BoardOrigin: "https://example.com"})
+	svc := api.NewService(api.AuthOptions{Authenticator: ruleAuthenticator{"reader": "pat"}, BoardSignIn: "roles", BoardOrigin: "https://example.com"})
 	svc.Ready(eng, nil)
 	api.FillBoardSessions(svc, "valid-session", oidc.Identity{Actor: "operator", Issuer: "example", Subject: "operator"}, time.Now().Add(time.Hour))
 	api.FillBoardSessions(svc, "revoked-session", oidc.Identity{Actor: "ineligible", Issuer: "example", Subject: "ineligible"}, time.Now().Add(time.Hour))

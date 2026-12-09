@@ -655,9 +655,9 @@ Use `board --archived`, `workstream list --archived`, `GET /v1/board?archived=tr
 accepts `archived: true`; `get_item` reads old IDs. `/items/ID` opens preserved details, slices and recent
 history read-only, while the overview and rail remain filtered. Full retained events and authorized
 run/release history remain on their existing API routes. When `anonymous_reads` is enabled, archive
-metadata and history are visible to unauthenticated readers too. With board sign-in, an actor whose
+metadata and history are visible to unauthenticated readers too. With `auth.board_sign_in: roles`, an actor whose
 only entitlement was ownership of the archived stream loses session eligibility; an operator or owner
-of another active stream remains eligible. Archiving grants no extra cookie permissions on run/release
+of another active stream remains eligible. Default `anyone` sessions retain verified read access. Archiving grants no extra cookie permissions on run/release
 history routes and is not an access-control boundary.
 
 ## Email owner and OIDC upgrade
