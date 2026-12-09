@@ -192,6 +192,8 @@ func (s *State) visitRepoFields(visit func(*string, repoFieldKind), seq int64) {
 		for i := range values {
 			visit(&values[i].Repo, repoIdentity)
 			refs(values[i].AfterItems, repoRef)
+			visit(&values[i].SourceRef, repoRef)
+			refs(values[i].PRs, repoLowerRef)
 		}
 	}
 	for key, id := range s.byRef {
@@ -212,6 +214,7 @@ func (s *State) visitRepoFields(visit func(*string, repoFieldKind), seq int64) {
 		deps(it.Dependencies)
 		specs(it.PlannedSlices)
 		specs(it.Proposal)
+		specs(it.importOffered)
 		if it.Amend != nil {
 			specs(it.Amend.Patch)
 		}
@@ -235,6 +238,8 @@ func (s *State) visitRepoFields(visit func(*string, repoFieldKind), seq int64) {
 		}
 		refs(sl.AfterItems, repoRef)
 		refs(sl.WaitsOnItems, repoRef)
+		visit(&sl.SourceRef, repoRef)
+		refs(sl.SourcePRs, repoLowerRef)
 		deps(sl.ItemDependencies)
 		if sl.CommandTracking != nil {
 			visit(&sl.CommandTracking.Repo, repoIdentity)

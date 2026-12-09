@@ -110,6 +110,7 @@ type Item struct {
 	PRObserved          []PRObservation            `json:"pr_observed,omitempty"`
 	PRUnknown           bool                       `json:"pr_unknown,omitempty"`
 	EarlierWork         bool                       `json:"earlier_work,omitempty"`
+	ImportPending       bool                       `json:"import_pending,omitempty"`
 	Started             string                     `json:"started,omitempty"`
 	Takeover            *Takeover                  `json:"takeover,omitempty"`
 	Workstream          string                     `json:"workstream"`
@@ -159,9 +160,22 @@ type Item struct {
 	sourceAdoptedSeq int64
 	takeoverSeq      int64
 	planGen          int
+	importOffered    []SliceSpec
 }
 
-func (it *Item) backlogAuthored() bool { return len(it.PlannedSlices) > 0 && it.Started == "" }
+func (it *Item) backlogAuthored() bool {
+	return len(it.PlannedSlices) > 0 && it.Started == "" && !importedSpecs(it.PlannedSlices)
+}
+
+func ImportedSlices(specs []SliceSpec) bool { return importedSpecs(specs) }
+
+func importedSpecs(specs []SliceSpec) bool {
+	return len(specs) > 0 && !slices.ContainsFunc(specs, func(spec SliceSpec) bool { return spec.SourceRef == "" })
+}
+
+func (it *Item) pendingImport() bool {
+	return it.Started == "" && importedSpecs(it.PlannedSlices) && !slices.EqualFunc(it.PlannedSlices, it.importOffered, equalSliceSpec)
+}
 
 func (it *Item) needsRelease() bool {
 	return it.ConfirmedTier >= 2
@@ -176,6 +190,8 @@ type SliceSpec struct {
 	Criteria   []string `json:"criteria"`
 	Approvers  []string `json:"approvers"`
 	After      []int    `json:"after,omitempty"`
+	SourceRef  string   `json:"source_ref,omitempty"`
+	PRs        []string `json:"prs,omitempty"`
 }
 
 type PR struct {
@@ -242,6 +258,8 @@ type Slice struct {
 	ReviewHoldGen           int                   `json:"review_hold_gen,omitempty"`
 	AmendHold               bool                  `json:"amend_hold,omitempty"`
 	Notes                   string                `json:"notes,omitempty"`
+	SourceRef               string                `json:"source_ref,omitempty"`
+	SourcePRs               []string              `json:"source_prs,omitempty"`
 	AfterItems              []string              `json:"after_items,omitempty"`
 	WaitsOnItems            []string              `json:"waits_on_items,omitempty"`
 	ItemDependencies        []ItemDependency      `json:"item_dependencies,omitempty"`

@@ -391,9 +391,12 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Entries follow work-item-type validation and are case-insensitively unique. A stored ADO source may set
   the `slice_type` parameter only to an exact (case-sensitive) entry of its profile's `slice_types`. It
   appends `--slice-type=<type>` and `--server-cutover` to the paired publisher and requests slice
-  lifecycle batches, but leaves the intake and publisher targets unchanged, so changing or removing it
-  neither shelves Ready items nor resets the publisher cursor. Standalone `ado publish --slice-type`
-  enables the same child writes as described below.
+  lifecycle batches, and appends `--slice-type=<type>` to intake, which reads each item's open children
+  of that type as an imported plan: offered once through the plan gate as an `imported` proposal (never
+  automatically approved, and declinable), not reinstalled after a send-back, and bound to its children
+  by the publisher instead of creating new ones. It leaves the intake and publisher targets unchanged,
+  so changing or removing it neither shelves Ready items nor resets the publisher cursor. Standalone
+  `ado publish --slice-type` enables the same child writes as described below.
 - ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
   omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
   clear them. The `az` process classifies explicit HTTP diagnostics from a bounded 64 KiB stderr prefix

@@ -82,7 +82,7 @@ func TestADOConnectorSliceTypeSource(t *testing.T) {
 			t.Fatal(sliceType, err)
 		}
 		tail := resolved.Publish[len(resolved.Publish)-2:]
-		if !resolved.SliceLifecycle || tail[0] != "--slice-type="+sliceType || tail[1] != "--server-cutover" || resolved.Target != base.Target || resolved.PublishTarget != base.PublishTarget || len(resolved.Publish) != len(base.Publish)+2 || !slices.Equal(resolved.Intake.Command, base.Intake.Command) {
+		if !resolved.SliceLifecycle || tail[0] != "--slice-type="+sliceType || tail[1] != "--server-cutover" || resolved.Target != base.Target || resolved.PublishTarget != base.PublishTarget || len(resolved.Publish) != len(base.Publish)+2 || !slices.Equal(resolved.Intake.Command, append(slices.Clone(base.Intake.Command), "--slice-type="+sliceType)) || strings.Contains(strings.Join(base.Intake.Command, " "), "--slice-type") {
 			t.Fatal(sliceType, resolved, base)
 		}
 	}
