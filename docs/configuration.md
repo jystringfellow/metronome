@@ -412,7 +412,9 @@ for chart checks and image upgrades.
   item owner to `fallback_approvers`, workstream owners, instance operators and finally poller actor
   (with a warning note). This supersedes `hold_ask_after` reply asks for the same episode. Inline-thread
   asks require a GitHub reply/resolution or fix command; conversation/review-only asks can be answered
-  in Metronome, recording their IDs handled. Cleared blockers or changed PR/head/status auto-close asks.
+  in Metronome, recording their IDs handled. Complete observations refresh thread membership and
+  comment IDs on the same ask, so a conversation-only remainder can be answered once threads clear.
+  Cleared blockers or changed PR/head/status auto-close asks without marking comment IDs handled.
   Triage briefs use `review_trigger: triage` and `rework_reason: review_triage`: a reasoned reply or a fix
   is sufficient. Standing approval and Release capacity survive clean unchanged-head reply-only work;
   pushes, failed checks, parking or unaddressed replies withdraw approval. Routine `APPROVED` review

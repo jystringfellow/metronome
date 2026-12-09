@@ -766,8 +766,9 @@ On the same head, submit `addressed: true` with a nonblank `note` for reply-only
 are posted and activity is settled, green checks and complete reviews without `CHANGES_REQUESTED`
 restore approval. A new PR/head, failing checks, parking or any effectively unaddressed outcome
 withdraws approval, closes item merge asks and frees Release capacity. Omitted replies and blank-note
-addressed outcomes are unaddressed on an unchanged head; a fresh approval newer than the withdrawal
-is then required. A new change request or uncarried fix command during standing triage withdraws
+addressed outcomes are unaddressed on an unchanged head; explicit `addressed: false` remains
+unaddressed and preserves a nonblank `reason`. Withdrawal is recorded when the submitted PR/head is
+observed, before replies are acknowledged; a fresh approval newer than the withdrawal is then required. A new change request or uncarried fix command during standing triage withdraws
 approval and proceeds into normal review/rework, rather than leaving the slice waiting in `pr_open`.
 Incomplete reviews still hold admission.
 

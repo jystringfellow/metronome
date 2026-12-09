@@ -650,7 +650,11 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		{"POST", "/v1/runs/R1/brief", "", 403},
 		{"DELETE", "/v1/runs/R1", "", 403},
 	} {
+		before := eng.LastSeq()
 		rec := request(s, tt.method, tt.path, token, tt.body, "", "", tt.want)
+		if tt.want == 403 && eng.LastSeq() != before {
+			t.Fatalf("refused run-token request %s %s mutated the event log", tt.method, tt.path)
+		}
 		if strings.Contains(rec.Body.String(), token) || tt.want == 403 && !strings.Contains(rec.Body.String(), "R1") {
 			t.Errorf("%s %s: unsafe or unhelpful response", tt.method, tt.path)
 		}

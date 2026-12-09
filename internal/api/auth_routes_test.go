@@ -67,9 +67,9 @@ func TestAuthRouteTable(t *testing.T) {
 		routes = append(routes, route{method, target})
 	}
 	routes = append(routes, route{http.MethodPost, "/v1/github/auto-merge-hold-expire"}, route{http.MethodPost, "/v1/slices/sample/auto-merge/veto"}, route{http.MethodPost, "/v1/slices/sample/auto-merge/veto/clear"})
-	for _, pattern := range []string{"POST /v1/repos/rename", "POST /v1/criteria/revise", "POST /v1/github/criteria-synced", "POST /v1/slices/{id}/drop"} {
+	for _, pattern := range []string{"POST /v1/github/triage-ask", "POST /v1/github/triage-ask-cleared", "POST /v1/repos/rename", "POST /v1/criteria/revise", "POST /v1/github/criteria-synced", "POST /v1/slices/{id}/drop"} {
 		if !seen[pattern] {
-			t.Errorf("missing criteria route %s", pattern)
+			t.Errorf("missing required write route %s", pattern)
 		}
 	}
 	management := []string{"GET /owners", "POST /owners/add", "POST /owners/remove", "GET /members", "POST /members/add", "POST /members/remove"}
@@ -101,7 +101,11 @@ func TestAuthRouteTable(t *testing.T) {
 						req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "stale"})
 					}
 					rec := httptest.NewRecorder()
+					before := eng.LastSeq()
 					svc.ServeHTTP(rec, req)
+					if (want == 401 || want == 403) && eng.LastSeq() != before {
+						t.Fatalf("refused %s %s mutated the event log", method, target)
+					}
 					if rec.Code != want || len(rec.Result().Cookies()) != 0 {
 						t.Errorf("%s %s (Authorization %q, cookie=%v): %d, want %d and no Set-Cookie", method, target, auth, cookie, rec.Code, want)
 					}

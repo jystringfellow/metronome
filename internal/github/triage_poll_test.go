@@ -1,6 +1,7 @@
 package github_test
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -313,5 +314,111 @@ func TestPollChangeRequestPrecedesApprovedCommentTriage(t *testing.T) {
 				t.Fatal(sl)
 			}
 		})
+	}
+}
+
+func TestPollTriageNeverAdvertisesInitialReadiness(t *testing.T) {
+	for _, quiet := range []int{0, 600} {
+		for _, kind := range []string{"thread", "conversation"} {
+			t.Run(kind+"/"+time.Duration(quiet).String(), func(t *testing.T) {
+				test := newCommandPollWithReviewDefaults(t, true, flow.PartialReviewSettings{QuietSeconds: new(quiet)})
+				test.approveTriage()
+				test.triageComment(kind)
+				test.poll()
+				if openMergeAsk(test.engine) != nil {
+					t.Fatal("pending feedback advertised merge readiness")
+				}
+				if quiet == 0 {
+					return
+				}
+				test.clock = test.clock.Add(10 * time.Minute)
+				test.poll("review-rework")
+				merges := &fakeMerges{}
+				test.poller.Merges = merges
+				test.snap.MergeState = "BEHIND"
+				for _, phase := range []string{"queued", "running", "submitted"} {
+					switch phase {
+					case "running":
+						test.claim()
+					case "submitted":
+						sl := slice(t, test.engine)
+						res, err := test.engine.Submit(t.Context(), "runner", "", sl.RunID, sl.Branch, []flow.ReviewReply{{Comment: map[string]string{"thread": "T1", "conversation": "C1"}[kind], Addressed: true, Note: "The caller validates this"}})
+						must(t, res, err)
+					}
+					// Pending checks keep submitted work in pr_open after recording.
+					test.snap.HeadChecks = github.ChecksPending
+					out, err := test.poller.Once(t.Context())
+					if err != nil || len(out.Errors) != 0 || merges.updates != 0 || openMergeAsk(test.engine) != nil {
+						t.Fatal(phase, out, err, merges)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPollApprovedUpdateFailsClosedOnUnknownFeedback(t *testing.T) {
+	for _, evidence := range []string{"truncated", "wrong head", "viewer unknown", "permission", "reviews incomplete"} {
+		t.Run(evidence, func(t *testing.T) {
+			test := newCommandPoll(t, true)
+			test.approveTriage()
+			test.triageComment("conversation")
+			switch evidence {
+			case "truncated":
+				test.reviews.activity.Truncated = true
+			case "wrong head":
+				test.reviews.head = func() string { return "other-head" }
+			case "viewer unknown":
+				test.reviews.activity.Viewer = ""
+			case "permission":
+				test.reviews.activity.Visibility = "PUBLIC"
+				test.reviews.permissionErr = errors.New("permission read unavailable")
+			case "reviews incomplete":
+				test.snap.ReviewsIncomplete = true
+			}
+			merges := &fakeMerges{}
+			test.poller.Merges = merges
+			test.snap.MergeState = "BEHIND"
+			out, err := test.poller.Once(t.Context())
+			if err != nil || merges.updates != 0 || openMergeAsk(test.engine) != nil || !strings.Contains(strings.Join(out.Notes, "\n"), "branch-update deferred") {
+				t.Fatal(out, err, merges)
+			}
+		})
+	}
+}
+
+func TestPollTriageQuietPeriodRestartsForNewFeedback(t *testing.T) {
+	for _, phase := range []string{"held", "approved"} {
+		t.Run(phase, func(t *testing.T) {
+			test := newCommandPoll(t, phase == "approved")
+			if phase == "approved" {
+				test.approveTriage()
+				test.triageComment("thread")
+			} else {
+				test.startReviewHold()
+			}
+			test.poll()
+			test.clock = test.clock.Add(9 * time.Minute)
+			newer := github.Comment{ID: "C2", Author: github.Author{Login: "rev", Person: true}, Body: "Please explain another case", CreatedAt: test.clock}
+			test.reviews.activity.Threads[0].Comments = append(test.reviews.activity.Threads[0].Comments, newer)
+			test.clock = test.clock.Add(time.Minute)
+			test.poll() // The original deadline no longer triggers triage.
+			test.clock = newer.CreatedAt.Add(10*time.Minute - time.Nanosecond)
+			test.poll()
+			test.clock = test.clock.Add(time.Nanosecond)
+			test.poll("review-rework")
+		})
+	}
+}
+
+func TestPollApprovalReviewBodyFixCommandStillTriggers(t *testing.T) {
+	test := newCommandPoll(t, true)
+	test.approveTriage()
+	test.triageComment("review")
+	test.reviews.activity.ReviewBodies[0].State = github.ReviewApproved
+	test.reviews.activity.ReviewBodies[0].Body = "/metronome fix\nExplain the edge case"
+	out := test.poll("review-rework")
+	if out.Recorded[0].Request.Trigger != "command" {
+		t.Fatal(out)
 	}
 }

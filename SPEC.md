@@ -1181,8 +1181,10 @@ The triage and standing-approval rules below extend these conventions to held an
   `CHANGES_REQUESTED`, settled activity, posted replies and no uncarried commands. A new PR/head,
   failed checks, parking, or any effectively unaddressed reply emits `approval_withdrawn`, closes item
   merge asks and frees Release capacity. Blank-note addressed entries and omitted replies count as
-  unaddressed on an unchanged head; explicit false outcomes remain unaddressed. An unsuccessful
-  unchanged-head completion requires an approval newer than the withdrawal. A new change request or
+  unaddressed on an unchanged head; explicit false outcomes remain unaddressed and retain a nonblank
+  reason. The decider records withdrawal immediately after recording the submitted PR/head, before
+  acknowledging replies or restoring approval. An unsuccessful unchanged-head completion requires
+  an approval newer than the withdrawal. A new change request or
   uncarried fix command during standing triage withdraws approval and admits normal review/rework;
   incomplete reviews continue to hold admission.
 - Approved branch updates (`update_behind: approved`) and merge readiness share the pending-feedback
