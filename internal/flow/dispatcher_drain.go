@@ -91,8 +91,11 @@ func (d *decider) pendingRun(run *Run) bool {
 		if ev.Type != EvDispatcherRemoved && ev.Type != EvDispatcherTuned && ev.Type != EvDispatcherSet {
 			continue
 		}
-		var p loopRef
-		if json.Unmarshal(ev.Data, &p) == nil && p.Workstream == ref.Workstream && p.Name == ref.Name {
+		var p struct {
+			loopRef
+			Pending *PendingDispatcherUpdate `json:"pending"`
+		}
+		if json.Unmarshal(ev.Data, &p) == nil && p.Workstream == ref.Workstream && p.Name == ref.Name && p.Pending == nil {
 			return false
 		}
 	}

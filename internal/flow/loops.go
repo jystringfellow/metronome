@@ -70,18 +70,19 @@ type SourcePatch struct {
 }
 
 type DispatcherSettings struct {
-	Runner      string `json:"runner"`
-	Stage       string `json:"stage"`
-	Assigned    bool   `json:"assigned"`
-	Concurrency int    `json:"concurrency"`
-	Remote      bool   `json:"remote"`
-	Poll        string `json:"poll"`
-	Idle        string `json:"idle"`
-	MaxIdle     string `json:"max_idle"`
-	MaxFailures int    `json:"max_failures"`
-	OpenPR      bool   `json:"open_pr"`
-	PRBase      string `json:"pr_base"`
-	Draft       bool   `json:"draft"`
+	LinkTemplate string `json:"link_template,omitempty"`
+	Runner       string `json:"runner"`
+	Stage        string `json:"stage"`
+	Assigned     bool   `json:"assigned"`
+	Concurrency  int    `json:"concurrency"`
+	Remote       bool   `json:"remote"`
+	Poll         string `json:"poll"`
+	Idle         string `json:"idle"`
+	MaxIdle      string `json:"max_idle"`
+	MaxFailures  int    `json:"max_failures"`
+	OpenPR       bool   `json:"open_pr"`
+	PRBase       string `json:"pr_base"`
+	Draft        bool   `json:"draft"`
 }
 
 func DefaultDispatcherSettings() DispatcherSettings {
@@ -104,6 +105,7 @@ func (d DispatcherSettings) Check(every string, executable bool, issues *validat
 		invalid bool
 		reason  string
 	}{
+		{"link_template", ValidateLinkTemplate(d.LinkTemplate) != nil, "invalid link template"},
 		{"runner", strings.TrimSpace(d.Runner) == "" || strings.ContainsFunc(d.Runner, unicode.IsControl), "runner must be nonempty without control characters"},
 		{"stage", d.Stage != "execute" && d.Stage != "plan" && d.Stage != "release", "stage must be execute, plan or release"},
 		{"command", !executable, "command must have a nonempty executable"},
@@ -133,6 +135,7 @@ func DefaultDispatcherSpec() DispatcherSpec {
 }
 
 type DispatcherPatch struct {
+	LinkTemplate *string `json:"link_template,omitempty"`
 	SourcePatch
 	Runner      *string `json:"runner,omitempty"`
 	Stage       *string `json:"stage,omitempty"`
@@ -162,6 +165,7 @@ func (p SourcePatch) apply(s *SourceSpec) {
 
 func (p DispatcherPatch) Apply(d *DispatcherSpec) {
 	p.SourcePatch.apply(&d.SourceSpec)
+	assign(&d.LinkTemplate, p.LinkTemplate)
 	assign(&d.Runner, p.Runner)
 	assign(&d.Stage, p.Stage)
 	assign(&d.Assigned, p.Assigned)
@@ -240,8 +244,9 @@ func intakeTargetFromLegacy(target string) string {
 }
 
 type dispatcherSet struct {
-	Change     *DispatcherChange `json:"change,omitempty"`
-	Workstream string            `json:"workstream"`
+	Pending    *PendingDispatcherUpdate `json:"pending,omitempty"`
+	Change     *DispatcherChange        `json:"change,omitempty"`
+	Workstream string                   `json:"workstream"`
 	DispatcherSpec
 }
 
@@ -350,13 +355,18 @@ func (s *State) applyManagement(ev Event) error {
 			delete(ws.Paused, p.Name)
 		}
 		revision := ev.Seq
+		configRevision := ev.Seq
+		if prev := ws.Dispatchers[p.Name]; ev.Type == EvDispatcherSet && prev != nil && sameDispatcherScheduling(prev.DispatcherSpec, p.DispatcherSpec) {
+			// Historical template-only set events preserve execution identity too.
+			revision, configRevision = prev.Revision, prev.ConfigRevision
+		}
 		if ev.Type == EvDispatcherTuned {
 			if ws.Dispatchers[p.Name] == nil {
 				return errUnknown("dispatcher", p.Name)
 			}
 			revision = ws.Dispatchers[p.Name].Revision
 		}
-		ws.Dispatchers[p.Name] = &StoredDispatcher{DispatcherSpec: p.DispatcherSpec, Revision: revision, ConfigRevision: ev.Seq}
+		ws.Dispatchers[p.Name] = &StoredDispatcher{DispatcherSpec: p.DispatcherSpec, Revision: revision, ConfigRevision: configRevision, Pending: p.Pending}
 	case EvDispatcherUpdatePending:
 		var p dispatcherUpdatePending
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
@@ -624,6 +634,9 @@ func (e *Engine) SetDispatcher(ctx context.Context, actor, requestID, ws, name s
 }
 
 func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDispatcher) error {
+	if spec.LinkTemplate != "" && (len(spec.LinkTemplate) > 2048 || !safeLinkValue(d.cfg, spec.LinkTemplate)) {
+		return fail(CodeInvalid, "invalid link template")
+	}
 	if err := spec.DispatcherSettings.Validate(spec.Every, spec.Command != ""); err != nil {
 		return fail(CodeInvalid, "%s", err)
 	}
@@ -660,7 +673,25 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		}
 		return nil
 	}
-	if sameDispatcherExecution(old.DispatcherSpec, spec) {
+	if sameDispatcherScheduling(desired, spec) {
+		// Display metadata applies immediately, including while execution drains.
+		active := old.DispatcherSpec
+		active.LinkTemplate = spec.LinkTemplate
+		var pending *PendingDispatcherUpdate
+		if old.Pending != nil {
+			pending = &PendingDispatcherUpdate{Spec: spec, AffectedRuns: slices.Clone(old.Pending.AffectedRuns)}
+			change.Outcome = "pending"
+			change.AffectedRuns = slices.Clone(pending.AffectedRuns)
+			for _, id := range pending.AffectedRuns {
+				if run := d.s.Runs[id]; run != nil && !run.Closed {
+					change.PendingRuns = append(change.PendingRuns, id)
+				}
+			}
+		} else {
+			change.Outcome = "applied_in_place"
+		}
+		d.emit(EvDispatcherSet, dispatcherSet{Workstream: ws, DispatcherSpec: active, Pending: pending, Change: change})
+	} else if sameDispatcherExecution(old.DispatcherSpec, spec) {
 		change.Outcome = "applied_in_place"
 		if old.Pending != nil {
 			change.AffectedRuns = slices.Clone(old.Pending.AffectedRuns)
@@ -692,10 +723,17 @@ func sameDispatcher(a, b DispatcherSpec) bool {
 	return a.DispatcherSettings == b.DispatcherSettings && sameSource(a.SourceSpec, b.SourceSpec)
 }
 
-// Only the six scheduling fields may change without replacing the running definition.
+// Scheduling and display metadata do not replace the running definition.
 func sameDispatcherExecution(a, b DispatcherSpec) bool {
+	a.LinkTemplate = b.LinkTemplate
 	a.Concurrency, a.Idle, a.MaxIdle, a.MaxFailures, a.Poll, a.Every = b.Concurrency, b.Idle, b.MaxIdle, b.MaxFailures, b.Poll, b.Every
 	return sameDispatcher(a, b)
+}
+
+// Compare all execution and scheduling fields, ignoring display metadata.
+func sameDispatcherScheduling(a, b DispatcherSpec) bool {
+	a.LinkTemplate, b.LinkTemplate = "", ""
+	return sameSource(a.SourceSpec, b.SourceSpec) && a.DispatcherSettings == b.DispatcherSettings
 }
 
 func (e *Engine) RemoveSource(ctx context.Context, actor, requestID, ws, name string) (Result, error) {

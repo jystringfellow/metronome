@@ -171,7 +171,7 @@ func TestServeTuningRestartsStoppedDispatcherWithoutRevisionChange(t *testing.T)
 	data := remoteRestartConfig(dir, "stored", "", "", 1, nil)
 	cmd := data["commands"].([]any)[0].(map[string]any)
 	cmd["command"] = []string{"sh", "-ec", `printf '%s\n' "$METRONOME_RUN_ID" >> "$1/attempts"; exit 1`, "sh", dir}
-	client, _, _ := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, cli.Deps{})
+	client, logs, _ := startStoredLoopService(t, filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json"), data, cli.Deps{})
 	seedRemoteRestart(t, client, 1)
 	runLoopCLI(t, client, 0, "dispatcher", "add", "default", "build", "--command", "worker", "--runner", "builder", "--max-failures", "1", "--idle", "5ms", "--max-idle", "10ms")
 	var board api.Board
@@ -184,6 +184,16 @@ func TestServeTuningRestartsStoppedDispatcherWithoutRevisionChange(t *testing.T)
 		t.Fatal(err)
 	}
 	revision := defs[0].Revision
+	// Metadata and unchanged edits must leave a stopped dispatcher stopped.
+	for _, args := range [][]string{
+		{"--link-template", "https://example.com/{task}"},
+		{"--link-template", ""},
+		{},
+	} {
+		runLoopCLI(t, client, 0, append([]string{"dispatcher", "set", "default", "build"}, args...)...)
+	}
+	// A completed read after each edit can race reconciliation. Wait for the
+	// following tune to reconcile too, then count starts as well as submissions.
 	runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--every", "1m", "--json")
 	waitFor(t, func() bool {
 		raw, _ := os.ReadFile(filepath.Join(dir, "attempts"))
@@ -191,6 +201,9 @@ func TestServeTuningRestartsStoppedDispatcherWithoutRevisionChange(t *testing.T)
 	})
 	if err := client.Get(t.Context(), "/v1/workstreams/default/dispatchers", &defs); err != nil || defs[0].Revision != revision {
 		t.Fatalf("stopped tuning bumped revision: %+v %v", defs, err)
+	}
+	if got := strings.Count(logs.String(), "stored dispatch default/build replaced"); got != 1 {
+		t.Fatalf("metadata restarted stopped loop: replacements=%d\n%s", got, logs.String())
 	}
 }
 

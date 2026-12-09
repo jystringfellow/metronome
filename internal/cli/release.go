@@ -29,7 +29,7 @@ func (a *app) claimRelease(ctx context.Context, runner, ws, item string, assigne
 	b := brief{Brief: api.ReleaseBriefClaim(claim), runToken: res.RunToken}
 	if res.Duplicate {
 		var run flow.Run
-		if err := a.client.Get(ctx, "/v1/runs/"+claim.RunID, &run); err != nil {
+		if err := a.client.Get(ctx, "/v1/runs/"+escapePathSegment(claim.RunID), &run); err != nil {
 			return b, err
 		}
 		claim.LeaseUntil = run.LeaseUntil.UTC()
@@ -40,7 +40,7 @@ func (a *app) claimRelease(ctx context.Context, runner, ws, item string, assigne
 		return b, err
 	}
 	var history flow.ReleaseHistory
-	if err := a.client.Get(ctx, "/v1/items/"+claim.ItemID+"/release-history", &history); err != nil {
+	if err := a.client.Get(ctx, "/v1/items/"+escapePathSegment(claim.ItemID)+"/release-history", &history); err != nil {
 		return b, err
 	}
 	p, err := api.ReleaseContext(claim, board.Items, board.Slices, history)

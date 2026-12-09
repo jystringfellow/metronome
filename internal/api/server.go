@@ -188,10 +188,11 @@ type AnswerRequest struct {
 }
 
 type ClaimRequest struct {
-	Assigned   bool   `json:"assigned,omitempty"`
-	Workstream string `json:"workstream"`
-	RunnerID   string `json:"runner_id"`
-	SliceID    string `json:"slice_id"`
+	GitHubLogin string `json:"github_login,omitempty"`
+	Assigned    bool   `json:"assigned,omitempty"`
+	Workstream  string `json:"workstream"`
+	RunnerID    string `json:"runner_id"`
+	SliceID     string `json:"slice_id"`
 }
 
 type AssignRequest struct {
@@ -274,6 +275,7 @@ type AutoMergeVetoRequest struct {
 }
 
 type GitHubRequest struct {
+	RunnerNotes      []flow.ReviewComment `json:"runner_notes,omitempty"`
 	AutoMergeHoldGen int                  `json:"auto_merge_hold_gen,omitempty"`
 	AuthorType       string               `json:"author_type,omitempty"`
 	AuthorCanWrite   bool                 `json:"author_can_write,omitempty"`
@@ -595,9 +597,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/claims", command(func(r *http.Request, c call, req ClaimRequest) (flow.Result, error) {
 		if req.Assigned {
-			return eng.ClaimAssigned(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.SliceID)
+			return eng.ClaimAssigned(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.SliceID, req.GitHubLogin)
 		}
-		return eng.Claim(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.SliceID)
+		return eng.Claim(r.Context(), c.actor, c.requestID, req.RunnerID, req.Workstream, req.SliceID, req.GitHubLogin)
 	}))
 	mux.HandleFunc("POST /v1/runs/{id}/heartbeat", command(func(r *http.Request, c call, req ReportRequest) (flow.Result, error) {
 		return eng.Heartbeat(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Note)
@@ -703,10 +705,10 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			return eng.PRApprovedWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By, req.AuthorType, req.AuthorCanWrite)
 		case "changes-requested":
 			return eng.PRChangesRequestedWith(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments,
-				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted})
+				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted}, req.RunnerNotes)
 		case "review-rework":
 			return eng.ReviewReworkWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments,
-				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted})
+				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted}, req.RunnerNotes)
 		case "review-commands-tracked":
 			if req.Held {
 				return eng.HoldReviewCommands(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number)
@@ -971,13 +973,17 @@ func (s *server) buildBoard(query boardQueryKey) (*boardEntry, error) {
 		for _, r := range st.Runs {
 			if r.Stage == "release" {
 				if keptItems[r.ItemID] && !r.Closed {
-					b.ReleaseRuns = append(b.ReleaseRuns, *r)
+					copy := *r
+					copy.RemoteURL = st.RemoteRunURL(s.eng.Config(), r)
+					b.ReleaseRuns = append(b.ReleaseRuns, copy)
 				}
 				continue
 			}
 			if r.Stage == "plan" {
 				if keptItems[r.ItemID] && !r.Closed {
-					b.PlanRuns = append(b.PlanRuns, *r)
+					copy := *r
+					copy.RemoteURL = st.RemoteRunURL(s.eng.Config(), r)
+					b.PlanRuns = append(b.PlanRuns, copy)
 				}
 				continue
 			}
@@ -985,7 +991,9 @@ func (s *server) buildBoard(query boardQueryKey) (*boardEntry, error) {
 				continue
 			}
 			if !r.Closed {
-				b.Runs = append(b.Runs, *r)
+				copy := *r
+				copy.RemoteURL = st.RemoteRunURL(s.eng.Config(), r)
+				b.Runs = append(b.Runs, copy)
 			}
 		}
 		for _, f := range st.Flags {

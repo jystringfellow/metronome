@@ -107,7 +107,21 @@ func TestServeResumesRemoteRun(t *testing.T) {
 			}
 			waitFor(t, func() bool { return fileExists(filepath.Join(dir, "status-blocked")) })
 			if origin == "stored" {
+				runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--link-template", "https://example.com/tasks/{task}")
+				var board api.Board
+				if err := client.Get(t.Context(), "/v1/board", &board); err != nil || len(board.Runs) != 1 || board.Runs[0].RemoteURL != "https://example.com/tasks/T1" {
+					t.Fatalf("live link: %+v %v", board.Runs, err)
+				}
 				runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--runner", "builder")
+				var definitions []flow.StoredDispatcher
+				listed := runLoopCLI(t, client, 0, "dispatcher", "list", "default", "--json")
+				if err := json.Unmarshal([]byte(listed), &definitions); err != nil || len(definitions) != 1 || definitions[0].LinkTemplate != "https://example.com/tasks/{task}" {
+					t.Fatalf("absent flag cleared template: %s %v", listed, err)
+				}
+				runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--link-template", "")
+				if run := remoteRestartRun(t, client, "R1"); run.Closed {
+					t.Fatal("template update released live run")
+				}
 			}
 			runLoopCLI(t, client, 0, "dispatcher", "pause", "default", "build")
 			stop()
@@ -754,10 +768,23 @@ func TestServeRemoteStoredDefinitionChangeBeforeShutdown(t *testing.T) {
 				if len(result.Events) != 1 || result.Events[0].Type != flow.EvDispatcherUpdatePending {
 					t.Fatalf("change = %+v", result)
 				}
+				runLoopCLI(t, client, 0, "dispatcher", "set", "default", "build", "--link-template", "https://example.com/pending/{task}")
 				stop()
 				hold.Store(false)
 				client, log, _ := startStoredLoopService(t, db, config, data, cli.Deps{})
 				waitFor(t, func() bool { return strings.Contains(log.String(), "resumed polling") })
+				var board api.Board
+				if err := client.Get(t.Context(), "/v1/board", &board); err != nil || len(board.Runs) != 1 || board.Runs[0].RemoteURL != "https://example.com/pending/T1" {
+					t.Fatalf("pending template lost on restart: %+v %v", board.Runs, err)
+				}
+				var defs []api.DispatcherView
+				if err := client.Get(t.Context(), "/v1/workstreams/default/dispatchers", &defs); err != nil || len(defs) != 1 || defs[0].Pending == nil || !defs[0].Pending.Spec.Assigned || defs[0].Pending.Spec.LinkTemplate != "https://example.com/pending/{task}" {
+					t.Fatalf("pending update lost on restart: %+v %v", defs, err)
+				}
+				raw, err := os.ReadFile(filepath.Join(dir, "submits"))
+				if err != nil || string(raw) != "R1\n" {
+					t.Fatalf("pending restart duplicated submission: %q %v", raw, err)
+				}
 				if run := remoteRestartRun(t, client, "R1"); run.Closed {
 					t.Fatalf("pending run closed on restart: %+v", run)
 				}
@@ -895,14 +922,16 @@ func TestServeRemotePlanNonResumableDropsOnShutdown(t *testing.T) {
 }
 
 func TestServeRemoteRefusedRunDirectoryStaysPrivate(t *testing.T) {
-	for _, location := range []string{"task", "argv"} {
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, location := range []string{"task", "argv", "fallback-task", "fallback-argv"} {
 		t.Run(location, func(t *testing.T) {
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
 			data := remoteRestartConfig(dir, "config", "10ms", "true", 1, nil)
 			status, err := json.Marshal([]string{"sh", "-ec", `
 				actual=${METRONOME_BRIEF%/*}
-				if [ "$2" = task ]; then test "$METRONOME_TASK" = "$actual"; else
+				case "$2" in fallback-*) actual=/tmp/metronome-run-fixture;; esac
+				if [ "${2##*-}" = task ]; then test "$METRONOME_TASK" = "$actual"; else
 					test "$METRONOME_TASK" = T1 && test "$3" = "$actual"
 				fi
 				printf '%s\n' "$actual" > "$1/status-blocked"
@@ -913,7 +942,8 @@ func TestServeRemoteRefusedRunDirectoryStaysPrivate(t *testing.T) {
 			dispatcher := data["workstreams"].([]any)[0].(map[string]any)["dispatch"].([]any)[0].(map[string]any)
 			dispatcher["command"] = []string{"sh", "-ec", `
 				actual=${METRONOME_BRIEF%/*}
-				if [ "$1" = task ]; then
+				case "$1" in fallback-*) actual=/tmp/metronome-run-fixture;; esac
+				if [ "${1##*-}" = task ]; then
 					printf '{"task":"%s","status":%s],"resumable":true}\n' "$actual" "$2"
 				else
 					printf '{"task":"T1","status":%s,"%s"],"resumable":true}\n' "$2" "$actual"
@@ -929,7 +959,7 @@ func TestServeRemoteRefusedRunDirectoryStaysPrivate(t *testing.T) {
 			stop()
 			client, _, _ = startStoredLoopService(t, db, config, remoteRestartConfig(dir, "stored", "10ms", "true", 1, nil), cli.Deps{})
 			wantRef := "T1"
-			if location == "task" {
+			if strings.HasSuffix(location, "task") {
 				wantRef = "[REDACTED]"
 			}
 			wantNote := "stopped waiting for remote task " + wantRef

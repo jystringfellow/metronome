@@ -657,7 +657,8 @@ func (s *mcpSession) nextWork(ctx context.Context, _ *mcp.CallToolRequest, in ne
 		return s.fail(err)
 	}
 	defer unlock()
-	b, err := s.call(in.RequestID).claimWork(ctx, stage, s.runner, in.Slice, in.Workstream, in.Item, in.Assigned)
+	login := os.Getenv("METRONOME_GITHUB_LOGIN")
+	b, err := s.call(in.RequestID).claimWork(ctx, stage, s.runner, in.Slice, in.Workstream, in.Item, in.Assigned, login)
 	if b.Claim.RunID != "" {
 		s.hold(b)
 	}

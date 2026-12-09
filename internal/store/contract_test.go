@@ -2,11 +2,15 @@ package store_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +21,7 @@ import (
 
 type contractStore interface {
 	flow.Store
+	store.BoardSessionStore
 	Ping(context.Context) error
 }
 
@@ -72,6 +77,7 @@ func TestContract(t *testing.T) {
 	}
 	for name, factory := range factories {
 		t.Run(name, func(t *testing.T) {
+			t.Run("board-sessions", func(t *testing.T) { contractBoardSessions(t, factory) })
 			t.Run("append", func(t *testing.T) { contractAppend(t, factory) })
 			t.Run("replay", func(t *testing.T) { contractReplay(t, factory) })
 			t.Run("repo-rename-replay", func(t *testing.T) { contractRepoRenameReplay(t, factory) })
@@ -260,14 +266,21 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	held, _ := flow.ClaimFrom(check(e.Claim(hosted, "legacy", "", "team", "team", "I5.1")))
 	check(e.RecordRemoteTask(hosted, "legacy", "", held.RunID, "T1", []string{"status"}))
 	check(e.SetDispatcher(ctx, "legacy", "pending", "team", "drain", flow.DispatcherPatch{Runner: new("replacement")}))
+	check(e.SetDispatcher(ctx, "legacy", "template", "team", "drain", flow.DispatcherPatch{LinkTemplate: new("https://example.com/{task}")}))
 	if reopen != nil {
 		s = reopen()
 		e = open()
 	}
+	e.View(func(st *flow.State) {
+		d := st.Workstreams["team"].Dispatchers["drain"]
+		if d.Pending == nil || d.Pending.Spec.Runner != "replacement" || d.Pending.Spec.LinkTemplate != "https://example.com/{task}" || d.LinkTemplate != d.Pending.Spec.LinkTemplate || d.Revision != ref.Revision || st.Runs[held.RunID].Closed {
+			t.Fatalf("pending metadata did not replay: %+v", d)
+		}
+	})
 	dropSeq = check(e.ReleaseRun(hosted, "legacy", "", held.RunID)).Events[0].Seq
 	e.View(func(st *flow.State) {
-		if st.Workstreams["team"].Dispatchers["drain"].Pending != nil {
-			t.Fatal("pending did not promote")
+		if d := st.Workstreams["team"].Dispatchers["drain"]; d.Pending != nil || d.LinkTemplate != "https://example.com/{task}" {
+			t.Fatal("pending did not promote with its template")
 		}
 		found := false
 		for _, flag := range st.Flags {
@@ -858,4 +871,184 @@ func contractRepoRenameReplay(t *testing.T, factory storeFactory) {
 		})
 	}
 	checkpoint()
+}
+
+func contractBoardSessions(t *testing.T, factory storeFactory) {
+	ctx := t.Context()
+	s, reopen := factory(t)
+	now := time.Date(2026, 12, 1, 0, 0, 0, 123, time.UTC)
+	eventRows, err := s.Append(ctx, []flow.Event{{ID: "session-independent", Type: flow.EvWorkstreamCreated, At: now, Actor: "pat", Data: json.RawMessage(`{}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := func(i int, actor string, expires time.Time) store.BoardSession {
+		var hash [sha256.Size]byte
+		hash[30], hash[31] = byte(i>>8), byte(i)
+		return store.BoardSession{KeyHash: hash, Actor: actor, Expires: expires, Envelope: []byte{0, 1, 255}, Generation: 99}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(row store.BoardSession, found bool) store.BoardSession {
+		t.Helper()
+		got, ok, err := s.GetBoardSession(ctx, row.KeyHash)
+		must(err)
+		if ok != found {
+			t.Fatalf("session %x found=%v, want %v", row.KeyHash, ok, found)
+		}
+		return got
+	}
+	install := func(row store.BoardSession, replacements ...[sha256.Size]byte) {
+		t.Helper()
+		must(s.InstallBoardSession(ctx, row, replacements, now))
+	}
+	stale := func(row store.BoardSession) {
+		t.Helper()
+		applied, err := s.UpdateBoardSession(ctx, row, 1)
+		must(err)
+		if applied {
+			t.Fatal("stale update resurrected or overwrote row")
+		}
+	}
+	base := session(1, "pat", now.Add(time.Hour).In(time.FixedZone("example", 3600)))
+	get(base, false)
+	must(s.ClearBoardSessions(ctx))
+	install(base)
+	got := get(base, true)
+	if got.Generation != 1 || got.Actor != base.Actor || !got.Expires.Equal(base.Expires) || got.Expires.Location() != time.UTC || !reflect.DeepEqual(got.Envelope, base.Envelope) {
+		t.Fatal("session round trip differs")
+	}
+	base.Envelope[0] = 8
+	got.Envelope[1] = 9
+	if g := get(base, true); g.Envelope[0] != 0 || g.Envelope[1] != 1 {
+		t.Fatal("envelope aliases store")
+	}
+	updated := base
+	updated.Envelope = []byte{3, 2, 1}
+	updated.Actor = "sam"
+	updated.Expires = now.Add(2 * time.Hour)
+	applied, err := s.UpdateBoardSession(ctx, updated, 1)
+	must(err)
+	if !applied {
+		t.Fatal("update did not apply")
+	}
+	stale(base)
+	if g := get(base, true); g.Generation != 2 || g.Actor != base.Actor || !reflect.DeepEqual(g.Envelope, updated.Envelope) || !g.Expires.Equal(updated.Expires) {
+		t.Fatal("update lost")
+	}
+	if reopen != nil {
+		s = reopen()
+	}
+	if g := get(base, true); g.Generation != 2 || g.Actor != base.Actor || !g.Expires.Equal(updated.Expires) || !reflect.DeepEqual(g.Envelope, updated.Envelope) {
+		t.Fatal("reopen lost session")
+	}
+	for _, expected := range []int64{0, -1, math.MaxInt64} {
+		if applied, err := s.UpdateBoardSession(ctx, base, expected); err != nil || applied {
+			t.Fatal("mismatched generation applied or failed", err)
+		}
+	}
+	must(s.DeleteBoardSession(ctx, base.KeyHash))
+	must(s.DeleteBoardSession(ctx, base.KeyHash))
+	stale(base)
+	get(base, false)
+	install(base)
+	replacement := session(2, "pat", now.Add(time.Hour))
+	install(replacement, base.KeyHash, base.KeyHash, session(999, "", now).KeyHash)
+	stale(base)
+	get(base, false)
+	get(replacement, true)
+	expired := session(3, "sam", now.Add(time.Nanosecond))
+	install(expired)
+	if err := s.InstallBoardSession(ctx, replacement, [][sha256.Size]byte{expired.KeyHash}, now.Add(time.Second)); err == nil {
+		t.Fatal("retained hash collision accepted")
+	}
+	get(expired, true)
+	if err := s.InstallBoardSession(ctx, session(4, "pat", now), [][sha256.Size]byte{replacement.KeyHash}, now); err == nil {
+		t.Fatal("expired install accepted")
+	}
+	get(replacement, true)
+	must(s.DeleteExpiredBoardSessions(ctx, expired.Expires))
+	get(expired, false)
+	stale(expired)
+	get(replacement, true)
+	must(s.ClearBoardSessions(ctx))
+	stale(replacement)
+	get(replacement, false)
+	must(s.ClearBoardSessions(ctx))
+	contender := session(5, "pat", now.Add(time.Hour))
+	install(contender)
+	start := make(chan struct{})
+	results := make(chan bool, 2)
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Go(func() { <-start; ok, err := s.UpdateBoardSession(ctx, contender, 1); results <- ok; errs <- err })
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errs)
+	winners := 0
+	for ok := range results {
+		if ok {
+			winners++
+		}
+	}
+	for err := range errs {
+		must(err)
+	}
+	if winners != 1 {
+		t.Fatalf("CAS winners=%d", winners)
+	}
+	must(s.ClearBoardSessions(ctx))
+	for i := 16; i >= 1; i-- {
+		install(session(i, "pat", now.Add(time.Hour)))
+	}
+	install(session(17, "pat", now.Add(2*time.Hour)))
+	stale(session(1, "pat", now))
+	get(session(1, "pat", now), false)
+	for i := 2; i <= 17; i++ {
+		get(session(i, "pat", now), true)
+	}
+	install(session(18, "pat", now.Add(time.Hour)), session(17, "pat", now).KeyHash)
+	get(session(2, "pat", now), true)
+	stale(session(17, "pat", now))
+	early := session(19, "pat", now.Add(time.Minute))
+	install(early)
+	get(session(2, "pat", now), false)
+	install(session(20, "pat", now.Add(time.Hour)))
+	get(early, false)
+	stale(early)
+	must(s.ClearBoardSessions(ctx))
+	exp := session(21, "pat", now.Add(time.Second))
+	install(exp)
+	must(s.InstallBoardSession(ctx, session(22, "pat", now.Add(time.Hour)), nil, exp.Expires))
+	get(exp, false)
+	stale(exp)
+	must(s.ClearBoardSessions(ctx))
+	for i := 1024; i >= 1; i-- {
+		install(session(i, fmt.Sprintf("actor-%d", i), now.Add(time.Hour)))
+	}
+	install(session(1025, "extra", now.Add(time.Hour)))
+	get(session(1, "", now), false)
+	stale(session(1, "", now))
+	for i := 2; i <= 1025; i++ {
+		get(session(i, "", now), true)
+	}
+	install(session(1028, "replacement", now.Add(time.Hour)), session(1025, "", now).KeyHash)
+	get(session(2, "", now), true)
+	stale(session(1025, "", now))
+	install(session(1026, "early", now.Add(time.Minute)))
+	get(session(2, "", now), false)
+	install(session(1027, "extra", now.Add(time.Hour)))
+	get(session(1026, "", now), false)
+	stale(session(1026, "", now))
+	must(s.ClearBoardSessions(ctx))
+	get(session(1027, "", now), false)
+	if events, err := s.Load(ctx); err != nil || !reflect.DeepEqual(events, eventRows) {
+		t.Fatal("sessions changed event log", err)
+	}
 }

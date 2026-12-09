@@ -75,6 +75,11 @@ and confirming the old binary rejects a disposable copy of the newer log. Stop t
 restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.
 Verify readiness and board state before reopening traffic. Never point both versions at the same live log.
 
+Even a template-only dispatcher update requires a pre-upgrade backup for rollback. Older binaries
+can replay that dispatcher-set event but bump the dispatcher revision, so they stop resuming recorded
+remote runs. Reverting the template does not remove the event. Restore the pre-upgrade backup before
+starting the older binary; this discards subsequent writes.
+
 The `waits_notified`, `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened` and
 `team_notice_state_updated` events are also forward-only, including the staged fields on `pr_ended`.
 Older binaries cannot replay these events, including once changed team notice state has committed.
@@ -274,9 +279,25 @@ same-UID threat model or mount credentials as files where supported. Standalone 
 
 ## PostgreSQL
 
-This version upgrades PostgreSQL event schemas from v1 to v2 under the writer lock. The new column
-stores optional authenticated attribution; existing events are unchanged. The upgrade is one-way:
-older Metronome binaries refuse a v2 database. Take a backup before upgrading if you need to roll back.
+This version upgrades PostgreSQL schemas from v1 or v2 to v3 under the writer lock,
+preserving events and adding `board_sessions`. A v1 upgrade also adds optional authenticated
+attribution to events. This slice supplies session storage; board sessions still use process
+memory until the later opt-in durable-session integration.
+
+Back up before upgrading. **Stop all v2 writers**, then start a v3 writer **without `--standby`**
+to migrate. Start v3 standbys only after migration: a v3 standby never migrates v2 (or v1), and
+only creates tables on a genuinely empty schema. A current-v3 ordinary writer performs no
+repair or session-column inspection; standby checks reject missing or altered session tables
+under ACCESS SHARE relation locks without DDL.
+
+Older binaries refuse v3 through the checks they already ship: `setupPostgres` rejects
+`version > postgresVersion`, and `checkStandby` rejects `*version != postgresVersion`.
+Current-source tests do not execute previous-release code. As a one-time manual release rehearsal,
+restore a pre-upgrade backup into an isolated database, migrate it with the v3 writer, then run
+the previous release binary against it both normally and with `--standby`. Confirm each refuses
+startup without changing the database. Keep that evidence with the release.
+Rollback requires stopping all writers and restoring the pre-upgrade backup, losing subsequent
+writes. Do not lower schema-version rows to attempt a downgrade.
 
 Set `METRONOME_DB` to the connection URL using your secret store, and start Metronome with:
 
@@ -288,8 +309,14 @@ Using `--db-env` keeps the URL out of process arguments; Metronome does not prin
 credentials. Give the instance its own database or an existing dedicated schema (set `search_path` in the URL).
 Use a `postgres://` or `postgresql://` URL; keyword/value connection strings and malformed URL schemes
 are rejected rather than interpreted as file paths.
-The database role needs schema USAGE/CREATE and table SELECT/INSERT rights in that schema.
-Standby holder/marker checks work with those schema-only rights; no monitoring role is required. Use a direct or
+The database role needs schema USAGE/CREATE and SELECT/INSERT on events and schema metadata.
+SELECT on `board_sessions` is always needed, including standby inspection and clearing an empty
+table. Clear first checks `SELECT EXISTS(SELECT 1 FROM board_sessions)` and needs DELETE only
+when rows exist; it uses DELETE, never TRUNCATE, so standby ACCESS SHARE locks do not block it.
+Durable session writes require SELECT/INSERT/UPDATE/DELETE on `board_sessions` (install performs
+expiry cleanup even if the table is empty). A writer with schema CREATE normally owns the table
+it creates; an administrator-pre-created SELECT/INSERT-only table fails on the first durable write.
+Standby holder/marker checks require no monitoring role. Use a direct or
 session-preserving connection, not transaction pooling. Schema setup is automatic and versioned. Configure
 TLS according to your database provider, for example with `sslmode=verify-full`.
 
@@ -307,7 +334,7 @@ incumbent; use Recreate for legacy binaries. The candidate resolves the target s
 checks its own relations, even with same-named tables later in `search_path`. Every attempt scans
 all stored event types and checks the current main holder's marker before trying main. Under main,
 a fresh exclusive-gated transaction checks compatibility before create-only setup; it never migrates
-v1 or repairs incompatible tables. The checks retain relation locks through setup. This catches
+v1/v2 or repairs incompatible tables. The checks retain relation locks through setup. This catches
 ungated changes committed before the final check; arbitrary concurrent SQL outside the protocol
 after validation is outside the guarantee.
 
@@ -349,7 +376,8 @@ It tests two successive handoffs, routing failure controls, acknowledged-write d
 SIGKILL and cold replay. By default its restart uses the same binary: this is same-format restart
 evidence, not historical version rollback evidence. Set `METRONOME_TEST_ROLLBACK_BINARY` to an
 absolute path to a designated earlier compatible handoff-capable executable to exercise that
-version with the unchanged config and resulting v2 log; it is never downloaded by the test.
+version with the unchanged config and resulting v3 database (it must accept schema v3); it is never
+downloaded by the test.
 
 For an actual version rollback, retain the previous image digest and config, verify that both
 versions implement this marker/gate protocol and accept the stored schema and event types, then
@@ -361,7 +389,9 @@ stopped. Same-binary rehearsals do not replace staged version rollback and relea
 
 Use your database provider's backups and point-in-time restore, or PostgreSQL's `pg_dump` and `pg_restore`.
 Stop the instance and its writers before restoring and verify `/readyz` afterwards. The `metronome backup`
-command is for SQLite only.
+command is for SQLite only. Whole-database backups include stored board sessions; restoring a
+backup revives them until expiry or session-encryption-key rotation once durable sessions are enabled.
+Treat backups as session credentials as well as event data.
 
 ## Moving from SQLite
 
@@ -374,7 +404,9 @@ metronome serve --db-env METRONOME_DB
 ```
 
 Migration preserves the event sequence, timestamps and payloads and verifies the copied events and replayed
-state. Rerunning the command copies only missing events. Keep the original SQLite file as a backup.
+state. `migrate-store` copies only events, never `board_sessions`; users must sign in again on the
+destination when durable sessions are integrated. Rerunning the command copies only missing events.
+Keep the original SQLite file as a backup.
 Check `/readyz` and ensure `last_seq` equals the sequence reported by the migration before resuming the loops.
 
 ## Probes

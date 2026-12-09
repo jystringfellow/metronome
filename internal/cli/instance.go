@@ -41,7 +41,7 @@ func (a *app) applyInstance(ctx context.Context, cfg instance.Config) error {
 		known[ws.Name] = true
 	}
 	for _, ws := range cfg.Workstreams {
-		path := "/v1/workstreams/" + ws.Name
+		path := workstreamPath(ws.Name)
 		created, changed := false, false
 		if !known[ws.Name] {
 			err := a.client.Post(ctx, "/v1/workstreams", "", api.WorkstreamCreateRequest{Name: ws.Name, PartialLimits: ws.Limits}, nil)

@@ -38,7 +38,26 @@ func (c *Client) Post(ctx context.Context, path, requestID string, body, out any
 	return c.do(ctx, http.MethodPost, path, requestID, body, out)
 }
 
+func validateRequestPath(method, path string) error {
+	for _, segment := range strings.Split(path, "/") {
+		if strings.Contains(segment, "#") {
+			return fmt.Errorf("unescaped # in request path segment %q", segment)
+		}
+	}
+	if method != http.MethodGet {
+		if before, after, found := strings.Cut(path, "?"); found {
+			segment := before[strings.LastIndex(before, "/")+1:]
+			first, _, _ := strings.Cut(after, "/")
+			return fmt.Errorf("unescaped ? in request path segment %q", segment+"?"+first)
+		}
+	}
+	return nil
+}
+
 func (c *Client) do(ctx context.Context, method, path, requestID string, body, out any) error {
+	if err := validateRequestPath(method, path); err != nil {
+		return err
+	}
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)

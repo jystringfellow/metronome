@@ -15,12 +15,23 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+func escapePathSegment(value string) string {
+	switch value {
+	case ".":
+		return "%2E"
+	case "..":
+		return "%2E%2E"
+	default:
+		return url.PathEscape(value)
+	}
+}
+
 func workstreamPath(name string) string {
-	return "/v1/workstreams/" + url.PathEscape(name)
+	return "/v1/workstreams/" + escapePathSegment(name)
 }
 
 func dispatcherPath(ws, name string) string {
-	return workstreamPath(ws) + "/dispatchers/" + url.PathEscape(name)
+	return workstreamPath(ws) + "/dispatchers/" + escapePathSegment(name)
 }
 
 func (a *app) workstreamOwners(ctx context.Context, args []string) error {
@@ -184,6 +195,7 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 	})
 	dispatchPatch := func() flow.DispatcherPatch { return flow.DispatcherPatch{} }
 	if kind == "dispatcher" {
+		linkTemplate := loopFlag(fs, fs.String, "link-template")
 		runner := loopFlag(fs, fs.String, "runner")
 		stage := loopFlag(fs, fs.String, "stage")
 		assigned := loopFlag(fs, fs.Bool, "assigned")
@@ -198,7 +210,7 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		draft := loopFlag(fs, fs.Bool, "draft")
 		dispatchPatch = func() flow.DispatcherPatch {
 			return flow.DispatcherPatch{
-				Runner: runner(), Stage: stage(), Assigned: assigned(), Concurrency: concurrency(),
+				LinkTemplate: linkTemplate(), Runner: runner(), Stage: stage(), Assigned: assigned(), Concurrency: concurrency(),
 				Remote: remote(), Poll: poll(), Idle: idle(), MaxIdle: maxIdle(), MaxFailures: maxFailures(),
 				OpenPR: openPR(), PRBase: prBase(), Draft: draft(),
 			}
@@ -221,7 +233,7 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		patch.Params = &params
 	}
 	if action == "set" {
-		path += "/" + name
+		path += "/" + escapePathSegment(name)
 		if kind == "source" {
 			return a.post(ctx, path, patch.SourcePatch)
 		}

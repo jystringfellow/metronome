@@ -132,6 +132,7 @@ metronome next --runner laptop --json
     "review_trigger": "",
     "rework_by": "",
     "review_comments": [],
+    "runner_notes": [],
     "review_commands": [],
     "review_commands_omitted": 0,
     "review_comments_omitted": 0,
@@ -201,6 +202,45 @@ Text output shows the resume reason and, when applicable, rework, previous work 
 
 The brief is not the full context bundle. If `next` claims a slice but cannot read the brief, it fails and names the run.
 Drop that run rather than starting work with a partial brief.
+
+### GitHub identity for execution claims
+
+Use `--github-login pat` with `next`, `run` or `dispatch` when the run posts to GitHub
+as that account. `METRONOME_GITHUB_LOGIN` supplies the default; an explicit flag overrides it.
+An execution stage in a runner profile can set `"github_login": "pat"`, overriding the environment.
+MCP `next_work` uses only `METRONOME_GITHUB_LOGIN`; it has no per-call login input.
+The claim API accepts `github_login` only on `POST /v1/claims`.
+
+The tracker normalizes case and strips a terminal `[bot]`, then validates GitHub login syntax
+(up to 39 letters, digits and single internal hyphens). An invalid explicit login rejects the claim.
+An explicit login matching a slice approver, `ReworkBy`, `ChangesRequestedBy` or any recorded
+review-comment or review-command author rejects the claim, using the same normalization.
+Earlier self-comments in `runner_notes` do not block a runner from reclaiming with its own login.
+If no explicit login is supplied and the claim has no `AssignedBy`, a valid GitHub login in
+claim-time `run_as` (the workstream service identity) is the fallback. Assigned claims never
+infer a login from the assigner: without an explicit login, they record no GitHub identity.
+The tracker never falls back to the claim actor or removes an email domain: `pat@example.com`
+does not imply `pat`. Without either usable value, self-comment exclusion does not apply.
+This is caller-supplied metadata, not a verified link between tracker and GitHub identities.
+Choose the account the run actually uses. Identity is fixed by the original claim; retries,
+later assignment changes and submission cannot change it. Run tokens cannot claim work or
+set `github_login` on submit.
+
+A comment by that login is the runner's own note from the claim's timestamp (rounded down to
+whole seconds to match GitHub timestamps) through the run's close, inclusively. Submission
+extends the window until the next recorded PR head, even when that head has the same SHA.
+Drops, flags, expiry and other non-submit closes end the window immediately. Comments strictly
+after the end count normally, as do other reviewers' comments during the run. Self-comments
+never trigger rework, fix commands or unanswered-thread holds. Slice approvers are never
+excluded as self-comments, even if an earlier run window matches their login. Normal author/viewer replies
+can still answer a real reviewer's thread, and incomplete activity still holds review entry.
+
+Subsequent review rework briefs keep these comments separately in `history.runner_notes`
+(always an array, empty when there are none). Each note retains its own comment ID, author,
+time, link and thread location where applicable. Notes are bounded to 100 entries and 8 KiB
+per entry, sorted newest first with ID ties. They are quoted history, not actionable review
+feedback: they do not appear in `history.review_comments` and their IDs are not reply targets.
+Metronome's own replies and criteria notices, blank bodies and comments without IDs are excluded.
 
 ## Assigned work
 
@@ -827,7 +867,22 @@ the number of such carried commands (at most 100). Counts describe the claim-tim
 Deploy the server before the poller: older servers reject the new overflow fields. Like page one, overflow
 is in the rework event on `/v1/events`; its text is not in the board or `/v1/runs/{id}/history`.
 
-After pushing, tell Metronome what was addressed by writing an array to `$METRONOME_REPLIES_FILE` (or use
+### How a runner should reply
+
+Prefer the replies file to posting GitHub comments yourself. The poller posts the recorded outcome
+and resolves threads after it records the submitted head. Direct comments during your identity's
+self-comment window become runner notes; they do not report an outcome to Metronome.
+
+To signal **answered, no change needed**, report `addressed: true` with a nonblank `note`
+explaining why no code change is needed, then submit the existing branch. On an unchanged
+head the poller posts “Answered by run … (no code change):” and quotes that note.
+To signal **fixed**, push the fix and report `addressed: true`, with a note explaining the fix.
+On a changed head the poller posts the commit SHA and note. Use `addressed: false` with a
+nonblank `reason` for a limitation or decision still needed; the reason is preserved even
+when no commit was pushed. A note explains an addressed outcome; a reason explains an
+unaddressed outcome. A note on an explicitly false entry does not make it addressed.
+
+Tell Metronome what was addressed by writing an array to `$METRONOME_REPLIES_FILE` (or use
 `metronome submit RUN --branch BRANCH --replies FILE`):
 
 ```json
@@ -844,8 +899,11 @@ Notes and reasons are single lines of at most 500 bytes. Leave the array empty i
 The poller, not the runner, posts replies after
 recording the submitted head, resolves addressed review threads, and leaves other threads open with a reason.
 Unreported page-one entries receive a note that the run did not report on them; unreported page-two and live
-entries get no reply. If the submitted head is unchanged, the poller posts pending replies as unaddressed with the
-reason that the run pushed no new commit, and resolves no threads.
+entries get no reply. On an unchanged head, unreported entries, blank-note addressed entries and
+entries with blank or missing reasons are effectively unaddressed with `run pushed no new commit`.
+Only effectively addressed review threads are resolved. Conversation comments and review bodies
+receive a grouped PR comment and are marked handled, without a thread-resolution operation.
+Explicit unaddressed reasons leave review threads open.
 Deleted threads are recorded as unavailable without blocking replies to remaining comments.
 Missing, duplicate, or out-of-brief comment IDs leave the claim open and record no replies.
 Unknown-ID errors list the first 20 unknown IDs in submission order, with each rendered quoted token capped
@@ -1551,6 +1609,65 @@ reads return not found).
 
 Older binaries cannot replay pause or resume events; [rollback](operations.md#staging-and-rolling-back-runtime-loop-management)
 requires restoring a pre-upgrade backup.
+Even a template-only dispatcher update requires that backup: older binaries bump the dispatcher
+revision when replaying its dispatcher-set event and stop resuming recorded remote runs. Reverting
+the template does not remove the event; restore the pre-upgrade backup before starting the older
+binary, discarding subsequent writes.
+
+### Remote task links
+
+Workstream owners and instance operators can set or clear a stored dispatcher's template; non-owners
+and run tokens cannot add or set dispatcher definitions, including template-only changes.
+
+```sh
+metronome dispatcher add default build --command worker --runner builder --link-template 'https://runner.example.com/tasks/{task}?run={run}'
+metronome dispatcher set default build --link-template 'https://runner.example.com/tasks/{task}'
+metronome dispatcher set default build --link-template ''
+```
+
+Template-only changes emit an audited `workstream_dispatcher_set` while preserving both execution
+revision and scheduling config revision. They update live links without restarting active or stopped
+loops. During a pending update, a template-only patch updates the active and desired template without
+clearing the pending execution change or its claim fence; promotion preserves the latest template.
+Mixed scheduling and template edits follow scheduling rules; mixed execution and template edits keep
+the desired template in the pending specification.
+
+Dispatchers accept an optional `link_template`, for example
+`https://runner.example.com/tasks/{task}?run={run}`. It is allowed with or without remote mode;
+a link requires a recorded remote task. Templates support `{task}`, `{run}` and `{slice}` only
+in the path or query, never in the scheme, host or port. HTTPS is required except for loopback
+HTTP (localhost or a loopback IP). Userinfo, fragments (even a trailing `#`), raw whitespace,
+invalid UTF-8 (including raw bytes in instance files), control characters, malformed or unknown
+placeholders and unsafe static paths are refused.
+Static paths cannot contain traversal segments, encoded slashes or percent signs, double slashes,
+backslashes, question marks, hashes or semicolons.
+
+Stored non-empty templates are limited to 2048 bytes and screened before saving for run tokens,
+credential redaction, the configured identity checker and temporary run directory paths. Unsafe or
+oversized writes are refused as invalid input without exposing the value.
+
+Placeholder values use path escaping in the path and query percent-encoding in the query, including
+`&`, `=`, `+`, `/`, `?`, `#` and `%`, with spaces encoded as `%20`. Values cannot change the host
+or introduce query parameters. Missing tasks or templates omit the link; `{slice}` also omits it
+for item-scoped plan and release runs. Links containing run tokens, redacted secrets or temporary
+run directory paths are omitted, including credentials assembled during expansion. The private
+status command is never used in a link. The supervised dispatcher also declines resumable recording
+if task references or status arguments contain a `metronome-run-` path under the native temporary
+directory or `/tmp`, even when it differs from the current run directory. It continues polling
+without recording the task and hides unsafe task references in diagnostics.
+A link is also omitted if any expanded path segment decodes once to `.` or `..`, including encoded
+dots assembled with placeholder values.
+
+`GET /v1/board` returns output-only `remote_url` on open runs in `runs`, `plan_runs` and
+`release_runs`. Ordinary `GET /v1/runs/{id}` responses and remote task event schemas are unchanged.
+Anyone allowed to read the board, including anonymous readers when `anonymous_reads` is enabled,
+can see the destination link. The destination must enforce its own access control; templates and
+task references must contain no credentials.
+
+Template-only stored dispatcher updates emit `workstream_dispatcher_set` for audit while keeping
+the execution Revision across replay. They do not release recorded runs or restart active or stopped
+dispatchers, and board links change immediately. Execution field changes follow the local restart or
+remote pending-drain rules above. File template edits take effect on service restart.
 
 ### Runner profiles
 
@@ -1775,7 +1892,9 @@ For each status call, exit zero and write one line:
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
 | Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |
 | Service resumes a recorded run | Renew with a resume note and poll without submitting again. | As for the eventual status |
-| Stored dispatcher is replaced or removed | Release its recorded runs with a note; the remote task is not cancelled. An unchanged set does not release them. | — |
+| Stored remote dispatcher execution fields change | Keep attributed runs open and fence new claims until they close; then promote the pending definition. Unconfirmed nonterminal closures raise durable verify holds. | — |
+| Stored dispatcher is removed | Release recorded runs with a note; the remote task is not cancelled. | — |
+| Stored dispatcher scheduling or template changes | Scheduling edits tune in place and can restart stopped loops after drain. Template-only and unchanged sets keep runs and do not restart active or stopped loops. | — |
 
 Each status call has one minute to finish, then gets SIGTERM and five seconds before a forced kill.
 Before dropping on platform failure, cancellation, interruption or repeated status errors, the wrapper

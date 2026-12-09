@@ -116,6 +116,7 @@ func TestClaimReviewScopeAndLiveRepliesReplay(t *testing.T) {
 	}
 	copy, _ := history.ReviewScope()
 	copy.Settings.TrustedBots[0], copy.Stored[0] = "changed", "changed"
+	copy.RunWindows[0].Login = "changed"
 	copy, _ = history.ReviewScope()
 	if !reflect.DeepEqual(copy, scope) {
 		t.Fatal("scope accessor mutated claim history")
@@ -188,7 +189,7 @@ func TestLegacyLiveClaimSettingsReplay(t *testing.T) {
 	h.ok(h.eng.ReviewReworkWith(ctx(), "github", "", sl.ID, head, "comments", "rev", first, flow.ReviewOverflow{Omitted: 1}))
 	settings := flow.DefaultReviewSettings()
 	settings.TrustedBots = bots
-	want := flow.ReviewScope{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: head, SliceID: sl.ID, FirstSeenAt: sl.PR.FirstSeenAt, Cutoff: cutoff, Approvers: sl.Approvers, Handled: []string{"handled"}, Replies: []string{"posted-reply"}, Owned: []string{"A", "A"}, Stored: []string{"stored"}, Settings: settings, Live: true}
+	want := flow.ReviewScope{RunWindows: append(h.slice(sl.ID).RunWindows, flow.RunWindow{RunID: "R99", Start: cutoff}), Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: head, SliceID: sl.ID, FirstSeenAt: sl.PR.FirstSeenAt, Cutoff: cutoff, Approvers: sl.Approvers, Handled: []string{"handled"}, Replies: []string{"posted-reply"}, Owned: []string{"A", "A"}, Stored: []string{"stored"}, Settings: settings, Live: true}
 	legacy := flow.Event{ID: "legacy-live/0", Type: flow.EvSliceClaimed, Actor: "example", At: cutoff, Data: json.RawMessage(`{"run_id":"R99","slice_id":"I1.1","runner_id":"example","lease_until":"2026-11-27T00:00:00Z","takes_execute":true,"takes_review":false}`)}
 	if _, err := h.store.Append(ctx(), []flow.Event{legacy}); err != nil {
 		t.Fatal(err)
@@ -368,7 +369,7 @@ func TestLegacyReworkEventsKeepHistoryJSON(t *testing.T) {
 			}
 			h.eng = h.reload()
 			claim := h.claim("example")
-			want := fmt.Sprintf(`{"handoff":null,"review_trigger":%q,"rework_by":"rev","review_comments":[{"kind":"thread","id":"T1","author":"","path":"","line":0,"outdated":false,"url":"","created_at":"0001-01-01T00:00:00Z","text":"Legacy note"}],"reason":%q,"rework":true,"rework_reason":%q,"failed_head":"","changes_requested_by":%q,"previous_run":"R1","branch":"metronome/I1.1","pr":{"repo":"acme/app","number":10,"head_sha":"sha-I1.1"},"asks":[],"review_commands":[],"review_commands_omitted":0,"review_comments_omitted":0}`+"\n", test.trigger, test.reason, test.reason, test.requester)
+			want := fmt.Sprintf(`{"runner_notes":[],"handoff":null,"review_trigger":%q,"rework_by":"rev","review_comments":[{"kind":"thread","id":"T1","author":"","path":"","line":0,"outdated":false,"url":"","created_at":"0001-01-01T00:00:00Z","text":"Legacy note"}],"reason":%q,"rework":true,"rework_reason":%q,"failed_head":"","changes_requested_by":%q,"previous_run":"R1","branch":"metronome/I1.1","pr":{"repo":"acme/app","number":10,"head_sha":"sha-I1.1"},"asks":[],"review_commands":[],"review_commands_omitted":0,"review_comments_omitted":0}`+"\n", test.trigger, test.reason, test.reason, test.requester)
 			var before *flow.State
 			h.eng.View(func(state *flow.State) { before = state })
 			for _, engine := range []*flow.Engine{h.eng, h.reload()} {
