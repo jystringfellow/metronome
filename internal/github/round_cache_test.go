@@ -363,6 +363,7 @@ func TestMergeEffectsPreflight(t *testing.T) {
 					merges.after = func() { current.PR.HeadSHA = "new" }
 				}
 				poller.Merges, poller.Now = merges, func() time.Time { return now }
+				poller.Reviews = &cacheReviews{activity: Activity{Viewer: "viewer", HeadSHA: snap.HeadSHA}}
 				poller.mergeEffects(t.Context(), sl, snap, flow.DefaultMergeSettings(), res)
 				wantPosts, wantEffects := 1, 0
 				if change == "head before intent" || change == "status before intent" {

@@ -293,6 +293,7 @@ type app struct {
 	now                func() time.Time
 	wait               func(context.Context, time.Duration) error
 	envSecrets         []string
+	dispatchSecrets    *dispatchSecrets
 	startup            *serveStartup
 	secretHandoff      func(secretenv.Snapshot) error
 	received           *secretenv.Snapshot
@@ -1524,7 +1525,7 @@ func (a *app) plan(ctx context.Context, args []string) error {
 			if approverSet {
 				return usagef("--run cannot be combined with --approver")
 			}
-			plan, err := readPlan(*file)
+			plan, err := readPlan(*file, a.unsafeArtifact)
 			if err != nil {
 				return err
 			}
@@ -1837,6 +1838,8 @@ func describeHistory(h briefHistory, reason string) string {
 		return "checks failed after approval on " + h.FailedHead + "; the approval was withdrawn: fix the failure and push"
 	case flow.ResumeReviewCommand:
 		return "review command from " + h.ReworkBy
+	case flow.ResumeReviewTriage:
+		return "review comments need a reasoned reply or a fix"
 	case flow.ResumeReviewComments:
 		return "new review comments after a quiet period"
 	case flow.ResumeChangesRequested:
@@ -1990,7 +1993,7 @@ func (a *app) submit(ctx context.Context, args []string) error {
 		return err
 	}
 	ctx = useRunToken(ctx)
-	replies, err := readReplies(*repliesPath)
+	replies, err := readReplies(*repliesPath, a.unsafeArtifact)
 	if err == nil {
 		if err := flow.ValidateReplyShape(replies); err != nil {
 			return err

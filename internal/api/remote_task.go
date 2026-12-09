@@ -16,7 +16,7 @@ func remoteTaskForbidden() error {
 
 func remoteTaskRoute(r *http.Request) bool {
 	parts := strings.Split(r.URL.Path, "/")
-	return (r.Method == http.MethodPost && len(parts) == 5 && parts[1] == "v1" && parts[2] == "runs" && parts[4] == "remote-task") ||
+	return (r.Method == http.MethodPost && len(parts) == 5 && parts[1] == "v1" && parts[2] == "runs" && (parts[4] == "remote-task" || parts[4] == "dispatch-tokens")) ||
 		((r.Method == http.MethodGet || r.Method == http.MethodHead) && len(parts) == 7 && parts[1] == "v1" && parts[2] == "workstreams" && parts[4] == "dispatchers" && parts[6] == "recoverable-runs")
 }
 
@@ -32,6 +32,13 @@ func localOnly(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *server) registerRemoteTaskRoutes(mux *routeMux) {
+	type fingerprintRequest struct {
+		Fingerprints []flow.DispatchTokenFingerprint `json:"fingerprints"`
+	}
+	mux.HandleFunc("POST /v1/runs/{id}/dispatch-tokens", localOnly(command(func(r *http.Request, c call, req fingerprintRequest) (flow.Result, error) {
+		return s.eng.RecordDispatchTokens(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Fingerprints)
+	})))
+
 	type recordRequest struct {
 		Task   string   `json:"task"`
 		Status []string `json:"status"`
@@ -62,7 +69,7 @@ func (s *server) registerRemoteTaskRoutes(mux *routeMux) {
 func redactRemoteEvents(events []flow.Event) []flow.Event {
 	cloned := false
 	for index, event := range events {
-		if event.Type != flow.EvRemoteTaskRecorded {
+		if event.Type != flow.EvRemoteTaskRecorded && event.Type != flow.EvDispatchTokensRecorded {
 			continue
 		}
 		if !cloned {

@@ -570,7 +570,7 @@ func (cfg Config) Check(data []byte, issues *validation.Issues) {
 		}
 	}
 	if !issues.All {
-		cfg.CheckLoopPolicy(nil, AppInactive, issues)
+		cfg.CheckLoopPolicy(nil, AppUnavailable, issues)
 		if issues.Stopped() {
 			return
 		}

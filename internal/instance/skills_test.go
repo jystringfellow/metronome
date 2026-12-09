@@ -88,7 +88,7 @@ func TestSkillCredentialNames(t *testing.T) {
 	if got := TokenEnvNames(data); !slices.Equal(got, []string{"EXAMPLE_OTHER", "EXAMPLE_SOURCE"}) {
 		t.Fatal(got)
 	}
-	for _, name := range []string{"METRONOME_SKILL_DIR", "METRONOME_SKILL_REF", "METRONOME_SKILL_ARCHIVE", "METRONOME_SKILL_QUERY"} {
+	for _, name := range []string{"METRONOME_SKILL_DIR", "METRONOME_SKILL_REF", "METRONOME_SKILL_ARCHIVE", "METRONOME_SKILL_QUERY", "METRONOME_GITHUB_TOKEN", "METRONOME_GITHUB_TOKEN_ACME"} {
 		if ValidDBEnv(name) || ValidDBEnv(strings.ToLower(name)) {
 			t.Fatal(name)
 		}

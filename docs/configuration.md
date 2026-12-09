@@ -9,7 +9,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 
 Database environment names cannot use reserved process/runtime variables. In particular,
 `METRONOME_PUBLISH_ROUND`, `METRONOME_PUBLISHER_ADOPTED_AWAY`, `METRONOME_PUBLISHER_CONFIG` and
-`METRONOME_BOARD_URL` are reserved, including case variants. Custom names such as `METRONOME_DB` remain valid.
+`METRONOME_BOARD_URL` are reserved, as are `METRONOME_GITHUB_TOKEN` and names starting with
+`METRONOME_GITHUB_TOKEN_`, including case variants. Custom names such as `METRONOME_DB` remain valid.
 
 For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--drain-delay 3s`.
 Durations must be nonnegative; standby is not supported with SQLite. During `taking_over`, the
@@ -441,7 +442,7 @@ for chart checks and image upgrades.
   and `/v1/board`, so when `anonymous_reads` is enabled, group names and memberships are visible to
   unauthenticated readers alongside workstream names.
 - `review`: optional partial settings for reviews and rework. `changes_requested` defaults to true, `fix_command`
-  to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables; whole seconds up to seven
+  to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables automatic triage; whole seconds up to seven
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
   private/internal repositories and writers on public repositories. `trusted_bots` is an array of logins,
   empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
@@ -456,12 +457,12 @@ for chart checks and image upgrades.
   replies under the review admission rules. The setting applies in both delivery modes and never holds
   terminal notices. Set it with `workstream set NAME --ready-requires VALUE` or restore inheritance with
   `workstream set NAME --inherit review.ready_requires`.
-  `hold_ask_after` is a string duration (`"30m"` by default; whole seconds up to seven days) before a
-  complete unanswered-thread hold may open a `reply` ask to the item owner. A per-workstream `"0"`
+  `hold_ask_after` is the legacy delayed reply-ask duration (`"30m"` by default; whole seconds up to
+  seven days). Held-thread triage below supersedes that poller path. A per-workstream `"0"`
   explicitly disables it even when `workstream_defaults` enables it. Use `workstream set NAME
   --hold-ask-after 0` to disable it or `workstream set NAME --inherit review.hold_ask_after` to restore
   inheritance. Disabling closes any open reply asks; it does not change review admission or open asks
-  for fallback approvers. See [review comments](runners.md#review-comments).
+  for triage or fallback approvers. See [review comments](runners.md#review-comments).
   `fallback_approvers` lists Metronome identities for review-ready notices on items with no owner. It
   defaults to empty, preserves case and suffixes, rejects surrounding whitespace, and sorts and deduplicates
   exact identities. Each fallback approver gets a separate ask when an ownerless item's PR is ready for human review.
@@ -473,6 +474,30 @@ for chart checks and image upgrades.
   no controls except newline, no Unicode format characters, and no HTML comment delimiters (`<!--`, `-->`).
   Lines starting with three backticks or three tildes after up to three spaces are also refused to keep
   the reply marker hidden.
+  The quiet period also governs held `pr_open` and post-approval triage. Existing `quiet_period: 0`
+  workstreams now receive one durable owner `decide` ask for eligible feedback. Routing falls back from
+  item owner to `fallback_approvers`, workstream owners, instance operators and finally poller actor
+  (with a warning note). This supersedes `hold_ask_after` reply asks for the same episode. Inline-thread
+  asks require a GitHub reply/resolution or fix command; conversation/review-only asks can be answered
+  in Metronome or Slack, recording their IDs handled and clearing the tracked ask. Complete observations refresh thread membership and
+  comment IDs on the same ask, so a conversation-only remainder can be answered once threads clear.
+  Cleared blockers or changed PR/head/status auto-close asks without marking comment IDs handled.
+  Triage briefs use `review_trigger: triage` and `rework_reason: review_triage`: a reasoned reply or a fix
+  is sufficient. Standing approval and Release capacity survive clean unchanged-head reply-only work;
+  pushes, failed checks, parking or unaddressed replies withdraw approval. Routine `APPROVED` review
+  bodies without the fix command do not trigger triage. Pending feedback blocks `update_behind: approved`
+  and merge readiness during the quiet period and owner-ask/rework episode. Automatic merge repeats
+  this guard when verifying approvals, before the initial hold and before and after recording an attempt,
+  including feedback on sibling slices. Complete current-head
+  comment and thread pages can establish definite trusted feedback and close stale merge asks even
+  when reviews alone are incomplete; partial evidence cannot start triage or restore readiness.
+  Incomplete evidence fails closed. The feedback boundary survives head updates and standing restores
+  so earlier and in-flight
+  comments are retained; other rework boundaries reset it. Unanswered inline threads remain eligible
+  even when they predate approval or an earlier rework. New change requests or uncarried commands
+  withdraw standing approval and proceed into normal review/rework. Standing restoration also requires
+  a satisfied GitHub review decision: `REVIEW_REQUIRED` withdraws approval, unknown or inconsistent
+  evidence holds admission, and an empty decision remains compatible with PRs without review requirements.
   Omitted fields leave existing settings unmanaged. See [review comments](runners.md#review-comments).
 - `merge`: optional partial settings for PR merge readiness. `on_conflict` is `rework` (default) or `ignore`;
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`
@@ -647,9 +672,9 @@ Supply credentials such as `GH_TOKEN` through the environment of `serve` using t
 Alternatively configure a [GitHub App](github-app.md): intake, manager and publish commands receive refreshed installation
 tokens through `GH_TOKEN`. `github_permissions` is not a dispatch, notify or connector setting. GitHub
 connectors use read-only tokens for intake and full tokens for their built-in publisher. Dispatch runner
-commands do not receive App private key settings or minted App tokens;
-the host uses the installation for `open_pr`.
-Never put secret values in the file or command arguments. There is no `env` or token field.
+commands do not receive App private key settings. They receive scoped tokens only with
+`github_token` (see [Dispatch GitHub tokens](#dispatch-github-tokens)); the host uses the installation for `open_pr`.
+Never put secret values in the file or command arguments. There is no general `env` or secret-value field.
 Commands inherit the service environment **minus captured startup values** and get their
 [intake and publish](intake.md) or [manager](manager.md) variables. They no longer incidentally receive the
 `--db-env` value or HTTP bearers. If a custom command relied on those values, configure a separate,
@@ -1127,3 +1152,46 @@ entries. `workstream show NAME` can inspect one regardless of archive state. JSO
 `archived`/`archived_at`; text lists mark archived entries. Archive and unarchive use empty-object POSTs
 to `/v1/workstreams/{name}/archive` and `/unarchive`, require an operator (403 otherwise), and accept
 Idempotency-Key. Fresh repeats conflict; matching retries retain original dropped IDs.
+
+## Dispatch GitHub tokens
+
+With a configured GitHub App, registered dispatch commands and file-declared dispatchers may
+request scoped, read-only tokens:
+
+```json
+{
+  "commands": [{
+    "name": "release-reader",
+    "kind": "dispatch",
+    "command": ["./release-reader"],
+    "github_token": {"permissions": {"actions": "read", "contents": "read"}}
+  }],
+  "workstreams": [{
+    "name": "example",
+    "dispatch": [{
+      "name": "build",
+      "runner": "example",
+      "command": ["./build-reader"],
+      "github_token": {"permissions": {"checks": "read"}}
+    }]
+  }]
+}
+```
+
+`permissions` must be a nonempty subset of `actions`, `contents`, `checks`, `deployments`,
+`statuses` and `metadata`, with every value exactly `read`. Unknown fields, duplicate permission
+keys and all other permission levels are rejected. `github_token` is forbidden on intake
+commands and runner profile stages. `config check` and `serve` reject it without an App, after
+local App loading; configuration checks do not mint tokens or contact GitHub.
+
+The declaration supplies fresh tokens per invocation, including remote submit and every status
+poll, only for the run's repositories. It removes ambient `GH_TOKEN`, `GITHUB_TOKEN` and their
+enterprise variants. Commands without a declaration retain ambient-token behavior. See
+[runner variables and failures](runners.md#dispatch-github-tokens) and
+[App scope enforcement](github-app.md#scoped-dispatch-tokens).
+
+Opting into dispatch tokens also commits private token fingerprints for restart-safe output and
+artifact protection. Fingerprint storage failures use the token-error path. Back up before enabling
+the feature and upgrade readers before the service: `dispatch_tokens_recorded` is a forward-only
+event. Drain older opted-in remote tasks; unprotected historical runs cannot be resumed. Rollback
+to an older binary requires the pre-upgrade backup. See [scope and recovery enforcement](github-app.md#scoped-dispatch-tokens).
