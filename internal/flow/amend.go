@@ -199,7 +199,7 @@ func (s *State) amendBaseline(it *Item) []BaselineSlice {
 	baseline := make([]BaselineSlice, 0, len(it.Slices))
 	for index, id := range it.Slices {
 		slice := s.Slices[id]
-		spec := SliceSpec{Title: slice.Title, Repo: slice.Repo, Notes: slice.Notes, Criteria: slices.Clone(slice.Criteria), Approvers: slices.Clone(slice.Approvers), AfterItems: slices.Clone(slice.AfterItems)}
+		spec := SliceSpec{Title: slice.Title, Repo: slice.Repo, Notes: slice.Notes, Criteria: slices.Clone(slice.Criteria), Approvers: slices.Clone(slice.Approvers), AfterItems: slices.Clone(slice.AfterItems), SourceRef: slice.SourceRef, PRs: slices.Clone(slice.SourcePRs)}
 		for _, after := range slice.After {
 			spec.After = append(spec.After, positions[after])
 		}
@@ -248,11 +248,17 @@ func (d *decider) validateAmend(it *Item, patch []SliceSpec) error {
 			return fail(CodeInvalid, "item %s names PRs and dependencies", it.Ref)
 		}
 		if position == 0 {
+			if spec.SourceRef != "" || len(spec.PRs) > 0 {
+				return fail(CodeInvalid, "an appended amend slice cannot name source_ref or prs; they come only from the source item's child work items")
+			}
 			full = append(full, spec)
 			continue
 		}
 		if seen[position] || !slices.Contains(it.Amend.Affected, position) {
 			return fail(CodeInvalid, "amend replacement %d is repeated or not affected", position)
+		}
+		if replaced := d.s.Slices[it.Slices[position-1]]; (spec.SourceRef != "" && spec.SourceRef != replaced.SourceRef) || (len(spec.PRs) > 0 && !slices.Equal(spec.PRs, replaced.SourcePRs)) {
+			return fail(CodeInvalid, "amend replacement %d cannot change source_ref or prs; the slice stays bound to its source child work item", position)
 		}
 		seen[position] = true
 		slice := d.s.Slices[it.Slices[position-1]]

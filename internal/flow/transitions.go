@@ -40,8 +40,10 @@ type Transition struct {
 	SliceAfterSeq   map[string]int64 `json:"slice_after_seq,omitempty"`
 	SliceCutover    int64            `json:"slice_cutover,omitempty"`
 	Superseded      bool             `json:"superseded,omitempty"`
-	takeoverSeq     int64
-	releaseClaim    bool
+	// SliceSourceRef names the source child work item an imported slice was read from.
+	SliceSourceRef string `json:"slice_source_ref,omitempty"`
+	takeoverSeq    int64
+	releaseClaim   bool
 }
 
 type TransitionPR struct {
@@ -276,6 +278,9 @@ func (s *State) sliceLifecycleTransition(t Transition, sl *Slice, kind string) T
 	t.Transition, t.SliceID = kind, sl.ID
 	t.PlanGen, t.SliceCreatedSeq = sl.planGen, sl.createdSeq
 	t.SliceTitle, t.SliceAfter = sl.Title, slices.Clone(sl.After)
+	if kind == TransitionSliceCreated {
+		t.SliceSourceRef = sl.SourceRef
+	}
 	if len(sl.After) > 0 {
 		t.SliceAfterSeq = make(map[string]int64, len(sl.After))
 		for _, id := range sl.After {

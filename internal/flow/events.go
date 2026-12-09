@@ -199,6 +199,8 @@ type itemUpdated struct {
 	Labels      []string  `json:"labels,omitempty"`
 	Started     string    `json:"started,omitempty"`
 	Takeover    *Takeover `json:"takeover,omitempty"`
+	// ImportedSlices replaces a Ready item's imported plan; nil leaves the planned slices unchanged.
+	ImportedSlices *[]SliceSpec `json:"imported_slices,omitempty"`
 }
 
 type itemShelved struct {
@@ -212,6 +214,7 @@ const (
 	proposalHand     = "hand"
 	proposalBacklog  = "backlog"
 	proposalClaimant = "claimant"
+	proposalImported = "imported"
 )
 
 type planProposed struct {
@@ -748,6 +751,9 @@ func (s *State) apply(e Event) error {
 		it.PRsComplete = p.PRsComplete
 		it.After = slices.Clone(p.After)
 		it.Started = p.Started
+		if p.ImportedSlices != nil {
+			it.PlannedSlices = slices.Clone(*p.ImportedSlices)
+		}
 		if e.Type == EvItemRestored || it.Takeover == nil {
 			it.Takeover = p.Takeover
 			it.takeoverSeq = 0
@@ -811,6 +817,9 @@ func (s *State) apply(e Event) error {
 		}
 		it.Proposal, it.Approver = p.Slices, p.Approver
 		it.ProposalDecisions = p.Decisions
+		if p.Source == proposalImported {
+			it.importOffered = slices.Clone(p.Slices)
+		}
 		it.ProposalRevision = e.Seq
 		it.ApprovedRevision = 0
 		it.ApprovalOverrides = nil
@@ -877,7 +886,8 @@ func (s *State) apply(e Event) error {
 			}
 			s.Slices[id] = &Slice{
 				planGen: it.planGen, createdSeq: e.Seq,
-				Notes:      spec.Notes,
+				Notes:     spec.Notes,
+				SourceRef: spec.SourceRef, SourcePRs: slices.Clone(spec.PRs),
 				Workstream: it.Workstream,
 				ID:         id, ItemID: it.ID, Seq: i + 1, Title: spec.Title, Repo: spec.Repo,
 				Criteria: spec.Criteria, Approvers: spec.Approvers, Status: SliceQueued,

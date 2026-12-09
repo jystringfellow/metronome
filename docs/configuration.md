@@ -909,6 +909,9 @@ metronome source add example board --command boards --param project=acme --param
 
 - The value must exactly match (case-sensitively) an entry of the profile's `slice_types`; otherwise the
   source is rejected.
+- Metronome appends `--slice-type=<type>` to the `ado items` intake command, which then reads each item's
+  open children of that type as its pre-planned slices (see
+  [child work items](intake.md#child-work-items-as-pre-planned-slices)).
 - Metronome appends `--slice-type=<type>` and `--server-cutover` to the paired `ado publish` command and
   requests slice lifecycle batches. Mirroring starts at the source event that set the type
   (`slice_mirror_since`), so slices created before it keep routing to the parent.

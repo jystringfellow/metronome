@@ -39,6 +39,7 @@ type sliceWork struct {
 	Predecessors []int    `json:"predecessors,omitempty"`
 	After        []string `json:"after,omitempty"`
 	SyncLinks    bool     `json:"sync_links,omitempty"`
+	Source       int      `json:"source,omitempty"`
 }
 
 func (w sliceWork) key() string { return w.Ref + "/" + w.SliceID + "/g" + strconv.Itoa(w.Gen) }

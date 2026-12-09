@@ -602,6 +602,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		intake = optionalFlag(intake, "wiql", c.WIQL[wiql])
 		intake = optionalFlag(intake, "ready-states", params["ready_states"])
 		intake = optionalFlag(intake, "take-assigned", params["take_assigned"])
+		intake = optionalFlag(intake, "slice-type", sliceType)
 		resolved.Publish = append([]string{"ado", "publish"}, args...)
 		resolved.Publish = append(resolved.Publish, "--assignee="+c.Assignee, "--process="+c.Process)
 		resolved.Publish = optionalFlag(resolved.Publish, "take-assigned", params["take_assigned"])

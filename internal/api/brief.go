@@ -283,7 +283,7 @@ func PlanningContext(c flow.PlanClaim, items []flow.Item, workSlices []flow.Slic
 	for _, it := range items {
 		if it.ID == c.ItemID {
 			p.Item = PlanningItem{BriefItem: makeBriefItem(it), PredictedTier: it.PredictedTier, TierDefaulted: it.TierDefaulted, Dependencies: briefDependencies(it.Dependencies)}
-			if it.Started != "" || it.EarlierWork {
+			if it.Started != "" || it.EarlierWork || flow.ImportedSlices(it.PlannedSlices) {
 				p.Item.Slices = slices.Clone(it.PlannedSlices)
 			}
 			if it.EarlierWork {

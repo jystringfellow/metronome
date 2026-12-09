@@ -69,7 +69,7 @@ func (o PublishOptions) predecessors(r flow.Transition) []string {
 	return after
 }
 func workFor(r flow.Transition) sliceWork {
-	return sliceWork{Ref: r.Ref, ItemID: r.ItemID, SliceID: r.SliceID, Gen: r.PlanGen, Created: r.SliceCreatedSeq, Adopted: r.AdoptedSeq}
+	return sliceWork{Ref: r.Ref, ItemID: r.ItemID, SliceID: r.SliceID, Gen: r.PlanGen, Created: r.SliceCreatedSeq, Adopted: r.AdoptedSeq, Source: workItemID(r.SliceSourceRef)}
 }
 
 func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishState, input io.Reader, out, notes io.Writer) error {
@@ -643,6 +643,9 @@ func (p *slicePublisher) apply(w sliceWork) error {
 			return p.retire(w, child)
 		}
 		return p.updateItem(w, child)
+	}
+	if w.Source > 0 && !w.Retire && !w.Finalize && !w.LookupOnly {
+		return p.bindSource(w)
 	}
 	if w.LookupOnly && !w.Attempted {
 		delete(p.state.Pending, key)

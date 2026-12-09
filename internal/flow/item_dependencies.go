@@ -149,6 +149,7 @@ func (s *State) ItemView(id string) Item {
 	it.Dependencies = s.ItemDependenciesOf(id)
 	it.ReleaseWait = s.releaseWait(&it)
 	it.EarlierWork = it.hasEarlierWork()
+	it.ImportPending = it.pendingImport()
 	return it
 }
 func (s *State) SliceView(id string) Slice {
