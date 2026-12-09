@@ -34,7 +34,6 @@ const (
 	AccessDeclineCooldown   = 24 * time.Hour
 )
 
-// AccessRequest is a person's ask for collaborator access, addressed to the workstream's owners.
 type AccessRequest struct {
 	ID          string     `json:"id"`
 	Workstream  string     `json:"workstream"`
@@ -136,13 +135,10 @@ func canManageWorkstream(cfg Config, ws *Workstream, actor string) bool {
 	return actor != "" && (cfg.isOperator(actor) || (ws != nil && slices.Contains(ws.Owners, actor)))
 }
 
-// CanDecideAccess reports whether actor may approve or decline access requests on the workstream.
 func (s *State) CanDecideAccess(cfg Config, workstream, actor string) bool {
 	return canManageWorkstream(cfg, s.Workstreams[workstream], actor)
 }
 
-// AccessRequestsFor lists every request on the workstream for its owners and operators, and only
-// the viewer's own requests for anyone else.
 func (s *State) AccessRequestsFor(cfg Config, workstream, viewer string) []AccessRequest {
 	decide := s.CanDecideAccess(cfg, workstream, viewer)
 	return s.sortedAccessRequests(func(request *AccessRequest) bool {
@@ -150,7 +146,6 @@ func (s *State) AccessRequestsFor(cfg Config, workstream, viewer string) []Acces
 	})
 }
 
-// AccessSummary returns everyone with a recorded request on the workstream and how many are pending.
 func (s *State) AccessSummary(workstream string) ([]string, int) {
 	requesters, pending := []string{}, 0
 	for _, request := range s.accessRequests {
@@ -175,7 +170,6 @@ func (s *State) AccessRequest(id string) *AccessRequest {
 	return &copy
 }
 
-// CanSeeAccessText reports whether viewer may read the free text recorded on an access event.
 func (s *State) CanSeeAccessText(cfg Config, id, viewer string) bool {
 	request := s.accessRequests[id]
 	return request != nil && viewer != "" && (request.Requester == viewer || s.CanDecideAccess(cfg, request.Workstream, viewer))
@@ -219,7 +213,6 @@ func (e *Engine) accessCommand(ctx context.Context, actor, requestID, workstream
 	})
 }
 
-// RequestAccess files a collaborator-access request for actor, who must hold no role on the workstream.
 func (e *Engine) RequestAccess(ctx context.Context, actor, requestID, workstream, message string) (Result, error) {
 	if err := refuseRunToken(ctx, "request workstream access"); err != nil {
 		return Result{}, err
@@ -348,7 +341,6 @@ func (e *Engine) decideAccess(ctx context.Context, actor, requestID, workstream,
 	})
 }
 
-// WithdrawAccess lets the requester close their own pending request.
 func (e *Engine) WithdrawAccess(ctx context.Context, actor, requestID, workstream, accessID string) (Result, error) {
 	if err := refuseRunToken(ctx, "withdraw an access request"); err != nil {
 		return Result{}, err

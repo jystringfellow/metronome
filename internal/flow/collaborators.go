@@ -66,7 +66,6 @@ func (e *Engine) checkCollaboratorChange(collaborator, kind string) error {
 	return nil
 }
 
-// emitCollaboratorChange reports false when the workstream already matches the change.
 func (e *Engine) emitCollaboratorChange(d *decider, ws *Workstream, collaborator, kind string) bool {
 	if (kind == EvCollaboratorAdded) == slices.Contains(ws.Collaborators, collaborator) {
 		return false
