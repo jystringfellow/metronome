@@ -19,9 +19,8 @@ const mirrorIssueCap = 20
 const mirrorUnresolvedRounds = 20
 
 type sliceWork struct {
-	Failures    int    `json:"failures,omitempty"`
-	FailedRound string `json:"failed_round,omitempty"`
-	// Since is the Unix time of an uncertain POST, or of a never-POSTed create's first charged failure.
+	Failures     int      `json:"failures,omitempty"`
+	FailedRound  string   `json:"failed_round,omitempty"`
 	Since        int64    `json:"since,omitempty"`
 	Ref          string   `json:"ref"`
 	ItemID       string   `json:"item"`
@@ -280,7 +279,6 @@ func holdCode(code string) bool {
 	return code == "create_auth_required" || code == "create_forbidden" || code == "create_rate_limited"
 }
 
-// preHTTPIssue keeps one issue per pre-HTTP failure kind, not one per slice.
 func (s *publishState) preHTTPIssue(code string, notes io.Writer) {
 	if s.MetronomeHealth == nil {
 		s.MetronomeHealth = &mirrorHealth{}

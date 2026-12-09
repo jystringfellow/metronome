@@ -136,14 +136,12 @@ func classifyAZStatus(data []byte) int {
 	return status
 }
 
-// Pre-HTTP failure kinds: ADO never answered the request, so none of them says anything about the work.
 const (
 	azLoginRequired = "az_login_required"
 	azNetwork       = "az_network"
 	azUnavailable   = "az_unavailable"
 )
 
-// Patterns come from stderr captured from real az 2.94.1 / azure-devops 1.0.12 failures in testdata/az_stderr.
 var azLoginFailure = regexp.MustCompile(`(?i)you need to run the login command|please run '?az login|\bTF400813:|subscription of '[^']*' doesn't exist`)
 var azNetworkFailure = regexp.MustCompile(`(?i)NameResolutionError|Failed to establish a new connection|Network is unreachable|Connection refused|Connection aborted|Connection reset by peer|Max retries exceeded with url`)
 
@@ -164,8 +162,7 @@ type azExitError struct {
 	message    string
 	ExitCode   int
 	StatusCode int
-	// Kind is a pre-HTTP failure kind and is set only when StatusCode is zero.
-	Kind string
+	Kind       string
 }
 
 func newAZExit(exitCode, statusCode int) *azExitError {

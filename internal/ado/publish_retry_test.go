@@ -130,7 +130,6 @@ func TestMirrorDefiniteRejectionsNeverQueue(t *testing.T) {
 
 func TestMirrorPerTypeRetryLimits(t *testing.T) {
 	policy := RetryPolicy{Create: 3, Update: 4, Retire: 5, Lookup: 6}
-	// Uncertain POSTs give up one round later: the POST itself charges no lookup failure.
 	exhaustAt := map[string]int{"opaque create": 4, "absent marker": 4, "preflight": 3, "create lookup": 3, "lookup": 6, "read": 4, "update": 4, "retire": 5}
 	for _, mode := range []string{"opaque create", "absent marker", "preflight", "create lookup", "lookup", "read", "update", "retire", "done", "dropped"} {
 		t.Run(mode, func(t *testing.T) {
@@ -210,7 +209,7 @@ func TestMirrorPerTypeRetryLimits(t *testing.T) {
 					t.Fatal("gave up before its limit", round, s)
 				}
 				if round >= exhaustAt[mode] && (len(s.Pending)+len(s.Ambiguous) != 0 || !exhausted || s.MetronomeHealth.HasPending) {
-					t.Fatal("did not give up at its limit", round, s)
+					t.Fatal("did not give up at its limit; an uncertain POST gives up one round later because the POST charges no lookup failure", round, s)
 				}
 				if exhausted && (mode == "read" || mode == "update") && s.Slices[key].ID != 101 {
 					t.Fatal("exhausted update dropped its binding", s.Slices)
@@ -657,9 +656,8 @@ func TestMirrorSuccessfulCreateResetsFailureAllowance(t *testing.T) {
 		}
 	}
 	s := mirrorState(t, o)
-	// The first round's claimed record changes the payload and restarts the count.
 	if s.Pending[workFor(r).key()].Failures != 4 {
-		t.Fatal(s.Pending)
+		t.Fatal("the first round's claimed record changes the payload and must restart the failure count", s.Pending)
 	}
 	unavailable = false
 	m.failChildPatch = true

@@ -323,16 +323,16 @@ func TestAZPreHTTPClassification(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			stderr, err := os.ReadFile(filepath.Join("testdata", "az_stderr_"+name+".txt"))
 			if err != nil || len(stderr) == 0 {
-				t.Fatal(err)
+				t.Fatal("missing stderr fixture captured from real az 2.94.1 / azure-devops 1.0.12", err)
 			}
 			if status, kind := classifyAZFailure(stderr); status != 0 || kind != want {
-				t.Fatal(status, kind)
+				t.Fatal("real az 2.94.1 / azure-devops 1.0.12 stderr was not classified as a pre-HTTP failure", status, kind)
 			}
 			check := func(err error) {
 				t.Helper()
 				var exit *azExitError
 				if !errors.As(err, &exit) || exit.Kind != want || exit.StatusCode != 0 || roundHoldCode(err) != want {
-					t.Fatalf("%+v %v", exit, err)
+					t.Fatalf("pre-HTTP Kind must be set and StatusCode must be zero: %+v %v", exit, err)
 				}
 				for _, leaked := range []string{"ERROR", "TF400813", "proxy", "login command"} {
 					if strings.Contains(err.Error(), leaked) {

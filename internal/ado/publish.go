@@ -30,13 +30,10 @@ type PublishOptions struct {
 	SliceSince                                  int64
 	MaxChildrenPerItem                          int
 	AdoptedAway                                 map[string]int64
-	// Retry is nil for DefaultRetryPolicy.
-	Retry *RetryPolicy
-	Now   func() time.Time
+	Retry                                       *RetryPolicy
+	Now                                         func() time.Time
 }
 
-// RetryPolicy bounds charged failures per work type. CreateMinAge also keeps a create, including an
-// uncertain POST being retired, from being abandoned before it is that old.
 type RetryPolicy struct {
 	Create, Update, Retire, Lookup int
 	CreateMinAge                   time.Duration

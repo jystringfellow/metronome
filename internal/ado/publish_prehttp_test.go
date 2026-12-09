@@ -46,7 +46,6 @@ func TestMirrorPreHTTPFailureHoldsWithoutChargingOrDiscarding(t *testing.T) {
 			retire := mirrorRecord(4, 4, "slice_created")
 			s := mirrorState(t, o)
 			s.initMirror(o)
-			// One charged failure short of every limit.
 			update := s.Slices[workFor(bound).key()]
 			update.Title, update.Failures, update.FailedRound = "Changed", 2, issueDigest("before")
 			s.Pending[update.key()] = update
@@ -90,7 +89,7 @@ func TestMirrorPreHTTPFailureHoldsWithoutChargingOrDiscarding(t *testing.T) {
 					}
 					for key, w := range entries.want {
 						if got, ok := entries.got[key]; !ok || got.Failures != w.Failures || got.ID != w.ID || got.Retire != w.Retire || got.LookupOnly != w.LookupOnly || got.Attempted != w.Attempted {
-							t.Fatal("pre-HTTP failure charged or changed work", round, key, got, w)
+							t.Fatal("pre-HTTP failure charged or changed work held one charged failure short of every limit", round, key, got, w)
 						}
 					}
 				}
@@ -134,7 +133,7 @@ func TestMirrorPreHTTPCreateFailureIsNotUncertain(t *testing.T) {
 	s := mirrorState(t, o)
 	w, ok := s.Pending[workFor(r).key()]
 	if !ok || len(s.Ambiguous) != 0 || uncertainCreate(w) || w.Failures != 0 || hasMirrorIssue(s, w.key(), "create_ambiguous") || len(preHTTPIssues(s)) != 1 {
-		t.Fatal("a login refusal became an uncertain POST", s)
+		t.Fatal("a login refusal became an uncertain POST, but az refused before sending so no child can exist", s)
 	}
 	o.RoundID = "recovered"
 	s = runMirror(t, m, o)
@@ -176,12 +175,11 @@ func TestMirrorRetireFenceSurvivesSupersessionAndRestart(t *testing.T) {
 			g2Superseded.PlanGen, g2Superseded.SliceCreatedSeq = 2, 3
 			g3 := mirrorRecord(5, 1, "slice_created")
 			g3.PlanGen, g3.SliceCreatedSeq = 3, 5
-			// Each publish is a fresh process that reloads state from disk.
 			for _, page := range [][]flow.Transition{{superseded}, {g2}, {g2Superseded, g3}, {superseded}} {
 				s := publish(page...)
 				w := s.Pending[key]
 				if !w.Retire || !uncertainCreate(w) || hasMirrorIssue(s, key, "retry_exhausted") || !s.MetronomeHealth.HasPending {
-					t.Fatal("retirement obligation was dropped", round, s)
+					t.Fatal("retirement obligation was dropped after a fresh process reloaded state from disk", round, s)
 				}
 			}
 			s := mirrorState(t, o)

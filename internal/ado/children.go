@@ -203,7 +203,6 @@ func roundHoldCode(err error) string {
 	return ""
 }
 
-// preHTTPCode reports az failures that never reached ADO; they hold the round with one global issue.
 func preHTTPCode(code string) bool {
 	return code == azLoginRequired || code == azNetwork || code == azUnavailable
 }

@@ -110,7 +110,6 @@ func TestADOMirrorHealthProcess(t *testing.T) {
 		options.TypeMapping = map[string]map[string]string{"Task": {"done": "Closed"}}
 	}
 	if mode == "opaque_create" {
-		// This exercises the summary of an exhausted fence, not the create age floor.
 		policy := ado.DefaultRetryPolicy
 		policy.CreateMinAge = 0
 		options.Retry = &policy

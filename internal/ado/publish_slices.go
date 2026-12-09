@@ -758,7 +758,6 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	if err != nil {
 		var exit *azExitError
 		if errors.As(err, &exit) && (exit.Kind == azLoginRequired || exit.Kind == azUnavailable) {
-			// az refused before sending, or ADO rejected the credential: no child can exist.
 			delete(p.state.Ambiguous, key)
 			p.state.clearReservation(w)
 			w.Attempted = true

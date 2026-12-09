@@ -281,7 +281,6 @@ func mirrorOptions(t *testing.T) PublishOptions {
 	o.SliceSinceSet = true
 	o.MaxChildrenPerItem = 10
 	o.TypeMapping = map[string]map[string]string{"Task": {"claimed": "Doing", "merged": "Done", "dropped": "Done"}}
-	// These tests count charged failures; the create age floor has its own tests.
 	policy := DefaultRetryPolicy
 	policy.CreateMinAge = 0
 	o.Retry = &policy
