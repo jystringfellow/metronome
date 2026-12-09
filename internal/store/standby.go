@@ -70,13 +70,15 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 	if err != nil {
 		return false, 0, err
 	}
-	sessionsExist, err := postgresRelationExists(ctx, tx, schema, "board_sessions")
-	if err != nil {
-		return false, 0, err
-	}
 	if !versionExists {
-		if sessionsExist {
-			return false, 0, errors.New("standby: foreign board_sessions table")
+		for _, table := range []string{"board_sessions", "skill_blobs", "skill_verified_pins"} {
+			exists, err := postgresRelationExists(ctx, tx, schema, table)
+			if err != nil {
+				return false, 0, err
+			}
+			if exists {
+				return false, 0, fmt.Errorf("standby: foreign %s table", table)
+			}
 		}
 		if eventsExist {
 			return false, 0, errors.New("standby: foreign events table")
@@ -110,14 +112,28 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 	if err := checkStandbyColumns(ctx, tx, schema, "events", []string{"seq:bigint", "id:text", "type:text", "at:text", "actor:text", "data:bytea", "auth:text"}); err != nil {
 		return false, 0, err
 	}
-	if !sessionsExist {
-		return false, 0, errors.New("standby: missing board_sessions table")
-	}
-	if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, "board_sessions"}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
-		return false, 0, postgresError("standby board_sessions lock", err)
-	}
-	if err := checkStandbyColumns(ctx, tx, schema, "board_sessions", []string{"key_hash:bytea", "actor:text", "expires_at:bigint", "generation:bigint", "envelope:bytea"}); err != nil {
-		return false, 0, err
+	for _, relation := range []struct {
+		name    string
+		columns []string
+	}{
+		{"board_sessions", []string{"key_hash:bytea", "actor:text", "expires_at:bigint", "generation:bigint", "envelope:bytea"}},
+		{"skill_blobs", []string{"digest:text", "archive:bytea", "archive_sha256:text", "size:bigint", "script_bearing:boolean", "created_at:text"}},
+		{"skill_verified_pins", []string{"source_url:text", "path:text", "commit_sha:text", "digest:text", "verified_at:text"}},
+	} {
+		table, columns := relation.name, relation.columns
+		exists, err := postgresRelationExists(ctx, tx, schema, table)
+		if err != nil {
+			return false, 0, err
+		}
+		if !exists {
+			return false, 0, fmt.Errorf("standby: missing %s table", table)
+		}
+		if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, table}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
+			return false, 0, postgresError("standby auxiliary lock", err)
+		}
+		if err := checkStandbyColumns(ctx, tx, schema, table, columns); err != nil {
+			return false, 0, err
+		}
 	}
 	var hasSessions bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM `+pgx.Identifier{schema, "board_sessions"}.Sanitize()+`)`).Scan(&hasSessions); err != nil {
@@ -228,6 +244,9 @@ func OpenPostgresStandby(ctx context.Context, url string, advertise bool, waitin
 			if _, err := tx.Exec(ctx, ddl); err != nil {
 				return nil, postgresError("standby create board sessions", err)
 			}
+		}
+		if _, err := tx.Exec(ctx, postgresSkillsSchemaDDL(schema)); err != nil {
+			return nil, postgresError("standby create skills", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
