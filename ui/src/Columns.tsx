@@ -26,6 +26,25 @@ export function RelativeTime({ at }: { at: string }) {
   return <time dateTime={at} title={new Date(at).toLocaleString()}>{duration((now - Date.parse(at)) / 1000)} ago</time>;
 }
 
+export function safeRemoteURL(raw?: string): string | undefined {
+  if (!raw?.trim() || raw.includes('#')) return;
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password || url.hash) return;
+    const loopback = ['localhost', '[::1]', '::1'].includes(url.hostname) || /^127(?:\.\d{1,3}){3}$/.test(url.hostname);
+    if (url.protocol === 'https:' || url.protocol === 'http:' && loopback) return url.href;
+  } catch {
+    return;
+  }
+}
+
+export function RemoteRunLink({ run }: { run: Run }) {
+  const href = safeRemoteURL(run.remote_url);
+  return href ? <Link href={href} target="_blank" rel="noopener noreferrer" data-remote-run={run.id}>
+    Remote task · {run.id}
+  </Link> : null;
+}
+
 export function RunView({ run, state, now, leaseSeconds, full }: {
   run: Run; state: string; now: number; leaseSeconds: number; full?: boolean;
 }) {
@@ -41,6 +60,7 @@ export function RunView({ run, state, now, leaseSeconds, full }: {
       <Chip data-tone="info" label={`claimed by ${run.runner_id} · ${run.id}`} size="small" sx={wrapChip} />
       <Chip data-tone="info" className="lease-countdown" label={`${state} · ${countdown}`} size="small" sx={wrapChip} />
       {expired && <Chip data-tone="danger" label="Stale lease" size="small" />}
+      {full && <RemoteRunLink run={run} />}
     </Stack>
     {full && run.started_at && <Typography color="text.secondary">Started <RelativeTime at={run.started_at} /></Typography>}
     {full && run.last_note && <Typography>{run.last_note}</Typography>}
@@ -163,6 +183,7 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
     });
     if (release) runs.unshift({ run: release, state: 'release' });
     if (plan) runs.unshift({ run: plan, state: 'planning' });
+    const remoteRuns = runs.filter(({ run }) => safeRemoteURL(run.remote_url));
     const chips = badges(parts, (lookup.itemFlags.get(item.id) ?? []).filter(ask => lookup.slices.get(ask.subject.id)?.status !== 'dropped').length, now, slice);
     const prParts = (slice ? [slice] : parts).filter(part => part.status !== 'dropped' && part.pr);
     const changed = changes?.has(`item:${item.id}`) || slice && changes?.has(`slice:${slice.id}`) || runs.some(({ run }) => changes?.has(`run:${run.id}`));
@@ -200,6 +221,9 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
           </Stack>}
         </CardContent>
       </CardActionArea>
+      {!!remoteRuns.length && <Stack px={2} pb={1} gap={0.5}>
+        {remoteRuns.map(({ run }) => <RemoteRunLink key={run.id} run={run} />)}
+      </Stack>}
       {!slice && item.last_release && <Stack px={2} pb={1}><ReleaseReport item={item} /></Stack>}
       {!!item.labels?.length && <Stack direction="row" flexWrap="wrap" gap={1} px={2} pb={1}>
         {item.labels.map(label => <BoardLink key={label} variant="body2"

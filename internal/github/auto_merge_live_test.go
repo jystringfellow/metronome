@@ -339,7 +339,7 @@ func TestAutoMergeDecisionNeverWritesGitHubMerge(t *testing.T) {
 					return []byte(`{"permission":"write"}`), nil
 				case strings.HasPrefix(call, "api graphql ") && !strings.Contains(call, "mutation"):
 					reads++
-					return fmt.Appendf(nil, `{"data":{"viewer":{"login":"poller"},"repository":{"visibility":"PRIVATE","pullRequest":{"headRefOid":"abc","author":{"login":"runner","__typename":"User"},"reviewThreads":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviews":{"totalCount":%d,"nodes":[%s]}}}}}`, boolInt(review != ""), review), nil
+					return fmt.Appendf(nil, `{"data":{"viewer":{"login":"poller"},"repository":{"visibility":"PRIVATE","pullRequest":{"reviewDecision":"","headRefOid":"abc","author":{"login":"runner","__typename":"User"},"reviewThreads":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviews":{"totalCount":%d,"nodes":[%s]}}}}}`, boolInt(review != ""), review), nil
 				default:
 					t.Errorf("unexpected GitHub command (no merge write is allowed): %s", call)
 					return nil, errors.New("unexpected GitHub command")
@@ -514,6 +514,39 @@ func TestLiveHumanApprovalRecoveryRetriesUnavailableEvidence(t *testing.T) {
 			ok(result, err)
 			if !result.Duplicate || reviews.activityCalls != calls {
 				t.Fatal("duplicate re-read GitHub", result)
+			}
+		})
+	}
+}
+
+func TestLiveReviewDecisionBlocksHoldAndVetoOverride(t *testing.T) {
+	for _, decision := range []string{"REVIEW_REQUIRED", "CHANGES_REQUESTED"} {
+		t.Run(decision, func(t *testing.T) {
+			snap := &github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, ReviewDecision: decision}
+			reviews := &approvalReviews{fakeReviews: settledReviews(snap), write: true}
+			reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "r1", Author: github.Author{Login: "pat", Person: true}}, State: github.ReviewApproved, CommitSHA: "abc"}}
+			cfg := operatedConfig()
+			cfg.ApprovalVerifier = github.LiveReviews{Source: reviews}
+			eng := discoveryEngineWithConfig(t, cfg, nil, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			ok := func(r flow.Result, err error) { must(t, r, err) }
+			ok(eng.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1})}))
+			ok(eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc"))
+			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", true))
+			ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
+			ok(eng.PRApprovedWith(t.Context(), "github", "", "I1.1", "abc", "pat", "User", true))
+			ok(eng.MergeReadiness(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc", "", true, ""))
+			if slice(t, eng).AutoMergeHold != nil {
+				t.Fatal("unsatisfied review started a hold")
+			}
+			ok(eng.VetoAutoMerge(t.Context(), "pat", "", "I1.1", "Please revise"))
+			ok(eng.Claim(t.Context(), "runner", "", "runner", "", "I1.1"))
+			ok(eng.Submit(t.Context(), "runner", "", "R2", "metronome/I1.1"))
+			ok(eng.PROpened(t.Context(), "github", "", "I1.1", "acme/app", 7, "abc"))
+			ok(eng.ChecksCompleted(t.Context(), "github", "", "I1.1", "abc", true))
+			ok(eng.ReadyForReview(t.Context(), "github", "", "I1.1"))
+			_, err := eng.PRApprovedWith(t.Context(), "github", "", "I1.1", "abc", "pat", "User", true)
+			if err == nil || slice(t, eng).AutoMergeVeto == nil || slice(t, eng).Status == flow.SliceApproved {
+				t.Fatal("live unsatisfied review cleared veto", err)
 			}
 		})
 	}

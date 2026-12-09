@@ -74,6 +74,12 @@ func (snap *Snapshot) mergeReadiness(approvers []string) HumanReviewResult {
 	if blocker := snap.reviewBlocker(approvers); blocker != "" {
 		return reviewNotReady(blocker)
 	}
+	if snap.ReviewDecisionUnknown {
+		return HumanReviewResult{ReadinessUnknown, "GitHub review decision unavailable"}
+	}
+	if snap.ReviewDecision != "" && snap.ReviewDecision != "APPROVED" {
+		return reviewNotReady("no longer ready: GitHub review decision is " + snap.ReviewDecision)
+	}
 	if snap.unknown() {
 		return HumanReviewResult{ReadinessUnknown, "GitHub is still computing mergeability"}
 	}

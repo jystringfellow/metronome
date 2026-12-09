@@ -178,6 +178,8 @@ type SliceSpec struct {
 }
 
 type PR struct {
+	Approvals      []string  `json:"approvals,omitempty"`
+	ReviewDecision string    `json:"review_decision,omitempty"`
 	MergeCommit    string    `json:"merge_commit,omitempty"`
 	MergedAt       time.Time `json:"merged_at,omitzero"`
 	HeadSeenAt     time.Time `json:"head_seen_at,omitzero"`

@@ -93,6 +93,9 @@ func newReviewPollFixture(t *testing.T, reviewers, fallback []string) *reviewPol
 }
 
 func (fixture *reviewPollFixture) run(_ context.Context, args ...string) ([]byte, error) {
+	if args[0] == "api" && strings.HasSuffix(args[1], "/permission") {
+		return []byte(`{"permission":"write"}`), nil
+	}
 	switch args[0] + " " + args[1] {
 	case "pr list":
 		if fixture.snapshotError != nil {
@@ -116,8 +119,8 @@ func (fixture *reviewPollFixture) run(_ context.Context, args ...string) ([]byte
 		if fixture.activityError != nil {
 			return nil, fixture.activityError
 		}
-		return fmt.Appendf(nil, `{"data":{"viewer":{"login":"viewer"},"repository":{"visibility":"PUBLIC","pullRequest":{"headRefOid":%q,
-		"reviewThreads":{"pageInfo":{"hasNextPage":%t},"nodes":%s},"comments":{"nodes":[]},"reviews":{"nodes":%s}}}}}`, fixture.activityHead, fixture.truncated, fixture.threads, fixture.reviews), nil
+		return fmt.Appendf(nil, `{"data":{"viewer":{"login":"viewer"},"repository":{"visibility":"PUBLIC","pullRequest":{"reviewDecision":%q,"headRefOid":%q,
+		"reviewThreads":{"pageInfo":{"hasNextPage":%t},"nodes":%s},"comments":{"nodes":[]},"reviews":{"nodes":%s}}}}}`, fixture.decision, fixture.activityHead, fixture.truncated, fixture.threads, fixture.reviews), nil
 	default:
 		fixture.t.Fatalf("unexpected GitHub call: %v", args)
 		return nil, nil
@@ -238,7 +241,9 @@ func TestHumanReviewPollDoesNotRaise(t *testing.T) {
 		edit      func(*reviewPollFixture)
 	}{
 		{"blocked approved", settings, func(fixture *reviewPollFixture) { fixture.decision = "APPROVED" }},
-		{"blocked changes", settings, func(fixture *reviewPollFixture) { fixture.decision = "CHANGES_REQUESTED" }},
+		{"blocked changes without required reviewer", settings, func(fixture *reviewPollFixture) {
+			fixture.decision, fixture.reviews = "CHANGES_REQUESTED", "[]"
+		}},
 		{"blocked empty", settings, func(fixture *reviewPollFixture) { fixture.decision = "" }},
 		{"behind unknown", settings, func(fixture *reviewPollFixture) { fixture.state, fixture.mergeable = "BEHIND", "UNKNOWN" }},
 		{"empty reviewers", nil, func(*reviewPollFixture) {}},

@@ -275,6 +275,8 @@ type AutoMergeVetoRequest struct {
 }
 
 type GitHubRequest struct {
+	ReviewDecision   *string              `json:"review_decision,omitempty"`
+	Approvals        []string             `json:"approvals,omitempty"`
 	RunnerNotes      []flow.ReviewComment `json:"runner_notes,omitempty"`
 	AutoMergeHoldGen int                  `json:"auto_merge_hold_gen,omitempty"`
 	AuthorType       string               `json:"author_type,omitempty"`
@@ -707,8 +709,15 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			return eng.ChecksCompletedWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Success, req.Ready)
 		case "ready-for-review":
 			return eng.ReadyForReviewFenced(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.ReviewHoldGen)
+		case "review-approvals":
+			if req.ReviewDecision == nil {
+				return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "missing review decision"}
+			}
+			return eng.PRApprovalsRecorded(ctx, c.actor, c.requestID, flow.PRApprovals{SliceID: req.SliceID, Repo: req.Repo, Number: req.Number, HeadSHA: req.HeadSHA, Approvals: req.Approvals, ReviewDecision: *req.ReviewDecision})
+		case "approval-withdrawn":
+			return eng.PRApprovalWithdrawn(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.SliceVersion, req.ReviewDecision)
 		case "approved":
-			return eng.PRApprovedWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By, req.AuthorType, req.AuthorCanWrite)
+			return eng.PRApprovedWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By, req.AuthorType, req.AuthorCanWrite, req.ReviewDecision)
 		case "changes-requested":
 			return eng.PRChangesRequestedWith(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments,
 				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted}, req.RunnerNotes)
@@ -730,7 +739,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		case "rework-cleared":
 			return eng.ClearConflictRework(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.ExpectedHeadSHA, req.HeadSHA, req.By)
 		case "rework-fixed":
-			return eng.ReworkFixedWith(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By, req.ReworkEvent)
+			return eng.ReworkFixedWith(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.By, req.ReworkEvent, req.ReviewDecision)
 		case "dropped-pr-merged":
 			return eng.DroppedPRMerged(ctx, c.actor, c.requestID, flow.DroppedPRObservation{SliceID: req.SliceID, Repo: req.Repo, Number: req.Number})
 		case "merged":
