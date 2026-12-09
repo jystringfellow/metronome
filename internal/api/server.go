@@ -682,6 +682,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/github/review-read", command(s.reviewRead))
 	mux.HandleFunc("POST /v1/github/{event}", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
 		ctx := r.Context()
+		if err := eng.CheckGitHubWrite(ctx, c.actor); err != nil {
+			return flow.Result{}, err
+		}
 		switch r.PathValue("event") {
 		case "human-review":
 			if req.AfterAskID == "none" || slices.ContainsFunc(req.Reviewers, func(login string) bool { return strings.Contains(login, ",") }) ||
@@ -1293,7 +1296,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) tick(w http.ResponseWriter, r *http.Request) {
-	res, err := s.eng.TickRequest(r.Context(), r.Header.Get(HeaderRequestID))
+	res, err := s.eng.TickRequestAs(r.Context(), r.Header.Get(HeaderActor), r.Header.Get(HeaderRequestID))
 	if err != nil {
 		writeError(w, err)
 		return

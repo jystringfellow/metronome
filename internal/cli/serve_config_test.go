@@ -508,7 +508,7 @@ func TestServeConfigDispatcher(t *testing.T) {
 	t.Setenv("METRONOME_TOKEN", userToken)
 	cmd := []string{"sh", "-ec", `test "$METRONOME_ACTOR" = builder; test "$METRONOME_RUN_AS" = pat; test -z "${METRONOME_TOKEN-}"; test -n "$METRONOME_RUN_TOKEN"; "$1" report; if [ "$METRONOME_RUN_ID" = R1 ]; then printf '%s\n' example > "$METRONOME_BRANCH_FILE"; else exec "$1" trap "$2/ready" "$2/signal"; fi`, "sh", helper(t)[0], dir}
 	argv, _ := json.Marshal(cmd)
-	data := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"default","dispatch":[{"name":"build","runner":"example","assigned":true,"actor":"builder","idle":"5ms","max_idle":"10ms","command":%s}]}]}`, argv)
+	data := fmt.Sprintf(`{"version":1,"actor":"pat","operators":["pat"],"workstreams":[{"name":"default","dispatch":[{"name":"build","runner":"example","assigned":true,"actor":"builder","idle":"5ms","max_idle":"10ms","command":%s}]}]}`, argv)
 	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +620,7 @@ func TestServeAnonymousDispatchDiagnostic(t *testing.T) {
 				t.Fatal(err)
 			}
 			config := filepath.Join(dir, "config.json")
-			data := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"default","dispatch":[{"name":"plan","stage":"plan","runner":"example","actor":"pat","idle":"5ms","max_idle":"10ms","max_failures":1,"command":%s}]}]}`, argv)
+			data := fmt.Sprintf(`{"version":1,"actor":"pat","operators":["pat"],"workstreams":[{"name":"default","dispatch":[{"name":"plan","stage":"plan","runner":"example","actor":"pat","idle":"5ms","max_idle":"10ms","max_failures":1,"command":%s}]}]}`, argv)
 			if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -670,7 +670,7 @@ func testServeConfigPlanningDispatcher(t *testing.T, signIn bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := fmt.Sprintf(`{"version":1,"actor":"pat","workstreams":[{"name":"default","dispatch":[{"name":"plan","stage":"plan","runner":"example","actor":"pat","idle":"5ms","max_idle":"10ms","command":%s}]}]}`, argv)
+	data := fmt.Sprintf(`{"version":1,"actor":"pat","operators":["pat"],"workstreams":[{"name":"default","dispatch":[{"name":"plan","stage":"plan","runner":"example","actor":"pat","idle":"5ms","max_idle":"10ms","command":%s}]}]}`, argv)
 	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -2223,4 +2223,41 @@ func TestServeMergeOrderingRequiresConfiguredOperator(t *testing.T) {
 	e.url = client.BaseURL
 	check(true, "1h30m0s")
 	stop()
+}
+
+func TestServeSeedsCollaboratorCollidingWithRuntimeRunAs(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "tracker.db")
+	func() {
+		storage, err := store.OpenSQLite(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer storage.Close()
+		cfg := flow.DefaultConfig()
+		cfg.Operators = []string{"operator"}
+		engine, err := flow.NewEngine(t.Context(), cfg, storage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"team", "other"} {
+			if _, err = engine.CreateWorkstream(t.Context(), "pat", "", name, flow.PartialLimits{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err = engine.SetRunAs(t.Context(), "pat", "", "other", "sam"); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	client, _ := startManagerServe(t, db, map[string]any{"name": "team", "collaborators": []string{"sam"}}, map[string]any{"name": "other"})
+	waitServeReady(t, client)
+	var collaborators api.CollaboratorsResponse
+	if err := client.Get(t.Context(), "/v1/workstreams/team/collaborators", &collaborators); err != nil || len(collaborators.Collaborators) != 0 {
+		t.Fatal(collaborators, err)
+	}
+	if err := client.Post(t.Context(), "/v1/workstreams/other/run-as", "", api.RunAsRequest{RunAs: ""}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Get(t.Context(), "/v1/workstreams/team/collaborators", &collaborators); err != nil || !slices.Equal(collaborators.Collaborators, []string{"sam"}) {
+		t.Fatal(collaborators, err)
+	}
 }

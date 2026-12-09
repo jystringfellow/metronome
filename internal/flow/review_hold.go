@@ -123,6 +123,7 @@ type reviewHoldRecorded struct {
 }
 
 func (e *Engine) RecordReviewHold(ctx context.Context, actor, requestID string, req RecordReviewHoldRequest) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		req.Repo = d.s.CanonicalRepo(req.Repo)
 
@@ -178,6 +179,7 @@ func (e *Engine) RecordReviewHold(ctx context.Context, actor, requestID string, 
 }
 
 func (e *Engine) HoldAskNeeded(ctx context.Context, actor, requestID string, req HoldAskRequest) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		req.Repo = d.s.CanonicalRepo(req.Repo)
 
@@ -232,6 +234,7 @@ func (d *decider) closeWorkstreamReplyAsks(workstream string) {
 }
 
 func (e *Engine) ClearReviewHold(ctx context.Context, actor, requestID string, req ClearReviewHoldRequest) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		req.Repo = d.s.CanonicalRepo(req.Repo)
 

@@ -19,6 +19,7 @@ func driverHarness(t *testing.T, signIn bool, setting string, owners ...string) 
 	})
 	h.ok(h.eng.SeedOwners(ctx(), "operator", map[string][]string{"default": owners}))
 	h.ok(h.eng.SetOwnerOnClaim(ctx(), "operator", "", "default", setting))
+	h.ok(h.eng.SeedCollaborators(ctx(), "operator", map[string][]string{"default": {"runner", "runner-a", "runner-b", "planner", "acme-team", "bot", "test"}}))
 	return h
 }
 
@@ -28,7 +29,7 @@ func driverItem() flow.BacklogItem {
 
 func (h *harness) driverIntake(items ...flow.BacklogItem) flow.Result {
 	h.t.Helper()
-	return h.ok(h.eng.IntakeBacklog(ctx(), "intake", "", "default", items))
+	return h.ok(h.eng.IntakeBacklog(flow.WithLocalLoop(ctx()), "intake", "", "default", items))
 }
 
 func checkDriverOwner(h *harness, result flow.Result, want string, driven bool) {
@@ -153,6 +154,7 @@ func TestOwnerDriverBacklogPlanApprover(t *testing.T) {
 			want := "alice"
 			if manual {
 				want = "carol"
+				h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "carol"))
 				h.ok(h.eng.SetOwner(ctx(), "operator", "", "I1", want))
 			}
 			result := h.ok(h.eng.StartPlan(proposalAuth("alice"), "alice", "", "", "I1"))
@@ -208,6 +210,12 @@ func TestOwnerDriverRefusals(t *testing.T) {
 			if test.issuer != "" || test.subject != "" {
 				auth = flow.WithAuth(auth, test.issuer, test.subject)
 			}
+			if test.name == "not allowed" {
+				before := h.eng.LastSeq()
+				result, err := h.eng.ClaimPlan(auth, test.actor, "", "runner", "", "I1")
+				h.wantForbiddenWrite(before, result, err)
+				return
+			}
 			result := h.ok(h.eng.ClaimPlan(auth, test.actor, "", "runner", "", "I1"))
 			wantEventTypes(t, result, flow.EvPlanStarted, flow.EvPlanClaimed)
 			checkDriverOwner(h, result, "acme-team", false)
@@ -235,8 +243,9 @@ func TestOwnerDriverRunGrant(t *testing.T) {
 			}
 			_, err = h.eng.SetOwnerOnClaim(scoped, "alice", "", "default", "keep")
 			wantCode(t, err, flow.CodeForbidden)
-			result = h.ok(h.eng.StartPlan(scoped, "alice", "", "", "I1"))
-			wantEventTypes(t, result, flow.EvPlanStarted)
+			result, err = h.eng.StartPlan(scoped, "alice", "", "", "I1")
+			wantCode(t, err, flow.CodeForbidden)
+			wantEventTypes(t, result)
 			checkDriverOwner(h, result, "acme-team", false)
 		})
 	}
@@ -307,6 +316,7 @@ func TestOwnerDriverScope(t *testing.T) {
 			var result flow.Result
 			switch mode {
 			case "manual back to source":
+				h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "carol"))
 				h.ok(h.eng.SetOwner(ctx(), "operator", "", "I1", "carol"))
 				h.ok(h.eng.SetOwner(ctx(), "operator", "", "I1", item.Owner))
 				result = h.ok(h.eng.ClaimPlan(ctx(), "runner", "", "runner", "", "I1"))
@@ -317,7 +327,7 @@ func TestOwnerDriverScope(t *testing.T) {
 				request.ItemID = "I1"
 				request.PRCheck = h.item("I1").PRCheck
 				observation := observedPR(item.PRs[0], "OPEN", h.clock.Now())
-				_, err := h.eng.ObservePRs(ctx(), "github", "", flow.PRObservationRequest{ItemID: "I1", Check: request.PRCheck, Observations: []flow.PRObservation{observation}})
+				_, err := h.eng.ObservePRs(flow.WithLocalLoop(ctx()), "github", "", flow.PRObservationRequest{ItemID: "I1", Check: request.PRCheck, Observations: []flow.PRObservation{observation}})
 				wantCode(t, err, flow.CodeConflict)
 				taken := coveredPRItem()
 				item.Takeover, item.PRsComplete = taken.Takeover, taken.PRsComplete

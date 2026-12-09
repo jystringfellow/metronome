@@ -778,6 +778,55 @@ func TestConfigCheckCLISignInParity(t *testing.T) {
 	}
 }
 
+func TestConfigCheckMembersWarning(t *testing.T) {
+	clearCheckApp(t)
+	for _, members := range []string{`[]`, `["sam"]`} {
+		t.Run(members, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(checkFixture(`"workstreams":[{"name":"team","members":`+members+`}]`)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, diagnostic := checkRun(t, path)
+			if code != 0 || !strings.Contains(out, "configuration ok") || strings.Contains(diagnostic, "no longer grants") != (members != `[]`) {
+				t.Fatalf("%d %s %s", code, out, diagnostic)
+			}
+		})
+	}
+}
+
+func TestConfigCheckAndServeRejectReservedCollaborators(t *testing.T) {
+	clearCheckApp(t)
+	for _, test := range []struct{ name, fields, actor string }{
+		{"poll", `"github_poll":{"actor":"poller","every":"1h"},`, "poller"},
+		{"publisher", ``, "publisher"},
+		{"manager", ``, "manager"},
+		{"notify", ``, "notify"},
+		{"team notify", `"team_notify":{"actor":"team-notifier","every":"1h","command":["true"]},`, "team-notifier"},
+		{"Slack", checkSlack + `,`, "metronome"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			loop := ""
+			switch test.name {
+			case "publisher":
+				loop = `,"publish":[{"name":"example","actor":"publisher","every":"1h","command":["true"]}]`
+			case "manager":
+				loop = `,"manager":{"actor":"manager","every":"1h","command":["true"]}`
+			case "notify":
+				loop = `,"notify":{"actor":"notify","every":"1h","command":["true"]}`
+			}
+			path := writeCheckFile(t, checkFixture(test.fields+`"workstreams":[{"name":"team","collaborators":["`+test.actor+`"]`+loop+`}]`))
+			code, _, diagnostic := checkRun(t, path)
+			if code != 3 || !strings.Contains(diagnostic, "workstreams.0.collaborators.0") {
+				t.Fatalf("check %d %s", code, diagnostic)
+			}
+			var out, errOut bytes.Buffer
+			if code = Run(t.Context(), []string{"serve", "--config", path}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "reserved collaborator identity") {
+				t.Fatalf("serve %d %s", code, errOut.String())
+			}
+		})
+	}
+}
+
 func TestConfigCheckDispatchTokenActiveApp(t *testing.T) {
 	clearCheckApp(t)
 	clearSecretTestEnv(t)

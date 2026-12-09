@@ -20,6 +20,7 @@ type PRApprovals struct {
 }
 
 func (e *Engine) PRApprovalsRecorded(ctx context.Context, actor, requestID string, req PRApprovals) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(req.SliceID)
 		if err != nil {
@@ -49,6 +50,7 @@ func (e *Engine) PRApprovalsRecorded(ctx context.Context, actor, requestID strin
 }
 
 func (e *Engine) PRApprovalWithdrawn(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, version int, decision *string) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {

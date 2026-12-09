@@ -636,8 +636,8 @@ Collaborators introduce three forward-only events: `workstream_collaborator_adde
 event at startup, including an explicit empty seed. Older binaries cannot replay these events.
 Removing collaborators or deleting the config field does not restore compatibility: stop the service
 and restore a compatible pre-event backup before running an older binary, losing subsequent writes.
-Collaborator write and driver powers are inactive until Slice 2. Default configuration changes no
-existing command permissions; explicitly setting `workstream_creation: operators` restricts creation.
+Active collaborators have contribution and driver powers on their workstream in sign-in mode.
+The centralized permission matrix changes existing command permissions; explicitly setting `workstream_creation: operators` restricts creation.
 
 `workstream_archived` and `workstream_unarchived` are forward-only events: a pre-change binary fails
 replay with `unknown event type "workstream_archived"` after an archive. Unarchive leaves the archive
@@ -1008,3 +1008,24 @@ and configuration. This loses tracker events recorded after the backup. Reconcil
 repository, App installation, configuration and runner remotes separately. Do not delete the
 rename event or start an older binary against the renamed log; another rename cannot restore
 old-binary compatibility.
+
+## Central permission checks rollout
+
+Before upgrading, audit automation against the [permission matrix](authentication.md#permission-matrix).
+File `workstreams[].members` and runtime-added RuntimeMembers no longer grant driver eligibility; migrate
+eligible people to collaborators. Remote standalone GitHub pollers need an operator, and owner-only `tick`
+callers need operator authority. GitHub review-approvals, approval-withdrawn, triage-ask, triage-ask-cleared, automated merge start and
+result reports (including timed unknown-outcome recovery) also require an operator or trusted in-process
+loop, including retries. Run tokens cannot authorize these reports; unauthorized starts make no live approval reads. Supervised in-process loops retain their explicit service exceptions.
+Ordinary flag answers and hand-proposed plan approval now require the documented addressed/role authority.
+Recover items with unroled intake owners through a workstream owner/operator assigning an eligible owner.
+Failed-release `release fix`, `answer --choice fix-forward|release-done|drop`, MCP `fix_forward_release`
+and Slack choices require an active item owner, distinct recorded item approver or operator. An unroled
+ask addressee can still answer normally or choose `run-again`. Audit these callers before upgrading;
+local-loop context grants no extra authority, and revoked-authority retries return 403 without events.
+
+Service identity and runtime `run_as` collisions suspend collaborators without deleting records. This is
+recomputed immediately and on restart. An unseeded configured collaborator colliding with a persisted runtime
+`run_as` seeds inactive; clear the collision or remove the record. Poll, publisher, manager, notify, team-notify
+and Slack receipt service identities are reserved. Back up before upgrade: collaborator events remain a
+forward-only rollback boundary; restore a compatible backup and binary instead of editing the event log.

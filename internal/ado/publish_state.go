@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,20 +97,43 @@ func (s *publishState) resetMirror() {
 	s.Round, s.MetronomeHealth = nil, nil
 }
 func clonePublishState(s publishState) publishState {
-	data, _ := json.Marshal(s)
-	var copy publishState
-	_ = json.Unmarshal(data, &copy)
-	if s.Slices != nil && copy.Slices == nil {
-		copy.Slices = map[string]sliceWork{}
+	copy := s
+	copy.mirrorFieldsPresent = false
+	copy.Completed = append([]string(nil), s.Completed...)
+	copy.Items = maps.Clone(s.Items)
+	for key, item := range copy.Items {
+		item.Linked = append([]string(nil), item.Linked...)
+		copy.Items[key] = item
 	}
-	if s.Pending != nil && copy.Pending == nil {
-		copy.Pending = map[string]sliceWork{}
+	copy.Slices, copy.Pending, copy.Ambiguous = maps.Clone(s.Slices), maps.Clone(s.Pending), maps.Clone(s.Ambiguous)
+	for _, entries := range []map[string]sliceWork{copy.Slices, copy.Pending, copy.Ambiguous} {
+		for key, work := range entries {
+			work.Links = append([]string(nil), work.Links...)
+			work.Predecessors = append([]int(nil), work.Predecessors...)
+			work.After = append([]string(nil), work.After...)
+			entries[key] = work
+		}
 	}
-	if s.Ambiguous != nil && copy.Ambiguous == nil {
-		copy.Ambiguous = map[string]sliceWork{}
+	if s.Round != nil {
+		round := *s.Round
+		round.Counts = maps.Clone(s.Round.Counts)
+		if round.Counts == nil {
+			round.Counts = map[string]int{}
+		}
+		copy.Round = &round
 	}
-	if copy.Round != nil && copy.Round.Counts == nil {
-		copy.Round.Counts = map[string]int{}
+	if s.MetronomeHealth != nil {
+		health := *s.MetronomeHealth
+		health.Omitted = maps.Clone(s.MetronomeHealth.Omitted)
+		if len(health.Omitted) == 0 {
+			health.Omitted = nil
+		}
+		health.TrackedRefs = maps.Clone(s.MetronomeHealth.TrackedRefs)
+		if len(health.TrackedRefs) == 0 {
+			health.TrackedRefs = nil
+		}
+		health.Issues = append([]mirrorIssue(nil), s.MetronomeHealth.Issues...)
+		copy.MetronomeHealth = &health
 	}
 	return copy
 }

@@ -407,10 +407,6 @@ func ValidActor(actor string) bool {
 	return strings.TrimSpace(actor) != "" && len(actor) <= 200 && utf8.ValidString(actor) && !strings.ContainsFunc(actor, unicode.IsControl)
 }
 
-func (e *Engine) canManage(ws *Workstream, actor string) bool {
-	return ws != nil && (slices.Contains(ws.Owners, actor) || slices.Contains(e.cfg.Operators, actor))
-}
-
 func (e *Engine) BoardActor(actor string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -442,9 +438,6 @@ func (e *Engine) manage(ctx context.Context, actor, requestID, name string, fn f
 func (e *Engine) manageChecked(ctx context.Context, actor, requestID, name string, check func() error, fn func(*decider, *Workstream) error) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.reconcileSlackReceipt(ctx); err != nil {
-		return Result{}, err
-	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
 		return Result{}, fail(CodeForbidden, "a run token cannot manage workstream loops")
 	}
@@ -459,6 +452,9 @@ func (e *Engine) manageChecked(ctx context.Context, actor, requestID, name strin
 			}
 		}
 		return Result{}, fail(CodeForbidden, "workstream management requires an owner or operator")
+	}
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
 	}
 	if err := archivedConflict(ws); err != nil {
 		return Result{}, err

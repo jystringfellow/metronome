@@ -12,6 +12,13 @@ func (e *Engine) SetOwner(ctx context.Context, actor, requestID, itemID, owner s
 }
 
 func (e *Engine) SetOwnerIf(ctx context.Context, actor, requestID, itemID, owner string, expected *string) (Result, error) {
+	ctx = withPermission(ctx, func(st *State, actor string) error {
+		if it := st.Items[itemID]; e.cfg.SignIn && it != nil && !canContribute(st, e.cfg, st.Workstreams[it.Workstream], owner) {
+			return fail(CodeForbidden, "new item owner requires a workstream collaborator, owner or operator role")
+		}
+		return nil
+	})
+	ctx = e.requirePermission(ctx, "set-owner", Subject{Kind: SubjectItem, ID: itemID}, "")
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		it := d.s.Items[itemID]
 		if it == nil {
@@ -29,7 +36,7 @@ func (e *Engine) SetOwnerIf(ctx context.Context, actor, requestID, itemID, owner
 		if d.actor == "" || !ValidIdentity(d.actor) {
 			return fail(CodeInvalid, "actor must be UTF-8, at most 256 bytes, without controls or surrounding whitespace")
 		}
-		if d.actor != it.Owner && !d.cfg.isOperator(d.actor) {
+		if !canActAsItemOwner(d.s, d.cfg, it, d.actor) && !d.cfg.isOperator(d.actor) && !(d.cfg.SignIn && !canContribute(d.s, d.cfg, d.s.Workstreams[it.Workstream], it.Owner) && e.canManage(d.s.Workstreams[it.Workstream], d.actor)) {
 			return fail(CodeForbidden, "only the item's owner (%s) or an instance operator can change its owner", it.Owner)
 		}
 		if owner != it.Owner {

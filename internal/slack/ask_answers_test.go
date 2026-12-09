@@ -877,3 +877,79 @@ func TestSlackFailedReleaseAskOffersAndAppliesChoices(t *testing.T) {
 		})
 	}
 }
+
+func TestSlackFailedReleaseChoicePermissions(t *testing.T) {
+	for _, choice := range []string{flow.ReleaseChoiceFixForward, flow.ReleaseChoiceReleaseDone, flow.ReleaseChoiceDrop} {
+		t.Run(choice, func(t *testing.T) {
+			f, ask, _ := failedReleaseFixture(t)
+			recordAnswer(f, ask)
+			cfg := flow.DefaultConfig()
+			cfg.SignIn = true
+			cfg.Operators = []string{"operator"}
+			eng, err := flow.NewEngine(t.Context(), cfg, f.storage, func() time.Time { return f.now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.engine = eng
+			f.ok(eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+			f.ok(eng.CreateWorkstream(t.Context(), "other-owner", "", "other", flow.PartialLimits{}))
+			f.ok(eng.AddCollaborator(t.Context(), "other-owner", "", "other", "lee"))
+			f.ok(eng.SyncBacklog(t.Context(), "other-owner", "", "other", []flow.BacklogItem{{Ref: "ACME-2", Title: "Other", Owner: "other-owner"}}))
+			claim := f.ok(eng.ClaimPlan(t.Context(), "lee", "", "planner", "other", "I2"))
+			grant, err := eng.RunGrant(claim.RunToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.now = f.now.Add(2 * cfg.Lease)
+			principal := flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"}
+			snapshot := func() string {
+				var data []byte
+				eng.View(func(st *flow.State) { data, _ = json.Marshal(st) })
+				return string(data)
+			}
+			before, state := eng.LastSeq(), snapshot()
+			for _, actor := range []string{"pat", "visitor", "sam", "lee"} {
+				for _, c := range []context.Context{t.Context(), flow.WithLocalLoop(t.Context()), flow.WithRunGrant(t.Context(), grant)} {
+					r, err := eng.AnswerSlackAskChoice(c, actor, ask.FlagID, ask.OwnedSeq, choice, "Patch the failure", principal)
+					if flow.CodeOf(err) != flow.CodeForbidden || len(r.Events) != 0 || eng.LastSeq() != before || snapshot() != state {
+						t.Fatal("unauthorized choice changed state", actor, r, err)
+					}
+				}
+			}
+			f.ok(eng.AddCollaborator(t.Context(), "operator", "", "default", "pat"))
+			f.ok(eng.AnswerSlackAskChoice(t.Context(), "pat", ask.FlagID, ask.OwnedSeq, choice, "Patch the failure", principal))
+			if !f.ok(eng.AnswerSlackAskChoice(t.Context(), "pat", ask.FlagID, ask.OwnedSeq, choice, "Patch the failure", principal)).Duplicate {
+				t.Fatal("authorized retry did not replay")
+			}
+			f.ok(eng.RemoveCollaborator(t.Context(), "operator", "", "default", "pat"))
+			before, state = eng.LastSeq(), snapshot()
+			r, err := eng.AnswerSlackAskChoice(t.Context(), "pat", ask.FlagID, ask.OwnedSeq, choice, "Patch the failure", principal)
+			if flow.CodeOf(err) != flow.CodeForbidden || len(r.Events) != 0 || eng.LastSeq() != before || snapshot() != state {
+				t.Fatal("revoked retry changed state", r, err)
+			}
+		})
+	}
+}
+
+func TestSlackUnroledFailedReleaseOwnerCanRunAgain(t *testing.T) {
+	for _, choice := range []string{"", flow.ReleaseChoiceRunAgain} {
+		t.Run(choice, func(t *testing.T) {
+			f, ask, _ := failedReleaseFixture(t)
+			recordAnswer(f, ask)
+			cfg := flow.DefaultConfig()
+			cfg.SignIn = true
+			cfg.Operators = []string{"operator"}
+			eng, err := flow.NewEngine(t.Context(), cfg, f.storage, func() time.Time { return f.now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.ok(eng.AnswerSlackAskChoice(t.Context(), "pat", ask.FlagID, ask.OwnedSeq, choice, "Try again", flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"}))
+			eng.View(func(st *flow.State) {
+				it := st.Items["I1"]
+				if it.Status != flow.ItemReleasing || it.ReleaseFailure != "" || !it.HoldsRelease {
+					t.Fatal(it)
+				}
+			})
+		})
+	}
+}

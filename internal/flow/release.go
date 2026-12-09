@@ -129,6 +129,7 @@ func releaseClaimBand(it *Item) int {
 }
 
 func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req ReleaseClaimRequest) (Result, error) {
+	ctx = e.requirePermission(ctx, "claim", Subject{Kind: SubjectItem, ID: req.Item}, req.Workstream)
 	return e.executeClaim(ctx, actor, requestID, req.Workstream, EvReleaseClaimed, func(d *decider) error {
 		if req.Runner == "" {
 			return fail(CodeInvalid, "runner ID is required")
@@ -173,6 +174,9 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 		} else {
 			var candidates []*Item
 			for _, candidate := range d.s.Items {
+				if !d.mayContribute(ctx, candidate.Workstream) {
+					continue
+				}
 				if eligible(candidate) == nil {
 					candidates = append(candidates, candidate)
 				}
@@ -261,6 +265,7 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 }
 
 func (e *Engine) ReportReleaseWithConfirmation(ctx context.Context, actor, requestID, runID string, report ReleaseReport, remoteTerminated bool) (Result, error) {
+	ctx = e.requirePermission(ctx, "run", Subject{ID: runID}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
 		if err != nil {

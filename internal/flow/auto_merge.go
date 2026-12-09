@@ -306,10 +306,14 @@ func (e *Engine) autoMergeAuthority(ctx context.Context, actor, id string) comma
 			return errUnknown("slice", id)
 		}
 		it := s.Items[sl.ItemID]
-		if who != "" && (who == it.Owner || who == it.Approver || slices.Contains(sl.Approvers, who) || slices.Contains(s.Workstreams[sl.Workstream].Owners, who) || e.cfg.isOperator(who)) {
+		namedApprover := who != "" && (it.Approver == who || slices.Contains(sl.Approvers, who))
+		if e.cfg.SignIn {
+			namedApprover = namedApprover && canContribute(s, e.cfg, s.Workstreams[sl.Workstream], who)
+		}
+		if who != "" && (canActAsItemOwner(s, e.cfg, it, who) || namedApprover || e.canManage(s.Workstreams[sl.Workstream], who)) {
 			return nil
 		}
-		return fail(CodeForbidden, "auto-merge veto requires an owner, named approver or operator")
+		return fail(CodeForbidden, "auto-merge veto requires an active item owner, a named approver with a workstream role, a workstream owner or operator")
 	}, matchRetry: func(events []Event, who string) bool { return false }}
 }
 func (e *Engine) VetoAutoMerge(ctx context.Context, actor, requestID, id, reason string) (Result, error) {
@@ -366,6 +370,7 @@ func (e *Engine) ClearAutoMergeVeto(ctx context.Context, actor, requestID, id st
 	})
 }
 func (e *Engine) ExpireAutoMergeHold(ctx context.Context, actor, requestID, id, repo string, number int, head string, generation int) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		repo = d.s.CanonicalRepo(repo)
 		sl := d.s.Slices[id]

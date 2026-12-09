@@ -23,7 +23,7 @@ func (s *State) checkRemoteHoldResolver(cfg Config, flag *Flag, actor string) er
 		}
 		if item, _, _, err := s.criteriaTarget(flag.Subject); err == nil && item != nil {
 			ws := s.Workstreams[item.Workstream]
-			if actor == item.Owner || (ws != nil && slices.Contains(ws.Owners, actor)) {
+			if canActAsItemOwner(s, cfg, item, actor) || (ws != nil && slices.Contains(ws.Owners, actor)) {
 				return nil
 			}
 		}

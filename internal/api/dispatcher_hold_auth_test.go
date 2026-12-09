@@ -33,8 +33,8 @@ func TestRemoteTerminationHoldResolutionAuthorization(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			storage := store.NewMemory()
 			cfg := flow.DefaultConfig()
+			cfg.SignIn = true
 			cfg.Operators = []string{"operator"}
-			cfg.Members = map[string][]string{"default": {"member"}}
 			cfg.Loops = managementTestPolicy{}
 			eng, err := flow.NewEngine(ctx, cfg, storage, func() time.Time { return now })
 			if err != nil {
@@ -48,6 +48,9 @@ func TestRemoteTerminationHoldResolutionAuthorization(t *testing.T) {
 				return result
 			}
 			must(eng.SeedOwners(ctx, "operator", map[string][]string{"default": {"workstream-owner", "ask-owner"}}))
+			for _, actor := range []string{"member", "planner", "claimant", "item-owner"} {
+				must(eng.AddCollaborator(ctx, "operator", "", "default", actor))
+			}
 			must(eng.SyncBacklog(ctx, "operator", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "item-owner"}}))
 			if stage == "execute" {
 				must(eng.StartPlan(ctx, "planner", "", "default", "I1"))
@@ -60,7 +63,7 @@ func TestRemoteTerminationHoldResolutionAuthorization(t *testing.T) {
 			spec.Name, spec.Command, spec.Runner, spec.Stage, spec.Remote = "build", "worker", "runner", stage, true
 			added := must(eng.AddDispatcher(ctx, "workstream-owner", "", "default", spec))
 			ref := flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "stored", Revision: added.Events[0].Seq}
-			hosted := flow.WithDispatcher(ctx, ref)
+			hosted := flow.WithLocalLoop(flow.WithDispatcher(ctx, ref))
 			var runID string
 			claim := func(engine *flow.Engine, actor, requestID string) (flow.Result, error) {
 				if stage == "plan" {
@@ -132,7 +135,11 @@ func TestRemoteTerminationHoldResolutionAuthorization(t *testing.T) {
 						if replay.LastSeq() != before {
 							t.Fatal("refused answer appended events")
 						}
-						if _, err := claim(replay, actor, "reclaim-"+actor); flow.CodeOf(err) != flow.CodeConflict {
+						want := flow.CodeConflict
+						if actor == "outsider" {
+							want = flow.CodeForbidden
+						}
+						if _, err := claim(replay, actor, "reclaim-"+actor); flow.CodeOf(err) != want {
 							t.Fatalf("refused answer reopened work: %v", err)
 						}
 					}
@@ -148,8 +155,15 @@ func TestRemoteTerminationHoldResolutionAuthorization(t *testing.T) {
 					if err := json.Unmarshal(ordinary.Events[0].Data, &raised); err != nil {
 						t.Fatal(err)
 					}
-					request("outsider", "/v1/flags/"+raised.FlagID+"/resolve", "ordinary-answer", `{"answer":"checked"}`, http.StatusOK)
+					request("member", "/v1/flags/"+raised.FlagID+"/resolve", "ordinary-answer", `{"answer":"checked"}`, http.StatusOK)
 					request("outsider", path, "ordinary-answer", `{"answer":"unverified"}`, http.StatusForbidden)
+					must(replay.RemoveCollaborator(ctx, "operator", "", "default", "item-owner"))
+					beforeRevoked := replay.LastSeq()
+					request("item-owner", path, "ordinary-answer", `{"answer":"unverified"}`, http.StatusForbidden)
+					if replay.LastSeq() != beforeRevoked {
+						t.Fatal("unroled item owner appended events")
+					}
+					must(replay.AddCollaborator(ctx, "operator", "", "default", "item-owner"))
 					result := request(resolver, path, "verified-answer", `{"answer":"Confirmed the platform task ended"}`, http.StatusOK)
 					if len(result.Events) != 1 || result.Events[0].Actor != resolver || result.Events[0].Auth == nil {
 						t.Fatalf("resolution lost verified identity: %+v", result)
@@ -159,6 +173,14 @@ func TestRemoteTerminationHoldResolutionAuthorization(t *testing.T) {
 						t.Fatal("authorized answer did not replay")
 					}
 					request("outsider", path, "verified-answer", `{"answer":"unverified"}`, http.StatusForbidden)
+					if resolver == "item-owner" {
+						must(replay.RemoveCollaborator(ctx, "operator", "", "default", resolver))
+						beforeRevoked := replay.LastSeq()
+						request(resolver, path, "verified-answer", `{"answer":"Confirmed the platform task ended"}`, http.StatusForbidden)
+						if replay.LastSeq() != beforeRevoked {
+							t.Fatal("revoked resolver replay appended events")
+						}
+					}
 					must(claim(replay, "claimant", "replacement"))
 					replay.View(func(s *flow.State) {
 						if !s.Flags[hold.ID].Closed || s.Flags[hold.ID].AnsweredBy != resolver || len(s.Runs) != 2 {

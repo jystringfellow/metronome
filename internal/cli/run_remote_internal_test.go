@@ -9,12 +9,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 type remoteTestWriter func([]byte) (int, error)
@@ -242,5 +245,88 @@ func TestRemoteRecordRequiresHostedDispatcher(t *testing.T) {
 	release := api.ReleaseBriefClaim(flow.ReleaseClaim{RunID: "R1"}).WithRelease(api.ReleaseBrief{})
 	if !local.recordRemoteTask(hosted, brief{Brief: release}, &task, "/tmp/run") {
 		t.Fatal("hosted release did not record")
+	}
+}
+
+func TestSignInUnroledDispatcherResumesOverLocalLoop(t *testing.T) {
+	cfg := flow.DefaultConfig()
+	cfg.SignIn = true
+	cfg.Operators = []string{"operator"}
+	cfg.ServiceActors = map[string]bool{"service": true}
+	storage := store.NewMemory()
+	engine, err := flow.NewEngine(t.Context(), cfg, storage, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(_ flow.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(engine.SeedOwners(t.Context(), "operator", map[string][]string{"default": {"owner"}}))
+	must(engine.SyncBacklog(t.Context(), "owner", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "owner"}}))
+	must(engine.StartPlan(t.Context(), "owner", "", "default", "I1"))
+	must(engine.ProposePlan(t.Context(), "operator", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}, "owner"))
+	must(engine.ApprovePlan(t.Context(), "owner", "", "I1", nil))
+	ref := flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"}
+	ctx := flow.WithDispatcher(t.Context(), ref)
+	service := api.NewService()
+	service.Ready(engine, storage)
+	local := app{group: true, out: io.Discard, errOut: io.Discard, now: time.Now, wait: waitDelay,
+		client: &api.Client{BaseURL: "http://example.com", Actor: "service", HTTP: api.LocalHTTP(service)}}
+	claim, err := local.claimWork(ctx, "execute", "runner", "", "default", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := remoteTask{Task: "T1", Resumable: []byte("true"), Status: []string{"sh", "-ec", `printf '%s\n' example/resumed > "$METRONOME_BRANCH_FILE"; printf '%s\n' succeeded`}}
+	if !local.recordRemoteTask(ctx, claim, &task, t.TempDir()) {
+		t.Fatal("remote task was not recorded")
+	}
+	engine, err = flow.NewEngine(t.Context(), cfg, storage, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.View(func(st *flow.State) {
+		if slices.Contains(st.Workstreams["default"].Owners, "service") || st.IsActiveCollaborator(cfg, "default", "service") {
+			t.Fatal("dispatcher actor unexpectedly has a workstream role")
+		}
+	})
+	service = api.NewService()
+	service.Ready(engine, storage)
+	transport := api.LocalHTTP(service).Transport
+	var callbacks atomic.Int32
+	local.client.HTTP = &http.Client{Transport: closeSignalTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/heartbeat") || strings.HasSuffix(req.URL.Path, "/submit") {
+			callbacks.Add(1)
+			if req.Header.Get("Authorization") != "" {
+				t.Error("resumed callback used a credential instead of the local loop")
+			}
+		}
+		return transport.RoundTrip(req)
+	})}
+	records := engine.RecoverableRuns(ref, "service", "execute", time.Now())
+	if len(records) != 1 || records[0].Task != "T1" {
+		t.Fatal(records)
+	}
+	result := local.dispatchRun(ctx, records[0].RunID, func(child *app) (runResult, error) {
+		return child.resumeClaim(ctx, records[0], runOptions{runner: "runner", every: time.Hour, poll: time.Second})
+	})
+	if result.err != nil || result.reason != flow.CloseSubmitted || callbacks.Load() < 2 {
+		t.Fatalf("resume: %+v, callbacks: %d", result, callbacks.Load())
+	}
+	engine.View(func(st *flow.State) {
+		run := st.Runs[claim.Claim.RunID]
+		if run.ClosedReason != flow.CloseSubmitted || run.Dispatcher == nil || *run.Dispatcher != ref || run.RemoteTask != "T1" || st.Slices[run.SliceID].Branch != "example/resumed" {
+			t.Fatalf("unexpected resumed run: %+v", run)
+		}
+	})
+	before := engine.LastSeq()
+	for _, path := range []string{"/v1/tick", "/v1/workstreams/default/limits"} {
+		var status *api.StatusError
+		err := local.client.Post(ctx, path, "", struct{}{}, nil)
+		if !errors.As(err, &status) || status.Code != http.StatusForbidden || engine.LastSeq() != before {
+			t.Fatalf("%s: %v, seq %d -> %d", path, err, before, engine.LastSeq())
+		}
 	}
 }

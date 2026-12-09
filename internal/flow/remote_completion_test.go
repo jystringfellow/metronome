@@ -30,6 +30,9 @@ func TestPendingRemoteCompletionConfirmation(t *testing.T) {
 					}
 				}
 				h.ok(h.eng.SeedOwners(ctx(), "pat", map[string][]string{"default": {"pat"}}))
+				h.ok(h.eng.AddCollaborator(ctx(), "pat", "", "default", "runner"))
+				h.cfg.SignIn = true
+				h.eng = h.reload()
 				spec := flow.DefaultDispatcherSpec()
 				spec.Name, spec.Command, spec.Runner, spec.Remote = "build", "worker", "runner", true
 				switch stage {

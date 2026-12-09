@@ -20,6 +20,7 @@ func TestDispatcherUpdateOutcomesAndReleaseEvidence(t *testing.T) {
 			ctx := t.Context()
 			storage := store.NewMemory()
 			cfg := flow.DefaultConfig()
+			cfg.SignIn = true
 			cfg.Loops = managementTestPolicy{}
 			cfg.Operators = []string{"owner"}
 			eng, err := flow.NewEngine(ctx, cfg, storage, time.Now)
@@ -97,11 +98,12 @@ func TestDispatcherUpdateOutcomesAndReleaseEvidence(t *testing.T) {
 
 func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 	for _, stage := range []string{"execute", "execute-live", "plan", "release"} {
-		for _, caller := range []string{"external", "external-token", "wrong-revision", "hosted", "hosted-token"} {
+		for _, caller := range []string{"external", "external-token", "wrong-revision", "hosted", "hosted-token", "unauthorized"} {
 			t.Run(stage+"/"+caller, func(t *testing.T) {
 				ctx := t.Context()
 				storage := store.NewMemory()
 				cfg := flow.DefaultConfig()
+				cfg.SignIn = true
 				cfg.Loops = managementTestPolicy{}
 				cfg.Operators = []string{"owner"}
 				eng, err := flow.NewEngine(ctx, cfg, storage, time.Now)
@@ -129,8 +131,8 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 				if stage == "release" {
 					c, _ := flow.ClaimFrom(ok(eng.Claim(ctx, "owner", "", "builder", "default", "I1.1")))
 					ok(eng.Submit(ctx, "owner", "", c.RunID, "example/complete"))
-					ok(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 42, "abc"))
-					ok(eng.PRMerged(ctx, "github", "", "I1.1", "owner"))
+					ok(eng.PROpened(ctx, "owner", "", "I1.1", "acme/app", 42, "abc"))
+					ok(eng.PRMerged(ctx, "owner", "", "I1.1", "owner"))
 				}
 				spec := flow.DefaultDispatcherSpec()
 				spec.Name, spec.Command, spec.Runner, spec.Remote = "build", "worker", "runner", true
@@ -144,10 +146,10 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 				if stage == "execute-live" {
 					c, _ := flow.ClaimFrom(ok(eng.Claim(ctx, "owner", "", "builder", "default", "I1.1")))
 					ok(eng.Submit(ctx, "owner", "", c.RunID, "example/complete"))
-					ok(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 42, "abc"))
-					ok(eng.ChecksCompleted(ctx, "github", "", "I1.1", "abc", true))
-					ok(eng.ReadyForReview(ctx, "github", "", "I1.1"))
-					ok(eng.ReviewReworkWith(ctx, "github", "", "I1.1", "abc", "comments", "reviewer", []flow.ReviewComment{{ID: "stored", Kind: "conversation", Text: "Feedback"}}, flow.ReviewOverflow{Omitted: 1}))
+					ok(eng.PROpened(ctx, "owner", "", "I1.1", "acme/app", 42, "abc"))
+					ok(eng.ChecksCompleted(ctx, "owner", "", "I1.1", "abc", true))
+					ok(eng.ReadyForReview(ctx, "owner", "", "I1.1"))
+					ok(eng.ReviewReworkWith(ctx, "owner", "", "I1.1", "abc", "comments", "reviewer", []flow.ReviewComment{{ID: "stored", Kind: "conversation", Text: "Feedback"}}, flow.ReviewOverflow{Omitted: 1}))
 				}
 				var claimed flow.Result
 				var runID, action string
@@ -174,7 +176,8 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 				}
 				ok(eng.SetDispatcher(ctx, "owner", "", "default", "build", flow.DispatcherPatch{Runner: new("next")}))
 				svc := api.NewService(api.AuthOptions{})
-				svc.Reviews(completionReviewReader{})
+				reader := &completionReviewReader{}
+				svc.Reviews(reader)
 				svc.Ready(eng, storage)
 				raw, err := json.Marshal(body)
 				if err != nil {
@@ -187,6 +190,9 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 						req.Header.Set("Authorization", "Bearer "+claimed.RunToken)
 					} else {
 						req.Header.Set(api.HeaderActor, "owner")
+						if caller == "unauthorized" {
+							req.Header.Set(api.HeaderActor, "outsider")
+						}
 					}
 					if caller == "hosted" || caller == "hosted-token" {
 						req = req.WithContext(flow.WithDispatcher(req.Context(), ref))
@@ -197,6 +203,15 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 						req = req.WithContext(flow.WithDispatcher(req.Context(), wrong))
 					}
 					return req
+				}
+				if caller == "unauthorized" {
+					before := eng.LastSeq()
+					out := httptest.NewRecorder()
+					svc.ServeHTTP(out, request(string(raw)))
+					if out.Code != http.StatusForbidden || eng.LastSeq() != before || reader.calls != 0 {
+						t.Fatalf("unauthorized callback: %d %s calls=%d seq=%d", out.Code, out.Body, reader.calls, eng.LastSeq())
+					}
+					return
 				}
 				bad := []string{strings.Replace(string(raw), "{", `{"unknown":true,`, 1)}
 				if strings.HasPrefix(stage, "execute") {
@@ -258,8 +273,9 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 	}
 }
 
-type completionReviewReader struct{}
+type completionReviewReader struct{ calls int }
 
-func (completionReviewReader) LiveReviewEntries(context.Context, flow.ReviewScope) ([]flow.ReviewComment, error) {
+func (r *completionReviewReader) LiveReviewEntries(context.Context, flow.ReviewScope) ([]flow.ReviewComment, error) {
+	r.calls++
 	return []flow.ReviewComment{{ID: "live", Kind: "conversation", URL: "https://example.com/comment"}}, nil
 }

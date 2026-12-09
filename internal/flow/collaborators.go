@@ -106,9 +106,9 @@ func (e *Engine) SeedCollaborators(ctx context.Context, actor string, seeds map[
 			continue
 		}
 		collaborators := seeds[name]
-		for _, collaborator := range collaborators {
-			if !ValidMember(collaborator) || (e.cfg.SafeIdentity != nil && !e.cfg.SafeIdentity(collaborator)) || memberCollision(d.s, e.cfg, collaborator) != "" {
-				return Result{}, fail(CodeInvalid, "invalid collaborator actor")
+		for entry, collaborator := range collaborators {
+			if !ValidMember(collaborator) || (e.cfg.SafeIdentity != nil && !e.cfg.SafeIdentity(collaborator)) || e.cfg.ServiceActors[collaborator] {
+				return Result{}, fail(CodeInvalid, "workstream %s: invalid collaborators[%d] entry", name, entry)
 			}
 		}
 		d.emit(EvCollaboratorsSeeded, collaboratorChange{Workstream: name, Collaborators: collaborators})
