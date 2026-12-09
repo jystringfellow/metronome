@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -95,7 +96,7 @@ func TestDispatcherUpdateOutcomesAndReleaseEvidence(t *testing.T) {
 }
 
 func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
-	for _, stage := range []string{"execute", "plan", "release"} {
+	for _, stage := range []string{"execute", "execute-live", "plan", "release"} {
 		for _, caller := range []string{"external", "external-token", "wrong-revision", "hosted", "hosted-token"} {
 			t.Run(stage+"/"+caller, func(t *testing.T) {
 				ctx := t.Context()
@@ -133,12 +134,21 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 				}
 				spec := flow.DefaultDispatcherSpec()
 				spec.Name, spec.Command, spec.Runner, spec.Remote = "build", "worker", "runner", true
-				if stage != "execute" {
+				if !strings.HasPrefix(stage, "execute") {
 					spec.Stage = stage
 				}
 				added := ok(eng.AddDispatcher(ctx, "owner", "", "default", spec))
 				ref := flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "stored", Revision: added.Events[0].Seq}
 				hosted := flow.WithDispatcher(ctx, ref)
+
+				if stage == "execute-live" {
+					c, _ := flow.ClaimFrom(ok(eng.Claim(ctx, "owner", "", "builder", "default", "I1.1")))
+					ok(eng.Submit(ctx, "owner", "", c.RunID, "example/complete"))
+					ok(eng.PROpened(ctx, "github", "", "I1.1", "acme/app", 42, "abc"))
+					ok(eng.ChecksCompleted(ctx, "github", "", "I1.1", "abc", true))
+					ok(eng.ReadyForReview(ctx, "github", "", "I1.1"))
+					ok(eng.ReviewReworkWith(ctx, "github", "", "I1.1", "abc", "comments", "reviewer", []flow.ReviewComment{{ID: "stored", Kind: "conversation", Text: "Feedback"}}, flow.ReviewOverflow{Omitted: 1}))
+				}
 				var claimed flow.Result
 				var runID, action string
 				var body any
@@ -157,10 +167,14 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 					claimed = ok(eng.Claim(hosted, "owner", "", "runner", "default", "I1.1"))
 					c, _ := flow.ClaimFrom(claimed)
 					runID, action = c.RunID, "submit"
-					body = api.SubmitRequest{Branch: "example/complete", RemoteTerminated: true}
+					body = api.SubmitRequest{Branch: "example/complete", Head: strings.Repeat("ab", 20), RemoteTerminated: true}
+					if stage == "execute-live" {
+						body = api.SubmitRequest{Branch: "example/complete", Head: strings.Repeat("ab", 20), RemoteTerminated: true, Replies: []flow.ReviewReply{{Comment: "live", Addressed: true}}}
+					}
 				}
 				ok(eng.SetDispatcher(ctx, "owner", "", "default", "build", flow.DispatcherPatch{Runner: new("next")}))
 				svc := api.NewService(api.AuthOptions{})
+				svc.Reviews(completionReviewReader{})
 				svc.Ready(eng, storage)
 				raw, err := json.Marshal(body)
 				if err != nil {
@@ -185,6 +199,9 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 					return req
 				}
 				bad := []string{strings.Replace(string(raw), "{", `{"unknown":true,`, 1)}
+				if strings.HasPrefix(stage, "execute") {
+					bad = append(bad, strings.Replace(string(raw), strings.Repeat("ab", 20), "invalid", 1))
+				}
 				if stage == "release" {
 					bad = append(bad, "{\"outcome\":\"released\",\"summary\":\""+string([]byte{0xff})+"\",\"remote_terminated\":true}")
 				}
@@ -204,7 +221,14 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 				if err := json.Unmarshal(out.Body.Bytes(), &result); err != nil {
 					t.Fatal(err)
 				}
-				confirmed := caller == "hosted" || (caller == "hosted-token" && stage != "execute")
+				if strings.HasPrefix(stage, "execute") {
+					eng.View(func(s *flow.State) {
+						if s.Slices["I1.1"].SubmittedHead != strings.Repeat("ab", 20) {
+							t.Fatal("API lost submitted head")
+						}
+					})
+				}
+				confirmed := caller == "hosted" || (caller == "hosted-token" && !strings.HasPrefix(stage, "execute"))
 				closed, hold := false, false
 				for _, ev := range result.Events {
 					if ev.Type == flow.EvRunClosed {
@@ -232,4 +256,11 @@ func TestPendingCompletionEvidenceRequiresHostedDispatcher(t *testing.T) {
 			})
 		}
 	}
+}
+
+// completionReviewReader provides an entry beyond the claim snapshot to exercise live reply validation.
+type completionReviewReader struct{}
+
+func (completionReviewReader) LiveReviewEntries(context.Context, flow.ReviewScope) ([]flow.ReviewComment, error) {
+	return []flow.ReviewComment{{ID: "live", Kind: "conversation", URL: "https://example.com/comment"}}, nil
 }

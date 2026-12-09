@@ -48,19 +48,19 @@ func TestInstanceGitHubPollPassesReviewPageBudget(t *testing.T) {
 		var calls int
 		gh := github.GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
 			if strings.Contains(strings.Join(args, " "), "isRequired") {
-				return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
+				return []byte(`{"data":{"repository":{"pullRequest":{"reviewDecision":"","headRefOid":"abc","commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
 			}
 			if args[0] == "pr" {
-				return []byte(`[{"number":7,"state":"OPEN","headRefOid":"abc","reviews":[` + strings.Repeat(`{},`, 99) + `{}],"statusCheckRollup":[{"__typename":"StatusContext","state":"SUCCESS"}]}]`), nil
+				return []byte(`[{"number":7,"state":"OPEN","reviewDecision":"","headRefOid":"abc","reviews":[` + strings.Repeat(`{},`, 99) + `{}],"statusCheckRollup":[{"__typename":"StatusContext","state":"SUCCESS"}]}]`), nil
 			}
 			calls++
 			if calls == 1 {
-				return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","reviews":{"totalCount":2,"nodes":[{"id":"R1"}],"pageInfo":{"hasNextPage":true,"endCursor":"cursor"}}}}}}`), nil
+				return []byte(`{"data":{"repository":{"pullRequest":{"reviewDecision":"","headRefOid":"abc","reviews":{"totalCount":2,"nodes":[{"id":"R1"}],"pageInfo":{"hasNextPage":true,"endCursor":"cursor"}}}}}}`), nil
 			}
 			if !slices.Contains(args, "after=cursor") {
 				t.Fatal(args)
 			}
-			return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","reviews":{"totalCount":2,"nodes":[{"id":"R2"}]}}}}}`), nil
+			return []byte(`{"data":{"repository":{"pullRequest":{"reviewDecision":"","headRefOid":"abc","reviews":{"totalCount":2,"nodes":[{"id":"R2"}]}}}}}`), nil
 		}}
 		sl := flow.Slice{ID: "I1.1", Repo: "acme/app", Branch: "metronome/I1.1", Status: flow.SliceApproved,
 			PR: &flow.PR{Repo: "acme/app", Number: 7, HeadSHA: "abc", ChecksRecorded: true, ChecksGreen: true}}
@@ -286,12 +286,12 @@ func TestInstanceLiveApprovalUsesReviewPageBudget(t *testing.T) {
 				}
 				calls++
 				if calls == 1 {
-					return []byte(`{"data":{"viewer":{"login":"poller"},"repository":{"visibility":"PRIVATE","pullRequest":{"headRefOid":"head","author":{"login":"runner","__typename":"User"},"reviewThreads":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviews":{"totalCount":2,"pageInfo":{"hasPreviousPage":true,"startCursor":"cursor"},"nodes":[{"id":"R2","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-02T00:00:00Z","state":"APPROVED","commit":{"oid":"head"}}]}}}}}`), nil
+					return []byte(`{"data":{"viewer":{"login":"poller"},"repository":{"visibility":"PRIVATE","pullRequest":{"reviewDecision":"","headRefOid":"head","author":{"login":"runner","__typename":"User"},"reviewThreads":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviews":{"totalCount":2,"pageInfo":{"hasPreviousPage":true,"startCursor":"cursor"},"nodes":[{"id":"R2","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-02T00:00:00Z","state":"APPROVED","commit":{"oid":"head"}}]}}}}}`), nil
 				}
 				if !slices.Contains(args, "withReviews=true") {
 					t.Fatal(args)
 				}
-				return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"head","reviewThreads":{"totalCount":0,"nodes":[],"pageInfo":{}},"comments":{"totalCount":0,"nodes":[],"pageInfo":{}},"reviews":{"totalCount":2,"pageInfo":{},"nodes":[{"id":"R2","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-02T00:00:00Z","state":"APPROVED","commit":{"oid":"head"}},{"id":"R1","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-01T00:00:00Z","state":"COMMENTED","commit":{"oid":"head"}}]}}}}}`), nil
+				return []byte(`{"data":{"repository":{"pullRequest":{"reviewDecision":"","headRefOid":"head","reviewThreads":{"totalCount":0,"nodes":[],"pageInfo":{}},"comments":{"totalCount":0,"nodes":[],"pageInfo":{}},"reviews":{"totalCount":2,"pageInfo":{},"nodes":[{"id":"R2","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-02T00:00:00Z","state":"APPROVED","commit":{"oid":"head"}},{"id":"R1","author":{"login":"rev","__typename":"User"},"submittedAt":"2026-01-01T00:00:00Z","state":"COMMENTED","commit":{"oid":"head"}}]}}}}}`), nil
 			}}
 			local := app{reviews: gh}
 			reader := local.liveReviews(cfg)
@@ -500,5 +500,19 @@ func TestGitHubPollOneShotHasFreshDroppedPRTracker(t *testing.T) {
 		if err := local.githubPoll(t.Context(), []string{"--dropped-pr-closed-window", "1m"}); err != nil || source.reads != i {
 			t.Fatal(err, source.reads)
 		}
+	}
+}
+
+func TestReviewPollerWiresIntegrationMerger(t *testing.T) {
+	gh := github.GH{}
+	local := app{prs: gh, credentials: &credentials{getenv: func(key string) string {
+		if key == "GH_HOST" {
+			return "git.example.com"
+		}
+		return ""
+	}}}
+	poller := local.reviewPoller(nil, 3, nil, 0, nil, nil)
+	if _, ok := poller.Merger.(github.GH); !ok || poller.MergeHost != "git.example.com" {
+		t.Fatal("integration merge capability or host missing", poller)
 	}
 }

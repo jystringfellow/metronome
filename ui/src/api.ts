@@ -83,7 +83,7 @@ export type Slice = CriteriaMetadata & {
   review_hold?: ReviewHold;
 };
 export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;
-  started_at?: string; last_note?: string };
+  started_at?: string; last_note?: string; remote_url?: string };
 export type Subject = { kind: string; id: string };
 export type Ask = { criteria_revision?: number; current_criteria_revision?: number; criteria_out_of_date?: boolean; id: string; owner: string; question: string; subject: Subject; ask?: string; raised_at?: string };
 export type Proposal = { source: string; hand_proposer?: string; revision: number };

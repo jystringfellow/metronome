@@ -82,6 +82,7 @@ func TestContract(t *testing.T) {
 			t.Run("replay", func(t *testing.T) { contractReplay(t, factory) })
 			t.Run("repo-rename-replay", func(t *testing.T) { contractRepoRenameReplay(t, factory) })
 			t.Run("collaborator-replay", func(t *testing.T) { contractCollaboratorReplay(t, factory) })
+			t.Run("remote-submit-replay", func(t *testing.T) { contractRemoteSubmitReplay(t, factory) })
 			t.Run("loop-replay", func(t *testing.T) { contractLoopReplay(t, factory) })
 			t.Run("criteria-replay", func(t *testing.T) { contractCriteriaReplay(t, factory) })
 			t.Run("rule-replay", func(t *testing.T) { contractRuleReplay(t, factory) })
@@ -1051,5 +1052,84 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 	get(session(1027, "", now), false)
 	if events, err := s.Load(ctx); err != nil || !reflect.DeepEqual(events, eventRows) {
 		t.Fatal("sessions changed event log", err)
+	}
+}
+
+func contractRemoteSubmitReplay(t *testing.T, factory storeFactory) {
+	for _, confirmed := range []bool{false, true} {
+		t.Run(fmt.Sprint(confirmed), func(t *testing.T) {
+			ctx := t.Context()
+			storage, reopen := factory(t)
+			cfg := flow.DefaultConfig()
+			cfg.Loops = loopPolicy{}
+			cfg.Operators = []string{"owner"}
+			open := func() *flow.Engine {
+				t.Helper()
+				e, err := flow.NewEngine(ctx, cfg, storage, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return e
+			}
+			e := open()
+			must := func(r flow.Result, err error) flow.Result {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			must(e.SyncBacklog(ctx, "owner", "", "default", []flow.BacklogItem{{Ref: "EXAMPLE-1", Title: "Example", Owner: "owner", Slices: []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}}}))
+			must(e.StartPlan(ctx, "owner", "", "default", "I1"))
+			must(e.ApprovePlan(ctx, "owner", "", "I1", new(1)))
+			spec := flow.DefaultDispatcherSpec()
+			spec.Name, spec.Command, spec.Runner, spec.Remote = "build", "worker", "runner", true
+			added := must(e.AddDispatcher(ctx, "owner", "", "default", spec))
+			hosted := flow.WithDispatcher(ctx, flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "stored", Revision: added.Events[0].Seq})
+			claim, _ := flow.ClaimFrom(must(e.Claim(hosted, "owner", "", "runner", "default", "I1.1")))
+			must(e.RecordRemoteTask(hosted, "owner", "", claim.RunID, "T1", []string{"status"}))
+			must(e.SetDispatcher(ctx, "owner", "", "default", "build", flow.DispatcherPatch{Runner: new("next")}))
+			head := strings.Repeat("ab", 20)
+			result := must(e.SubmitHeadWithConfirmation(hosted, "owner", "submit", claim.RunID, "example/complete", head, nil, flow.LiveReplies{}, confirmed))
+			if len(result.Events) != 1 && confirmed {
+				t.Fatal("confirmed submission raised a hold")
+			}
+			if reopen != nil {
+				storage = reopen()
+			}
+			e = open()
+			e.View(func(s *flow.State) {
+				if s.Slices["I1.1"].SubmittedHead != head {
+					t.Fatal("head lost on replay")
+				}
+				held := false
+				for _, flag := range s.Flags {
+					held = held || (flag.UnconfirmedRemote != nil && flag.UnconfirmedRemote.RunID == claim.RunID && !flag.Closed)
+				}
+				if held == confirmed {
+					t.Fatalf("replayed hold=%v, confirmed=%v", held, confirmed)
+				}
+				if d := s.Workstreams["default"].Dispatchers["build"]; d.Pending != nil || d.Runner != "next" {
+					t.Fatal("pending did not promote")
+				}
+			})
+			seq := e.LastSeq()
+			replay := must(e.SubmitHeadWithConfirmation(hosted, "owner", "submit", claim.RunID, "example/complete", head, nil, flow.LiveReplies{}, confirmed))
+			if !replay.Duplicate || e.LastSeq() != seq {
+				t.Fatal("replayed submission emitted new events")
+			}
+			for _, ev := range replay.Events {
+				if ev.Type != flow.EvRunClosed {
+					continue
+				}
+				var close struct {
+					Head             string `json:"head_sha"`
+					RemoteTerminated bool   `json:"remote_terminated"`
+				}
+				if err := json.Unmarshal(ev.Data, &close); err != nil || close.Head != head || close.RemoteTerminated != confirmed {
+					t.Fatalf("closure lost evidence: %s, %v", ev.Data, err)
+				}
+			}
+		})
 	}
 }

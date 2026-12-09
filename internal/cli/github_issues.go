@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"unicode"
@@ -18,6 +19,8 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 	label := fs.String("label", "metronome", "")
 	project := fs.String("project", "", "")
 	field := fs.String("rank-field", "Rank", "")
+	statusField := fs.String("status-field", "Status", "")
+	readyStatuses := fs.String("ready-statuses", "", "")
 	owner := fs.String("owner", "", "")
 	instance := fs.String("instance", "", "")
 	assignee := fs.String("assignee", "", "")
@@ -36,9 +39,11 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 	if *instance != "" && !github.InstanceName.MatchString(*instance) {
 		return usagef("invalid --instance")
 	}
-	var projectSet, fieldSet, assigneeSet, claimLoginSet bool
+	var projectSet, fieldSet, statusFieldSet, readySet, assigneeSet, claimLoginSet bool
 	fs.Visit(func(f *flag.Flag) {
 		claimLoginSet = claimLoginSet || f.Name == "claim-login"
+		statusFieldSet = statusFieldSet || f.Name == "status-field"
+		readySet = readySet || f.Name == "ready-statuses"
 		projectSet = projectSet || f.Name == "project"
 		fieldSet = fieldSet || f.Name == "rank-field"
 		assigneeSet = assigneeSet || f.Name == "assignee"
@@ -66,6 +71,38 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 		}
 	} else if fieldSet {
 		return usagef("--rank-field requires --project")
+	} else if readySet {
+		return usagef("--ready-statuses requires --project: the statuses are read from the project's status field")
+	}
+	if statusFieldSet && !readySet {
+		return usagef("--status-field requires --ready-statuses")
+	}
+	var ready []string
+	if readySet {
+		if strings.TrimSpace(*statusField) == "" {
+			return usagef("--status-field cannot be empty")
+		}
+		for _, status := range strings.Split(*readyStatuses, ",") {
+			status = strings.TrimSpace(status)
+			if status == "" {
+				return usagef("--ready-statuses must list nonempty statuses")
+			}
+			ready = append(ready, status)
+		}
+	}
+	var held map[string]bool
+	if path := os.Getenv("METRONOME_ITEMS"); path != "" && readySet {
+		var snapshot intakeSnapshot
+		if err := readJSON(path, &snapshot); err != nil {
+			return err
+		}
+		held = map[string]bool{}
+		for _, item := range snapshot.Items {
+			switch item.Status {
+			case flow.ItemPlanning, flow.ItemExecuting, flow.ItemAwaitingRelease, flow.ItemReleasing:
+				held[item.Ref] = true
+			}
+		}
 	}
 	issues, err := a.issues.OpenIssues(ctx, *repo, *label)
 	if err != nil {
@@ -108,7 +145,13 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 		return err
 	}
 	var ranks map[int]float64
-	if projectSet {
+	var statuses map[int]string
+	if readySet {
+		ranks, statuses, err = a.issues.ProjectRanksAndStatuses(ctx, selected, *field, strings.TrimSpace(*statusField), *repo)
+		if err != nil {
+			return err
+		}
+	} else if projectSet {
 		ranks, err = a.issues.ProjectRanks(ctx, selected, *field, *repo)
 		if err != nil {
 			return err
@@ -116,6 +159,7 @@ func (a *app) githubIssues(ctx context.Context, args []string) error {
 	}
 	items, notes, err := github.IssueBacklogWithNotes(*repo, strings.TrimSpace(*owner), issues, ranks, github.IssueOptions{
 		Instance: *instance, ClaimLogin: identity, Assignee: login, Linked: linked, Plan: *plan,
+		ReadyStatuses: ready, Statuses: statuses, Held: held,
 	})
 	if err != nil {
 		return err

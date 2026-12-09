@@ -188,6 +188,13 @@ func (p Poller) reportCoverage(ctx context.Context, observed flow.Slice, snap *S
 }
 
 func (p Poller) completeReviews(ctx context.Context, snap *Snapshot, read *ActivityRead, coverage *reviewCoverage) {
+	if read.Activity != nil && read.stage == readFull && read.Activity.HeadSHA == snap.HeadSHA &&
+		(snap.ReviewDecisionUnknown || read.Activity.ReviewDecisionUnknown || snap.ReviewDecision != read.Activity.ReviewDecision) {
+		snap.ReviewDecisionUnknown = true
+		coverage.snapshot = []Gap{{"snapshot.reviews", len(snap.Reviews), -1, "review decision omitted or differs from activity"}}
+		coverage.snapshotAt = p.now()
+		return
+	}
 	if !snap.ReviewsIncomplete {
 		return
 	}
@@ -217,7 +224,12 @@ func (p Poller) completeReviews(ctx context.Context, snap *Snapshot, read *Activ
 	coverage.snapshotErr = err
 	switch {
 	case err == nil && len(gaps) == 0:
-		snap.Reviews, snap.ReviewsIncomplete, snap.ReviewsGap = reviews, false, Gap{}
+		if snap.ReviewDecisionUnknown || reviews.ReviewDecisionUnknown || reviews.ReviewDecision != snap.ReviewDecision {
+			snap.ReviewDecisionUnknown = true
+			coverage.snapshot = []Gap{{"snapshot.reviews", len(snap.Reviews), -1, "review decision omitted or differs from snapshot"}}
+			return
+		}
+		snap.Reviews, snap.ReviewsIncomplete, snap.ReviewsGap = reviews.Reviews, false, Gap{}
 		coverage.snapshot = nil
 	case len(gaps) > 0:
 		coverage.snapshot = gaps

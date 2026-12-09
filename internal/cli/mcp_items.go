@@ -18,6 +18,11 @@ type changeOwnerInput struct {
 	Owner  string `json:"owner" jsonschema:"the new item owner"`
 }
 
+type fixForwardInput struct {
+	ItemID string `json:"item_id"`
+	Reason string `json:"reason" jsonschema:"what the new slice must fix; recorded in the slice brief with the runner's evidence"`
+}
+
 type assignRunnerInput struct {
 	ItemID string `json:"item_id"`
 	Runner string `json:"runner" jsonschema:"the new runner"`
@@ -39,6 +44,8 @@ func (s *mcpSession) registerItemWrites(server *mcp.Server) {
 		confirmedTool(s, "change_owner", prepareChangeOwner, commitChangeOwner))
 	mcp.AddTool(server, &mcp.Tool{Name: "finish_release", Description: "Finish a release directly by hand after the person confirms, superseding any open release run. This is not the ask owner's sign_off_release.", Annotations: annotations},
 		confirmedTool(s, "finish_release", prepareFinishRelease, commitFinishRelease))
+	mcp.AddTool(server, &mcp.Tool{Name: "fix_forward_release", Description: "Fix forward from a failed release after the person confirms: adds a follow-up slice, through the workstream's plan gate, to the same item whose brief carries the failure reason, the runner's evidence and the given reason.", Annotations: annotations},
+		confirmedTool(s, "fix_forward_release", prepareFixForward, commitFixForward))
 	mcp.AddTool(server, &mcp.Tool{Name: "assign_runner", Description: "Assign an item to a runner after the person confirms, without changing open runs.", Annotations: annotations},
 		confirmedTool(s, "assign_runner", prepareAssignRunner, commitAssignment))
 	mcp.AddTool(server, &mcp.Tool{Name: "unassign_runner", Description: "Clear an item's runner assignment after the person confirms, without changing open runs.", Annotations: annotations},
@@ -134,6 +141,34 @@ func prepareFinishRelease(ctx context.Context, client api.Client, _ string, inpu
 
 func commitFinishRelease(ctx context.Context, client api.Client, _ string, pin finishReleasePin, _, nonce string) (any, error) {
 	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/release-done", nonce, api.ReleaseDoneRequest{ExpectedWait: &pin.Wait}, "")
+}
+
+type fixForwardPin struct {
+	ItemID string
+	Reason string
+}
+
+func prepareFixForward(ctx context.Context, client api.Client, _ string, input fixForwardInput) (confirmation[fixForwardPin], error) {
+	if strings.TrimSpace(input.Reason) == "" {
+		return confirmation[fixForwardPin]{}, fmt.Errorf("reason is required")
+	}
+	_, item, err := itemForConfirmation(ctx, client, input.ItemID)
+	if err != nil {
+		return confirmation[fixForwardPin]{}, err
+	}
+	if item.Status != flow.ItemReleasing || item.ReleaseFailure == "" {
+		return confirmation[fixForwardPin]{}, &flow.Error{Code: flow.CodeConflict, Message: "item has no failed release waiting for a decision"}
+	}
+	message := fmt.Sprintf("Fix forward from the failed release of %s?\nReason: %s", itemDescription(item), input.Reason)
+	if last := item.LastRelease; last != nil {
+		message += fmt.Sprintf("\nFailure: %q\nEvidence: %q", last.Reason, last.Evidence)
+	}
+	message += "\nA follow-up slice is added to this item through the workstream's plan gate, so it may wait for the owner to approve it, and the failure ask closes."
+	return confirmation[fixForwardPin]{pin: fixForwardPin{ItemID: item.ID, Reason: input.Reason}, message: message}, nil
+}
+
+func commitFixForward(ctx context.Context, client api.Client, _ string, pin fixForwardPin, _, nonce string) (any, error) {
+	return postInboxAction(ctx, client, "/v1/items/"+url.PathEscape(pin.ItemID)+"/release-fix", nonce, api.FixForwardRequest{Reason: pin.Reason}, "")
 }
 
 type assignmentPin struct {

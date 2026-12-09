@@ -1387,6 +1387,7 @@ func TestBoardRoutesDoNotShadowAPI(t *testing.T) {
 		{"POST", "/v1/items/I1/plan/approve", 400, true},
 		{"POST", "/v1/items/I1/plan/drop", 400, true},
 		{"POST", "/v1/items/I1/release-done", 400, true},
+		{"POST", "/v1/items/I1/release-fix", 400, true},
 		{"POST", "/v1/flags", 400, true},
 		{"POST", "/v1/flags/F1/resolve", 400, true},
 		{"POST", "/v1/claims", 400, true},

@@ -79,6 +79,7 @@ type Item struct {
 	SendBackReasonStale bool                       `json:"send_back_reason_stale,omitempty"`
 	ReleaseRunID        string                     `json:"release_run,omitempty"`
 	ReleaseAttempts     int                        `json:"release_attempts,omitempty"`
+	FixForwards         int                        `json:"fix_forwards,omitempty"`
 	ReleaseStalls       int                        `json:"release_stalls,omitempty"`
 	LastRelease         *ReleaseOutcome            `json:"last_release,omitempty"`
 	ReleaseSignoff      string                     `json:"release_signoff,omitempty"`
@@ -177,6 +178,8 @@ type SliceSpec struct {
 }
 
 type PR struct {
+	Approvals      []string  `json:"approvals,omitempty"`
+	ReviewDecision string    `json:"review_decision,omitempty"`
 	MergeCommit    string    `json:"merge_commit,omitempty"`
 	MergedAt       time.Time `json:"merged_at,omitzero"`
 	HeadSeenAt     time.Time `json:"head_seen_at,omitzero"`
@@ -211,18 +214,19 @@ type RunWindow struct {
 }
 
 type Slice struct {
-	RunWindows          []RunWindow           `json:"run_windows,omitempty"`
-	RunnerNotes         []ReviewComment       `json:"runner_notes,omitempty"`
-	AutoMergeHold       *AutoMergeHold        `json:"auto_merge_hold,omitempty"`
-	AutoMergeHoldGen    int                   `json:"auto_merge_hold_gen,omitempty"`
-	AutoMergeHoldAsk    *Flag                 `json:"auto_merge_hold_ask,omitempty"`
-	AutoMergeVeto       *AutoMergeVeto        `json:"auto_merge_veto,omitempty"`
-	AutoMergeManualHead string                `json:"auto_merge_manual_head,omitempty"`
-	DroppedPRMerged     *DroppedPRObservation `json:"dropped_pr_merged,omitempty"`
-	DroppedBy           string                `json:"dropped_by,omitempty"`
-	DroppedAt           time.Time             `json:"dropped_at,omitzero"`
-	DroppedReason       string                `json:"dropped_reason,omitempty"`
-	PushRepo            string                `json:"push_repo,omitempty"`
+	RunWindows           []RunWindow           `json:"run_windows,omitempty"`
+	RunnerNotes          []ReviewComment       `json:"runner_notes,omitempty"`
+	LastAutoMergeAttempt *AutoMergeAttempt     `json:"last_auto_merge_attempt,omitempty"`
+	AutoMergeHold        *AutoMergeHold        `json:"auto_merge_hold,omitempty"`
+	AutoMergeHoldGen     int                   `json:"auto_merge_hold_gen,omitempty"`
+	AutoMergeHoldAsk     *Flag                 `json:"auto_merge_hold_ask,omitempty"`
+	AutoMergeVeto        *AutoMergeVeto        `json:"auto_merge_veto,omitempty"`
+	AutoMergeManualHead  string                `json:"auto_merge_manual_head,omitempty"`
+	DroppedPRMerged      *DroppedPRObservation `json:"dropped_pr_merged,omitempty"`
+	DroppedBy            string                `json:"dropped_by,omitempty"`
+	DroppedAt            time.Time             `json:"dropped_at,omitzero"`
+	DroppedReason        string                `json:"dropped_reason,omitempty"`
+	PushRepo             string                `json:"push_repo,omitempty"`
 	CriteriaMetadata
 	CriteriaPRBodySyncedRev int64                 `json:"criteria_pr_body_synced_rev"`
 	PendingCriteriaSync     []PendingCriteriaSync `json:"pending_criteria_sync,omitempty"`
@@ -273,6 +277,7 @@ type Slice struct {
 	RunID               string           `json:"run_id,omitempty"`
 	StalledAt           time.Time        `json:"stalled_at,omitzero"`
 	SubmittedAt         time.Time        `json:"submitted_at,omitzero"`
+	SubmittedHead       string           `json:"submitted_head,omitempty"`
 	Branch              string           `json:"branch,omitempty"`
 	Version             int              `json:"version"`
 	PR                  *PR              `json:"pr,omitempty"`
@@ -1159,4 +1164,11 @@ func (s *State) WorkstreamViews() []WorkstreamView {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+func (s Slice) ClaimedAt() time.Time {
+	if len(s.RunWindows) == 0 {
+		return time.Time{}
+	}
+	return s.RunWindows[len(s.RunWindows)-1].Start
 }

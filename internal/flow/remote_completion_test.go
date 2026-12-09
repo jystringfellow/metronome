@@ -2,6 +2,7 @@ package flow_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -90,7 +91,14 @@ func TestPendingRemoteCompletionConfirmation(t *testing.T) {
 				case "release":
 					result = h.ok(h.eng.ReportReleaseWithConfirmation(closeCtx, "runner", "complete", runID, released, requested))
 				default:
-					result = h.ok(h.eng.SubmitWithConfirmation(closeCtx, "runner", "complete", runID, "example/complete", nil, flow.LiveReplies{}, requested))
+					_, err := h.eng.SubmitHeadWithConfirmation(closeCtx, "runner", "invalid-head", runID, "example/complete", "invalid", nil, flow.LiveReplies{}, requested)
+					wantCode(t, err, flow.CodeInvalid)
+					result = h.ok(h.eng.SubmitHeadWithConfirmation(closeCtx, "runner", "complete", runID, "example/complete", strings.Repeat("ab", 20), nil, flow.LiveReplies{}, requested))
+					seq := h.eng.LastSeq()
+					replay := h.ok(h.eng.SubmitHeadWithConfirmation(closeCtx, "runner", "complete", runID, "example/complete", strings.Repeat("ab", 20), nil, flow.LiveReplies{}, requested))
+					if !replay.Duplicate || h.eng.LastSeq() != seq {
+						t.Fatal("submission replay emitted new events")
+					}
 				}
 				foundClose, foundHold := false, false
 				for _, ev := range result.Events {
@@ -132,6 +140,9 @@ func TestPendingRemoteCompletionConfirmation(t *testing.T) {
 				}
 				h.eng = h.reload()
 				h.eng.View(func(s *flow.State) {
+					if stage == "execute" && s.Slices["I1.1"].SubmittedHead != strings.Repeat("ab", 20) {
+						t.Fatal("submitted head lost on reload")
+					}
 					if d := s.Workstreams["default"].Dispatchers["build"]; d.Pending != nil || d.Runner != "next" {
 						t.Fatalf("not promoted: %+v", d)
 					}

@@ -474,7 +474,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 	var allowed []string
 	switch c.Kind {
 	case "github":
-		allowed = []string{"repo", "label", "project", "rank_field", "status_field", "owner", "comment_claims"}
+		allowed = []string{"repo", "label", "project", "rank_field", "status_field", "ready_statuses", "owner", "comment_claims", "plan"}
 	case "ado":
 		allowed = []string{"project", "query", "wiql", "ready_states", "owner", "take_assigned", "slice_type"}
 	case "http":
@@ -506,8 +506,13 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		if label == "" {
 			label = "metronome"
 		}
-		if strings.Contains(label, ",") || (project == "" && (params["rank_field"] != "" || params["status_field"] != "")) {
+		if strings.Contains(label, ",") || (project == "" && (params["rank_field"] != "" || params["status_field"] != "" || params["ready_statuses"] != "")) {
 			return ResolvedSource{}, fmt.Errorf("use one label and supply a project for field settings")
+		}
+		for _, status := range strings.Split(params["ready_statuses"], ",") {
+			if params["ready_statuses"] != "" && strings.TrimSpace(status) == "" {
+				return ResolvedSource{}, fmt.Errorf("ready_statuses cannot contain empty entries")
+			}
 		}
 		mode := params["comment_claims"]
 		if mode != "" && mode != "read" && mode != "write" {
@@ -519,6 +524,10 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		if mode != "" && p.githubApp && c.ClaimLogin == "" {
 			return ResolvedSource{}, fmt.Errorf("GitHub App comment claims require operator-bound claim_login matching the App's bot login")
 		}
+		plan := params["plan"]
+		if plan != "" && plan != "true" && plan != "false" {
+			return ResolvedSource{}, fmt.Errorf("plan must be true or false")
+		}
 		intake = []string{"github", "issues", "--repo=" + repo, "--label=" + label, "--instance=" + c.Instance}
 		intake = optionalFlag(intake, "assignee", c.Assignee)
 		resolved.Target = "github " + strings.ToLower(repo) + " instance=" + c.Instance
@@ -527,6 +536,10 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 			resolved.PublishTarget = resolved.Target + fmt.Sprintf(" project=%s/%d", strings.ToLower(ref.Owner), ref.Number)
 			intake = append(intake, "--project="+project)
 			intake = optionalFlag(intake, "rank-field", params["rank_field"])
+			if params["ready_statuses"] != "" {
+				intake = append(intake, "--ready-statuses="+params["ready_statuses"])
+				intake = optionalFlag(intake, "status-field", params["status_field"])
+			}
 			resolved.Publish = []string{"github", "publish", "--project=" + project, "--instance=" + c.Instance}
 			resolved.Publish = optionalFlag(resolved.Publish, "status-field", params["status_field"])
 			resolved.Publish = optionalFlag(resolved.Publish, "assignee", c.Assignee)
@@ -536,6 +549,9 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		if mode != "" {
 			intake = append(intake, "--claim-comments")
 			intake = optionalFlag(intake, "claim-login", c.ClaimLogin)
+		}
+		if plan == "true" {
+			intake = append(intake, "--plan")
 		}
 		if mode == "write" {
 			if resolved.PublishTarget == "" {

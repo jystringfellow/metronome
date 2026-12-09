@@ -46,6 +46,7 @@ type fakeGitHub map[string]*github.Snapshot
 
 type discoverySource struct {
 	legacy, discovered []string
+	scopes             []github.BranchPRScope
 	lookup             func(repo, branch string) (*github.PullRequest, error)
 	snapshot           *github.Snapshot
 }
@@ -58,7 +59,7 @@ type forkDiscoverySource struct {
 	forkErr   error
 }
 
-func (source *forkDiscoverySource) ForkPR(_ context.Context, repo, pushRepo, branch string, includeClosed bool) (*github.PullRequest, error) {
+func (source *forkDiscoverySource) ForkPR(_ context.Context, repo, pushRepo, branch string, includeClosed bool, _ github.BranchPRScope) (*github.PullRequest, error) {
 	source.forkReads = append(source.forkReads, fmt.Sprintf("%s %s %s %t", repo, pushRepo, branch, includeClosed))
 	return source.pr, source.forkErr
 }
@@ -68,7 +69,8 @@ func (source *discoverySource) PRForBranch(_ context.Context, repo, branch strin
 	return source.snapshot, nil
 }
 
-func (source *discoverySource) BranchPR(_ context.Context, repo, branch string) (*github.PullRequest, error) {
+func (source *discoverySource) BranchPR(_ context.Context, repo, branch string, scope github.BranchPRScope) (*github.PullRequest, error) {
+	source.scopes = append(source.scopes, scope)
 	source.discovered = append(source.discovered, repo+" "+branch)
 	return source.lookup(repo, branch)
 }
@@ -151,7 +153,7 @@ func TestPollDiscoversOpenPRAfterEmptyAndClosedOnlyRounds(t *testing.T) {
 			return []byte(listing), nil
 		case "pr":
 			if args[1] == "view" && args[2] == "7" {
-				return []byte(`{"number":7,"state":"OPEN","headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"statusCheckRollup":[{"name":"CI","status":"COMPLETED","conclusion":"SUCCESS"}]}`), nil
+				return []byte(`{"number":7,"state":"OPEN","reviewDecision":"","headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"statusCheckRollup":[{"name":"CI","status":"COMPLETED","conclusion":"SUCCESS"}]}`), nil
 			}
 		}
 		t.Fatalf("unexpected GitHub command: %v", args)
@@ -432,7 +434,7 @@ func TestPollRecordedForkRejectsInconsistentURL(t *testing.T) {
 					return []byte(`[{"number":91,"state":"open","head":{"ref":"metronome/I1.1","repo":{"full_name":"example/app"}}}]`), nil
 				case len(args) == 7 && slices.Equal(args[:6], []string{"pr", "view", "91", "--repo", "acme/app", "--json"}):
 					detailReads++
-					return fmt.Appendf(nil, `{"number":91,"url":%q,"state":%q,"headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"example"},"isCrossRepository":true,"mergedBy":{"login":"pat"},"statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"PENDING"}]}`, link, state), nil
+					return fmt.Appendf(nil, `{"number":91,"url":%q,"state":%q,"reviewDecision":"","headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"example"},"isCrossRepository":true,"mergedBy":{"login":"pat"},"statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"PENDING"}]}`, link, state), nil
 				case len(args) > 1 && args[0] == "api" && args[1] == "graphql":
 					return requiredNodesPage("abc", `{"__typename":"StatusContext","context":"CI","state":"PENDING","isRequired":true}`), nil
 				default:
@@ -690,13 +692,14 @@ type fakeReviews struct {
 	threadPosts, conversationPosts, resolutions int
 	now                                         func() time.Time
 	head                                        func() string
+	decision                                    func() (string, bool)
 	activityErr, permissionErr                  error
 	commentErr, resolutionErr                   error
 	threadBodies, conversationBodies            []string
 }
 
 func settledReviews(snap *github.Snapshot) *fakeReviews {
-	return &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, head: func() string { return snap.HeadSHA }, now: time.Now}
+	return &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, head: func() string { return snap.HeadSHA }, decision: func() (string, bool) { return snap.ReviewDecision, snap.ReviewDecisionUnknown }, now: time.Now}
 }
 
 type snapshotVerdictReviews struct {
@@ -716,6 +719,9 @@ func (source snapshotVerdictReviews) Activity(ctx context.Context, repo string, 
 
 func (source *fakeReviews) Activity(context.Context, string, int) (*github.Activity, error) {
 	source.activityCalls++
+	if source.decision != nil {
+		source.activity.ReviewDecision, source.activity.ReviewDecisionUnknown = source.decision()
+	}
 	if source.head != nil {
 		source.activity.HeadSHA = source.head()
 	}
@@ -2864,5 +2870,28 @@ func TestPollReviewRequestAlreadyActedOnAfterRename(t *testing.T) {
 				t.Fatal("fresh review did not queue rework")
 			}
 		})
+	}
+}
+
+func TestPollLeavesASliceWithoutAPRWhenBranchDiscoveryFindsOnlyAStaleMerge(t *testing.T) {
+	eng := discoveryEngine(t, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+	before := slice(t, eng)
+	stale := &github.StaleBranchPRError{Repo: "acme/app", Branch: before.Branch, Stale: []github.StalePR{{Number: 7, Reason: "merged long ago"}}}
+	source := &discoverySource{lookup: func(_, _ string) (*github.PullRequest, error) { return nil, stale }}
+	transport, poll := discoveryPoll(t, eng, source)
+	status, usage := discoveryItemState(eng)
+	res := poll()
+	if len(res.Recorded) != 0 || !reflect.DeepEqual(slice(t, eng), before) {
+		t.Fatal("a stale merge changed the slice", res.Recorded, slice(t, eng))
+	}
+	if len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "I1.1: not adopting stale merged PR acme/app#7") {
+		t.Fatal(res.Notes)
+	}
+	if afterStatus, afterUsage := discoveryItemState(eng); afterStatus != status || afterUsage != usage || before.PR != nil {
+		t.Fatal(afterStatus, afterUsage)
+	}
+	_ = transport
+	if len(source.scopes) != 1 || !source.scopes[0].Since.Equal(before.ClaimedAt()) || source.scopes[0].Since.IsZero() {
+		t.Fatalf("discovery was not scoped to the claim time: %+v", source.scopes)
 	}
 }
