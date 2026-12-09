@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -59,6 +60,10 @@ type storedLoops struct {
 	restartAfterDrain map[string]bool
 	tokens            map[string]string
 	boardURL          string
+	ctx               context.Context
+	eng               *flow.Engine
+	cancelsOnce       sync.Once
+	cancels           *dispatcherCancels
 }
 
 func (s *storedLoops) resolveSource(ws string, source flow.StoredSource, publisher bool) (instance.ResolvedSource, instance.RegisteredCommand, string, error) {
@@ -98,7 +103,7 @@ func (s *storedLoops) resolveSource(ws string, source flow.StoredSource, publish
 
 func (s *storedLoops) loopEnvironment(spec flow.SourceSpec, resolved instance.ResolvedSource, cmd instance.RegisteredCommand, bearer string) ([]string, func(string) string) {
 	env := make([]string, 0, len(spec.Params))
-	redactArgs := cmd.Command
+	redactArgs := append(slices.Clone(cmd.Command), cmd.Cancel...)
 	if resolved.Provider == "" {
 		for _, key := range slices.Sorted(maps.Keys(spec.Params)) {
 			env = append(env, loopEnvPrefix+strings.ToUpper(key)+"="+spec.Params[key])
@@ -142,12 +147,16 @@ func (s *storedLoops) readSource(ctx context.Context, ws string, source flow.Sto
 
 func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 	changed := eng.Changed()
+	if s.eng == nil {
+		s.eng = eng
+	}
 	if s.configs == nil {
 		s.restartAfterDrain = map[string]bool{}
 		s.configs = map[string]int64{}
 		s.tunings = map[string]*dispatcherTuning{}
 	}
 	desired := map[string]desiredLoop{}
+	var pending [][2]string
 	eng.View(func(st *flow.State) {
 		for name, ws := range st.Workstreams {
 			for _, entry := range ws.Sources {
@@ -160,6 +169,9 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			}
 			for _, entry := range ws.Dispatchers {
 				desired["stored dispatch "+name+"/"+entry.Name] = desiredLoop{ws: name, spec: entry.SourceSpec, dispatcher: entry, revision: entry.Revision}
+				if entry.Pending != nil {
+					pending = append(pending, [2]string{name, entry.Name})
+				}
 			}
 		}
 	})
@@ -244,7 +256,11 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 		if entry.dispatcher != nil {
 			ref := flow.DispatcherRef{Workstream: entry.ws, Name: spec.Name, Origin: "stored", Revision: entry.revision}
 			tuning := s.tunings[name]
-			round = tunedDispatcherRound(ref, instance.NewDispatcher(entry.dispatcher.DispatcherSpec, cmd), env, tuning)
+			dispatch := tunedDispatcherRound(ref, instance.NewDispatcher(entry.dispatcher.DispatcherSpec, cmd), env, tuning)
+			observer := remoteTaskObserver{loops: s, workstream: entry.ws, name: spec.Name}
+			round = func(ctx context.Context, local *app) error {
+				return dispatch(withRemoteTaskObserver(ctx, observer), local)
+			}
 		} else if entry.publisher {
 			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/sources/" + url.PathEscape(spec.Name) + "/publisher"
 			notice := &publishNotice{}
@@ -270,6 +286,10 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			action = " replaced"
 		}
 		fmt.Fprintln(s.app.out, name+action)
+	}
+	// Resumes cancellation after a restart; attempts already made in this process are not repeated.
+	for _, loop := range pending {
+		s.startCancels(loop[0], loop[1], 0)
 	}
 	return changed
 }

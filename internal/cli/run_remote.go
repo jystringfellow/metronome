@@ -269,6 +269,9 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner string, files ru
 	recorded := false
 	if task.Task != "" {
 		recorded = a.recordRemoteTask(ctx, b, &task, files.dir)
+		if observer, ok := remoteTaskObserverFrom(ctx); ok && !task.hideRef {
+			observer.observe(b.Claim.RunID, task.Task)
+		}
 		var polling string
 		select {
 		case <-monitor.done:

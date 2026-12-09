@@ -308,6 +308,12 @@ for chart checks and image upgrades.
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
   replacing the inherited parameter namespace; never substitute them into argv. Treat values as data
   in your command and don't put secrets in them: they are persisted with the stored definition.
+  Optional `cancel` (dispatch only) is an argv that cancels one remote task. It is rejected for intake
+  commands and when it is empty or its executable is empty. Loop health and loop logs redact its
+  arguments like `command`. When a remote stored dispatcher using this command stages a pending update,
+  `serve` runs `cancel` once for each held run whose task reference is known, with the definition being
+  replaced: see [cancelling held tasks](runners.md#cancel-held-tasks-during-a-pending-update) for the
+  execution and environment contract. Without `cancel`, pending updates only drain.
 - `connectors`: optional operator-bound profiles for built-in source adapters (see below). Their names
   share the `commands` namespace. They cannot be used as dispatchers.
 - `branding`: optional board `name`, `logo`, `logo_dark`, `favicon`, `theme` and `show_metronome_mark`

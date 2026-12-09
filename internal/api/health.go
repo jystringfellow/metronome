@@ -29,6 +29,8 @@ type Service struct {
 	brand           atomic.Pointer[brand.Assets]
 	reviews         atomic.Pointer[ReviewReader]
 	sources         atomic.Pointer[SourceReader]
+	canceller       atomic.Pointer[DispatcherCanceller]
+	cancelWait      atomic.Int64
 	reviewReads     *reviewReadStore
 	boardSessions
 	admission sync.Mutex
@@ -151,6 +153,28 @@ func (s *Service) sourceReader() SourceReader {
 		return *reader
 	}
 	return nil
+}
+
+// DispatcherCanceller wires the background canceller that POST /v1/workstreams/{name}/dispatchers/{loop} waits on
+// after it stages a pending update.
+func (s *Service) DispatcherCanceller(canceller DispatcherCanceller) {
+	s.canceller.Store(&canceller)
+}
+
+// SetDispatcherCancelWait bounds how long one dispatcher update request waits for cancellation; zero restores the default.
+func (s *Service) SetDispatcherCancelWait(wait time.Duration) {
+	s.cancelWait.Store(int64(wait))
+}
+
+func (s *Service) dispatcherCanceller() (DispatcherCanceller, time.Duration) {
+	wait := DefaultDispatcherCancelWait
+	if configured := time.Duration(s.cancelWait.Load()); configured > 0 {
+		wait = configured
+	}
+	if canceller := s.canceller.Load(); canceller != nil {
+		return *canceller, wait
+	}
+	return nil, wait
 }
 
 func (s *Service) Reviews(reader ReviewReader) {

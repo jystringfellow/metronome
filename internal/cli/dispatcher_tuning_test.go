@@ -362,7 +362,7 @@ func TestDispatcherSetOutput(t *testing.T) {
 					if len(pending) != 0 {
 						pendingText = strings.Join(pending, ",")
 					}
-					want := fmt.Sprintf("dispatcher default/build: %s; affected runs: %s; pending runs: %s\n", outcome, affectedText, pendingText)
+					want := fmt.Sprintf("dispatcher default/build: %s; affected runs: %s; cancelled runs: -; pending runs: %s\n", outcome, affectedText, pendingText)
 					if out.String() != want {
 						t.Fatalf("stdout = %q, want %q", out.String(), want)
 					}

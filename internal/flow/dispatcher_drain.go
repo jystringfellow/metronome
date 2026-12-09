@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 type UnconfirmedRemoteHold struct {
@@ -39,6 +41,9 @@ func dispatcherChangeFrom(events []Event) *DispatcherChange {
 				Change *DispatcherChange `json:"change"`
 			}
 			if json.Unmarshal(ev.Data, &p) == nil {
+				if p.Change != nil && p.Change.CancelledRuns == nil {
+					p.Change.CancelledRuns = []string{}
+				}
 				return p.Change
 			}
 		}
@@ -78,6 +83,92 @@ func (e *Engine) promoteDispatchers(ctx context.Context) error {
 	systemCtx = context.WithValue(systemCtx, runGrantKey{}, nil)
 	_, err := e.commit(systemCtx, d)
 	return err
+}
+
+type DispatcherCancelOutcome struct {
+	RunID string
+	Task  string
+	Err   string
+}
+
+func dispatcherCancelNote(task string) string {
+	return "dispatcher update pending; remote task " + task + " cancelled by the registered cancel command"
+}
+
+// CompleteDispatcherCancel records registered cancel results for runs held by a pending update. Confirmed
+// cancellations close their runs as released with remote termination, and the update is promoted once no held run is open.
+func (e *Engine) CompleteDispatcherCancel(ctx context.Context, workstream, name string, outcomes []DispatcherCancelOutcome) (Result, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ws := e.state.Workstreams[workstream]
+	if ws == nil {
+		return Result{}, errUnknown("workstream", workstream)
+	}
+	stored := ws.Dispatchers[name]
+	if stored == nil || stored.Pending == nil {
+		return Result{}, fail(CodeConflict, "dispatcher %s/%s has no pending update", workstream, name)
+	}
+	pending := stored.Pending
+	d := e.newDecider(e.clock(), "metronome", "")
+	cancelled := map[string]bool{}
+	for _, c := range pending.Cancellations {
+		if c.State == CancelSucceeded {
+			cancelled[c.RunID] = true
+		}
+	}
+	closed := map[string]bool{}
+	for _, outcome := range outcomes {
+		run := e.state.Runs[outcome.RunID]
+		ref := run.dispatcherRef()
+		if ref == nil || ref.Workstream != workstream || ref.Name != name || !slices.Contains(pending.AffectedRuns, run.ID) || closed[run.ID] {
+			continue
+		}
+		if outcome.Task == "" || len(outcome.Task) > 256 || strings.ContainsFunc(outcome.Task, unicode.IsControl) || HoldsRunToken(outcome.Task) ||
+			(run.RemoteTask != "" && run.RemoteTask != outcome.Task) || HoldsRunToken(outcome.Err) {
+			continue
+		}
+		record := DispatcherCancellation{RunID: run.ID, Task: outcome.Task, State: CancelSucceeded}
+		if outcome.Err != "" {
+			record.State, record.Detail = CancelFailed, truncateNote(outcome.Err)
+		}
+		d.emit(EvDispatcherCancelRecorded, dispatcherCancelRecorded{Workstream: workstream, Name: name, DispatcherCancellation: record})
+		cancelled[run.ID] = record.State == CancelSucceeded
+		if record.State == CancelSucceeded && !run.Closed {
+			d.emit(EvRunClosed, runClosed{RunID: run.ID, Reason: CloseReleased, RemoteTerminated: true, Note: dispatcherCancelNote(outcome.Task)})
+			closed[run.ID] = true
+		}
+	}
+	change := &DispatcherChange{Workstream: workstream, Name: name, Outcome: "pending", AffectedRuns: slices.Clone(pending.AffectedRuns), CancelledRuns: []string{}, PendingRuns: []string{}}
+	for _, id := range pending.AffectedRuns {
+		if cancelled[id] {
+			change.CancelledRuns = append(change.CancelledRuns, id)
+		}
+		if run := e.state.Runs[id]; run == nil || (!run.Closed && !closed[id]) {
+			change.PendingRuns = append(change.PendingRuns, id)
+		}
+	}
+	if len(change.PendingRuns) == 0 {
+		change.Outcome = "cancelled"
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pending.SkillPin, Workstream: workstream, DispatcherSpec: pending.Spec, Change: change})
+	}
+	d.dispatcherChange = change
+	systemCtx := context.WithValue(ctx, authContextKey{}, (*EventAuth)(nil))
+	systemCtx = context.WithValue(systemCtx, runGrantKey{}, nil)
+	return e.commit(systemCtx, d)
+}
+
+func (run *Run) dispatcherRef() *DispatcherRef {
+	if run == nil {
+		return nil
+	}
+	return run.Dispatcher
+}
+
+func truncateNote(note string) string {
+	if len(note) > 500 {
+		note = strings.ToValidUTF8(note[:500], "")
+	}
+	return note
 }
 
 func runSubject(run *Run) Subject {

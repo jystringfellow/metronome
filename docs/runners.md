@@ -1700,12 +1700,57 @@ removes it. Skill collection retains both active and pending pins. Unknown skill
 sandbox policy are rejected before the update is recorded.
 
 `dispatcher set --json` returns `flow.Result` with `dispatcher.outcome` (`unchanged`, `applied_in_place`,
-`applied` or `pending`), `affected_runs` and `pending_runs`; text output names the same outcome and runs.
+`applied`, `pending` or `cancelled`), `affected_runs`, `cancelled_runs` and `pending_runs`; text output names
+the same outcome and runs.
 For in-place tuning, `affected_runs` names the sorted open runs attributed to that dispatcher at the update,
 which remain held; `pending_runs` is empty because tuning needs no drain. Replaying the same request ID
 returns the original lists even if runs have since started or finished.
 `dispatcher status --json` exposes `pending_update`; `dispatcher list --json` includes `pending`.
-Pending means tracker runs are draining, not that the platform tasks have been cancelled.
+Pending means tracker runs are draining. Platform tasks are cancelled only through a registered
+`cancel` command, described next.
+
+### Cancel held tasks during a pending update
+
+A registered dispatch command may declare `cancel`, an argv that stops one remote task (see
+[configuration](configuration.md)). When `dispatcher set` stages `workstream_dispatcher_update_pending`
+on a remote stored dispatcher whose current command declares `cancel`, the service cancels every held run
+whose task reference it knows: the recorded reference of a resumable run, or the in-memory reference of a
+non-resumable run.
+
+Each cancellation runs under the service's loop context, in parallel with the others:
+
+- `cancel[0]` is executed directly with the remaining arguments, without a shell, with stdin from the null
+  device, in its own process group, and with stdout discarded. Stderr goes to the service log, redacted.
+- It has one minute. On timeout the process group receives SIGTERM, and the process is killed five seconds
+  later.
+- Its environment is the sanitized runner environment without Metronome credentials, plus the replaced
+  definition's `METRONOME_PARAM_*` values and `METRONOME_TASK` naming the task. `METRONOME_RUN_TOKEN` is
+  never set.
+- Exit 0 confirms the task is cancelled. Any other exit, a start failure or the timeout is a failed cancel.
+
+Cancellation runs at most once per held run for each staged update (workstream, name and the staging
+event's sequence), so a retry with the same `--request-id` waits for the same cancellations rather than
+starting new ones. Staging a later update retries a failed cancel; an in-flight or confirmed one is never
+repeated.
+
+The request commits the pending update first, then waits at most 10 seconds in total, well inside the
+CLI's 30-second client timeout. If every held run is cancelled cleanly within that wait, each confirmed run
+is closed as released with `remote_terminated: true` and a note naming the cancelled task, the pending
+definition is promoted with `workstream_dispatcher_set`, and the outcome is `cancelled`, naming
+`affected_runs` and `cancelled_runs`. Otherwise the outcome is `pending`, naming `affected_runs`,
+`cancelled_runs` and `pending_runs`. That happens when the command has no `cancel`, the service hosts no
+canceller, a task reference is not yet known, a cancel fails, or the wait ends first. A retry after the
+update was promoted for any other reason reports `applied`.
+
+Cancellations that are still running continue in the background after the response. Each final result is
+recorded with `workstream_dispatcher_cancel_recorded` and appears under `pending_update.cancellations`
+in `dispatcher status --json` and `pending.cancellations` in `dispatcher list --json`, as `run_id`,
+`task`, `state` (`cancelled` or `failed`) and a redacted `detail`. Confirmed runs close with the note above.
+A run whose cancel fails stays open and keeps polling until its task finishes or reports a terminal
+status. Runs closed because their task was cancelled do not count toward `max_failures`, so a partial
+cancellation does not stop the dispatcher. When a run that was submitting reports its task reference
+while the update is pending, that task is cancelled too. After a restart with an update still pending,
+the service resumes cancellation for adopted resumable runs.
 
 A terminal platform status (`succeeded`, `failed` or `cancelled`) permits the matching hosted dispatcher
 to close with `remote_terminated: true`: release for failed/cancelled tasks, or submit/propose/release-report
@@ -1745,7 +1790,8 @@ dispatcher clears pending and preserves the immediate-release behavior for recor
 cancel platform tasks. Pause/resume is independent and cannot bypass pending fencing. Neither reversion,
 removal nor pause/resume clears an existing termination-verification hold.
 
-The new `workstream_dispatcher_tuned` and `workstream_dispatcher_update_pending` events are forward-only.
+The new `workstream_dispatcher_tuned`, `workstream_dispatcher_update_pending` and
+`workstream_dispatcher_cancel_recorded` events are forward-only.
 Back up and upgrade readers before the writer; rollback requires restoring a pre-upgrade backup before
 opening it with an older binary.
 
@@ -2086,7 +2132,7 @@ For each status call, exit zero and write one line:
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
 | Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |
 | Service resumes a recorded run | Renew with a resume note and poll without submitting again. | As for the eventual status |
-| Stored remote dispatcher execution fields change | Keep attributed runs open and fence new claims until they close; then promote the pending definition. Unconfirmed nonterminal closures raise durable verify holds. | — |
+| Stored remote dispatcher execution fields change | Keep attributed runs open and fence new claims until they close; then promote the pending definition. Unconfirmed nonterminal closures raise durable verify holds. With a registered `cancel`, [cancel held tasks](#cancel-held-tasks-during-a-pending-update) and release them confirmed. | — |
 | Stored dispatcher is removed | Release recorded runs with a note; the remote task is not cancelled. | — |
 | Stored dispatcher scheduling or template changes | Scheduling edits tune in place and can restart stopped loops after drain. Template-only and unchanged sets keep runs and do not restart active or stopped loops. | — |
 

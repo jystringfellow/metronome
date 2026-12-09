@@ -15,17 +15,18 @@ import (
 )
 
 const (
-	EvOwnerAdded              = "workstream_owner_added"
-	EvOwnerRemoved            = "workstream_owner_removed"
-	EvOwnersSeeded            = "workstream_owners_seeded"
-	EvSourceSet               = "workstream_source_set"
-	EvSourceRemoved           = "workstream_source_removed"
-	EvDispatcherTuned         = "workstream_dispatcher_tuned"
-	EvDispatcherUpdatePending = "workstream_dispatcher_update_pending"
-	EvDispatcherSet           = "workstream_dispatcher_set"
-	EvDispatcherRemoved       = "workstream_dispatcher_removed"
-	EvDispatcherPaused        = "workstream_dispatcher_paused"
-	EvDispatcherResumed       = "workstream_dispatcher_resumed"
+	EvOwnerAdded               = "workstream_owner_added"
+	EvOwnerRemoved             = "workstream_owner_removed"
+	EvOwnersSeeded             = "workstream_owners_seeded"
+	EvSourceSet                = "workstream_source_set"
+	EvSourceRemoved            = "workstream_source_removed"
+	EvDispatcherTuned          = "workstream_dispatcher_tuned"
+	EvDispatcherUpdatePending  = "workstream_dispatcher_update_pending"
+	EvDispatcherCancelRecorded = "workstream_dispatcher_cancel_recorded"
+	EvDispatcherSet            = "workstream_dispatcher_set"
+	EvDispatcherRemoved        = "workstream_dispatcher_removed"
+	EvDispatcherPaused         = "workstream_dispatcher_paused"
+	EvDispatcherResumed        = "workstream_dispatcher_resumed"
 )
 
 type LoopPolicy interface {
@@ -204,17 +205,38 @@ type StoredDispatcher struct {
 }
 
 type PendingDispatcherUpdate struct {
-	SkillPin     SkillPin       `json:"skill_pin,omitzero"`
-	Spec         DispatcherSpec `json:"spec"`
-	AffectedRuns []string       `json:"affected_runs"`
+	SkillPin      SkillPin                 `json:"skill_pin,omitzero"`
+	Spec          DispatcherSpec           `json:"spec"`
+	AffectedRuns  []string                 `json:"affected_runs"`
+	Cancellations []DispatcherCancellation `json:"cancellations,omitempty"`
+}
+
+const (
+	CancelSucceeded = "cancelled"
+	CancelFailed    = "failed"
+)
+
+// DispatcherCancellation is the final result of one registered cancel command for a held run.
+type DispatcherCancellation struct {
+	RunID  string `json:"run_id"`
+	Task   string `json:"task"`
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
 }
 
 type DispatcherChange struct {
-	Workstream   string   `json:"workstream"`
-	Name         string   `json:"name"`
-	Outcome      string   `json:"outcome"`
-	AffectedRuns []string `json:"affected_runs"`
-	PendingRuns  []string `json:"pending_runs"`
+	Workstream    string   `json:"workstream"`
+	Name          string   `json:"name"`
+	Outcome       string   `json:"outcome"`
+	AffectedRuns  []string `json:"affected_runs"`
+	CancelledRuns []string `json:"cancelled_runs"`
+	PendingRuns   []string `json:"pending_runs"`
+}
+
+type dispatcherCancelRecorded struct {
+	Workstream string `json:"workstream"`
+	Name       string `json:"name"`
+	DispatcherCancellation
 }
 
 type dispatcherUpdatePending struct {
@@ -265,7 +287,7 @@ func ruleCommandEvent(ev Event) bool {
 
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
-	case EvWorkstreamArchived, EvWorkstreamUnarchived, EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherTuned, EvDispatcherUpdatePending, EvDispatcherRemoved,
+	case EvWorkstreamArchived, EvWorkstreamUnarchived, EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherTuned, EvDispatcherUpdatePending, EvDispatcherCancelRecorded, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamPlanGateSet,
 		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamOwnerOnClaimSet, EvWorkstreamMergeSet, EvWorkstreamReposSet, EvWorkstreamGroupsSet,
 		EvWorkstreamReleaseSet, EvWorkstreamReviewSet, EvWorkstreamSettingsInherited, EvItemSourceAdopted:
@@ -386,6 +408,21 @@ func (s *State) applyManagement(ev Event) error {
 		prior := *ws.Dispatchers[p.Name]
 		prior.ConfigRevision = ev.Seq
 		prior.Pending = &p.PendingDispatcherUpdate
+		ws.Dispatchers[p.Name] = &prior
+	case EvDispatcherCancelRecorded:
+		var p dispatcherCancelRecorded
+		if err := json.Unmarshal(ev.Data, &p); err != nil {
+			return err
+		}
+		stored := ws.Dispatchers[p.Name]
+		if stored == nil || stored.Pending == nil {
+			return errUnknown("pending dispatcher update", p.Name)
+		}
+		prior := *stored
+		pending := *stored.Pending
+		pending.Cancellations = slices.DeleteFunc(slices.Clone(pending.Cancellations), func(c DispatcherCancellation) bool { return c.RunID == p.RunID })
+		pending.Cancellations = append(pending.Cancellations, p.DispatcherCancellation)
+		prior.Pending = &pending
 		ws.Dispatchers[p.Name] = &prior
 	case EvSourceRemoved:
 		delete(ws.Sources, ref.Name)
@@ -658,7 +695,7 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 			return fail(CodeInvalid, "%s", err)
 		}
 	}
-	change := &DispatcherChange{Workstream: ws, Name: spec.Name, Outcome: "applied", AffectedRuns: []string{}, PendingRuns: []string{}}
+	change := &DispatcherChange{Workstream: ws, Name: spec.Name, Outcome: "applied", AffectedRuns: []string{}, CancelledRuns: []string{}, PendingRuns: []string{}}
 	d.dispatcherChange = change
 	if old == nil {
 		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
@@ -695,7 +732,7 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		active.LinkTemplate = spec.LinkTemplate
 		var pending *PendingDispatcherUpdate
 		if old.Pending != nil {
-			pending = &PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(old.Pending.AffectedRuns)}
+			pending = &PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(old.Pending.AffectedRuns), Cancellations: slices.Clone(old.Pending.Cancellations)}
 			change.Outcome = "pending"
 			change.AffectedRuns = slices.Clone(pending.AffectedRuns)
 			for _, id := range pending.AffectedRuns {
@@ -727,7 +764,11 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 				change.PendingRuns = append(change.PendingRuns, id)
 			}
 		}
-		d.emit(EvDispatcherUpdatePending, dispatcherUpdatePending{Change: change, Workstream: ws, Name: spec.Name, PendingDispatcherUpdate: PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(change.AffectedRuns)}})
+		var cancellations []DispatcherCancellation
+		if old.Pending != nil {
+			cancellations = slices.Clone(old.Pending.Cancellations)
+		}
+		d.emit(EvDispatcherUpdatePending, dispatcherUpdatePending{Change: change, Workstream: ws, Name: spec.Name, PendingDispatcherUpdate: PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(change.AffectedRuns), Cancellations: cancellations}})
 	} else {
 		change.AffectedRuns = openRuns
 		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
@@ -812,6 +853,7 @@ func (e *Engine) DispatcherStatus(ws, name string) (DispatcherStatus, error) {
 		copy := *stored.Pending
 		copy.Spec.Params = maps.Clone(copy.Spec.Params)
 		copy.AffectedRuns = slices.Clone(copy.AffectedRuns)
+		copy.Cancellations = slices.Clone(copy.Cancellations)
 		status.PendingUpdate = &copy
 	}
 	now := e.clock()
