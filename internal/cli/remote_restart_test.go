@@ -108,9 +108,9 @@ func TestServeResumesRemoteRun(t *testing.T) {
 		t.Run(origin, func(t *testing.T) {
 			dir := t.TempDir()
 			db, config := filepath.Join(dir, "tracker.db"), filepath.Join(dir, "config.json")
+			deps := cli.Deps{CacheDir: filepath.Join(dir, "cache")}
 			data := remoteRestartConfig(dir, origin, "10ms", "true", 1, nil)
 			if origin == "skill" {
-				t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
 				blob, err := skill.Build([]skill.Entry{{Path: "SKILL.md", Mode: 0100644, Data: []byte("reviewed guidance")}}, skill.Limits{})
 				if err != nil {
 					t.Fatal(err)
@@ -133,7 +133,7 @@ func TestServeResumesRemoteRun(t *testing.T) {
 				workstream["dispatch"].([]any)[0].(map[string]any)["skill"] = "review"
 			}
 			writeServeConfig(t, filepath.Join(dir, "block"), "")
-			client, firstLog, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+			client, firstLog, stop := startStoredLoopService(t, db, config, data, deps)
 			seedRemoteRestart(t, client, 1)
 			if origin == "stored" {
 				runLoopCLI(t, client, 0, "dispatcher", "add", "default", "build", "--command", "worker", "--runner", "builder", "--remote", "--poll", "10ms", "--idle", "5ms", "--max-idle", "10ms")
@@ -162,7 +162,7 @@ func TestServeResumesRemoteRun(t *testing.T) {
 				t.Fatal(log)
 			}
 			if origin == "skill" {
-				cache := filepath.Join(dir, "cache", "metronome", "skills")
+				cache := filepath.Join(deps.CacheDir, "metronome", "skills")
 				entries, err := os.ReadDir(cache)
 				if err != nil {
 					t.Fatal(err)
@@ -176,7 +176,7 @@ func TestServeResumesRemoteRun(t *testing.T) {
 			if err := os.Remove(filepath.Join(dir, "block")); err != nil {
 				t.Fatal(err)
 			}
-			client, log, _ := startStoredLoopService(t, db, config, data, cli.Deps{})
+			client, log, _ := startStoredLoopService(t, db, config, data, deps)
 			waitFor(t, func() bool {
 				return strings.Contains(log.String(), "resumed polling remote task T1 after service restart")
 			})
@@ -197,7 +197,7 @@ func TestServeResumesRemoteRun(t *testing.T) {
 				if err != nil || !strings.HasPrefix(string(ref), "skills.example.com/acme/skills@aaaaaaaaaaaa sha256:") {
 					t.Fatal("resumed skill reference", err)
 				}
-				entries, err := os.ReadDir(filepath.Join(dir, "cache", "metronome", "skills"))
+				entries, err := os.ReadDir(filepath.Join(deps.CacheDir, "metronome", "skills"))
 				if err != nil || len(entries) != 0 {
 					t.Fatal("restart fetched skill", err)
 				}

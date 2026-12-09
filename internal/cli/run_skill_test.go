@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,10 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -31,7 +35,6 @@ func skillEnvMap(env []string) map[string]string {
 }
 
 func TestRunnerSkillCacheFreshReadOnlyAndResume(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	blob, err := skill.Build([]skill.Entry{{Path: "SKILL.md", Mode: 0100644, Data: []byte("reviewed guidance")}, {Path: "scripts/check.sh", Mode: 0100755, Data: []byte("#!/bin/sh\nexit 0\n")}}, skill.Limits{})
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +58,7 @@ func TestRunnerSkillCacheFreshReadOnlyAndResume(t *testing.T) {
 		_, _ = w.Write(blob.Archive)
 	}))
 	defer server.Close()
-	a := app{out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}}
+	a := app{cacheDir: t.TempDir(), out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}}
 	b := serverClosureBrief("execute")
 	b.Claim.SkillPin = &pin
 	b.runToken = "own-grant"
@@ -150,8 +153,26 @@ func TestRunnerSkillCacheFreshReadOnlyAndResume(t *testing.T) {
 	}
 }
 
-func TestRunnerSkillConcurrentCache(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+func TestRunnerSkillSymlinkedTempAncestor(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(target, "untouched")
+	if err := os.WriteFile(marker, []byte("outside run"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(target, alias); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, alias)
+	}
 	blob := hydrationBlob(t, false)
 	cfg := hydrationConfig(blob)
 	pin, err := cfg.ResolveSkill("review", true)
@@ -160,13 +181,56 @@ func TestRunnerSkillConcurrentCache(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(blob.Archive) }))
 	defer server.Close()
-	a := app{client: &api.Client{BaseURL: server.URL}}
+	a := app{cacheDir: filepath.Join(base, "cache"), out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}}
+	b := serverClosureBrief("execute")
+	b.Claim.SkillPin = &pin
+	b.runToken = "own-grant"
+	files, env, cleanup, err := a.prepareRun(t.Context(), b, runOptions{})
+	if err != nil {
+		t.Fatal("skill delivery through a platform temporary-directory alias failed", err)
+	}
+	defer cleanup()
+	if filepath.Dir(files.dir) != target {
+		t.Fatalf("run root %q is not under canonical temp directory %q", files.dir, target)
+	}
+	values := skillEnvMap(env)
+	data, err := os.ReadFile(filepath.Join(values["METRONOME_SKILL_DIR"], "SKILL.md"))
+	if err != nil || string(data) != "guidance" {
+		t.Fatal("skill was not delivered", err)
+	}
+	cleanup()
+	if _, err := os.Stat(files.dir); !os.IsNotExist(err) {
+		t.Fatal("read-only run tree leaked", err)
+	}
+	data, err = os.ReadFile(marker)
+	if err != nil || string(data) != "outside run" {
+		t.Fatal("cleanup changed a file outside the run", err)
+	}
+	info, err := os.Lstat(alias)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("cleanup removed the temporary-directory alias", err)
+	}
+}
+
+func TestRunnerSkillConcurrentCache(t *testing.T) {
+	blob := hydrationBlob(t, false)
+	cfg := hydrationConfig(blob)
+	pin, err := cfg.ResolveSkill("review", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(blob.Archive) }))
+	defer server.Close()
+	a := app{cacheDir: t.TempDir(), client: &api.Client{BaseURL: server.URL}}
 	b := serverClosureBrief("execute")
 	b.Claim.SkillPin = &pin
 	b.runToken = "own-grant"
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
-		dir := t.TempDir()
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -187,7 +251,6 @@ func TestRunnerSkillConcurrentCache(t *testing.T) {
 }
 
 func TestRunnerSkillFailureReleasesBeforeChild(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	blob := hydrationBlob(t, false)
 	cfg := hydrationConfig(blob)
 	pin, err := cfg.ResolveSkill("review", true)
@@ -217,7 +280,7 @@ func TestRunnerSkillFailureReleasesBeforeChild(t *testing.T) {
 		_, _ = io.WriteString(w, `{"events":[]}`)
 	}))
 	defer server.Close()
-	a := app{out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}}
+	a := app{cacheDir: t.TempDir(), out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}}
 	b := serverClosureBrief("execute")
 	b.Claim.SkillPin = &pin
 	b.runToken = "own-grant"
@@ -233,7 +296,6 @@ func TestRunnerSkillFailureReleasesBeforeChild(t *testing.T) {
 }
 
 func TestRunnerSkillSourceCredentialAbsentFromChild(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	const name = "EXAMPLE_SOURCE"
 	const sentinel = "source-sentinel-value"
 	t.Setenv(name, sentinel)
@@ -248,7 +310,7 @@ func TestRunnerSkillSourceCredentialAbsentFromChild(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(blob.Archive) }))
 	defer server.Close()
-	a := app{out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}, startup: &serveStartup{snapshot: secretenv.Snapshot{Config: data, Entries: map[string]secretenv.Entry{name: {Set: true, Value: sentinel}, name + "_FILE": {Set: true, Value: "/private/source-marker"}}}}}
+	a := app{cacheDir: t.TempDir(), out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}, startup: &serveStartup{snapshot: secretenv.Snapshot{Config: data, Entries: map[string]secretenv.Entry{name: {Set: true, Value: sentinel}, name + "_FILE": {Set: true, Value: "/private/source-marker"}}}}}
 	b := serverClosureBrief("execute")
 	b.Claim.SkillPin = &pin
 	b.runToken = "own-grant"
@@ -337,4 +399,103 @@ func TestRunnerSkillCacheDiscardPreservesConcurrentPublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunnerSkillSignalDuringDownload(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGTERM delivery requires Unix process signals")
+	}
+	if os.Getenv("METRONOME_TEST_SKILL_SIGNAL") == "1" {
+		blob := hydrationBlob(t, false)
+		cfg := hydrationConfig(blob)
+		pin, err := cfg.ResolveSkill("review", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := serverClosureBrief("execute")
+		b.Claim.SkillPin = &pin
+		b.runToken = "own-grant"
+		a := app{cacheDir: os.Getenv("METRONOME_TEST_SKILL_CACHE"), out: os.Stdout, errOut: os.Stderr, client: &api.Client{BaseURL: os.Getenv("METRONOME_TEST_SKILL_URL")}}
+		var result runResult
+		err = a.executeClaim(context.Background(), b, runOptions{runner: "runner", args: []string{"sh", "-c", `echo started > "$1"`, "sh", os.Getenv("METRONOME_TEST_SKILL_MARKER")}}, &result)
+		if err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			temp, cache := t.TempDir(), t.TempDir()
+			marker := filepath.Join(t.TempDir(), "child-started")
+			started := make(chan struct{})
+			released := make(chan string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer own-grant" {
+					t.Error("request did not use the run grant")
+				}
+				switch r.URL.Path {
+				case "/v1/runs/R1/skill":
+					w.Header().Set("Content-Type", "application/gzip")
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					close(started)
+					<-r.Context().Done()
+				case "/v1/runs/R1/release":
+					var body map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					released <- body["skill_fetch_error"]
+					_, _ = io.WriteString(w, `{"events":[]}`)
+				default:
+					t.Error("unexpected request", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunnerSkillSignalDuringDownload$")
+			cmd.Env = append(os.Environ(), "METRONOME_TEST_SKILL_SIGNAL=1", "METRONOME_TEST_SKILL_URL="+server.URL, "METRONOME_TEST_SKILL_CACHE="+cache, "METRONOME_TEST_SKILL_MARKER="+marker, "TMPDIR="+temp, "TMP="+temp, "TEMP="+temp)
+			var output bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &output, &output
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if cmd.ProcessState == nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+				}
+			}()
+			select {
+			case <-started:
+			case <-time.After(10 * time.Second):
+				t.Fatal("skill download did not start")
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			err := cmd.Wait()
+			if err == nil || cmd.ProcessState.ExitCode() != 1 {
+				t.Fatalf("expected handled cancellation exit 1, got %v: %s", err, &output)
+			}
+			select {
+			case reason := <-released:
+				if reason != "runner skill delivery failed" {
+					t.Fatal("missing sanitized skill failure release")
+				}
+			default:
+				t.Fatal("SIGTERM left the claim open")
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatal("child started during canceled skill preparation", err)
+			}
+			for _, root := range []string{temp, filepath.Join(cache, "metronome", "skills")} {
+				entries, err := os.ReadDir(root)
+				if err != nil || len(entries) != 0 {
+					t.Fatal("cancellation leaked run or download artifacts", root, entries, err)
+				}
+			}
+		})
+	}
+
 }

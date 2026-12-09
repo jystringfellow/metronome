@@ -77,9 +77,12 @@ func (a *app) prepareSkill(ctx context.Context, b brief, options runOptions, dir
 	if err != nil {
 		return nil, errors.New("invalid skill limits")
 	}
-	cacheRoot, err := os.UserCacheDir()
-	if err != nil {
-		return nil, errors.New("skill cache unavailable")
+	cacheRoot := a.cacheDir
+	if cacheRoot == "" {
+		cacheRoot, err = os.UserCacheDir()
+		if err != nil {
+			return nil, errors.New("skill cache unavailable")
+		}
 	}
 	cacheRoot, err = filepath.Abs(filepath.Join(cacheRoot, "metronome", "skills"))
 	if err != nil {

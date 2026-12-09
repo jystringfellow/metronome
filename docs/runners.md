@@ -2610,7 +2610,9 @@ content again through the validating unpacker, and each run gets a separate extr
 publish atomically after validation. Standalone runners enforce the default 25 MiB compressed,
 100 MiB expanded and 10,000-entry caps; hosted dispatchers use the instance's configured limits.
 A corrupt cache is discarded and downloaded again. Download or verification failure never starts
-the command: the runner releases the claim with a fixed, sanitized `skill_fetch_error`.
+the command: the runner releases the claim with a fixed, sanitized `skill_fetch_error`. During fresh
+standalone skill preparation, SIGINT or SIGTERM cancels delivery, removes temporary run and download
+artifacts, and attempts that release before exiting. A failed release is reported as a failure.
 Only the run's own grant can report that optional release field; it must be valid UTF-8, at most
 500 bytes, with no control characters, run credentials or configured secrets. The tracker records
 `skill_fetch_failed` once per digest across retries and restarts, leaving the work claimable.

@@ -241,6 +241,11 @@ func (a *app) prepareRun(ctx context.Context, b brief, options runOptions) (_ ru
 	if err != nil {
 		return files, nil, nil, err
 	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return files, nil, nil, err
+	}
+	temp = dir
 	briefPath, branchPath := filepath.Join(dir, "brief.json"), filepath.Join(dir, "branch")
 	if b.Plan != nil {
 		branchPath = filepath.Join(dir, "plan.json")
@@ -342,7 +347,24 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 			a.closeRun(ctx, runID, "", "command could not be started")
 		}
 	}()
-	files, env, cleanup, err := a.prepareRun(ctx, b, options)
+	var signals <-chan os.Signal
+	if !a.group {
+		local := make(chan os.Signal, 1)
+		signal.Notify(local, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(local)
+		signals = local
+	}
+	prepareCtx := ctx
+	stopPreparation := func() {}
+	if !a.group && b.Claim.SkillPin != nil && !b.resumed {
+		prepareCtx, stopPreparation = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	}
+	files, env, cleanup, err := a.prepareRun(prepareCtx, b, options)
+	if err == nil && b.Claim.SkillPin != nil && !b.resumed && prepareCtx.Err() != nil {
+		cleanup()
+		err = errSkillDelivery
+	}
+	stopPreparation()
 	if err != nil {
 		if errors.Is(err, errSkillDelivery) && !b.resumed {
 			started = true
@@ -392,13 +414,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "METRONOME_TASK=") })
 		cmd.Stdout = &submitOutput
 	}
-	var signals <-chan os.Signal
-	if !a.group {
-		local := make(chan os.Signal, 1)
-		signal.Notify(local, os.Interrupt, syscall.SIGTERM)
-		defer signal.Stop(local)
-		signals = local
-	} else {
+	if a.group {
 		cmd.Stdin = nil
 		startInOwnGroup(cmd)
 	}

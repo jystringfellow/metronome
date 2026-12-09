@@ -2645,6 +2645,8 @@ without following symlinks. Source credentials stay server-side. A bound fresh r
 `METRONOME_SKILL_ARCHIVE`. A recovered remote task skips download/unpack even without a run token
 and exports only REF. Inherited delivery variables cannot override these values. Delivery failure
 starts no child and releases using the run's own grant and a sanitized fixed failure reason.
+During fresh standalone skill preparation, SIGINT and SIGTERM cancel delivery and clean temporary
+artifacts before attempting that release; release failure remains an error.
 Read-only delivery is not process isolation; `sandboxed: true` remains an unverified operator assertion.
 
 Claim events, extracted claims, runs, fresh/live briefs and all board run lists retain `skill_pin`
