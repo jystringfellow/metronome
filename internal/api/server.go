@@ -262,9 +262,7 @@ type ReportRequest struct {
 type SubmitRequest struct {
 	Replies []flow.ReviewReply `json:"replies,omitempty"`
 	Branch  string             `json:"branch"`
-	// Head is the commit the run pushed to Branch. Optional: with it the poller can tell this run's merged PR
-	// from an older PR that merged on a reused branch name.
-	Head string `json:"head_sha,omitempty"`
+	Head    string             `json:"head_sha,omitempty"`
 }
 
 type AutoMergeVetoRequest struct {

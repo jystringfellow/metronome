@@ -30,8 +30,6 @@ func (a *app) reuseBranchPR(ctx context.Context, repo, branch string, claimed ti
 	return a.reusePR(repo, branch, pr, err, claimed)
 }
 
-// stalePR reports a closed or merged PR that ended before the run claimed the slice. It belongs to earlier work
-// on a reused branch name, so it neither blocks nor satisfies this run's PR.
 func stalePR(pr *github.Snapshot, claimed time.Time) bool {
 	if claimed.IsZero() || (pr.State != github.PRClosed && pr.State != github.PRMerged) {
 		return false

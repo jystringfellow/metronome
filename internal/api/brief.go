@@ -61,8 +61,7 @@ type BriefClaim struct {
 	RunID      string    `json:"run_id"`
 	SliceID    string    `json:"slice_id"`
 	LeaseUntil time.Time `json:"lease_until"`
-	// StartedAt is when the run claimed the slice.
-	StartedAt time.Time `json:"started_at,omitzero"`
+	StartedAt  time.Time `json:"started_at,omitzero"`
 }
 
 func NewBriefClaim(c flow.Claim) BriefClaim {

@@ -13,13 +13,9 @@ import (
 	"time"
 )
 
-// BranchPRScope says which PRs on a branch can belong to one slice. A zero field applies no restriction, so
-// slices recorded before the claim time or submitted head were tracked keep their earlier behaviour.
 type BranchPRScope struct {
-	// Since is when the slice's run claimed it. A PR that merged before then is an earlier instance's work.
 	Since time.Time
-	// Head is the commit the run reported submitting. A merged PR at any other head is not this run's work.
-	Head string
+	Head  string
 }
 
 type BranchPRFinder interface {
@@ -30,13 +26,11 @@ type ForkPRFinder interface {
 	ForkPR(ctx context.Context, repo, pushRepo, branch string, includeClosed bool, scope BranchPRScope) (*PullRequest, error)
 }
 
-// StalePR is a merged PR on a slice's branch that discovery refused to adopt.
 type StalePR struct {
 	Number int
 	Reason string
 }
 
-// StaleBranchPRError reports that every PR found for a branch was a stale merged one, so the slice has no PR yet.
 type StaleBranchPRError struct {
 	Repo, Branch string
 	Stale        []StalePR
@@ -169,7 +163,6 @@ func ChooseBranchPR(repo, branch string, candidates []BranchPRCandidate) (number
 	return number, ok
 }
 
-// staleMerged says why a merged PR cannot be the work of the run described by scope, or "" when it can.
 func staleMerged(candidate BranchPRCandidate, scope BranchPRScope) string {
 	if !scope.Since.IsZero() && candidate.MergedAt.Before(scope.Since) {
 		return "merged " + candidate.MergedAt.UTC().Format(time.RFC3339) + ", before the slice was claimed " + scope.Since.UTC().Format(time.RFC3339)
@@ -187,8 +180,6 @@ func shortSHA(sha string) string {
 	return sha[:min(len(sha), 12)]
 }
 
-// chooseBranchPR is ChooseBranchPR restricted by scope. An open PR always counts; a merged PR counts only when
-// staleMerged accepts it, and the ones it refuses come back as stale.
 func chooseBranchPR(repo, branch string, candidates []BranchPRCandidate, scope BranchPRScope) (number int, ok bool, stale []StalePR) {
 	var bestTime time.Time
 	var bestOpen bool

@@ -291,8 +291,6 @@ func discovers(sl flow.Slice) bool {
 	return sl.Status == flow.SliceSubmitted && sl.PR == nil && sl.Adopted == nil && !sl.Rework && sl.Repo != "" && sl.Branch != ""
 }
 
-// branchScope limits branch discovery to PRs that can be this slice's: not merged before its latest claim, and
-// at the head its run reported submitting. A slice with neither recorded is not limited.
 func branchScope(sl flow.Slice) BranchPRScope {
 	return BranchPRScope{Since: sl.ClaimedAt(), Head: sl.SubmittedHead}
 }

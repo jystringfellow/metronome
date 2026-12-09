@@ -1163,8 +1163,6 @@ func (s *State) WorkstreamViews() []WorkstreamView {
 	return out
 }
 
-// ClaimedAt is when the slice's most recent run claimed it, or the zero time for a slice with no recorded claim.
-// A PR that closed before this moment cannot belong to the slice's current work.
 func (s Slice) ClaimedAt() time.Time {
 	if len(s.RunWindows) == 0 {
 		return time.Time{}

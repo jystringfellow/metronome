@@ -1129,8 +1129,7 @@ type Claim struct {
 	RunID      string    `json:"run_id"`
 	SliceID    string    `json:"slice_id"`
 	LeaseUntil time.Time `json:"lease_until"`
-	// StartedAt is when the run claimed the slice.
-	StartedAt time.Time `json:"started_at,omitzero"`
+	StartedAt  time.Time `json:"started_at,omitzero"`
 }
 
 func ClaimFrom(r Result) (Claim, bool) {
@@ -1354,8 +1353,6 @@ func (e *Engine) SubmitWith(ctx context.Context, actor, requestID, runID, branch
 	return e.SubmitHead(ctx, actor, requestID, runID, branch, "", replies, live)
 }
 
-// SubmitHead is SubmitWith for a runner that also reports the commit it pushed to the branch. Branch discovery
-// uses that head to tell this run's PR from an older PR that merged on a reused branch name.
 func (e *Engine) SubmitHead(ctx context.Context, actor, requestID, runID, branch, head string, replies []ReviewReply, live LiveReplies) (Result, error) {
 	res, err := e.execute(ctx, actor, requestID, func(d *decider) error {
 		live.Repo = d.s.CanonicalRepo(live.Repo)
