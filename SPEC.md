@@ -142,7 +142,8 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   if a release run is open, otherwise sign-off, an answerable ask, or claiming a release run, in that order.
 - `/healthz` reports the answering process's version, commit and modified state; a null modified state
   is unknown, not clean. `metronome version` reports the CLI and server builds without sending Metronome
-  credentials or following redirects. A runner can compare a verified clean revision with the merged
+  credentials or following redirects, and warns on stderr when both are release versions whose major or minor
+  numbers differ. A runner can compare a verified clean revision with the merged
   commits of this repository, but must verify each required replica separately.
 
 ### 2.7 Monitor
@@ -1700,6 +1701,10 @@ no-store, no-referrer, nosniff and restrictive CSP; the listener closes before e
 are required and nonce-verified even when the API bearer is an access token. Tokens use the existing
 0600 cache and refresh silently with the cached client ID while it still matches either configured
 CLI client, regardless of the selected fresh-login flow; whoami confirmation precedes saving.
+A successful login to a server named by `--server` saves it as the default server for later commands, in
+`metronome/defaults.json` under the user config directory. `--server` and then `METRONOME_URL` override the
+saved default, which overrides `http://127.0.0.1:7340`. A login whose server came only from `METRONOME_URL`
+does not change the saved default.
 Configured `offline_access` is preserved on CLI code requests, while board redirects omit it.
 The issuer's public code client needs standard flow, mandatory PKCE S256 and loopback redirect URIs
 on any port. `auth.client_id` must enable the device authorization grant for fallback and manual use.
@@ -2297,8 +2302,28 @@ Both models run at the same time through one claim protocol.
   adoption and leaves the run for lease expiry. Mint or fingerprint persistence failures withhold tokens
   from status invocations. Five resulting status errors release unconfirmed, preserving the pending
   verification hold requirement. These failures never cause resubmission.
-- Dispatcher set returns Result.Dispatcher with outcome unchanged, applied_in_place, applied or pending,
-  affected_runs and pending_runs. For in-place tuning, affected_runs lists the sorted open attributed runs
+- A registered dispatch command may declare an optional `cancel` argv, rejected for intake or with an empty
+  executable, validated with the registry, returned on resolution and redacted in loop logs and health.
+  When a set records `workstream_dispatcher_update_pending` on a remote stored dispatcher whose active
+  command declares cancel, the service runs it once per open held run with a known task reference
+  (recorded, or in memory for non-resumable runs), in parallel under the service loop context: direct exec
+  without a shell, null stdin, its own process group, a one-minute timeout with SIGTERM and a 5s wait delay,
+  and the sanitized runner environment with the active definition's `METRONOME_PARAM_*` and `METRONOME_TASK`
+  but never `METRONOME_RUN_TOKEN`. Attempts are deduplicated per (workstream, name, staging sequence), so
+  idempotent retries never cancel twice; a later staging retries only failed attempts.
+- The set handler commits the pending update, then waits at most one 10s budget for cancellation. Exit 0
+  confirms a cancellation: `CompleteDispatcherCancel` records it with `workstream_dispatcher_cancel_recorded`,
+  closes the run as released with `remote_terminated: true` and a note naming the task, and promotes with
+  `workstream_dispatcher_set` once no held run is open. If every held run is cancelled within the budget the
+  outcome is `cancelled` with affected_runs and cancelled_runs. Otherwise (no cancel, no canceller, an
+  unknown task reference, a failed cancel or an expired budget) it is `pending` with affected_runs,
+  cancelled_runs and pending_runs, while background attempts continue and record their final results in
+  Pending.Cancellations (status and dispatcher views) and run close notes. Runs closed by a cancellation are
+  neutral for max_failures. Uncancelled runs stay open and polling. A task reference that arrives while
+  pending triggers cancellation, and after restart reconciliation resumes it for adopted resumable runs.
+  Removing a dispatcher still never cancels tasks.
+- Dispatcher set returns Result.Dispatcher with outcome unchanged, applied_in_place, applied, pending or
+  cancelled, affected_runs, cancelled_runs and pending_runs. For in-place tuning, affected_runs lists the sorted open attributed runs
   retained at the update; pending_runs is empty because tuning needs no drain. An idempotent replay returns
   the original run lists. Text/JSON CLI output names those runs; status exposes pending_update and
   dispatcher views expose pending. These event additions are forward-only: rollback requires restoring a

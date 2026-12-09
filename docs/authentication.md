@@ -12,9 +12,15 @@ Set `auth` in [the instance file](configuration.md) or pass flags to `serve`:
 metronome serve --auth-issuer https://issuer.example --auth-audience metronome \
   --auth-client-id example-cli --auth-actor-claim preferred_username
 metronome login --server https://metronome.example.com
-metronome --server https://metronome.example.com board
+metronome board
 metronome logout --server https://metronome.example.com
 ```
+
+`login --server URL` (or `--server URL login`) remembers that server as the default once sign-in succeeds,
+so later commands such as `metronome board` use it without `--server`. The default is stored in
+`metronome/defaults.json` under the user config directory. `--server` and `METRONOME_URL` still override it,
+in that order; signing in to another server with `--server` replaces it. A login that takes its server
+only from `METRONOME_URL` leaves the saved default unchanged. `logout` does not clear it.
 
 By default, existing `client_id`-only servers use device sign-in: `login` prints the
 verification link and code and tries to open the base link. With the instance-file setting

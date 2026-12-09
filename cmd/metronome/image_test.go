@@ -4,8 +4,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestContainerImage(t *testing.T) {
@@ -73,6 +76,59 @@ func TestContainerImage(t *testing.T) {
 				t.Fatal(test.name + " check failed")
 			}
 		})
+	}
+}
+
+func TestReleaseImageStamped(t *testing.T) {
+	contents, err := os.ReadFile("../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type step struct {
+		ID   string            `yaml:"id"`
+		Uses string            `yaml:"uses"`
+		Run  string            `yaml:"run"`
+		With map[string]string `yaml:"with"`
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []step `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	steps := workflow.Jobs["image"].Steps
+	stamps := slices.IndexFunc(steps, func(s step) bool { return s.ID == "stamps" })
+	build := slices.IndexFunc(steps, func(s step) bool {
+		return strings.HasPrefix(s.Uses, "docker/build-push-action@") && s.With["push"] == "true"
+	})
+	if stamps < 0 || build < stamps || steps[stamps].Run != `sh .github/release/stamps.sh >> "$GITHUB_OUTPUT"` {
+		t.Fatalf("image job must write stamps.sh output before the published build: %+v", steps)
+	}
+	args := strings.Split(strings.TrimSpace(steps[build].With["build-args"]), "\n")
+	for _, stamp := range []struct{ arg, output string }{
+		{"VERSION", "version"}, {"COMMIT", "commit"}, {"MODIFIED", "modified"},
+	} {
+		if !slices.Contains(args, stamp.arg+"=${{ steps.stamps.outputs."+stamp.output+" }}") {
+			t.Errorf("published image build must pass %s from stamps output %s; build-args %q", stamp.arg, stamp.output, args)
+		}
+	}
+
+	for _, tool := range []string{"sh", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is required: %v", tool, err)
+		}
+	}
+	command := exec.Command("sh", ".github/release/stamps.sh")
+	command.Dir = "../.."
+	command.Env = append(os.Environ(), "GITHUB_REF_TYPE=tag", "GITHUB_REF_NAME=v1.4.2")
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("stamps.sh: %v", err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(output)), "\n"); len(lines) != 3 || lines[0] != "version=v1.4.2" || !strings.HasPrefix(lines[1], "commit=") || !strings.HasPrefix(lines[2], "modified=") {
+		t.Fatalf("stamps.sh output for tag v1.4.2 = %q", output)
 	}
 }
 

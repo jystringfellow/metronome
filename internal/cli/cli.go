@@ -285,6 +285,8 @@ type app struct {
 	fileSecrets        map[string]string
 	fileSecretPrivate  map[string]bool
 	credentials        *credentials
+	configDir          func() (string, error)
+	serverExplicit     bool
 	out, errOut        io.Writer
 	client             *api.Client
 	requestID          string
@@ -419,6 +421,16 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 		configDir = func() (string, error) { return deps.ConfigDir, nil }
 	}
 	a.credentials = &credentials{getenv: deps.Getenv, dir: configDir, now: deps.Now}
+	a.configDir = configDir
+	global.Visit(func(f *flag.Flag) { a.serverExplicit = a.serverExplicit || f.Name == "server" })
+	if !a.serverExplicit && os.Getenv("METRONOME_URL") == "" && rest[0] != "serve" {
+		saved, err := readDefaultServer(configDir)
+		if err != nil {
+			fmt.Fprintf(errOut, "metronome: %s\n", err)
+		} else if saved != "" {
+			*server, a.client.BaseURL = saved, saved
+		}
+	}
 	a.client.ExplicitActor = actorEnv != ""
 	global.Visit(func(f *flag.Flag) {
 		if f.Name == "as" {
@@ -922,9 +934,10 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	options := supervise.Options{Health: health, Out: a.out, Err: a.errOut, Now: a.now, Wait: a.wait}
 	loopCtx := withServiceLifetime(ctx)
-	stored := &storedLoops{app: a, registry: registry, super: serveSuperviseNew(loopCtx, options), health: health, current: map[string]int64{}, tokens: notionTokens, boardURL: cfg.BoardURL}
+	stored := &storedLoops{app: a, registry: registry, super: serveSuperviseNew(loopCtx, options), health: health, current: map[string]int64{}, tokens: notionTokens, boardURL: cfg.BoardURL, ctx: loopCtx, eng: eng}
 	changed := stored.reconcile(eng)
 	svc.Sources(stored.readSource)
+	svc.DispatcherCanceller(stored.CancelPending)
 	svc.Ready(eng, st)
 	loopsDone := make(chan struct{})
 	go func() {
