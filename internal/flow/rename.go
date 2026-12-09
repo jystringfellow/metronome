@@ -260,6 +260,9 @@ func (s *State) visitRepoFields(visit func(*string, repoFieldKind), seq int64) {
 		if sl.MergeHold != nil {
 			visit(&sl.MergeHold.Repo, repoIdentity)
 		}
+		if sl.LastAutoMergeAttempt != nil {
+			visit(&sl.LastAutoMergeAttempt.Repo, repoIdentity)
+		}
 		if sl.AutoMergeHold != nil {
 			visit(&sl.AutoMergeHold.Repo, repoIdentity)
 		}

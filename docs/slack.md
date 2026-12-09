@@ -199,8 +199,9 @@ alongside the real next step, and offers Veto only to signed-in item owners, ite
 and workstream owners. Settled activity still gates merge readiness. If approval verification is
 unavailable, including a missing verifier, the tracker retries without changing the hold or veto.
 
-Interim expiry closes the hold into a manual merge ask; no GitHub merge write
-occurs until Slice 3.
+At expiry, the poller rechecks live readiness and approvals before persisting a fenced attempt
+and issuing one head-pinned merge write. Eligibility loss falls back to a manual ask; unready
+work cancels the hold without a ready merge ask.
 
 ## Direct plan and amend approval asks
 
@@ -264,6 +265,12 @@ structured options in the flag model. An item-level approve ask cannot be answer
 eligible plan and amend approvals retain their separate Approve button. An auto-approval verify notice
 can be answered without approving a plan. Parked/about-to-park amend asks remain answerable when tick
 would not close them.
+
+Thread-backed triage asks have no Answer button; a previously delivered button is disabled if
+unanswered inline threads arrive. Reply to or resolve those threads on GitHub, or request a fix.
+Answering a conversation/review-comment-only triage ask marks its tracked comment IDs handled and
+durably clears the ask, including on replay. A changed PR, head or slice status refuses the answer
+before tick cleanup runs.
 
 Opening and submitting both perform fresh `auth.test` and `users.info`/`checkUser` checks against the
 receipt owner's mapped email. `view_submission` rechecks the durable receipt, current owner span,

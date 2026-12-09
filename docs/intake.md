@@ -148,11 +148,15 @@ metronome source add example feed --command example-feed --param url=https://exa
 ```
 
 GitHub needs `repo`; `label` defaults to `metronome`. Choosing a `project` enables publishing and
-allows `rank_field` (defaults to `Rank`) and `status_field` (defaults to `Status`). Without a project,
+allows `rank_field` (defaults to `Rank`), `status_field` (defaults to `Status`) and comma-separated
+`ready_statuses`, which filters intake by the project's `status_field`; see
+[ready statuses](#ready-statuses). Without `ready_statuses`, `status_field` affects only publishing. Without a project,
 it is intake only unless the operator authorizes `comment_claims=write`, which pairs a comment-only
 publisher; see [claim comments](#github-claim-comments). Set the connector's `assignee` when using a
 GitHub App so intake can read its own claimed issues without looking up a signed-in user, even without
-a project. Azure requires
+a project. GitHub also accepts `plan=true` (default `false`), which passes `--plan` so each issue is offered
+for planning rather than arriving as one authored slice; see [planning](#built-in-github-issues). Any value
+other than `true` or `false` is refused when the source is added. Azure requires
 `project` and exactly one `query` GUID or profile `wiql` name; it
 also accepts `ready_states` and `take_assigned` (the comma-separated `--take-assigned` list, passed to both
 intake and publish). Both accept a fallback `owner`.
@@ -401,12 +405,18 @@ See [backlog dependencies](backlog.md#dependencies-between-items) for validation
 metronome github issues --repo acme/app --owner pat
 metronome intake --workstream metronome --every 10m -- metronome github issues --repo OWNER/NAME --project OWNER/N --rank-field Rank
 metronome intake --workstream metronome -- metronome github issues --repo acme/app --owner pat --plan
+metronome intake --workstream metronome --every 10m -- metronome github issues --repo OWNER/NAME --project OWNER/N --ready-statuses Ready
 ```
 
 Use `--plan` instead of piping the output through `jq 'del(.items[].slices)'` to let Metronome plan
 items that are eligible for planning. The flag carries acceptance criteria on the item instead of in a slice.
 For an existing Ready item with an authored slice, intake updates item details and criteria but keeps the
 authored slice unchanged.
+
+A stored GitHub source opts into the same behaviour with `--param plan=true`, which passes `--plan` to the
+intake command. Without `plan`, or with `plan=false`, each issue arrives with one authored slice as before.
+Only GitHub sources accept `plan`; the other built-in sources do not, because their intake commands have no
+`--plan` flag.
 
 Create the workstream before running intake. The command reads all open issues with `--label` (default
 `metronome`) through `gh`, using whoever `gh` is signed in as. With `--project OWNER/NUMBER`, it reads
@@ -415,6 +425,26 @@ the project's numeric `--rank-field` (default `Rank`); project access requires t
 come last. Ties and issues without a project are ordered oldest first, then by issue number.
 With a [GitHub App](github-app.md), grant the corresponding installation permissions instead of refreshing
 a person's login. Projects must be organisation-owned.
+
+### Ready statuses
+
+Without `--ready-statuses`, every open labelled issue is eligible, as above. `--ready-statuses LIST`
+(comma-separated, requires `--project`) lets the project's Status column decide what this instance imports.
+The same project query that reads `--rank-field` also reads the single-select `--status-field` (default
+`Status`), so the filter adds no API calls. `--status-field` requires `--ready-statuses`; without a project
+the command refuses `--ready-statuses` with a usage error.
+
+- An issue is listed only when its Status matches one of the listed values, ignoring case and surrounding
+  spaces. Issues missing from the project, or without a Status, are left out. Each left-out issue is noted
+  on stderr.
+- A Ready item whose issue leaves the listed statuses is absent from the output, so intake shelves it
+  (`missing`) under the usual [mirror rules](#mirror-rules), and restores it when its Status returns.
+- The filter never touches claimed or in-flight work. An issue carrying any claim (this instance's
+  `metronome:claimed:` label, another instance's label or a comment claim) stays listed whatever its Status,
+  so the existing claim rules still apply to it. An issue whose ref the `METRONOME_ITEMS` snapshot shows as
+  planning, executing, awaiting release or releasing also stays listed. An unreadable snapshot fails the
+  round without printing JSON.
+- `After:` lines that name a left-out issue keep resolving to its ref, including a `Metronome:` override.
 
 | Backlog field | Issue mapping |
 | --- | --- |

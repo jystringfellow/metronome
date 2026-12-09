@@ -502,3 +502,17 @@ func TestGitHubPollOneShotHasFreshDroppedPRTracker(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewPollerWiresIntegrationMerger(t *testing.T) {
+	gh := github.GH{}
+	local := app{prs: gh, credentials: &credentials{getenv: func(key string) string {
+		if key == "GH_HOST" {
+			return "git.example.com"
+		}
+		return ""
+	}}}
+	poller := local.reviewPoller(nil, 3, nil, 0, nil, nil)
+	if _, ok := poller.Merger.(github.GH); !ok || poller.MergeHost != "git.example.com" {
+		t.Fatal("integration merge capability or host missing", poller)
+	}
+}

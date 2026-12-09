@@ -19,6 +19,8 @@ import (
 )
 
 type Poller struct {
+	Merger                PRMerger
+	MergeHost             string
 	DroppedPRClosedWindow time.Duration
 	DroppedPRs            *DroppedPRTracker
 	ReviewCache           *ReviewCache
@@ -291,6 +293,10 @@ func discovers(sl flow.Slice) bool {
 	return sl.Status == flow.SliceSubmitted && sl.PR == nil && sl.Adopted == nil && !sl.Rework && sl.Repo != "" && sl.Branch != ""
 }
 
+func branchScope(sl flow.Slice) BranchPRScope {
+	return BranchPRScope{Since: sl.ClaimedAt(), Head: sl.SubmittedHead}
+}
+
 // A rework submission can change Branch while PR still identifies the previous branch's PR.
 // Its number and repositories remain authoritative; adoption always keeps its exact branch.
 func checkRecordedForkHead(sl flow.Slice, pr *PullRequest, repo string, number int) error {
@@ -384,7 +390,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				err = fmt.Errorf("fork PR lookup is unavailable")
 			} else {
 				var replacement *PullRequest
-				replacement, err = forkFinder.ForkPR(ctx, sl.Repo, sl.PushRepo, sl.Branch, false)
+				replacement, err = forkFinder.ForkPR(ctx, sl.Repo, sl.PushRepo, sl.Branch, false, branchScope(sl))
+				var stale *StaleBranchPRError
+				if errors.As(err, &stale) {
+					res.Notes = append(res.Notes, sl.ID+": "+stale.Error())
+					err = nil
+				}
 				if err == nil && replacement != nil {
 					err = CheckForkHead(replacement, sl.Repo, sl.PushRepo, sl.Branch)
 				}
@@ -405,7 +416,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 	} else if canDiscover && discovers(sl) {
 		var pr *PullRequest
-		pr, err = finder.BranchPR(ctx, sl.Repo, sl.Branch)
+		pr, err = finder.BranchPR(ctx, sl.Repo, sl.Branch, branchScope(sl))
+		var stale *StaleBranchPRError
+		if errors.As(err, &stale) {
+			res.Notes = append(res.Notes, sl.ID+": "+stale.Error())
+			return
+		}
 		var mismatch *BranchRepoMismatchError
 		if errors.As(err, &mismatch) {
 			res.Notes = append(res.Notes, sl.ID+": "+mismatch.Error())
@@ -918,6 +934,10 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 		res.Errors = append(res.Errors, err.Error())
 		return
 	}
+	if p.Merger != nil && sl.AutoMergeHold != nil && !p.now().Before(sl.AutoMergeHold.ExpiresAt) {
+		p.executeAutoMerge(ctx, sl, res)
+		return
+	}
 	candidate := func(sl flow.Slice, board api.Board, holdEvaluated bool) *Action {
 		if sl.PR == nil {
 			return nil
@@ -985,6 +1005,19 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 				default:
 					return nil
 				}
+			}
+		}
+		autoMergeReviewed := slices.ContainsFunc(board.Slices, func(sibling flow.Slice) bool {
+			return sibling.ItemID == sl.ItemID && sibling.AutoMergeHoldGen > 0
+		})
+		if req.Success && ((autoMergeReviewed && item.PlanConfirmedTier && policy.AutoTierAllowed(item.ConfirmedTier)) ||
+			(sl.LastAutoMergeAttempt != nil && sl.LastAutoMergeAttempt.HeadSHA == req.HeadSHA)) {
+			if err := p.itemLiveMergeReadiness(ctx, item, board, policy, review); err != nil {
+				if !errors.Is(err, errAutoMergeUnready) {
+					res.Notes = append(res.Notes, sl.ID+": merge readiness held: "+err.Error())
+					return nil
+				}
+				req.Success, req.Reason = false, errAutoMergeUnready.Error()
 			}
 		}
 		if req.Success && sl.AutoMergeHold != nil {

@@ -412,14 +412,16 @@ for chart checks and image upgrades.
   item owner to `fallback_approvers`, workstream owners, instance operators and finally poller actor
   (with a warning note). This supersedes `hold_ask_after` reply asks for the same episode. Inline-thread
   asks require a GitHub reply/resolution or fix command; conversation/review-only asks can be answered
-  in Metronome, recording their IDs handled. Complete observations refresh thread membership and
+  in Metronome or Slack, recording their IDs handled and clearing the tracked ask. Complete observations refresh thread membership and
   comment IDs on the same ask, so a conversation-only remainder can be answered once threads clear.
   Cleared blockers or changed PR/head/status auto-close asks without marking comment IDs handled.
   Triage briefs use `review_trigger: triage` and `rework_reason: review_triage`: a reasoned reply or a fix
   is sufficient. Standing approval and Release capacity survive clean unchanged-head reply-only work;
   pushes, failed checks, parking or unaddressed replies withdraw approval. Routine `APPROVED` review
   bodies without the fix command do not trigger triage. Pending feedback blocks `update_behind: approved`
-  and merge readiness during the quiet period and owner-ask/rework episode. Complete current-head
+  and merge readiness during the quiet period and owner-ask/rework episode. Automatic merge repeats
+  this guard when verifying approvals, before the initial hold and before and after recording an attempt,
+  including feedback on sibling slices. Complete current-head
   comment and thread pages can establish definite trusted feedback and close stale merge asks even
   when reviews alone are incomplete; partial evidence cannot start triage or restore readiness.
   Incomplete evidence fails closed. The feedback boundary survives head updates and standing restores
@@ -487,7 +489,7 @@ for chart checks and image upgrades.
   listed bots or unverified listed Users cannot delegate there.
 
   With empty `merge.approvers`, `merge.auto_tiers` still requires a write-access human approval and only
-  skips the merge click once automated execution arrives. Unset settings preserve current manual
+  skips the manual merge click after the veto hold. Unset settings preserve current manual
   `AskMerge` behavior on all tiers, including tier 0, distinct from SPEC §6's tier-0 design.
   Approval lookup outages are retryable and record no events at hold start or veto override.
   A missing approval verifier also returns a retryable error: existing holds, vetoes and kept human
@@ -518,8 +520,26 @@ for chart checks and image upgrades.
   Review readiness checks and unready ask withdrawal continue; verifier errors retry without backoff.
   The board shows the countdown, provenance and signed-in Veto reason action. Veto queues branch-bound
   rework and survives new heads. Only an authorized explicit clear or a live verified write-access human
-  approval clears it; a human override keeps that head manual. Interim: due holds fall back to a manual
-  merge ask. No GitHub merge write occurs until Slice 3. Existing checks and review gates remain.
+  approval clears it; a human override keeps that head manual. Due holds now execute a fenced,
+  SHA-pinned merge using the poller integration identity after fresh live PR/check/review/approval reads
+  for every unmerged sibling, repeated immediately before PUT. Human permission revocation or read
+  errors and deterministic refusals pin manual recovery. This includes non-rate-limit HTTP 403 reads
+  of branch rules, classic protection or repository merge methods; restoring access on the same head
+  does not resume automation. Missing or dismissed counted reviews on any
+  unmerged sibling cancel readiness without raising a merge ask in the expiry round.
+  After an item has entered a hold on an opted-in confirmed tier, later polls keep manual asks
+  withdrawn while any unmerged sibling's counted approval or required AI reviews are missing.
+  Attempted-head manual recovery keeps this check after settings changes. Restored live evidence
+  allows an ask or a fresh unattempted hold; it never permits a second automatic attempt on that head.
+  A null or omitted PR snapshot review decision is unknown, even when GraphQL activity explicitly
+  reports null for no required reviews. Activity evidence cannot fill in an unknown snapshot decision.
+  Generic transient reads retry without a PUT.
+  An attempt is persisted first; duplicate responses, races and restarts never authorize a second PUT.
+  Unknown outcomes require observation/manual recovery. Settings changes retain in-flight provenance;
+  removed delegates are reconciled on failed/unknown results. Unset settings remain manual.
+  Automatic merge events record identity, kind, tier, policy and approval evidence; manual PRs retain
+  approved_kind/approved_by. Back up before enabling: older binaries cannot replay these forward-only
+  events; rollback requires restoring a pre-upgrade backup and loses subsequent events.
   See [merge readiness](runners.md#merge-readiness) for update outcomes and recovery.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
@@ -778,8 +798,13 @@ connector actor counts as a configured intake actor for applying source owner ch
   the defaults. `{}` schedules no new status writes but still permits PR link appends. Use known transitions
   and existing status names; mapping `planning` requires mapping `ready`.
 
-GitHub source parameters include `repo`, `label`, `project`, `rank_field`, `status_field`, `owner`
-and optional `comment_claims=read|write`. Both comment modes enable intake's `--claim-comments`.
+GitHub source parameters include `repo`, `label`, `project`, `rank_field`, `status_field`,
+`ready_statuses`, `owner`, optional `comment_claims=read|write` and optional `plan=true|false`. `ready_statuses` is a comma-separated
+list without empty entries and requires `project`; it passes `--ready-statuses` (and `--status-field` when
+set) to intake, which then imports only issues whose project Status matches, ignoring case. Claimed issues
+and items already planning or later are never filtered out, and Ready items that leave the listed statuses
+are shelved; see [ready statuses](intake.md#ready-statuses). Without `ready_statuses` the intake command
+is unchanged. Both comment modes enable intake's `--claim-comments`.
 `read` keeps the existing publisher choice (label publishing with a project, otherwise intake only).
 `write` requires an operator-owned GitHub profile with `publish: true` and creates exactly one
 `github publish --claim=comment` publisher, with or without a project. This permission cannot be
@@ -797,6 +822,12 @@ is accepted with a project for compatibility and has no write effect. Intake ide
 The publishing target retains any project component and adds ` claims=comment` so it has its own
 cursor and state. Without `comment_claims`, existing commands, targets and maps are unchanged.
 See [claim comments](intake.md#github-claim-comments) for identity, trust, cleanup and race semantics.
+
+`plan=true` passes `--plan` to `github issues`, so each issue arrives as an item offered for planning, with
+its acceptance criteria on the item and no authored slice, instead of one authored slice. A planner can
+then split it; see [planning intake](intake.md#built-in-github-issues). `plan` accepts exactly `true` or
+`false` (default `false`); any other value is refused when the source is added or changed. Without `plan`, or
+with `plan=false`, the intake command is unchanged. `plan` is accepted only on GitHub sources.
 
 ### Azure slice children
 

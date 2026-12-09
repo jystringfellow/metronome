@@ -62,10 +62,11 @@ type BriefClaim struct {
 	RunID      string    `json:"run_id"`
 	SliceID    string    `json:"slice_id"`
 	LeaseUntil time.Time `json:"lease_until"`
+	StartedAt  time.Time `json:"started_at,omitzero"`
 }
 
 func NewBriefClaim(c flow.Claim) BriefClaim {
-	return BriefClaim{Workstream: c.Workstream, RunID: c.RunID, SliceID: c.SliceID, LeaseUntil: c.LeaseUntil.UTC(), RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy}
+	return BriefClaim{Workstream: c.Workstream, RunID: c.RunID, SliceID: c.SliceID, LeaseUntil: c.LeaseUntil.UTC(), RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, StartedAt: c.StartedAt.UTC()}
 }
 
 type BriefSlice struct {

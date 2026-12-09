@@ -161,6 +161,12 @@ func (s *State) SliceView(id string) Slice {
 		ask.CommentIDs = slices.Clone(ask.CommentIDs)
 		sl.TriageAsk = &ask
 	}
+	if sl.LastAutoMergeAttempt != nil {
+		a := *sl.LastAutoMergeAttempt
+		a.Record.Policy = a.Record.Policy.clone()
+		a.Record.Approvals = slices.Clone(a.Record.Approvals)
+		sl.LastAutoMergeAttempt = &a
+	}
 	if sl.AutoMergeHold != nil {
 		hold := *sl.AutoMergeHold
 		hold.Approvals = slices.Clone(hold.Approvals)

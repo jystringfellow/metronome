@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
@@ -24,12 +25,23 @@ func (a *app) prFooter(ctx context.Context, workstream string) (string, error) {
 	return "", fmt.Errorf("workstream %q not found while reading PR footer", workstream)
 }
 
-func (a *app) reuseBranchPR(ctx context.Context, repo, branch string) (bool, error) {
+func (a *app) reuseBranchPR(ctx context.Context, repo, branch string, claimed time.Time) (bool, error) {
 	pr, err := a.prs.PRForBranch(ctx, repo, branch)
-	return a.reusePR(repo, branch, pr, err)
+	return a.reusePR(repo, branch, pr, err, claimed)
 }
 
-func (a *app) reusePR(repo, branch string, pr *github.Snapshot, err error) (bool, error) {
+func stalePR(pr *github.Snapshot, claimed time.Time) bool {
+	if claimed.IsZero() || (pr.State != github.PRClosed && pr.State != github.PRMerged) {
+		return false
+	}
+	ended := pr.ClosedAt
+	if !pr.MergedAt.IsZero() {
+		ended = pr.MergedAt
+	}
+	return !ended.IsZero() && ended.Before(claimed)
+}
+
+func (a *app) reusePR(repo, branch string, pr *github.Snapshot, err error, claimed time.Time) (bool, error) {
 	if err != nil || pr == nil {
 		return false, err
 	}
@@ -38,6 +50,10 @@ func (a *app) reusePR(repo, branch string, pr *github.Snapshot, err error) (bool
 		fmt.Fprintf(a.errOut, "metronome run: PR %s#%d is already open for branch %s; not opening another\n", repo, pr.Number, branch)
 		return true, nil
 	case github.PRClosed, github.PRMerged:
+		if stalePR(pr, claimed) {
+			fmt.Fprintf(a.errOut, "metronome run: ignoring stale %s PR %s#%d on branch %s, which ended before this run claimed the slice at %s; opening a new PR\n", pr.State, repo, pr.Number, branch, claimed.UTC().Format(time.RFC3339))
+			return false, nil
+		}
 		return false, fmt.Errorf("PR %s#%d is %s; not opening another for branch %s", repo, pr.Number, pr.State, branch)
 	default:
 		return false, fmt.Errorf("unknown PR state %q", pr.State)
@@ -81,7 +97,8 @@ func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summa
 	}
 	head := prHead(b, branch)
 	headRepo := ""
-	reuse := func() (bool, error) { return a.reuseBranchPR(ctx, repo, branch) }
+	claimed := b.Claim.StartedAt
+	reuse := func() (bool, error) { return a.reuseBranchPR(ctx, repo, branch, claimed) }
 	if b.Slice.PushRepo != "" && !strings.EqualFold(b.Slice.PushRepo, repo) {
 		if !github.ValidRepo(b.Slice.PushRepo) {
 			return fmt.Errorf("invalid push repository %q", b.Slice.PushRepo)
@@ -92,11 +109,11 @@ func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summa
 			return fmt.Errorf("fork PR lookup is unavailable")
 		}
 		reuse = func() (bool, error) {
-			pr, err := finder.ForkPR(ctx, repo, b.Slice.PushRepo, branch, true)
+			pr, err := finder.ForkPR(ctx, repo, b.Slice.PushRepo, branch, true, github.BranchPRScope{})
 			if err != nil || pr == nil {
 				return false, err
 			}
-			return a.reusePR(repo, head, &pr.Snapshot, nil)
+			return a.reusePR(repo, head, &pr.Snapshot, nil, claimed)
 		}
 	}
 	if found, err := reuse(); found || err != nil {

@@ -181,7 +181,7 @@ Runners (the connector operations):
                          --runner (or METRONOME_RUNNER) enables claims; --write (no runner or run token) adds confirmed inbox actions; see docs/runners.md
   report RUN [--note TEXT]        renew the lease (heartbeat)
   ask (--run R | --item I | --slice S) --type ASK --question TEXT [--owner WHO]
-  submit RUN --branch BRANCH [--replies FILE]  submit work and review replies
+  submit RUN --branch BRANCH [--head SHA] [--replies FILE]  submit work and review replies
       use each brief comment ID at most once; invalid IDs leave the claim open for correction
   slice drop SLICE_ID [--reason TEXT]  drop a slice and close its active run
   drop RUN                        give the run up; the slice keeps its slots
@@ -192,7 +192,7 @@ People:
   handoff [--from F] --to R [--workstream W] [--note T] [--release-running]  move your work to another runner
   handoff take-back H             restore the previous assignments from handoff H
   owner ITEM WHO                  change an item's owner (current owner or instance operator); open asks to the old owner move
-  answer FLAG TEXT
+  answer [--choice CHOICE] FLAG TEXT   CHOICE (failed-release asks): run-again, fix-forward, release-done, drop
   proposal answer FLAG TEXT [--note TEXT]
   proposal approve-plan ITEM [--tier N] [--note TEXT]
   proposal list [--all] | show ID | confirm ID [--yes]
@@ -203,13 +203,15 @@ People:
   rule list --workstream W [--shared]
   rule remove|share|unshare|copy ID --workstream W
   release-done ITEM               finish a release by hand
+  release fix ITEM --reason TEXT  fix forward from a failed release: add a follow-up slice to the item
+                                  (global --request-id makes a retry safe)
 
 GitHub:
   merge veto [--clear] SLICE [--reason TEXT]  veto auto-merge or clear a standing veto
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
-  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]] [--plan] [--claim-comments] [--claim-login LOGIN]
+  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank] [--ready-statuses S,... [--status-field Status]]] [--owner WHO] [--instance NAME [--assignee LOGIN]] [--plan] [--claim-comments] [--claim-login LOGIN]
                          print backlog JSON from open labelled issues, for intake; see docs/intake.md
   github publish [--project OWNER/N] --instance NAME [--claim label|comment] [--claim-login LOGIN] [--label metronome] [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
                          read transitions and update project Status, PR links and issue claims
@@ -1962,6 +1964,7 @@ func (a *app) submit(ctx context.Context, args []string) error {
 	fs := newFlags("submit")
 	branch := fs.String("branch", "", "")
 	repliesPath := fs.String("replies", "", "")
+	head := fs.String("head", "", "")
 	if err := parse(fs, args, 1); err != nil {
 		return err
 	}
@@ -1977,7 +1980,7 @@ func (a *app) submit(ctx context.Context, args []string) error {
 		replies = nil
 		fmt.Fprintln(a.errOut, err)
 	}
-	if postErr := a.post(ctx, "/v1/runs/"+escapePathSegment(fs.Arg(0))+"/submit", api.SubmitRequest{Branch: *branch, Replies: replies}); postErr != nil {
+	if postErr := a.post(ctx, "/v1/runs/"+escapePathSegment(fs.Arg(0))+"/submit", api.SubmitRequest{Branch: *branch, Head: *head, Replies: replies}); postErr != nil {
 		return postErr
 	}
 	if err != nil {
@@ -1987,10 +1990,13 @@ func (a *app) submit(ctx context.Context, args []string) error {
 }
 
 func (a *app) answer(ctx context.Context, args []string) error {
-	if len(args) != 2 {
-		return usagef("usage: answer FLAG TEXT")
+	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	choice := fs.String("choice", "", "failed-release choice: "+strings.Join(flow.ReleaseChoices, ", "))
+	if err := fs.Parse(args); err != nil || fs.NArg() != 2 {
+		return usagef("usage: answer [--choice CHOICE] FLAG TEXT")
 	}
-	return a.post(ctx, "/v1/flags/"+escapePathSegment(args[0])+"/resolve", api.AnswerRequest{Answer: args[1]})
+	return a.post(ctx, "/v1/flags/"+escapePathSegment(fs.Arg(0))+"/resolve", api.AnswerRequest{Answer: fs.Arg(1), Choice: *choice})
 }
 
 func (a *app) runOnly(ctx context.Context, args []string, name, action string) error {
@@ -2126,7 +2132,14 @@ func withReviewBudget[T any](source T, budget int) T {
 
 func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, closedWindow time.Duration, droppedPRs *github.DroppedPRTracker, cache *github.ReviewCache) github.Poller {
 	source := withReviewBudget(a.prs, budget)
-	return github.Poller{DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
+	merger, _ := any(source).(github.PRMerger)
+	host := "github.com"
+	if a.credentials != nil && a.credentials.getenv != nil {
+		if configured := a.credentials.getenv("GH_HOST"); configured != "" {
+			host = configured
+		}
+	}
+	return github.Poller{Merger: merger, MergeHost: host, DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
 		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped, ReviewCache: cache}
 }
 

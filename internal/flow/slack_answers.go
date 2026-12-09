@@ -26,6 +26,9 @@ func (e *Engine) canAnswerSlackFlag(f *Flag, span SlackAskSpan, now time.Time) b
 	default:
 		return false
 	}
+	if sl := e.state.Slices[f.Subject.ID]; f.Subject.Kind == SubjectSlice && sl != nil && sl.TriageAsk != nil && sl.TriageAsk.FlagID == f.ID && !sl.TriageAsk.Closed && sl.TriageAsk.HasThreads {
+		return false
+	}
 	_, it := e.state.waitSubject(f.Subject)
 	if it == nil || it.ReleaseSignoff == f.ID {
 		return false
@@ -84,8 +87,33 @@ func (e *Engine) checkSlackAnswer(receipt SlackAskMessage, now time.Time) error 
 	return nil
 }
 
+func (e *Engine) IsReleaseFailureAsk(flagID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.state.isReleaseFailureAsk(flagID)
+}
+
+func (s *State) isReleaseFailureAsk(flagID string) bool {
+	f := s.Flags[flagID]
+	if f == nil || f.Closed || f.Ask != AskDecide || f.Subject.Kind != SubjectItem {
+		return false
+	}
+	it := s.Items[f.Subject.ID]
+	return it != nil && it.Status == ItemReleasing && it.ReleaseFailure == flagID
+}
+
 // AnswerSlackAsk stores text unchanged; no answer is returned to Slack for display.
 func (e *Engine) AnswerSlackAsk(ctx context.Context, actor, flagID string, ownedSeq int64, answer string, principal SlackDecision) (Result, error) {
+	return e.AnswerSlackAskChoice(ctx, actor, flagID, ownedSeq, "", answer, principal)
+}
+
+func (e *Engine) AnswerSlackAskChoice(ctx context.Context, actor, flagID string, ownedSeq int64, choice, answer string, principal SlackDecision) (Result, error) {
+	if choice == ReleaseChoiceRunAgain {
+		choice = ""
+	}
+	if choice != "" && choice != ReleaseChoiceFixForward && choice != ReleaseChoiceReleaseDone && choice != ReleaseChoiceDrop {
+		return Result{}, fail(CodeInvalid, "unknown release choice %q", choice)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := checkSlackAnswerContext(ctx); err != nil {
@@ -100,10 +128,14 @@ func (e *Engine) AnswerSlackAsk(ctx context.Context, actor, flagID string, owned
 	}
 	requestID := fmt.Sprintf("slack-ask:answer:%s:%d", flagID, ownedSeq)
 	audit := SlackDecisionAudit{Via: "slack", SlackTeam: principal.Team, SlackUser: principal.User}
+	stored := answer
+	if choice != "" {
+		stored = releaseChoiceAnswer(choice, answer)
+	}
 	if start, exists := e.requestStart(requestID); exists {
 		ev := e.events[start]
 		var prior flagResolved
-		if ev.Type == EvFlagResolved && ev.Auth == nil && ev.Actor == actor && json.Unmarshal(ev.Data, &prior) == nil && prior.FlagID == flagID && prior.Owner == actor && prior.Resolution == flagAnswered && prior.Answer == answer && prior.SlackDecisionAudit != nil && *prior.SlackDecisionAudit == audit {
+		if ev.Type == EvFlagResolved && ev.Auth == nil && ev.Actor == actor && json.Unmarshal(ev.Data, &prior) == nil && prior.FlagID == flagID && prior.Owner == actor && prior.Resolution == flagAnswered && prior.Answer == stored && prior.SlackDecisionAudit != nil && *prior.SlackDecisionAudit == audit {
 			return Result{Events: []Event{ev}, Duplicate: true}, nil
 		}
 		return Result{}, fail(CodeConflict, "different Slack answer replay")
@@ -116,7 +148,26 @@ func (e *Engine) AnswerSlackAsk(ctx context.Context, actor, flagID string, owned
 		return Result{}, fail(CodeInvalid, "invalid Slack answer text")
 	}
 	d := e.newDecider(now, actor, requestID)
-	d.emit(EvFlagResolved, flagResolved{FlagID: flagID, Owner: actor, Answer: answer, Resolution: flagAnswered, SlackDecisionAudit: &audit})
+	if choice == "" {
+		f := d.s.Flags[flagID]
+		sl := d.s.Slices[f.Subject.ID]
+		triage := f.Subject.Kind == SubjectSlice && sl != nil && sl.TriageAsk != nil && sl.TriageAsk.FlagID == f.ID && !sl.TriageAsk.Closed
+		d.emit(EvFlagResolved, flagResolved{FlagID: flagID, Owner: actor, Answer: answer, Resolution: flagAnswered, SlackDecisionAudit: &audit})
+		if triage {
+			d.emit(EvTriageAskCleared, TriageAskRequest{SliceID: sl.ID, TriageAsk: *sl.TriageAsk})
+		}
+	} else {
+		if !d.s.isReleaseFailureAsk(flagID) {
+			return Result{}, fail(CodeConflict, "flag %s is not a failed-release ask", flagID)
+		}
+		if err := checkReleaseChoiceText(choice, answer); err != nil {
+			return Result{}, err
+		}
+		f := d.s.Flags[flagID]
+		if err := d.applyReleaseChoice(d.s.Items[f.Subject.ID], f, choice, answer, actor, &audit); err != nil {
+			return Result{}, err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}

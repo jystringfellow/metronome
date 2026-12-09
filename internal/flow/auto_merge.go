@@ -42,6 +42,7 @@ type ApprovalEvidence struct {
 	Kind       string `json:"kind"`
 }
 type AutoMergeHold struct {
+	AttemptID  string             `json:"attempt_id,omitempty"`
 	Repo       string             `json:"repo"`
 	Number     int                `json:"number"`
 	HeadSHA    string             `json:"head_sha"`
@@ -166,7 +167,7 @@ func (d *decider) autoMergeStructurallyEligible(sl *Slice, it *Item) bool {
 		if sib.Status == SliceMerged || sib.Status == SliceDropped {
 			continue
 		}
-		if sib.Status != SliceApproved || sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != sl.PR.Repo || sib.AutoMergeVeto != nil || sib.PR.HeadSHA == "" || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
+		if sib.Status != SliceApproved || sib.keptApproval.Standing || (sib.TriageAsk != nil && !sib.TriageAsk.Closed) || sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != sl.PR.Repo || sib.AutoMergeVeto != nil || sib.PR.HeadSHA == "" || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
 			return false
 		}
 		if !sib.PR.ChecksRecorded || !sib.PR.ChecksGreen {
@@ -219,7 +220,7 @@ func (d *decider) mergeAskOwner(sl *Slice) string {
 	return d.actor
 }
 func (d *decider) cancelAutoMergeHold(sl *Slice, reason string) {
-	if sl.AutoMergeHold == nil || d.endedAutoHolds[sl.ID] {
+	if sl.AutoMergeHold == nil || sl.AutoMergeHold.AttemptID != "" || d.endedAutoHolds[sl.ID] {
 		return
 	}
 	d.markAutoHoldEnded(sl.ID)
@@ -258,6 +259,9 @@ func (d *decider) cancelIneligibleAutoHolds(ws string, settings MergeSettings) {
 	}
 }
 func (s *State) applyAutoMerge(e Event) error {
+	if e.Type == EvAutoMergeAttempted || e.Type == EvAutoMergeSucceeded || e.Type == EvAutoMergeFailed || e.Type == EvAutoMergeUnknown {
+		return s.applyAutoMergeAttempt(e)
+	}
 	var p autoMergeEvent
 	if err := json.Unmarshal(e.Data, &p); err != nil {
 		return err
@@ -319,6 +323,9 @@ func (e *Engine) VetoAutoMerge(ctx context.Context, actor, requestID, id, reason
 		if err != nil {
 			return err
 		}
+		if autoMergeInFlight(sl) {
+			return fail(CodeConflict, "auto-merge attempt in flight")
+		}
 		it := d.s.Items[sl.ItemID]
 		if reason == "" {
 			return fail(CodeInvalid, "a veto needs a reason")
@@ -332,6 +339,7 @@ func (e *Engine) VetoAutoMerge(ctx context.Context, actor, requestID, id, reason
 		d.withdrawApproval(sl, sl.PR.HeadSHA)
 		d.closeReviewAsks(id, "auto-merge vetoed")
 		d.closeReplyAsks(id, "auto-merge vetoed")
+		d.closeTriageAsk(sl, "auto-merge vetoed")
 		d.emit(EvAutoMergeVetoed, autoMergeEvent{SliceID: id, Veto: &AutoMergeVeto{By: d.actor, Reason: reason, At: d.now, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}})
 		d.emit(EvPRReworkRequested, mergeRequest{SliceID: id, HeadSHA: sl.PR.HeadSHA, Reason: ResumeAutoMergeVeto, Detail: reason})
 		return nil
@@ -365,7 +373,7 @@ func (e *Engine) ExpireAutoMergeHold(ctx context.Context, actor, requestID, id, 
 			return errUnknown("slice", id)
 		}
 		hold := sl.AutoMergeHold
-		if hold == nil || hold.Repo != repo || hold.Number != number || hold.HeadSHA != head || hold.Generation != generation || d.now.Before(hold.ExpiresAt) {
+		if hold == nil || hold.AttemptID != "" || hold.Repo != repo || hold.Number != number || hold.HeadSHA != head || hold.Generation != generation || d.now.Before(hold.ExpiresAt) {
 			return nil
 		}
 		it := d.s.Items[sl.ItemID]
