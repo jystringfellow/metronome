@@ -138,3 +138,50 @@ func TestSkillResolverAndRefParsing(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillKindPlugin(t *testing.T) {
+	c := skillConfig()
+	c.Skills[0].Kind = "plugin"
+	c.Skills[0].Scripts = "sandboxed"
+	data, _ := json.Marshal(c)
+	parsed, err := ParseWith(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := &validation.Issues{All: true}
+	decoded.Check(data, issues)
+	if issues.First() != nil {
+		t.Fatal("config check refused kind plugin:", issues.First())
+	}
+	pin, err := parsed.ResolveSkill("review", true)
+	if err != nil || pin.Kind != "plugin" || pin.Scripts != "sandboxed" {
+		t.Fatalf("plugin pin: %+v %v", pin, err)
+	}
+	if _, err := parsed.ResolveSkill("review", false); err == nil || !strings.Contains(err.Error(), "sandboxed") {
+		t.Fatal("sandboxed plugin bound to an unsandboxed dispatcher:", err)
+	}
+	for _, kind := range []string{"", "skill"} {
+		c := skillConfig()
+		c.Skills[0].Kind = kind
+		data, _ := json.Marshal(c)
+		parsed, err := ParseWith(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pin, err := parsed.ResolveSkill("review", false); err != nil || pin.Kind != "" {
+			t.Fatalf("kind %q must not change a skill pin: %+v %v", kind, pin, err)
+		}
+	}
+	for _, kind := range []string{"Plugin", "tool", "skills", " plugin"} {
+		c := skillConfig()
+		c.Skills[0].Kind = kind
+		data, _ := json.Marshal(c)
+		if _, err := ParseWith(data); err == nil || !strings.Contains(err.Error(), "skills.0.kind") {
+			t.Fatalf("kind %q: want skills.0.kind error, got %v", kind, err)
+		}
+	}
+}

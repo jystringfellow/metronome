@@ -2737,13 +2737,14 @@ source hosts appear in the displayed reference, for example
 | `METRONOME_SKILL_DIR` | Absolute path to a fresh, validated, read-only skill folder for this run. Executable bits are preserved. |
 | `METRONOME_SKILL_REF` | Stable `repo@short-sha digest` provenance, prefixed with the source host when it differs from github.com. |
 | `METRONOME_SKILL_ARCHIVE` | Absolute path to the cached compressed archive, for remote submit commands to upload into their own sandbox. |
+| `METRONOME_SKILL_KIND` | `skill` or `plugin`: the registry kind of the bound entry. For a plugin, `METRONOME_SKILL_DIR` is the plugin root that holds `.claude-plugin/plugin.json`. |
 
 Unbound runs receive none of these variables. Inherited values and loop overrides cannot replace
 delivery values. Runner-owned temporary roots are resolved before extraction, including platform
 temp-directory symlinks; archive and destination path validation stays strict. The folder lasts until
 the command and its polling finish, then cleanup restores write permissions and removes it. Remote adapters must copy/upload the folder or archive before
 returning their task reference; local paths do not exist on a remote worker. After restart a resumed
-remote task receives only `METRONOME_SKILL_REF`: there is no new submit, token, download or extraction.
+remote task receives only `METRONOME_SKILL_REF` and `METRONOME_SKILL_KIND`: there is no new submit, token, download or extraction.
 
 The runner needs no Git access or source credentials. It downloads
 `GET /v1/runs/{id}/skill` with its own run token through a capped streaming reader. With sign-in

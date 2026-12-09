@@ -97,7 +97,19 @@ Use the actual full 40-hex commit and canonical SHA-256 tree digest; the example
 that relative subtree, including the subtree itself, at path-component boundaries. An omitted prefix
 allows the repository root. Paths must be safe relative Git tree paths: no leading slash, parent or
 dot components, backslashes or ambiguous names; empty or `.` selects the root. Names must be unique.
-`kind` defaults to `skill`; `scripts` defaults to `none` and also accepts `sandboxed`.
+`kind` defaults to `skill` and also accepts `plugin`; any other value is refused. `scripts` defaults to
+`none` and also accepts `sandboxed`.
+
+A `kind: plugin` entry is pinned, verified, delivered, retained and shown in provenance exactly like a
+skill, and a dispatcher binds it with the same `skill: NAME`. `config check` stays offline and only
+checks the kind. At startup, hydration (for freshly fetched and already stored trees alike) also
+requires `.claude-plugin/plugin.json` to exist and parse as a JSON object, and refuses the entry,
+naming `skills.<index>`, if it does not. Every path the manifest declares in `skills`, `commands`,
+`agents`, `outputStyles`, `hooks`, `mcpServers` or `lspServers`, and every `${CLAUDE_PLUGIN_ROOT}/…`
+path inside inline hook or tool server definitions, must be relative and stay inside the pinned tree,
+including through symlinks. A plugin that declares hooks or tool servers (or ships `hooks/hooks.json`,
+`.mcp.json` or `.lsp.json`) is refused at `skills.<index>.scripts` unless registered
+`"scripts": "sandboxed"`, which binds only to a dispatcher with `sandboxed: true`.
 
 A source's optional `url` defaults to `https://github.com/<owner>/<repo>.git`. HTTPS and credential-free
 HTTP or local `file:///absolute/path` sources are supported. URLs cannot contain credentials, query
@@ -106,8 +118,8 @@ unset. Startup captures these values through the secret handoff, strips their va
 environments and redacts diagnostics, including quoted or escaped credential values in early
 configuration decode errors. `--secret-file` treats them as private credentials;
 `--secret-files-only` refuses direct values. They cannot double as `--db-env`.
-`METRONOME_SKILL_DIR`, `METRONOME_SKILL_REF`, `METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY`
-are reserved runtime names and cannot be database or source credential names.
+`METRONOME_SKILL_DIR`, `METRONOME_SKILL_KIND`, `METRONOME_SKILL_REF`, `METRONOME_SKILL_ARCHIVE` and
+`METRONOME_SKILL_QUERY` are reserved runtime names and cannot be database or source credential names.
 
 `skill_max_bytes` defaults to 25 MiB (26,214,400 compressed bytes); it must be positive. Expanded
 payload is capped at four times that limit, with at most 10,000 entries. `skill_retention` defaults
