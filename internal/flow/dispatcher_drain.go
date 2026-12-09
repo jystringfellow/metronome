@@ -13,6 +13,24 @@ type UnconfirmedRemoteHold struct {
 	Task       string        `json:"task,omitempty"`
 }
 
+func (s *State) checkRemoteHoldResolver(cfg Config, flag *Flag, actor string) error {
+	if flag == nil || flag.UnconfirmedRemote == nil {
+		return nil
+	}
+	if actor != "" {
+		if actor == flag.Owner || cfg.isOperator(actor) {
+			return nil
+		}
+		if item, _, _, err := s.criteriaTarget(flag.Subject); err == nil && item != nil {
+			ws := s.Workstreams[item.Workstream]
+			if actor == item.Owner || (ws != nil && slices.Contains(ws.Owners, actor)) {
+				return nil
+			}
+		}
+	}
+	return fail(CodeForbidden, "only the ask owner, item owner, workstream owner or an instance operator can resolve remote termination verification")
+}
+
 func dispatcherChangeFrom(events []Event) *DispatcherChange {
 	for _, ev := range events {
 		switch ev.Type {

@@ -38,15 +38,28 @@ func TestDispatcherTuningWakesBackoffAndUpdatesFailureLimit(t *testing.T) {
 		}
 		return nil
 	}
-	local := app{group: true, client: &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: api.LocalHTTP(api.Handler(engine))},
-		out: io.Discard, errOut: io.Discard, now: time.Now, wait: wait, random: func() float64 { return 0 }}
-	err := local.dispatchRuns(ctx, instance.Dispatcher{Concurrency: 1, MaxFailures: 2, Idle: "1h", MaxIdle: "2h"},
-		runOptions{stage: "execute", runner: "builder", every: time.Hour, args: []string{"sh", "-c", "exit 1"}, tuning: tuning}, nil, nil)
+	local, mints := dispatchAppFixture(t, "")
+	local.group, local.now, local.wait, local.random = true, time.Now, wait, func() float64 { return 0 }
+	local.client = &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: api.LocalHTTP(api.Handler(engine))}
+	invocations := filepath.Join(t.TempDir(), "token-invocations")
+	spec.Runner = "builder"
+	config := instance.NewDispatcher(spec, instance.RegisteredCommand{
+		GitHubToken: &instance.GitHubToken{Permissions: map[string]string{"actions": "read"}},
+		Command: []string{"sh", "-ec", `test -n "$METRONOME_GITHUB_TOKEN"
+ printf '%s\n' "$METRONOME_RUN_ID" >> "$1"; exit 1`, "sh", invocations},
+	})
+	options := dispatcherOptions(config, "default")
+	options.tuning = tuning
+	err := local.dispatchRuns(ctx, config, options, nil, nil)
 	if !errors.Is(err, errDispatchStopped) || ctx.Err() != nil {
 		t.Fatalf("dispatcher did not stop at the tuned failure limit: %v, %v", err, ctx.Err())
 	}
 	if want := []time.Duration{30 * time.Minute, 5 * time.Second, 5 * time.Second}; !slices.Equal(waits, want) {
 		t.Fatalf("backoff = %v, want %v", waits, want)
+	}
+	raw, readErr := os.ReadFile(invocations)
+	if readErr != nil || mints.Load() != 4 || !slices.Equal(strings.Fields(string(raw)), []string{"R1", "R2", "R3", "R4"}) {
+		t.Fatalf("tuning lost token policy for subsequent children: mints=%d, invocations=%q, err=%v", mints.Load(), raw, readErr)
 	}
 	engine.View(func(s *flow.State) {
 		if len(s.Runs) != 4 {

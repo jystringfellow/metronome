@@ -22,6 +22,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/githubapp"
+	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/oidc"
 )
 
@@ -41,6 +42,7 @@ const (
 
 type runOptions struct {
 	tuning                            *dispatcherTuning
+	githubToken                       *instance.GitHubToken
 	runner, stage, workstream, prBase string
 	githubLogin                       string
 	every, poll                       time.Duration
@@ -144,6 +146,19 @@ func (a *app) runClaim(ctx context.Context, b brief, options runOptions) (runRes
 }
 
 func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, options runOptions) (result runResult, runErr error) {
+	if a.envSecrets == nil {
+		a.envSecrets = a.environmentSecrets()
+	}
+	a.dispatchSecrets = &dispatchSecrets{tracked: record.DispatchTokensTracked}
+	if options.githubToken != nil && !record.DispatchTokensTracked {
+		return result, fmt.Errorf("cannot resume remote run without dispatch token protection; stop its remote task and reclaim the run")
+	}
+	for _, fingerprint := range record.DispatchTokenFingerprints {
+		if !fingerprint.Valid() {
+			return result, fmt.Errorf("invalid recovered dispatch token protection")
+		}
+		a.dispatchSecrets.addFingerprint(fingerprint)
+	}
 	if serviceStopping(ctx) {
 		return runResult{leftOpen: true}, nil
 	}
@@ -170,6 +185,7 @@ func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, optio
 	case "release":
 		runBrief.Brief = api.ReleaseBriefClaim(release.Claim).WithRelease(release)
 	}
+	ctx = context.WithValue(ctx, dispatchInvocationKey{}, dispatchInvocation{brief: runBrief, token: options.githubToken})
 	files, env, cleanup, err := a.prepareRun(runBrief, options)
 	if err != nil {
 		return result, err
@@ -286,10 +302,15 @@ func (a *app) prepareRun(b brief, options runOptions) (_ runFiles, _ []string, _
 		}
 		env = append(env, "METRONOME_SUMMARY_FILE="+files.summary.Name(), "METRONOME_STAGE=execute", "METRONOME_ITEM_ID="+b.Item.ID)
 	}
-	return files, a.extendChildEnv(env), cleanup, nil
+	return files, cleanDispatchEnv(a.extendChildEnv(env), options.githubToken), cleanup, nil
 }
 
 func (a *app) finishRunPR(ctx context.Context, b brief, options runOptions, files runFiles, result *runResult, runErr *error) {
+	if errors.Is(result.wrapperErr, errArtifactCredential) {
+		*runErr = exitStatus(1)
+		return
+	}
+
 	if !result.stoppedByServer && files.summary != nil && options.openPR && result.branch != "" {
 		if err := a.openSubmittedPR(ctx, b, result.branch, files.summary, options); err != nil {
 			fmt.Fprintf(a.errOut, "metronome run: submitted %s on %s, but could not open a PR: %s; open one for branch %s in %s\n", b.Claim.RunID, result.branch, a.redact(err.Error()), prHead(b, result.branch), b.Slice.Repo)
@@ -299,6 +320,11 @@ func (a *app) finishRunPR(ctx context.Context, b brief, options runOptions, file
 }
 
 func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, result *runResult) (runErr error) {
+	if a.envSecrets == nil {
+		a.envSecrets = a.environmentSecrets()
+	}
+	a.dispatchSecrets = &dispatchSecrets{}
+	ctx = context.WithValue(ctx, dispatchInvocationKey{}, dispatchInvocation{brief: b, token: options.githubToken})
 	runner, every, poll, args := options.runner, options.every, options.poll, options.args
 	runID := b.Claim.RunID
 	started := false
@@ -315,14 +341,19 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	defer a.finishRunPR(ctx, b, options, files, result, &runErr)
 	branchPath := files.branch
 	cmd := runnerCommand(args[0], args[1:]...)
-	cmd.Env = env
-	passRunToken := b.runToken != "" && oidc.SecureURL(a.runnerURL())
 	var outputMu sync.Mutex
 	a.out, a.errOut = guardedOutput(&outputMu, a.out), guardedOutput(&outputMu, a.errOut)
+	var monitor *leaseMonitor
+	if options.githubToken != nil {
+		monitor = a.startRenewal(ctx, runID, every, b.Claim.LeaseUntil, poll > 0)
+		defer monitor.stop()
+	}
+	cmd.Env = a.invocationEnv(ctx, env)
+	passRunToken := b.runToken != "" && oidc.SecureURL(a.runnerURL())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, a.out, a.errOut
-	if passRunToken {
-		stdout := &runTokenOutput{out: a.out, token: b.runToken}
-		stderr := &runTokenOutput{out: a.errOut, token: b.runToken}
+	if passRunToken || options.githubToken != nil {
+		stdout := &runTokenOutput{out: a.out, token: b.runToken, tokens: a.dispatchSecrets.snapshot(), redact: a.redact, holdback: max(0, a.dispatchSecrets.maxLength()-1), boundary: a.dispatchSecrets.safeBoundary}
+		stderr := &runTokenOutput{out: a.errOut, token: b.runToken, tokens: a.dispatchSecrets.snapshot(), redact: a.redact, holdback: max(0, a.dispatchSecrets.maxLength()-1), boundary: a.dispatchSecrets.safeBoundary}
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 		defer func() {
 			if err := errors.Join(stdout.flush(), stderr.flush()); err != nil {
@@ -339,7 +370,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	if a.group {
 		// Keep child fragments separate from renewal and close diagnostics.
 		childStderr = &prefixedOutput{writer: cmd.Stderr}
-		tail = &stderrTail{token: b.runToken}
+		tail = &stderrTail{token: b.runToken, unsafe: a.unsafeArtifact}
 		cmd.Stderr = io.MultiWriter(childStderr, tail)
 	}
 	var submitOutput remoteOutput
@@ -370,8 +401,11 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 		return err
 	}
 	started = true
+	if monitor == nil {
+		monitor = a.startRenewal(ctx, runID, every, b.Claim.LeaseUntil, poll > 0)
+		defer monitor.stop()
+	}
 	output.closeWriters()
-	monitor := a.startRenewal(ctx, runID, every, b.Claim.LeaseUntil, poll > 0)
 	var outcome commandOutcome
 	if poll > 0 {
 		outcome.code = a.waitCommand(ctx, cmd, signals, terminal)
@@ -403,7 +437,7 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	if poll > 0 {
 		remote := *a
 		remote.errOut = remoteErrOut
-		return remote.finishRemote(ctx, b, runner, files, cmd.Env, poll, signals, code, &submitOutput, monitor, result)
+		return remote.finishRemote(ctx, b, runner, files, env, poll, signals, code, &submitOutput, monitor, result)
 	}
 	result.childExitedZero = code == 0 && outcome.err == nil
 	lease := monitor.stop()
@@ -656,7 +690,7 @@ func (a *app) readBranch(path, runToken string) (branch string, refused bool) {
 		return "", false
 	}
 	branch = strings.TrimSpace(string(data))
-	if (runToken != "" && strings.Contains(branch, runToken)) || flow.HoldsRunToken(branch) || a.redact(branch) != branch {
+	if (runToken != "" && strings.Contains(branch, runToken)) || a.unsafeArtifact(branch) {
 		fmt.Fprintln(a.errOut, "metronome run: $METRONOME_BRANCH_FILE contains a credential (a run token or GitHub token); not submitting it")
 		return "", true
 	}
@@ -743,12 +777,15 @@ func (a *app) closeRunWith(ctx context.Context, runID, branch, reason string, re
 	return a.reportCloseError(close, a.closeAttempt(context.WithoutCancel(ctx), close, ""))
 }
 
-func readReplies(path string) ([]flow.ReviewReply, error) {
+func readReplies(path string, checks ...func(string) bool) ([]flow.ReviewReply, error) {
 	if path == "" {
 		return nil, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkArtifact(data, checks...); err != nil {
 		return nil, err
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
@@ -794,11 +831,11 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 	if b.Release != nil {
 		operation = newRunClose(b.Claim.RunID, "", reason)
 		if branch != "" {
-			report, err := readReleaseReport(branch)
+			report, err := readReleaseReport(branch, a.unsafeArtifact)
 			if err != nil {
 				replyErr = err
 				const note = "invalid release report in $METRONOME_RELEASE_FILE"
-				fmt.Fprintln(a.errOut, "metronome run: invalid release report:", err)
+				fmt.Fprintln(a.errOut, "metronome run: invalid release report:", a.redact(err.Error()))
 				operation = newRunClose(b.Claim.RunID, "", note)
 				if remoteRef != "" {
 					noteCtx, stopNote := context.WithTimeout(ctx, closeAttemptTimeout)
@@ -813,7 +850,7 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 	} else if b.Plan != nil {
 		operation = newRunClose(b.Claim.RunID, "", reason)
 		if branch != "" {
-			plan, err := readPlan(branch)
+			plan, err := readPlan(branch, a.unsafeArtifact)
 			if os.IsNotExist(err) {
 				err = nil
 			}
@@ -828,7 +865,10 @@ func (a *app) closeAfterExit(ctx context.Context, b brief, runner, branch, reaso
 		}
 	} else if branch != "" && len(replyPaths) > 0 {
 		var replies []flow.ReviewReply
-		replies, replyErr = readReplies(replyPaths[0])
+		replies, replyErr = readReplies(replyPaths[0], a.unsafeArtifact)
+		if errors.Is(replyErr, errArtifactCredential) {
+			return errors.Join(replyErr, a.closeRun(ctx, b.Claim.RunID, "", "reply artifact contained a credential"))
+		}
 		if os.IsNotExist(replyErr) {
 			replyErr = nil
 		}

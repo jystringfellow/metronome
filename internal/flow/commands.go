@@ -1047,10 +1047,10 @@ func (e *Engine) ResolveFlag(ctx context.Context, actor, requestID, flagID, answ
 func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagID, answer, owner string) (Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.reconcileSlackReceipt(ctx); err != nil {
+		return Result{}, err
+	}
 	if _, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped {
-		if err := e.reconcileSlackReceipt(ctx); err != nil {
-			return Result{}, err
-		}
 		if flag := e.state.Flags[flagID]; flag != nil && flag.UnconfirmedRemote != nil {
 			return Result{}, fail(CodeForbidden, "a run token cannot resolve remote termination verification")
 		}
@@ -1062,6 +1062,9 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 				return Result{}, fail(CodeForbidden, "a run token cannot sign off releases")
 			}
 		}
+	}
+	if err := e.state.checkRemoteHoldResolver(e.cfg, e.state.Flags[flagID], actor); err != nil {
+		return Result{}, err
 	}
 	res, err := e.executeLocked(ctx, actor, requestID, func(d *decider) error {
 		f := d.s.Flags[flagID]
@@ -1079,6 +1082,9 @@ func (e *Engine) ResolveFlagAsOwner(ctx context.Context, actor, requestID, flagI
 }
 
 func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
+	if err := d.s.checkRemoteHoldResolver(d.cfg, f, d.actor); err != nil {
+		return err
+	}
 	if f.Closed {
 		return fail(CodeConflict, "flag %s is already closed (%s)", f.ID, f.Outcome)
 	}

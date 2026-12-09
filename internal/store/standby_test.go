@@ -240,7 +240,7 @@ func TestPostgresStandbyCheck(t *testing.T) {
 		{name: "foreign", setup: `CREATE TABLE events (seq bigint)`, reject: true},
 		{name: "empty version", setup: metadata, reject: true},
 		{name: "v1", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (1)`, reject: true},
-		{name: "v2", setup: `DROP TABLE board_sessions; DELETE FROM metronome_schema; INSERT INTO metronome_schema(version) VALUES (2)`, reject: true},
+		{name: "v2", setup: `DROP TABLE board_sessions; DROP TABLE skill_verified_pins; DROP TABLE skill_blobs; DELETE FROM metronome_schema; INSERT INTO metronome_schema(version) VALUES (2)`, reject: true},
 		{name: "future", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (4)`, reject: true},
 		{name: "foreign sessions", setup: `CREATE TABLE board_sessions (key_hash bytea)`, reject: true},
 		{name: "missing events", setup: metadata + `INSERT INTO metronome_schema(version) VALUES (3)`, reject: true},
@@ -294,7 +294,7 @@ func TestPostgresStandbyCheck(t *testing.T) {
 			if !tc.reject {
 				admin := adminConnection(t, url)
 				var count int
-				if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('events','metronome_schema','board_sessions')`).Scan(&count); err != nil || count != 3 {
+				if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('events','metronome_schema','board_sessions','skill_blobs','skill_verified_pins')`).Scan(&count); err != nil || count != 5 {
 					t.Fatal(fmt.Sprintf("target tables: %d, %v", count, err))
 				}
 			}
@@ -456,6 +456,36 @@ func TestPostgresStandbySessionColumns(t *testing.T) {
 			}
 			if StandbyAttempts() != attempts || postgresCatalog(t, admin) != before {
 				t.Fatal("rejection changed database or attempted main")
+			}
+		})
+	}
+}
+
+func TestPostgresStandbySkillRelations(t *testing.T) {
+	for _, change := range []string{
+		`DROP TABLE skill_verified_pins`,
+		`DROP TABLE skill_verified_pins; DROP TABLE skill_blobs`,
+		`ALTER TABLE skill_blobs ALTER COLUMN size TYPE integer`,
+		`ALTER TABLE skill_verified_pins ALTER COLUMN verified_at DROP NOT NULL`,
+	} {
+		t.Run(change, func(t *testing.T) {
+			url := pgtest.URL(t)
+			s := testPostgres(t, url)
+			s.Close()
+			admin := adminConnection(t, url)
+			if _, err := admin.Exec(t.Context(), change); err != nil {
+				t.Fatal(err)
+			}
+			before := StandbyAttempts()
+			other, err := OpenPostgresStandby(t.Context(), url, true, nil, nil)
+			if other != nil {
+				other.Close()
+			}
+			if err == nil || StandbyAttempts() != before {
+				t.Fatalf("malformed skill relations accepted: %v", err)
+			}
+			if change == `DROP TABLE skill_verified_pins; DROP TABLE skill_blobs` && err.Error() != "standby: missing skill_blobs table" {
+				t.Fatalf("skill relations were not checked in lock order: %v", err)
 			}
 		})
 	}

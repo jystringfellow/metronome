@@ -28,6 +28,7 @@ const postgresVersion = 3
 
 type Postgres struct {
 	mu             sync.Mutex
+	skillLimits    SkillLimits
 	config         *pgx.ConnConfig
 	conn           *pgx.Conn
 	schema         string
@@ -203,25 +204,43 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	if !initial && version != postgresVersion {
 		return ErrFenced
 	}
+	if version < 0 {
+		return errors.New("unsupported negative PostgreSQL schema version")
+	}
 	if version > postgresVersion {
 		return fmt.Errorf("schema version %d is newer than this metronome supports (%d); upgrade metronome", version, postgresVersion)
 	}
 	if version == postgresVersion {
+		for _, table := range []string{"events", "board_sessions", "skill_blobs", "skill_verified_pins"} {
+			exists, err := postgresRelationExists(ctx, tx, schema, table)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return fmt.Errorf("incompatible PostgreSQL schema v%d: missing %s table; restore a compatible backup", postgresVersion, table)
+			}
+		}
 		return postgresError("commit schema check", tx.Commit(ctx))
 	}
 	exists, err := postgresRelationExists(ctx, tx, schema, "events")
 	if err != nil {
 		return err
 	}
+	if !exists && (version == 1 || version == 2) {
+		return errors.New("PostgreSQL schema version requires an existing events table")
+	}
 	if exists && version != 1 && version != 2 {
 		return errors.New("PostgreSQL schema has an events table metronome did not create")
 	}
-	foreignSessions, err := postgresRelationExists(ctx, tx, schema, "board_sessions")
-	if err != nil {
-		return err
-	}
-	if foreignSessions {
-		return errors.New("PostgreSQL schema has a board_sessions table metronome did not create")
+
+	for _, table := range []string{"board_sessions", "skill_blobs", "skill_verified_pins"} {
+		foreign, err := postgresRelationExists(ctx, tx, schema, table)
+		if err != nil {
+			return err
+		}
+		if foreign {
+			return fmt.Errorf("PostgreSQL schema has a %s table metronome did not create", table)
+		}
 	}
 	if !hasVersionTable {
 		if _, err := tx.Exec(ctx, `CREATE TABLE metronome_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
@@ -241,6 +260,9 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 		if _, err := tx.Exec(ctx, ddl); err != nil {
 			return postgresError("create board sessions", err)
 		}
+	}
+	if _, err := tx.Exec(ctx, postgresSkillsDDL); err != nil {
+		return postgresError("create skill tables", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES ($1)`, postgresVersion); err != nil {
 		return postgresError("record schema version", err)

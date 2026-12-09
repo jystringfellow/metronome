@@ -826,7 +826,10 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   nonblank bearer of at least eight bytes. `config check` rejects shorter configured bearers with a
   fixed readable diagnostic, independent of short-bearer masking in runtime health.
   Global name-based masking still requires a nonblank value of at least eight bytes. Ambient GitHub tokens are
-  restored only for eligible GitHub consumers, registered commands and runners, not notify. The handoff does not protect
+  restored only for eligible GitHub consumers, registered commands and runners, not notify.
+  Dispatch commands declaring `github_token` instead remove all four ambient GitHub token variables.
+  Database environment names reserve `METRONOME_GITHUB_TOKEN` and the `METRONOME_GITHUB_TOKEN_` prefix,
+  including case variants. Child environments strip inherited variables in that namespace. The handoff does not protect
   from a pre-exec reader, same-UID ptrace, debugging or `/proc/<pid>/mem`,
   a nonparticipating executable swapped after the macOS replacement check, or container `tini` keeping injected
   secrets in `/proc/1/environ` (account for the same-UID access or mount secrets as files). Standalone intake, poll
@@ -2187,12 +2190,18 @@ Both models run at the same time through one claim protocol.
   drop or release completion) need no new termination hold because the work cannot be claimed again,
   and preserve recorded task warnings.
   Every non-terminal unconfirmed release, expiry or supersession in Pending.AffectedRuns atomically raises
-  AskVerify with UnconfirmedRemote metadata on the slice or item. All claimants wait for human verification;
-  run tokens, generic ask cleanup and timer parking cannot resolve these holds. Outside pending, existing
-  closure behavior is unchanged.
+  AskVerify with UnconfirmedRemote metadata on the slice or item. All claimants wait for human verification.
+  Only the ask owner, current item owner, an owner of that workstream or an instance operator may resolve
+  the hold after checking or stopping the platform task; being signed in alone grants no resolution right.
+  Run tokens, generic ask cleanup and timer parking cannot resolve these holds. Ordinary ask permissions
+  and closure behavior outside pending are unchanged.
 - Pending survives service restart. Recorded resumable live leases adopt the active definition and poll
   without resubmitting; non-resumable and mid-submit runs release unconfirmed on shutdown or expire after a
   crash, installing durable verification holds during pending even without a recorded task reference.
+  Scoped-token recovery also requires recorded dispatch token protection; missing protection refuses
+  adoption and leaves the run for lease expiry. Mint or fingerprint persistence failures withhold tokens
+  from status invocations. Five resulting status errors release unconfirmed, preserving the pending
+  verification hold requirement. These failures never cause resubmission.
 - Dispatcher set returns Result.Dispatcher with outcome unchanged, applied_in_place, applied or pending,
   affected_runs and pending_runs. For in-place tuning, affected_runs lists the sorted open attributed runs
   retained at the update; pending_runs is empty because tuning needs no drain. An idempotent replay returns
@@ -2355,6 +2364,55 @@ registered intake command without an explicit or inferred GitHub owner gets no G
 mode it gets the configured installation's token. Metronome's own `gh` calls
 always use the full installation token. See [GitHub App authentication](docs/github-app.md).
 
+**Dispatch GitHub tokens.** Registered dispatch commands and file-declared dispatchers may opt into
+`github_token: {"permissions": {"actions": "read"}}`. A configured App is required; preliminary
+configuration parsing defers App presence to the post-loading policy check. Intake commands and
+runner profile stages cannot declare it. Permissions are a nonempty subset of `actions`, `contents`,
+`checks`, `deployments`, `statuses`, `metadata`, each exactly `read`; duplicate keys, unknown fields
+and other levels are refused.
+
+Each local invocation, remote submit and status poll (including resumed runs) mints fresh, uncached
+tokens independently of the Full/ReadOnly installation cache. Scope includes execute `repo` and
+`push_repo`, release merged repositories, or planning workstream repositories, authored slices and
+earlier PR repositories; never `known_repos`. Owner grouping is case-insensitive. Requests send only
+owner-local bare names and exactly the declared permissions. Responses must confirm all requested
+read permissions, allowing only implicit `metadata: read`, and `repository_selection == "selected"`
+with exactly the nonempty requested `full_name` set. Omitted, malformed, extra, missing or wrong-owner
+repositories are refused; supplied `name` and `owner.login` must agree. Installation-limit mode also
+verifies the configured installation's `account.login` before minting, even for identical bare names
+under different owners. Ambiguous JSON in the installation-owner lookup or token grant is refused.
+Non-dispatch installation-limit behavior is unchanged.
+
+One owner receives `METRONOME_GITHUB_TOKEN`; multiple owners receive
+`METRONOME_GITHUB_TOKEN_<OWNER>` with uppercase alphanumerics and `_` replacing other characters.
+Mapped collisions and suffix `ERROR` fail before minting. `METRONOME_GITHUB_API_URL` is delivered only
+when explicitly configured. Opted-in commands strip all four ambient GitHub token variables;
+commands without the declaration retain their existing behavior. Tokens never enter briefs, tracker
+events, logs, loop diagnostics or submitted artifacts. Exact invocation secrets remain protected through
+output draining and artifact validation even after expiry; credential-bearing task references, status
+arguments, branch/plan/release/reply files and PR summaries are refused.
+
+Hosted dispatch records SHA-256 fingerprints and byte lengths before giving a token to a child.
+The private `dispatch_tokens_recorded` event and run state contain no token values. Only the
+in-process dispatcher can record or recover fingerprints; public run, board and event responses
+omit them. Recovery restores all earlier invocation fingerprints, including expired tokens, before
+polling or validating artifacts. Stream redaction buffers enough raw trailing bytes to recognize
+split and overlapping opaque tokens. Failure to commit protection withholds token delivery and
+uses the ordinary mint-failure path. A task without a committed protection marker is not made
+resumable; an opted-in historical run without that marker is refused on recovery. Stop its remote
+task and drop/reclaim the run instead of resuming it without protection.
+
+`dispatch_tokens_recorded` is forward-only. Back up before enabling this feature and upgrade all
+readers before the active service. Old binaries cannot replay the new event; rollback requires
+restoring the pre-upgrade backup. Drain older opted-in remote runs before upgrading.
+
+Delivery is atomic across owners. Any preflight or mint failure still runs the command without token
+variables and with a one-line, secret-free `METRONOME_GITHUB_TOKEN_ERROR`. The total invocation budget
+is ten seconds across owners, with at most two token POST attempts per owner (including one possible
+404 rediscovery), a one-second transient retry delay and no 422 retry, escalation or token fallback.
+Discovery's bounded retries share that deadline. Lease renewal and status polling pace remain independent.
+See [runner contract](docs/runners.md#dispatch-github-tokens) and [App authentication](docs/github-app.md#scoped-dispatch-tokens).
+
 **Offline instance pre-check.** `metronome config check FILE` shares `serve`'s local pre-database
 validation and accepts `--db`, `--db-env`, repeatable `--secret-file`, `--secret-files-only` and
 `--auth-*` overrides. It reports one path-bearing decode error, then no further errors, or collects
@@ -2391,6 +2449,109 @@ Both the direct-definition check and files-only guard use the original environme
 The Helm chart opts into this guard with `secretFiles` or PostgreSQL `database.postgres.asFile`; it refuses
 mixed env and file secret settings but does not inspect external injection, referenced contents or sidecars.
 Upgrade to a supporting image before enabling it, accounting for `image.digest` overriding `image.tag`.
+
+### 9.1 Pinned skill ingestion and storage foundation (I155.1)
+
+`internal/skill` supplies ingestion, verification and unpacking; registry/configuration,
+claim hydration, API delivery, runner exports and sandbox binding are later slices. Script
+classification never supplies a sandbox or proves an operator's sandbox assertion.
+
+The canonical digest is `sha256:` followed by lowercase hex. Sort entries by raw UTF-8 path
+bytes, relative to the selected subtree. For each entry hash, in order: uint64 big-endian
+record length, uint64 big-endian path byte length, path bytes, uint32 big-endian Git mode,
+uint64 big-endian content byte length, then exactly those content bytes. Record length
+excludes its own eight bytes and includes all subsequent fields (20 + path length + content
+length). Modes are exactly `100644`, `100755` or `120000` (octal); symlink content is its
+literal target. Directories and tar/gzip metadata are not entries. Check arithmetic overflow.
+
+Tree paths must be nonempty slash-separated relative UTF-8, without NUL, backslash, colon,
+empty, dot or parent components, leading slash, or components ending in a dot or space. Cap path bytes at 4,096 and component bytes at 255.
+Reject duplicates, file/symlink parents, and collisions after Unicode NFC normalization and
+Unicode case folding, including component-prefix collisions. Preserve accepted spelling for
+hashing. Accept only regular files and in-tree symlinks; validate relative targets through
+intermediate symlinks (including case/Unicode aliases) and refuse escapes, ambiguous dot/space-suffixed target components, absolute/drive/UNC targets, cycles and chains requiring more than 40 link resolutions. Gitlinks
+(submodules), escaping links and Git LFS v1 pointer blobs have distinct refusal errors.
+
+Classify a tree as script-bearing if any entry has executable bits, a `scripts/` component,
+a shebang at byte zero (optionally following a UTF-8 BOM), ELF, PE (`MZ`) or Mach-O magic
+(including fat, 64-bit and byte-swapped forms), a Makefile/GNUmakefile or package.json, or
+an extension in this case-insensitive set:
+
+`.py .pyw .pyc .sh .bash .zsh .fish .js .jsx .mjs .cjs .ts .tsx .rb .ps1 .psm1 .psd1
+.bat .cmd .com .jar .class .exe .dll .so .dylib .wasm .pl .pm .php .lua .r .vbs .vbe
+.wsf .msi .scr .app .deb .rpm .bin`.
+
+Also flag `.claude.json`, `.codex.toml`, `opencode.json`, `.mcp.json`, `mcp.json`, `mcp.yaml`, `mcp.yml`, and hook/MCP/settings/config
+paths under `.claude/`, `.codex/`, `.gemini/`, `.cursor/`, `.vscode/`, `.github/hooks/`,
+`.agent/`, `.agents/`, `.kiro/`, `.continue/`, `.roo/` or `.opencode/`, including nested occurrences. Link paths are inspected and the
+reachable regular content is inspected independently. Nothing is executed.
+
+Guidance is warning-only: SKILL.md body over 500 lines or 5,000 estimated tokens, front-matter
+name over 64 Unicode characters, or description over 1,024 Unicode characters. The offline
+token estimate is ceil(body bytes / 4). A final newline terminates a line without adding an
+empty line; a nonempty unterminated last line counts. Front matter starts with `---` on the
+first line and ends at the next standalone `---` line (LF/CRLF and an unterminated final delimiter are accepted); only the following body contributes
+to line/token guidance. Invalid or absent YAML metadata supplies no name/description guidance.
+These checks do not truncate or refuse valid content.
+
+Fetch accepts an explicit HTTPS URL, or credential-free HTTP/file URL, a full 40-character
+commit SHA and a subtree (empty or `.` selects the root). Reject userinfo, control characters,
+query/fragment, opaque/helper URLs and all other schemes before starting Git. `token_env`
+is refused for HTTP/file even when unset. Fetch uses a private bare repository without checkout,
+submodules or filters. Configuration is exclusively `GIT_CONFIG_COUNT/KEY_n/VALUE_n`:
+`http.followRedirects=false`, `protocol.allow=never`, only the validated
+`protocol.<scheme>.allow=always`, empty `credential.helper`, disabled hooks and, when needed,
+`http.<exact-source-url>.extraheader`. Credentials appear only in that scoped config value;
+they never enter argv, URLs or reported Git diagnostics. System/global Git configuration is
+ignored and the minimal child environment excludes inherited Git injection, tracing, askpass,
+SSH/proxy commands and the source-token variable. Fetch has a two-minute default timeout,
+honors caller cancellation, and terminates transport helpers on cancellation.
+
+Inspect `git ls-tree -r -l -z` sizes, types, modes and entry count before reading any blob.
+Stream exact-length `git cat-file --batch` blobs into private spools. Default compressed
+`skill_max_bytes` is 25 MiB; its configured value must be positive. The expanded payload cap
+is four times the compressed cap (100 MiB at the default), with 10,000 entries by default.
+Enforce all caps before/during streaming and on archive close, with no successful partial
+archive or storage. Refusals report observed size/count, limit and up to five largest files.
+When compression exceeds its cap, stop retaining output but finish counting bounded input,
+including tar/gzip trailers, to report the full compressed size.
+
+Store deterministic sorted tar.gz: zero timestamps, uid/gid and user/group names, stable
+gzip fields, regular modes 0644/0755 and symlink mode 0777. `archive_sha256` separately hashes
+the compressed bytes using `sha256:hex`. The validating unpacker enforces compressed,
+expanded payload and entry caps; framing/extended-header expansion also has a hard budget
+of expanded payload cap + 16 KiB per allowed entry + 1 KiB. Validate effective PAX/GNU names,
+complete content lengths, gzip checksum/end, no trailing/multistream data and the canonical
+digest. Refuse hardlinks, directories, devices, FIFOs, special entries, unsafe modes and all
+path/collision/link refusals above. Spool entries privately, create regular files before links
+through a rooted filesystem, refuse symlinked destination parents, and publish a new folder
+only after verification. A failed unpack never publishes a partial folder. Read-only runner
+delivery remains for the delivery slice.
+
+`SkillStorage` is independent of the event-log interface. Memory, SQLite and PostgreSQL store
+`skill_blobs(digest, archive, archive_sha256, size, script_bearing, created_at)` by digest and
+`skill_verified_pins(source_url, path, commit_sha, digest, verified_at)` by the exact four-part
+pin tuple. Timestamps are RFC3339Nano text; archives are BLOB/bytea. Verify incoming blobs
+and all blob reads against archive hash, size, canonical digest and script classification.
+A valid existing blob deduplicates without changing its timestamp/bytes; a corrupt existing
+blob is atomically replaced by valid input. Invalid input never replaces a good row. Pins
+require a verified stored blob; repeated tuples preserve their first timestamp. Memory returns
+defensive copies. Store handles accept explicit verification limits; defaults match ingestion. Reopen and migration callers must use the same configured limits for larger skills. These writes allocate no event sequence. PostgreSQL methods hold the
+shared-connection mutex and check the writer fence/sequence before all skill reads and writes.
+
+PostgreSQL schema v3 adds both skill tables alongside `board_sessions` and its indexes, with
+atomic upgrades from empty v0, v1 and v2 under the writer/schema gates. **Schema v3 blocks rolling back to v2 binaries**, even before any
+skill is registered. Back up before upgrading; rollback requires restoring a compatible
+pre-upgrade backup with all writers stopped. Standby creates an empty v3 schema but refuses
+existing v2 schemas; it validates and locks sessions and both skill relations alongside events/version.
+SQLite adds the tables without an event-schema/version change. `CopySQLite` detects the
+optional tables independently on its read-only source (including legacy databases), copies
+and verifies exact rows even for an already-copied event prefix or complete log, preserves
+unrelated destination rows, and refuses same-key conflicts without overwriting durable state.
+The auxiliary copy is transactional, checks source snapshots/fingerprints for change and is
+safe to retry after interruption; it never uses corrupt-row repair to resolve a copy conflict.
+Board sessions are excluded from copying; existing destination sessions survive and source
+sessions are untouched. Whole-database SQLite and PostgreSQL backups include both auxiliary data sets.
 
 ## 10. Local connector and tool adapters
 
@@ -2859,10 +3020,13 @@ nonempty, never TRUNCATE, allowing standby ACCESS SHARE locks. PostgreSQL method
 the writer mutex and check admission, fencing and the event sequence before accessing sessions.
 
 PostgreSQL ordinary setup migrates v1/v2 to v3 without changing event rows (v1 also gains `auth`).
-A foreign events table at version 0 or a pre-existing board_sessions table below v3 is refused.
-Current-v3 ordinary setup has no extra DDL or session-column inspection; standby validates exact
-ordered session columns under ACCESS SHARE and never repairs or migrates v1/v2. An empty standby
-creates metadata version 3, events, board_sessions and indexes together.
+A foreign events table at version 0 or pre-existing auxiliary tables below v3 are refused.
+A partial current-v3 shape (including a session-only or skill-only v3 database) is refused
+without repair; the version number alone does not establish compatibility.
+Current-v3 ordinary setup checks that all required tables exist, with no extra DDL or
+session-column inspection; standby validates exact ordered session columns under ACCESS SHARE and never repairs or migrates v1/v2. An empty standby
+creates metadata version 3, events, board_sessions and indexes, skill_blobs and
+skill_verified_pins together.
 
 Upgrade order: take a backup, stop all v2 writers, start a v3 writer without `--standby` to migrate,
 then start v3 standbys. Older binaries' existing `setupPostgres` version > postgresVersion and
@@ -2872,7 +3036,7 @@ rehearsal. Rollback requires the pre-upgrade backup and loses later writes; chan
 is not a rollback. PostgreSQL needs SELECT on board_sessions always, DELETE for nonempty clear,
 and INSERT/UPDATE/DELETE for durable session writes. Schema CREATE normally makes a writer the
 table owner; a pre-created SELECT/INSERT-only table fails at the first durable write.
-`migrate-store` copies events only, excluding sessions. Whole-database restores revive stored
+`migrate-store` copies events and verified skills, excluding sessions. Whole-database restores revive stored
 sessions until expiry or encryption-key rotation when durable sessions are enabled.
 
 ### Fixing forward from a failed release

@@ -279,17 +279,20 @@ same-UID threat model or mount credentials as files where supported. Standalone 
 
 ## PostgreSQL
 
-This version upgrades PostgreSQL schemas from v1 or v2 to v3 under the writer lock,
-preserving events and adding `board_sessions`. A v1 upgrade also adds optional authenticated
-attribution to events. This slice supplies session storage; board sessions still use process
+This version upgrades PostgreSQL schemas from empty v0, v1 or v2 to v3 under the writer lock,
+preserving events and adding `board_sessions`, `skill_blobs` and `skill_verified_pins`. A v1
+upgrade also adds optional authenticated attribution to events. This slice supplies session storage; board sessions still use process
 memory until the later opt-in durable-session integration.
 
 Back up before upgrading. **Stop all v2 writers**, then start a v3 writer **without `--standby`**
 to migrate. Start v3 standbys only after migration: a v3 standby never migrates v2 (or v1), and
 only creates tables on a genuinely empty schema. A current-v3 ordinary writer performs no
-repair or session-column inspection; standby checks reject missing or altered session tables
-under ACCESS SHARE relation locks without DDL.
+repair or session-column inspection; it refuses any missing required table, including an earlier
+session-only or skill-only v3 shape. Restore a compatible backup rather than editing version rows.
+Standby checks reject missing or altered auxiliary tables under ACCESS SHARE relation locks
+without DDL.
 
+**Schema v3 blocks rollback to v2 binaries**, even before any skills or sessions are stored.
 Older binaries refuse v3 through the checks they already ship: `setupPostgres` rejects
 `version > postgresVersion`, and `checkStandby` rejects `*version != postgresVersion`.
 Current-source tests do not execute previous-release code. As a one-time manual release rehearsal,
@@ -309,14 +312,11 @@ Using `--db-env` keeps the URL out of process arguments; Metronome does not prin
 credentials. Give the instance its own database or an existing dedicated schema (set `search_path` in the URL).
 Use a `postgres://` or `postgresql://` URL; keyword/value connection strings and malformed URL schemes
 are rejected rather than interpreted as file paths.
-The database role needs schema USAGE/CREATE and SELECT/INSERT on events and schema metadata.
-SELECT on `board_sessions` is always needed, including standby inspection and clearing an empty
-table. Clear first checks `SELECT EXISTS(SELECT 1 FROM board_sessions)` and needs DELETE only
-when rows exist; it uses DELETE, never TRUNCATE, so standby ACCESS SHARE locks do not block it.
-Durable session writes require SELECT/INSERT/UPDATE/DELETE on `board_sessions` (install performs
-expiry cleanup even if the table is empty). A writer with schema CREATE normally owns the table
-it creates; an administrator-pre-created SELECT/INSERT-only table fails on the first durable write.
-Standby holder/marker checks require no monitoring role. Use a direct or
+The database role needs schema USAGE/CREATE and SELECT/INSERT on events and schema metadata,
+and SELECT/INSERT/UPDATE on skill tables. SELECT on `board_sessions` is always needed, including
+standby inspection and clearing an empty table. Clear checks SELECT EXISTS first, then DELETE
+only when nonempty, never TRUNCATE. Session writes need SELECT/INSERT/UPDATE/DELETE.
+Standby holder/marker checks work with those schema-only rights; no monitoring role is required. Use a direct or
 session-preserving connection, not transaction pooling. Schema setup is automatic and versioned. Configure
 TLS according to your database provider, for example with `sslmode=verify-full`.
 
@@ -389,9 +389,9 @@ stopped. Same-binary rehearsals do not replace staged version rollback and relea
 
 Use your database provider's backups and point-in-time restore, or PostgreSQL's `pg_dump` and `pg_restore`.
 Stop the instance and its writers before restoring and verify `/readyz` afterwards. The `metronome backup`
-command is for SQLite only. Whole-database backups include stored board sessions; restoring a
-backup revives them until expiry or session-encryption-key rotation once durable sessions are enabled.
-Treat backups as session credentials as well as event data.
+command is for SQLite only. Whole-database backups include skills and stored board sessions;
+restoring a backup revives sessions until expiry or encryption-key rotation once durable sessions
+are enabled. Treat backups as session credentials as well as event and skill data.
 
 ## Moving from SQLite
 
@@ -404,9 +404,10 @@ metronome serve --db-env METRONOME_DB
 ```
 
 Migration preserves the event sequence, timestamps and payloads and verifies the copied events and replayed
-state. `migrate-store` copies only events, never `board_sessions`; users must sign in again on the
-destination when durable sessions are integrated. Rerunning the command copies only missing events.
-Keep the original SQLite file as a backup.
+state. It also copies and verifies both optional skill tables, including when retrying a matching
+prefix or full event log. It excludes `board_sessions`; existing destination sessions survive and
+source sessions remain unchanged. Users must sign in again on the destination when durable sessions
+are integrated. Keep the original SQLite file as a backup.
 Check `/readyz` and ensure `last_seq` equals the sequence reported by the migration before resuming the loops.
 
 ## Probes

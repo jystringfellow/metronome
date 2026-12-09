@@ -82,7 +82,7 @@ func parseRemoteTask(out *remoteOutput) (remoteTask, error) {
 
 var errRemoteStatusStart = errors.New("status command could not be started")
 
-func (a *app) remoteStatus(ctx context.Context, task remoteTask, env []string, recorded bool) (string, string, error) {
+func (a *app) remoteStatus(ctx context.Context, task remoteTask, env []string, recorded bool) (state, reason string, statusErr error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, task.Status[0], task.Status[1:]...)
@@ -93,6 +93,15 @@ func (a *app) remoteStatus(ctx context.Context, task remoteTask, env []string, r
 	cmd.WaitDelay = 5 * time.Second
 	var out remoteOutput
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, &out, a.errOut
+	if tokens := a.dispatchSecrets.snapshot(); len(tokens) > 0 || a.dispatchSecrets.maxLength() > 0 {
+		stderr := &runTokenOutput{out: cmd.Stderr, tokens: tokens, redact: a.redact, holdback: max(0, a.dispatchSecrets.maxLength()-1), boundary: a.dispatchSecrets.safeBoundary}
+		cmd.Stderr = stderr
+		defer func() {
+			if err := stderr.flush(); err != nil {
+				statusErr = errors.Join(statusErr, err)
+			}
+		}()
+	}
 	var childStderr *prefixedOutput
 	if a.group {
 		childStderr = &prefixedOutput{writer: cmd.Stderr}
@@ -118,7 +127,8 @@ func (a *app) remoteStatus(ctx context.Context, task remoteTask, env []string, r
 	if err != nil {
 		return "", "", err
 	}
-	state, reason, _ := strings.Cut(line, " ")
+	line = a.redact(line)
+	state, reason, _ = strings.Cut(line, " ")
 	reason = strings.TrimSpace(reason)
 	if !strings.ContainsFunc(line, unicode.IsControl) {
 		switch state {
@@ -149,7 +159,7 @@ func (a *app) pollRemote(ctx context.Context, task remoteTask, env []string, int
 	env = append(env, "METRONOME_TASK="+task.Task)
 	failures := 0
 	for a.wait(ctx, interval) == nil && ctx.Err() == nil {
-		state, reason, err := a.remoteStatus(ctx, task, env, recorded)
+		state, reason, err := a.remoteStatus(ctx, task, a.invocationEnv(ctx, env), recorded)
 		if ctx.Err() != nil && (!recorded || state == "" || state == "running") {
 			break
 		}
@@ -214,11 +224,15 @@ func (a *app) recordRemoteTask(ctx context.Context, b brief, task *remoteTask, d
 	}
 	unsafe := func(value string) bool {
 		return strings.Contains(value, dir) || strings.Contains(value, filepath.Join(filepath.Clean(os.TempDir()), "metronome-run-")) ||
-			strings.Contains(value, "/tmp/metronome-run-") || (b.runToken != "" && strings.Contains(value, b.runToken)) || flow.HoldsRunToken(value) || a.redact(value) != value
+			strings.Contains(value, "/tmp/metronome-run-") || (b.runToken != "" && strings.Contains(value, b.runToken)) || a.unsafeArtifact(value)
 	}
 	task.hideRef = unsafe(task.Task)
 	if task.hideRef || slices.ContainsFunc(task.Status, unsafe) {
 		fmt.Fprintln(a.errOut, "metronome run: remote task is not resumable: task or status command contains a credential or run directory")
+		return false
+	}
+	if invocation, ok := ctx.Value(dispatchInvocationKey{}).(dispatchInvocation); ok && invocation.token != nil && !a.dispatchSecrets.isTracked() {
+		fmt.Fprintln(a.errOut, "metronome run: remote task is not resumable: dispatch token protection could not be retained")
 		return false
 	}
 	var result flow.Result
@@ -241,14 +255,15 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner string, files ru
 	if code == 0 {
 		var err error
 		task, err = parseRemoteTask(output)
-		if err == nil && b.runToken != "" && (strings.Contains(task.Task, b.runToken) || slices.ContainsFunc(task.Status, func(arg string) bool {
-			return strings.Contains(arg, b.runToken)
-		})) {
+		unsafe := func(value string) bool {
+			return a.unsafeArtifact(value) || (b.runToken != "" && strings.Contains(value, b.runToken))
+		}
+		if err == nil && (unsafe(task.Task) || slices.ContainsFunc(task.Status, unsafe)) {
 			task = remoteTask{}
-			err = fmt.Errorf("adapter response must not contain the run token")
+			err = fmt.Errorf("adapter response must not contain credentials")
 		}
 		if err != nil {
-			outcome = remoteOutcome{code: 1, reason: "remote submit printed no valid task: " + err.Error()}
+			outcome = remoteOutcome{code: 1, reason: "remote submit printed no valid task: " + oneLine(a.redact(err.Error()))}
 		}
 	}
 	recorded := false
@@ -268,7 +283,7 @@ func (a *app) finishRemote(ctx context.Context, b brief, runner string, files ru
 func (a *app) finishRemoteTask(ctx context.Context, b brief, runner, branchPath string, env []string, poll time.Duration, signals <-chan os.Signal, task remoteTask, recorded bool, outcome remoteOutcome, monitor *leaseMonitor, result *runResult) error {
 	if task.Task != "" {
 		outcome = a.waitRemote(ctx, task, env, poll, signals, monitor.done, recorded)
-		if a.group && outcome.platformState != "" && (b.runToken == "" || !strings.Contains(outcome.platformReason, b.runToken)) {
+		if a.group && outcome.platformState != "" && !strings.Contains(outcome.platformReason, "[redacted]") && (b.runToken == "" || !strings.Contains(outcome.platformReason, b.runToken)) {
 			result.remoteState, result.remoteReason = outcome.platformState, outcome.platformReason
 		}
 		if outcome.startFailed {
@@ -294,6 +309,9 @@ func (a *app) finishRemoteTask(ctx context.Context, b brief, runner, branchPath 
 				outcome.code = 1
 			}
 		}
+	}
+	if outcome.succeeded {
+		result.wrapperErr = errors.Join(result.wrapperErr, validateRunArtifacts(b, branchPath, filepath.Join(filepath.Dir(branchPath), "replies.json"), a))
 	}
 	if lease.closed || lease.expired {
 		if b.Plan != nil || b.Release != nil {
