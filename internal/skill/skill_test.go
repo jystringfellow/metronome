@@ -102,7 +102,7 @@ func TestTreeRules(t *testing.T) {
 	mustBuild(t, []Entry{{Path: "dir/file", Mode: 0100644, Data: []byte("text")}, {Path: "dir/link", Mode: 0120000, Data: []byte("../dir/file")}})
 }
 func TestScriptDetection(t *testing.T) {
-	for _, ext := range strings.Fields(Extensions) {
+	for _, ext := range strings.Fields(".py .pyw .pyc .sh .bash .zsh .fish .js .jsx .mjs .cjs .ts .tsx .rb .ps1 .psm1 .psd1 .bat .cmd .com .jar .class .exe .dll .so .dylib .wasm .pl .pm .php .lua .r .vbs .vbe .wsf .msi .scr .app .deb .rpm .bin") {
 		t.Run(ext, func(t *testing.T) {
 			if !script("ref/file"+strings.ToUpper(ext), 0100644, nil) {
 				t.Fatal("extension missed")
@@ -588,5 +588,49 @@ func TestUnpackRegularFiles(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(dest, "SKILL.md"))
 	if err != nil || string(content) != "hello\n" {
 		t.Fatalf("published regular file: %q %v", content, err)
+	}
+}
+
+// Extended tar headers are consumed inside Next, before a file is returned.
+// Their expansion must hit the stream budget, independently of digest checking.
+func TestArchiveFramingExpansionBound(t *testing.T) {
+	for _, typ := range []byte{tar.TypeXHeader, tar.TypeGNULongName, tar.TypeGNULongLink} {
+		t.Run(fmt.Sprint(typ), func(t *testing.T) {
+			var plain bytes.Buffer
+			tw := tar.NewWriter(&plain)
+			payload := bytes.Repeat([]byte("x"), 64<<10)
+			if err := tw.WriteHeader(&tar.Header{Name: "extension", Mode: 0644, Size: int64(len(payload))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			raw := plain.Bytes()
+			raw[156] = typ
+			for i := 148; i < 156; i++ {
+				raw[i] = ' '
+			}
+			var sum int
+			for _, b := range raw[:512] {
+				sum += int(b)
+			}
+			copy(raw[148:156], fmt.Sprintf("%06o\x00 ", sum))
+			var compressed bytes.Buffer
+			gz := gzip.NewWriter(&compressed)
+			if _, err := gz.Write(raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := gz.Close(); err != nil {
+				t.Fatal(err)
+			}
+			_, cleanup, err := readArchive(bytes.NewReader(compressed.Bytes()), Limits{MaxBytes: 4096, MaxExpanded: 1024, MaxEntries: 1})
+			defer cleanup()
+			if !errors.Is(err, ErrLimit) {
+				t.Fatalf("framing bomb did not hit resource limit: %v", err)
+			}
+		})
 	}
 }

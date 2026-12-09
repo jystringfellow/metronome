@@ -181,6 +181,7 @@ func TestResumeRemoteSynchronizesRenewalAndStatusOutput(t *testing.T) {
 }
 
 func TestRemoteRecordRefusesCredentialsAndRunDirectory(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
 	const tmp = "/tmp/metronome-run-example"
 	const held = "example-issued-token"
 	const secret = "example-redactor-secret"
@@ -191,7 +192,7 @@ func TestRemoteRecordRefusesCredentialsAndRunDirectory(t *testing.T) {
 		}),
 	}}}
 	ctx := flow.WithDispatcher(t.Context(), flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "config"})
-	for _, value := range []string{held, secret, "ghp_" + strings.Repeat("a", 36), flow.RunTokenPrefix + "R1_" + strings.Repeat("a", 43), tmp + "/branch"} {
+	for _, value := range []string{held, secret, "ghp_" + strings.Repeat("a", 36), flow.RunTokenPrefix + "R1_" + strings.Repeat("a", 43), tmp + "/branch", "/tmp/metronome-run-fixture", filepath.Join(os.TempDir(), "metronome-run-other", "branch")} {
 		for _, inTask := range []bool{false, true} {
 			var stderr bytes.Buffer
 			local.errOut = &stderr

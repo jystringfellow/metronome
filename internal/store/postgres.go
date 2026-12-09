@@ -211,6 +211,17 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 		return fmt.Errorf("schema version %d is newer than this metronome supports (%d); upgrade metronome", version, postgresVersion)
 	}
 	if version == postgresVersion {
+		// Equal version numbers do not make a partial schema compatible. Never
+		// repair current-version auxiliary tables or reinterpret an earlier v3 shape.
+		for _, table := range []string{"events", "board_sessions", "skill_blobs", "skill_verified_pins"} {
+			exists, err := postgresRelationExists(ctx, tx, schema, table)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return fmt.Errorf("incompatible PostgreSQL schema v%d: missing %s table; restore a compatible backup", postgresVersion, table)
+			}
+		}
 		return postgresError("commit schema check", tx.Commit(ctx))
 	}
 	exists, err := postgresRelationExists(ctx, tx, schema, "events")
@@ -222,6 +233,16 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	}
 	if exists && version != 1 && version != 2 {
 		return errors.New("PostgreSQL schema has an events table metronome did not create")
+	}
+
+	for _, table := range []string{"board_sessions", "skill_blobs", "skill_verified_pins"} {
+		foreign, err := postgresRelationExists(ctx, tx, schema, table)
+		if err != nil {
+			return err
+		}
+		if foreign {
+			return fmt.Errorf("PostgreSQL schema has a %s table metronome did not create", table)
+		}
 	}
 	if !hasVersionTable {
 		if _, err := tx.Exec(ctx, `CREATE TABLE metronome_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
@@ -235,6 +256,11 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	} else if version == 0 {
 		if _, err := tx.Exec(ctx, `CREATE TABLE events (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '')`); err != nil {
 			return postgresError("create event table", err)
+		}
+	}
+	for _, ddl := range []string{postgresBoardSessionsDDL, boardSessionsActorIndex, boardSessionsExpiryIndex} {
+		if _, err := tx.Exec(ctx, ddl); err != nil {
+			return postgresError("create board sessions", err)
 		}
 	}
 	if _, err := tx.Exec(ctx, postgresSkillsDDL); err != nil {

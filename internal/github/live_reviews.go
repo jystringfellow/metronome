@@ -22,7 +22,7 @@ func (l LiveReviews) LiveReviewEntries(ctx context.Context, scope flow.ReviewSco
 	if activity == nil || activity.Truncated {
 		return nil, ErrIncompleteActivity
 	}
-	sl := flow.Slice{ID: scope.SliceID, Approvers: scope.Approvers, ReviewReplies: scope.Replies, ReviewHandled: scope.Handled,
+	sl := flow.Slice{RunWindows: scope.RunWindows, ID: scope.SliceID, Approvers: scope.Approvers, ReviewReplies: scope.Replies, ReviewHandled: scope.Handled,
 		PR: &flow.PR{Repo: scope.Repo, Number: scope.Number, FirstSeenAt: scope.FirstSeenAt}}
 	owned := make(map[string]bool, len(scope.Owned))
 	for _, id := range scope.Owned {

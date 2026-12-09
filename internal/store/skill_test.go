@@ -75,6 +75,26 @@ func TestSkillStorage(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertSkillValidationErrors(t, st, b, p)
+			// Guidance is advisory through blob and pin storage, not just archive creation.
+			warned, err := skill.Build([]skill.Entry{{Path: "SKILL.md", Mode: 0100644, Data: []byte("---\nname: " + strings.Repeat("é", 65) + "\ndescription: " + strings.Repeat("é", 1025) + "\n---\n" + strings.Repeat("body text body text body text body text body text\n", 501))}}, skill.Limits{})
+			if err != nil || len(warned.Warnings) != 4 {
+				t.Fatalf("guidance fixture: %v, %+v", err, warned.Warnings)
+			}
+			warnedRecord := BlobRecord(warned)
+			if err := st.PutSkillBlob(ctx, warnedRecord); err != nil {
+				t.Fatal("guidance refused blob", err)
+			}
+			warnedPin := testSkillPin(warnedRecord)
+			if err := st.PutSkillVerifiedPin(ctx, warnedPin); err != nil {
+				t.Fatal("guidance refused pin", err)
+			}
+			if _, err := st.GetSkillBlob(ctx, warned.Digest); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.GetSkillVerifiedPin(ctx, warnedPin); err != nil {
+				t.Fatal(err)
+			}
+
 			// Deduplication preserves the first durable timestamps and archive bytes.
 			duplicate := b
 			duplicate.CreatedAt = "2026-12-03T00:00:00Z"
@@ -355,6 +375,30 @@ func TestPostgresSkillUpgrades(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(actual, p) {
 				t.Fatal("upgrade skill tables unavailable")
 			}
+			row := testBoardSession()
+			if err := s.InstallBoardSession(t.Context(), row, nil, time.Now()); err != nil {
+				t.Fatal("upgrade session table unavailable", err)
+			}
+			s.Close()
+			s = testPostgres(t, url)
+			row.Generation = 1
+			if got, found, err := s.GetBoardSession(t.Context(), row.KeyHash); err != nil || !found || !reflect.DeepEqual(got, row) {
+				t.Fatal("upgraded session not durable", err)
+			}
+			if got, err := s.GetSkillBlob(t.Context(), b.Digest); err != nil || !sameBlob(got, b) {
+				t.Fatal("upgraded blob not durable", err)
+			}
+			if got, err := s.GetSkillVerifiedPin(t.Context(), p); err != nil || got != p {
+				t.Fatal("upgraded pin not durable", err)
+			}
+			if got, err := s.Load(t.Context()); err != nil || !reflect.DeepEqual(got, events) {
+				t.Fatal("reopen changed migrated events", err)
+			}
+			var indexes int
+			if err := s.conn.QueryRow(t.Context(), `SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND tablename='board_sessions' AND indexname IN ('board_sessions_actor_expiry','board_sessions_expiry')`).Scan(&indexes); err != nil || indexes != 2 {
+				t.Fatal("upgraded session indexes", indexes, err)
+			}
+
 		})
 	}
 }
@@ -429,7 +473,7 @@ func TestPostgresSkillUpgradeRefusesIncompleteSchema(t *testing.T) {
 				t.Fatal("incomplete schema accepted")
 			}
 			var count int
-			if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('skill_blobs','skill_verified_pins')`).Scan(&count); err != nil || count != 0 {
+			if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('board_sessions','skill_blobs','skill_verified_pins')`).Scan(&count); err != nil || count != 0 {
 				t.Fatal("refusal changed schema")
 			}
 		})
@@ -514,5 +558,46 @@ func TestPostgresSkillErrorsKeepSQLSTATE(t *testing.T) {
 				t.Fatal("raw PostgreSQL details escaped sanitization")
 			}
 		})
+	}
+}
+
+func TestSQLiteBackupRetainsSkillsAndSessions(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	sourcePath, backupPath := filepath.Join(dir, "source.db"), filepath.Join(dir, "backup.db")
+	source, err := OpenSQLite(ctx, sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	b := testSkillBlob(t, "backed up skill")
+	p := testSkillPin(b)
+	if err := source.PutSkillBlob(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.PutSkillVerifiedPin(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	row := testBoardSession()
+	if err := source.InstallBoardSession(ctx, row, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Backup(ctx, sourcePath, backupPath); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := OpenSQLite(ctx, backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if got, err := restored.GetSkillBlob(ctx, b.Digest); err != nil || !sameBlob(got, b) {
+		t.Fatal("backup changed skill blob", err)
+	}
+	if got, err := restored.GetSkillVerifiedPin(ctx, p); err != nil || got != p {
+		t.Fatal("backup changed verified pin", err)
+	}
+	row.Generation = 1
+	if got, found, err := restored.GetBoardSession(ctx, row.KeyHash); err != nil || !found || !reflect.DeepEqual(got, row) {
+		t.Fatal("backup changed session", err)
 	}
 }

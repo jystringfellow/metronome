@@ -71,6 +71,15 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 		return false, 0, err
 	}
 	if !versionExists {
+		for _, table := range []string{"board_sessions", "skill_blobs", "skill_verified_pins"} {
+			exists, err := postgresRelationExists(ctx, tx, schema, table)
+			if err != nil {
+				return false, 0, err
+			}
+			if exists {
+				return false, 0, fmt.Errorf("standby: foreign %s table", table)
+			}
+		}
 		if eventsExist {
 			return false, 0, errors.New("standby: foreign events table")
 		}
@@ -107,6 +116,7 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 		name    string
 		columns []string
 	}{
+		{"board_sessions", []string{"key_hash:bytea", "actor:text", "expires_at:bigint", "generation:bigint", "envelope:bytea"}},
 		{"skill_blobs", []string{"digest:text", "archive:bytea", "archive_sha256:text", "size:bigint", "script_bearing:boolean", "created_at:text"}},
 		{"skill_verified_pins", []string{"source_url:text", "path:text", "commit_sha:text", "digest:text", "verified_at:text"}},
 	} {
@@ -119,11 +129,15 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 			return false, 0, fmt.Errorf("standby: missing %s table", table)
 		}
 		if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, table}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
-			return false, 0, postgresError("standby skill lock", err)
+			return false, 0, postgresError("standby auxiliary lock", err)
 		}
 		if err := checkStandbyColumns(ctx, tx, schema, table, columns); err != nil {
 			return false, 0, err
 		}
+	}
+	var hasSessions bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM `+pgx.Identifier{schema, "board_sessions"}.Sanitize()+`)`).Scan(&hasSessions); err != nil {
+		return false, 0, postgresError("standby board_sessions read", err)
 	}
 	name := pgx.Identifier{schema, "events"}.Sanitize()
 	rows, err := tx.Query(ctx, `SELECT DISTINCT type FROM `+name)
@@ -225,6 +239,11 @@ func OpenPostgresStandby(ctx context.Context, url string, advertise bool, waitin
 			CREATE TABLE `+pgx.Identifier{schema, "events"}.Sanitize()+` (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '');
 			INSERT INTO `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+`(version) VALUES (3)`); err != nil {
 			return nil, postgresError("standby create schema", err)
+		}
+		for _, ddl := range []string{postgresBoardSessionsDDL, boardSessionsActorIndex, boardSessionsExpiryIndex} {
+			if _, err := tx.Exec(ctx, ddl); err != nil {
+				return nil, postgresError("standby create board sessions", err)
+			}
 		}
 		if _, err := tx.Exec(ctx, postgresSkillsSchemaDDL(schema)); err != nil {
 			return nil, postgresError("standby create skills", err)

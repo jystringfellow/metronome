@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/store/pgtest"
 )
@@ -43,6 +44,29 @@ func TestPostgresCopySQLiteSkills(t *testing.T) {
 			dst := testPostgres(t, url)
 			path, events := migrationSource(t)
 			s, b, pins := migrationSkills(t, path)
+			sourceSession := testBoardSession()
+			destinationSession := testBoardSession()
+			destinationSession.KeyHash[0] ^= 1
+			if err := s.InstallBoardSession(ctx, sourceSession, nil, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := dst.InstallBoardSession(ctx, destinationSession, nil, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			destinationSession.Generation = 1
+			checkSessions := func() {
+				t.Helper()
+				if _, found, err := dst.GetBoardSession(ctx, sourceSession.KeyHash); err != nil || found {
+					t.Fatal("copied source session", err)
+				}
+				if got, found, err := dst.GetBoardSession(ctx, destinationSession.KeyHash); err != nil || !found || !reflect.DeepEqual(got, destinationSession) {
+					t.Fatal("lost destination session", err)
+				}
+				if _, found, err := s.GetBoardSession(ctx, sourceSession.KeyHash); err != nil || !found {
+					t.Fatal("changed source session", err)
+				}
+			}
+
 			extra := testSkillBlob(t, "unrelated durable state")
 			if err := dst.PutSkillBlob(ctx, extra); err != nil {
 				t.Fatal(err)
@@ -80,6 +104,7 @@ func TestPostgresCopySQLiteSkills(t *testing.T) {
 				if attempt == 1 && result.Copied != 0 {
 					t.Fatal("rerun copied events twice")
 				}
+				checkSessions()
 				gotEvents, err := dst.Load(ctx)
 				if err != nil || !reflect.DeepEqual(gotEvents, events) {
 					t.Fatal("events changed")
@@ -106,6 +131,7 @@ func TestPostgresCopySQLiteSkills(t *testing.T) {
 			// Reopening proves the auxiliary copy is durable independently of events.
 			dst.Close()
 			dst = testPostgres(t, url)
+			checkSessions()
 			if mode != "legacy" {
 				got, err := dst.GetSkillBlob(ctx, b.Digest)
 				if err != nil || !sameBlob(got, b) {

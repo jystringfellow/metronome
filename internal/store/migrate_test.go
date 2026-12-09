@@ -167,3 +167,30 @@ func TestPostgresCopySQLiteCancellation(t *testing.T) {
 		t.Fatalf("copy after cancellation: %+v, %v", result, err)
 	}
 }
+
+func TestPostgresCopySQLiteExcludesSessions(t *testing.T) {
+	dst := testPostgres(t, pgtest.URL(t))
+	path, events := migrationSource(t)
+	source, err := OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	row := testBoardSession()
+	if err := source.InstallBoardSession(t.Context(), row, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CopySQLite(t.Context(), path, dst); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := dst.GetBoardSession(t.Context(), row.KeyHash); err != nil || ok {
+		t.Fatal("migration copied session", err)
+	}
+	if _, ok, err := source.GetBoardSession(t.Context(), row.KeyHash); err != nil || !ok {
+		t.Fatal("migration changed source session", err)
+	}
+	got, err := dst.Load(t.Context())
+	if err != nil || !reflect.DeepEqual(events, got) {
+		t.Fatal("migration changed events", err)
+	}
+}

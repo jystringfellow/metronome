@@ -66,8 +66,11 @@ func (a *app) dispatchCommand(ctx context.Context, args []string) error {
 
 func dispatcherOptions(d instance.Dispatcher, workstream string) runOptions {
 	options := runOptions{
-		args: d.Command, runner: d.Runner, assigned: d.Assigned, workstream: workstream,
+		githubLogin: os.Getenv("METRONOME_GITHUB_LOGIN"), args: d.Command, runner: d.Runner, assigned: d.Assigned, workstream: workstream,
 		stage: d.Stage, every: d.Interval(), remote: d.Remote, openPR: d.OpenPR, prBase: d.PRBase, draft: d.Draft,
+	}
+	if d.GitHubLogin != nil {
+		options.githubLogin = *d.GitHubLogin
 	}
 	if d.Remote {
 		options.poll = 30 * time.Second
@@ -619,7 +622,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		}
 		a.requestID = requestID
 		claimCtx, end := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		b, err := a.claimWork(claimCtx, options.stage, options.runner, "", options.workstream, "", options.assigned)
+		b, err := a.claimWork(claimCtx, options.stage, options.runner, "", options.workstream, "", options.assigned, options.githubLogin)
 		end()
 		if err != nil {
 			label := "claim error"

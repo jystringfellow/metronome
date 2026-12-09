@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ type Memory struct {
 	skillBlobs  map[string]SkillBlob
 	skillPins   map[[4]string]SkillVerifiedPin
 	skillLimits SkillLimits
+	sessions    map[[sha256.Size]byte]BoardSession
 }
 
 func NewMemory() *Memory { return &Memory{ids: map[string]bool{}} }
@@ -71,6 +73,9 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA busy_timeout=5000`,
 		sqliteSkillsDDL,
+		sqliteBoardSessionsDDL,
+		boardSessionsActorIndex,
+		boardSessionsExpiryIndex,
 		`CREATE TABLE IF NOT EXISTS events (
 			seq   INTEGER PRIMARY KEY AUTOINCREMENT,
 			id    TEXT NOT NULL UNIQUE,

@@ -8,9 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jystringfellow/metronome/internal/skill"
 	"hash"
 	"reflect"
+
+	"github.com/jystringfellow/metronome/internal/skill"
 )
 
 // walkSQLiteSkills detects each optional relation independently. A read-only

@@ -1352,7 +1352,7 @@ func TestClaimHistoryIsRebuiltFromTheEventLog(t *testing.T) {
 	h.ok(h.eng.ChecksCompleted(ctx(), "github", "", second.SliceID, "abc123", false))
 	third := h.claim("cloud")
 	want := flow.SliceHistory{Reason: flow.ResumeChecksFailed, Rework: true, ReworkReason: flow.ResumeChecksFailed,
-		ReviewComments: []flow.ReviewComment{}, ReviewCommands: []flow.HistoryCommand{},
+		RunnerNotes: []flow.ReviewComment{}, ReviewComments: []flow.ReviewComment{}, ReviewCommands: []flow.HistoryCommand{},
 		FailedHead: "abc123", PreviousRun: second.RunID, Branch: "metronome/I1.1",
 		PR:   &flow.HistoryPR{Repo: "acme/app", Number: 7, HeadSHA: "abc123"},
 		Asks: []flow.HistoryAsk{{ID: "F2", Type: flow.AskAnswer, Question: "CSV or JSON?", Answer: "CSV", AnsweredBy: "pat", AnsweredAt: h.clock.Now()}}}

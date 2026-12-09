@@ -75,6 +75,11 @@ and confirming the old binary rejects a disposable copy of the newer log. Stop t
 restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.
 Verify readiness and board state before reopening traffic. Never point both versions at the same live log.
 
+Even a template-only dispatcher update requires a pre-upgrade backup for rollback. Older binaries
+can replay that dispatcher-set event but bump the dispatcher revision, so they stop resuming recorded
+remote runs. Reverting the template does not remove the event. Restore the pre-upgrade backup before
+starting the older binary; this discards subsequent writes.
+
 The `waits_notified`, `pr_ended`, `pr_notices_recorded`, `pr_stage_notices_recorded`, `pr_reopened` and
 `team_notice_state_updated` events are also forward-only, including the staged fields on `pr_ended`.
 Older binaries cannot replay these events, including once changed team notice state has committed.
@@ -274,13 +279,28 @@ same-UID threat model or mount credentials as files where supported. Standalone 
 
 ## PostgreSQL
 
-This version upgrades PostgreSQL schemas from empty v0, v1 or v2 to **v3** under the writer
-and schema locks. It preserves events/authentication and adds content-addressed `skill_blobs`
-and exact-tuple `skill_verified_pins`. **Schema v3 blocks rollback to v2 binaries**, even if
-no skills have been stored. Take a backup before upgrading. To roll back, stop all writers and
-restore a compatible pre-upgrade backup before starting the older binary; later writes are lost.
-Standby validates both skill tables and refuses an existing v2 schema; upgrade the active writer
-through ordinary startup before using a v3 standby against that database.
+This version upgrades PostgreSQL schemas from empty v0, v1 or v2 to v3 under the writer lock,
+preserving events and adding `board_sessions`, `skill_blobs` and `skill_verified_pins`. A v1
+upgrade also adds optional authenticated attribution to events. This slice supplies session storage; board sessions still use process
+memory until the later opt-in durable-session integration.
+
+Back up before upgrading. **Stop all v2 writers**, then start a v3 writer **without `--standby`**
+to migrate. Start v3 standbys only after migration: a v3 standby never migrates v2 (or v1), and
+only creates tables on a genuinely empty schema. A current-v3 ordinary writer performs no
+repair or session-column inspection; it refuses any missing required table, including an earlier
+session-only or skill-only v3 shape. Restore a compatible backup rather than editing version rows.
+Standby checks reject missing or altered auxiliary tables under ACCESS SHARE relation locks
+without DDL.
+
+**Schema v3 blocks rollback to v2 binaries**, even before any skills or sessions are stored.
+Older binaries refuse v3 through the checks they already ship: `setupPostgres` rejects
+`version > postgresVersion`, and `checkStandby` rejects `*version != postgresVersion`.
+Current-source tests do not execute previous-release code. As a one-time manual release rehearsal,
+restore a pre-upgrade backup into an isolated database, migrate it with the v3 writer, then run
+the previous release binary against it both normally and with `--standby`. Confirm each refuses
+startup without changing the database. Keep that evidence with the release.
+Rollback requires stopping all writers and restoring the pre-upgrade backup, losing subsequent
+writes. Do not lower schema-version rows to attempt a downgrade.
 
 Set `METRONOME_DB` to the connection URL using your secret store, and start Metronome with:
 
@@ -292,7 +312,10 @@ Using `--db-env` keeps the URL out of process arguments; Metronome does not prin
 credentials. Give the instance its own database or an existing dedicated schema (set `search_path` in the URL).
 Use a `postgres://` or `postgresql://` URL; keyword/value connection strings and malformed URL schemes
 are rejected rather than interpreted as file paths.
-The database role needs schema USAGE/CREATE and table SELECT/INSERT/UPDATE rights in that schema.
+The database role needs schema USAGE/CREATE and SELECT/INSERT on events and schema metadata,
+and SELECT/INSERT/UPDATE on skill tables. SELECT on `board_sessions` is always needed, including
+standby inspection and clearing an empty table. Clear checks SELECT EXISTS first, then DELETE
+only when nonempty, never TRUNCATE. Session writes need SELECT/INSERT/UPDATE/DELETE.
 Standby holder/marker checks work with those schema-only rights; no monitoring role is required. Use a direct or
 session-preserving connection, not transaction pooling. Schema setup is automatic and versioned. Configure
 TLS according to your database provider, for example with `sslmode=verify-full`.
@@ -311,7 +334,7 @@ incumbent; use Recreate for legacy binaries. The candidate resolves the target s
 checks its own relations, even with same-named tables later in `search_path`. Every attempt scans
 all stored event types and checks the current main holder's marker before trying main. Under main,
 a fresh exclusive-gated transaction checks compatibility before create-only setup; it never migrates
-v1 or repairs incompatible tables. The checks retain relation locks through setup. This catches
+v1/v2 or repairs incompatible tables. The checks retain relation locks through setup. This catches
 ungated changes committed before the final check; arbitrary concurrent SQL outside the protocol
 after validation is outside the guarantee.
 
@@ -353,7 +376,8 @@ It tests two successive handoffs, routing failure controls, acknowledged-write d
 SIGKILL and cold replay. By default its restart uses the same binary: this is same-format restart
 evidence, not historical version rollback evidence. Set `METRONOME_TEST_ROLLBACK_BINARY` to an
 absolute path to a designated earlier compatible handoff-capable executable to exercise that
-version with the unchanged config and resulting v3 database; it is never downloaded by the test.
+version with the unchanged config and resulting v3 database (it must accept schema v3); it is never
+downloaded by the test.
 
 For an actual version rollback, retain the previous image digest and config, verify that both
 versions implement this marker/gate protocol and accept the stored schema and event types, then
@@ -365,7 +389,9 @@ stopped. Same-binary rehearsals do not replace staged version rollback and relea
 
 Use your database provider's backups and point-in-time restore, or PostgreSQL's `pg_dump` and `pg_restore`.
 Stop the instance and its writers before restoring and verify `/readyz` afterwards. The `metronome backup`
-command is for SQLite only.
+command is for SQLite only. Whole-database backups include skills and stored board sessions;
+restoring a backup revives sessions until expiry or encryption-key rotation once durable sessions
+are enabled. Treat backups as session credentials as well as event and skill data.
 
 ## Moving from SQLite
 
@@ -378,7 +404,10 @@ metronome serve --db-env METRONOME_DB
 ```
 
 Migration preserves the event sequence, timestamps and payloads and verifies the copied events and replayed
-state. Rerunning the command copies only missing events. Keep the original SQLite file as a backup.
+state. It also copies and verifies both optional skill tables, including when retrying a matching
+prefix or full event log. It excludes `board_sessions`; existing destination sessions survive and
+source sessions remain unchanged. Users must sign in again on the destination when durable sessions
+are integrated. Keep the original SQLite file as a backup.
 Check `/readyz` and ensure `last_seq` equals the sequence reported by the migration before resuming the loops.
 
 ## Probes
@@ -938,26 +967,3 @@ and configuration. This loses tracker events recorded after the backup. Reconcil
 repository, App installation, configuration and runner remotes separately. Do not delete the
 rename event or start an older binary against the renamed log; another rename cannot restore
 old-binary compatibility.
-
-## Skill blob integrity and migration
-
-The I155.1 foundation stores verified deterministic tar.gz skills in the same database as the
-event log. Registry and runner delivery commands arrive in later slices. See
-[SPEC section 9.1](../SPEC.md#91-pinned-skill-ingestion-and-storage-foundation-i1551) for the
-canonical digest, tree rules, script detection and limits. Script detection does not provide a sandbox.
-
-Back up both `skill_blobs` and `skill_verified_pins` along with events and schema metadata.
-Blob reads reverify compressed hash, size, canonical digest and script status; corrupt data fails
-closed. Supplying a valid blob with the same digest repairs a corrupt row atomically, while valid
-rows deduplicate and keep their timestamps. The role therefore needs UPDATE as well as SELECT/INSERT.
-Do not hand-edit blob bytes or script flags to bypass verification.
-
-`migrate-store` reads SQLite without modifying it and independently detects the two optional
-skill tables. Legacy sources with neither table remain supported. It copies and verifies exact
-archive bytes, hashes, sizes, script flags and timestamps and refuses conflicting destination
-rows. Stop every SQLite writer for the copy; source changes prevent a successful result.
-Retry the same command after an interruption: both auxiliary tables are copied even when the
-matching event prefix or the full event log was copied already. Extra durable destination rows
-are retained. A conflict is never silently repaired or overwritten by migration; investigate it
-before retrying against a verified source and destination. Successful event/replay verification
-alone is insufficient to report a successful migration.
