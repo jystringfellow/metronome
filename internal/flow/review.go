@@ -549,11 +549,9 @@ type ReviewComment struct {
 }
 
 type ReviewReworkRequest struct {
-	Repo          string `json:"repo,omitempty"`
-	Number        int    `json:"number,omitempty"`
-	ReviewHoldGen *int   `json:"review_hold_gen,omitempty"`
-	// CommandID is the fix command the rework carries; it is remembered so the command counts once.
-	CommandID       string          `json:"command_id,omitempty"`
+	Repo            string          `json:"repo,omitempty"`
+	Number          int             `json:"number,omitempty"`
+	ReviewHoldGen   *int            `json:"review_hold_gen,omitempty"`
 	RunnerNotes     []ReviewComment `json:"runner_notes,omitempty"`
 	SliceID         string          `json:"slice_id"`
 	HeadSHA         string          `json:"head_sha"`
@@ -562,6 +560,8 @@ type ReviewReworkRequest struct {
 	Comments        []ReviewComment `json:"comments"`
 	Overflow        []ReviewComment `json:"overflow,omitempty"`
 	OverflowOmitted int             `json:"overflow_omitted,omitempty"`
+	// CommandID is the fix command the rework carries; it is remembered so the command counts once.
+	CommandID string `json:"command_id,omitempty"`
 }
 
 func notesFrom(pages [][]ReviewComment) []ReviewComment {

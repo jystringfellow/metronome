@@ -94,7 +94,7 @@ func discoveryEngineWithConfig(t *testing.T, cfg flow.Config, now func() time.Ti
 	return discoveryEngineWithStore(t, cfg, store.NewMemory(), now, specs...)
 }
 
-func discoveryEngineWithStore(t *testing.T, cfg flow.Config, storage *store.Memory, now func() time.Time, specs ...flow.SliceSpec) *flow.Engine {
+func discoveryEngineWithStore(t *testing.T, cfg flow.Config, storage flow.Store, now func() time.Time, specs ...flow.SliceSpec) *flow.Engine {
 	t.Helper()
 	ctx := t.Context()
 	cfg.CriteriaSyncActor = "github"
@@ -184,15 +184,22 @@ func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		offset time.Duration
+		// legacy records the PR the way a log did before trusted feedback counted at any time.
+		legacy bool
 	}{
 		{name: "after submit", offset: 10 * time.Second},
 		{name: "before submit", offset: -10 * time.Second},
+		{name: "before submit on a legacy log", offset: -10 * time.Second, legacy: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			submitted := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 			clock := submitted
 			now := func() time.Time { return clock }
-			eng := discoveryEngineWithClock(t, now, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
+			var storage flow.Store = store.NewMemory()
+			if test.legacy {
+				storage = legacyStore{storage}
+			}
+			eng := discoveryEngineWithStore(t, flow.DefaultConfig(), storage, now, flow.SliceSpec{Title: "Example", Repo: "acme/app"})
 			clock = submitted.Add(36 * time.Second)
 			pr := &github.PullRequest{Snapshot: github.Snapshot{Repo: "acme/app", Number: 7, HeadSHA: "abc", State: github.PROpen, HeadChecks: github.ChecksSuccess}}
 			source := &discoverySource{lookup: func(_, _ string) (*github.PullRequest, error) { return pr, nil }, snapshot: &pr.Snapshot}
@@ -218,7 +225,10 @@ func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
 			if len(source.discovered) != 1 || len(source.legacy) != 0 || sl.PR == nil || !sl.PR.CommandsFrom.Equal(submitted) || !sl.PR.FirstSeenAt.Equal(clock) {
 				t.Fatal(source, sl.PR)
 			}
-			wantEvents := []string{flow.EvPROpened, flow.EvChecksCompleted, flow.EvReviewCommandsTracked, flow.EvPRReadyForReview, flow.EvReviewReworkRequested}
+			wantEvents := []string{flow.EvPROpened, flow.EvChecksCompleted, flow.EvReviewCommandsTracked, flow.EvPRReadyForReview}
+			if test.offset > 0 || !test.legacy {
+				wantEvents = append(wantEvents, flow.EvReviewReworkRequested)
+			}
 			var recorded []string
 			for _, event := range eng.EventsAfter(before, 0) {
 				recorded = append(recorded, event.Type)
@@ -226,13 +236,26 @@ func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
 			if !slices.Equal(recorded, wantEvents) {
 				t.Fatalf("persisted events = %v, want %v", recorded, wantEvents)
 			}
-			{
+			if test.offset > 0 || !test.legacy {
 				wantRecorded(t, res, "pr-opened", "checks", "ready-for-review", "review-rework")
 				want := []flow.ReviewComment{{Kind: "conversation", ID: "C1", Author: "pat", URL: comment.URL, CreatedAt: comment.CreatedAt}}
 				if len(res.Notes) != 0 || !reflect.DeepEqual(sl.ReviewComments, want) {
 					t.Fatal(res.Notes, sl.ReviewComments)
 				}
 				return
+			}
+			// Only a legacy record still has the submit cutoff: the command predates it and is skipped.
+			wantRecorded(t, res, "pr-opened", "checks", "ready-for-review")
+			wantNotes := []string{"I1.1: review command https://example.com/C1 by pat at 2026-12-02T08:59:50Z is at or before the submit cutoff (2026-12-02T09:00:00Z); not acted on"}
+			if !slices.Equal(res.Notes, wantNotes) || sl.Status != flow.SliceInReview || len(sl.ReviewComments) != 0 {
+				t.Fatal(res.Notes, sl)
+			}
+			if res := pollWithoutWrites(t, eng, transport, poll); len(res.Notes) != 0 {
+				t.Fatal(res.Notes)
+			}
+			poller.Skipped = &github.SkippedCommands{}
+			if res := pollWithoutWrites(t, eng, transport, poll); !slices.Equal(res.Notes, wantNotes) {
+				t.Fatal(res.Notes)
 			}
 		})
 	}

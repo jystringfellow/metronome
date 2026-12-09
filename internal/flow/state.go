@@ -187,21 +187,21 @@ type PR struct {
 	ReadySince          time.Time `json:"ready_since,omitzero"`
 	FirstSeenAt         time.Time `json:"first_seen_at,omitzero"`
 	CommandsFrom        time.Time `json:"commands_from,omitzero"`
+	Repo                string    `json:"repo"`
+	Number              int       `json:"number"`
+	HeadSHA             string    `json:"head_sha"`
+	ApprovedSHA         string    `json:"approved_sha,omitempty"`
+	ApprovedAt          time.Time `json:"approved_at,omitzero"`
+	TriageSince         time.Time `json:"triage_since,omitzero"`
+	inReviewSHA         string
+	inReviewAt          time.Time
+	ApprovedKind        string `json:"approved_kind,omitempty"`
+	ApprovedBy          string `json:"approved_by,omitempty"`
+	ChecksGreen         bool   `json:"checks_green"`
+	ChecksRecorded      bool   `json:"checks_recorded"`
 	// FeedbackAnyTime marks a PR recorded by a log that counts trusted feedback whenever it was posted.
 	// Absent on older logs, which keep the time floor in reviewTriggerFloor.
-	FeedbackAnyTime bool      `json:"feedback_any_time,omitempty"`
-	Repo            string    `json:"repo"`
-	Number          int       `json:"number"`
-	HeadSHA         string    `json:"head_sha"`
-	ApprovedSHA     string    `json:"approved_sha,omitempty"`
-	ApprovedAt      time.Time `json:"approved_at,omitzero"`
-	TriageSince     time.Time `json:"triage_since,omitzero"`
-	inReviewSHA     string
-	inReviewAt      time.Time
-	ApprovedKind    string `json:"approved_kind,omitempty"`
-	ApprovedBy      string `json:"approved_by,omitempty"`
-	ChecksGreen     bool   `json:"checks_green"`
-	ChecksRecorded  bool   `json:"checks_recorded"`
+	FeedbackAnyTime bool `json:"feedback_any_time,omitempty"`
 }
 
 type keptApproval struct {
