@@ -51,8 +51,9 @@ regenerate the golden files with `go test ./scripts/release -update`.
   `permission-contents: write`. The token is masked in logs, is revoked when the job ends, and reaches git
   only through `GIT_CONFIG_*` environment variables, never a command line or output. No personal token is
   used.
-- **Workflow:** the `cli` job and one image tag line, below. Agent runners cannot push workflow files, so a
-  maintainer applies this change to `.github/workflows/release.yml` by hand.
+- **Workflow:** `.github/workflows/release.yml` carries the `cli` job and one image tag line, shown below as
+  the change from the previous workflow. Agent runners often cannot push workflow files; when a branch
+  arrives without it, a maintainer applies this snippet by hand.
 
 ### Workflow snippet
 
