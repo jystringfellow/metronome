@@ -81,8 +81,9 @@ func (child *boardChild) probeChildEnvironment(t *testing.T, path string, secret
 	postServeFixture(t, client, "/v1/workstreams/default/sources", flow.SourceSpec{Name: "registered", Command: "probe", Every: "1h"})
 	probe := child.probe(t, path)
 	for label, environ := range map[string]string{"intake child": strings.Join(probe.Own, "\x00"), "serve process": probe.Parent} {
-		if strings.Contains(environ, "METRONOME_BOARD_SESSION_KEY") {
-			t.Fatalf("%s environment names the board session key", label)
+		// On macOS the serve process's environment is read with ps, which also prints its arguments.
+		if strings.Contains(environ, "METRONOME_BOARD_SESSION_KEY=") || strings.Contains(environ, "METRONOME_BOARD_SESSION_KEY_FILE=") {
+			t.Fatalf("%s environment sets a board session key variable", label)
 		}
 		for _, secret := range secrets {
 			if strings.Contains(environ, secret) {
