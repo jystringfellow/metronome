@@ -1545,7 +1545,8 @@ process groups and waiting for exit. For a remote dispatcher with open attribute
 instead records a durable pending definition and its affected run IDs. The active revision stays intact,
 so those runs continue polling and renewing. New claims from that dispatcher are fenced immediately;
 only exact existing claim replays with live leases are allowed. Partial sets patch the pending desired
-specification. When all affected tracker runs close, a separate system event promotes the latest desired
+specification, including scheduling edits: these remain pending until promotion or reversion applies them.
+When all affected tracker runs close, a separate system event promotes the latest desired
 specification. Housekeeping retries promotion after a service restart or temporary storage failure.
 
 `dispatcher set --json` returns `flow.Result` with `dispatcher.outcome` (`unchanged`, `applied_in_place`,

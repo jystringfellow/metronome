@@ -2067,11 +2067,13 @@ Both models run at the same time through one claim protocol.
 - Command, params, runner, stage, remote, assigned, open_pr, pr_base and draft require a restart. Local
   definitions apply immediately. A remote definition with any open attributed run instead records
   `workstream_dispatcher_update_pending` containing desired Spec and sorted AffectedRuns, keeping the active
-  Revision. Partial sets patch Pending.Spec. Pending fences all new claims from that dispatcher under the
-  tracker lock, allowing only matching live-lease replays. After every affected tracker run closes, a separate
-  system-authored `workstream_dispatcher_set` promotes the latest specification. Tick retries promotion after
-  interruption. Reverting restart fields to active values clears pending; remove retains immediate release
-  semantics; pause/resume is independent. Previously committed verification holds survive these operations.
+  Revision. Partial sets patch Pending.Spec; scheduling changes during a drain remain desired settings
+  until promotion or reversion applies them, without tuning the active definition. Pending fences all new
+  claims from that dispatcher under the tracker lock, allowing only matching live-lease replays. After every
+  affected tracker run closes, a separate system-authored `workstream_dispatcher_set` promotes the latest
+  specification. Tick retries promotion after interruption. Reverting restart fields to active values clears
+  pending; remove retains immediate release semantics; pause/resume is independent. Previously committed
+  verification holds survive these operations.
 - Tracker closure is distinct from platform termination. Only the matching in-process hosted dispatcher
   can assert `remote_terminated: true` on release, submit, propose or release-report of its attributed run.
   Terminal platform status or failure before submit starts establishes termination/no launch; a started

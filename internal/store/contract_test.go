@@ -307,7 +307,8 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	replayed := open()
 	e.View(func(want *flow.State) {
 		replayed.View(func(got *flow.State) {
-			if !reflect.DeepEqual(got.Workstreams, want.Workstreams) || !reflect.DeepEqual(got.Items, want.Items) || !reflect.DeepEqual(got.Publishers, want.Publishers) {
+			if !reflect.DeepEqual(got.Workstreams, want.Workstreams) || !reflect.DeepEqual(got.Items, want.Items) || !reflect.DeepEqual(got.Publishers, want.Publishers) ||
+				!reflect.DeepEqual(got.Runs, want.Runs) || !reflect.DeepEqual(got.Flags, want.Flags) || !reflect.DeepEqual(got.Slices, want.Slices) {
 				t.Fatal("loop state changed on replay")
 			}
 			ws := got.Workstreams["team"]

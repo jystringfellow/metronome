@@ -1,6 +1,7 @@
 package flow_test
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,6 +10,141 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
+
+func TestPendingDispatcherWaitsForEveryRunAndRetainsPatchHistory(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
+	h.ok(h.eng.SeedOwners(ctx(), "pat", map[string][]string{"default": {"pat"}}))
+	h.backlog(1)
+	h.approvedItem("I1", 3)
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner, spec.Remote = "build", "worker", "runner", true
+	added := h.ok(h.eng.AddDispatcher(ctx(), "pat", "", "default", spec))
+	ref := flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "stored", Revision: added.Events[0].Seq}
+	hosted := flow.WithDispatcher(ctx(), ref)
+	var runs []string
+	for i := 1; i <= 2; i++ {
+		claim, _ := flow.ClaimFrom(h.ok(h.eng.Claim(hosted, "runner", "", "runner", "default", fmt.Sprintf("I1.%d", i))))
+		runs = append(runs, claim.RunID)
+		h.ok(h.eng.RecordRemoteTask(hosted, "runner", "", claim.RunID, fmt.Sprintf("T%d", i), []string{"status"}))
+	}
+	first := h.ok(h.eng.SetDispatcher(ctx(), "pat", "first-update", "default", "build", flow.DispatcherPatch{Runner: new("next")}))
+	h.ok(h.eng.ReleaseRun(hosted, "runner", "first-close", runs[0]))
+	h.eng = h.reload()
+	assertPending := func() {
+		t.Helper()
+		h.eng.View(func(s *flow.State) {
+			d := s.Workstreams["default"].Dispatchers["build"]
+			if d.Revision != ref.Revision || d.Pending == nil || !slices.Equal(d.Pending.AffectedRuns, runs) || s.Runs[runs[1]].Closed {
+				t.Fatalf("promoted before final closure: %+v", d)
+			}
+		})
+	}
+	assertPending()
+	for _, patch := range []flow.DispatcherPatch{{Concurrency: new(4)}, {Idle: new("1s")}, {Runner: new("latest")}} {
+		result := h.ok(h.eng.SetDispatcher(ctx(), "pat", "", "default", "build", patch))
+		if result.Dispatcher.Outcome != "pending" || !slices.Equal(result.Dispatcher.AffectedRuns, runs) || !slices.Equal(result.Dispatcher.PendingRuns, runs[1:]) {
+			t.Fatalf("patch lost closed affected run or live pending run: %+v", result.Dispatcher)
+		}
+		assertPending()
+	}
+	status, err := h.eng.DispatcherStatus("default", "build")
+	if err != nil || status.PendingUpdate == nil || status.OpenRuns != 1 {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	// Status consumers cannot mutate the durable drain through returned slices.
+	status.PendingUpdate.AffectedRuns[0] = "other"
+	assertPending()
+	h.eng.View(func(s *flow.State) {
+		d := s.Workstreams["default"].Dispatchers["build"]
+		if d.Concurrency != spec.Concurrency || d.Pending.Spec.Concurrency != 4 || d.Pending.Spec.Idle != "1s" {
+			t.Fatalf("desired scheduling changed active definition: %+v", d)
+		}
+	})
+	_, err = h.eng.Claim(hosted, "runner", "", "runner", "default", "I1.3")
+	wantCode(t, err, flow.CodeConflict)
+	closed := h.ok(h.eng.ReleaseRunWith(hosted, "runner", "final-close", runs[1], true))
+	if len(closed.Events) != 1 || closed.Events[0].Type != flow.EvRunClosed {
+		t.Fatalf("confirmed close = %+v", closed)
+	}
+	h.eng = h.reload()
+	h.ok(h.eng.Tick(ctx()))
+	h.ok(h.eng.Tick(ctx()))
+	promotions := 0
+	for _, ev := range h.eng.EventsAfter(first.Events[0].Seq, 1000) {
+		if ev.Type == flow.EvDispatcherSet {
+			promotions++
+			if ev.Actor != "metronome" || ev.Auth != nil {
+				t.Fatalf("promotion inherited caller: %+v", ev)
+			}
+		}
+	}
+	if promotions != 1 {
+		t.Fatalf("promotions = %d, want 1", promotions)
+	}
+	h.eng.View(func(s *flow.State) {
+		d := s.Workstreams["default"].Dispatchers["build"]
+		if d.Pending != nil || d.Runner != "latest" || d.Concurrency != 4 || d.Idle != "1s" {
+			t.Fatalf("latest patch not promoted: %+v", d)
+		}
+	})
+	retry := h.ok(h.eng.SetDispatcher(ctx(), "pat", "first-update", "default", "build", flow.DispatcherPatch{Runner: new("next")}))
+	if !retry.Duplicate || !reflect.DeepEqual(retry.Dispatcher, first.Dispatcher) {
+		t.Fatalf("original outcome changed: %+v", retry)
+	}
+	_, err = h.eng.Claim(ctx(), "other", "", "other", "default", "I1.1")
+	wantCode(t, err, flow.CodeConflict)
+	// A confirmed sibling can be reclaimed while the uncertain sibling stays held.
+	h.ok(h.eng.Claim(ctx(), "other", "", "other", "default", "I1.2"))
+}
+
+func TestPendingDispatcherEscapeHatchesPreserveCommittedVerification(t *testing.T) {
+	for _, action := range []string{"revert", "remove", "pause-resume"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
+			h.ok(h.eng.SeedOwners(ctx(), "pat", map[string][]string{"default": {"pat"}}))
+			h.backlog(1)
+			h.approvedItem("I1", 2)
+			spec := flow.DefaultDispatcherSpec()
+			spec.Name, spec.Command, spec.Runner, spec.Remote = "build", "worker", "runner", true
+			added := h.ok(h.eng.AddDispatcher(ctx(), "pat", "", "default", spec))
+			ref := flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "stored", Revision: added.Events[0].Seq}
+			hosted := flow.WithDispatcher(ctx(), ref)
+			for _, slice := range []string{"I1.1", "I1.2"} {
+				h.ok(h.eng.Claim(hosted, "runner", "", "runner", "default", slice))
+			}
+			h.ok(h.eng.SetDispatcher(ctx(), "pat", "", "default", "build", flow.DispatcherPatch{Runner: new("next")}))
+			h.ok(h.eng.ReleaseRun(hosted, "runner", "", "R1"))
+			switch action {
+			case "revert":
+				h.ok(h.eng.SetDispatcher(ctx(), "pat", "", "default", "build", flow.DispatcherPatch{Runner: new("runner")}))
+			case "remove":
+				h.ok(h.eng.RemoveDispatcher(ctx(), "pat", "", "default", "build"))
+			case "pause-resume":
+				h.ok(h.eng.PauseDispatcher(ctx(), "pat", "", "default", "build"))
+				h.ok(h.eng.ResumeDispatcher(ctx(), "pat", "", "default", "build"))
+			}
+			h.eng = h.reload()
+			h.ok(h.eng.Tick(ctx()))
+			var hold string
+			h.eng.View(func(s *flow.State) {
+				for _, f := range s.Flags {
+					if f.UnconfirmedRemote != nil && f.UnconfirmedRemote.RunID == "R1" && !f.Closed {
+						hold = f.ID
+					}
+				}
+			})
+			if hold == "" {
+				t.Fatal("escape hatch cleared committed verification")
+			}
+			_, err := h.eng.Claim(ctx(), "other", "", "other", "default", "I1.1")
+			wantCode(t, err, flow.CodeConflict)
+			_, err = h.eng.Claim(ctx(), "other", "", "other", "default", "")
+			wantCode(t, err, flow.CodeNoWork)
+			h.ok(h.eng.ResolveFlag(ctx(), "pat", "", hold, "verified platform stopped"))
+			h.ok(h.eng.Claim(ctx(), "other", "", "other", "default", "I1.1"))
+		})
+	}
+}
 
 func TestDispatcherTuningPreservesHeldRuns(t *testing.T) {
 	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
