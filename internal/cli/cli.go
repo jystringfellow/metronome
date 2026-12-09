@@ -192,7 +192,7 @@ People:
   handoff [--from F] --to R [--workstream W] [--note T] [--release-running]  move your work to another runner
   handoff take-back H             restore the previous assignments from handoff H
   owner ITEM WHO                  change an item's owner (current owner or instance operator); open asks to the old owner move
-  answer FLAG TEXT
+  answer [--choice CHOICE] FLAG TEXT   CHOICE (failed-release asks): run-again, fix-forward, release-done, drop
   proposal answer FLAG TEXT [--note TEXT]
   proposal approve-plan ITEM [--tier N] [--note TEXT]
   proposal list [--all] | show ID | confirm ID [--yes]
@@ -203,13 +203,15 @@ People:
   rule list --workstream W [--shared]
   rule remove|share|unshare|copy ID --workstream W
   release-done ITEM               finish a release by hand
+  release fix ITEM --reason TEXT  fix forward from a failed release: add a follow-up slice to the item
+                                  (global --request-id makes a retry safe)
 
 GitHub:
   merge veto [--clear] SLICE [--reason TEXT]  veto auto-merge or clear a standing veto
   GitHub App: METRONOME_GITHUB_APP_ID, optional METRONOME_GITHUB_APP_INSTALLATION_ID (limit),
               METRONOME_GITHUB_APP_PRIVATE_KEY or METRONOME_GITHUB_APP_PRIVATE_KEY_FILE;
               optional METRONOME_GITHUB_API_URL (see docs/github-app.md)
-  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank]] [--owner WHO] [--instance NAME [--assignee LOGIN]] [--plan] [--claim-comments] [--claim-login LOGIN]
+  github issues --repo OWNER/NAME [--label L] [--project OWNER/N [--rank-field Rank] [--ready-statuses S,... [--status-field Status]]] [--owner WHO] [--instance NAME [--assignee LOGIN]] [--plan] [--claim-comments] [--claim-login LOGIN]
                          print backlog JSON from open labelled issues, for intake; see docs/intake.md
   github publish [--project OWNER/N] --instance NAME [--claim label|comment] [--claim-login LOGIN] [--label metronome] [--status-field Status] [--map TRANSITION=OPTION] [--assignee LOGIN]
                          read transitions and update project Status, PR links and issue claims
@@ -225,11 +227,11 @@ GitHub:
   github pr-opened --slice S --repo OWNER/NAME --number N --head SHA
   github checks --slice S --head SHA (--success | --failure)
   github ready-for-review --slice S
-  github approved --slice S --head SHA --by WHO
+  github approved --slice S --head SHA --by WHO [--review-decision VALUE]
   github changes-requested --slice S --by WHO
   github merged --slice S [--repo OWNER/NAME --number N --head SHA] [--by WHO] [--pushed-by WHO] [--checks-green] [--merge-commit SHA] [--merged-at TIME]
                          WHO merged it; before approval or during rework of the recorded PR, WHO approves it
-  github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO] [--rework-event ID]   a green head pushed outside a run returns rework to review; WHO pushed it
+  github rework-fixed --slice S --repo OWNER/NAME --number N --head SHA [--by WHO] [--rework-event ID] [--review-decision VALUE]   a green head pushed outside a run returns rework to review; WHO pushed it
          when the failed head of a checks_failed slice turns green on a rerun, it returns to review with no pusher
          on that head, this command records a person's assertion that checks are green, fetches no checks, and refuses --by
          when the failed head of a checks_failed_after_approval slice turns green on a rerun, it restores the recorded approval without a pusher
@@ -1986,10 +1988,13 @@ func (a *app) submit(ctx context.Context, args []string) error {
 }
 
 func (a *app) answer(ctx context.Context, args []string) error {
-	if len(args) != 2 {
-		return usagef("usage: answer FLAG TEXT")
+	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	choice := fs.String("choice", "", "failed-release choice: "+strings.Join(flow.ReleaseChoices, ", "))
+	if err := fs.Parse(args); err != nil || fs.NArg() != 2 {
+		return usagef("usage: answer [--choice CHOICE] FLAG TEXT")
 	}
-	return a.post(ctx, "/v1/flags/"+escapePathSegment(args[0])+"/resolve", api.AnswerRequest{Answer: args[1]})
+	return a.post(ctx, "/v1/flags/"+escapePathSegment(fs.Arg(0))+"/resolve", api.AnswerRequest{Answer: fs.Arg(1), Choice: *choice})
 }
 
 func (a *app) runOnly(ctx context.Context, args []string, name, action string) error {
@@ -2036,6 +2041,7 @@ func (a *app) github(ctx context.Context, args []string) error {
 	fs.IntVar(&req.Number, "number", 0, "")
 	fs.StringVar(&req.HeadSHA, "head", "", "")
 	fs.StringVar(&req.By, "by", "", "")
+	fs.Func("review-decision", "", func(value string) error { req.ReviewDecision = &value; return nil })
 	if event == "rework-fixed" {
 		fs.StringVar(&req.ReworkEvent, "rework-event", "", "")
 	}

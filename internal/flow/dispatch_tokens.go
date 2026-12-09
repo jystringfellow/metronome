@@ -6,8 +6,6 @@ import (
 	"slices"
 )
 
-// DispatchTokenFingerprint retains recognition of a credential without storing it.
-// Length permits matching a credential embedded in output or an artifact.
 type DispatchTokenFingerprint struct {
 	SHA256 string `json:"sha256"`
 	Length int    `json:"length"`
@@ -23,8 +21,6 @@ type dispatchTokensRecorded struct {
 	Fingerprints []DispatchTokenFingerprint `json:"fingerprints"`
 }
 
-// RecordDispatchTokens is restricted to the current in-process dispatcher and
-// claimant. The caller must commit fingerprints before handing tokens to a child.
 func (e *Engine) RecordDispatchTokens(ctx context.Context, actor, requestID, runID string, fingerprints []DispatchTokenFingerprint) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		run := d.s.Runs[runID]

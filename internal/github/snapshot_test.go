@@ -99,6 +99,24 @@ func TestParsePRListWithNoPRs(t *testing.T) {
 	}
 }
 
+func TestParsePRListReviewDecisionPresence(t *testing.T) {
+	for _, test := range []struct {
+		field    string
+		decision string
+		unknown  bool
+	}{
+		{"", "", true},
+		{`,"reviewDecision":null`, "", true},
+		{`,"reviewDecision":""`, "", false},
+		{`,"reviewDecision":"APPROVED"`, "APPROVED", false},
+	} {
+		snap, err := ParsePRList("acme/app", []byte(`[{"number":7,"state":"OPEN"`+test.field+`}]`))
+		if err != nil || snap.ReviewDecision != test.decision || snap.ReviewDecisionUnknown != test.unknown {
+			t.Fatalf("field %q: snapshot = %+v, err = %v", test.field, snap, err)
+		}
+	}
+}
+
 func TestHeadChecksTakeTheWorstResult(t *testing.T) {
 	cases := map[string]Checks{
 		`[]`: ChecksNone,

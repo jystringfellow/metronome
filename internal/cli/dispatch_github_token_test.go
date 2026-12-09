@@ -534,7 +534,6 @@ func TestDispatchExpiredTokensRemainProtected(t *testing.T) {
 	a.out, a.errOut = &output, &output
 	policy := &instance.GitHubToken{Permissions: map[string]string{"actions": "read"}}
 	b := brief{Brief: api.Brief{Slice: api.BriefSlice{Repo: "acme/app"}}}
-	// Bind dispatcher output before executeClaim/resumeClaim initialize run secrets.
 	result := a.dispatchRun(t.Context(), "R1", func(child *app) (runResult, error) {
 		child.dispatchSecrets = &dispatchSecrets{}
 		first := child.dispatchTokenEnv(t.Context(), b, policy, nil)

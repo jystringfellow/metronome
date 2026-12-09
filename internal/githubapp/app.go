@@ -648,7 +648,6 @@ func (s *Source) Holds(data []byte) bool {
 	return false
 }
 
-// APIURL returns the explicitly configured API base, if any.
 func (s *Source) APIURL() string {
 	if s == nil || !s.explicitAPIURL {
 		return ""

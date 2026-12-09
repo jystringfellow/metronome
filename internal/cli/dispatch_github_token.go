@@ -18,8 +18,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/instance"
 )
 
-// Retain invocation secrets through output draining and artifact validation, even
-// when the Source prunes expired tokens during a later status poll.
 type dispatchSecrets struct {
 	mu           sync.Mutex
 	tokens       []string
@@ -67,7 +65,6 @@ func dispatchFingerprint(token string) flow.DispatchTokenFingerprint {
 	return flow.DispatchTokenFingerprint{SHA256: hex.EncodeToString(sum[:]), Length: len(token)}
 }
 
-// Caller holds s.mu, or is restoring state before starting any child/goroutine.
 func (s *dispatchSecrets) addFingerprint(f flow.DispatchTokenFingerprint) {
 	if s.fingerprints == nil {
 		s.fingerprints = map[int]map[[sha256.Size]byte]bool{}
@@ -94,8 +91,6 @@ func (s *dispatchSecrets) maxLength() int {
 	return size
 }
 
-// Pull a stream cut back before any straddling match, preserving the holdback
-// for incomplete overlapping credentials. Hashes cannot identify token prefixes.
 func (s *dispatchSecrets) safeBoundary(value string, end int) int {
 	if s == nil {
 		return end
@@ -142,7 +137,6 @@ func (s *dispatchSecrets) redact(value string) string {
 	if len(s.fingerprints) == 0 {
 		return value
 	}
-	// Collect all matches before replacing, including overlapping credentials.
 	ends := make([]int, len(value))
 	for length, hashes := range s.fingerprints {
 		for start := 0; start+length <= len(value); start++ {
@@ -293,7 +287,6 @@ func (a *app) unsafeArtifact(value string) bool {
 
 var errArtifactCredential = errors.New("artifact contained a credential")
 
-// Check raw and decoded JSON strings so escapes cannot conceal a credential.
 func checkArtifact(data []byte, checks ...func(string) bool) error {
 	unsafe := func(value string) bool {
 		for _, check := range checks {

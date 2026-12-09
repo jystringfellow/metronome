@@ -151,7 +151,7 @@ func TestPollDiscoversOpenPRAfterEmptyAndClosedOnlyRounds(t *testing.T) {
 			return []byte(listing), nil
 		case "pr":
 			if args[1] == "view" && args[2] == "7" {
-				return []byte(`{"number":7,"state":"OPEN","headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"statusCheckRollup":[{"name":"CI","status":"COMPLETED","conclusion":"SUCCESS"}]}`), nil
+				return []byte(`{"number":7,"state":"OPEN","reviewDecision":"","headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"acme"},"statusCheckRollup":[{"name":"CI","status":"COMPLETED","conclusion":"SUCCESS"}]}`), nil
 			}
 		}
 		t.Fatalf("unexpected GitHub command: %v", args)
@@ -432,7 +432,7 @@ func TestPollRecordedForkRejectsInconsistentURL(t *testing.T) {
 					return []byte(`[{"number":91,"state":"open","head":{"ref":"metronome/I1.1","repo":{"full_name":"example/app"}}}]`), nil
 				case len(args) == 7 && slices.Equal(args[:6], []string{"pr", "view", "91", "--repo", "acme/app", "--json"}):
 					detailReads++
-					return fmt.Appendf(nil, `{"number":91,"url":%q,"state":%q,"headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"example"},"isCrossRepository":true,"mergedBy":{"login":"pat"},"statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"PENDING"}]}`, link, state), nil
+					return fmt.Appendf(nil, `{"number":91,"url":%q,"state":%q,"reviewDecision":"","headRefOid":"abc","headRefName":"metronome/I1.1","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"example"},"isCrossRepository":true,"mergedBy":{"login":"pat"},"statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"PENDING"}]}`, link, state), nil
 				case len(args) > 1 && args[0] == "api" && args[1] == "graphql":
 					return requiredNodesPage("abc", `{"__typename":"StatusContext","context":"CI","state":"PENDING","isRequired":true}`), nil
 				default:
@@ -690,13 +690,14 @@ type fakeReviews struct {
 	threadPosts, conversationPosts, resolutions int
 	now                                         func() time.Time
 	head                                        func() string
+	decision                                    func() (string, bool)
 	activityErr, permissionErr                  error
 	commentErr, resolutionErr                   error
 	threadBodies, conversationBodies            []string
 }
 
 func settledReviews(snap *github.Snapshot) *fakeReviews {
-	return &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, head: func() string { return snap.HeadSHA }, now: time.Now}
+	return &fakeReviews{activity: github.Activity{Visibility: "PRIVATE", Viewer: "example[bot]"}, head: func() string { return snap.HeadSHA }, decision: func() (string, bool) { return snap.ReviewDecision, snap.ReviewDecisionUnknown }, now: time.Now}
 }
 
 type snapshotVerdictReviews struct {
@@ -716,6 +717,9 @@ func (source snapshotVerdictReviews) Activity(ctx context.Context, repo string, 
 
 func (source *fakeReviews) Activity(context.Context, string, int) (*github.Activity, error) {
 	source.activityCalls++
+	if source.decision != nil {
+		source.activity.ReviewDecision, source.activity.ReviewDecisionUnknown = source.decision()
+	}
 	if source.head != nil {
 		source.activity.HeadSHA = source.head()
 	}

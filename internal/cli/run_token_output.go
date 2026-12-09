@@ -37,8 +37,6 @@ func (w *runTokenOutput) Write(p []byte) (int, error) {
 			}
 		}
 	}
-	// Keep raw trailing bytes until every potentially longer credential is known.
-	// Pull the cut back before straddling matches without consuming that holdback.
 	for {
 		before := end
 		for start := 0; start < end; start++ {

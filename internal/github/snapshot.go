@@ -59,30 +59,31 @@ type Snapshot struct {
 	RerunScope         RerunScope
 	RerunBaseline      time.Time
 
-	Mergeable         string
-	MergeState        string
-	ReviewDecision    string
-	FailedAt          time.Time
-	Unrerunnable      []string
-	Repo              string
-	Number            int
-	WebURL            string
-	HeadSHA           string
-	BaseSHA           string
-	ChangedFiles      *int
-	HeadAuthor        string
-	Draft             bool
-	State             PRState
-	HeadChecks        Checks
-	ChecksGreenAt     time.Time
-	Reviews           []Review
-	ReviewsIncomplete bool
-	ReviewsGap        Gap
-	MergedBy          string
-	MergeCommit       string
-	MergedAt          time.Time
-	ClosedAt          time.Time
-	UpdatedAt         time.Time
+	Mergeable             string
+	MergeState            string
+	ReviewDecision        string
+	ReviewDecisionUnknown bool
+	FailedAt              time.Time
+	Unrerunnable          []string
+	Repo                  string
+	Number                int
+	WebURL                string
+	HeadSHA               string
+	BaseSHA               string
+	ChangedFiles          *int
+	HeadAuthor            string
+	Draft                 bool
+	State                 PRState
+	HeadChecks            Checks
+	ChecksGreenAt         time.Time
+	Reviews               []Review
+	ReviewsIncomplete     bool
+	ReviewsGap            Gap
+	MergedBy              string
+	MergeCommit           string
+	MergedAt              time.Time
+	ClosedAt              time.Time
+	UpdatedAt             time.Time
 }
 
 type Source interface {
@@ -151,7 +152,7 @@ type ghPR struct {
 
 	Mergeable      string                  `json:"mergeable"`
 	MergeState     string                  `json:"mergeStateStatus"`
-	ReviewDecision string                  `json:"reviewDecision"`
+	ReviewDecision *string                 `json:"reviewDecision"`
 	Number         int                     `json:"number"`
 	URL            string                  `json:"url"`
 	HeadRefOid     string                  `json:"headRefOid"`
@@ -210,7 +211,12 @@ func ParsePRList(repo string, data []byte) (*Snapshot, error) {
 }
 
 func snapshotOf(repo string, p ghPR) *Snapshot {
-	snap := &Snapshot{Repo: repo, Number: p.Number, WebURL: p.URL, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState, ReviewDecision: p.ReviewDecision, UpdatedAt: p.UpdatedAt}
+	snap := &Snapshot{Repo: repo, Number: p.Number, WebURL: p.URL, HeadSHA: p.HeadRefOid, Draft: p.IsDraft, State: p.State, HeadChecks: ChecksNone, Mergeable: p.Mergeable, MergeState: p.MergeState, UpdatedAt: p.UpdatedAt}
+	if p.ReviewDecision == nil {
+		snap.ReviewDecisionUnknown = true
+	} else {
+		snap.ReviewDecision = *p.ReviewDecision
+	}
 	snap.BaseSHA, snap.ChangedFiles = p.BaseRefOid, p.ChangedFiles
 	if p.MergedBy != nil {
 		snap.MergedBy = p.MergedBy.Login

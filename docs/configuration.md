@@ -757,8 +757,13 @@ connector actor counts as a configured intake actor for applying source owner ch
   the defaults. `{}` schedules no new status writes but still permits PR link appends. Use known transitions
   and existing status names; mapping `planning` requires mapping `ready`.
 
-GitHub source parameters include `repo`, `label`, `project`, `rank_field`, `status_field`, `owner`
-and optional `comment_claims=read|write`. Both comment modes enable intake's `--claim-comments`.
+GitHub source parameters include `repo`, `label`, `project`, `rank_field`, `status_field`,
+`ready_statuses`, `owner` and optional `comment_claims=read|write`. `ready_statuses` is a comma-separated
+list without empty entries and requires `project`; it passes `--ready-statuses` (and `--status-field` when
+set) to intake, which then imports only issues whose project Status matches, ignoring case. Claimed issues
+and items already planning or later are never filtered out, and Ready items that leave the listed statuses
+are shelved; see [ready statuses](intake.md#ready-statuses). Without `ready_statuses` the intake command
+is unchanged. Both comment modes enable intake's `--claim-comments`.
 `read` keeps the existing publisher choice (label publishing with a project, otherwise intake only).
 `write` requires an operator-owned GitHub profile with `publish: true` and creates exactly one
 `github publish --claim=comment` publisher, with or without a project. This permission cannot be

@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// DispatchPermissions validates the deliberately smaller dispatch grant.
 func DispatchPermissions(permissions map[string]string) error {
 	if len(permissions) == 0 {
 		return fmt.Errorf("github_token.permissions must be nonempty")
@@ -33,7 +32,6 @@ func DispatchPermissions(permissions map[string]string) error {
 
 var dispatchRepo = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
-// DispatchGroups validates all repositories and environment names before minting.
 func DispatchGroups(repos []string) (map[string][]string, map[string]string, error) {
 	groups := map[string][]string{}
 	seen := map[string]bool{}
@@ -123,7 +121,6 @@ func (s *Source) scopedInstallation(ctx context.Context, owner, repo string, res
 	return s.discover(ctx, repo, owner, entry)
 }
 
-// ScopedToken mints a fresh dispatch token, independent of the installation token cache.
 func (s *Source) ScopedToken(ctx context.Context, owner string, repos []string, permissions map[string]string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -257,7 +254,6 @@ func (s *Source) ScopedToken(ctx context.Context, owner string, repos []string, 
 	return result.Token, nil
 }
 
-// Ambiguous JSON cannot confirm a grant, even if its last duplicate looks safe.
 func uniqueScopedJSON(data []byte) bool {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	var value func() bool

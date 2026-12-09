@@ -1018,6 +1018,7 @@ func TestConnectorProfiles(t *testing.T) {
 		{"issues", "label", "ghs_" + strings.Repeat("x", 30)}, {"issues", "label", "mrt_R1_" + strings.Repeat("x", 43)},
 		{"issues", "rank_field", "Priority"}, {"issues", "github_owner", "example"},
 		{"boards", "org", "https://example.com"}, {"boards", "assignee", "team@example.com"}, {"boards", "process", "scrum"},
+		{"issues", "ready_statuses", "Ready"},
 		{"boards", "wiql", "/operator/query.wiql"}, {"boards", "query", "not-a-guid"}, {"boards", "ready_states", "Ready,,New"},
 		{"feed", "token_env", "OTHER_BEARER"}, {"feed", "publish", "anything"},
 		{"feed", "url", "https://example.com/api-x"}, {"feed", "url", "https://example.com.evil.example/api/items"},
@@ -1838,6 +1839,38 @@ func TestGitHubCommentClaimConnector(t *testing.T) {
 	cfg.Connectors[0].Publish = false
 	if _, err := cfg.LoopPolicy(nil, true); err != nil {
 		t.Fatal("read-only App profile rejected", err)
+	}
+}
+
+func TestGitHubReadyStatusesConnector(t *testing.T) {
+	profile := Connector{Name: "issues", Kind: "github", Instance: "team", Assignee: "pat", Repos: []string{"acme/app"}, Projects: []string{"acme/3"}}
+	policy, err := (Config{Connectors: []Connector{profile}}).LoopPolicy(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"github", "issues", "--repo=acme/app", "--label=metronome", "--instance=team", "--assignee=pat", "--project=acme/3"}
+	for _, tt := range []struct {
+		params map[string]string
+		want   []string
+	}{
+		{map[string]string{"ready_statuses": "Ready,In Review"}, append(slices.Clone(base), "--ready-statuses=Ready,In Review")},
+		{map[string]string{"ready_statuses": "Ready", "status_field": "State"}, append(slices.Clone(base), "--ready-statuses=Ready", "--status-field=State")},
+		{map[string]string{"status_field": "State"}, base},
+	} {
+		params := map[string]string{"repo": "acme/app", "project": "acme/3"}
+		maps.Copy(params, tt.params)
+		resolved, err := policy.ResolveSource("default", "app", "issues", params)
+		if err != nil || !slices.Equal(resolved.Intake.Command, tt.want) || resolved.Target != "github acme/app instance=team" {
+			t.Fatal(tt.params, resolved.Intake.Command, resolved.Target, err)
+		}
+	}
+	for _, params := range []map[string]string{
+		{"repo": "acme/app", "ready_statuses": "Ready"},
+		{"repo": "acme/app", "project": "acme/3", "ready_statuses": "Ready,,Done"},
+	} {
+		if _, err := policy.ResolveSource("default", "app", "issues", params); err == nil {
+			t.Fatal("accepted", params)
+		}
 	}
 }
 

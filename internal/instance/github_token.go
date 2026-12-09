@@ -6,7 +6,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/githubapp"
 )
 
-// GitHubToken declares a dispatch command's opt-in read-only grant.
 type GitHubToken struct {
 	Permissions map[string]string `json:"permissions"`
 }

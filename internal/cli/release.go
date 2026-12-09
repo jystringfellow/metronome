@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -111,8 +112,11 @@ func writeReleaseText(w io.Writer, p releaseBrief) error {
 }
 
 func (a *app) release(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "fix" {
+		return a.releaseFix(ctx, args[1:])
+	}
 	if len(args) == 0 || args[0] != "report" {
-		return usagef("usage: release report --run RUN --outcome released|failed")
+		return usagef("usage: release report --run RUN --outcome released|failed | release fix ITEM --reason TEXT")
 	}
 	fs := newFlags("release report")
 	run := fs.String("run", "", "")
@@ -151,4 +155,25 @@ func readReleaseReport(path string, checks ...func(string) bool) (flow.ReleaseRe
 		return report, fmt.Errorf("release report must contain one JSON object with known fields")
 	}
 	return report, report.Validate()
+}
+
+func (a *app) releaseFix(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("release fix", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	reason := fs.String("reason", "", "why the release failed and what the new slice should fix")
+	rest := args
+	var positional []string
+	for len(rest) > 0 {
+		if err := fs.Parse(rest); err != nil {
+			return usagef("usage: release fix ITEM --reason TEXT")
+		}
+		rest = fs.Args()
+		if len(rest) > 0 {
+			positional, rest = append(positional, rest[0]), rest[1:]
+		}
+	}
+	if len(positional) != 1 || strings.TrimSpace(*reason) == "" {
+		return usagef("usage: release fix ITEM --reason TEXT")
+	}
+	return a.post(ctx, "/v1/items/"+escapePathSegment(positional[0])+"/release-fix", api.FixForwardRequest{Reason: *reason})
 }

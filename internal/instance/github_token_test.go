@@ -119,7 +119,6 @@ func TestDispatcherTokenAndLinkTemplate(t *testing.T) {
 		{"invalid UTF-8", "read", "https://example.com/\xff/{task}", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Keep raw bytes so the UTF-8 case reaches the strict decoder.
 			data := []byte(fmt.Sprintf(`{"runner":"example","command":["example"],"github_token":{"permissions":{"actions":%q}},"link_template":"%s"}`, tc.permission, tc.template))
 			var d Dispatcher
 			err := json.Unmarshal(data, &d)

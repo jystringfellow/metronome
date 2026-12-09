@@ -796,8 +796,6 @@ func TestConfigCheckDispatchTokenActiveApp(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("active App rejected: %d %s %s", code, out, stderr)
 		}
-		// An invalid database flag proves serve reached the post-App database check
-		// without opening a database or starting any configured loops.
 		var log bytes.Buffer
 		if code := Run(t.Context(), []string{"serve", "--config", path, "--db", "host=example.com"}, io.Discard, &log); code != 2 || !strings.Contains(log.String(), "expected an SQLite file path") {
 			t.Fatal("serve rejected before App loading", code, log.String())
