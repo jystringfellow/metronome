@@ -666,6 +666,7 @@ func (a *app) serve(parent context.Context) (result error) {
 			writer, err = servePostgresWriter(sigCtx, db, *startup.drainDelay > 0)
 			if err == nil {
 				st, description = writer, writer.Description()
+				a.logSchemaUpgrade("serve", writer)
 			}
 		} else {
 			st, description, err = serveOpenStore(sigCtx, db)

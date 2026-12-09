@@ -327,11 +327,34 @@ memory until the later opt-in durable-session integration.
 
 Back up before upgrading. **Stop all v2 writers**, then start a v3 writer **without `--standby`**
 to migrate. Start v3 standbys only after migration: a v3 standby never migrates v2 (or v1), and
-only creates tables on a genuinely empty schema. A current-v3 ordinary writer performs no
-repair or session-column inspection; it refuses any missing required table, including an earlier
-session-only or skill-only v3 shape. Restore a compatible backup rather than editing version rows.
-Standby checks reject missing or altered auxiliary tables under ACCESS SHARE relation locks
-without DDL.
+only creates tables on a genuinely empty schema. Standby checks reject missing or altered
+auxiliary tables under ACCESS SHARE relation locks without DDL.
+
+**Upgrading a v3 database created before the skill tables.** Schema v3 first shipped with `board_sessions` only; `skill_blobs` and `skill_verified_pins` were
+added later at the same version. A writer started **without `--standby`** against such a
+session-only v3 database adds whichever skill table is missing, then starts. It does this under
+the writer lock and schema gate in one transaction: the event log and `board_sessions` are not
+touched, the tables match what the standby check expects, and a failure part way leaves neither
+table behind. Startup logs the tables it created, for example
+`metronome serve: upgraded PostgreSQL schema v3 in place (version unchanged): created skill_blobs, skill_verified_pins`.
+A second start creates nothing. Before creating anything it checks the version, events,
+`board_sessions` and any skill table already present have exactly the expected columns; a
+mismatch refuses startup unchanged.
+
+**The schema version stays v3** and the change is additive. The writer role needs CREATE on the
+schema for this one start. A standby never creates the tables: against a session-only v3 database
+it refuses with `standby: missing skill_blobs table; stop all writers, start this version once
+without --standby to add the skill tables, then start standbys`. So the upgrade order is: back up,
+stop all writers, start one writer of this version without `--standby`, then start standbys.
+
+Rollback after this upgrade needs no restore. A binary built before the skill tables existed only
+requires v3 with `events` and `board_sessions`, so it starts against the upgraded database and
+ignores the skill tables; skills stored there stay unused until a newer binary starts again. Do not
+drop the skill tables to roll back. A later writer of this version finds them and creates nothing.
+
+The repair only covers the shape that shipped. A v3 database missing `events` or `board_sessions`,
+with an empty version table, a version newer than this binary, or altered column types still
+refuses to start; restore a compatible backup rather than editing tables or version rows.
 
 **Schema v3 blocks rollback to v2 binaries**, even before any skills or sessions are stored.
 Older binaries refuse v3 through the checks they already ship: `setupPostgres` rejects

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -39,6 +40,7 @@ type Postgres struct {
 	fencedCh       chan struct{}
 	releaseOnce    sync.Once
 	releaseErr     error
+	createdTables  []string
 }
 
 func OpenPostgres(ctx context.Context, url string) (*Postgres, error) {
@@ -159,7 +161,8 @@ func (s *Postgres) connect(ctx context.Context, initial bool) error {
 	if _, err := conn.Exec(ctx, `SET search_path TO `+pgx.Identifier{*schema}.Sanitize()); err != nil {
 		return postgresError("set schema", err)
 	}
-	if err := setupPostgres(ctx, conn, *schema, initial); err != nil {
+	created, err := setupPostgres(ctx, conn, *schema, initial)
+	if err != nil {
 		if errors.Is(err, ErrFenced) {
 			s.setFenced()
 		}
@@ -173,101 +176,114 @@ func (s *Postgres) connect(ctx context.Context, initial bool) error {
 		s.setFenced()
 		return ErrFenced
 	}
+	if initial {
+		s.createdTables = created
+	}
 	s.conn, s.schema, s.lastSeq = conn, *schema, seq
 	keep = true
 	return nil
 }
 
-func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial bool) error {
+func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial bool) ([]string, error) {
 	tx, err := conn.Begin(ctx)
 	if err != nil {
-		return postgresError("begin schema migration", err)
+		return nil, postgresError("begin schema migration", err)
 	}
 	defer rollbackPostgres(tx)
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, postgresLockKey("metronome-gate-v1:", schema)); err != nil {
-		return postgresError("acquire schema gate", err)
+		return nil, postgresError("acquire schema gate", err)
 	}
 	hasVersionTable, err := postgresRelationExists(ctx, tx, schema, "metronome_schema")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var version int
 	if hasVersionTable {
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(version),0) FROM metronome_schema`).Scan(&version); err != nil {
 			var pgErr *pgconn.PgError
 			if !initial && errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42703") {
-				return ErrFenced
+				return nil, ErrFenced
 			}
-			return postgresError("read schema version", err)
+			return nil, postgresError("read schema version", err)
 		}
 	}
 	if !initial && version != postgresVersion {
-		return ErrFenced
+		return nil, ErrFenced
 	}
 	if version < 0 {
-		return errors.New("unsupported negative PostgreSQL schema version")
+		return nil, errors.New("unsupported negative PostgreSQL schema version")
 	}
 	if version > postgresVersion {
-		return fmt.Errorf("schema version %d is newer than this metronome supports (%d); upgrade metronome", version, postgresVersion)
+		return nil, fmt.Errorf("schema version %d is newer than this metronome supports (%d); upgrade metronome", version, postgresVersion)
 	}
 	if version == postgresVersion {
+		var missingSkills []string
 		for _, table := range []string{"events", "board_sessions", "skill_blobs", "skill_verified_pins"} {
 			exists, err := postgresRelationExists(ctx, tx, schema, table)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			if !exists {
-				return fmt.Errorf("incompatible PostgreSQL schema v%d: missing %s table; restore a compatible backup", postgresVersion, table)
+			if exists {
+				continue
+			}
+			if !initial || table == "events" || table == "board_sessions" {
+				return nil, fmt.Errorf("incompatible PostgreSQL schema v%d: missing %s table; restore a compatible backup", postgresVersion, table)
+			}
+			missingSkills = append(missingSkills, table)
+		}
+		if len(missingSkills) != 0 {
+			if err := addPostgresSkillTables(ctx, tx, schema, missingSkills); err != nil {
+				return nil, err
 			}
 		}
-		return postgresError("commit schema check", tx.Commit(ctx))
+		return missingSkills, postgresError("commit schema check", tx.Commit(ctx))
 	}
 	exists, err := postgresRelationExists(ctx, tx, schema, "events")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !exists && (version == 1 || version == 2) {
-		return errors.New("PostgreSQL schema version requires an existing events table")
+		return nil, errors.New("PostgreSQL schema version requires an existing events table")
 	}
 	if exists && version != 1 && version != 2 {
-		return errors.New("PostgreSQL schema has an events table metronome did not create")
+		return nil, errors.New("PostgreSQL schema has an events table metronome did not create")
 	}
 
 	for _, table := range []string{"board_sessions", "skill_blobs", "skill_verified_pins"} {
 		foreign, err := postgresRelationExists(ctx, tx, schema, table)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if foreign {
-			return fmt.Errorf("PostgreSQL schema has a %s table metronome did not create", table)
+			return nil, fmt.Errorf("PostgreSQL schema has a %s table metronome did not create", table)
 		}
 	}
 	if !hasVersionTable {
 		if _, err := tx.Exec(ctx, `CREATE TABLE metronome_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
-			return postgresError("create schema version table", err)
+			return nil, postgresError("create schema version table", err)
 		}
 	}
 	if version == 1 {
 		if _, err := tx.Exec(ctx, `ALTER TABLE events ADD COLUMN auth text NOT NULL DEFAULT ''`); err != nil {
-			return postgresError("upgrade event table", err)
+			return nil, postgresError("upgrade event table", err)
 		}
 	} else if version == 0 {
 		if _, err := tx.Exec(ctx, `CREATE TABLE events (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '')`); err != nil {
-			return postgresError("create event table", err)
+			return nil, postgresError("create event table", err)
 		}
 	}
 	for _, ddl := range []string{postgresBoardSessionsDDL, boardSessionsActorIndex, boardSessionsExpiryIndex} {
 		if _, err := tx.Exec(ctx, ddl); err != nil {
-			return postgresError("create board sessions", err)
+			return nil, postgresError("create board sessions", err)
 		}
 	}
 	if _, err := tx.Exec(ctx, postgresSkillsDDL); err != nil {
-		return postgresError("create skill tables", err)
+		return nil, postgresError("create skill tables", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES ($1)`, postgresVersion); err != nil {
-		return postgresError("record schema version", err)
+		return nil, postgresError("record schema version", err)
 	}
-	return postgresError("commit schema migration", tx.Commit(ctx))
+	return nil, postgresError("commit schema migration", tx.Commit(ctx))
 }
 
 func postgresRelationExists(ctx context.Context, conn pgx.Tx, schema, name string) (bool, error) {
@@ -275,6 +291,39 @@ func postgresRelationExists(ctx context.Context, conn pgx.Tx, schema, name strin
 	err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2)`, schema, name).Scan(&exists)
 	return exists, postgresError("check schema relation", err)
 }
+
+// addPostgresSkillTables upgrades a v3 schema created before the skill tables
+// existed. The change is additive, so the version stays 3 and older v3
+// binaries keep accepting the database.
+func addPostgresSkillTables(ctx context.Context, tx pgx.Tx, schema string, missing []string) error {
+	relations := append([]postgresRelation{{"metronome_schema", postgresVersionColumns}, {"events", postgresEventColumns}}, postgresAuxiliaryRelations...)
+	for _, relation := range relations {
+		if slices.Contains(missing, relation.name) {
+			continue
+		}
+		matches, err := postgresColumnsMatch(ctx, tx, schema, relation.name, relation.columns)
+		if err != nil {
+			return err
+		}
+		if !matches {
+			return fmt.Errorf("incompatible PostgreSQL schema v%d: unexpected %s columns; cannot add the missing skill tables, restore a compatible backup", postgresVersion, relation.name)
+		}
+	}
+	for _, table := range missing {
+		ddl := postgresSkillBlobsDDL
+		if table == "skill_verified_pins" {
+			ddl = postgresSkillPinsDDL
+		}
+		if _, err := tx.Exec(ctx, ddl); err != nil {
+			return postgresError("add skill tables", err)
+		}
+	}
+	return nil
+}
+
+// CreatedTables names the tables the opening writer added to an existing
+// current-version schema, or nil when it added none.
+func (s *Postgres) CreatedTables() []string { return slices.Clone(s.createdTables) }
 
 func (s *Postgres) ensure(ctx context.Context) error {
 	if s.released.Load() {

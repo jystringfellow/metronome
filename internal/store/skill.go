@@ -170,8 +170,9 @@ func (m *Memory) GetSkillVerifiedPin(ctx context.Context, p SkillVerifiedPin) (S
 
 const sqliteSkillsDDL = `CREATE TABLE IF NOT EXISTS skill_blobs (digest TEXT PRIMARY KEY, archive BLOB NOT NULL, archive_sha256 TEXT NOT NULL, size INTEGER NOT NULL, script_bearing INTEGER NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS skill_verified_pins (source_url TEXT NOT NULL, path TEXT NOT NULL, commit_sha TEXT NOT NULL, digest TEXT NOT NULL REFERENCES skill_blobs(digest), verified_at TEXT NOT NULL, PRIMARY KEY(source_url,path,commit_sha,digest));`
-const postgresSkillsDDL = `CREATE TABLE skill_blobs (digest text PRIMARY KEY, archive bytea NOT NULL, archive_sha256 text NOT NULL, size bigint NOT NULL, script_bearing boolean NOT NULL, created_at text NOT NULL);
-CREATE TABLE skill_verified_pins (source_url text NOT NULL, path text NOT NULL, commit_sha text NOT NULL, digest text NOT NULL REFERENCES skill_blobs(digest), verified_at text NOT NULL, PRIMARY KEY(source_url,path,commit_sha,digest));`
+const postgresSkillBlobsDDL = `CREATE TABLE skill_blobs (digest text PRIMARY KEY, archive bytea NOT NULL, archive_sha256 text NOT NULL, size bigint NOT NULL, script_bearing boolean NOT NULL, created_at text NOT NULL)`
+const postgresSkillPinsDDL = `CREATE TABLE skill_verified_pins (source_url text NOT NULL, path text NOT NULL, commit_sha text NOT NULL, digest text NOT NULL REFERENCES skill_blobs(digest), verified_at text NOT NULL, PRIMARY KEY(source_url,path,commit_sha,digest))`
+const postgresSkillsDDL = postgresSkillBlobsDDL + ";\n" + postgresSkillPinsDDL
 
 func postgresSkillsSchemaDDL(schema string) string {
 	blobs := pgx.Identifier{schema, "skill_blobs"}.Sanitize()

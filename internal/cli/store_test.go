@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/cli"
 	"github.com/jystringfellow/metronome/internal/store"
@@ -203,6 +204,31 @@ func TestServeStandbySQLiteUsage(t *testing.T) {
 		if code != 2 {
 			t.Fatalf("%v: code=%d: %s", args, code, errOut.String())
 		}
+	}
+}
+
+func TestServePostgresLogsSkillTableUpgrade(t *testing.T) {
+	dsn := pgtest.URL(t)
+	ddl, err := os.ReadFile(filepath.Join("..", "store", "testdata", "postgres", "v3-sessions.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal("cannot connect to test database")
+	}
+	defer admin.Close(context.Background())
+	if _, err := admin.Exec(t.Context(), string(ddl)); err != nil {
+		t.Fatal(err)
+	}
+	const line = "upgraded PostgreSQL schema v3 in place (version unchanged): created skill_blobs, skill_verified_pins"
+	_, errors := serveFromEnv(t, dsn, func(context.Context, *api.Client) {})
+	if strings.Count(errors, line) != 1 {
+		t.Fatalf("upgrade not logged: %q", errors)
+	}
+	_, errors = serveFromEnv(t, dsn, func(context.Context, *api.Client) {})
+	if strings.Contains(errors, "upgraded PostgreSQL schema") {
+		t.Fatalf("second start logged an upgrade: %q", errors)
 	}
 }
 

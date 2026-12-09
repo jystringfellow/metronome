@@ -69,6 +69,12 @@ func resolveDBWith(fs *flag.FlagSet, directFlag, direct, envFlag, env string, ge
 
 var openSQLite = store.OpenSQLite
 
+func (a *app) logSchemaUpgrade(command string, st *store.Postgres) {
+	if created := st.CreatedTables(); len(created) != 0 {
+		fmt.Fprintf(a.errOut, "metronome %s: upgraded PostgreSQL schema v3 in place (version unchanged): created %s\n", command, strings.Join(created, ", "))
+	}
+}
+
 func openEventStore(ctx context.Context, db string) (eventStore, string, error) {
 	if isPostgres(db) {
 		st, err := store.OpenPostgres(ctx, db)
@@ -112,6 +118,7 @@ func (a *app) migrateStore(ctx context.Context, args []string) error {
 		return err
 	}
 	defer dst.Close()
+	a.logSchemaUpgrade("migrate-store", dst)
 	result, err := store.CopySQLite(ctx, *from, dst)
 	if err != nil {
 		return err

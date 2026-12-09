@@ -17,31 +17,55 @@ var standbyAttempts atomic.Uint64
 // standbyChecked is a barrier for package-local protocol tests.
 var standbyChecked = func() {}
 
+type postgresRelation struct {
+	name    string
+	columns []string
+}
+
+var (
+	postgresVersionColumns = []string{"version:integer", "applied_at:timestamp with time zone"}
+	postgresEventColumns   = []string{"seq:bigint", "id:text", "type:text", "at:text", "actor:text", "data:bytea", "auth:text"}
+	// Auxiliary v3 relations in standby lock order.
+	postgresAuxiliaryRelations = []postgresRelation{
+		{"board_sessions", []string{"key_hash:bytea", "actor:text", "expires_at:bigint", "generation:bigint", "envelope:bytea"}},
+		{"skill_blobs", []string{"digest:text", "archive:bytea", "archive_sha256:text", "size:bigint", "script_bearing:boolean", "created_at:text"}},
+		{"skill_verified_pins", []string{"source_url:text", "path:text", "commit_sha:text", "digest:text", "verified_at:text"}},
+	}
+)
+
 func checkStandbyColumns(ctx context.Context, tx pgx.Tx, schema, table string, expected []string) error {
+	matches, err := postgresColumnsMatch(ctx, tx, schema, table, expected)
+	if err != nil {
+		return err
+	}
+	if !matches {
+		return fmt.Errorf("standby: incompatible %s columns", table)
+	}
+	return nil
+}
+
+func postgresColumnsMatch(ctx context.Context, tx pgx.Tx, schema, table string, expected []string) (bool, error) {
 	rows, err := tx.Query(ctx, `SELECT a.attname || ':' || pg_catalog.format_type(a.atttypid,a.atttypmod) || CASE WHEN a.attnotnull THEN '' ELSE ':nullable' END
 		FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
 		JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 		WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped
 		ORDER BY a.attnum`, schema, table)
 	if err != nil {
-		return postgresError("standby catalog check", err)
+		return false, postgresError("catalog check", err)
 	}
 	defer rows.Close()
 	var columns []string
 	for rows.Next() {
 		var column string
 		if err := rows.Scan(&column); err != nil {
-			return postgresError("standby column", err)
+			return false, postgresError("catalog column", err)
 		}
 		columns = append(columns, column)
 	}
 	if err := rows.Err(); err != nil {
-		return postgresError("standby catalog check", err)
+		return false, postgresError("catalog check", err)
 	}
-	if !slices.Equal(columns, expected) {
-		return fmt.Errorf("standby: incompatible %s columns", table)
-	}
-	return nil
+	return slices.Equal(columns, expected), nil
 }
 
 func postgresLockHolder(ctx context.Context, tx pgx.Tx, key, marker int64) (int32, bool, error) {
@@ -106,24 +130,20 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string) (bool, int64, e
 	if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, "events"}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
 		return false, 0, postgresError("standby events lock", err)
 	}
-	if err := checkStandbyColumns(ctx, tx, schema, "metronome_schema", []string{"version:integer", "applied_at:timestamp with time zone"}); err != nil {
+	if err := checkStandbyColumns(ctx, tx, schema, "metronome_schema", postgresVersionColumns); err != nil {
 		return false, 0, err
 	}
-	if err := checkStandbyColumns(ctx, tx, schema, "events", []string{"seq:bigint", "id:text", "type:text", "at:text", "actor:text", "data:bytea", "auth:text"}); err != nil {
+	if err := checkStandbyColumns(ctx, tx, schema, "events", postgresEventColumns); err != nil {
 		return false, 0, err
 	}
-	for _, relation := range []struct {
-		name    string
-		columns []string
-	}{
-		{"board_sessions", []string{"key_hash:bytea", "actor:text", "expires_at:bigint", "generation:bigint", "envelope:bytea"}},
-		{"skill_blobs", []string{"digest:text", "archive:bytea", "archive_sha256:text", "size:bigint", "script_bearing:boolean", "created_at:text"}},
-		{"skill_verified_pins", []string{"source_url:text", "path:text", "commit_sha:text", "digest:text", "verified_at:text"}},
-	} {
+	for _, relation := range postgresAuxiliaryRelations {
 		table, columns := relation.name, relation.columns
 		exists, err := postgresRelationExists(ctx, tx, schema, table)
 		if err != nil {
 			return false, 0, err
+		}
+		if !exists && table != "board_sessions" {
+			return false, 0, fmt.Errorf("standby: missing %s table; stop all writers, start this version once without --standby to add the skill tables, then start standbys", table)
 		}
 		if !exists {
 			return false, 0, fmt.Errorf("standby: missing %s table", table)

@@ -2541,6 +2541,8 @@ atomic upgrades from empty v0, v1 and v2 under the writer/schema gates. **Schema
 skill is registered. Back up before upgrading; rollback requires restoring a compatible
 pre-upgrade backup with all writers stopped. Standby creates an empty v3 schema but refuses
 existing v2 schemas; it validates and locks sessions and both skill relations alongside events/version.
+A v3 database created before the skill tables existed is upgraded in place by an ordinary writer,
+keeping version 3 (see Board session storage foundation).
 SQLite adds the tables without an event-schema/version change. `CopySQLite` detects the
 optional tables independently on its read-only source (including legacy databases), copies
 and verifies exact rows even for an already-copied event prefix or complete log, preserves
@@ -3101,9 +3103,24 @@ the writer mutex and check admission, fencing and the event sequence before acce
 
 PostgreSQL ordinary setup migrates v1/v2 to v3 without changing event rows (v1 also gains `auth`).
 A foreign events table at version 0 or pre-existing auxiliary tables below v3 are refused.
-A partial current-v3 shape (including a session-only or skill-only v3 database) is refused
-without repair; the version number alone does not establish compatibility.
-Current-v3 ordinary setup checks that all required tables exist, with no extra DDL or
+Schema v3 first shipped with board_sessions only; the skill tables were added later at the same
+version. On its initial connection, a current-v3 ordinary writer that finds events and board_sessions
+but lacks skill_blobs or skill_verified_pins upgrades the schema in place: under the writer lock and
+schema gate, in one transaction, it checks that the version, events, board_sessions and any skill
+table present have exactly the standby's expected columns, then creates only the missing skill
+tables with the same DDL as a fresh schema. Events and board_sessions are untouched, and **the
+version stays 3** because the change is additive. The writer reports the tables it created, and
+startup logs them. A reconnect never creates tables. Standby never creates them: it refuses a
+session-only v3 database with a message naming the upgrade order (stop all writers, start this
+version once without `--standby`, then start standbys). Rollback needs no restore: a binary built
+before the skill tables required only v3 with events and board_sessions, so it opens the upgraded
+database and ignores the skill tables. Any other partial current-v3 shape, such as one missing
+events or board_sessions (a skill-only v3 database never shipped), is refused without repair; an
+empty version table, a newer version or altered columns are refused too. The version number alone
+does not establish compatibility. Tests start a writer against every shipped schema shape and
+require the result to match a fresh schema, so a table added at the same version without an
+upgrade fails CI.
+When every required table exists, current-v3 ordinary setup does no extra DDL or
 session-column inspection; standby validates exact ordered session columns under ACCESS SHARE and never repairs or migrates v1/v2. An empty standby
 creates metadata version 3, events, board_sessions and indexes, skill_blobs and
 skill_verified_pins together.
