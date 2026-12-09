@@ -192,7 +192,7 @@ People:
   handoff [--from F] --to R [--workstream W] [--note T] [--release-running]  move your work to another runner
   handoff take-back H             restore the previous assignments from handoff H
   owner ITEM WHO                  change an item's owner (current owner or instance operator); open asks to the old owner move
-  answer FLAG TEXT
+  answer [--choice CHOICE] FLAG TEXT   CHOICE (failed-release asks): run-again, fix-forward, release-done, drop
   proposal answer FLAG TEXT [--note TEXT]
   proposal approve-plan ITEM [--tier N] [--note TEXT]
   proposal list [--all] | show ID | confirm ID [--yes]
@@ -203,6 +203,8 @@ People:
   rule list --workstream W [--shared]
   rule remove|share|unshare|copy ID --workstream W
   release-done ITEM               finish a release by hand
+  release fix ITEM --reason TEXT  fix forward from a failed release: add a follow-up slice to the item
+                                  (global --request-id makes a retry safe)
 
 GitHub:
   merge veto [--clear] SLICE [--reason TEXT]  veto auto-merge or clear a standing veto
@@ -1985,10 +1987,13 @@ func (a *app) submit(ctx context.Context, args []string) error {
 }
 
 func (a *app) answer(ctx context.Context, args []string) error {
-	if len(args) != 2 {
-		return usagef("usage: answer FLAG TEXT")
+	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	choice := fs.String("choice", "", "failed-release choice: "+strings.Join(flow.ReleaseChoices, ", "))
+	if err := fs.Parse(args); err != nil || fs.NArg() != 2 {
+		return usagef("usage: answer [--choice CHOICE] FLAG TEXT")
 	}
-	return a.post(ctx, "/v1/flags/"+escapePathSegment(args[0])+"/resolve", api.AnswerRequest{Answer: args[1]})
+	return a.post(ctx, "/v1/flags/"+escapePathSegment(fs.Arg(0))+"/resolve", api.AnswerRequest{Answer: fs.Arg(1), Choice: *choice})
 }
 
 func (a *app) runOnly(ctx context.Context, args []string, name, action string) error {

@@ -201,7 +201,7 @@ func TestMCPToolSurfaceOverProcessStdio(t *testing.T) {
 			case "write":
 				args = append(args, "--write")
 				want = append(want, "add_collaborator", "remove_collaborator", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner", "drop_plan", "drop_slice",
-					"finish_release", "hand_off", "merge_pr", "revise_criteria", "send_back_plan", "sign_off_release", "start_plan", "take_back_handoff", "unassign_runner")
+					"finish_release", "fix_forward_release", "hand_off", "merge_pr", "revise_criteria", "send_back_plan", "sign_off_release", "start_plan", "take_back_handoff", "unassign_runner")
 				want = append(want, "list_proposals", "get_proposal", "list_rules", "propose_action", "confirm_proposal", "decline_proposal", "withdraw_proposal", "add_rule", "remove_rule", "share_rule", "unshare_rule", "copy_rule")
 				want = append(want, "add_dispatcher", "set_dispatcher", "remove_dispatcher", "pause_dispatcher", "resume_dispatcher")
 			}

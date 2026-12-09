@@ -179,6 +179,7 @@ type FlagRequest struct {
 
 type AnswerRequest struct {
 	Answer string `json:"answer"`
+	Choice string `json:"choice,omitempty"`
 	Owner  string `json:"owner,omitempty"`
 }
 
@@ -220,6 +221,10 @@ func (req *HandoffRequest) UnmarshalJSON(data []byte) error {
 type ItemOwnerRequest struct {
 	Owner         string  `json:"owner"`
 	ExpectedOwner *string `json:"expected_owner,omitempty"`
+}
+
+type FixForwardRequest struct {
+	Reason string `json:"reason"`
 }
 
 type ReleaseDoneRequest struct {
@@ -585,10 +590,16 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/items/{id}/release-done", command(func(r *http.Request, c call, req ReleaseDoneRequest) (flow.Result, error) {
 		return eng.ReleaseDoneIf(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.ExpectedWait)
 	}))
+	mux.HandleFunc("POST /v1/items/{id}/release-fix", command(func(r *http.Request, c call, req FixForwardRequest) (flow.Result, error) {
+		return eng.FixForward(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Reason)
+	}))
 	mux.HandleFunc("POST /v1/flags", command(func(r *http.Request, c call, req FlagRequest) (flow.Result, error) {
 		return eng.RaiseFlag(r.Context(), c.actor, c.requestID, req.Subject, req.Ask, req.Question, req.Owner)
 	}))
 	mux.HandleFunc("POST /v1/flags/{id}/resolve", command(func(r *http.Request, c call, req AnswerRequest) (flow.Result, error) {
+		if req.Choice != "" {
+			return eng.ResolveReleaseFailure(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Choice, req.Answer)
+		}
 		return eng.ResolveFlagAsOwner(r.Context(), c.actor, c.requestID, r.PathValue("id"), req.Answer, req.Owner)
 	}))
 	mux.HandleFunc("POST /v1/claims", command(func(r *http.Request, c call, req ClaimRequest) (flow.Result, error) {
