@@ -339,7 +339,6 @@ type Deps struct {
 	Now            func() time.Time
 	Wait           func(context.Context, time.Duration) error
 
-	// DefaultServer replaces the built-in fallback server address when non-empty.
 	DefaultServer string
 
 	SlackTransport http.RoundTripper
