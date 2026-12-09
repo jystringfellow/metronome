@@ -166,14 +166,12 @@ func (it *Item) backlogAuthored() bool {
 	return len(it.PlannedSlices) > 0 && it.Started == "" && !importedSpecs(it.PlannedSlices)
 }
 
-// ImportedSlices reports a plan read from the source item's child work items rather than authored in the backlog.
 func ImportedSlices(specs []SliceSpec) bool { return importedSpecs(specs) }
 
 func importedSpecs(specs []SliceSpec) bool {
 	return len(specs) > 0 && !slices.ContainsFunc(specs, func(spec SliceSpec) bool { return spec.SourceRef == "" })
 }
 
-// pendingImport reports imported slices not yet offered as a proposal; an offer is made once per distinct set of children.
 func (it *Item) pendingImport() bool {
 	return it.Started == "" && importedSpecs(it.PlannedSlices) && !slices.EqualFunc(it.PlannedSlices, it.importOffered, equalSliceSpec)
 }

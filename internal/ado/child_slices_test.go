@@ -63,13 +63,12 @@ func TestImportChildSlicesReadsOpenChildren(t *testing.T) {
 		t.Fatalf("child PRs or a hold leaked onto the parent: %+v", got)
 	}
 	notesContain(t, result, "AB#12 waits on AB#99, which is not an open Task sibling")
-	if _, err := flowNormalise(result.Items); err != nil {
+	if _, err := normaliseThroughFlowIntake(result.Items); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// flowNormalise runs the imported backlog through the engine's intake, so the ado output and the flow contract cannot drift apart.
-func flowNormalise(items []flow.BacklogItem) (flow.Result, error) {
+func normaliseThroughFlowIntake(items []flow.BacklogItem) (flow.Result, error) {
 	cfg := flow.DefaultConfig()
 	cfg.Operators = []string{"operator"}
 	engine, err := flow.NewEngine(context.Background(), cfg, store.NewMemory(), time.Now)

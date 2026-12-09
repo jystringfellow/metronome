@@ -40,10 +40,9 @@ type Transition struct {
 	SliceAfterSeq   map[string]int64 `json:"slice_after_seq,omitempty"`
 	SliceCutover    int64            `json:"slice_cutover,omitempty"`
 	Superseded      bool             `json:"superseded,omitempty"`
-	// SliceSourceRef names the source child work item an imported slice was read from.
-	SliceSourceRef string `json:"slice_source_ref,omitempty"`
-	takeoverSeq    int64
-	releaseClaim   bool
+	SliceSourceRef  string           `json:"slice_source_ref,omitempty"`
+	takeoverSeq     int64
+	releaseClaim    bool
 }
 
 type TransitionPR struct {

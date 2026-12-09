@@ -11,7 +11,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/github"
 )
 
-// sliceMarkerOwner returns the instance named by a slice marker tag and whether the marker is active rather than retired.
 func sliceMarkerOwner(tag string) (string, bool, bool) {
 	lower := strings.ToLower(strings.TrimSpace(tag))
 	for _, kind := range []struct {
@@ -35,8 +34,6 @@ type childImport struct {
 	refused bool
 }
 
-// ImportChildSlices reads each offered item's open children of sliceType as its pre-planned slices.
-// items are the query's work items and children the work items their Hierarchy-Forward links name.
 func ImportChildSlices(result Result, items, children []WorkItem, sliceType, instance string) Result {
 	instance = strings.ToLower(instance)
 	byID := map[int]WorkItem{}

@@ -2,8 +2,6 @@ package ado
 
 import "strings"
 
-// bindSource marks the existing child work item an imported slice was read from, instead of creating a second child.
-// This instance's earlier markers on that child, active or retired, are replaced, so a prior generation's child is rebound.
 func (p *slicePublisher) bindSource(w sliceWork) error {
 	if p.state.Round.RateLimited {
 		return p.deferWork(w)

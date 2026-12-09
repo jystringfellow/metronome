@@ -187,19 +187,18 @@ type itemSourceAdopted struct {
 }
 
 type itemUpdated struct {
-	Criteria    []string  `json:"criteria,omitempty"`
-	After       []string  `json:"after,omitempty"`
-	PRs         []string  `json:"prs,omitempty"`
-	PRsComplete bool      `json:"prs_complete,omitempty"`
-	ItemID      string    `json:"item_id"`
-	Rank        int       `json:"rank,omitempty"`
-	Title       string    `json:"title"`
-	Intent      string    `json:"intent"`
-	Details     string    `json:"details,omitempty"`
-	Labels      []string  `json:"labels,omitempty"`
-	Started     string    `json:"started,omitempty"`
-	Takeover    *Takeover `json:"takeover,omitempty"`
-	// ImportedSlices replaces a Ready item's imported plan; nil leaves the planned slices unchanged.
+	Criteria       []string     `json:"criteria,omitempty"`
+	After          []string     `json:"after,omitempty"`
+	PRs            []string     `json:"prs,omitempty"`
+	PRsComplete    bool         `json:"prs_complete,omitempty"`
+	ItemID         string       `json:"item_id"`
+	Rank           int          `json:"rank,omitempty"`
+	Title          string       `json:"title"`
+	Intent         string       `json:"intent"`
+	Details        string       `json:"details,omitempty"`
+	Labels         []string     `json:"labels,omitempty"`
+	Started        string       `json:"started,omitempty"`
+	Takeover       *Takeover    `json:"takeover,omitempty"`
 	ImportedSlices *[]SliceSpec `json:"imported_slices,omitempty"`
 }
 

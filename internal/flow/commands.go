@@ -740,7 +740,6 @@ func (e *Engine) ProposePlanWithDecisions(ctx context.Context, actor, requestID,
 	})
 }
 
-// validateImportedSpecs checks slices read from a source item's child work items: either every slice names a distinct child or none does.
 func validateImportedSpecs(ref string, specs []SliceSpec) error {
 	seen := map[string]bool{}
 	for index, spec := range specs {

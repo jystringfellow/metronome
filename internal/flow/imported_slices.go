@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// holdTrackedChildren keeps a new item out while one of its imported child work items is a live item, so that work cannot run twice.
 func (d *decider) holdTrackedChildren(items []BacklogItem, known map[string]*Item) map[string]string {
 	held := map[string]string{}
 	for index, bi := range items {
@@ -26,7 +25,6 @@ func (d *decider) holdTrackedChildren(items []BacklogItem, known map[string]*Ite
 	return held
 }
 
-// importRefresh reports whether a Ready item's imported plan follows its source children; authored plans keep today's rule.
 func importRefresh(it *Item, bi BacklogItem) bool {
 	if it.Started != "" || slices.EqualFunc(it.PlannedSlices, bi.Slices, equalSliceSpec) {
 		return false
@@ -41,7 +39,6 @@ func sliceStarted(sl *Slice) bool {
 	return sl.LastRunID != "" || sl.Status != SliceQueued || sl.PR != nil || sl.Adopted != nil
 }
 
-// noteChildEdits reports source child edits for an item whose plan is in flight; they are never applied.
 func (d *decider) noteChildEdits(it *Item, bi BacklogItem) {
 	bound := map[string]*Slice{}
 	for _, id := range it.Slices {
