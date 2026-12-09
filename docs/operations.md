@@ -343,6 +343,60 @@ startup without changing the database. Keep that evidence with the release.
 Rollback requires stopping all writers and restoring the pre-upgrade backup, losing subsequent
 writes. Do not lower schema-version rows to attempt a downgrade.
 
+### Schema migrations
+
+Every PostgreSQL schema change gets a new schema version. A change is any table, column, index or
+constraint that an existing database lacks. Each version after v3 is one ordered, forward-only
+migration step. A writer started without `--standby` runs every pending step in one transaction under
+the schema gate, inside its writer lock, and prints one line per step it applies, for example
+`PostgreSQL schema migrated v3 -> v4: <step name> (minimum reader v3)`. A start with nothing pending,
+or a second start, changes nothing and prints nothing. If two writers race, one wins the writer lock
+and applies the steps once; the other refuses with the usual writer-lock error. There is no
+down-migration. Rollback means restoring a backup, unless the change was additive as described below.
+
+Each step records a **minimum reader version** in `metronome_schema.min_reader`. This is the oldest
+schema version a binary can support and still run against the migrated database:
+
+- An additive step keeps the previous minimum. Additive means a new table, a new nullable or
+  defaulted column, or a new index. A binary built for an older version that still meets the minimum
+  keeps starting, as a writer or with `--standby`, so you can roll back to it without a restore.
+- Any other step raises the minimum to its own version. An older binary then refuses to start with
+  `schema version N is newer than this metronome supports (M) and needs one that supports at least vK;
+  upgrade metronome`, or the matching `standby:` error, and changes nothing.
+
+A standby never migrates an existing schema. It refuses a schema with pending steps:
+`standby: incompatible schema version N; start a writer without --standby to migrate it to vM`.
+As with the v2 to v3 upgrade, back up, stop the old writers and start one new writer without
+`--standby` to migrate. Start standbys after that. A standby only creates the full current schema
+when the target schema is empty.
+
+**Binaries built before versioned migrations refuse any schema version above 3.** They do not read
+the minimum reader version. Once the first schema version above v3 ships, you cannot roll back to
+those binaries, even after an additive step. Rollback then needs a pre-upgrade backup restored with
+all writers stopped. Later binaries read the minimum, so additive steps stay rollback-safe between them.
+
+The store tests guard the rule (they live in `internal/store/postgres_migrations_test.go`).
+`internal/store/testdata/postgres` keeps a frozen DDL snapshot of every released schema shape: v1,
+v2, the session-only v3, v3, and one `vN.sql` for each later version. With
+`METRONOME_TEST_POSTGRES_URL` set, the tests build each snapshot and seed events. They then start a
+current writer against it and check that the events are intact, a second start changes nothing, and
+the resulting catalog matches a freshly created database and a standby-created one. A recorded digest
+of the fresh-schema DDL fails the suite, even without PostgreSQL, when the DDL changes without a new
+version. Digests of the frozen files fail it when a frozen shape is edited.
+
+To add a schema change:
+
+1. Append a step to `postgresMigrations` in `internal/store/postgres.go`. Give it the next version, a
+   short name and schema-qualified DDL. Keep the previous minimum reader for an additive change;
+   otherwise set it to the new version. Never edit or reorder a released step.
+2. Add the new shape to the standby checks in `internal/store/standby.go` (its expected columns and
+   tables).
+3. Add `internal/store/testdata/postgres/vN.sql` with the complete fresh schema at the new version.
+   Record its digest in `frozenPostgresShapes` and the new fresh-schema DDL digest in
+   `postgresSchemaDigests`. The failing tests print both values.
+4. Run the store tests against PostgreSQL. State the new version, its minimum reader and the
+   rollback consequence in the release notes.
+
 Set `METRONOME_DB` to the connection URL using your secret store, and start Metronome with:
 
 ```sh

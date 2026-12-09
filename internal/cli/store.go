@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"regexp"
@@ -69,6 +70,12 @@ func resolveDBWith(fs *flag.FlagSet, directFlag, direct, envFlag, env string, ge
 
 var openSQLite = store.OpenSQLite
 
+func reportMigrations(w io.Writer, applied []store.AppliedMigration) {
+	for _, step := range applied {
+		fmt.Fprintln(w, step)
+	}
+}
+
 func openEventStore(ctx context.Context, db string) (eventStore, string, error) {
 	if isPostgres(db) {
 		st, err := store.OpenPostgres(ctx, db)
@@ -112,6 +119,7 @@ func (a *app) migrateStore(ctx context.Context, args []string) error {
 		return err
 	}
 	defer dst.Close()
+	reportMigrations(a.out, dst.AppliedMigrations())
 	result, err := store.CopySQLite(ctx, *from, dst)
 	if err != nil {
 		return err
