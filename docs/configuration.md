@@ -1035,6 +1035,9 @@ persistent publisher state file and a `publish --slice-lifecycle` feed. Choose e
 Creation must strictly follow cutover; older slices retain parent routing. `--max-children-per-item`
 defaults to 10, must be positive and counts across pages using `METRONOME_PUBLISH_ROUND`.
 `--board-url` (fallback `METRONOME_BOARD_URL`) optionally supplies a safe HTTP(S) board Hyperlink.
+`--create-retry-limit` (5), `--update-retry-limit` (10), `--retire-retry-limit` (5), `--lookup-retry-limit`
+(10) and `--create-min-age` (`24h`) set when failed child work gives up; see
+[slice children](intake.md#opt-in-slice-children). Stored sources do not pass them, so they use the defaults.
 State overrides use the existing per-type `--map`; explicit empty maps suppress child State writes,
 while absent `merged` falls back to `done`. PR links belong to the child; parent ownership effects stay
 on the parent. A stored source sets these flags itself through its `slice_type` parameter

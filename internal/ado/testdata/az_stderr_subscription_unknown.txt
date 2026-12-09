@@ -1,0 +1,1 @@
+ERROR: The subscription of '00000000-0000-0000-0000-000000000001' doesn't exist in cloud 'AzureCloud'.

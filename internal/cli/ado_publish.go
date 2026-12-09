@@ -22,6 +22,12 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 	takeAssigned := fs.String("take-assigned", "", "")
 	sliceType := fs.String("slice-type", "", "")
 	maxChildren := fs.Int("max-children-per-item", 10, "")
+	retry := ado.DefaultRetryPolicy
+	fs.IntVar(&retry.Create, "create-retry-limit", retry.Create, "")
+	fs.IntVar(&retry.Update, "update-retry-limit", retry.Update, "")
+	fs.IntVar(&retry.Retire, "retire-retry-limit", retry.Retire, "")
+	fs.IntVar(&retry.Lookup, "lookup-retry-limit", retry.Lookup, "")
+	fs.DurationVar(&retry.CreateMinAge, "create-min-age", retry.CreateMinAge, "")
 	board := fs.String("board-url", os.Getenv("METRONOME_BOARD_URL"), "")
 	since := fs.Int64("slice-since", 0, "")
 	server := fs.Bool("server-cutover", false, "")
@@ -73,10 +79,13 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 	}
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	retrySet := visited["create-retry-limit"] || visited["update-retry-limit"] || visited["retire-retry-limit"] || visited["lookup-retry-limit"] || visited["create-min-age"]
 	if *sliceType == "" {
-		if visited["slice-since"] || visited["server-cutover"] || visited["max-children-per-item"] {
-			return usagef("cutover and cap flags require --slice-type")
+		if visited["slice-since"] || visited["server-cutover"] || visited["max-children-per-item"] || retrySet {
+			return usagef("cutover, cap and retry flags require --slice-type")
 		}
+	} else if !retry.Valid() {
+		return usagef("retry limits must be positive and --create-min-age must not be negative")
 	} else if !ado.ValidSliceType(*sliceType) || *maxChildren <= 0 || *since < 0 || *server == visited["slice-since"] || (visited["server-cutover"] && visited["slice-since"]) {
 		return usagef("--slice-type requires a valid type, positive --max-children-per-item and exactly one of --server-cutover and --slice-since")
 	}
@@ -128,5 +137,5 @@ func (a *app) adoPublish(ctx context.Context, args []string) error {
 		mapping = map[string]string{}
 	}
 	maps.Copy(mapping, overrides)
-	return a.adoPublisher.Publish(ctx, ado.PublishOptions{Org: orgURL, Project: projectName, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping, TypeMapping: byType, TakeAssigned: taken, SliceType: *sliceType, MaxChildrenPerItem: *maxChildren, BoardURL: *board, SliceSince: *since, SliceSinceSet: visited["slice-since"], ServerCutover: *server, AdoptedAway: departed, RoundID: os.Getenv("METRONOME_PUBLISH_ROUND"), Config: config, ConfigSet: configSet}, a.stdin, a.out, a.errOut)
+	return a.adoPublisher.Publish(ctx, ado.PublishOptions{Org: orgURL, Project: projectName, Instance: *instance, Assignee: strings.TrimSpace(*assignee), StateFile: os.Getenv("METRONOME_PUBLISHER_STATE"), Mapping: mapping, TypeMapping: byType, TakeAssigned: taken, SliceType: *sliceType, MaxChildrenPerItem: *maxChildren, BoardURL: *board, SliceSince: *since, SliceSinceSet: visited["slice-since"], ServerCutover: *server, AdoptedAway: departed, RoundID: os.Getenv("METRONOME_PUBLISH_ROUND"), Config: config, ConfigSet: configSet, Retry: &retry}, a.stdin, a.out, a.errOut)
 }

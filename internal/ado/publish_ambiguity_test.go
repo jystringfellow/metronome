@@ -37,7 +37,7 @@ func TestMirrorUncertainRetirementExhaustsReconciliation(t *testing.T) {
 				t.Fatal(s, m.posts)
 			}
 			m.uncertain = false
-			for round := 1; round <= mirrorRetryLimit; round++ {
+			for round := 1; round <= DefaultRetryPolicy.Create; round++ {
 				if mode == "lookup failure" {
 					failLookup = true
 				}
@@ -47,7 +47,7 @@ func TestMirrorUncertainRetirementExhaustsReconciliation(t *testing.T) {
 				}
 				event := mirrorRecord(int64(round+1), 1, "slice_superseded")
 				s = publish(fmt.Sprint(round), event)
-				if round < mirrorRetryLimit {
+				if round < DefaultRetryPolicy.Create {
 					w := s.Pending[workFor(r).key()]
 					if !w.Retire || !w.LookupOnly || !w.Attempted || w.Failures != round {
 						t.Fatal(round, s)
@@ -89,7 +89,7 @@ func TestMirrorUncertainFencesSaturateWithoutLosingCreates(t *testing.T) {
 	if m.posts != mirrorOperationCap || len(s.Ambiguous) != mirrorOperationCap {
 		t.Fatal(m.posts, len(s.Ambiguous))
 	}
-	for i := 0; i < mirrorRetryLimit-1; i++ {
+	for i := 0; i < DefaultRetryPolicy.Create-1; i++ {
 		if _, _, err := publishRound(t, az, o, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -131,7 +131,7 @@ func TestMirrorTerminalCleanupStopsUncertainReconciliation(t *testing.T) {
 					t.Fatal(s)
 				}
 				calls := m.calls
-				for i := 0; i <= mirrorRetryLimit; i++ {
+				for i := 0; i <= DefaultRetryPolicy.Create; i++ {
 					runMirror(t, m, o)
 				}
 				runMirror(t, m, o, r, done)
@@ -201,7 +201,7 @@ func TestMirrorReconciledRetirementStartsFreshRetryWindow(t *testing.T) {
 			m.hidden, rejectRetirement = false, true
 			s = publish()
 			w = s.Pending[oldKey]
-			if w.ID != 101 || !w.Retire || w.Failures != 0 || !s.MetronomeHealth.HasPending || !hasMirrorIssue(s, oldKey, "retire_failed") || hasMirrorIssue(s, oldKey, "retry_exhausted") || retirementAttempts != 1 {
+			if w.ID != 101 || !w.Retire || w.Failures != 1 || !s.MetronomeHealth.HasPending || !hasMirrorIssue(s, oldKey, "retire_failed") || hasMirrorIssue(s, oldKey, "retry_exhausted") || retirementAttempts != 1 {
 				t.Fatal("reconciled retirement inherited lookup failures", w, s, retirementAttempts)
 			}
 			rejectRetirement = false
@@ -239,7 +239,7 @@ func TestMirrorRetirementLookupPreservesRoundAllowance(t *testing.T) {
 	m.uncertain = false
 	key := workFor(r).key()
 	seq := int64(1)
-	for round := 1; round <= mirrorRetryLimit; round++ {
+	for round := 1; round <= DefaultRetryPolicy.Create; round++ {
 		o.RoundID = fmt.Sprint(round)
 		before := lookups
 		for page := 0; page < 3; page++ {
@@ -249,10 +249,10 @@ func TestMirrorRetirementLookupPreservesRoundAllowance(t *testing.T) {
 			if !s.completed(event) || lookups != before+1 {
 				t.Fatal("repeated lookup in round", round, page, lookups, before, s)
 			}
-			if round < mirrorRetryLimit && s.Pending[key].Failures != round {
+			if round < DefaultRetryPolicy.Create && s.Pending[key].Failures != round {
 				t.Fatal(round, s)
 			}
-			if round == mirrorRetryLimit && (len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, key, "retry_exhausted")) {
+			if round == DefaultRetryPolicy.Create && (len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, key, "retry_exhausted")) {
 				t.Fatal(s)
 			}
 		}

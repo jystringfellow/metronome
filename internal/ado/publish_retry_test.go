@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -127,10 +128,13 @@ func TestMirrorDefiniteRejectionsNeverQueue(t *testing.T) {
 	}
 }
 
-func TestMirrorOnlyUncertainFailuresExhaust(t *testing.T) {
-	for _, mode := range []string{"opaque create", "absent marker", "preflight", "lookup", "read", "update", "retire", "done", "dropped"} {
+func TestMirrorPerTypeRetryLimits(t *testing.T) {
+	policy := RetryPolicy{Create: 3, Update: 4, Retire: 5, Lookup: 6}
+	exhaustAt := map[string]int{"opaque create": 4, "absent marker": 4, "preflight": 3, "create lookup": 3, "lookup": 6, "read": 4, "update": 4, "retire": 5}
+	for _, mode := range []string{"opaque create", "absent marker", "preflight", "create lookup", "lookup", "read", "update", "retire", "done", "dropped"} {
 		t.Run(mode, func(t *testing.T) {
 			m, o := newMirrorServer(t), mirrorOptions(t)
+			o.Retry = &policy
 			o.TypeMapping["Task"]["done"] = "Done"
 			r := mirrorRecord(1, 1, "slice_created")
 			bound := slices.Contains([]string{"read", "update", "retire", "done", "dropped"}, mode)
@@ -138,7 +142,7 @@ func TestMirrorOnlyUncertainFailuresExhaust(t *testing.T) {
 				runMirror(t, m, o, r)
 			}
 			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
-				if mode == "lookup" && slices.Contains(args, "wiql") {
+				if (mode == "lookup" || mode == "create lookup") && slices.Contains(args, "wiql") {
 					return nil, errors.New("VS123456 opaque lookup rejection")
 				}
 				if mode == "preflight" && slices.Contains(args, "workitemtypes") {
@@ -166,6 +170,9 @@ func TestMirrorOnlyUncertainFailuresExhaust(t *testing.T) {
 				m.hidden = true
 			}
 			event := r
+			if mode == "lookup" {
+				event = mirrorRecord(1, 1, "claimed")
+			}
 			if bound {
 				event = mirrorRecord(2, 1, "slice_updated")
 				event.SliceTitle = "Changed"
@@ -176,6 +183,7 @@ func TestMirrorOnlyUncertainFailuresExhaust(t *testing.T) {
 			if mode == "done" || mode == "dropped" {
 				event = flow.Transition{Seq: 2, ItemID: r.ItemID, Ref: r.Ref, Transition: mode}
 			}
+			key := workFor(r).key()
 			var allNotes string
 			for round := 1; round <= 8; round++ {
 				input := ""
@@ -196,35 +204,90 @@ func TestMirrorOnlyUncertainFailuresExhaust(t *testing.T) {
 					}
 					continue
 				}
-				if round < mirrorRetryLimit && len(s.Pending)+len(s.Ambiguous) != 1 {
-					t.Fatal(round, s)
+				exhausted := hasMirrorIssue(s, key, "retry_exhausted")
+				if round < exhaustAt[mode] && (len(s.Pending)+len(s.Ambiguous) != 1 || exhausted) {
+					t.Fatal("gave up before its limit", round, s)
 				}
-				uncertain := mode == "opaque create" || mode == "absent marker"
-				if uncertain && round < mirrorRetryLimit+1 {
-					w := s.Ambiguous[workFor(r).key()]
-					if !w.LookupOnly || !w.Attempted || !s.MetronomeHealth.HasPending || !hasMirrorIssue(s, w.key(), "create_ambiguous") {
-						t.Fatal(round, s)
-					}
+				if round >= exhaustAt[mode] && (len(s.Pending)+len(s.Ambiguous) != 0 || !exhausted || s.MetronomeHealth.HasPending) {
+					t.Fatal("did not give up at its limit; an uncertain POST gives up one round later because the POST charges no lookup failure", round, s)
 				}
-				limit := mirrorRetryLimit
-				if uncertain {
-					limit++
-				}
-				if uncertain && round >= limit && (len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, workFor(r).key(), "retry_exhausted") || s.MetronomeHealth.HasPending) {
-					t.Fatal(round, s)
-				}
-			}
-			code := map[string]string{"opaque create": "retry_exhausted", "absent marker": "retry_exhausted", "preflight": "preflight_failed", "lookup": "lookup_failed", "read": "child_update_failed", "update": "child_update_failed", "retire": "retire_failed"}[mode]
-			if mode != "opaque create" && mode != "absent marker" && mode != "done" && mode != "dropped" {
-				if len(mirrorState(t, o).Pending) != 1 {
-					t.Fatal("ordinary work lost")
+				if exhausted && (mode == "read" || mode == "update") && s.Slices[key].ID != 101 {
+					t.Fatal("exhausted update dropped its binding", s.Slices)
 				}
 			}
 			if mode == "done" || mode == "dropped" {
-				code = "completion_unresolved"
+				if !strings.Contains(allNotes, "completion_unresolved") {
+					t.Fatal(allNotes)
+				}
+				return
 			}
-			if m.posts > 1 || !strings.Contains(allNotes, code) || strings.Contains(allNotes, "queue_full") {
+			marker, _ := workFor(r).markers(o.Instance)
+			if m.posts > 1 || !strings.Contains(allNotes, "retry_exhausted") || !strings.Contains(allNotes, marker) || strings.Contains(allNotes, "queue_full") {
 				t.Fatal(m.posts, allNotes)
+			}
+			for _, issue := range mirrorState(t, o).MetronomeHealth.Issues {
+				if issue.Code == "retry_exhausted" && !strings.Contains(issue.Summary, marker) {
+					t.Fatal("give-up issue does not name the marker", issue)
+				}
+			}
+		})
+	}
+}
+
+func TestMirrorCreateAgeFloor(t *testing.T) {
+	for _, mode := range []string{"uncertain POST", "never posted", "retire fence"} {
+		t.Run(mode, func(t *testing.T) {
+			m, o := newMirrorServer(t), mirrorOptions(t)
+			now := time.Unix(1_800_000_000, 0)
+			o.Now = func() time.Time { return now }
+			o.Retry = &RetryPolicy{Create: 2, Update: 2, Retire: 2, Lookup: 2, CreateMinAge: 24 * time.Hour}
+			r := mirrorRecord(1, 1, "slice_created")
+			az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				if mode == "never posted" && slices.Contains(args, "workitemtypes") {
+					return nil, errors.New("metadata unavailable")
+				}
+				return m.run(ctx, args...)
+			}}
+			if mode != "never posted" {
+				m.uncertain, m.hidden = true, true
+			}
+			key := workFor(r).key()
+			round := 0
+			publish := func(records ...flow.Transition) publishState {
+				t.Helper()
+				round++
+				o.RoundID = fmt.Sprint(round)
+				if _, notes, err := publishRound(t, az, o, mirrorInput(records...)); err != nil {
+					t.Fatal(err, notes)
+				}
+				return mirrorState(t, o)
+			}
+			publish(r)
+			m.uncertain = false
+			if mode == "retire fence" {
+				publish(mirrorRecord(2, 1, "slice_superseded"))
+			}
+			for i := 0; i < 6; i++ {
+				now = now.Add(time.Hour)
+				s := publish()
+				w, ok := s.Pending[key]
+				if !ok {
+					w, ok = s.Ambiguous[key]
+				}
+				if !ok || hasMirrorIssue(s, key, "retry_exhausted") {
+					t.Fatal("create abandoned before the age floor", i, s)
+				}
+				if w.Failures != 2 && i > 1 {
+					t.Fatal("limit was not reached", w)
+				}
+			}
+			now = now.Add(24 * time.Hour)
+			s := publish()
+			if len(s.Pending)+len(s.Ambiguous) != 0 || !hasMirrorIssue(s, key, "retry_exhausted") {
+				t.Fatal("create outlived both the limit and the age floor", s)
+			}
+			if m.posts > 1 {
+				t.Fatal("give-up authorized another POST", m.posts)
 			}
 		})
 	}
@@ -244,20 +307,20 @@ func TestMirrorFailureCountsOncePerRound(t *testing.T) {
 			a.SliceTitle = "A"
 			b.SliceTitle = "B"
 			s := runMirror(t, m, o, a, b)
-			if s.Pending[workFor(r).key()].Failures != 0 {
+			if s.Pending[workFor(r).key()].Failures != 1 {
 				t.Fatal(s.Pending)
 			}
 			if named {
 				for i := 0; i < 8; i++ {
 					s = runMirror(t, m, o)
 				}
-				if s.Pending[workFor(r).key()].Failures != 0 {
+				if s.Pending[workFor(r).key()].Failures != 1 {
 					t.Fatal(s.Pending)
 				}
 				o.RoundID = "two"
 			}
 			s = runMirror(t, m, o)
-			if s.Pending[workFor(r).key()].Failures != 0 {
+			if s.Pending[workFor(r).key()].Failures != 2 {
 				t.Fatal(s.Pending)
 			}
 			m.failChildPatch = false
@@ -443,7 +506,7 @@ func TestMirrorExhaustedIssuesCannotFillQueue(t *testing.T) {
 				n := batch*20 + i
 				records = append(records, mirrorRecord(int64(n), n, "slice_created"))
 			}
-			for round := 0; round <= mirrorRetryLimit; round++ {
+			for round := 0; round <= DefaultRetryPolicy.Create; round++ {
 				input := ""
 				if round == 0 {
 					input = mirrorInput(records...)
@@ -524,7 +587,7 @@ func TestMirrorRecoveryThenFailureInSameInvocation(t *testing.T) {
 	}
 	s := mirrorState(t, o)
 	w := s.Pending[workFor(r).key()]
-	if patches != 3 || w.Failures != 0 || w.Title != "4" {
+	if patches != 3 || w.Failures != 1 || w.Title != "4" {
 		t.Fatal(patches, w)
 	}
 	s = runMirror(t, m, o)
@@ -573,6 +636,7 @@ func TestMirrorCompletionReconcilesLookupRetirementBeforeTransientHold(t *testin
 
 func TestMirrorSuccessfulCreateResetsFailureAllowance(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
+	o.Retry = nil
 	unavailable := true
 	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 		if unavailable && slices.Contains(args, "workitemtypes") {
@@ -592,8 +656,8 @@ func TestMirrorSuccessfulCreateResetsFailureAllowance(t *testing.T) {
 		}
 	}
 	s := mirrorState(t, o)
-	if s.Pending[workFor(r).key()].Failures != 0 {
-		t.Fatal(s.Pending)
+	if s.Pending[workFor(r).key()].Failures != 4 {
+		t.Fatal("the first round's claimed record changes the payload and must restart the failure count", s.Pending)
 	}
 	unavailable = false
 	m.failChildPatch = true
@@ -603,7 +667,7 @@ func TestMirrorSuccessfulCreateResetsFailureAllowance(t *testing.T) {
 	}
 	s = mirrorState(t, o)
 	w := s.Pending[workFor(r).key()]
-	if len(s.Slices) != 1 || w.ID == 0 || w.Failures != 0 || w.Attempted || w.LookupOnly || hasMirrorIssue(s, w.key(), "retry_exhausted") {
+	if len(s.Slices) != 1 || w.ID == 0 || w.Failures != 1 || w.Attempted || w.LookupOnly || hasMirrorIssue(s, w.key(), "retry_exhausted") {
 		t.Fatal("new child inherited create-stage failures", s)
 	}
 	m.failChildPatch = false

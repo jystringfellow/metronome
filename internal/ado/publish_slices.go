@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
@@ -81,6 +82,9 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	}
 	if o.MaxChildrenPerItem == 0 {
 		o.MaxChildrenPerItem = 10
+	}
+	if !o.retry().Valid() {
+		return fmt.Errorf("retry limits must be positive and the create minimum age must not be negative")
 	}
 	if err := ValidateBoardURL(o.BoardURL); err != nil {
 		return err
@@ -164,6 +168,18 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 		}
 	}
 	p := &slicePublisher{az: az, ctx: ctx, o: o, state: state, durable: clonePublishState(state), types: workItemTypes{}, out: out, notes: notes, counts: map[string]int{}, failed: map[string]bool{}, rejectedLinks: map[string]bool{}, unlinkPaused: map[planScope]bool{}}
+	run := az.Run
+	if run == nil {
+		run = runAZ
+	}
+	p.az.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+		data, err := run(ctx, args...)
+		if err == nil {
+			p.state.clearPreHTTPIssues()
+		}
+		return data, err
+	}
+	az = p.az
 	if err := p.commit(); err != nil {
 		return err
 	}
@@ -273,7 +289,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 	}
 	parents, err := az.WorkItems(ctx, o.Org, o.Project, ids)
 	if err != nil {
-		return err
+		return p.parentFailure(err)
 	}
 	byID := map[int]WorkItem{}
 	for _, item := range parents {
@@ -380,7 +396,7 @@ func (az AZ) publishSlices(ctx context.Context, o PublishOptions, state publishS
 				updated, entry, err := az.publishRecord(ctx, o, p.types, item, p.state.Items[r.Ref], parentRecord, out, notes)
 				if err != nil {
 					p.state = p.durable
-					return err
+					return p.parentFailure(err)
 				}
 				byID[item.ID] = updated
 				if releasing(r.Transition) {
@@ -668,6 +684,11 @@ func (p *slicePublisher) apply(w sliceWork) error {
 		return nil
 	}
 	if code := p.createPreflight(); code != "" {
+		if preHTTPCode(code) {
+			p.holdRound()
+			p.state.preHTTPIssue(code, p.notes)
+			return p.deferWork(w)
+		}
 		if code == "create_auth_required" || code == "create_forbidden" || code == "create_rate_limited" {
 			p.holdRound()
 			p.state.issue(w, code, p.notes)
@@ -683,6 +704,7 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	delete(candidate.Pending, key)
 	reserved := p.resetFailures(w)
 	reserved.Attempted, reserved.LookupOnly = true, true
+	reserved.Since = p.o.now().Unix()
 	candidate.Ambiguous[key] = reserved
 	candidate.issue(w, "create_ambiguous", nil)
 	if p.o.RoundID != "" {
@@ -735,6 +757,14 @@ func (p *slicePublisher) apply(w sliceWork) error {
 	}
 	if err != nil {
 		var exit *azExitError
+		if errors.As(err, &exit) && (exit.Kind == azLoginRequired || exit.Kind == azUnavailable) {
+			delete(p.state.Ambiguous, key)
+			p.state.clearReservation(w)
+			w.Attempted = true
+			p.holdRound()
+			p.state.preHTTPIssue(exit.Kind, p.notes)
+			return p.deferWork(w)
+		}
 		if errors.As(err, &exit) && exit.StatusCode >= 400 && exit.StatusCode < 500 && exit.StatusCode != 408 {
 			delete(p.state.Ambiguous, key)
 
@@ -759,6 +789,10 @@ func (p *slicePublisher) apply(w sliceWork) error {
 			return p.deferWork(w)
 		}
 		p.state.issue(reserved, "create_ambiguous", p.notes)
+		if errors.As(err, &exit) && exit.Kind == azNetwork {
+			p.holdRound()
+			p.state.preHTTPIssue(azNetwork, p.notes)
+		}
 		return p.deferWork(reserved)
 	}
 	w.ID = child.ID
@@ -1056,7 +1090,7 @@ func hasMirrorIssue(s publishState, key, code string) bool {
 func (p *slicePublisher) terminal(w sliceWork, code string) {
 	delete(p.state.Pending, w.key())
 	delete(p.state.Ambiguous, w.key())
-	if code == "child_update_failed" && w.ID > 0 && !w.Finalize && !w.Retire {
+	if (code == "child_update_failed" || code == "retry_exhausted") && w.ID > 0 && !w.Finalize && !w.Retire {
 		p.state.bind(w)
 	} else {
 		delete(p.state.Slices, w.key())
@@ -1210,16 +1244,16 @@ func (p *slicePublisher) finishItem(r flow.Transition) error {
 }
 
 func (p *slicePublisher) withFailure(w sliceWork) sliceWork {
-	if !uncertainCreate(w) {
-		return resetRetry(w)
-	}
 	round := ""
 	if p.o.RoundID != "" {
 		round = issueDigest(p.o.RoundID)
 	}
 	if w.Failures == 0 || (!p.failed[w.key()] && (round == "" || w.FailedRound != round)) {
-		w.Failures = min(w.Failures+1, mirrorRetryLimit)
+		w.Failures = min(w.Failures+1, p.retryLimit(w))
 		w.FailedRound = round
+	}
+	if w.Since == 0 && ageFloored(w) {
+		w.Since = p.o.now().Unix()
 	}
 	return w
 }
@@ -1236,14 +1270,23 @@ func (p *slicePublisher) failedWork(w sliceWork, code string) error {
 	}
 	p.failed[w.key()] = true
 	if p.exhausted(w) {
+		marker, _ := w.markers(p.o.Instance)
+		reason := "retry_exhausted (" + code + ") " + marker
+		if w.Finalize {
+			delete(p.state.Pending, w.key())
+			delete(p.state.Ambiguous, w.key())
+			delete(p.state.Slices, w.key())
+			p.state.unresolved(w, reason, p.notes)
+			return p.commit()
+		}
 		p.terminal(w, "retry_exhausted")
 		for i := range p.state.MetronomeHealth.Issues {
 			issue := &p.state.MetronomeHealth.Issues[i]
 			if issue.Key == w.key() && issue.Code == "retry_exhausted" {
-				issue.Summary = "slice " + w.SliceID + ": retry_exhausted (" + code + ")"
+				issue.Summary = "slice " + w.SliceID + ": " + reason
 			}
 		}
-		fmt.Fprintf(p.notes, "%s: slice %s: retry_exhausted (%s)\n", w.Ref, w.SliceID, code)
+		fmt.Fprintf(p.notes, "%s: slice %s: %s\n", w.Ref, w.SliceID, reason)
 		return p.commit()
 	}
 	p.state.issue(w, code, p.notes)
@@ -1251,7 +1294,7 @@ func (p *slicePublisher) failedWork(w sliceWork, code string) error {
 }
 
 func resetRetry(w sliceWork) sliceWork {
-	w.Failures, w.FailedRound = 0, ""
+	w.Failures, w.FailedRound, w.Since = 0, "", 0
 	return w
 }
 func (p *slicePublisher) resetFailures(w sliceWork) sliceWork {
@@ -1265,20 +1308,61 @@ func samePayload(a, b sliceWork) bool {
 	return a.Title == b.Title && a.State == b.State && slices.Equal(a.Links, b.Links) && a.Retire == b.Retire && a.Finalize == b.Finalize &&
 		slices.Equal(a.After, b.After) && a.SyncLinks == b.SyncLinks
 }
-func (p *slicePublisher) exhausted(w sliceWork) bool {
-	return uncertainCreate(w) && w.Failures >= mirrorRetryLimit
+func retryType(w sliceWork) string {
+	switch {
+	case w.Retire:
+		return "retire"
+	case w.ID > 0:
+		return "update"
+	case w.LookupOnly && !w.Attempted:
+		return "lookup"
+	}
+	return "create"
 }
+
+func (p *slicePublisher) retryLimit(w sliceWork) int {
+	policy := p.o.retry()
+	return map[string]int{"create": policy.Create, "update": policy.Update, "retire": policy.Retire, "lookup": policy.Lookup}[retryType(w)]
+}
+
+func (p *slicePublisher) exhausted(w sliceWork) bool {
+	if w.Failures < p.retryLimit(w) {
+		return false
+	}
+	if ageFloored(w) {
+		return p.o.now().Sub(time.Unix(w.Since, 0)) >= p.o.retry().CreateMinAge
+	}
+	return true
+}
+
+func ageFloored(w sliceWork) bool { return retryType(w) == "create" || uncertainCreate(w) }
 func (p *slicePublisher) holdRound() {
 	p.hold = true
 	p.state.Round.Hold, p.state.Round.RateLimited = true, true
 }
 func (p *slicePublisher) roundHold(w sliceWork, err error) bool {
-	if code := roundHoldCode(err); code != "" {
-		p.holdRound()
-		p.state.issue(w, code, p.notes)
-		return true
+	code := roundHoldCode(err)
+	if code == "" {
+		return false
 	}
-	return false
+	p.holdRound()
+	if preHTTPCode(code) {
+		p.state.preHTTPIssue(code, p.notes)
+	} else {
+		p.state.issue(w, code, p.notes)
+	}
+	return true
+}
+
+func (p *slicePublisher) parentFailure(err error) error {
+	if code := roundHoldCode(err); preHTTPCode(code) {
+		p.state.initMirror(p.o)
+		p.state.preHTTPIssue(code, p.notes)
+		if e := p.commit(); e != nil {
+			return e
+		}
+	}
+	return err
 }
 
 func (p *slicePublisher) invalidState(w sliceWork, item WorkItem, target string, stateOnly bool) bool {

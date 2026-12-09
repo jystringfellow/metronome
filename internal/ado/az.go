@@ -71,7 +71,11 @@ func runAZ(ctx context.Context, args ...string) ([]byte, error) {
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && ctx.Err() == nil {
-			return nil, newAZExit(exit.ExitCode(), classifyAZStatus(stderr.data))
+			status, kind := classifyAZFailure(stderr.data)
+			return nil, newAZFailure(exit.ExitCode(), status, kind)
+		}
+		if errors.Is(err, exec.ErrNotFound) && ctx.Err() == nil {
+			return nil, newAZFailure(-1, 0, azUnavailable)
 		}
 		return nil, errors.New("az failed to start or was canceled")
 	}
@@ -132,10 +136,33 @@ func classifyAZStatus(data []byte) int {
 	return status
 }
 
+const (
+	azLoginRequired = "az_login_required"
+	azNetwork       = "az_network"
+	azUnavailable   = "az_unavailable"
+)
+
+var azLoginFailure = regexp.MustCompile(`(?i)you need to run the login command|please run '?az login|\bTF400813:|subscription of '[^']*' doesn't exist`)
+var azNetworkFailure = regexp.MustCompile(`(?i)NameResolutionError|Failed to establish a new connection|Network is unreachable|Connection refused|Connection aborted|Connection reset by peer|Max retries exceeded with url`)
+
+func classifyAZFailure(data []byte) (int, string) {
+	if status := classifyAZStatus(data); status != 0 {
+		return status, ""
+	}
+	if azLoginFailure.Match(data) {
+		return 0, azLoginRequired
+	}
+	if azNetworkFailure.Match(data) {
+		return 0, azNetwork
+	}
+	return 0, ""
+}
+
 type azExitError struct {
 	message    string
 	ExitCode   int
 	StatusCode int
+	Kind       string
 }
 
 func newAZExit(exitCode, statusCode int) *azExitError {
@@ -144,6 +171,17 @@ func newAZExit(exitCode, statusCode int) *azExitError {
 		message += fmt.Sprintf(" (HTTP %d)", statusCode)
 	}
 	return &azExitError{message: message, ExitCode: exitCode, StatusCode: statusCode}
+}
+
+func newAZFailure(exitCode, statusCode int, kind string) *azExitError {
+	if statusCode != 0 || kind == "" {
+		return newAZExit(exitCode, statusCode)
+	}
+	message := fmt.Sprintf("exit status %d (%s)", exitCode, kind)
+	if kind == azUnavailable {
+		message = "az not found (" + kind + ")"
+	}
+	return &azExitError{message: message, ExitCode: exitCode, Kind: kind}
 }
 
 func (err *azExitError) Error() string { return err.message }
@@ -186,9 +224,12 @@ func (az AZ) invoke(ctx context.Context, org, project, resource string, route, q
 		var classified *azExitError
 		var exit *exec.ExitError
 		if errors.As(err, &classified) {
-			classified = newAZExit(classified.ExitCode, classified.StatusCode)
+			classified = newAZFailure(classified.ExitCode, classified.StatusCode, classified.Kind)
 		} else if errors.As(err, &exit) {
-			classified = newAZExit(exit.ExitCode(), classifyAZStatus(exit.Stderr[:min(len(exit.Stderr), maxAZStderr)]))
+			status, kind := classifyAZFailure(exit.Stderr[:min(len(exit.Stderr), maxAZStderr)])
+			classified = newAZFailure(exit.ExitCode(), status, kind)
+		} else if errors.Is(err, exec.ErrNotFound) {
+			classified = newAZFailure(-1, 0, azUnavailable)
 		}
 		if classified != nil {
 			status = classified.Error()
