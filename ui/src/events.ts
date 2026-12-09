@@ -1,5 +1,5 @@
-import type { Board, CriteriaChange, Gate, Subject } from './api';
-import { lookupBoard, planGateText, stages, subjectItem, type Lookup } from './derive';
+import type { Board, CriteriaChange, Gate, SkillPin, Subject } from './api';
+import { lookupBoard, planGateText, skillRef, stages, subjectItem, type Lookup } from './derive';
 
 type EventData = Partial<CriteriaChange> & {
   actor?: string; collaborators?: string[]; dropped_items?: string[]; handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
@@ -13,6 +13,7 @@ type EventData = Partial<CriteriaChange> & {
   subject?: Subject; flags?: string[]; groups?: string[]; slices?: unknown[]; slice_ids?: string[];
   gate?: Gate; limits?: Record<string, number>; success?: boolean; number?: number;
   tier?: number; confirmed_tier?: number; dropped_slices?: string[];
+  name?: string; pin?: SkillPin; skill_pin?: SkillPin; old_commit?: string; new_commit?: string;
 };
 export type BoardEvent = { id: string; seq: number; at: string; actor?: string; type: string; data?: EventData };
 export type EventState = {
@@ -144,6 +145,10 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
       const reason = reasons[data.reason as keyof typeof reasons];
       if (reason) text = `${run} ${reason}`;
     } break;
+    case 'skill_registered': if (data.name && data.pin?.commit) text = `${actor} registered skill ${data.name} at ${skillRef(data.pin)}`; break;
+    case 'skill_updated': if (data.name && data.pin?.commit) text = `${actor} updated skill ${data.name}${data.old_commit ? ` from ${data.old_commit.slice(0, 12)}` : ''} to ${skillRef(data.pin)}`; break;
+    case 'skill_removed': if (data.name) text = `${actor} removed skill ${data.name}${data.pin?.commit ? ` (was ${skillRef(data.pin)})` : ''}`; break;
+    case 'skill_fetch_failed': if (data.skill_pin?.commit) text = `Skill ${data.skill_pin.name} at ${skillRef(data.skill_pin)} could not be delivered${data.reason ? `: ${data.reason}` : ''}`; break;
     case 'publisher_advanced': if (ws && data.publisher) text = `${actor} advanced publisher ${data.publisher} in ${ws}`; break;
   }
   if (text && ['item_done', 'release_done'].includes(event.type) && data.dropped_slices?.length) text += `; dropped slices: ${data.dropped_slices.join(', ')}`;

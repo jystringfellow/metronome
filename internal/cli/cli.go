@@ -138,6 +138,12 @@ Workstreams:
   dispatcher set accepts --json for the outcome and affected/pending run IDs.
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
   dispatcher pause|resume|status WORKSTREAM NAME [--json]
+  skill list [--json]           print the server's registered skills
+  skill add NAME OWNER/REPO//PATH@REF --config FILE [--scripts none|sandboxed] [--print]
+        operator-only; the server resolves REF to a full commit, fetches and stores the tree, then the
+        pinned entry is written to FILE (or printed with --print). A catalog NAME runs skill_resolver.
+  skill update NAME [@REF] --config FILE [--scripts none|sandboxed] [--print]  print the diff, then re-pin (REF defaults to HEAD)
+  skill verify [--json]         re-verify every stored blob and every referenced pin; exits 1 on tampered or missing blobs
 
 Backlog and plan:
   backlog sync [--workstream NAME] FILE  add ranked items (default workstream if omitted)
@@ -563,6 +569,8 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.workstream(ctx, args)
 	case "source", "dispatcher":
 		return a.manageLoop(ctx, cmd, args)
+	case "skill":
+		return a.skillCommand(ctx, args)
 	case "plan":
 		return a.plan(ctx, args)
 	case "release":
@@ -858,6 +866,7 @@ func (a *app) serve(parent context.Context) (result error) {
 		if err != nil {
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
+		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv})
 	} else if len(cfg.Skills) > 0 {
 		return fmt.Errorf("skills: store does not support skills")
 	}

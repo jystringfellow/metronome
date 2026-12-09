@@ -27,6 +27,39 @@ type SkillEntry struct {
 	Scripts string `json:"scripts,omitempty"`
 }
 
+// SkillResolver maps a catalog name, passed in METRONOME_SKILL_QUERY, to one owner/repo//path@ref line.
+type SkillResolver struct {
+	Command []string `json:"command"`
+}
+
+// ParseSkillRef splits owner/repo//path@ref. ok is false when s is not shaped like a repository reference.
+func ParseSkillRef(s string) (repo, path, ref string, ok bool, err error) {
+	repo, rest, found := strings.Cut(s, "//")
+	if !found {
+		return "", "", "", false, nil
+	}
+	at := strings.LastIndex(rest, "@")
+	if at < 0 {
+		return "", "", "", true, fmt.Errorf("skill reference must be owner/repo//path@ref")
+	}
+	path, ref = rest[:at], rest[at+1:]
+	if !github.ValidRepo(repo) {
+		return "", "", "", true, fmt.Errorf("invalid skill repository %q", repo)
+	}
+	if path == "" || !safeSkillPath(path) {
+		return "", "", "", true, fmt.Errorf("invalid skill path %q", path)
+	}
+	if !skill.ValidRef(ref) {
+		return "", "", "", true, fmt.Errorf("invalid skill ref %q", ref)
+	}
+	return repo, path, ref, true, nil
+}
+
+// SkillPathAllowed reports whether path lies under the source's allowed prefix.
+func (s SkillSource) SkillPathAllowed(path string) bool {
+	return safeSkillPath(path) && (s.PathPrefix == "" || s.PathPrefix == "." || path == s.PathPrefix || strings.HasPrefix(path, s.PathPrefix+"/"))
+}
+
 func (s SkillSource) SourceURL() string {
 	if s.URL != "" {
 		return s.URL
@@ -146,7 +179,7 @@ func (cfg Config) checkSkills(issues *validation.Issues) {
 			if add(p+".path", "invalid relative path") {
 				return
 			}
-		} else if ok && source.PathPrefix != "" && source.PathPrefix != "." && s.Path != source.PathPrefix && !strings.HasPrefix(s.Path, source.PathPrefix+"/") {
+		} else if ok && !source.SkillPathAllowed(s.Path) {
 			if add(p+".path", "outside allowed path prefix") {
 				return
 			}
@@ -164,6 +197,20 @@ func (cfg Config) checkSkills(issues *validation.Issues) {
 		if s.Scripts != "" && s.Scripts != "none" && s.Scripts != "sandboxed" {
 			if add(p+".scripts", "must be none or sandboxed") {
 				return
+			}
+		}
+	}
+	if r := cfg.SkillResolver; r != nil {
+		if len(r.Command) == 0 || strings.TrimSpace(r.Command[0]) == "" {
+			if add("skill_resolver.command", "must name a command") {
+				return
+			}
+		}
+		for i, arg := range r.Command {
+			if strings.ContainsRune(arg, 0) {
+				if add(validation.Path("skill_resolver.command", i), "must not contain NUL") {
+					return
+				}
 			}
 		}
 	}

@@ -29,6 +29,7 @@ type Service struct {
 	brand           atomic.Pointer[brand.Assets]
 	reviews         atomic.Pointer[ReviewReader]
 	sources         atomic.Pointer[SourceReader]
+	skills          atomic.Pointer[SkillAdmin]
 	reviewReads     *reviewReadStore
 	boardSessions
 	admission sync.Mutex

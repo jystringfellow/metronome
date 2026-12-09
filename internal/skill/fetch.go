@@ -128,27 +128,11 @@ func Fetch(ctx context.Context, opts FetchOptions) (Blob, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	dir, err := os.MkdirTemp("", "metronome-skill-fetch-")
+	dir, env, err := gitSession(ctx, opts, scheme)
 	if err != nil {
 		return Blob{}, err
 	}
 	defer os.RemoveAll(dir)
-	header := ""
-	if opts.TokenEnv != "" {
-		getenv := opts.Getenv
-		if getenv == nil {
-			getenv = os.Getenv
-		}
-		token := getenv(opts.TokenEnv)
-		if token == "" {
-			return Blob{}, fmt.Errorf("skill source token is unavailable")
-		}
-		header = "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
-	}
-	env := gitEnv(dir, opts.URL, scheme, header)
-	if err = gitRun(ctx, dir, env, "init", "--bare", "."); err != nil {
-		return Blob{}, err
-	}
 	if err = gitRun(ctx, dir, env, "fetch", "--no-tags", "--depth=1", "--", opts.URL, opts.Commit); err != nil {
 		return Blob{}, err
 	}
@@ -185,6 +169,30 @@ func Fetch(ctx context.Context, opts FetchOptions) (Blob, error) {
 		return Blob{}, ctx.Err()
 	}
 	return blob, err
+}
+func gitSession(ctx context.Context, opts FetchOptions, scheme string) (string, []string, error) {
+	header := ""
+	if opts.TokenEnv != "" {
+		getenv := opts.Getenv
+		if getenv == nil {
+			getenv = os.Getenv
+		}
+		token := getenv(opts.TokenEnv)
+		if token == "" {
+			return "", nil, fmt.Errorf("skill source token is unavailable")
+		}
+		header = "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
+	}
+	dir, err := os.MkdirTemp("", "metronome-skill-fetch-")
+	if err != nil {
+		return "", nil, err
+	}
+	env := gitEnv(dir, opts.URL, scheme, header)
+	if err = gitRun(ctx, dir, env, "init", "--bare", "."); err != nil {
+		os.RemoveAll(dir)
+		return "", nil, err
+	}
+	return dir, env, nil
 }
 func treeMetadata(ctx context.Context, dir string, env []string, tree string, l Limits) ([]Entry, []string, error) {
 	cmdCtx, cancel := context.WithCancel(ctx)
