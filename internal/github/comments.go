@@ -586,6 +586,10 @@ func reviewTriggerFloor(sl flow.Slice) (time.Time, time.Time, string) {
 	if !sl.PR.TriageSince.IsZero() {
 		anchor = sl.PR.TriageSince
 	}
+	if sl.PR.FeedbackAnyTime {
+		// Trusted feedback counts whenever it was posted: thread state and command IDs decide, not time.
+		return anchor, time.Time{}, ""
+	}
 	floor, cutoff := anchor, "head recording"
 	if !sl.PR.CommandsFrom.IsZero() {
 		submitFloor := sl.PR.CommandsFrom
@@ -597,6 +601,16 @@ func reviewTriggerFloor(sl flow.Slice) (time.Time, time.Time, string) {
 		}
 	}
 	return anchor, floor, cutoff
+}
+
+// commandFresh reports whether a fix command has not been acted on yet. Logs written before trusted
+// feedback counted at any time compare against the last rework; newer logs remember the command IDs a
+// rework carried, so a command counts once whenever it was posted.
+func commandFresh(sl flow.Slice, id string, at time.Time) bool {
+	if sl.PR != nil && sl.PR.FeedbackAnyTime {
+		return !slices.Contains(sl.CarriedCommands, id)
+	}
+	return at.After(sl.ReworkAt)
 }
 
 func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, []SkippedCommand, error) {
@@ -627,8 +641,20 @@ func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			latest = cmd
 		}
 	}
-	consider := func(comment Comment, kind string, matched, quiet bool) bool {
-		if matched && !owned[comment.ID] && (sl.CommandTracking == nil || !slices.Contains(sl.CommandTracking.Seen, comment.ID)) && comment.CreatedAt.After(sl.ReworkAt) && !slices.Contains(sl.ReviewHandled, comment.ID) && !reviewAlreadyActedOn(sl, comment.ID) {
+	var openThread func(Thread) bool
+	if sl.PR != nil && sl.PR.FeedbackAnyTime {
+		open := map[string]bool{}
+		for _, thread := range activity.Threads {
+			opener, err := unansweredOpener(thread, settings, sl, owner, snap, activity, canWrite)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			open[thread.ID] = opener != nil
+		}
+		openThread = func(thread Thread) bool { return open[thread.ID] }
+	}
+	consider := func(comment Comment, kind string, matched, quiet, early bool) bool {
+		if matched && !owned[comment.ID] && (sl.CommandTracking == nil || !slices.Contains(sl.CommandTracking.Seen, comment.ID)) && commandFresh(sl, comment.ID, comment.CreatedAt) && !slices.Contains(sl.ReviewHandled, comment.ID) && !reviewAlreadyActedOn(sl, comment.ID) {
 			if !comment.CreatedAt.After(floor) {
 				if !recorded[comment.ID] {
 					skipped = append(skipped, SkippedCommand{SliceID: sl.ID, Kind: kind, ID: comment.ID, URL: comment.URL, Author: comment.Author.Login, CreatedAt: comment.CreatedAt, Cutoff: cutoff, CutoffAt: floor})
@@ -637,7 +663,7 @@ func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 				command = comment
 			}
 		}
-		if quiet && comment.CreatedAt.After(anchor) {
+		if quiet && (early || comment.CreatedAt.After(anchor)) {
 			count++
 			if comment.CreatedAt.After(newest.CreatedAt) {
 				newest = comment
@@ -646,7 +672,7 @@ func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 		return matched && comment.ID == command.ID
 	}
 	entries, bareCommand, err := collectReviewEntries(sl, settings, activity, canWrite, reviewEntryScope{
-		owned: owned, head: snap.HeadSHA, floor: floor, consider: consider,
+		owned: owned, head: snap.HeadSHA, floor: floor, consider: consider, openThread: openThread,
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -715,6 +741,7 @@ func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 			request.Comments = []flow.ReviewComment{bareCommand}
 		}
 		request.Trigger = "command"
+		request.CommandID = command.ID
 		request.By = command.Author.Login
 		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, command.ID, sl.Version), Request: request, CommandText: settings.Command}, omissionNotes(), skipped, nil
 	}
@@ -723,7 +750,7 @@ func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 		if len(request.Comments) == 0 {
 			request.Comments = []flow.ReviewComment{latest.Entry()}
 		}
-		request.Trigger, request.By = "command", latest.Author
+		request.Trigger, request.By, request.CommandID = "command", latest.Author, latest.CommandID
 		return &Action{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:pr:command:%s:v%d", sl.ID, latest.CommandID, sl.Version), Request: request, CommandText: settings.Command}, omissionNotes(), skipped, nil
 	}
 	if settings.QuietSeconds > 0 && count > 0 {
@@ -776,7 +803,9 @@ type reviewEntryScope struct {
 	owned         map[string]bool
 	head          string
 	floor, cutoff time.Time
-	consider      func(comment Comment, kind string, matched, quiet bool) bool
+	consider      func(comment Comment, kind string, matched, quiet, early bool) bool
+	// openThread reports an unresolved, unanswered thread, which counts whenever it was started.
+	openThread func(Thread) bool
 }
 
 func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, canWrite func(string) (bool, error), scope reviewEntryScope) ([]reviewEntry, flow.ReviewComment, error) {
@@ -813,7 +842,7 @@ func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity 
 			}
 			if scope.consider != nil {
 				matched, _ := commandBody(comment.Body, settings.Command)
-				scope.consider(comment, "thread", matched, true)
+				scope.consider(comment, "thread", matched, true, scope.openThread != nil && scope.openThread(thread))
 			}
 			if entry.ID == "" {
 				entry = flow.ReviewComment{Kind: "thread", ID: thread.ID, Author: comment.Author.Login, Path: thread.Path, Line: thread.Line, Outdated: thread.Outdated, URL: comment.URL, CreatedAt: comment.CreatedAt}
@@ -842,7 +871,7 @@ func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity 
 		matched, text := commandBody(comment.Body, settings.Command)
 		gap := !comment.CreatedAt.After(sl.PR.FirstSeenAt)
 		hasText := strings.TrimSpace(text) != ""
-		selectedCommand := scope.consider != nil && scope.consider(comment, kind, matched, !gap && hasText)
+		selectedCommand := scope.consider != nil && scope.consider(comment, kind, matched, !gap && hasText, false)
 		if gap && (live || !matched || !comment.CreatedAt.After(scope.floor)) {
 			return nil
 		}

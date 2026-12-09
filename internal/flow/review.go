@@ -549,9 +549,11 @@ type ReviewComment struct {
 }
 
 type ReviewReworkRequest struct {
-	Repo            string          `json:"repo,omitempty"`
-	Number          int             `json:"number,omitempty"`
-	ReviewHoldGen   *int            `json:"review_hold_gen,omitempty"`
+	Repo          string `json:"repo,omitempty"`
+	Number        int    `json:"number,omitempty"`
+	ReviewHoldGen *int   `json:"review_hold_gen,omitempty"`
+	// CommandID is the fix command the rework carries; it is remembered so the command counts once.
+	CommandID       string          `json:"command_id,omitempty"`
 	RunnerNotes     []ReviewComment `json:"runner_notes,omitempty"`
 	SliceID         string          `json:"slice_id"`
 	HeadSHA         string          `json:"head_sha"`
@@ -741,14 +743,14 @@ func (e *Engine) ReviewRework(ctx context.Context, actor, requestID, sliceID, he
 }
 
 func (e *Engine) ReviewReworkWith(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment, overflow ReviewOverflow, runnerNotes ...[]ReviewComment) (Result, error) {
-	return e.reviewReworkFenced(ctx, actor, requestID, sliceID, headSHA, trigger, by, comments, overflow, notesFrom(runnerNotes), nil)
+	return e.reviewReworkFenced(ctx, actor, requestID, sliceID, headSHA, trigger, by, comments, overflow, notesFrom(runnerNotes), nil, "")
 }
 
 func (e *Engine) ReviewReworkFenced(ctx context.Context, actor, requestID string, req ReviewReworkRequest) (Result, error) {
-	return e.reviewReworkFenced(ctx, actor, requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments, ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted}, req.RunnerNotes, req.ReviewHoldGen, HistoryPR{Repo: req.Repo, Number: req.Number})
+	return e.reviewReworkFenced(ctx, actor, requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments, ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted}, req.RunnerNotes, req.ReviewHoldGen, req.CommandID, HistoryPR{Repo: req.Repo, Number: req.Number})
 }
 
-func (e *Engine) reviewReworkFenced(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment, overflow ReviewOverflow, notes []ReviewComment, gen *int, targets ...HistoryPR) (Result, error) {
+func (e *Engine) reviewReworkFenced(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment, overflow ReviewOverflow, notes []ReviewComment, gen *int, commandID string, targets ...HistoryPR) (Result, error) {
 	ctx = e.requirePermission(ctx, "github", Subject{}, "")
 	runnerNotes := [][]ReviewComment{notes}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
@@ -782,7 +784,7 @@ func (e *Engine) reviewReworkFenced(ctx context.Context, actor, requestID, slice
 		d.cancelAutoMergeHold(sl, "review triage requested")
 		d.closeReviewAsks(sl.ID, "review rework requested")
 		d.emit(EvReviewReworkRequested, ReviewReworkRequest{SliceID: sliceID, HeadSHA: headSHA, Trigger: trigger, By: by,
-			RunnerNotes: notesFrom(runnerNotes), Comments: comments, Overflow: overflow.Entries, OverflowOmitted: overflow.Omitted})
+			RunnerNotes: notesFrom(runnerNotes), Comments: comments, Overflow: overflow.Entries, OverflowOmitted: overflow.Omitted, CommandID: commandID})
 		return nil
 	})
 }

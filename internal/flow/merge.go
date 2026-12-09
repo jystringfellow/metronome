@@ -573,7 +573,7 @@ func (e *Engine) ClearConflictRework(ctx context.Context, actor, requestID, slic
 			return fail(CodeConflict, "the head %s is the one sent back for conflict rework", headSHA)
 		}
 		if headSHA != sl.PR.HeadSHA {
-			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
+			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA, AnyTime: true})
 		}
 		d.emit(EvReworkCleared, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, By: by})
 		return nil

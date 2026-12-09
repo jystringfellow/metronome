@@ -139,7 +139,7 @@ func TestPollOverlappingDelegateStillWaitsForRequiredReview(t *testing.T) {
 	}
 	fixture.threads = `[{"id":"thread","isResolved":false,"comments":{"nodes":[{"id":"comment","author":{"login":"team","__typename":"Bot"},"createdAt":"2026-12-01T09:00:00Z"}]}}]`
 	_, _, blocked := fixture.poll()
-	if len(blocked.ReviewAsks) != 0 || blocked.MergeAsk != nil || blocked.Status != flow.SliceInReview {
+	if len(blocked.ReviewAsks) != 0 || blocked.MergeAsk != nil || (blocked.Status != flow.SliceInReview && blocked.Status != flow.SliceQueued) {
 		t.Fatalf("required reviewer's unresolved thread was bypassed: %+v", blocked)
 	}
 }
@@ -169,7 +169,7 @@ func TestPollDelegateWaitsForRequiredAIReview(t *testing.T) {
 			}
 			for range 2 {
 				_, _, waiting := fixture.poll()
-				if waiting.Status != flow.SliceInReview || waiting.PR.ApprovedSHA != "" || waiting.PR.ApprovedKind != "" || waiting.MergeAsk != nil || len(waiting.ReviewAsks) != 0 {
+				if (waiting.Status != flow.SliceInReview && !(evidence == "unresolved" && waiting.Status == flow.SliceQueued)) || waiting.PR.ApprovedSHA != "" || waiting.PR.ApprovedKind != "" || waiting.MergeAsk != nil || len(waiting.ReviewAsks) != 0 {
 					t.Fatalf("delegate bypassed required review (%s): %+v", evidence, waiting)
 				}
 			}
@@ -178,6 +178,10 @@ func TestPollDelegateWaitsForRequiredAIReview(t *testing.T) {
 			fixture.threads = "[]"
 			fixture.poll()
 			_, _, approved := fixture.poll()
+			if evidence == "unresolved" && approved.Status == flow.SliceQueued {
+				// The early unresolved thread was sent to rework; approval waits for the next head.
+				return
+			}
 			if approved.Status != flow.SliceApproved || approved.PR.ApprovedKind != "delegate" || approved.PR.ApprovedBy != "other-delegate" || approved.MergeAsk == nil {
 				t.Fatalf("complete required review did not release delegate approval: %+v", approved)
 			}
