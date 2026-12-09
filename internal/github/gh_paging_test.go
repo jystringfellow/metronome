@@ -1031,15 +1031,16 @@ func TestPollMergeAskWithIncompleteSnapshotAndUnansweredThread(t *testing.T) {
 				t.Fatal("missing initial merge ask")
 			}
 
-			pages.threads, pages.reviews = test.threads, 101
+			pages.threads, pages.reviews = test.threads, 100
 			pages.beforePage = func(kind string) {
-				if kind == "snapshot" {
+				if kind == "root" {
 					pages.reviews = 100
 				}
 			}
 			pages.threadComment = func(thread, index int) pageObject {
 				if thread == 0 && index == 0 {
 					comment := pagedComment("unanswered", 0)
+					comment["createdAt"] = poll.clock
 					comment["author"] = pageObject{"login": "rev", "__typename": "User"}
 					return comment
 				}
@@ -1047,7 +1048,7 @@ func TestPollMergeAskWithIncompleteSnapshotAndUnansweredThread(t *testing.T) {
 			}
 			pages.activityCalls, pages.reviewCalls = 0, 0
 			round, err := poll.poller.Once(ctx)
-			if err != nil || len(round.Errors) != 1 || len(round.Coverage) != 1 || pages.activityCalls != 1 || pages.reviewCalls != 1 {
+			if err != nil || len(round.Errors) != map[bool]int{true: 1, false: 0}[test.threads > 100] || len(round.Coverage) != map[bool]int{true: 1, false: 0}[test.threads > 100] || pages.activityCalls != 1 || pages.reviewCalls != 0 {
 				t.Fatal(round, err, pages.activityCalls, pages.reviewCalls)
 			}
 			if test.threads > 100 {

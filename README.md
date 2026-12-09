@@ -134,7 +134,8 @@ asks; definite blockers still withdraw existing asks.
 The board shows one note per slice with incomplete review data; it raises no ask and is lost on server restart
 until the next poll reports it again.
 Separately, a recorded review-entry hold survives restart and shows why a slice remains in `pr_open`.
-It keeps the Execute slot and does not raise an ask.
+It keeps the Execute slot. Unanswered trusted feedback queues triage after the quiet period, or raises
+one owner decision ask when `review.quiet_period: 0`; approved PRs use the same triage path.
 
 For `conflicts_with_base` rework waiting in `queued` or `stalled`, a new mergeable head on the
 recorded open, non-draft PR clears the rework into `pr_open`, regardless of checks. The head must differ

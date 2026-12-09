@@ -140,7 +140,8 @@ reports, keep each run's checkout separate, and never put a credential in a bran
   questions heading, as [AGENTS.md](AGENTS.md) asks. If behaviour changes, update SPEC.md and the docs in the same PR.
 - **Checks:** run the local checks in [Before you push](#before-you-push). CI must pass on every job.
 - **Rework:** to send a slice back to its runner, request changes or put `/metronome fix` on the first line of a
-  review or comment. Plain comments do not start rework.
+  review or comment. Unresolved trusted comments can queue triage after the quiet period, including on held or approved PRs.
+  Triage can be completed with a reasoned reply and does not require a code change.
 - **Merging:** the maintainer reviews, approves and merges.
 
 ### Before you push

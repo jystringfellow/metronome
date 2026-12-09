@@ -51,7 +51,7 @@ func TestInstanceGitHubPollPassesReviewPageBudget(t *testing.T) {
 				return []byte(`{"data":{"repository":{"pullRequest":{"reviewDecision":"","headRefOid":"abc","commits":{"nodes":[{"commit":{"oid":"abc","statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
 			}
 			if args[0] == "pr" {
-				return []byte(`[{"number":7,"state":"OPEN","reviewDecision":"","headRefOid":"abc","reviews":[` + strings.Repeat(`{},`, 99) + `{}],"statusCheckRollup":[{"__typename":"StatusContext","state":"SUCCESS"}]}]`), nil
+				return []byte(`[{"number":7,"state":"OPEN","reviewDecision":"","isDraft":true,"headRefOid":"abc","reviews":[` + strings.Repeat(`{},`, 99) + `{}],"statusCheckRollup":[{"__typename":"StatusContext","state":"SUCCESS"}]}]`), nil
 			}
 			calls++
 			if calls == 1 {

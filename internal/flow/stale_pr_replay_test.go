@@ -54,6 +54,9 @@ func TestPreStalePRFilterLogReplaysUnchanged(t *testing.T) {
 	if sl.Status != SliceMerged || sl.PR == nil || sl.PR.Number != 7 || !sl.PR.MergedAt.Equal(claimed.Add(-30*24*time.Hour)) {
 		t.Fatalf("recorded merge before the claim was not replayed: %+v", sl.PR)
 	}
+	if !sl.PR.ApprovedAt.Equal(claimed.Add(3 * time.Minute)) {
+		t.Fatalf("legacy approval lost its event timestamp: %s", sl.PR.ApprovedAt)
+	}
 	if sl.SubmittedHead != "" || !sl.ClaimedAt().Equal(claimed) {
 		t.Fatalf("old submit replayed with head %q, claimed %s", sl.SubmittedHead, sl.ClaimedAt())
 	}
