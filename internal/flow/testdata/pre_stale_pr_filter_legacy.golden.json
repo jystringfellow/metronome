@@ -75,6 +75,7 @@
         "number": 7,
         "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "approved_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "approved_at": "2026-11-26T09:03:00Z",
         "approved_by": "pat",
         "checks_green": false,
         "checks_recorded": false

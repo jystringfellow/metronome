@@ -214,7 +214,11 @@ func TestPollRankedReviewOverflow(t *testing.T) {
 			if !scenario.sameHead {
 				test.snap.HeadSHA = "head-b"
 			}
-			test.poll("pr-opened", "checks", "review-replies")
+			test.poll("pr-opened", "checks", "review-replies", "review-rework")
+			if sl := slice(t, test.engine); sl.Status != flow.SliceQueued || sl.ReworkReason != flow.ResumeReviewTriage ||
+				!slices.ContainsFunc(sl.ReviewComments, func(c flow.ReviewComment) bool { return c.ID == entryID(102) }) {
+				t.Fatal("unreported overflow thread must remain eligible for triage", sl)
+			}
 			bodies := strings.Join(test.reviews.conversationBodies, "\n")
 			if test.reviews.threadPosts != 1 || test.reviews.activity.Threads[1].Resolved ||
 				!strings.Contains(bodies, " "+conversationID+" -->") || strings.Contains(bodies, " "+entryID(104)+" -->") || len(slice(t, test.engine).PendingReplies) != 0 {
@@ -329,20 +333,16 @@ func TestPollReviewCommandScope(t *testing.T) {
 
 	test.snap.Reviews = []github.Review{{ID: "approved", Author: "rev", State: github.ReviewApproved, CommitSHA: "head-a", SubmittedAt: test.clock}}
 	test.poll("approved")
-	approved := test.comment("approved-window", "pat", "Do not record")
+	approved := test.comment("approved-window", "pat", "Please explain")
 	test.reviews.activity.Conversation = []github.Comment{approved}
-	test.poll()
-	test.snap.HeadSHA, test.snap.HeadChecks = "head-b", github.ChecksPending
-	test.poll("pr-opened")
-	if sl := slice(t, test.engine); sl.Status != flow.SlicePROpen || !sl.CommandTracking.Since.IsZero() {
+	test.poll("review-rework")
+	if sl := slice(t, test.engine); sl.Status != flow.SliceQueued || sl.ReviewTrigger != "command" {
 		t.Fatal(sl)
 	}
-	test.reviews.activity.Conversation = append(test.reviews.activity.Conversation, test.comment("withdrawn-window", "pat", "Do not record"))
-	test.poll()
-	test.clock = test.clock.Add(time.Minute)
-	test.snap.HeadChecks = github.ChecksSuccess
-	test.poll("checks", "ready-for-review", "review-rework")
-	if sl := slice(t, test.engine); len(sl.ReviewCommands) != 0 || sl.CommandTrackGen != 2 || !sl.CommandTracking.Since.Equal(test.clock) {
+	test.submit(test.claim(), flow.ReviewReply{Comment: "approved-window", Addressed: true, Note: "Explained"})
+	test.snap.HeadSHA = "head-b"
+	test.poll("pr-opened", "checks", "review-replies", "ready-for-review")
+	if sl := slice(t, test.engine); sl.Status != flow.SliceInReview {
 		t.Fatal(sl)
 	}
 

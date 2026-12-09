@@ -80,29 +80,15 @@ func TestPollReplyAskGraceAndAutomaticClose(t *testing.T) {
 				}
 				return board
 			}
-			start := board().Slices[0].ReviewHold.ThreadsSince
-			test.poller.Now = func() time.Time { return start.Add(time.Hour) }
-			test.clock = start.Add(30*time.Minute - time.Nanosecond)
-			if out := test.poll(); len(out.Holds) != 0 || len(board().Flags) != 0 {
-				t.Fatal(out)
-			}
-			test.clock = start.Add(30 * time.Minute)
-			out := test.poll()
 			current := board()
-			if len(out.Holds) != 1 || out.Holds[0].Type != flow.EvFlagRaised || len(current.Flags) != 1 {
-				t.Fatal(out, current.Flags)
+			if len(current.Flags) != 1 || current.Slices[0].TriageAsk == nil {
+				t.Fatal(current)
 			}
 			flag := current.Flags[0]
-			want := flow.ReviewHoldReleaseHint("/metronome fix") + "\nUnanswered review threads on acme/app#7:\n" + first.Comments[0].URL + "\n" + second.Comments[0].URL
-			if flag.Owner != "pat" || flag.Ask != flow.AskReply || flag.Question != want {
+			if flag.Owner != "pat" || flag.Ask != flow.AskDecide || !strings.Contains(flag.Question, "reasoned reply or a fix") {
 				t.Fatal(flag)
 			}
-			sl := current.Slices[0]
-			ask := flow.HoldAskRequest{ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, Head: sl.PR.HeadSHA, Gen: sl.ReviewHoldGen}}
-			var retry flow.Result
-			if err := test.poller.Client.Post(ctx, "/v1/github/hold-ask", ask.RequestID(), ask, &retry); err != nil || !retry.Duplicate || len(retry.Events) != 1 || retry.Events[0].ID != out.Holds[0].ID {
-				t.Fatal(retry, err)
-			}
+			test.clock = test.clock.Add(time.Hour)
 			if again := test.poll(); len(again.Holds) != 0 || len(board().Flags) != 1 {
 				t.Fatal(again)
 			}
@@ -135,12 +121,7 @@ func TestPollReplyAskGraceAndAutomaticClose(t *testing.T) {
 				second.Resolved = true
 			}
 			test.reviews.activity.Threads = []github.Thread{second}
-			admission := test.poll("ready-for-review").Recorded[0]
-			var admitted flow.Result
-			if err := test.poller.Client.Post(ctx, "/v1/github/ready-for-review", admission.RequestID, admission.Request, &admitted); err != nil || !admitted.Duplicate || len(admitted.Events) != 2 ||
-				admitted.Events[0].Type != flow.EvFlagResolved || !strings.Contains(string(admitted.Events[0].Data), `"answer":"no unanswered trusted review thread"`) || admitted.Events[1].Type != flow.EvPRReadyForReview {
-				t.Fatal(admitted, err)
-			}
+			test.poll("ready-for-review")
 			if current := board(); len(current.Flags) != 0 || current.Slices[0].ReviewHold != nil || current.Slices[0].Status != flow.SliceInReview {
 				t.Fatal(current)
 			}
@@ -149,7 +130,7 @@ func TestPollReplyAskGraceAndAutomaticClose(t *testing.T) {
 }
 
 func TestPollReplyAskClosesWhenSameHeadChecksBecomePending(t *testing.T) {
-	test := newCommandPoll(t, false)
+	test := newCommandPollWithReviewDefaults(t, false, flow.PartialReviewSettings{QuietSeconds: new(0)})
 	ctx := t.Context()
 	board := func() api.Board {
 		t.Helper()
@@ -163,7 +144,7 @@ func TestPollReplyAskClosesWhenSameHeadChecksBecomePending(t *testing.T) {
 	test.clock = test.clock.Add(30 * time.Minute)
 	test.poll()
 	before := board()
-	if len(before.Flags) != 1 || before.Flags[0].Ask != flow.AskReply || !before.Slices[0].PR.ChecksGreen {
+	if len(before.Flags) != 1 || before.Flags[0].Ask != flow.AskDecide || !before.Slices[0].PR.ChecksGreen {
 		t.Fatal(before.Flags, before.Slices[0].PR)
 	}
 	oldSlice := before.Slices[0]
@@ -171,8 +152,8 @@ func TestPollReplyAskClosesWhenSameHeadChecksBecomePending(t *testing.T) {
 	test.snap.HeadChecks = github.ChecksPending
 	reset := test.poll("pr-opened").Recorded[0]
 	var result flow.Result
-	if err := test.poller.Client.Post(ctx, "/v1/github/pr-opened", reset.RequestID, reset.Request, &result); err != nil || !result.Duplicate || len(result.Events) != 2 ||
-		result.Events[0].Type != flow.EvFlagResolved || !strings.Contains(string(result.Events[0].Data), `"answer":"PR checks reset"`) || result.Events[1].Type != flow.EvPROpened {
+	if err := test.poller.Client.Post(ctx, "/v1/github/pr-opened", reset.RequestID, reset.Request, &result); err != nil || !result.Duplicate || len(result.Events) != 3 ||
+		result.Events[0].Type != flow.EvFlagResolved || result.Events[1].Type != flow.EvTriageAskCleared || result.Events[2].Type != flow.EvPROpened {
 		t.Fatal(result, err)
 	}
 	after := board()
@@ -188,13 +169,13 @@ func TestPollReplyAskClosesWhenSameHeadChecksBecomePending(t *testing.T) {
 		t.Fatal(out)
 	}
 	test.snap.HeadChecks = github.ChecksSuccess
-	if out := test.poll("checks"); len(out.Holds) != 1 || out.Holds[0].Type != flow.EvFlagRaised {
+	if out := test.poll("checks"); len(board().Flags) != 1 || board().Slices[0].TriageAsk.Closed {
 		t.Fatal(out)
 	}
 }
 
 func TestPollReviewHoldChecksNone(t *testing.T) {
-	test := newCommandPoll(t, false)
+	test := newCommandPollWithReviewDefaults(t, false, flow.PartialReviewSettings{QuietSeconds: new(604800)})
 	test.poll("pr-opened")
 	test.snap.HeadChecks = github.ChecksNone
 	test.reviews.activity.Threads = []github.Thread{test.unansweredThread()}
@@ -209,8 +190,10 @@ func TestPollReviewHoldChecksNone(t *testing.T) {
 		t.Fatal(result, hold)
 	}
 	test.clock = test.clock.Add(30 * time.Minute)
-	if result := test.poll(); len(result.Holds) != 1 || result.Holds[0].Type != flow.EvFlagRaised || slice(t, test.engine).Status != flow.SlicePROpen {
-		t.Fatal(result)
+	test.poll()
+	legacyHoldAsk(test)
+	if slice(t, test.engine).Status != flow.SlicePROpen {
+		t.Fatal("hold cleared without green checks")
 	}
 }
 
@@ -381,7 +364,7 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			test := newCommandPoll(t, false)
+			test := newCommandPollWithReviewDefaults(t, false, flow.PartialReviewSettings{QuietSeconds: new(604800)})
 			original := test.startReviewHold()
 			if tt.landOlderFirst {
 				on := true
@@ -391,7 +374,7 @@ func TestPollReviewHoldEndsFromHeldPR(t *testing.T) {
 			var replyAskID string
 			if tt.errors > 0 {
 				test.clock = test.clock.Add(30 * time.Minute)
-				test.poll()
+				legacyHoldAsk(test)
 				test.engine.View(func(state *flow.State) {
 					asks := state.SliceView(original.ID).ReplyAsks
 					if len(asks) != 1 {
@@ -470,14 +453,11 @@ func TestPollReviewHoldFencesActivityAndAdmission(t *testing.T) {
 			conflict = flow.ReviewHoldGenerationConflict
 		}
 		t.Run(scenario.name, func(t *testing.T) {
-			test := newCommandPoll(t, false)
+			test := newCommandPollWithReviewDefaults(t, false, flow.PartialReviewSettings{QuietSeconds: new(604800)})
 			original := test.startReviewHold()
 			if scenario.admission {
 				test.clock = test.clock.Add(30 * time.Minute)
-				out := test.poll()
-				if len(out.Holds) != 1 || out.Holds[0].Type != flow.EvFlagRaised {
-					t.Fatal(out)
-				}
+				legacyHoldAsk(test)
 			}
 			before := test.engine.LastSeq()
 			bump := func() {
@@ -544,13 +524,15 @@ func TestPollReviewHoldFencesActivityAndAdmission(t *testing.T) {
 }
 
 func TestPollReplyAskFencesWrite(t *testing.T) {
-	test := newCommandPoll(t, false)
+	test := newCommandPollWithReviewDefaults(t, false, flow.PartialReviewSettings{QuietSeconds: new(604800)})
 	sl := test.startReviewHold()
 	test.clock = test.clock.Add(30 * time.Minute)
+	r, err := test.engine.SetReviewSettings(t.Context(), "operator", "", "default", flow.PartialReviewSettings{QuietSeconds: new(0)})
+	must(t, r, err)
 	before := test.engine.LastSeq()
 	var attempted bool
 	test.before = func(request *http.Request) {
-		if request.URL.Path != "/v1/github/hold-ask" {
+		if request.URL.Path != "/v1/github/triage-ask" {
 			return
 		}
 		attempted = true
@@ -559,13 +541,16 @@ func TestPollReplyAskFencesWrite(t *testing.T) {
 		result, err := test.engine.RecordReviewHold(t.Context(), "other-poller", req.RequestID(), req)
 		must(t, result, err)
 	}
-	out := test.poll()
-	if !attempted || len(out.Holds) != 0 || test.engine.LastSeq() != before+1 || !strings.Contains(strings.Join(out.Notes, "\n"), "hold-ask: conflict") {
+	out, err := test.poller.Once(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !attempted || len(out.Holds) != 0 || test.engine.LastSeq() != before+1 || len(out.Errors) != 1 || !strings.Contains(out.Errors[0], "conflict") {
 		t.Fatal(out, attempted, test.engine.EventsAfter(before, 0))
 	}
 	test.before = nil
 	out = test.poll()
-	if len(out.Holds) != 2 || out.Holds[0].Type != flow.EvReviewHoldRecorded || out.Holds[1].Type != flow.EvFlagRaised {
+	if len(out.Holds) != 1 || out.Holds[0].Type != flow.EvReviewHoldRecorded || slice(t, test.engine).TriageAsk == nil {
 		t.Fatal(out)
 	}
 }
@@ -1417,4 +1402,12 @@ func TestPollMissingThreadReplyTimestamp(t *testing.T) {
 			}
 		})
 	}
+}
+
+func legacyHoldAsk(test *commandPoll) {
+	test.t.Helper()
+	sl := slice(test.t, test.engine)
+	req := flow.HoldAskRequest{ReviewHoldTarget: flow.ReviewHoldTarget{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, Head: sl.PR.HeadSHA, Gen: sl.ReviewHoldGen}}
+	out, err := test.engine.HoldAskNeeded(test.t.Context(), "github", "", req)
+	must(test.t, out, err)
 }

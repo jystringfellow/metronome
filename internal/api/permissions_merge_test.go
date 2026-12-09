@@ -249,3 +249,114 @@ func TestSubmitHeadPermissionBeforeLiveReadHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestTriageReportingPermissionHTTP(t *testing.T) {
+	issuer := oidctest.New(t)
+	for _, endpoint := range []string{"triage-ask", "triage-ask-cleared"} {
+		for _, actor := range []string{"visitor", "sam", "lee", "owner", "operator", "service", "token"} {
+			t.Run(endpoint+"/"+actor, func(t *testing.T) {
+				cfg := flow.DefaultConfig()
+				cfg.Operators = []string{"operator"}
+				cfg.WorkstreamDefaults.Review.QuietSeconds = new(0)
+				cfg.ApprovalVerifier = boardApprovalVerifier{}
+				storage := store.NewMemory()
+				now := time.Now()
+				eng, err := flow.NewEngine(t.Context(), cfg, storage, func() time.Time { return now })
+				if err != nil {
+					t.Fatal(err)
+				}
+				must := boardRequireResult(t)
+				seedAutoMergeHold(t, eng, false)
+				must(eng.AddOwner(t.Context(), "operator", "", "default", "owner"))
+				must(eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+				must(eng.CreateWorkstream(t.Context(), "operator", "", "other", flow.PartialLimits{}))
+				must(eng.AddCollaborator(t.Context(), "operator", "", "other", "lee"))
+				must(eng.SyncBacklog(t.Context(), "operator", "", "other", []flow.BacklogItem{{Ref: "EX-2", Title: "Other", Owner: "operator"}}))
+				claim, err := eng.ClaimPlan(t.Context(), "operator", "", "planner", "other", "I2")
+				must(claim, err)
+				var payload flow.TriageAskRequest
+				eng.View(func(st *flow.State) {
+					sl := st.SliceView("I1.1")
+					payload = flow.TriageAskRequest{SliceID: sl.ID, TriageAsk: flow.TriageAsk{Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, CommentIDs: []string{"C1"}, LatestCommentID: "C1"}}
+				})
+				if endpoint == "triage-ask-cleared" {
+					must(eng.TriageAskNeeded(t.Context(), "github", "seed", payload))
+					eng.View(func(st *flow.State) { payload.TriageAsk = *st.Slices["I1.1"].TriageAsk })
+				}
+				cfg.SignIn = true
+				eng, err = flow.NewEngine(t.Context(), cfg, storage, func() time.Time { return now })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if actor != "token" {
+					now = now.Add(2 * cfg.Lease)
+				}
+				svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{issuer.URL: {Keys: &oidc.KeySet{Issuer: issuer.URL}, Audience: "metronome", Mapping: oidc.Mapping{Claim: "preferred_username"}}}})
+				svc.Ready(eng, storage)
+				token := claim.RunToken
+				if actor != "token" {
+					token = oidctest.Sign(t, "RS256", "first", map[string]any{"iss": issuer.URL, "aud": "metronome", "exp": time.Now().Add(time.Hour).Unix(), "sub": actor + "-id", "preferred_username": actor})
+				}
+				post := func() (flow.Result, int) {
+					t.Helper()
+					path := "/v1/github/" + endpoint
+					if actor == "service" {
+						client := api.Client{BaseURL: "http://local", HTTP: api.LocalHTTP(svc), Actor: actor}
+						var result flow.Result
+						if err := client.Post(t.Context(), path, "permission", payload, &result); err != nil {
+							t.Fatal(err)
+						}
+						return result, 200
+					}
+					body, err := json.Marshal(payload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req := httptest.NewRequest("POST", path, strings.NewReader(string(body)))
+					req.Header.Set("Authorization", "Bearer "+token)
+					req.Header.Set(api.HeaderRequestID, "permission")
+					rec := httptest.NewRecorder()
+					svc.ServeHTTP(rec, req)
+					var result flow.Result
+					if rec.Code == 200 {
+						if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if rec.Code == 403 && !strings.Contains(rec.Body.String(), "operator") && !strings.Contains(rec.Body.String(), "run token") {
+						t.Fatal(rec.Body)
+					}
+					return result, rec.Code
+				}
+				before := eng.LastSeq()
+				result, code := post()
+				if actor != "operator" && actor != "service" {
+					if code != 403 || eng.LastSeq() != before || len(result.Events) != 0 {
+						t.Fatal(code, result)
+					}
+					return
+				}
+				if code != 200 || len(result.Events) == 0 {
+					t.Fatal(code, result)
+				}
+				result, code = post()
+				if code != 200 || !result.Duplicate {
+					t.Fatal("retry", code, result)
+				}
+				if actor == "operator" {
+					cfg.Operators = nil
+					eng, err = flow.NewEngine(t.Context(), cfg, storage, func() time.Time { return now })
+					if err != nil {
+						t.Fatal(err)
+					}
+					svc.Ready(eng, storage)
+					before = eng.LastSeq()
+					result, code = post()
+					if code != 403 || eng.LastSeq() != before || len(result.Events) != 0 {
+						t.Fatal("revoked retry", code, result)
+					}
+				}
+			})
+		}
+	}
+}

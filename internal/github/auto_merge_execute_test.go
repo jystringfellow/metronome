@@ -49,6 +49,9 @@ func (m *executionMerger) PutMerge(_ context.Context, target github.MergeTarget,
 
 type executionReviews struct {
 	mergeEligibilityReviews
+	feedbackPR      int
+	feedbackReview  *github.ReviewBody
+	conversation    *github.Comment
 	activityErr     error
 	truncated       bool
 	gap             bool
@@ -70,12 +73,18 @@ func (r *executionReviews) Activity(ctx context.Context, repo string, number int
 		activity.ReviewDecisionUnknown = false
 	}
 	activity.ReviewDecisionUnknown = activity.ReviewDecisionUnknown || r.decisionUnknown
+	if r.conversation != nil && (r.feedbackPR == 0 || r.feedbackPR == number) {
+		activity.Conversation = []github.Comment{*r.conversation}
+	}
+	if r.feedbackReview != nil && (r.feedbackPR == 0 || r.feedbackPR == number) {
+		activity.ReviewBodies = append(activity.ReviewBodies, *r.feedbackReview)
+	}
 	activity.Truncated = r.truncated
 	if r.gap {
 		activity.Gaps = []github.Gap{{Part: "reviews"}}
 	}
-	if r.thread {
-		activity.Threads = []github.Thread{{Comments: []github.Comment{{ID: "thread", Author: github.Author{Login: "pat", Person: true}, CreatedAt: time.Now()}}}}
+	if r.thread && (r.feedbackPR == 0 || r.feedbackPR == number) {
+		activity.Threads = []github.Thread{{Comments: []github.Comment{{ID: "thread", Body: "Please explain this behavior", Author: github.Author{Login: "pat", Person: true}, CreatedAt: time.Now()}}}}
 	}
 	return activity, nil
 }
@@ -97,6 +106,19 @@ type executionFixture struct {
 }
 
 func newExecutionFixture(t *testing.T, tier int, delegate, overlap bool, count int, requiredAI ...bool) *executionFixture {
+	t.Helper()
+	f := prepareExecutionFixture(t, tier, delegate, overlap, count, requiredAI...)
+	for range 3 {
+		f.poll()
+	}
+	if sl := f.view(); sl.AutoMergeHold == nil {
+		t.Fatal("fixture lacks hold", sl)
+	}
+	f.now = f.now.Add(time.Second)
+	return f
+}
+
+func prepareExecutionFixture(t *testing.T, tier int, delegate, overlap bool, count int, requiredAI ...bool) *executionFixture {
 	t.Helper()
 	f := &executionFixture{t: t, now: time.Now(), source: fakeGitHub{}, merger: &executionMerger{outcome: github.MergeOutcome{Merged: true, SHA: strings.Repeat("a", 40)}}}
 	f.reviews = &executionReviews{mergeEligibilityReviews: mergeEligibilityReviews{approvalReviews: &approvalReviews{fakeReviews: &fakeReviews{}, write: true}, prs: map[string]*github.Snapshot{}}}
@@ -195,13 +217,6 @@ func newExecutionFixture(t *testing.T, tier int, delegate, overlap bool, count i
 		}
 	})}}}
 	f.poller = github.Poller{Client: client, Source: f.source, Reviews: f.reviews, Merger: f.merger, Now: func() time.Time { return f.now }}
-	for range 3 {
-		f.poll()
-	}
-	if sl := f.view(); sl.AutoMergeHold == nil {
-		t.Fatal("fixture lacks hold", sl)
-	}
-	f.now = f.now.Add(time.Second)
 	return f
 }
 func (f *executionFixture) poll() github.PollResult {
@@ -889,5 +904,45 @@ func TestPollManualPermissionFallbackSurvivesLiveReadinessChecks(t *testing.T) {
 				t.Fatal("restored permission retried automatic merge", sl)
 			}
 		})
+	}
+}
+
+func TestPollLiveTriageFeedbackBlocksAutoMerge(t *testing.T) {
+	for _, stage := range []string{"hold", "after start"} {
+		for _, kind := range []string{"thread", "conversation"} {
+			for _, count := range []int{1, 2} {
+				t.Run(fmt.Sprintf("%s/%s/slices%d", stage, kind, count), func(t *testing.T) {
+					f := newExecutionFixture(t, 2, false, false, count)
+					f.reviews.feedbackPR = 7 + count - 1
+					mutate := func() {
+						c := github.Comment{ID: "feedback", Author: github.Author{Login: "pat", Person: true}, Body: "Please explain this behavior", CreatedAt: f.now}
+						if kind == "thread" {
+							f.reviews.thread = true
+						} else {
+							f.reviews.conversation = &c
+						}
+					}
+					if stage == "hold" {
+						mutate()
+					} else {
+						f.afterStart = mutate
+					}
+					for round := range 2 {
+						out := f.poll()
+						if f.merger.puts != 0 || len(out.Errors) != 0 {
+							t.Fatalf("pending feedback allowed merge: round=%d puts=%d errors=%v", round, f.merger.puts, out.Errors)
+						}
+						f.engine.View(func(s *flow.State) {
+							for _, id := range s.Items["I1"].Slices {
+								sl := s.SliceView(id)
+								if sl.MergeAsk != nil || sl.AutoMergeHold != nil || sl.Status == flow.SliceMerged {
+									t.Fatalf("pending feedback advertised merge readiness: round=%d slice=%s status=%s ask=%v hold=%v", round, id, sl.Status, sl.MergeAsk, sl.AutoMergeHold)
+								}
+							}
+						})
+					}
+				})
+			}
+		}
 	}
 }

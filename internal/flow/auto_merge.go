@@ -167,7 +167,7 @@ func (d *decider) autoMergeStructurallyEligible(sl *Slice, it *Item) bool {
 		if sib.Status == SliceMerged || sib.Status == SliceDropped {
 			continue
 		}
-		if sib.Status != SliceApproved || sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != sl.PR.Repo || sib.AutoMergeVeto != nil || sib.PR.HeadSHA == "" || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
+		if sib.Status != SliceApproved || sib.keptApproval.Standing || (sib.TriageAsk != nil && !sib.TriageAsk.Closed) || sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != sl.PR.Repo || sib.AutoMergeVeto != nil || sib.PR.HeadSHA == "" || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
 			return false
 		}
 		if !sib.PR.ChecksRecorded || !sib.PR.ChecksGreen {
@@ -343,6 +343,7 @@ func (e *Engine) VetoAutoMerge(ctx context.Context, actor, requestID, id, reason
 		d.withdrawApproval(sl, sl.PR.HeadSHA)
 		d.closeReviewAsks(id, "auto-merge vetoed")
 		d.closeReplyAsks(id, "auto-merge vetoed")
+		d.closeTriageAsk(sl, "auto-merge vetoed")
 		d.emit(EvAutoMergeVetoed, autoMergeEvent{SliceID: id, Veto: &AutoMergeVeto{By: d.actor, Reason: reason, At: d.now, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA}})
 		d.emit(EvPRReworkRequested, mergeRequest{SliceID: id, HeadSHA: sl.PR.HeadSHA, Reason: ResumeAutoMergeVeto, Detail: reason})
 		return nil

@@ -65,6 +65,7 @@ func (e *Engine) PRApprovalWithdrawn(ctx context.Context, actor, requestID, slic
 		}
 		it := d.s.Items[sl.ItemID]
 		releasing := it.HoldsRelease
+		d.closeTriageAsk(sl, "GitHub requires further review")
 		d.closeItemMergeAsks(it, "GitHub requires further review")
 		d.emit(EvApprovalWithdrawn, approvalWithdrawn{SliceID: sl.ID, WithdrawnSHA: sl.PR.ApprovedSHA, HeadSHA: head, ClearApproved: true})
 		if sl.PR.ChecksRecorded && sl.PR.ChecksGreen {

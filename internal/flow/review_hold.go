@@ -172,6 +172,7 @@ func (e *Engine) RecordReviewHold(ctx context.Context, actor, requestID string, 
 		d.emit(EvReviewHoldRecorded, reviewHoldRecorded{SliceID: sl.ID, ReviewHold: hold})
 		if current && len(hold.Threads) == 0 {
 			d.closeReplyAsks(sl.ID, noUnansweredReviewThread)
+			d.closeTriageAsk(sl, noUnansweredReviewThread)
 		}
 		return nil
 	})
@@ -185,6 +186,9 @@ func (e *Engine) HoldAskNeeded(ctx context.Context, actor, requestID string, req
 		sl := d.s.Slices[req.SliceID]
 		if sl == nil || !sl.onReviewHoldHead(req.Repo, req.Number, req.Head) || sl.ReviewHoldGen != req.Gen {
 			return fail(CodeConflict, "slice %s review hold target or generation changed", req.SliceID)
+		}
+		if sl.TriageAsk != nil && !sl.TriageAsk.Closed {
+			return nil
 		}
 		hold := sl.ReviewHold
 		if hold == nil || hold.Kind != ReviewHoldThreads || !hold.ThreadsCurrent || len(hold.Threads) == 0 || hold.ThreadsSince.IsZero() || !sl.PR.ChecksGreen {
@@ -238,6 +242,7 @@ func (e *Engine) ClearReviewHold(ctx context.Context, actor, requestID string, r
 		if sl == nil {
 			return fail(CodeNotFound, "unknown slice %s", req.SliceID)
 		}
+
 		hold := sl.ReviewHold
 		if hold == nil {
 			return nil
@@ -248,6 +253,7 @@ func (e *Engine) ClearReviewHold(ctx context.Context, actor, requestID string, r
 		if reason := ReviewHoldClearReason(req.ObservedState); reason == "" || req.Reason != reason {
 			return fail(CodeInvalid, "invalid review hold clear reason for %q", req.ObservedState)
 		}
+		d.closeTriageAsk(sl, req.Reason)
 		d.emit(EvReviewHoldCleared, req)
 		d.closeReplyAsks(sl.ID, req.Reason)
 		return nil

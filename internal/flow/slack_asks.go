@@ -364,6 +364,9 @@ func (s *State) tickWouldCloseFlag(f *Flag, now time.Time, cfg Config) bool {
 	if sl == nil {
 		return false
 	}
+	if ask := sl.TriageAsk; ask != nil && !ask.Closed && ask.FlagID == f.ID && ((sl.Status != SliceApproved && sl.Status != SlicePROpen) || !sl.MatchesPR(ask.Repo, ask.Number) || sl.PR.HeadSHA != ask.HeadSHA) {
+		return true
+	}
 	if f.Ask == AskReply && (sl.Status != SlicePROpen || sl.ReviewHold == nil || s.Workstreams[sl.Workstream].ReviewSettings().HoldAskAfterSeconds == 0) {
 		return true
 	}

@@ -448,7 +448,7 @@ the subsequent board slice; collaborator management POSTs still refuse board ses
 | Source adopt, archival and repository rename | Operator |
 | Backlog sync, unnamed intake, publisher advance | Workstream owner/operator or trusted in-process loop |
 | Named-source intake, source publisher writes | Trusted in-process loop only |
-| GitHub reporting/poller writes, including PR approval/merge observations, review-approvals, approval-withdrawn, review-read and automated merge start/result/recovery | Operator or trusted in-process loop; adoption has the contributor exception |
+| GitHub reporting/poller writes, including PR approval/merge observations, review-approvals, approval-withdrawn, review-read, triage-ask, triage-ask-cleared and automated merge start/result/recovery | Operator or trusted in-process loop; adoption has the contributor exception |
 | Auto-merge veto/clear | Active item owner, recorded item/slice approver with current contribution on the workstream, workstream owner or operator |
 | MCP `merge_pr` | Exact merge-ask addressee, plus live GitHub merge gates; collaborator status alone grants nothing |
 | HTTP tick / CLI tick | Operator; trusted local-loop context alone does not qualify |
@@ -492,3 +492,8 @@ MCP `fix_forward_release` or Slack choices must meet the release-decision author
 without an active role and ordinary ask addressees lose these powers; authorized retries recheck current
 roles before replay, with 403 and zero events after revocation. Plain answers and `run-again` remain ordinary
 addressed answers. Local-loop context alone grants no release-decision authority.
+
+Review triage reporting (`POST /v1/github/triage-ask` and `/v1/github/triage-ask-cleared`) follows the
+operator/local-loop reporting gate, including retries after role revocation. Conversation-only triage
+asks accept ordinary addressed or contributor answers; triage with unresolved threads requires a reply
+or fix on GitHub, and MCP refuses direct answers before confirmation.

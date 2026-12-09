@@ -267,6 +267,12 @@ eligible plan and amend approvals retain their separate Approve button. An auto-
 can be answered without approving a plan. Parked/about-to-park amend asks remain answerable when tick
 would not close them.
 
+Thread-backed triage asks have no Answer button; a previously delivered button is disabled if
+unanswered inline threads arrive. Reply to or resolve those threads on GitHub, or request a fix.
+Answering a conversation/review-comment-only triage ask marks its tracked comment IDs handled and
+durably clears the ask, including on replay. A changed PR, head or slice status refuses the answer
+before tick cleanup runs.
+
 Opening and submitting both perform fresh `auth.test` and `users.info`/`checkUser` checks against the
 receipt owner's mapped email. `view_submission` rechecks the durable receipt, current owner span,
 addressed-person authority (board actor membership with auth off), live known tier below 3 and tick invalidations. Switching delivery preferences

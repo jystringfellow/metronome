@@ -567,6 +567,11 @@ func boardAndAnswerableFlag(ctx context.Context, client api.Client, id string) (
 }
 
 func answerableFlagError(board api.Board, flag flow.Flag) error {
+	for _, sl := range board.Slices {
+		if ask := sl.TriageAsk; ask != nil && !ask.Closed && ask.FlagID == flag.ID && ask.HasThreads {
+			return errors.New("review triage has unresolved threads; reply or fix on GitHub before answering")
+		}
+	}
 	if flag.Ask == flow.AskAutoMergeHold {
 		return errors.New("auto-merge holds cannot be answered; use metronome merge veto SLICE --reason TEXT")
 	}

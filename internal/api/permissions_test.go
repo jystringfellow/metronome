@@ -124,7 +124,7 @@ func TestGitHubAndManagementPermissionHTTP(t *testing.T) {
 	for _, setting := range []string{"limits", "inherit", "adopt-label", "run-as", "owner-on-claim", "merge", "plan-gate", "release", "review", "repos", "groups", "owners/add", "owners/remove", "collaborators/add", "collaborators/remove", "members/add", "members/remove", "sources", "sources/example", "sources/example/remove", "dispatchers", "dispatchers/example", "dispatchers/example/remove", "dispatchers/example/pause", "dispatchers/example/resume", "archive", "unarchive"} {
 		paths = append(paths, "/v1/workstreams/team/"+setting)
 	}
-	for _, event := range []string{"pr-opened", "checks", "ready-for-review", "review-approvals", "approval-withdrawn", "approved", "changes-requested", "review-rework", "review-commands-tracked", "rework-cleared", "rework-fixed", "dropped-pr-merged", "merged", "merge-ready", "merge-hold", "merge-hold-lifted", "branch-update", "checks-rerun", "pr-rework", "observe-prs", "review-replies", "review-hold", "review-hold-cleared", "hold-ask", "review-read", "auto-merge-hold-expire"} {
+	for _, event := range []string{"pr-opened", "checks", "ready-for-review", "review-approvals", "approval-withdrawn", "approved", "changes-requested", "review-rework", "review-commands-tracked", "rework-cleared", "rework-fixed", "dropped-pr-merged", "merged", "merge-ready", "merge-hold", "merge-hold-lifted", "branch-update", "checks-rerun", "pr-rework", "observe-prs", "review-replies", "review-hold", "review-hold-cleared", "hold-ask", "review-read", "auto-merge-hold-expire", "triage-ask", "triage-ask-cleared"} {
 		paths = append(paths, "/v1/github/"+event)
 	}
 	for _, actor := range []string{"sam", "visitor"} {

@@ -110,32 +110,6 @@ func (p Poller) writeReviewHold(ctx context.Context, sl flow.Slice, gen int, act
 			}
 		}
 	}
-	if kind != flow.ReviewHoldThreads {
-		return
-	}
-	current, board, err := p.cachedSliceBoard(ctx, res, sl.ID)
-	if err != nil {
-		res.Errors = append(res.Errors, err.Error())
-		return
-	}
-	res.readItemOwners(board)
-	res.reviewHeld(current)
-	if current.ReviewHoldGen != req.Gen || !req.Matches(current.ReviewHold) {
-		res.Notes = append(res.Notes, sl.ID+": hold-ask: "+flow.ReviewHoldGenerationConflict)
-		return
-	}
-	if len(current.ReplyAsks) != 0 {
-		return
-	}
-	if owner, known := res.itemOwners[current.ItemID]; known && owner == "" {
-		return
-	}
-	ask := flow.HoldAskRequest{ReviewHoldTarget: req.ReviewHoldTarget, AfterAskID: current.LastReplyAskID}
-	fresh, ok := p.preflight(ctx, current, res)
-	if !ok || fresh.ReviewHoldGen != req.Gen || !req.Matches(fresh.ReviewHold) || len(fresh.ReplyAsks) != 0 || fresh.LastReplyAskID != current.LastReplyAskID {
-		return
-	}
-	p.postReviewHold(ctx, sl.ID, "hold-ask", ask.RequestID(), ask, res)
 }
 
 func (p Poller) endReviewHold(ctx context.Context, sl flow.Slice, snap *Snapshot, res *PollResult) bool {
