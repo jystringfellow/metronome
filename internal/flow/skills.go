@@ -25,9 +25,7 @@ type SkillPin struct {
 	Commit    string `json:"commit"`
 	Digest    string `json:"digest"`
 	Scripts   string `json:"scripts,omitempty"`
-	// Kind is "plugin" for a pinned plugin and empty for a skill, so pins
-	// and claim bundle hashes written before kinds existed stay identical.
-	Kind string `json:"kind,omitempty"`
+	Kind      string `json:"kind,omitempty"`
 }
 type SkillPolicy interface {
 	ResolveSkill(string, bool) (SkillPin, error)

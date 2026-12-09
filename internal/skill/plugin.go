@@ -10,39 +10,25 @@ import (
 	"strings"
 )
 
-// PluginManifestPath is where a plugin tree declares itself. A registry entry
-// of kind plugin is refused when the pinned tree has no regular file here.
 const PluginManifestPath = ".claude-plugin/plugin.json"
 
-// PluginRootVar is the variable a plugin manifest uses inside hook and tool
-// server commands to name files relative to the plugin tree.
 const PluginRootVar = "${CLAUDE_PLUGIN_ROOT}"
 
 const maxPluginManifest = 1 << 20
 
 var ErrPlugin = errors.New("invalid plugin")
 
-// PluginReport is what hydration learns about a pinned plugin tree.
 type PluginReport struct {
-	// Executable is true when the plugin declares hooks or tool servers, in
-	// the manifest or at their default locations.
-	Executable bool
-	// Executables names what made it executable, for error messages.
+	Executable  bool
 	Executables []string
 }
 
 var (
-	// pluginPathKeys hold only paths to content the agent reads.
-	pluginPathKeys = []string{"skills", "commands", "agents", "outputStyles"}
-	// pluginExecKeys hold hooks or tool servers: a path to a definition
-	// file, or the definitions inline.
-	pluginExecKeys = []string{"hooks", "mcpServers", "lspServers"}
-	// pluginExecDefaults are loaded without the manifest naming them.
-	pluginExecDefaults = []string{"hooks/hooks.json", ".mcp.json", ".lsp.json"}
+	pluginContentPathKeys   = []string{"skills", "commands", "agents", "outputStyles"}
+	pluginExecKeys          = []string{"hooks", "mcpServers", "lspServers"}
+	pluginImplicitExecFiles = []string{"hooks/hooks.json", ".mcp.json", ".lsp.json"}
 )
 
-// InspectPlugin validates the plugin manifest of an archive that already
-// passed Verify, whether it was fetched just now or read back from storage.
 func InspectPlugin(archive []byte, limits Limits) (PluginReport, error) {
 	entries, cleanup, err := readArchive(bytes.NewReader(archive), limits)
 	if err != nil {
@@ -84,9 +70,6 @@ func (t pluginTree) read(e Entry) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r, maxPluginManifest+1))
 }
 
-// resolve follows symlinks inside the tree and returns the cleaned final
-// path. It refuses anything that is absolute or climbs out of the tree at any
-// step, directly or through a link.
 func (t pluginTree) resolve(p string) (string, error) {
 	bad := func() (string, error) { return "", fmt.Errorf("%w: path %q is outside the plugin tree", ErrPlugin, p) }
 	if p == "" || len(p) > 4096 || strings.ContainsAny(p, "\\\x00:") || strings.HasPrefix(p, "/") {
@@ -121,7 +104,6 @@ func (t pluginTree) resolve(p string) (string, error) {
 	return strings.Join(stack, "/"), nil
 }
 
-// rootRefs validates every PluginRootVar-relative path inside s.
 func (t pluginTree) rootRefs(s string) error {
 	for rest := s; ; {
 		i := strings.Index(rest, PluginRootVar)
@@ -136,8 +118,7 @@ func (t pluginTree) rootRefs(s string) error {
 		token := rest[:end]
 		if token != "" {
 			if !strings.HasPrefix(token, "/") {
-				// ${CLAUDE_PLUGIN_ROOT}foo is not a path inside the tree.
-				return fmt.Errorf("%w: path %q is outside the plugin tree", ErrPlugin, PluginRootVar+token)
+				return fmt.Errorf("%w: path %q is outside the plugin tree: %s must be followed by /", ErrPlugin, PluginRootVar+token, PluginRootVar)
 			}
 			if _, err := t.resolve(strings.TrimPrefix(token, "/")); err != nil {
 				return err
@@ -174,8 +155,6 @@ func emptyRaw(raw json.RawMessage) bool {
 	return false
 }
 
-// declaredPaths collects the paths a content field names: a string, a list,
-// or an object whose entries give a "source".
 func declaredPaths(key string, v any) ([]string, error) {
 	switch x := v.(type) {
 	case nil:
@@ -230,7 +209,7 @@ func inspectPlugin(entries []Entry) (PluginReport, error) {
 	t := newPluginTree(entries)
 	manifest, ok := t.files[fold(PluginManifestPath)]
 	if !ok {
-		return PluginReport{}, fmt.Errorf("%w: missing plugin manifest %s", ErrPlugin, PluginManifestPath)
+		return PluginReport{}, fmt.Errorf("%w: missing plugin manifest %s: a plugin entry needs a regular file there", ErrPlugin, PluginManifestPath)
 	}
 	data, err := t.read(manifest)
 	if err != nil {
@@ -248,7 +227,7 @@ func inspectPlugin(entries []Entry) (PluginReport, error) {
 		return v, nil
 	}
 	var report PluginReport
-	for _, key := range pluginPathKeys {
+	for _, key := range pluginContentPathKeys {
 		if _, present := fields[key]; !present {
 			continue
 		}
@@ -283,7 +262,7 @@ func inspectPlugin(entries []Entry) (PluginReport, error) {
 		}
 		report.Executables = append(report.Executables, key)
 	}
-	for _, p := range pluginExecDefaults {
+	for _, p := range pluginImplicitExecFiles {
 		resolved, err := t.resolve(p)
 		if err != nil {
 			continue
@@ -301,8 +280,6 @@ func inspectPlugin(entries []Entry) (PluginReport, error) {
 	return report, nil
 }
 
-// execField validates a hooks or tool server field: paths to definition
-// files, inline definitions, or a list mixing both.
 func (t pluginTree) execField(key string, v any) error {
 	switch x := v.(type) {
 	case string:

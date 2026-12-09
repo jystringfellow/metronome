@@ -206,7 +206,6 @@ func TestRunnerSkillKindEnv(t *testing.T) {
 			if got := skillEnvMap(env)["METRONOME_SKILL_KIND"]; got != want {
 				t.Fatalf("METRONOME_SKILL_KIND = %q, want %q", got, want)
 			}
-			// A resumed run is not delivered again but still names its kind.
 			b.resumed, b.runToken = true, ""
 			_, resumedEnv, resumedCleanup, err := a.prepareRun(t.Context(), b, options)
 			if err != nil {
@@ -214,9 +213,8 @@ func TestRunnerSkillKindEnv(t *testing.T) {
 			}
 			resumedCleanup()
 			if got := skillEnvMap(resumedEnv)["METRONOME_SKILL_KIND"]; got != want {
-				t.Fatalf("resumed METRONOME_SKILL_KIND = %q, want %q", got, want)
+				t.Fatalf("resumed run is not delivered again but must still name its kind: METRONOME_SKILL_KIND = %q, want %q", got, want)
 			}
-			// An unbound run gets no skill variables, whatever is inherited.
 			b.Claim.SkillPin, b.resumed = nil, false
 			_, unbound, unboundCleanup, err := a.prepareRun(t.Context(), b, options)
 			if err != nil {
@@ -225,7 +223,7 @@ func TestRunnerSkillKindEnv(t *testing.T) {
 			unboundCleanup()
 			for key := range skillEnvMap(unbound) {
 				if strings.HasPrefix(key, "METRONOME_SKILL_") {
-					t.Fatal("unbound run received", key)
+					t.Fatal("unbound run must get no skill variables, whatever is inherited, but received", key)
 				}
 			}
 		})

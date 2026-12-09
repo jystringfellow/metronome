@@ -802,7 +802,7 @@ func TestHydratePlugins(t *testing.T) {
 		name     string
 		manifest string
 		scripts  string
-		want     string // empty: accepted
+		wantErr  string
 	}{
 		{"content only", content, "", ""},
 		{"hooks refused without scripts", hooks, "none", "skills.0.scripts"},
@@ -817,7 +817,7 @@ func TestHydratePlugins(t *testing.T) {
 	}
 	for _, tt := range tests {
 		for _, cached := range []bool{false, true} {
-			t.Run(tt.name+map[bool]string{false: " fresh", true: " stored"}[cached], func(t *testing.T) {
+			t.Run(tt.name+map[bool]string{false: " fresh", true: " stored earlier and rechecked as plugin"}[cached], func(t *testing.T) {
 				b := pluginHydrationBlob(t, tt.manifest)
 				cfg := hydrationConfig(b)
 				cfg.Skills[0].Kind = "plugin"
@@ -831,8 +831,6 @@ func TestHydratePlugins(t *testing.T) {
 					return b, nil
 				}
 				if cached {
-					// A blob stored earlier, e.g. as a skill, is checked again
-					// when a plugin entry points at it.
 					if err := st.PutSkillBlob(t.Context(), store.BlobRecord(b)); err != nil {
 						t.Fatal(err)
 					}
@@ -844,7 +842,7 @@ func TestHydratePlugins(t *testing.T) {
 				if (fetched == 0) != cached {
 					t.Fatalf("fetched %d times, cached=%v", fetched, cached)
 				}
-				if tt.want == "" {
+				if tt.wantErr == "" {
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -853,8 +851,8 @@ func TestHydratePlugins(t *testing.T) {
 					}
 					return
 				}
-				if err == nil || !strings.Contains(err.Error(), tt.want) {
-					t.Fatalf("want %q, got %v", tt.want, err)
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("want error containing %q, got %v", tt.wantErr, err)
 				}
 				if !cached {
 					if _, err := st.GetSkillBlob(t.Context(), b.Digest); !errors.Is(err, store.ErrSkillNotFound) {

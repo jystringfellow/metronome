@@ -96,29 +96,24 @@ func TestInspectPluginRefuses(t *testing.T) {
 	}
 }
 
-// A symlink that leaves the tree never reaches the plugin check: Build and
-// the stored-archive reader refuse it, so a declared path cannot use one to
-// escape, whether the tree is fresh or read back from storage.
-func TestPluginSymlinkEscapeRefusedBeforeManifest(t *testing.T) {
+func TestPluginSymlinkEscapeRefusedByBuildAndStoredArchiveReaderBeforeManifest(t *testing.T) {
 	entries := pluginTreeEntries(`{"skills":"./out"}`, Entry{Path: "out", Mode: 0120000, Data: []byte("../outside")})
 	if _, err := Build(entries, Limits{}); !errors.Is(err, ErrSymlink) {
-		t.Fatalf("build: %v", err)
+		t.Fatalf("build must refuse a symlink leaving the tree before the plugin check sees it, got %v", err)
 	}
-	// A stored archive holding such a link is refused too.
 	good, err := Build(pluginTreeEntries(`{"skills":"./out"}`, Entry{Path: "out", Mode: 0120000, Data: []byte("skills")}), Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := InspectPlugin(good.Archive, Limits{}); err != nil {
-		t.Fatal(err)
+		t.Fatal("stored archive with a link inside the tree refused:", err)
 	}
 	if _, err := InspectPlugin(good.Archive[:len(good.Archive)/2], Limits{}); err == nil {
-		t.Fatal("truncated archive accepted")
+		t.Fatal("truncated archive accepted: the stored-archive reader must refuse what Build would")
 	}
 }
 
-// The resolver itself refuses a link that climbs out, independently of Build.
-func TestPluginResolveFollowsLinksInsideOnly(t *testing.T) {
+func TestPluginResolveFollowsLinksInsideOnlyIndependentlyOfBuild(t *testing.T) {
 	tree := newPluginTree([]Entry{
 		{Path: "a", Mode: 0120000, Data: []byte("b")},
 		{Path: "b", Mode: 0120000, Data: []byte("c/d")},
@@ -132,7 +127,7 @@ func TestPluginResolveFollowsLinksInsideOnly(t *testing.T) {
 	}
 	for _, p := range []string{"esc", "esc/y", "loop1", "a/../../../x"} {
 		if _, err := tree.resolve(p); !errors.Is(err, ErrPlugin) {
-			t.Fatalf("%q: %v", p, err)
+			t.Fatalf("resolver must refuse %q on its own, without relying on Build: %v", p, err)
 		}
 	}
 }

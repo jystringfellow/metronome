@@ -11,7 +11,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
-// Registry entry kinds. An empty kind means skill.
 const (
 	KindSkill  = "skill"
 	KindPlugin = "plugin"
