@@ -23,6 +23,32 @@ type IssueOptions struct {
 	Assignee   string
 	Linked     map[int][]string
 	Plan       bool
+	// ReadyStatuses, when non-nil, leaves out unclaimed issues whose Statuses entry matches none of them,
+	// unless their ref is in Held.
+	ReadyStatuses []string
+	Statuses      map[int]string
+	Held          map[string]bool
+}
+
+func issueRef(repo string, issue Issue) string {
+	body := issue.Body
+	if filedFollowUpIntent(body) != "" || filedFlakeIntent(body) != "" {
+		body = ""
+	}
+	if ref := bodyRef(body); ref != "" {
+		return ref
+	}
+	return fmt.Sprintf("%s#%d", repo, issue.Number)
+}
+
+func (issue Issue) claimed() bool {
+	return len(issue.CommentClaims) > 0 || slices.ContainsFunc(issue.Labels, func(label string) bool {
+		return strings.HasPrefix(strings.ToLower(label), claimPrefix) && len(label) > len(claimPrefix)
+	})
+}
+
+func readyStatus(ready []string, status string) bool {
+	return slices.ContainsFunc(ready, func(value string) bool { return strings.EqualFold(value, strings.TrimSpace(status)) })
 }
 
 func IssueBacklog(repo, fallbackOwner string, issues []Issue, ranks map[int]float64, instance string, linked map[int][]string) ([]flow.BacklogItem, error) {
@@ -58,6 +84,30 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		}
 		return cmp.Compare(left.Number, right.Number)
 	})
+	var notes []string
+	refs := map[string]string{}
+	issueRefs := map[string]string{}
+	if options.ReadyStatuses != nil {
+		kept := issues[:0]
+		for _, issue := range issues {
+			id := fmt.Sprintf("%s#%d", repo, issue.Number)
+			ref := issueRef(repo, issue)
+			status := options.Statuses[issue.Number]
+			if readyStatus(options.ReadyStatuses, status) || issue.claimed() || options.Held[ref] {
+				kept = append(kept, issue)
+				continue
+			}
+			issueRefs[fmt.Sprintf("#%d", issue.Number)] = ref
+			issueRefs[fmt.Sprintf("%s#%d", strings.ToLower(repo), issue.Number)] = ref
+			refs[ref] = ref
+			if status == "" {
+				notes = append(notes, fmt.Sprintf("%s has no project Status; not a ready status, left out", id))
+			} else {
+				notes = append(notes, fmt.Sprintf("%s has project Status %q; not a ready status, left out", id, status))
+			}
+		}
+		issues = kept
+	}
 	items := make([]flow.BacklogItem, 0, len(issues))
 	after := make([][]string, len(issues))
 	seen := map[string]string{}
@@ -158,9 +208,6 @@ func IssueBacklogWithNotes(repo, fallbackOwner string, issues []Issue, ranks map
 		}
 		items = append(items, item)
 	}
-	var notes []string
-	refs := map[string]string{}
-	issueRefs := map[string]string{}
 	for index, issue := range issues {
 		ref := items[index].Ref
 		issueRefs[fmt.Sprintf("#%d", issue.Number)] = ref

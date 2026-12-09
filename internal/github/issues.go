@@ -44,6 +44,7 @@ type IssueSource interface {
 	Login(ctx context.Context, repoOwner string) (string, error)
 	OpenIssues(ctx context.Context, repo, label string) ([]Issue, error)
 	ProjectRanks(ctx context.Context, project Project, field, repo string) (map[int]float64, error)
+	ProjectRanksAndStatuses(ctx context.Context, project Project, rankField, statusField, repo string) (map[int]float64, map[int]string, error)
 }
 
 func (g GH) Login(ctx context.Context, repoOwner string) (string, error) {
@@ -180,6 +181,38 @@ func (g GH) ProjectRanks(ctx context.Context, project Project, field, repo strin
 	return ranks, nil
 }
 
+const projectRanksAndStatusesQuery = `query($owner: String!, $number: Int!, $field: String!, $status: String!, $endCursor: String) {
+  repositoryOwner(login: $owner) {
+    ... on ProjectV2Owner {
+      projectV2(number: $number) {
+        field(name: $field) { __typename ... on ProjectV2Field { dataType } }
+        statusField: field(name: $status) { __typename }
+        items(first: 100, after: $endCursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            content { __typename ... on Issue { number repository { nameWithOwner } } }
+            fieldValueByName(name: $field) { __typename ... on ProjectV2ItemFieldNumberValue { number } }
+            status: fieldValueByName(name: $status) { __typename ... on ProjectV2ItemFieldSingleSelectValue { name } }
+          }
+        }
+      }
+    }
+  }
+}`
+
+// ProjectRanksAndStatuses reads Rank and Status in the one paginated query ProjectRanks would make.
+func (g GH) ProjectRanksAndStatuses(ctx context.Context, project Project, rankField, statusField, repo string) (map[int]float64, map[int]string, error) {
+	data, err := g.call(ctx, project.Owner, "api", "graphql", "--paginate", "-f", "query="+projectRanksAndStatusesQuery, "-f", "owner="+project.Owner, "-F", "number="+strconv.Itoa(project.Number), "-f", "field="+rankField, "-f", "status="+statusField)
+	if err != nil {
+		return nil, nil, err
+	}
+	ranks, statuses, err := parseProject(repo, data, true)
+	if err != nil {
+		return nil, nil, fmt.Errorf("project %s/%d fields %s and %s: %w", project.Owner, project.Number, rankField, statusField, err)
+	}
+	return ranks, statuses, nil
+}
+
 func ParseIssues(data []byte) ([]Issue, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	issues := []Issue{}
@@ -228,6 +261,9 @@ type projectResponse struct {
 					Typename string `json:"__typename"`
 					DataType string
 				}
+				StatusField *struct {
+					Typename string `json:"__typename"`
+				} `json:"statusField"`
 				Items struct {
 					PageInfo struct{ HasNextPage *bool }
 					Nodes    []struct {
@@ -240,6 +276,10 @@ type projectResponse struct {
 							Typename string `json:"__typename"`
 							Number   *float64
 						}
+						Status *struct {
+							Typename string `json:"__typename"`
+							Name     string
+						} `json:"status"`
 					}
 				}
 			}
@@ -248,43 +288,66 @@ type projectResponse struct {
 }
 
 func ParseProjectRanks(repo string, data []byte) (map[int]float64, error) {
+	ranks, _, err := parseProject(repo, data, false)
+	return ranks, err
+}
+
+func parseProject(repo string, data []byte, withStatus bool) (map[int]float64, map[int]string, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	ranks := map[int]float64{}
+	var statuses map[int]string
+	if withStatus {
+		statuses = map[int]string{}
+	}
 	more := false
 	for page := 0; ; page++ {
 		var response projectResponse
 		err := dec.Decode(&response)
 		if err == io.EOF && page > 0 && !more {
-			return ranks, nil
+			return ranks, statuses, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("gh api graphql output: %w", err)
+			return nil, nil, fmt.Errorf("gh api graphql output: %w", err)
 		}
 		if len(response.Errors) > 0 {
-			return nil, fmt.Errorf("gh api graphql: %s", response.Errors[0].Message)
+			return nil, nil, fmt.Errorf("gh api graphql: %s", response.Errors[0].Message)
 		}
 		owner := response.Data.RepositoryOwner
 		if owner == nil || owner.ProjectV2 == nil {
-			return nil, fmt.Errorf("project not found or not readable by gh")
+			return nil, nil, fmt.Errorf("project not found or not readable by gh")
 		}
 		project := owner.ProjectV2
 		if project.Field == nil {
-			return nil, fmt.Errorf("project has no field with that name")
+			return nil, nil, fmt.Errorf("project has no field with that name")
 		}
 		if project.Field.Typename != "ProjectV2Field" || project.Field.DataType != "NUMBER" {
-			return nil, fmt.Errorf("field is not a number field")
+			return nil, nil, fmt.Errorf("field is not a number field")
+		}
+		if withStatus {
+			if project.StatusField == nil {
+				return nil, nil, fmt.Errorf("project has no status field with that name")
+			}
+			if project.StatusField.Typename != "ProjectV2SingleSelectField" {
+				return nil, nil, fmt.Errorf("status field is not a single-select field")
+			}
 		}
 		if project.Items.PageInfo.HasNextPage == nil || project.Items.Nodes == nil {
-			return nil, fmt.Errorf("gh api graphql output: missing project items or page information")
+			return nil, nil, fmt.Errorf("gh api graphql output: missing project items or page information")
 		}
 		more = *project.Items.PageInfo.HasNextPage
 		for _, node := range project.Items.Nodes {
 			content, value := node.Content, node.FieldValueByName
-			if content == nil || content.Typename != "Issue" || !strings.EqualFold(content.Repository.NameWithOwner, repo) || value == nil {
+			if content == nil || content.Typename != "Issue" || !strings.EqualFold(content.Repository.NameWithOwner, repo) {
+				continue
+			}
+			if withStatus && node.Status != nil && node.Status.Typename == "ProjectV2ItemFieldSingleSelectValue" && node.Status.Name != "" {
+				statuses[content.Number] = node.Status.Name
+			}
+			if value == nil {
 				continue
 			}
 			if value.Typename != "ProjectV2ItemFieldNumberValue" || value.Number == nil {
-				return nil, fmt.Errorf("issue %s#%d has an invalid rank value", repo, content.Number)
+				return nil, nil, fmt.Errorf("issue %s#%d has an invalid rank value", repo, content.Number)
 			}
 			ranks[content.Number] = *value.Number
 		}
