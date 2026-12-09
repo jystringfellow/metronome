@@ -141,6 +141,22 @@ func (h *Health) Disable(loop Loop, reason string) {
 	})
 }
 
+func (h *Health) UpdateEvery(name string, every time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if index, ok := h.index[name]; ok && h.loops[index].EverySeconds != every.Seconds() {
+		h.loops[index].EverySeconds = every.Seconds()
+		h.version++
+	}
+}
+
+func (h *Health) IsStopped(name string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	index, ok := h.index[name]
+	return ok && h.loops[index].State == "stopped"
+}
+
 func (h *Health) Snapshot() Report {
 	_, report := h.SnapshotWithVersion()
 	return report

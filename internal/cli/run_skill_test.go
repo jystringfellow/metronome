@@ -34,7 +34,30 @@ func skillEnvMap(env []string) map[string]string {
 	return out
 }
 
+func isolateSkillCache(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+}
+
+func useSkillTempAlias(t *testing.T) string {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(base, alias); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, alias)
+	}
+	return alias
+}
+
 func TestRunnerSkillCacheFreshReadOnlyAndResume(t *testing.T) {
+	isolateSkillCache(t)
 	blob, err := skill.Build([]skill.Entry{{Path: "SKILL.md", Mode: 0100644, Data: []byte("reviewed guidance")}, {Path: "scripts/check.sh", Mode: 0100755, Data: []byte("#!/bin/sh\nexit 0\n")}}, skill.Limits{})
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +177,7 @@ func TestRunnerSkillCacheFreshReadOnlyAndResume(t *testing.T) {
 }
 
 func TestRunnerSkillSymlinkedTempAncestor(t *testing.T) {
+	isolateSkillCache(t)
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +203,11 @@ func TestRunnerSkillSymlinkedTempAncestor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(blob.Archive) }))
+	var downloads atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downloads.Add(1)
+		_, _ = w.Write(blob.Archive)
+	}))
 	defer server.Close()
 	a := app{cacheDir: filepath.Join(base, "cache"), out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}}
 	b := serverClosureBrief("execute")
@@ -198,6 +226,39 @@ func TestRunnerSkillSymlinkedTempAncestor(t *testing.T) {
 	if err != nil || string(data) != "guidance" {
 		t.Fatal("skill was not delivered", err)
 	}
+	a.cacheDir = filepath.Join(base, "direct-cache")
+	var previous string
+	for range 2 {
+		direct, err := os.MkdirTemp(alias, "direct-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(direct) })
+		directEnv, err := a.prepareSkill(t.Context(), b, runOptions{}, direct)
+		if err != nil {
+			t.Fatal("direct preparation through a temporary-directory alias failed", err)
+		}
+		destination := skillEnvMap(directEnv)["METRONOME_SKILL_DIR"]
+		resolved, err := filepath.EvalSymlinks(direct)
+		if err != nil || destination != filepath.Join(resolved, "skill") || destination == previous {
+			t.Fatal("direct preparation did not use a fresh canonical destination", err)
+		}
+		previous = destination
+		data, err := os.ReadFile(filepath.Join(destination, "SKILL.md"))
+		if err != nil || string(data) != "guidance" {
+			t.Fatal("direct preparation lost skill content", err)
+		}
+		info, err := os.Stat(destination)
+		if err != nil || info.Mode().Perm()&0222 != 0 {
+			t.Fatal("direct preparation left a writable skill", err)
+		}
+		if err := skillTreeMode(destination, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if downloads.Load() != 2 {
+		t.Fatal("expected one download per cache, with a verified direct cache hit", downloads.Load())
+	}
 	cleanup()
 	if _, err := os.Stat(files.dir); !os.IsNotExist(err) {
 		t.Fatal("read-only run tree leaked", err)
@@ -212,7 +273,47 @@ func TestRunnerSkillSymlinkedTempAncestor(t *testing.T) {
 	}
 }
 
+func TestRunnerSkillPlatformCache(t *testing.T) {
+	isolateSkillCache(t)
+	blob := hydrationBlob(t, false)
+	cfg := hydrationConfig(blob)
+	pin, err := cfg.ResolveSkill("review", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var downloads atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downloads.Add(1)
+		_, _ = w.Write(blob.Archive)
+	}))
+	defer server.Close()
+	a := app{out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}}
+	b := serverClosureBrief("execute")
+	b.Claim.SkillPin, b.runToken = &pin, "own-grant"
+	root, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		_, env, cleanup, err := a.prepareRun(t.Context(), b, runOptions{remote: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cleanup()
+		archive := skillEnvMap(env)["METRONOME_SKILL_ARCHIVE"]
+		want := filepath.Join(root, "metronome", "skills", strings.TrimPrefix(pin.Digest, "sha256:")+".tar.gz")
+		if archive != want {
+			t.Fatalf("cache archive %q, want isolated platform path %q", archive, want)
+		}
+	}
+	if downloads.Load() != 1 {
+		t.Fatal("platform cache did not reuse verified archive", downloads.Load())
+	}
+}
+
 func TestRunnerSkillConcurrentCache(t *testing.T) {
+	isolateSkillCache(t)
+	alias := useSkillTempAlias(t)
 	blob := hydrationBlob(t, false)
 	cfg := hydrationConfig(blob)
 	pin, err := cfg.ResolveSkill("review", true)
@@ -227,10 +328,11 @@ func TestRunnerSkillConcurrentCache(t *testing.T) {
 	b.runToken = "own-grant"
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
-		dir, err := filepath.EvalSymlinks(t.TempDir())
+		dir, err := os.MkdirTemp(alias, "concurrent-")
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -251,51 +353,68 @@ func TestRunnerSkillConcurrentCache(t *testing.T) {
 }
 
 func TestRunnerSkillFailureReleasesBeforeChild(t *testing.T) {
-	blob := hydrationBlob(t, false)
-	cfg := hydrationConfig(blob)
-	pin, err := cfg.ResolveSkill("review", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	releases := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer own-grant" {
-			t.Error("wrong credential")
-		}
-		if r.URL.Path == "/v1/runs/R1/skill" {
-			w.WriteHeader(500)
-			return
-		}
-		if r.URL.Path != "/v1/runs/R1/release" {
-			t.Error("unexpected request", r.URL.Path)
-		}
-		var req map[string]string
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
-		}
-		if req["skill_fetch_error"] != "runner skill delivery failed" {
-			t.Error(req)
-		}
-		releases++
-		_, _ = io.WriteString(w, `{"events":[]}`)
-	}))
-	defer server.Close()
-	a := app{cacheDir: t.TempDir(), out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}}
-	b := serverClosureBrief("execute")
-	b.Claim.SkillPin = &pin
-	b.runToken = "own-grant"
-	marker := filepath.Join(t.TempDir(), "started")
-	var result runResult
-	err = a.executeClaim(t.Context(), b, runOptions{runner: "runner", args: []string{"sh", "-c", `echo started > "$1"`, "sh", marker}}, &result)
-	if err == nil || releases != 1 {
-		t.Fatal(err, releases)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatal("child started")
+	for _, aliased := range []bool{false, true} {
+		t.Run(map[bool]string{false: "platform-temp", true: "symlinked-temp"}[aliased], func(t *testing.T) {
+			if aliased {
+				useSkillTempAlias(t)
+			}
+			isolateSkillCache(t)
+			blob := hydrationBlob(t, false)
+			cfg := hydrationConfig(blob)
+			pin, err := cfg.ResolveSkill("review", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var downloads, releases atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Logf("request method=%s path=%s authenticated=%v", r.Method, r.URL.Path, r.Header.Get("Authorization") != "")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/R1/skill":
+					downloads.Add(1)
+					if r.Header.Get("Authorization") != "Bearer own-grant" {
+						t.Error("download did not use the run grant")
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+				case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/R1/release":
+					releases.Add(1)
+					if r.Header.Get("Authorization") != "Bearer own-grant" {
+						t.Error("release did not use the run grant")
+					}
+					var req map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Error("invalid failure release body", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if len(req) != 1 || req["skill_fetch_error"] != "runner skill delivery failed" {
+						t.Error("release must contain exactly the sanitized failure reason")
+					}
+					_, _ = io.WriteString(w, `{"events":[]}`)
+				default:
+					t.Error("unexpected request", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			a := app{cacheDir: t.TempDir(), out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}}
+			b := serverClosureBrief("execute")
+			b.Claim.SkillPin = &pin
+			b.runToken = "own-grant"
+			marker := filepath.Join(t.TempDir(), "started")
+			var result runResult
+			err = a.executeClaim(t.Context(), b, runOptions{runner: "runner", args: []string{"sh", "-c", `echo started > "$1"`, "sh", marker}}, &result)
+			if !errors.Is(err, errSkillDelivery) || downloads.Load() != 1 || releases.Load() != 1 {
+				t.Fatal("expected a failed download and exactly one failure release", err, downloads.Load(), releases.Load())
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatal("child started")
+			}
+		})
 	}
 }
 
 func TestRunnerSkillSourceCredentialAbsentFromChild(t *testing.T) {
+	isolateSkillCache(t)
 	const name = "EXAMPLE_SOURCE"
 	const sentinel = "source-sentinel-value"
 	t.Setenv(name, sentinel)
@@ -423,6 +542,7 @@ func TestRunnerSkillSignalDuringDownload(t *testing.T) {
 		}
 		os.Exit(0)
 	}
+	isolateSkillCache(t)
 	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			temp, cache := t.TempDir(), t.TempDir()

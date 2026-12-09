@@ -63,7 +63,7 @@ func (s *server) submit(r *http.Request, c call, req SubmitRequest) (flow.Result
 		return flow.Result{}, err
 	}
 	submit := func() (flow.Result, error) {
-		return s.eng.SubmitHead(ctx, c.actor, c.requestID, id, req.Branch, req.Head, req.Replies, flow.LiveReplies{})
+		return s.eng.SubmitHeadWithConfirmation(ctx, c.actor, c.requestID, id, req.Branch, req.Head, req.Replies, flow.LiveReplies{}, req.RemoteTerminated)
 	}
 	if len(req.Replies) == 0 || s.eng.Seen(c.requestID) || flow.ValidateReplyShape(req.Replies) != nil {
 		return submit()
@@ -113,7 +113,7 @@ func (s *server) submit(r *http.Request, c call, req SubmitRequest) (flow.Result
 	if err := flow.ValidateReplyIDs(req.Replies, pageOne, overflow, live.Entries); err != nil {
 		return flow.Result{}, err
 	}
-	result, err := s.eng.SubmitHead(ctx, c.actor, c.requestID, id, req.Branch, req.Head, req.Replies, live)
+	result, err := s.eng.SubmitHeadWithConfirmation(ctx, c.actor, c.requestID, id, req.Branch, req.Head, req.Replies, live, req.RemoteTerminated)
 	if flow.CodeOf(err) == flow.CodeUnauthenticated {
 		if conflict := s.liveSubmitConflict(id, scope); conflict != nil {
 			return flow.Result{}, conflict

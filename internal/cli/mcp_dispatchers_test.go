@@ -471,3 +471,66 @@ func mustDispatch(t *testing.T) func(flow.Result, error) {
 		mustWrite(t, result, err)
 	}
 }
+
+func TestMCPDispatcherSetDuringPendingDrain(t *testing.T) {
+	for _, variant := range []string{"accept", "pending changed", "tuning changed"} {
+		t.Run(variant, func(t *testing.T) {
+			env, engine := newDispatcherEnv(t)
+			addBuildDispatcher(t, engine)
+			must := mustDispatch(t)
+			must(engine.SyncBacklog(t.Context(), "pat", "", "default", []flow.BacklogItem{{Ref: "EXAMPLE-1", Title: "Example", Owner: "pat", Slices: []flow.SliceSpec{{Title: "Build", Repo: "acme/app"}}}}))
+			must(engine.StartPlan(t.Context(), "pat", "", "default", "I1"))
+			must(engine.ApprovePlan(t.Context(), "pat", "", "I1", new(1)))
+			var revision int64
+			engine.View(func(s *flow.State) { revision = s.Workstreams["default"].Dispatchers["build"].Revision })
+			hosted := flow.WithDispatcher(t.Context(), flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "stored", Revision: revision})
+			must(engine.Claim(hosted, "pat", "", "builder", "default", "I1.1"))
+			must(engine.SetDispatcher(t.Context(), "pat", "", "default", "build", flow.DispatcherPatch{Runner: new("desired")}))
+			var posts atomic.Int32
+			transport := env.http.Transport
+			env.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost {
+					posts.Add(1)
+				}
+				return transport.RoundTrip(req)
+			})
+			options := confirmingClient(t, func(req *mcp.ElicitRequest) {
+				for _, part := range []string{"Runner: desired", "Concurrency: 2"} {
+					if !strings.Contains(req.Params.Message, part) {
+						t.Errorf("confirmation missing %q: %s", part, req.Params.Message)
+					}
+				}
+				switch variant {
+				case "pending changed":
+					must(engine.SetDispatcher(t.Context(), "pat", "", "default", "build", flow.DispatcherPatch{Runner: new("later")}))
+				case "tuning changed":
+					must(engine.SetDispatcher(t.Context(), "pat", "", "default", "build", flow.DispatcherPatch{Concurrency: new(3)}))
+				}
+			}, nil)
+			peer := startMCPWith(t, env.deps(), options, mcpArgs("pat", "--write")...)
+			result, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "set_dispatcher", Arguments: map[string]any{"workstream": "default", "name": "build", "concurrency": 2}})
+			if variant != "accept" {
+				assertToolError(t, result, err, "conflict", 409)
+				if posts.Load() != 0 {
+					t.Fatal("stale confirmation posted")
+				}
+				return
+			}
+			if err != nil || result.IsError {
+				t.Fatalf("set failed: %+v, %v", result, err)
+			}
+			output, _ := result.StructuredContent.(map[string]any)
+			raw, _ := json.Marshal(output["dispatcher_change"])
+			var change flow.DispatcherChange
+			if err := json.Unmarshal(raw, &change); err != nil || change.Outcome != "pending" || len(change.PendingRuns) != 1 || len(change.AffectedRuns) != 1 {
+				t.Fatalf("outcome missing: %s, %v", raw, err)
+			}
+			engine.View(func(s *flow.State) {
+				d := s.Workstreams["default"].Dispatchers["build"]
+				if d.Pending == nil || d.Pending.Spec.Runner != "desired" || d.Pending.Spec.Concurrency != 2 || d.Runner != "builder" || d.Revision != revision {
+					t.Fatalf("pending set reverted active fields: %+v", d)
+				}
+			})
+		})
+	}
+}

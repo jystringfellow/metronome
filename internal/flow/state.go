@@ -450,6 +450,7 @@ const (
 )
 
 type Flag struct {
+	UnconfirmedRemote       *UnconfirmedRemoteHold `json:"unconfirmed_remote,omitempty"`
 	itemID                  string
 	CriteriaRevision        int64 `json:"criteria_revision"`
 	CurrentCriteriaRevision int64 `json:"current_criteria_revision"`

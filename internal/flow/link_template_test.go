@@ -184,7 +184,7 @@ func TestDispatcherTemplateUpdateKeepsRecordedRun(t *testing.T) {
 		}
 		replay := h.reload()
 		replay.View(func(s *flow.State) {
-			if s.Workstreams["default"].Dispatchers["build"].Revision != ref.Revision || s.Runs[claim.RunID].Closed {
+			if d := s.Workstreams["default"].Dispatchers["build"]; d.Revision != ref.Revision || d.ConfigRevision != ref.Revision || s.Runs[claim.RunID].Closed {
 				t.Fatal("template edit changed execution identity")
 			}
 			if got := s.RemoteRunURL(h.cfg, s.Runs[claim.RunID]); (got != "") != (template != "") {
@@ -203,7 +203,7 @@ func TestDispatcherTemplateUpdateKeepsRecordedRun(t *testing.T) {
 	}
 }
 
-func TestDispatcherExecutionChangesReleaseRecordedRuns(t *testing.T) {
+func TestDispatcherFieldChangesKeepRemoteRuns(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		patch flow.DispatcherPatch
@@ -239,12 +239,17 @@ func TestDispatcherExecutionChangesReleaseRecordedRuns(t *testing.T) {
 			claim, _ := flow.ClaimFrom(h.ok(h.eng.Claim(hosted, "runner", "", "runner", "default", "I1.1")))
 			h.ok(h.eng.RecordRemoteTask(hosted, "runner", "", claim.RunID, "T1", []string{"status"}))
 			change := h.ok(h.eng.SetDispatcher(ctx(), "pat", "", "default", "build", test.patch))
-			if len(change.Events) != 2 || change.Events[1].Type != flow.EvRunClosed {
-				t.Fatalf("execution edit: %+v", change.Events)
+			wantEvent, wantOutcome := flow.EvDispatcherUpdatePending, "pending"
+			switch test.name {
+			case "every", "concurrency", "poll", "idle", "max_idle", "max_failures":
+				wantEvent, wantOutcome = flow.EvDispatcherTuned, "applied_in_place"
+			}
+			if len(change.Events) != 1 || change.Events[0].Type != wantEvent || change.Dispatcher.Outcome != wantOutcome {
+				t.Fatalf("field edit: %+v", change)
 			}
 			h.reload().View(func(s *flow.State) {
-				if !s.Runs[claim.RunID].Closed || s.Workstreams["default"].Dispatchers["build"].Revision <= ref.Revision {
-					t.Fatal("execution edit did not release and advance revision")
+				if s.Runs[claim.RunID].Closed || s.Workstreams["default"].Dispatchers["build"].Revision != ref.Revision {
+					t.Fatal("field edit closed a remote run or advanced revision")
 				}
 			})
 		})
@@ -375,6 +380,91 @@ func TestStoredUnsafeLinkTemplateCanOnlyBeCleared(t *testing.T) {
 	h.reload().View(func(s *flow.State) {
 		if s.Workstreams["default"].Dispatchers["build"].LinkTemplate != "" {
 			t.Fatal("unsafe template not cleared")
+		}
+	})
+}
+
+func TestDispatcherTemplateDuringPendingDrain(t *testing.T) {
+	for _, confirmed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unconfirmed", true: "confirmed"}[confirmed], func(t *testing.T) {
+			h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
+			h.backlog(1)
+			h.approvedItem("I1", 2)
+			spec := flow.DefaultDispatcherSpec()
+			spec.Name, spec.Command, spec.Runner, spec.Remote = "build", "worker", "runner", true
+			added := h.ok(h.eng.AddDispatcher(ctx(), "operator", "", "default", spec))
+			ref := flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "stored", Revision: added.Events[0].Seq}
+			hosted := flow.WithDispatcher(ctx(), ref)
+			claim, _ := flow.ClaimFrom(h.ok(h.eng.Claim(hosted, "runner", "claim", "runner", "default", "I1.1")))
+			h.ok(h.eng.RecordRemoteTask(hosted, "runner", "", claim.RunID, "T1", []string{"status"}))
+			h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Runner: new("next"), LinkTemplate: new("https://example.com/desired/{task}")}))
+			var configRevision int64
+			h.eng.View(func(s *flow.State) { configRevision = s.Workstreams["default"].Dispatchers["build"].ConfigRevision })
+			for _, template := range []string{"https://example.com/live/{task}", "", "https://example.com/final/{task}"} {
+				patch := flow.DispatcherPatch{LinkTemplate: &template}
+				change := h.ok(h.eng.SetDispatcher(ctx(), "operator", "template-"+template, "default", "build", patch))
+				if len(change.Events) != 1 || change.Events[0].Type != flow.EvDispatcherSet || change.Dispatcher.Outcome != "pending" || len(change.Dispatcher.PendingRuns) != 1 {
+					t.Fatalf("metadata change = %+v", change)
+				}
+				retry := h.ok(h.eng.SetDispatcher(ctx(), "operator", "template-"+template, "default", "build", patch))
+				if !retry.Duplicate || retry.Dispatcher.Outcome != "pending" {
+					t.Fatalf("metadata replay = %+v", retry)
+				}
+				h.eng = h.reload()
+				h.eng.View(func(s *flow.State) {
+					d := s.Workstreams["default"].Dispatchers["build"]
+					if d.Revision != ref.Revision || d.ConfigRevision != configRevision || d.Pending == nil || d.Runner != "runner" || d.Pending.Spec.Runner != "next" || d.LinkTemplate != template || d.Pending.Spec.LinkTemplate != template || s.Runs[claim.RunID].Closed {
+						t.Fatalf("metadata lost pending state: %+v", d)
+					}
+					if got := s.RemoteRunURL(h.cfg, s.Runs[claim.RunID]); (got != "") != (template != "") {
+						t.Fatalf("live link = %q", got)
+					}
+				})
+				if len(h.eng.RecoverableRuns(ref, "runner", "execute", h.clock.now)) != 1 {
+					t.Fatal("metadata lost recoverable run")
+				}
+				_, err := h.eng.Claim(hosted, "runner", "new", "runner", "default", "I1.2")
+				wantCode(t, err, flow.CodeConflict)
+				unchanged := h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{}))
+				if len(unchanged.Events) != 0 || unchanged.Dispatcher.Outcome != "pending" {
+					t.Fatalf("omitted template = %+v", unchanged)
+				}
+			}
+			h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Concurrency: new(3)}))
+			h.ok(h.eng.ReleaseRunWith(hosted, "runner", "", claim.RunID, confirmed))
+			h.eng = h.reload()
+			h.eng.View(func(s *flow.State) {
+				d := s.Workstreams["default"].Dispatchers["build"]
+				if d.Pending != nil || d.Runner != "next" || d.LinkTemplate != "https://example.com/final/{task}" || d.Concurrency != 3 || d.Revision == ref.Revision {
+					t.Fatalf("promotion lost desired fields: %+v", d)
+				}
+				holds := 0
+				for _, flag := range s.Flags {
+					if !flag.Closed && flag.UnconfirmedRemote != nil {
+						holds++
+					}
+				}
+				if (holds == 1) == confirmed {
+					t.Fatalf("termination holds = %d, confirmed = %v", holds, confirmed)
+				}
+			})
+		})
+	}
+}
+
+func TestDispatcherMixedTuningAndTemplate(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner = "build", "worker", "runner"
+	added := h.ok(h.eng.AddDispatcher(ctx(), "operator", "", "default", spec))
+	changed := h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Concurrency: new(3), LinkTemplate: new("https://example.com/{task}")}))
+	if len(changed.Events) != 1 || changed.Events[0].Type != flow.EvDispatcherTuned || changed.Dispatcher.Outcome != "applied_in_place" {
+		t.Fatalf("mixed tuning = %+v", changed)
+	}
+	h.reload().View(func(s *flow.State) {
+		d := s.Workstreams["default"].Dispatchers["build"]
+		if d.Revision != added.Events[0].Seq || d.ConfigRevision != changed.Events[0].Seq || d.Concurrency != 3 || d.LinkTemplate != "https://example.com/{task}" {
+			t.Fatalf("mixed tuning replay = %+v", d)
 		}
 	})
 }

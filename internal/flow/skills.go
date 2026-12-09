@@ -96,6 +96,9 @@ func (e *Engine) collectSkillsLocked(ctx context.Context, now time.Time) error {
 	for _, w := range e.state.Workstreams {
 		for _, d := range w.Dispatchers {
 			keep[d.SkillPin.Digest] = true
+			if d.Pending != nil {
+				keep[d.Pending.SkillPin.Digest] = true
+			}
 		}
 	}
 	for _, r := range e.state.Runs {

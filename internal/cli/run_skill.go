@@ -95,7 +95,11 @@ func (a *app) prepareSkill(ctx context.Context, b brief, options runOptions, dir
 		return nil, errors.New("skill cache unavailable")
 	}
 	cache := filepath.Join(cacheRoot, strings.TrimPrefix(pin.Digest, "sha256:")+".tar.gz")
-	destination := filepath.Join(dir, "skill")
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, errors.New("skill directory unavailable")
+	}
+	destination := filepath.Join(resolvedDir, "skill")
 	unpack := func(path string) (fs.FileInfo, error) {
 		f, err := os.Open(path)
 		if err != nil {

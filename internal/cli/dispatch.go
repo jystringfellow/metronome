@@ -393,15 +393,15 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 			fmt.Fprintf(a.errOut, "metronome dispatch: could not list recoverable runs: %s\n", a.redact(err.Error()))
 		}
 	}
-	finished := make(chan finishedRun, max(config.Concurrency, len(adopted)))
+	finished := make(chan finishedRun, max(64, len(adopted)))
 	unconfirmed := map[string]bool{}
 	running, failures, interrupts := len(adopted), 0, 0
 	for _, record := range adopted {
-		go func(local app) {
+		go func(local app, childOptions runOptions) {
 			finished <- local.dispatchRun(children, record.RunID, func(local *app) (runResult, error) {
-				return local.resumeClaim(children, record, options)
+				return local.resumeClaim(children, record, childOptions)
 			})
-		}(a)
+		}(a, options)
 	}
 	reporter := supervise.ReporterFrom(ctx)
 	reportedPaused := false
@@ -420,13 +420,17 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		if err := a.client.Get(read, dispatcherPath(ref.Workstream, ref.Name)+"/status", &status); err != nil {
 			return false
 		}
-		if status.Paused {
-			claimHealth(fmt.Sprintf("paused; %d open runs", status.OpenRuns))
+		if status.Paused || status.PendingUpdate != nil {
+			state := "paused"
+			if status.PendingUpdate != nil {
+				state = "pending update"
+			}
+			claimHealth(fmt.Sprintf("%s; %d open runs", state, status.OpenRuns))
 		} else if reportedPaused {
 			reporter.Ran(fmt.Sprintf("running %d/%d", running, config.Concurrency))
 		}
-		reportedPaused = status.Paused
-		return status.Paused
+		reportedPaused = status.Paused || status.PendingUpdate != nil
+		return reportedPaused
 	}
 	stopping := false
 	var stopErr error
@@ -523,7 +527,32 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 	}
 	callerDone := ctx.Done()
 	requestID := ""
+	var tuned <-chan struct{}
+	if options.tuning != nil {
+		tuned = options.tuning.wake
+	}
+	refreshConfig := func() {
+		if options.tuning == nil {
+			return
+		}
+		spec := options.tuning.load()
+		config.Concurrency, config.MaxFailures = spec.Concurrency, spec.MaxFailures
+		nextIdle, _ := time.ParseDuration(spec.Idle)
+		nextMax, _ := time.ParseDuration(spec.MaxIdle)
+		if idle != nextIdle || maximum != nextMax {
+			idle, maximum, step = nextIdle, nextMax, nextIdle
+		}
+		options.every, _ = time.ParseDuration(spec.Every)
+		options.poll = 0
+		if spec.Remote {
+			options.poll = 30 * time.Second
+		}
+		if spec.Poll != "" {
+			options.poll, _ = time.ParseDuration(spec.Poll)
+		}
+	}
 	for {
+		refreshConfig()
 		if err := ctx.Err(); err != nil {
 			stop(stopCaller, err.Error(), "")
 			callerDone = nil
@@ -561,6 +590,8 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 			}
 			for {
 				select {
+				case <-tuned:
+					refreshConfig()
 				case <-drain:
 					drainStage()
 				case <-callerDone:
@@ -668,6 +699,6 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		}
 		claimHealth(fmt.Sprintf("claimed %s as run %s", subject, b.Claim.RunID))
 		fmt.Fprintf(a.errOut, "metronome dispatch: run %s claimed %s (%d/%d running)\n", b.Claim.RunID, subject, running, config.Concurrency)
-		go func(local app) { finished <- local.dispatchChild(children, b, options) }(a)
+		go func(local app, childOptions runOptions) { finished <- local.dispatchChild(children, b, childOptions) }(a, options)
 	}
 }

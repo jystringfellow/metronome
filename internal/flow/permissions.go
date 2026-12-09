@@ -62,6 +62,9 @@ func canAnswerAsk(st *State, cfg Config, f *Flag, actor string) bool {
 	if f == nil {
 		return false
 	}
+	if f.UnconfirmedRemote != nil {
+		return st.checkRemoteHoldResolver(cfg, f, actor) == nil
+	}
 	ws, _ := st.waitSubject(f.Subject)
 	return actor != "" && (f.Owner == actor || canContribute(st, cfg, st.Workstreams[ws], actor))
 }

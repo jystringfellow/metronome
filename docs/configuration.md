@@ -133,6 +133,10 @@ workstream owner or instance operator; run tokens cannot change either setting. 
 `dispatcher set default build --skill review --sandboxed` and
 `dispatcher set default build --skill= --sandboxed=false` to clear a binding. Dispatcher audit events
 retain the resolved pin and sandbox flag; board loop status includes `skill` and `sandboxed`.
+Changing skill, sandboxed or the resolved pin is an execution change: remote dispatchers with open
+runs drain through a pending update, retaining the active pin until promotion. Pending records its
+validated desired pin, and promotion uses it even if the registry changes. Both pins remain retained
+by skill collection during the drain. Scheduling-only tuning preserves the active pin and revision.
 
 Selected Plan, Execute and Release claims verify the bound archive in the database before
 allocating a run or token. Missing or changed bytes refuse the claim and record a deduplicated
@@ -781,8 +785,13 @@ task references must contain no credentials.
 
 Template-only stored dispatcher updates emit `workstream_dispatcher_set` for audit while keeping
 the execution Revision across replay. They do not release recorded runs or restart active or stopped
-dispatchers, and board links change immediately. Execution field changes still advance Revision,
-release recorded runs and replace the supervised loop. File template edits take effect on service restart.
+dispatchers, and board links change immediately. Template edits during a pending drain preserve its
+execution change and claim fence, updating both the active and desired template. Scheduling changes
+(concurrency, idle, max_idle, max_failures, poll and every) tune in place and restart stopped loops after
+their held runs drain. Execution changes apply immediately to local dispatchers; remote dispatchers
+with open attributed runs wait for those runs to close before promotion. Unconfirmed nonterminal
+closures during that drain raise durable verification holds. See [dispatcher updates](runners.md#dispatch)
+for outcomes, recovery and operator escape hatches. File template edits take effect on service restart.
 
 `metronome dispatcher pause WS NAME` persists a pause for a file or stored dispatcher across restarts.
 The tracker allows only replays of the dispatcher's matching open claims with live leases until
@@ -1194,5 +1203,7 @@ enterprise variants. Commands without a declaration retain ambient-token behavio
 Opting into dispatch tokens also commits private token fingerprints for restart-safe output and
 artifact protection. Fingerprint storage failures use the token-error path. Back up before enabling
 the feature and upgrade readers before the service: `dispatch_tokens_recorded` is a forward-only
-event. Drain older opted-in remote tasks; unprotected historical runs cannot be resumed. Rollback
+event. Drain older opted-in remote tasks; unprotected historical runs cannot be resumed. During a pending
+dispatcher update, their lease expiry raises a durable verification ask before any claimant can retry
+that work; see [pending drains and recovery](runners.md#dispatch). Rollback
 to an older binary requires the pre-upgrade backup. See [scope and recovery enforcement](github-app.md#scoped-dispatch-tokens).

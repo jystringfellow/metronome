@@ -211,14 +211,24 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 		return fmt.Errorf("schema version %d is newer than this metronome supports (%d); upgrade metronome", version, postgresVersion)
 	}
 	if version == postgresVersion {
+		var missing []string
 		for _, table := range []string{"events", "board_sessions", "skill_blobs", "skill_verified_pins"} {
 			exists, err := postgresRelationExists(ctx, tx, schema, table)
 			if err != nil {
 				return err
 			}
 			if !exists {
-				return fmt.Errorf("incompatible PostgreSQL schema v%d: missing %s table; restore a compatible backup", postgresVersion, table)
+				missing = append(missing, table)
 			}
+		}
+		if initial && len(missing) == 2 && missing[0] == "skill_blobs" && missing[1] == "skill_verified_pins" {
+			if _, err := tx.Exec(ctx, postgresSkillsDDL); err != nil {
+				return postgresError("create skill tables", err)
+			}
+			missing = nil
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("incompatible PostgreSQL schema v%d: missing %s table; restore a compatible backup", postgresVersion, missing[0])
 		}
 		return postgresError("commit schema check", tx.Commit(ctx))
 	}

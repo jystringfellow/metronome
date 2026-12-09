@@ -356,6 +356,10 @@ func (e *Engine) ProposePlanForRun(ctx context.Context, actor, requestID, runID,
 }
 
 func (e *Engine) ProposeRunPlan(ctx context.Context, actor, requestID, runID, itemID string, specs []SliceSpec, decisions []PlanDecision) (Result, error) {
+	return e.ProposeRunPlanWithConfirmation(ctx, actor, requestID, runID, itemID, specs, decisions, false)
+}
+
+func (e *Engine) ProposeRunPlanWithConfirmation(ctx context.Context, actor, requestID, runID, itemID string, specs []SliceSpec, decisions []PlanDecision, remoteTerminated bool) (Result, error) {
 	ctx = e.requirePermission(ctx, "run-propose", Subject{ID: runID}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		specs = d.s.canonicalSpecs(specs)
@@ -381,7 +385,7 @@ func (e *Engine) ProposeRunPlan(ctx context.Context, actor, requestID, runID, it
 			return fail(CodeForbidden, "only run %s's claimant or its run token can propose through it", r.ID)
 		}
 		if it.Amend != nil && it.Amend.Phase == "running" {
-			return d.proposeAmend(it, specs, decisions, it.Owner, source, r.ID)
+			return d.proposeAmend(it, specs, decisions, it.Owner, source, r.ID, confirmedDispatcherTermination(ctx, r, remoteTerminated, true))
 		}
 		if _, err := d.planningItem(r.ItemID); err != nil {
 			return err
@@ -398,7 +402,7 @@ func (e *Engine) ProposeRunPlan(ctx context.Context, actor, requestID, runID, it
 				return fail(CodeInvalid, "repo %q is invalid or not in allowed repos %v", spec.Repo, allowed)
 			}
 		}
-		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseProposed})
+		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseProposed, RemoteTerminated: confirmedDispatcherTermination(ctx, r, remoteTerminated, true)})
 		d.proposePlan(it, specs, decisions, it.Owner, source, r.ID)
 		d.applyPlanGate(it, len(specs), decisions, r.ID, source)
 		return nil

@@ -339,7 +339,7 @@ func renameFieldClassification() map[string]string {
 			State.defaults{struct} State.lastEvent{struct} State.liveRules{key}{struct}
 			State.personSettings{value}{struct} State.prRegistry{value}{struct} State.rulePending{value}{struct}
 			State.rules{value}{struct} State.seen{value}{struct} State.slackAskOwners{value}[]{struct}
-			State.slackDigests{value}{struct} StoredDispatcher.DispatcherSpec{struct} StoredSource.SourceSpec{struct}
+			State.slackDigests{value}{struct} StoredDispatcher.Pending{struct} PendingDispatcherUpdate.Spec{struct} PendingDispatcherUpdate.SkillPin{struct} Flag.UnconfirmedRemote{struct} UnconfirmedRemoteHold.Dispatcher{struct} StoredDispatcher.DispatcherSpec{struct} StoredSource.SourceSpec{struct}
 			Workstream.Dispatchers{value}{struct} Workstream.OwnLimits{struct} Workstream.OwnMerge{struct}
 			Workstream.OwnPlanGate{struct} Workstream.OwnRelease{struct} Workstream.OwnReview{struct}
 			Workstream.Sources{value}{struct} Workstream.defaults{struct} Workstream.stored{struct}
@@ -417,7 +417,7 @@ func renameFieldClassification() map[string]string {
 			Assignment.Runner Assignment.Subject AutoApproval.NoticeID AutoApproval.RunID
 			BaselineSlice.ID CommandTracking.Seen[] CriteriaChange.Actor CriteriaChange.EventID
 			CriteriaChange.Origin CriteriaMetadata.CriteriaRevisedBy DecisionAnswer.AnsweredBy DispatcherRef.Name
-			DispatcherRef.Origin DispatcherRef.Workstream DispatcherSettings.Idle DispatcherSettings.MaxIdle
+			PendingDispatcherUpdate.AffectedRuns[] UnconfirmedRemoteHold.RunID UnconfirmedRemoteHold.Task DispatcherRef.Origin DispatcherRef.Workstream DispatcherSettings.Idle DispatcherSettings.MaxIdle
 			DispatcherSettings.PRBase DispatcherSettings.Poll DispatcherSettings.Runner DispatcherSettings.Stage
 			DroppedPRObservation.SliceID Flag.AnsweredBy Flag.Ask Flag.ID
 			Flag.Outcome Flag.Owner Flag.resolution Flag.itemID Handoff.By

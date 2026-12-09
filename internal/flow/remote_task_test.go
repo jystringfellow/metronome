@@ -52,6 +52,22 @@ func TestRemoteTaskRevisionFenceAndRelease(t *testing.T) {
 				runner := "different"
 				change = h.ok(h.eng.SetDispatcher(ctx(), "pat", "", "default", "build", flow.DispatcherPatch{Runner: &runner}))
 			}
+			if !remove {
+				if len(change.Events) != 1 || change.Events[0].Type != flow.EvDispatcherUpdatePending || change.Dispatcher.Outcome != "pending" {
+					t.Fatalf("change = %+v", change)
+				}
+				h.ok(h.eng.RecordRemoteTask(hosted, "runner", "", late, "T2", status))
+				restarted := h.reload()
+				if len(restarted.RecoverableRuns(ref, "runner", "execute", h.clock.now)) != 2 {
+					t.Fatal("pending update prevented adoption")
+				}
+				restarted.View(func(s *flow.State) {
+					if s.Runs[first].Closed || s.Workstreams["default"].Dispatchers["build"].Revision != ref.Revision {
+						t.Fatal("pending update replaced the running definition")
+					}
+				})
+				return
+			}
 			if len(change.Events) != 2 || change.Events[1].Type != flow.EvRunClosed || !strings.Contains(string(change.Events[1].Data), "remote task T1") {
 				t.Fatalf("definition change did not atomically release the recorded run: %+v", change.Events)
 			}

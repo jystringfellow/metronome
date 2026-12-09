@@ -154,8 +154,21 @@ func TestRunSkillArchiveAccessAndRelease(t *testing.T) {
 			t.Fatal("rejected release closed the run")
 		}
 	})
-	body, _ := json.Marshal(map[string]string{"skill_fetch_error": strings.Repeat("é", 250)})
+	body, _ := json.Marshal(map[string]any{"skill_fetch_error": strings.Repeat("é", 250), "remote_terminated": true})
 	request(svc, "POST", path+"/release", own.RunToken, string(body), 200)
+	for _, event := range eng.EventsAfter(before, 1000) {
+		if event.Type == flow.EvRunClosed {
+			var closed struct {
+				RemoteTerminated bool `json:"remote_terminated"`
+			}
+			if err := json.Unmarshal(event.Data, &closed); err != nil {
+				t.Fatal(err)
+			}
+			if closed.RemoteTerminated {
+				t.Fatal("skill failure reported with a run grant confirmed remote termination")
+			}
+		}
+	}
 	request(svc, "GET", path+"/skill", own.RunToken, "", 401)
 	request(svc, "GET", path+"/skill", "operator-login", "", 200)
 	second := must(eng.ClaimPlan(hosted, "runner", "", "runner", "default", "I1"))
