@@ -190,8 +190,9 @@ Set `auth.board_sign_in: roles` to retain operator/current workstream-owner admi
 combine it with `workstream_creation: operators` for the previous restricted behavior. A session proves
 identity; the engine permission matrix still decides every action. A proxy identity alone grants no session.
 The board shows the user code, verification URL, and a complete verification link only when the issuer
-provides one. After sign-in, Me shows the session actor, and Mine matches that actor exactly against an
-item's owner or assigned runner. It does not use aliases or count items merely assigned by the actor.
+provides one. After sign-in, Me shows the session actor. Mine includes workstreams the actor owns even
+with zero personal items, as well as workstreams with matching items. Mine matches item cards and counts
+against the exact item owner or assigned runner. It does not use aliases or count items merely assigned by the actor.
 
 Sessions are capped at four per mapped actor and 1024 per replica. New sign-in replaces that actor's
 soonest-expiring session at the per-actor cap. Expired sessions are removed first; at global capacity,
