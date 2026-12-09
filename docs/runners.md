@@ -1600,6 +1600,35 @@ revision when replaying its dispatcher-set event and stop resuming recorded remo
 the template does not remove the event; restore the pre-upgrade backup before starting the older
 binary, discarding subsequent writes.
 
+### Managing dispatchers from MCP
+
+The local stdio MCP server (`metronome mcp`) exposes the same stored dispatcher operations, so an
+assistant can help an owner set up the plan, execute and release dispatchers of a workstream.
+
+- `list_dispatchers` (`workstream`) and `dispatcher_status` (`workstream`, `name`) are read-only and
+  available on every session. They return the same JSON as `dispatcher list WS --json` and
+  `dispatcher status WS NAME --json`: stage, registered command, runner, params, concurrency, idle and
+  failure limits, lease interval, remote polling, PR options, link template, revision and `paused`;
+  and `paused`, `open_runs` and `drained`. Like every MCP reply, values that match a run token, a
+  GitHub credential or a credential in the session's environment are replaced with `[redacted]`.
+- `add_dispatcher`, `set_dispatcher`, `remove_dispatcher`, `pause_dispatcher` and `resume_dispatcher`
+  exist only under `metronome mcp --write`, without a runner or run token. Add and set take
+  `workstream`, `name`, `command`, `runner`, `stage`, `params`, `every`, `assigned`, `concurrency`,
+  `remote`, `poll`, `idle`, `max_idle`, `max_failures`, `open_pr`, `pr_base`, `draft` and
+  `link_template`, with the CLI's defaults and validation. Set changes only the fields given, and
+  `params: {}` clears the parameters (`--no-params`). `command` names a command the operator
+  registered for dispatch; a raw command line or argument list is refused. `every`, `poll`, `idle`
+  and `max_idle` must be positive whole-second Go durations, such as `30s` or `5m`.
+- Each write first shows the full resulting dispatcher (for set, also the changed fields; for remove,
+  pause and resume, the current definition, revision and paused state) and asks the person to
+  confirm through MCP form elicitation. The confirmation is pinned to the definition and paused
+  state it showed: if either changes before the person confirms, the write is refused with
+  `conflict` and must be confirmed again in a new tool call. Decline or cancel writes nothing. A
+  client without form elicitation is refused with a message naming the equivalent `metronome
+  dispatcher` command.
+- The tracker enforces the same authority as the CLI: only workstream owners and instance operators
+  can write, and run tokens can neither read nor write dispatchers.
+
 ### Remote task links
 
 Workstream owners and instance operators can set or clear a stored dispatcher's template; non-owners
