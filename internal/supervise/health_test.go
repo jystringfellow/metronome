@@ -11,6 +11,27 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
+func TestHealthUpdateEvery(t *testing.T) {
+	health := NewHealth(nil, nil)
+	loop := Loop{Name: "dispatch", Every: time.Minute, Revision: 42, Skill: "review", Sandboxed: true}
+	health.Register([]Loop{loop})
+	version := health.Version()
+	health.UpdateEvery(loop.Name, time.Second)
+	status := health.Snapshot().Loops[0]
+	if status.EverySeconds != 1 || status.Revision != 42 || status.Skill != "review" || !status.Sandboxed || health.Version() != version+1 {
+		t.Fatalf("unexpected updated status: %+v", status)
+	}
+	health.UpdateEvery(loop.Name, time.Second)
+	health.UpdateEvery("missing", time.Second)
+	if health.Version() != version+1 || health.IsStopped(loop.Name) || health.IsStopped("missing") {
+		t.Fatal("unexpected health change or stopped state")
+	}
+	health.Disable(loop, "test")
+	if !health.IsStopped(loop.Name) {
+		t.Fatal("disabled loop is not stopped")
+	}
+}
+
 func TestHealthVersion(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	health := NewHealth(func() time.Time { return now }, nil)

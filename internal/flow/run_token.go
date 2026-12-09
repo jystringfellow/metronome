@@ -149,8 +149,13 @@ func (e *Engine) dispatcherClaimFence(ctx context.Context, ref *DispatcherRef, a
 			}
 		}
 	}
-	if ws := e.state.Workstreams[ref.Workstream]; ws != nil && ws.Paused[ref.Name] {
-		return fail(CodeConflict, "dispatcher %s/%s is paused", ref.Workstream, ref.Name)
+	if ws := e.state.Workstreams[ref.Workstream]; ws != nil {
+		if dispatcher := ws.Dispatchers[ref.Name]; dispatcher != nil && dispatcher.Pending != nil {
+			return fail(CodeConflict, "dispatcher %s/%s has a pending update", ref.Workstream, ref.Name)
+		}
+		if ws.Paused[ref.Name] {
+			return fail(CodeConflict, "dispatcher %s/%s is paused", ref.Workstream, ref.Name)
+		}
 	}
 	return nil
 }

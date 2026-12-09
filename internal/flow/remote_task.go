@@ -113,3 +113,17 @@ func (d *decider) releaseDispatcherRuns(ws, name string, revision int64, reason 
 		}
 	}
 }
+
+func confirmedDispatcherTermination(ctx context.Context, run *Run, requested, allowRunGrant bool) bool {
+	if !requested {
+		return false
+	}
+	ref := DispatcherFrom(ctx)
+	if ref == nil || run.Dispatcher == nil || *ref != *run.Dispatcher {
+		return false
+	}
+	if grant, scoped := ctx.Value(runGrantKey{}).(RunGrant); scoped && (!allowRunGrant || grant.RunID != run.ID) {
+		return false
+	}
+	return true
+}

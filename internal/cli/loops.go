@@ -174,6 +174,10 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		return usagef("usage: %s add|set|list|remove WORKSTREAM [NAME]", kind)
 	}
 
+	asJSON := new(bool)
+	if kind == "dispatcher" && action == "set" {
+		asJSON = fs.Bool("json", false, "")
+	}
 	command := loopFlag(fs, fs.String, "command")
 	every := loopFlag(fs, fs.String, "every")
 	noParams := fs.Bool("no-params", false, "")
@@ -235,7 +239,18 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		if kind == "source" {
 			return a.post(ctx, path, patch.SourcePatch)
 		}
-		return a.post(ctx, path, patch)
+		var result flow.Result
+		if err := a.client.Post(ctx, path, a.requestID, patch, &result); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(a.out, result)
+		}
+		if change := result.Dispatcher; change != nil {
+			fmt.Fprintf(a.out, "dispatcher %s/%s: %s; affected runs: %s; pending runs: %s\n", change.Workstream, change.Name, change.Outcome, dash(strings.Join(change.AffectedRuns, ", ")), dash(strings.Join(change.PendingRuns, ", ")))
+			return nil
+		}
+		return writeJSON(a.out, result)
 	}
 	if patch.Command == nil || *patch.Command == "" {
 		return usagef("--command must name an operator-registered command")

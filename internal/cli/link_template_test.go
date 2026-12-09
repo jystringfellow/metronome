@@ -68,7 +68,10 @@ func TestDispatcherTemplateReconcilePreservesLifecycle(t *testing.T) {
 				}})
 				synctest.Wait()
 				before := health.Snapshot().Loops[0]
-				loops := &storedLoops{app: local, registry: registry, super: super, health: health, current: map[string]int64{name: revision}}
+				loops := &storedLoops{app: local, registry: registry, super: super, health: health,
+					current: map[string]int64{name: revision}, configs: map[string]int64{name: revision},
+					tunings: map[string]*dispatcherTuning{name: newDispatcherTuning(spec)}, restartAfterDrain: map[string]bool{},
+				}
 				for _, template := range []string{"https://example.com/{task}", ""} {
 					if _, err := engine.SetDispatcher(ctx, "pat", "", "default", "build", flow.DispatcherPatch{LinkTemplate: &template}); err != nil {
 						t.Fatal(err)

@@ -314,3 +314,87 @@ func TestSkillRegistryRejectsInvalidActor(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteDispatcherPendingSkillPinSurvivesRegistryChanges(t *testing.T) {
+	policy := skillPolicy("none")
+	h := newHarness(t, func(c *flow.Config) { c.Loops = loopTestPolicy{}; c.Skills = policy })
+	h.backlog(1)
+	h.approvedItem("I1", 1)
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner, spec.Remote = "build", "worker", "runner", true
+	added := h.ok(h.eng.AddDispatcher(ctx(), "operator", "", "default", spec))
+	hosted := flow.WithDispatcher(ctx(), flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "stored", Revision: added.Events[0].Seq})
+	claim, _ := flow.ClaimFrom(h.ok(h.eng.Claim(hosted, "runner", "", "runner", "default", "I1.1")))
+	h.ok(h.eng.RecordRemoteTask(hosted, "runner", "", claim.RunID, "T1", []string{"status"}))
+	pending := h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Skill: new("review")}))
+	wantEventTypes(t, pending, flow.EvDispatcherUpdatePending)
+	before := h.eng.LastSeq()
+	_, err := h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Skill: new("missing")})
+	wantCode(t, err, flow.CodeInvalid)
+	if h.eng.LastSeq() != before {
+		t.Fatal("invalid desired skill changed the drain")
+	}
+	reverted := h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Skill: new("")}))
+	wantEventTypes(t, reverted, flow.EvDispatcherTuned)
+	h.eng.View(func(s *flow.State) {
+		d := s.Workstreams["default"].Dispatchers["build"]
+		if d.Pending != nil || d.Revision != added.Events[0].Seq || s.Runs[claim.RunID].Closed {
+			t.Fatal("reversion did not preserve the active run", d)
+		}
+	})
+	h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Skill: new("review")}))
+	pin, err := policy.ResolveSkill("review", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, patch := range []flow.DispatcherPatch{{Concurrency: new(2)}, {LinkTemplate: new("https://example.com/{task}")}} {
+		result := h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", patch))
+		if result.Dispatcher.Outcome != "pending" {
+			t.Fatal(result)
+		}
+	}
+	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) {
+		d := s.Workstreams["default"].Dispatchers["build"]
+		if d.SkillPin != (flow.SkillPin{}) || d.Revision != added.Events[0].Seq || d.Pending == nil || d.Pending.SkillPin != pin || d.Pending.Spec.Concurrency != 2 || s.Runs[claim.RunID].Closed {
+			t.Fatalf("drain changed active definition or lost desired pin: %+v", d)
+		}
+	})
+	h.cfg.Skills = skillPolicy("sandboxed")
+	h.ok(h.eng.ReconcileSkills(flow.WithInstanceConfig(ctx()), "operator", nil))
+	h.eng = h.reload()
+	closed := h.ok(h.eng.ReleaseRunWith(hosted, "runner", "", claim.RunID, true))
+	wantEventTypes(t, closed, flow.EvRunClosed)
+	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) {
+		d := s.Workstreams["default"].Dispatchers["build"]
+		if d.Pending != nil || d.SkillPin != pin || d.Concurrency != 2 || d.Revision == added.Events[0].Seq {
+			t.Fatalf("promotion lost pinned execution identity: %+v", d)
+		}
+	})
+}
+
+func TestSkillDispatcherTuningAndLocalPinRefresh(t *testing.T) {
+	policy := skillPolicy("none")
+	h := newHarness(t, func(c *flow.Config) { c.Loops = loopTestPolicy{}; c.Skills = policy })
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner, spec.Skill = "build", "worker", "runner", "review"
+	added := h.ok(h.eng.AddDispatcher(ctx(), "operator", "", "default", spec))
+	tuned := h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{Concurrency: new(3)}))
+	wantEventTypes(t, tuned, flow.EvDispatcherTuned)
+	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) {
+		d := s.Workstreams["default"].Dispatchers["build"]
+		if d.Revision != added.Events[0].Seq || d.SkillPin.Commit != policy.Skills[0].Commit || d.Concurrency != 3 {
+			t.Fatal(d)
+		}
+	})
+	policy.Skills[0].Commit = strings.Repeat("c", 40)
+	h.cfg.Skills = policy
+	h.eng = h.reload()
+	changed := h.ok(h.eng.SetDispatcher(ctx(), "operator", "", "default", "build", flow.DispatcherPatch{}))
+	wantEventTypes(t, changed, flow.EvDispatcherSet)
+	if changed.Dispatcher.Outcome != "applied" {
+		t.Fatal(changed)
+	}
+}

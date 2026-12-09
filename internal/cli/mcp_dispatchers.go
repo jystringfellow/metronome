@@ -222,6 +222,9 @@ func prepareSetDispatcher(ctx context.Context, client api.Client, _ string, inpu
 		return confirmation[dispatcherPin]{}, &flow.Error{Code: flow.CodeNotFound, Message: "unknown dispatcher"}
 	}
 	spec := current.DispatcherSpec
+	if current.Pending != nil {
+		spec = current.Pending.Spec
+	}
 	spec.Params = maps.Clone(spec.Params)
 	patch.Apply(&spec)
 	return dispatcherConfirmation("set", input.Workstream, current, &spec)
@@ -353,6 +356,9 @@ func commitDispatcher(ctx context.Context, client api.Client, _ string, pin disp
 			return nil, err
 		}
 		output["dispatcher"] = view
+		if result.Dispatcher != nil {
+			output["dispatcher_change"] = result.Dispatcher
+		}
 	case "pause", "resume":
 		var status flow.DispatcherStatus
 		if err := client.Get(ctx, dispatcherPath(pin.Workstream, pin.Name)+"/status", &status); err != nil {

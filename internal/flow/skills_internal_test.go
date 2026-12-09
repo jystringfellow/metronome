@@ -46,7 +46,7 @@ func TestSkillCollectionReferencesAndLock(t *testing.T) {
 	now := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	s := NewState()
 	s.Skills = map[string]SkillPin{"review": {Digest: "registry"}}
-	s.Workstreams["default"].Dispatchers = map[string]*StoredDispatcher{"build": {SkillPin: SkillPin{Digest: "dispatcher"}}}
+	s.Workstreams["default"].Dispatchers = map[string]*StoredDispatcher{"build": {SkillPin: SkillPin{Digest: "dispatcher"}, Pending: &PendingDispatcherUpdate{SkillPin: SkillPin{Digest: "pending-unregistered"}}}}
 	for _, tt := range []struct {
 		digest string
 		closed bool
@@ -69,7 +69,7 @@ func TestSkillCollectionReferencesAndLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, digest := range []string{"registry", "dispatcher", "open", "closed-recent", "closed-boundary", "legacy-closure"} {
+	for _, digest := range []string{"registry", "dispatcher", "pending-unregistered", "open", "closed-recent", "closed-boundary", "legacy-closure"} {
 		if !p.keep[digest] {
 			t.Fatal("missing retention reference", digest)
 		}

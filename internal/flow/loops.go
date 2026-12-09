@@ -15,15 +15,17 @@ import (
 )
 
 const (
-	EvOwnerAdded        = "workstream_owner_added"
-	EvOwnerRemoved      = "workstream_owner_removed"
-	EvOwnersSeeded      = "workstream_owners_seeded"
-	EvSourceSet         = "workstream_source_set"
-	EvSourceRemoved     = "workstream_source_removed"
-	EvDispatcherSet     = "workstream_dispatcher_set"
-	EvDispatcherRemoved = "workstream_dispatcher_removed"
-	EvDispatcherPaused  = "workstream_dispatcher_paused"
-	EvDispatcherResumed = "workstream_dispatcher_resumed"
+	EvOwnerAdded              = "workstream_owner_added"
+	EvOwnerRemoved            = "workstream_owner_removed"
+	EvOwnersSeeded            = "workstream_owners_seeded"
+	EvSourceSet               = "workstream_source_set"
+	EvSourceRemoved           = "workstream_source_removed"
+	EvDispatcherTuned         = "workstream_dispatcher_tuned"
+	EvDispatcherUpdatePending = "workstream_dispatcher_update_pending"
+	EvDispatcherSet           = "workstream_dispatcher_set"
+	EvDispatcherRemoved       = "workstream_dispatcher_removed"
+	EvDispatcherPaused        = "workstream_dispatcher_paused"
+	EvDispatcherResumed       = "workstream_dispatcher_resumed"
 )
 
 type LoopPolicy interface {
@@ -196,7 +198,30 @@ type StoredSource struct {
 type StoredDispatcher struct {
 	SkillPin SkillPin `json:"skill_pin,omitzero"`
 	DispatcherSpec
-	Revision int64 `json:"revision"`
+	Revision       int64                    `json:"revision"`
+	ConfigRevision int64                    `json:"config_revision"`
+	Pending        *PendingDispatcherUpdate `json:"pending,omitempty"`
+}
+
+type PendingDispatcherUpdate struct {
+	SkillPin     SkillPin       `json:"skill_pin,omitzero"`
+	Spec         DispatcherSpec `json:"spec"`
+	AffectedRuns []string       `json:"affected_runs"`
+}
+
+type DispatcherChange struct {
+	Workstream   string   `json:"workstream"`
+	Name         string   `json:"name"`
+	Outcome      string   `json:"outcome"`
+	AffectedRuns []string `json:"affected_runs"`
+	PendingRuns  []string `json:"pending_runs"`
+}
+
+type dispatcherUpdatePending struct {
+	Change     *DispatcherChange `json:"change,omitempty"`
+	Workstream string            `json:"workstream"`
+	Name       string            `json:"name"`
+	PendingDispatcherUpdate
 }
 
 type ownerChange struct {
@@ -227,8 +252,10 @@ func intakeTargetFromLegacy(target string) string {
 }
 
 type dispatcherSet struct {
-	SkillPin   SkillPin `json:"skill_pin,omitzero"`
-	Workstream string   `json:"workstream"`
+	SkillPin   SkillPin                 `json:"skill_pin,omitzero"`
+	Pending    *PendingDispatcherUpdate `json:"pending,omitempty"`
+	Change     *DispatcherChange        `json:"change,omitempty"`
+	Workstream string                   `json:"workstream"`
 	DispatcherSpec
 }
 
@@ -238,7 +265,7 @@ func ruleCommandEvent(ev Event) bool {
 
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
-	case EvWorkstreamArchived, EvWorkstreamUnarchived, EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherRemoved,
+	case EvWorkstreamArchived, EvWorkstreamUnarchived, EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherTuned, EvDispatcherUpdatePending, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamPlanGateSet,
 		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamOwnerOnClaimSet, EvWorkstreamMergeSet, EvWorkstreamReposSet, EvWorkstreamGroupsSet,
 		EvWorkstreamReleaseSet, EvWorkstreamReviewSet, EvWorkstreamSettingsInherited, EvItemSourceAdopted:
@@ -325,7 +352,7 @@ func (s *State) applyManagement(ev Event) error {
 			}
 		}
 		ws.Sources[p.Name] = &StoredSource{SourceSpec: p.SourceSpec, Revision: ev.Seq, Target: p.Target, PublishTarget: p.PublishTarget, Paired: p.Paired, SliceMirrorSince: mirrorSince}
-	case EvDispatcherSet:
+	case EvDispatcherSet, EvDispatcherTuned:
 		var p dispatcherSet
 		if err := json.Unmarshal(ev.Data, &p); err != nil {
 			return err
@@ -337,10 +364,29 @@ func (s *State) applyManagement(ev Event) error {
 			delete(ws.Paused, p.Name)
 		}
 		revision := ev.Seq
-		if prev := ws.Dispatchers[p.Name]; prev != nil && prev.SkillPin == p.SkillPin && sameDispatcherExecution(prev.DispatcherSpec, p.DispatcherSpec) {
-			revision = prev.Revision
+		configRevision := ev.Seq
+		if prev := ws.Dispatchers[p.Name]; ev.Type == EvDispatcherSet && prev != nil && prev.SkillPin == p.SkillPin && sameDispatcherScheduling(prev.DispatcherSpec, p.DispatcherSpec) {
+			revision, configRevision = prev.Revision, prev.ConfigRevision
 		}
-		ws.Dispatchers[p.Name] = &StoredDispatcher{SkillPin: p.SkillPin, DispatcherSpec: p.DispatcherSpec, Revision: revision}
+		if ev.Type == EvDispatcherTuned {
+			if ws.Dispatchers[p.Name] == nil {
+				return errUnknown("dispatcher", p.Name)
+			}
+			revision = ws.Dispatchers[p.Name].Revision
+		}
+		ws.Dispatchers[p.Name] = &StoredDispatcher{SkillPin: p.SkillPin, DispatcherSpec: p.DispatcherSpec, Revision: revision, ConfigRevision: configRevision, Pending: p.Pending}
+	case EvDispatcherUpdatePending:
+		var p dispatcherUpdatePending
+		if err := json.Unmarshal(ev.Data, &p); err != nil {
+			return err
+		}
+		if ws.Dispatchers[p.Name] == nil {
+			return errUnknown("dispatcher", p.Name)
+		}
+		prior := *ws.Dispatchers[p.Name]
+		prior.ConfigRevision = ev.Seq
+		prior.Pending = &p.PendingDispatcherUpdate
+		ws.Dispatchers[p.Name] = &prior
 	case EvSourceRemoved:
 		delete(ws.Sources, ref.Name)
 	case EvDispatcherRemoved:
@@ -583,6 +629,9 @@ func (e *Engine) SetDispatcher(ctx context.Context, actor, requestID, ws, name s
 			return errUnknown("dispatcher", name)
 		}
 		spec := old.DispatcherSpec
+		if old.Pending != nil {
+			spec = old.Pending.Spec
+		}
 		patch.Apply(&spec)
 		return d.saveDispatcher(ws, spec, old)
 	})
@@ -609,13 +658,97 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 			return fail(CodeInvalid, "%s", err)
 		}
 	}
-	if old == nil || old.SkillPin != pin || old.DispatcherSettings != spec.DispatcherSettings || !sameSource(old.SourceSpec, spec.SourceSpec) {
-		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec})
-		if old != nil && (old.SkillPin != pin || !sameDispatcherExecution(old.DispatcherSpec, spec)) {
-			d.releaseDispatcherRuns(ws, spec.Name, old.Revision, "dispatcher definition changed")
+	change := &DispatcherChange{Workstream: ws, Name: spec.Name, Outcome: "applied", AffectedRuns: []string{}, PendingRuns: []string{}}
+	d.dispatcherChange = change
+	if old == nil {
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
+		return nil
+	}
+	openRuns := []string{}
+	for _, run := range sortedRuns(d.s) {
+		ref := run.Dispatcher
+		if !run.Closed && ref != nil && ref.Origin == "stored" && ref.Workstream == ws && ref.Name == spec.Name {
+			openRuns = append(openRuns, run.ID)
 		}
 	}
+	desired := old.DispatcherSpec
+	desiredPin := old.SkillPin
+	if old.Pending != nil {
+		desired = old.Pending.Spec
+		desiredPin = old.Pending.SkillPin
+	}
+	if desiredPin == pin && sameDispatcher(desired, spec) {
+		change.Outcome = "unchanged"
+		if old.Pending != nil {
+			change.Outcome = "pending"
+			change.AffectedRuns = slices.Clone(old.Pending.AffectedRuns)
+			for _, id := range change.AffectedRuns {
+				if run := d.s.Runs[id]; run != nil && !run.Closed {
+					change.PendingRuns = append(change.PendingRuns, id)
+				}
+			}
+		}
+		return nil
+	}
+	if desiredPin == pin && sameDispatcherScheduling(desired, spec) {
+		active := old.DispatcherSpec
+		active.LinkTemplate = spec.LinkTemplate
+		var pending *PendingDispatcherUpdate
+		if old.Pending != nil {
+			pending = &PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(old.Pending.AffectedRuns)}
+			change.Outcome = "pending"
+			change.AffectedRuns = slices.Clone(pending.AffectedRuns)
+			for _, id := range pending.AffectedRuns {
+				if run := d.s.Runs[id]; run != nil && !run.Closed {
+					change.PendingRuns = append(change.PendingRuns, id)
+				}
+			}
+		} else {
+			change.Outcome = "applied_in_place"
+		}
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: old.SkillPin, Workstream: ws, DispatcherSpec: active, Pending: pending, Change: change})
+	} else if old.SkillPin == pin && sameDispatcherExecution(old.DispatcherSpec, spec) {
+		change.Outcome = "applied_in_place"
+		change.AffectedRuns = openRuns
+		if old.Pending != nil {
+			change.AffectedRuns = slices.Clone(old.Pending.AffectedRuns)
+		}
+		d.emit(EvDispatcherTuned, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
+	} else if old.Remote && len(openRuns) != 0 {
+		change.AffectedRuns = openRuns
+		change.Outcome = "pending"
+		if old.Pending != nil {
+			change.AffectedRuns = append(change.AffectedRuns, old.Pending.AffectedRuns...)
+		}
+		slices.Sort(change.AffectedRuns)
+		change.AffectedRuns = slices.Compact(change.AffectedRuns)
+		for _, id := range change.AffectedRuns {
+			if run := d.s.Runs[id]; run != nil && !run.Closed {
+				change.PendingRuns = append(change.PendingRuns, id)
+			}
+		}
+		d.emit(EvDispatcherUpdatePending, dispatcherUpdatePending{Change: change, Workstream: ws, Name: spec.Name, PendingDispatcherUpdate: PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(change.AffectedRuns)}})
+	} else {
+		change.AffectedRuns = openRuns
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
+		d.releaseDispatcherRuns(ws, spec.Name, old.Revision, "dispatcher definition changed")
+	}
 	return nil
+}
+
+func sameDispatcher(a, b DispatcherSpec) bool {
+	return a.DispatcherSettings == b.DispatcherSettings && sameSource(a.SourceSpec, b.SourceSpec)
+}
+
+func sameDispatcherExecution(a, b DispatcherSpec) bool {
+	a.LinkTemplate = b.LinkTemplate
+	a.Concurrency, a.Idle, a.MaxIdle, a.MaxFailures, a.Poll, a.Every = b.Concurrency, b.Idle, b.MaxIdle, b.MaxFailures, b.Poll, b.Every
+	return sameDispatcher(a, b)
+}
+
+func sameDispatcherScheduling(a, b DispatcherSpec) bool {
+	a.LinkTemplate, b.LinkTemplate = "", ""
+	return sameSource(a.SourceSpec, b.SourceSpec) && a.DispatcherSettings == b.DispatcherSettings
 }
 
 func (e *Engine) RemoveSource(ctx context.Context, actor, requestID, ws, name string) (Result, error) {
@@ -656,11 +789,12 @@ func (e *Engine) setDispatcherPaused(ctx context.Context, actor, requestID, ws, 
 }
 
 type DispatcherStatus struct {
-	Workstream string `json:"workstream"`
-	Name       string `json:"name"`
-	Paused     bool   `json:"paused"`
-	OpenRuns   int    `json:"open_runs"`
-	Drained    bool   `json:"drained"`
+	PendingUpdate *PendingDispatcherUpdate `json:"pending_update,omitempty"`
+	Workstream    string                   `json:"workstream"`
+	Name          string                   `json:"name"`
+	Paused        bool                     `json:"paused"`
+	OpenRuns      int                      `json:"open_runs"`
+	Drained       bool                     `json:"drained"`
 }
 
 func (e *Engine) DispatcherStatus(ws, name string) (DispatcherStatus, error) {
@@ -673,6 +807,12 @@ func (e *Engine) DispatcherStatus(ws, name string) (DispatcherStatus, error) {
 	status := DispatcherStatus{Workstream: ws, Name: name, Paused: state.Paused[name]}
 	if !status.Paused && !dispatcherExists(e.cfg.Loops, state, name) {
 		return DispatcherStatus{}, errUnknown("dispatcher", name)
+	}
+	if stored := state.Dispatchers[name]; stored != nil && stored.Pending != nil {
+		copy := *stored.Pending
+		copy.Spec.Params = maps.Clone(copy.Spec.Params)
+		copy.AffectedRuns = slices.Clone(copy.AffectedRuns)
+		status.PendingUpdate = &copy
 	}
 	now := e.clock()
 	for _, run := range e.state.Runs {
@@ -724,9 +864,4 @@ func (e *Engine) checkDispatcherRevision(ctx context.Context, workstream string)
 		}
 	}
 	return nil
-}
-
-func sameDispatcherExecution(a, b DispatcherSpec) bool {
-	a.LinkTemplate, b.LinkTemplate = "", ""
-	return sameSource(a.SourceSpec, b.SourceSpec) && a.DispatcherSettings == b.DispatcherSettings
 }

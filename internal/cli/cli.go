@@ -134,6 +134,7 @@ Workstreams:
   dispatcher add|set WORKSTREAM NAME [--command REG] [--runner ID] [--link-template URL] [--param KEY=VALUE ... | --no-params]
              [--stage execute|plan|release] [--assigned] [--concurrency N] [--idle D] [--max-idle D] [--max-failures N]
              [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft] [--skill NAME] [--sandboxed]
+  dispatcher set accepts --json for the outcome and affected/pending run IDs.
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
   dispatcher pause|resume|status WORKSTREAM NAME [--json]
 

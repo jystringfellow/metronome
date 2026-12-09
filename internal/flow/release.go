@@ -261,6 +261,10 @@ type releaseDone struct {
 }
 
 func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID string, report ReleaseReport) (Result, error) {
+	return e.ReportReleaseWithConfirmation(ctx, actor, requestID, runID, report, false)
+}
+
+func (e *Engine) ReportReleaseWithConfirmation(ctx context.Context, actor, requestID, runID string, report ReleaseReport, remoteTerminated bool) (Result, error) {
 	ctx = e.requirePermission(ctx, "run", Subject{ID: runID}, "")
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		r, err := d.openRun(runID)
@@ -302,7 +306,7 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 			source = proposalRun
 		}
 		d.emit(EvReleaseReported, releaseReported{RunID: r.ID, ItemID: it.ID, FlagID: flag.FlagID, Source: source, ReleaseReport: report})
-		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseReported})
+		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseReported, RemoteTerminated: confirmedDispatcherTermination(ctx, r, remoteTerminated, true)})
 		if flag.Ask != "" {
 			d.emit(EvFlagRaised, flag)
 		} else {

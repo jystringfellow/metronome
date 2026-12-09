@@ -82,6 +82,7 @@ func TestContract(t *testing.T) {
 			t.Run("replay", func(t *testing.T) { contractReplay(t, factory) })
 			t.Run("repo-rename-replay", func(t *testing.T) { contractRepoRenameReplay(t, factory) })
 			t.Run("collaborator-replay", func(t *testing.T) { contractCollaboratorReplay(t, factory) })
+			t.Run("remote-submit-replay", func(t *testing.T) { contractRemoteSubmitReplay(t, factory) })
 			t.Run("loop-replay", func(t *testing.T) { contractLoopReplay(t, factory) })
 			t.Run("criteria-replay", func(t *testing.T) { contractCriteriaReplay(t, factory) })
 			t.Run("rule-replay", func(t *testing.T) { contractRuleReplay(t, factory) })
@@ -160,6 +161,10 @@ func contractRuleReplay(t *testing.T, factory storeFactory) {
 
 type loopPolicy struct{}
 
+func (loopPolicy) ResolveSkill(name string, _ bool) (flow.SkillPin, error) {
+	return flow.SkillPin{Name: name, Repo: "acme/skills", Commit: strings.Repeat("a", 40), Digest: "sha256:" + strings.Repeat("b", 64)}, nil
+}
+
 func (loopPolicy) ValidateLoop(_, _, _, _ string, _ map[string]string) error { return nil }
 
 func (loopPolicy) SourceTarget(_, _, command string, params map[string]string) (string, string, error) {
@@ -191,6 +196,7 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	}
 	cfg := flow.DefaultConfig()
 	cfg.Loops = loopPolicy{}
+	cfg.Skills = loopPolicy{}
 	open := func() *flow.Engine {
 		t.Helper()
 		e, err := flow.NewEngine(ctx, cfg, s, func() time.Time { return now })
@@ -254,6 +260,45 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 		t.Fatal("claim did not emit a run")
 	}
 	dropSeq := check(e.ReleaseRun(ctx, "legacy", "", claim.RunID)).Events[0].Seq
+	tune := check(e.SetDispatcher(ctx, "legacy", "tune", "team", "beta", flow.DispatcherPatch{Concurrency: new(2)}))
+	if tune.Events[0].Type != flow.EvDispatcherTuned {
+		t.Fatal(tune)
+	}
+	remote := dispatch
+	remote.Name, remote.Remote = "drain", true
+	added := check(e.AddDispatcher(ctx, "legacy", "", "team", remote))
+	ref := flow.DispatcherRef{Workstream: "team", Name: "drain", Origin: "stored", Revision: added.Events[0].Seq}
+	hosted := flow.WithDispatcher(ctx, ref)
+	held, _ := flow.ClaimFrom(check(e.Claim(hosted, "legacy", "", "team", "team", "I5.1")))
+	check(e.RecordRemoteTask(hosted, "legacy", "", held.RunID, "T1", []string{"status"}))
+	check(e.SetDispatcher(ctx, "legacy", "pending", "team", "drain", flow.DispatcherPatch{Runner: new("replacement"), Skill: new("review")}))
+	check(e.SetDispatcher(ctx, "legacy", "template", "team", "drain", flow.DispatcherPatch{LinkTemplate: new("https://example.com/{task}")}))
+	if reopen != nil {
+		s = reopen()
+		e = open()
+	}
+	e.View(func(st *flow.State) {
+		d := st.Workstreams["team"].Dispatchers["drain"]
+		if d.Pending == nil || d.Pending.Spec.Runner != "replacement" || d.Pending.SkillPin.Name != "review" || d.SkillPin.Name != "" || d.Pending.Spec.LinkTemplate != "https://example.com/{task}" || d.LinkTemplate != d.Pending.Spec.LinkTemplate || d.Revision != ref.Revision || st.Runs[held.RunID].Closed {
+			t.Fatalf("pending metadata did not replay: %+v", d)
+		}
+	})
+	dropSeq = check(e.ReleaseRun(hosted, "legacy", "", held.RunID)).Events[0].Seq
+	e.View(func(st *flow.State) {
+		if d := st.Workstreams["team"].Dispatchers["drain"]; d.Pending != nil || d.SkillPin.Name != "review" || d.LinkTemplate != "https://example.com/{task}" {
+			t.Fatal("pending did not promote with its template")
+		}
+		found := false
+		for _, flag := range st.Flags {
+			if flag.UnconfirmedRemote != nil && flag.UnconfirmedRemote.RunID == held.RunID {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("missing durable remote verification")
+		}
+	})
+	check(e.RemoveDispatcher(ctx, "legacy", "", "team", "drain"))
 	before, err := s.Load(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -268,7 +313,8 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 	replayed := open()
 	e.View(func(want *flow.State) {
 		replayed.View(func(got *flow.State) {
-			if !reflect.DeepEqual(got.Workstreams, want.Workstreams) || !reflect.DeepEqual(got.Items, want.Items) || !reflect.DeepEqual(got.Publishers, want.Publishers) {
+			if !reflect.DeepEqual(got.Workstreams, want.Workstreams) || !reflect.DeepEqual(got.Items, want.Items) || !reflect.DeepEqual(got.Publishers, want.Publishers) ||
+				!reflect.DeepEqual(got.Runs, want.Runs) || !reflect.DeepEqual(got.Flags, want.Flags) || !reflect.DeepEqual(got.Slices, want.Slices) {
 				t.Fatal("loop state changed on replay")
 			}
 			ws := got.Workstreams["team"]
@@ -320,7 +366,13 @@ func contractLoopReplay(t *testing.T, factory storeFactory) {
 			t.Fatalf("recreated pair replayed another target's transition: %+v", transition)
 		}
 	}
-	if count := len(batch.Transitions); count == 0 || batch.Transitions[count-1].Seq != dropSeq || batch.Transitions[count-1].Transition != flow.TransitionClaimReleased {
+	foundRelease := false
+	for _, transition := range batch.Transitions {
+		if transition.Seq == dropSeq && transition.Transition == flow.TransitionClaimReleased {
+			foundRelease = true
+		}
+	}
+	if !foundRelease {
 		t.Fatalf("missing scoped claim release after reopen: %+v", batch)
 	}
 	if result := check(replayed.SeedOwners(ctx, "operator", map[string][]string{"default": {"owner"}, "team": {"changed"}})); len(result.Events) != 0 {
@@ -1005,5 +1057,84 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 	get(session(1027, "", now), false)
 	if events, err := s.Load(ctx); err != nil || !reflect.DeepEqual(events, eventRows) {
 		t.Fatal("sessions changed event log", err)
+	}
+}
+
+func contractRemoteSubmitReplay(t *testing.T, factory storeFactory) {
+	for _, confirmed := range []bool{false, true} {
+		t.Run(fmt.Sprint(confirmed), func(t *testing.T) {
+			ctx := t.Context()
+			storage, reopen := factory(t)
+			cfg := flow.DefaultConfig()
+			cfg.Loops = loopPolicy{}
+			cfg.Operators = []string{"owner"}
+			open := func() *flow.Engine {
+				t.Helper()
+				e, err := flow.NewEngine(ctx, cfg, storage, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return e
+			}
+			e := open()
+			must := func(r flow.Result, err error) flow.Result {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			must(e.SyncBacklog(ctx, "owner", "", "default", []flow.BacklogItem{{Ref: "EXAMPLE-1", Title: "Example", Owner: "owner", Slices: []flow.SliceSpec{{Title: "Example", Repo: "acme/app"}}}}))
+			must(e.StartPlan(ctx, "owner", "", "default", "I1"))
+			must(e.ApprovePlan(ctx, "owner", "", "I1", new(1)))
+			spec := flow.DefaultDispatcherSpec()
+			spec.Name, spec.Command, spec.Runner, spec.Remote = "build", "worker", "runner", true
+			added := must(e.AddDispatcher(ctx, "owner", "", "default", spec))
+			hosted := flow.WithDispatcher(ctx, flow.DispatcherRef{Workstream: "default", Name: "build", Origin: "stored", Revision: added.Events[0].Seq})
+			claim, _ := flow.ClaimFrom(must(e.Claim(hosted, "owner", "", "runner", "default", "I1.1")))
+			must(e.RecordRemoteTask(hosted, "owner", "", claim.RunID, "T1", []string{"status"}))
+			must(e.SetDispatcher(ctx, "owner", "", "default", "build", flow.DispatcherPatch{Runner: new("next")}))
+			head := strings.Repeat("ab", 20)
+			result := must(e.SubmitHeadWithConfirmation(hosted, "owner", "submit", claim.RunID, "example/complete", head, nil, flow.LiveReplies{}, confirmed))
+			if len(result.Events) != 1 && confirmed {
+				t.Fatal("confirmed submission raised a hold")
+			}
+			if reopen != nil {
+				storage = reopen()
+			}
+			e = open()
+			e.View(func(s *flow.State) {
+				if s.Slices["I1.1"].SubmittedHead != head {
+					t.Fatal("head lost on replay")
+				}
+				held := false
+				for _, flag := range s.Flags {
+					held = held || (flag.UnconfirmedRemote != nil && flag.UnconfirmedRemote.RunID == claim.RunID && !flag.Closed)
+				}
+				if held == confirmed {
+					t.Fatalf("replayed hold=%v, confirmed=%v", held, confirmed)
+				}
+				if d := s.Workstreams["default"].Dispatchers["build"]; d.Pending != nil || d.Runner != "next" {
+					t.Fatal("pending did not promote")
+				}
+			})
+			seq := e.LastSeq()
+			replay := must(e.SubmitHeadWithConfirmation(hosted, "owner", "submit", claim.RunID, "example/complete", head, nil, flow.LiveReplies{}, confirmed))
+			if !replay.Duplicate || e.LastSeq() != seq {
+				t.Fatal("replayed submission emitted new events")
+			}
+			for _, ev := range replay.Events {
+				if ev.Type != flow.EvRunClosed {
+					continue
+				}
+				var close struct {
+					Head             string `json:"head_sha"`
+					RemoteTerminated bool   `json:"remote_terminated"`
+				}
+				if err := json.Unmarshal(ev.Data, &close); err != nil || close.Head != head || close.RemoteTerminated != confirmed {
+					t.Fatalf("closure lost evidence: %s, %v", ev.Data, err)
+				}
+			}
+		})
 	}
 }

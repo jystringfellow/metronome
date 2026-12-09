@@ -290,6 +290,7 @@ func (a *app) finishRemoteTask(ctx context.Context, b brief, runner, branchPath 
 			result.stderr = errRemoteStatusStart.Error()
 		}
 	}
+	result.remoteTerminated = outcome.succeeded || outcome.platformState == "failed" || outcome.platformState == "cancelled"
 	lease := monitor.stop()
 	var branch string
 	if outcome.succeeded {
