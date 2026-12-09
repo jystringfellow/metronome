@@ -121,7 +121,6 @@ func confirmedTool[Input, Pin any](s *mcpSession, name string,
 	return confirmedToolWithPolicy(s, name, prepare, commit, false, "")
 }
 
-// confirmedToolWithCLI refuses clients without form elicitation by naming the equivalent CLI command.
 func confirmedToolWithCLI[Input, Pin any](s *mcpSession, name, cli string,
 	prepare func(context.Context, api.Client, string, Input) (confirmation[Pin], error),
 	commit func(context.Context, api.Client, string, Pin, string, string) (any, error),

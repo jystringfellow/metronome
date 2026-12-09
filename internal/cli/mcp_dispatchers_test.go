@@ -37,7 +37,6 @@ func newDispatcherEnv(t *testing.T) (*env, *flow.Engine) {
 		t.Fatal(err)
 	}
 	mustDispatch(t)(engine.SeedOwners(t.Context(), "operator", map[string][]string{"default": {"pat"}}))
-	// The service, unlike the bare handler, authenticates run tokens as production does.
 	service := api.NewService()
 	service.Ready(engine, storage)
 	return &env{t: t, http: &http.Client{Transport: handlerTransport{service}}, dir: t.TempDir()}, engine

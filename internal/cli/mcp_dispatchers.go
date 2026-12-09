@@ -163,7 +163,6 @@ func (o dispatcherFields) patch(command, runner *string) (flow.DispatcherPatch, 
 	return patch, nil
 }
 
-// readDispatcher returns the stored definition (nil if none) after checking the workstream is writable.
 func readDispatcher(ctx context.Context, client api.Client, ws, name string) (*api.DispatcherView, error) {
 	if !flow.ValidWorkstreamName(ws) || !flow.ValidWorkstreamName(name) {
 		return nil, &flow.Error{Code: flow.CodeInvalid, Message: "invalid workstream or dispatcher name"}
@@ -324,7 +323,6 @@ func commitDispatcher(ctx context.Context, client api.Client, _ string, pin disp
 	case "add":
 		path, payload = workstreamPath(pin.Workstream)+"/dispatchers", *pin.Result
 	case "set":
-		// Send every field so the stored dispatcher becomes exactly the one the person confirmed.
 		spec := *pin.Result
 		params := maps.Clone(spec.Params)
 		if params == nil {
