@@ -737,6 +737,122 @@ func boardSnapshotServer(t *testing.T, branding *brand.Assets, snapshot api.Boar
 	})
 }
 
+func TestBoardPageRemoteRunLink(t *testing.T) {
+	boardBrowserPath(t)
+	cases := []struct {
+		name, raw, href string
+	}{
+		{"https", "https://runner.example.com/tasks/task%2F42?run=R1&value=a%26b", "https://runner.example.com/tasks/task%2F42?run=R1&value=a%26b"},
+		{"encoded hash", "https://runner.example.com/tasks/task%23one", "https://runner.example.com/tasks/task%23one"},
+		{"localhost", "http://localhost:8080/tasks/42", "http://localhost:8080/tasks/42"},
+		{"ipv4", "http://127.0.0.1:8080/tasks/42", "http://127.0.0.1:8080/tasks/42"},
+		{"127 network", "http://127.42.0.2/tasks/42", "http://127.42.0.2/tasks/42"},
+		{"ipv6", "http://[::1]:8080/tasks/42", "http://[::1]:8080/tasks/42"},
+		{"public http", "http://runner.example.com/tasks/42", ""},
+		{"javascript", "javascript:alert(1)", ""},
+		{"data", "data:text/html,<h1>task</h1>", ""},
+		{"username", "https://pat@runner.example.com/tasks/42", ""},
+		{"password", "https://pat:secret@runner.example.com/tasks/42", ""},
+		{"password only", "https://:secret@runner.example.com/tasks/42", ""},
+		{"fragment", "https://runner.example.com/tasks/42#task", ""},
+		{"empty fragment", "https://runner.example.com/tasks/42#", ""},
+		{"malformed", "https://[invalid/tasks/42", ""},
+		{"relative", "/tasks/42", ""},
+		{"scheme relative", "//runner.example.com/tasks/42", ""},
+		{"whitespace", "   ", ""},
+		{"absent", "", ""},
+		{"localhost lookalike", "http://localhost.example.com/tasks/42", ""},
+		{"ipv4 lookalike", "http://127.0.0.1.example.com/tasks/42", ""},
+		{"invalid ipv4", "http://127.0.0.999/tasks/42", ""},
+	}
+	for _, stage := range []struct{ name, section string }{
+		{"execute", "Slices"}, {"plan", "Planning run"}, {"release", "Release"},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			snapshot := api.Board{
+				Workstreams: []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+				Items:       []flow.Item{}, Slices: []flow.Slice{}, Runs: []flow.Run{}, Flags: []flow.Flag{}, LeaseSeconds: 900,
+			}
+			for index, test := range cases {
+				id := fmt.Sprintf("I%d", index+1)
+				item := flow.Item{ID: id, Workstream: "example", Ref: "EX-" + id, Title: test.name, Status: flow.ItemExecuting}
+				run := flow.Run{ID: fmt.Sprintf("R%d", index+1), ItemID: id, RunnerID: "team-runner", LeaseUntil: time.Now().Add(10 * time.Minute), RemoteURL: test.raw}
+				switch stage.name {
+				case "execute":
+					run.SliceID = id + ".1"
+					item.Slices = []string{run.SliceID}
+					snapshot.Slices = append(snapshot.Slices, flow.Slice{ID: run.SliceID, ItemID: id, Workstream: "example", Status: flow.SliceRunning, Title: "Running slice"})
+					snapshot.Runs = append(snapshot.Runs, run)
+				case "plan":
+					item.Status = flow.ItemPlanning
+					snapshot.PlanRuns = append(snapshot.PlanRuns, run)
+				case "release":
+					item.Status, item.HoldsRelease, item.ReleaseAttempts = flow.ItemReleasing, true, 1
+					snapshot.ReleaseRuns = append(snapshot.ReleaseRuns, run)
+				}
+				snapshot.Items = append(snapshot.Items, item)
+			}
+			page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+			page.open("/?workstream=example")
+			for index, test := range cases {
+				t.Logf("remote URL case: %s", test.name)
+				id, runID := fmt.Sprintf("I%d", index+1), fmt.Sprintf("R%d", index+1)
+				cardID := id
+				if stage.name == "execute" {
+					cardID += ".1"
+				}
+				selector := fmt.Sprintf(`a[data-card="%s"][data-id="%s"]`, id, cardID)
+				page.waitFor(fmt.Sprintf(`document.querySelector(%q)?.textContent.includes(%q)`, selector, runID))
+				checkLink := func(scope string) {
+					page.check(fmt.Sprintf(`(() => {
+							const scope = %s;
+							const links = scope.querySelectorAll('a[data-remote-run]');
+							if (!%q) return links.length === 0;
+							const link = links[0];
+							return links.length === 1 && link.dataset.remoteRun === %q &&
+								link.getAttribute('href') === %q && link.target === '_blank' &&
+								link.getAttribute('rel') === 'noopener noreferrer' && !link.parentElement.closest('a');
+						})()`, scope, test.href, runID, test.href))
+				}
+				checkLink(fmt.Sprintf(`document.querySelector(%q).closest('article')`, selector))
+				page.check(fmt.Sprintf(`!document.querySelector('a a') && !document.querySelector(%q).querySelector('a')`, selector))
+				page.focus(selector)
+				page.key("Enter")
+				section := fmt.Sprintf(`[...document.querySelectorAll('[role="dialog"] section')].find(s => s.querySelector('h3')?.textContent === %q)`, stage.section)
+				page.waitFor(fmt.Sprintf(`(%s)?.textContent.includes(%q)`, section, runID))
+				checkLink(section)
+				page.check(`!document.querySelector('[role="dialog"] a a')`)
+				page.key("Escape")
+				page.waitFor(fmt.Sprintf(`!document.querySelector('[role="dialog"]') && document.activeElement === document.querySelector(%q)`, selector))
+			}
+		})
+	}
+
+	t.Run("multiple runs on one card", func(t *testing.T) {
+		snapshot := boardBadgeBoard()
+		snapshot.Items[2].ReleaseAttempts = 1
+		snapshot.ReleaseRuns[0].RemoteURL = "https://runner.example.com/tasks/release"
+		for index, remoteURL := range []string{"http://localhost:8080/tasks/slice", "http://runner.example.com/tasks/unsafe"} {
+			id := fmt.Sprintf("I3.%d", index+2)
+			snapshot.Slices = append(snapshot.Slices, flow.Slice{ID: id, ItemID: "I3", Status: flow.SliceRunning, Title: "Running slice"})
+			snapshot.Runs = append(snapshot.Runs, flow.Run{ID: fmt.Sprintf("R%d", index+4), SliceID: id, RunnerID: "team-runner", RemoteURL: remoteURL, LeaseUntil: time.Now().Add(10 * time.Minute)})
+		}
+		page := openBoardBrowser(t, boardSnapshotServer(t, nil, snapshot))
+		page.open("/?workstream=example")
+		page.waitFor(`document.querySelector('[data-id="I3"]')?.textContent.includes('R3')`)
+		page.check(`(() => {
+			const card = document.querySelector('[data-id="I3"]').closest('article');
+			const links = [...card.querySelectorAll('a[data-remote-run]')];
+			return links.length === 2 && links[0].dataset.remoteRun === 'R3' && links[1].dataset.remoteRun === 'R4' &&
+				links[0].textContent.includes('R3') && links[1].textContent.includes('R4') && links[0].textContent !== links[1].textContent &&
+				links[0].getAttribute('href') === 'https://runner.example.com/tasks/release' &&
+				links[1].getAttribute('href') === 'http://localhost:8080/tasks/slice' &&
+				links.every(a => a.target === '_blank' && a.rel === 'noopener noreferrer') &&
+				!card.querySelector('a a') && !card.querySelector('[data-card] a');
+		})()`)
+	})
+}
+
 func boardReleaseWaitBoard() api.Board {
 	now := time.Now()
 	limits := flow.DefaultConfig().Limits.Stages()
