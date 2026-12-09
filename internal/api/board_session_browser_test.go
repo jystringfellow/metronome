@@ -1101,7 +1101,24 @@ func fillWorkstreamAction(page *boardBrowser, action, field, text string) {
 
 func TestBoardPageOpenWorkstreamCreationAndCollaborators(t *testing.T) {
 	boardBrowserPath(t)
-	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	var revoke atomic.Bool
+	var refusedAt atomic.Int64
+	var fixture *boardSessionBrowser
+	fixture = newBoardSessionBrowser(t, true, false,
+		func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") },
+		func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/workstreams/team/collaborators/add" && revoke.CompareAndSwap(true, false) {
+					if _, err := fixture.eng.RemoveOwner(r.Context(), "operator", "", "team", "reader"); err != nil {
+						t.Errorf("revoke owner before board write: %v", err)
+						http.Error(w, "could not revoke owner", http.StatusInternalServerError)
+						return
+					}
+					refusedAt.Store(fixture.eng.LastSeq())
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
 	page := fixture.page
 	fixture.issue("reader", time.Now().Add(time.Hour))
 	page.open("/")
@@ -1122,30 +1139,54 @@ func TestBoardPageOpenWorkstreamCreationAndCollaborators(t *testing.T) {
 	fillWorkstreamAction(page, "remove-collaborator", "actor", "sam")
 	page.click(actionSelector("remove-collaborator"))
 	page.waitFor(`document.body.textContent.includes('Collaborators: none')`)
-	page.eval(`Object.defineProperty(document,'hidden',{value:true})`)
-	boardRequireResult(t)(fixture.eng.RemoveOwner(t.Context(), "operator", "", "team", "reader"))
+	revoke.Store(true)
 	page.allowErrors(browserErrorEntry{"/v1/workstreams/team/collaborators/add", 403})
 	fillWorkstreamAction(page, "add-collaborator", "actor", "lee")
 	page.click(actionSelector("add-collaborator"))
 	page.waitFor(`document.querySelector('[data-workstream-status]')?.textContent.includes('owner or operator') && ` + sessionUI)
 	page.check(`!` + requiredUI)
+	if revoke.Load() || refusedAt.Load() == 0 {
+		t.Fatal("collaborator POST did not exercise owner revocation")
+	}
+	fixture.noEventsSince(refusedAt.Load())
+	fixture.checkPolling()
+	page.check(sessionUI + ` && !` + requiredUI)
 }
 
 func TestBoardPageOpenRoleRefusalKeepsSession(t *testing.T) {
 	boardBrowserPath(t)
-	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	var revoke atomic.Bool
+	var refusedAt atomic.Int64
+	var fixture *boardSessionBrowser
+	fixture = newBoardSessionBrowser(t, true, false,
+		func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") },
+		func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == boardAssign && revoke.CompareAndSwap(true, false) {
+					if _, err := fixture.eng.RemoveOwner(r.Context(), "operator", "", "default", "pat"); err != nil {
+						t.Errorf("revoke owner before board write: %v", err)
+						http.Error(w, "could not revoke owner", http.StatusInternalServerError)
+						return
+					}
+					refusedAt.Store(fixture.eng.LastSeq())
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
 	page := fixture.page
 	page.open("/")
 	fixture.signIn()
 	fixture.item("I1", "assign")
 	page.allowErrors(browserErrorEntry{boardAssign, 403})
-	page.eval(`Object.defineProperty(document,'hidden',{value:true,configurable:true})`)
-	boardRequireResult(t)(fixture.eng.RemoveOwner(t.Context(), "operator", "", "default", "pat"))
+	revoke.Store(true)
 	fillBoardAction(page, "runner", "laptop")
 	page.click(actionSelector("assign"))
 	page.waitFor(actionStatus + `?.includes('collaborator, owner or operator') && ` + sessionUI)
 	page.check(`!` + requiredUI)
-	page.eval(`Object.defineProperty(document,'hidden',{value:false})`)
+	if revoke.Load() || refusedAt.Load() == 0 {
+		t.Fatal("assignment POST did not exercise owner revocation")
+	}
+	fixture.noEventsSince(refusedAt.Load())
 	fixture.checkPolling()
 }
 
