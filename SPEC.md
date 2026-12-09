@@ -1886,6 +1886,37 @@ unaffected. This is neither durable sessions nor global/issuer logout. A blocked
 the page paused until reload; a failed start (non-`200`, malformed body or invalid URL) and a failed quiet
 callback leave Sign in available.
 
+Durable board sessions. Instance-file-only `auth.board_durable_sessions` (default `false`, requires
+`board_origin`) keeps board sessions in the event store's `board_sessions` table instead of process memory.
+`auth.board_session_max_lifetime` (default `24h`; whole seconds, `1m`–`720h`; requires
+`board_durable_sessions: true`) bounds a session from sign-in, and a session expires at the earlier of that
+bound and the token's expiry. There is no `auth.board_scopes`. `serve` and `config check` refuse durable
+sessions without a valid 32-byte standard-base64 key from exactly one of `METRONOME_BOARD_SESSION_KEY`,
+`METRONOME_BOARD_SESSION_KEY_FILE` or `--secret-file METRONOME_BOARD_SESSION_KEY` (which skips the native
+`_FILE` loader); `--secret-files-only` refuses only the direct variable. Raw key values, read file contents
+and the file path are registered for redaction before the key is validated. Both names are reserved
+`--db-env` names, captured for the exec handoff and stripped from every child environment.
+Rows are keyed by the SHA-256 of the session ID and hold the actor, expiry, generation and an envelope:
+version byte `1`, a fresh 12-byte random nonce and AES-256-GCM ciphertext whose additional data is the
+length-prefixed version, key hash, actor, expiry (UTC nanoseconds) and generation. The v1 plaintext holds
+issuer, subject, mode (`device` or `redirect`), the active mode's client ID (`board_client_id` for
+redirect, `client_id` for device), token expiry and lifetime, and empty refresh fields. Every read compares
+the sealed issuer, mode and active-mode client ID with the current configuration. A mismatch, an expired
+row, an unknown version or an envelope that fails to open (for example after key rotation) deletes the
+row, clears the cookie and returns `401`. With durable sessions off the in-memory session keeps only actor,
+issuer, subject and expiry, and no refresh token is stored in either mode.
+Both device poll and redirect callback refuse a token with `!now.Before(token expiry)` before computing the
+session expiry, so a token inside the verifier's 60-second skew never installs a session. Each actor keeps
+at most 16 sessions and a replica or store at most 1,024, with or without durable sessions; eviction removes
+the soonest expiry first, then the lowest key hash. A store error while reading a session, on sign-out or
+on install returns `503` without clearing or setting the session cookie. `serve` attaches the store, key
+and lifetime after it acquires the store (or the PostgreSQL writer lock, including standby takeover) and
+before readiness, and deletes expired rows on each tick; with durable sessions off it clears the table at
+the same point. The board treats a `503` from a session check as transient, and a `503` on the first
+`whoami` retries on the next poll. A restored database backup revives its sessions until they expire or
+the key is rotated. Until the board keeps refresh tokens, a durable session that survives a restart or
+handover still ends at its sign-in token's expiry.
+
 With `cli_token: id_token` a board session ends when its ID token expires, so a short-lived ID token means
 a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
 sign in again silently while the issuer session lasts, so leave `board_auto_sign_in` off on shared
@@ -2993,8 +3024,9 @@ The 30s default grace is unchanged; SIGKILL at expiry releases the session but m
 responses. Increase grace for admitted-write bounds and cleanup. A standby-off chart rollback is a
 Recreate interruption; an image-only rollback to a binary rejecting standby flags stalls while the
 incumbent serves. Compatible historical rollback still needs stored-format and persisted-read/write
-evidence. Session storage is available as described below; until its later opt-in integration,
-board sessions remain replica-local, as do pending device/redirect flows. The executable
+evidence. With `auth.board_durable_sessions` on, board sessions live in the store's `board_sessions`
+table and transfer with the writer lock; with it off they remain replica-local. Pending device/redirect
+flows are always replica-local. The executable
 staging procedure and routing/latency limits are in [Kubernetes](docs/kubernetes.md#standby-rollouts-postgresql-only).
 
 Keys are FNV-1a hashes of `metronome:<schema>` (main), `metronome-handoff-v1:<schema>` (shared session
@@ -3047,7 +3079,8 @@ watchdog before explicit main unlock (which must return true), then shared marke
 session close. A 2s watchdog
 detects idle session loss; if safe reconnect cannot recover exclusive ownership and the same log,
 fencing preempts drain, cancels loops and exits nonzero with an error wrapping `store.ErrFenced`.
-Board sign-in sessions and pending device flows are replica-local and do not transfer.
+Pending device and redirect sign-in flows are replica-local and do not transfer. Board sessions are
+replica-local too unless `auth.board_durable_sessions` is on, when the new writer honours them.
 
 ## 13. Build order and how to work
 

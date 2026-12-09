@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -9,6 +11,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func testBoardCache(handler http.Handler) *boardCache {
@@ -48,9 +51,24 @@ func FillBoardSessions(s *Service, unrelated string, identity oidc.Identity, exp
 		s.sessions = make(map[[32]byte]boardSession)
 	}
 	s.sessions[boardID(unrelated)] = boardSession{Identity: identity, Expires: expiry}
-	for len(s.sessions) < sessionLimit {
-		s.sessions[boardID(newBoardID())] = boardSession{Identity: identity, Expires: expiry.Add(time.Minute)}
+	for filler := 0; len(s.sessions) < sessionLimit; filler++ {
+		filled := oidc.Identity{Actor: fmt.Sprintf("filler-%d", filler), Issuer: identity.Issuer, Subject: fmt.Sprintf("filler-%d-sub", filler)}
+		s.sessions[boardID(newBoardID())] = boardSession{Identity: filled, Expires: expiry.Add(time.Minute)}
 	}
+}
+
+// OpenBoardSessionEnvelope opens a stored row with the service's durable session key.
+func OpenBoardSessionEnvelope(s *Service, row store.BoardSession) (map[string]any, bool) {
+	envelope, ok := s.durableSessions().open(row)
+	if !ok {
+		return nil, false
+	}
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, false
+	}
+	var fields map[string]any
+	return fields, json.Unmarshal(data, &fields) == nil
 }
 
 func StoredBoardSessionFields(s *Service) []string {

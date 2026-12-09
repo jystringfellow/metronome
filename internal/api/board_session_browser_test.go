@@ -1088,3 +1088,69 @@ func TestBoardPageAutoMergeVetoRoles(t *testing.T) {
 		})
 	}
 }
+
+func TestBoardPageSessionTransientWhoami503(t *testing.T) {
+	boardBrowserPath(t)
+	unavailable := func(down *atomic.Int64) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/whoami" && down.Add(-1) >= 0 {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"code":"unavailable","message":"board sessions are unavailable"}`))
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		}
+	}
+	whoamiStatuses := func(fixture *boardSessionBrowser) []int {
+		var statuses []int
+		for _, read := range fixture.requests.apiReads() {
+			if read.Path == "/v1/whoami" {
+				statuses = append(statuses, read.Status)
+			}
+		}
+		return statuses
+	}
+	t.Run("first whoami", func(t *testing.T) {
+		var down atomic.Int64
+		fixture := newBoardSessionBrowser(t, true, false, unavailable(&down))
+		page := fixture.page
+		page.allowErrors(browserErrorEntry{"/v1/whoami", 503})
+		page.open("/")
+		fixture.signIn()
+		before := len(whoamiStatuses(fixture))
+		down.Store(1)
+		page.navigate("/")
+		page.waitFor(sessionUI + ` && document.querySelector('#me')?.readOnly && document.querySelector('#me')?.value === 'pat'`)
+		if got := whoamiStatuses(fixture)[before:]; len(got) < 2 || got[0] != 503 || got[len(got)-1] != 200 {
+			t.Fatalf("whoami after reload: %v", got)
+		}
+		fixture.item("I1", "approve")
+	})
+	t.Run("session check", func(t *testing.T) {
+		var down atomic.Int64
+		fixture := newBoardSessionBrowser(t, true, false, unavailable(&down))
+		page, ctx := fixture.page, t.Context()
+		boardRequireResult(t)(fixture.eng.ProposePlan(ctx, "pat", "", "I1", []flow.SliceSpec{{Title: "Owner proposal", Repo: "example/app"}}, "lee"))
+		page.allowErrors(browserErrorEntry{boardSendBack, 403}, browserErrorEntry{"/v1/whoami", 503})
+		page.open("/")
+		fixture.signIn()
+		fixture.item("I1", "send-back")
+		before := len(whoamiStatuses(fixture))
+		down.Store(1)
+		fillBoardAction(page, "reason", "Decline my plan")
+		page.click(actionSelector("send-back"))
+		page.waitFor(actionStatus + `?.includes('proposed this plan and cannot decline it')`)
+		page.waitFor(`!` + actionButton("send-back") + `.disabled`)
+		page.check(sessionUI + ` && !` + requiredUI)
+		if got := whoamiStatuses(fixture)[before:]; !slices.Equal(got, []int{503}) {
+			t.Fatalf("session check whoami: %v", got)
+		}
+		boardSetView(page, "/?workstream=default")
+		question := fmt.Sprintf("Still signed in at event %d", fixture.eng.LastSeq())
+		boardRequireResult(t)(fixture.eng.RaiseFlag(ctx, "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, question, "pat"))
+		page.waitFor(`document.querySelector('.last-activity')?.textContent.includes(` + strconv.Quote(question) + `) && ` + sessionUI)
+	})
+}

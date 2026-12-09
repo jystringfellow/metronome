@@ -154,6 +154,7 @@ type boardSessions struct {
 	pending   map[[sha256.Size]byte]*pendingFlow
 	sessions  map[[sha256.Size]byte]boardSession
 	callbacks map[netip.Addr]callbackWindow
+	durable   *durableBoardSessions
 }
 
 func newBoardID() string {
@@ -266,22 +267,21 @@ func (s *Service) authenticateBoard(w http.ResponseWriter, r *http.Request, eng 
 		return nil
 	}
 	key := boardID(cookie.Value)
-	s.mu.Lock()
-	session, ok := s.sessions[key]
-	if ok && !s.boardNow().Before(session.Expires) {
-		delete(s.sessions, key)
-		ok = false
-	}
-	s.mu.Unlock()
-	if !ok {
+	session, found := s.lookupBoardSession(r.Context(), key)
+	switch found {
+	case sessionUnavailable:
+		boardSessionsUnavailable(w)
+		return nil
+	case sessionMissing:
 		s.boardCookie(w, false, "")
 		signInRequired(w)
 		return nil
 	}
 	if !eng.BoardActor(session.Actor) {
-		s.mu.Lock()
-		delete(s.sessions, key)
-		s.mu.Unlock()
+		if s.forgetBoardSession(r.Context(), key) != nil {
+			boardSessionsUnavailable(w)
+			return nil
+		}
 		s.boardCookie(w, false, "")
 		writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "sign-in is no longer an operator or workstream owner"})
 		return nil
@@ -341,9 +341,10 @@ func (s *Service) sessionRoute(w http.ResponseWriter, r *http.Request, eng *flow
 			return
 		case "/v1/session/sign-out":
 			if cookie, err := r.Cookie(s.boardCookieName(false)); err == nil {
-				s.mu.Lock()
-				delete(s.sessions, boardID(cookie.Value))
-				s.mu.Unlock()
+				if s.forgetBoardSession(r.Context(), boardID(cookie.Value)) != nil {
+					boardSessionsUnavailable(w)
+					return
+				}
 			}
 			s.boardCookie(w, false, "")
 			writeJSON(w, http.StatusOK, map[string]bool{"signed_out": true})
@@ -585,7 +586,8 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 	}
 	s.mu.Unlock()
 	s.boardCookie(w, true, "")
-	if !now.Before(session.Expires) {
+	tokenExpires := session.Expires
+	if !now.Before(tokenExpires) {
 		signInRequired(w)
 		return
 	}
@@ -593,38 +595,11 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 		writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "sign-in is not an operator or workstream owner"})
 		return
 	}
-	id := s.installBoardSession(r, nil, session)
+	id, installed, err := s.installBoardSession(r, nil, session.Identity, tokenExpires, "device")
+	if err != nil {
+		boardSessionsUnavailable(w)
+		return
+	}
 	s.boardCookie(w, false, id)
-	writeJSON(w, http.StatusOK, Identity{Identity: session.Identity, Authenticated: true, Session: true, SessionExpires: &session.Expires})
-}
-
-// installBoardSession replaces the sessions in replace and those named by the request's session cookies,
-// evicts the soonest-expiring session at the limit, and installs session under a new ID.
-func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]byte, session boardSession) string {
-	id := newBoardID()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sessions == nil {
-		s.sessions = make(map[[sha256.Size]byte]boardSession)
-	}
-	for _, key := range replace {
-		delete(s.sessions, key)
-	}
-	for _, cookie := range r.Cookies() {
-		if cookie.Name == s.boardCookieName(false) {
-			delete(s.sessions, boardID(cookie.Value))
-		}
-	}
-	if len(s.sessions) >= sessionLimit {
-		var oldestKey [sha256.Size]byte
-		var oldest time.Time
-		for key, current := range s.sessions {
-			if oldest.IsZero() || current.Expires.Before(oldest) {
-				oldestKey, oldest = key, current.Expires
-			}
-		}
-		delete(s.sessions, oldestKey)
-	}
-	s.sessions[boardID(id)] = session
-	return id
+	writeJSON(w, http.StatusOK, Identity{Identity: installed.Identity, Authenticated: true, Session: true, SessionExpires: &installed.Expires})
 }

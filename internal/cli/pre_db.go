@@ -23,6 +23,7 @@ type preparedServe struct {
 	db, slackToken, slackAppToken string
 	connectorSecrets              []string
 	notionTokens                  map[string]string
+	boardSessionKey               []byte
 	safeIdentity                  func(string) bool
 }
 
@@ -154,6 +155,10 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 	}
 	if startup.screenErr != nil {
 		return prepared, startup.screenErr
+	}
+	prepared.boardSessionKey = a.loadBoardSessionKey(startup, cfg.Auth, issues)
+	if !issues.All && issues.Stopped() {
+		return prepared, usagef("%v", issues.First())
 	}
 	if filesOnly {
 		prepared.slackToken, prepared.slackAppToken = a.serveSlackTokens()

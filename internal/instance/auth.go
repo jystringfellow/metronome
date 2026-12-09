@@ -34,13 +34,20 @@ type Auth struct {
 	RequireEmailVerified bool            `json:"require_email_verified,omitempty"`
 	BoardSignInTimeout   json.RawMessage `json:"board_sign_in_timeout,omitempty"`
 	TrustedProxies       []string        `json:"trusted_proxies,omitempty"`
-	boardSignInDuration  time.Duration
-	trustedProxyPrefixes []netip.Prefix
+	BoardDurableSessions bool            `json:"board_durable_sessions,omitempty"`
+	// BoardSessionMaxLifetime bounds a durable board session from sign-in; it defaults to 24h.
+	BoardSessionMaxLifetime json.RawMessage `json:"board_session_max_lifetime,omitempty"`
+	boardSignInDuration     time.Duration
+	boardSessionLifetime    time.Duration
+	trustedProxyPrefixes    []netip.Prefix
 }
 
 func (a *Auth) BoardSignInDuration() time.Duration { return a.boardSignInDuration }
 
 func (a *Auth) TrustedProxyPrefixes() []netip.Prefix { return a.trustedProxyPrefixes }
+
+// BoardSessionLifetime is the validated auth.board_session_max_lifetime, or zero when durable sessions are off.
+func (a *Auth) BoardSessionLifetime() time.Duration { return a.boardSessionLifetime }
 
 func (a *Auth) Validate() error {
 	issues := &validation.Issues{}
@@ -84,6 +91,28 @@ func (a *Auth) Check(issues *validation.Issues) {
 			}
 		} else {
 			a.boardSignInDuration = duration
+		}
+	}
+	a.boardSessionLifetime = 0
+	if a.BoardDurableSessions {
+		if a.BoardOrigin == "" && add("board_durable_sessions", fmt.Errorf("auth board_durable_sessions requires board_origin")) {
+			return
+		}
+		a.boardSessionLifetime = 24 * time.Hour
+	}
+	if a.BoardSessionMaxLifetime != nil {
+		if !a.BoardDurableSessions && add("board_session_max_lifetime", fmt.Errorf("auth board_session_max_lifetime requires board_durable_sessions: true")) {
+			return
+		}
+		var text string
+		decodeErr := json.Unmarshal(a.BoardSessionMaxLifetime, &text)
+		duration, err := time.ParseDuration(text)
+		if decodeErr != nil || err != nil || duration < time.Minute || duration > 720*time.Hour || duration%time.Second != 0 {
+			if add("board_session_max_lifetime", fmt.Errorf("auth board_session_max_lifetime must be a whole-second duration from 1m to 720h")) {
+				return
+			}
+		} else if a.BoardDurableSessions {
+			a.boardSessionLifetime = duration
 		}
 	}
 	if len(a.TrustedProxies) > 0 && a.BoardOrigin == "" && add("trusted_proxies", fmt.Errorf("auth trusted_proxies requires board_origin")) {

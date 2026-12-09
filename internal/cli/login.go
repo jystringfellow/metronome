@@ -447,7 +447,7 @@ func (a *app) resolveRunnerActor(ctx context.Context) error {
 }
 
 func withoutMetronomeCredentials(env []string) []string {
-	return append(slices.DeleteFunc(processenv.WithoutSlackToken(githubapp.WithoutDispatchTokens(env)), func(entry string) bool {
+	return append(slices.DeleteFunc(withoutBoardSessionKey(processenv.WithoutSlackToken(githubapp.WithoutDispatchTokens(env))), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return key == "METRONOME_TOKEN" || key == "METRONOME_CREDENTIALS" || key == "METRONOME_RUN_TOKEN"
 	}), "METRONOME_CREDENTIALS=none")

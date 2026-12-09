@@ -783,6 +783,8 @@ func TestBoardRedirectTokens(t *testing.T) {
 						if test.ok[mode] {
 							assertSignedIn(t, response, started, "/items/I1")
 							f.assertSession(response.cookies[1], "operator")
+							// Signing out keeps the actor under its session cap, so prior stays installed.
+							f.request(f.marked(sessionSignOut, response.cookies[1])).check(t, 200, "-"+sessionCookie)
 							return
 						}
 						if silent {

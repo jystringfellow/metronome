@@ -305,6 +305,8 @@ export function useBoard() {
       const epoch = generation;
       try {
         const response = await get('/v1/whoami');
+        // 503 means the server could not read sessions just now, not that this one was revoked.
+        if (response.status === 503) return;
         const who = response.ok ? await response.json() : undefined;
         if (epoch === generation && who?.session !== true) requireSignIn('revoked', response.status === 401);
       } catch {
@@ -334,6 +336,7 @@ export function useBoard() {
           try {
             const response = await get('/v1/whoami');
             if (stale()) return;
+            if (response.status === 503) first = true;
             whoamiUnauthorized = response.status === 401;
             if (response.ok) {
               const who = await response.json();
