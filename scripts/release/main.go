@@ -1,5 +1,3 @@
-// Command release builds the metronome CLI release assets and publishes them to a GitHub release and the
-// Homebrew/Scoop tap. See docs/releasing.md.
 package main
 
 import (

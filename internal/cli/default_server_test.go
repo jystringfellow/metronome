@@ -59,7 +59,9 @@ func TestLoginRemembersDefaultServer(t *testing.T) {
 	}
 	defaults := filepath.Join(dir, "metronome", "defaults.json")
 
-	run(1, "board")
+	if got := run(1, "board"); strings.Contains(got, "invalid saved defaults") {
+		t.Fatalf("a missing defaults file must read as no saved server, not an error: %s", got)
+	}
 	if _, err := os.Stat(defaults); !os.IsNotExist(err) {
 		t.Fatalf("defaults written before login: %v", err)
 	}

@@ -17,7 +17,6 @@ import (
 
 const stampPrefix = "-X github.com/jystringfellow/metronome/internal/buildinfo."
 
-// archiveTime keeps archives reproducible; zip cannot represent dates before 1980.
 var archiveTime = time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {

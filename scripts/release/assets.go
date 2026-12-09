@@ -70,7 +70,6 @@ func fileSHA256(path string) (string, error) {
 
 var checksumLine = regexp.MustCompile(`\A([0-9a-f]{64})  ([A-Za-z0-9_.-]+)\z`)
 
-// parseChecksums reads sha256sum output, refusing anything it cannot account for.
 func parseChecksums(data []byte) (map[string]string, error) {
 	sums := map[string]string{}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
@@ -106,8 +105,6 @@ func formatChecksums(sums map[string]string) []byte {
 	return buf.Bytes()
 }
 
-// verifyRelease checks that dir holds exactly one archive per target, each listed in checksums.txt with a
-// matching SHA-256, and returns the listed checksums.
 func verifyRelease(dir string) (map[string]string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, checksumsFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -160,7 +157,6 @@ type release struct {
 	sums          map[string]string
 }
 
-// loadRelease verifies dir and checks it holds an archive for every target of version.
 func loadRelease(version, repo, dir string) (*release, error) {
 	if err := checkVersion(version); err != nil {
 		return nil, err

@@ -31,8 +31,6 @@ const (
 	manifestPath = "bucket/metronome.json"
 )
 
-// publishTap commits the formula and manifest to the tap's default branch. The token reaches git only
-// through GIT_CONFIG_* environment variables, never through arguments or output.
 func (r *release) publishTap(ctx context.Context, tap, remote, token string, out io.Writer) error {
 	if !repoPattern.MatchString(tap) {
 		return fmt.Errorf("tap %q is not OWNER/NAME", tap)

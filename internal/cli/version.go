@@ -154,7 +154,6 @@ func releaseVersion(version string) (major, minor int, ok bool) {
 	return numbers[0], numbers[1], true
 }
 
-// versionSkew is empty when either version is not a release version such as devel.
 func versionSkew(cli, server string) string {
 	cliMajor, cliMinor, cliOK := releaseVersion(cli)
 	serverMajor, serverMinor, serverOK := releaseVersion(server)

@@ -27,7 +27,6 @@ func validDefaultServer(raw string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
 }
 
-// readDefaultServer returns "" when no default server has been saved.
 func readDefaultServer(configDir func() (string, error)) (string, error) {
 	path, err := defaultsPath(configDir)
 	if err != nil {

@@ -11,7 +11,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/buildinfo"
 )
 
-func TestVersionSkew(t *testing.T) {
+func TestVersionSkewIsEmptyUnlessBothAreReleaseVersions(t *testing.T) {
 	for _, test := range []struct {
 		cli, server string
 		warn        bool
@@ -30,7 +30,7 @@ func TestVersionSkew(t *testing.T) {
 	} {
 		got := versionSkew(test.cli, test.server)
 		if (got != "") != test.warn {
-			t.Errorf("versionSkew(%q, %q) = %q, want warning %v", test.cli, test.server, got, test.warn)
+			t.Errorf("versionSkew(%q, %q) = %q, want warning %v (no warning unless both are release versions)", test.cli, test.server, got, test.warn)
 		}
 	}
 }

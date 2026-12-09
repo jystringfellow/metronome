@@ -22,7 +22,6 @@ var update = flag.Bool("update", false, "rewrite the golden files in testdata")
 
 const sampleVersion = "v1.4.2"
 
-// sampleRelease writes a release directory whose archives hold fixed bytes, so checksums are stable.
 func sampleRelease(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -108,7 +107,7 @@ func TestScoopManifestFromSampleRelease(t *testing.T) {
 	}
 }
 
-func TestRefusesMissingChecksum(t *testing.T) {
+func TestRefusesArchivesNotListedExactlyOnceInChecksums(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		damage func(t *testing.T, dir string)
@@ -227,6 +226,9 @@ func TestRefusesBadVersionAndRepo(t *testing.T) {
 func TestBuildArchives(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is required")
+	}
+	if archiveTime.Year() < 1980 {
+		t.Fatalf("archiveTime %v precedes 1980, which zip cannot represent; archives need a fixed zip-safe time to stay reproducible", archiveTime)
 	}
 	out := t.TempDir()
 	t.Chdir("../..")
@@ -405,7 +407,7 @@ func TestPublishTapSkipsPrereleaseAndNeedsToken(t *testing.T) {
 	}
 }
 
-func TestTapTokenStaysOutOfArgumentsAndErrors(t *testing.T) {
+func TestTapTokenReachesGitOnlyThroughGitConfigEnvNeverArgumentsOrOutput(t *testing.T) {
 	const token = "ghs_exampletoken"
 	t.Setenv("TAP_TOKEN", token)
 	env := tapEnv(token)
@@ -414,7 +416,7 @@ func TestTapTokenStaysOutOfArgumentsAndErrors(t *testing.T) {
 		t.Fatalf("token header not configured: %q", env)
 	}
 	if slices.Contains(env, "TAP_TOKEN="+token) {
-		t.Fatal("TAP_TOKEN passed through to git")
+		t.Fatal("TAP_TOKEN passed through to git; the token must reach git only through GIT_CONFIG_* variables")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is required")
