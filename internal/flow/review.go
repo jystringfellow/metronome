@@ -560,8 +560,7 @@ type ReviewReworkRequest struct {
 	Comments        []ReviewComment `json:"comments"`
 	Overflow        []ReviewComment `json:"overflow,omitempty"`
 	OverflowOmitted int             `json:"overflow_omitted,omitempty"`
-	// CommandID is the fix command the rework carries; it is remembered so the command counts once.
-	CommandID string `json:"command_id,omitempty"`
+	CommandID       string          `json:"command_id,omitempty"`
 }
 
 func notesFrom(pages [][]ReviewComment) []ReviewComment {

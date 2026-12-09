@@ -199,9 +199,7 @@ type PR struct {
 	ApprovedBy          string `json:"approved_by,omitempty"`
 	ChecksGreen         bool   `json:"checks_green"`
 	ChecksRecorded      bool   `json:"checks_recorded"`
-	// FeedbackAnyTime marks a PR recorded by a log that counts trusted feedback whenever it was posted.
-	// Absent on older logs, which keep the time floor in reviewTriggerFloor.
-	FeedbackAnyTime bool `json:"feedback_any_time,omitempty"`
+	FeedbackAnyTime     bool   `json:"feedback_any_time,omitempty"`
 }
 
 type keptApproval struct {

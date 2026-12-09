@@ -1131,7 +1131,6 @@ func TestPollIneligibleTopLevelCommandsKeepHold(t *testing.T) {
 			if scenario == "disabled" {
 				review.Command = new("")
 			}
-			// The cutoff scenario is the time floor, which only a legacy record (no feedback_any_time marker) has.
 			var storage flow.Store = store.NewMemory()
 			if scenario == "cutoff" {
 				storage = legacyStore{storage}
@@ -1283,9 +1282,6 @@ func TestPollRecordedTopLevelCoverageWithNewerThreadTrigger(t *testing.T) {
 	}
 }
 
-// A record written before trusted feedback counted at any time keeps the time floor: a top-level
-// command older than the head or the last rework still does not count. The records here come from a
-// legacy log (no feedback_any_time marker), which is the only place this behaviour still applies.
 func TestPollOldRecordedTopLevelCommandKeepsHold(t *testing.T) {
 	for _, kind := range []string{"conversation", "review"} {
 		for _, lifecycle := range []string{"conflict rework", "head cutoff"} {

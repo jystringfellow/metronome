@@ -7,9 +7,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/flow"
 )
 
-// legacyStore writes events the way a log did before trusted feedback counted at any time: the
-// feedback_any_time marker and command_id are dropped, so records projected from it keep the
-// time floor. Tests built on it cover the behaviour of logs that predate that change.
 type legacyStore struct{ flow.Store }
 
 func (s legacyStore) Append(ctx context.Context, events []flow.Event) ([]flow.Event, error) {

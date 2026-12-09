@@ -15,7 +15,6 @@ func gatePoll(t *testing.T, quiet int) *commandPoll {
 	return newCommandPollWithReviewDefaults(t, true, review)
 }
 
-// earlyFeedback posts feedback written well before the slice's submit, claim and head recording.
 func (test *commandPoll) earlyFeedback(kind, author string) {
 	early := test.clock.Add(-48 * time.Hour)
 	c := github.Comment{ID: "E1", Author: github.Author{Login: author, Person: true}, Body: "Please handle the nil case", URL: "https://example.com/E1", CreatedAt: early}
@@ -144,8 +143,6 @@ func TestPollUntrustedAndPlainEarlyFeedbackTriggersNothing(t *testing.T) {
 	}
 }
 
-// Threads, fix commands and the merge gate share Counted, so a trusted author blocks all of them
-// and an untrusted one blocks none.
 func TestPollOneTrustRuleForThreadsCommandsAndGate(t *testing.T) {
 	settings := anyTimeSettings()
 	for _, kind := range []string{"thread", "fix"} {
@@ -156,7 +153,6 @@ func TestPollOneTrustRuleForThreadsCommandsAndGate(t *testing.T) {
 				test.approveTriage()
 				test.earlyFeedback(kind, author)
 
-				// The one rule, asked directly of the comment each path reads.
 				var comment github.Comment
 				if kind == "thread" {
 					comment = test.reviews.activity.Threads[0].Comments[0]
@@ -169,7 +165,6 @@ func TestPollOneTrustRuleForThreadsCommandsAndGate(t *testing.T) {
 				}
 
 				if trusted {
-					// Thread and command paths and the merge gate all see the feedback.
 					if kind == "fix" {
 						test.poll("review-rework")
 						return
@@ -180,8 +175,6 @@ func TestPollOneTrustRuleForThreadsCommandsAndGate(t *testing.T) {
 					}
 					return
 				}
-				// None of them see it: no rework or review command, no triage ask, and the merge gate
-				// ends where it does with no feedback at all.
 				test.poll("merge-ready")
 				sl := slice(t, test.engine)
 				base := gatePoll(t, 0)
@@ -197,8 +190,6 @@ func TestPollOneTrustRuleForThreadsCommandsAndGate(t *testing.T) {
 	}
 }
 
-// The claiming run's own comments follow the self-comment window, so they trigger nothing: no
-// review command, rework or triage ask, and the merge is not held back.
 func TestPollRunsOwnCommentsInSelfWindowTriggerNothing(t *testing.T) {
 	review := flow.PartialReviewSettings{Trust: new("logins"), Logins: new([]string{"pat", "sam"}), QuietSeconds: new(0)}
 	test := newCommandPollWithReviewDefaults(t, true, review)
@@ -216,7 +207,6 @@ func TestPollRunsOwnCommentsInSelfWindowTriggerNothing(t *testing.T) {
 	}
 	sl = slice(t, test.engine)
 
-	// Both comments are by the run's own login, are otherwise trusted, and are written while its window is open.
 	test.clock = test.clock.Add(time.Second)
 	own := github.Comment{ID: "own-thread-comment", Author: github.Author{Login: "pat", Person: true}, Body: "Runner explanation", URL: "https://example.com/own", CreatedAt: test.clock}
 	command := own
@@ -245,7 +235,6 @@ func TestPollRunsOwnCommentsInSelfWindowTriggerNothing(t *testing.T) {
 		t.Fatalf("run's own comments triggered after submit: %+v", got)
 	}
 
-	// The merge gate agrees: with approval in, the slice reaches merge-ready and nothing is held for the run's comments.
 	test.approveTriage()
 	test.poll("merge-ready")
 	if got := slice(t, test.engine); got.Status != flow.SliceApproved || got.TriageAsk != nil || got.Rework {

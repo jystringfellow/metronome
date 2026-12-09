@@ -369,7 +369,6 @@ func TestPollReviewCommandScope(t *testing.T) {
 		t.Fatal(brief)
 	}
 	test.submit(claim)
-	// The old PR's comments do not belong to the new PR.
 	test.reviews.activity.Conversation = nil
 	test.snap.Number, test.snap.HeadSHA, test.snap.Mergeable = 8, "head-d", "MERGEABLE"
 	test.poll("pr-opened", "checks", "ready-for-review")

@@ -184,7 +184,6 @@ func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		offset time.Duration
-		// legacy records the PR the way a log did before trusted feedback counted at any time.
 		legacy bool
 	}{
 		{name: "after submit", offset: 10 * time.Second},
@@ -244,7 +243,6 @@ func TestPollDiscoversPRWithCommandBeforeRecording(t *testing.T) {
 				}
 				return
 			}
-			// Only a legacy record still has the submit cutoff: the command predates it and is skipped.
 			wantRecorded(t, res, "pr-opened", "checks", "ready-for-review")
 			wantNotes := []string{"I1.1: review command https://example.com/C1 by pat at 2026-12-02T08:59:50Z is at or before the submit cutoff (2026-12-02T09:00:00Z); not acted on"}
 			if !slices.Equal(res.Notes, wantNotes) || sl.Status != flow.SliceInReview || len(sl.ReviewComments) != 0 {

@@ -587,7 +587,6 @@ func reviewTriggerFloor(sl flow.Slice) (time.Time, time.Time, string) {
 		anchor = sl.PR.TriageSince
 	}
 	if sl.PR.FeedbackAnyTime {
-		// Trusted feedback counts whenever it was posted: thread state and command IDs decide, not time.
 		return anchor, time.Time{}, ""
 	}
 	floor, cutoff := anchor, "head recording"
@@ -603,9 +602,6 @@ func reviewTriggerFloor(sl flow.Slice) (time.Time, time.Time, string) {
 	return anchor, floor, cutoff
 }
 
-// commandFresh reports whether a fix command has not been acted on yet. Logs written before trusted
-// feedback counted at any time compare against the last rework; newer logs remember the command IDs a
-// rework carried, so a command counts once whenever it was posted.
 func commandFresh(sl flow.Slice, id string, at time.Time) bool {
 	if sl.PR != nil && sl.PR.FeedbackAnyTime {
 		return !slices.Contains(sl.CarriedCommands, id)
@@ -804,8 +800,7 @@ type reviewEntryScope struct {
 	head          string
 	floor, cutoff time.Time
 	consider      func(comment Comment, kind string, matched, quiet, early bool) bool
-	// openThread reports an unresolved, unanswered thread, which counts whenever it was started.
-	openThread func(Thread) bool
+	openThread    func(Thread) bool
 }
 
 func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, canWrite func(string) (bool, error), scope reviewEntryScope) ([]reviewEntry, flow.ReviewComment, error) {

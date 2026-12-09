@@ -31,8 +31,6 @@ func TestReviewReworkRemembersCarriedCommandAndReplays(t *testing.T) {
 	}
 }
 
-// A log written before trusted feedback counted at any time carries neither field; replaying it
-// must give the same state as before, with the time floor still in force.
 func TestPreChangeLogReplaysWithTimeFloor(t *testing.T) {
 	h := newHarness(t, nil)
 	h.backlog(1)
@@ -60,6 +58,6 @@ func TestPreChangeLogReplaysWithTimeFloor(t *testing.T) {
 	h.eng = h.reload()
 	got := h.slice(sl.ID)
 	if got.PR == nil || got.PR.FeedbackAnyTime || len(got.CarriedCommands) != 0 || got.PR.HeadSHA != sl.PR.HeadSHA || got.Status != sl.Status {
-		t.Fatalf("pre-change replay differs: %+v", got.PR)
+		t.Fatalf("log without feedback_any_time/command_id must replay to identical state with the time floor still in force: %+v", got.PR)
 	}
 }

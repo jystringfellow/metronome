@@ -67,8 +67,6 @@ func newReviewPollFixture(t *testing.T, reviewers, fallback []string) *reviewPol
 	return newReviewPollFixtureOn(t, reviewers, fallback, store.NewMemory())
 }
 
-// newLegacyReviewPollFixture records its PR the way a log written before trusted feedback counted
-// at any time did, so the time floor still applies.
 func newLegacyReviewPollFixture(t *testing.T, reviewers, fallback []string) *reviewPollFixture {
 	t.Helper()
 	fixture := newReviewPollFixtureOn(t, reviewers, fallback, legacyStore{store.NewMemory()})

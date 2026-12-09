@@ -159,15 +159,12 @@ func overlappingDelegateWaitsForRequiredReview(t *testing.T, legacy bool) {
 	}
 	fixture.threads = `[{"id":"thread","isResolved":false,"comments":{"nodes":[{"id":"comment","author":{"login":"team","__typename":"Bot"},"createdAt":"2026-12-01T09:00:00Z"}]}}]`
 	_, _, blocked := fixture.poll()
-	// A record without the feedback_any_time marker keeps the time floor, so the thread (older than the
-	// head) is ignored and the slice stays in review. Otherwise the early unresolved thread counts and the
-	// slice goes to rework: either way the reviewer's thread is not bypassed.
 	want := flow.SliceQueued
 	if legacy {
 		want = flow.SliceInReview
 	}
 	if len(blocked.ReviewAsks) != 0 || blocked.MergeAsk != nil || blocked.Status != want {
-		t.Fatalf("required reviewer's unresolved thread was bypassed: %+v", blocked)
+		t.Fatalf("required reviewer's unresolved thread was bypassed (legacy=%v: legacy keeps the time floor and waits in review, otherwise the early thread sends the slice to rework): %+v", legacy, blocked)
 	}
 }
 
@@ -202,8 +199,6 @@ func delegateWaitsForRequiredAIReview(t *testing.T, legacy bool, evidence string
 			if evidence == "unread" {
 				fixture.poller.Reviews = nil
 			}
-			// Without the feedback_any_time marker the early thread is ignored and the slice waits in review. With
-			// it, the thread counts and sends the slice to rework, which also keeps the delegate from approving.
 			wantWaiting := flow.SliceInReview
 			if evidence == "unresolved" && !legacy {
 				wantWaiting = flow.SliceQueued
@@ -220,7 +215,6 @@ func delegateWaitsForRequiredAIReview(t *testing.T, legacy bool, evidence string
 			fixture.poll()
 			_, _, approved := fixture.poll()
 			if evidence == "unresolved" && !legacy && approved.Status == flow.SliceQueued {
-				// The early unresolved thread was sent to rework; approval waits for the next head.
 				return
 			}
 			if approved.Status != flow.SliceApproved || approved.PR.ApprovedKind != "delegate" || approved.PR.ApprovedBy != "other-delegate" || approved.MergeAsk == nil {
