@@ -778,6 +778,12 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Default output still carries all criteria in the authored slice. Ready intake preserves existing authored
   slices. When adopting a linked PR for a Ready item from any source, use the first pre-planned slice if
   present; otherwise use the item's title and criteria with no named approvers.
+- GitHub intake ready statuses: `github issues --ready-statuses LIST` (source parameter `ready_statuses`)
+  requires a project and reads the single-select `--status-field` (default `Status`) in the same query as
+  Rank. Only issues whose Status matches a listed value, ignoring case, are listed; issues missing from the
+  project or without a Status are left out, so Ready items that leave the list are shelved as missing.
+  Issues carrying any claim, and refs the intake snapshot shows as planning or later, stay listed whatever
+  their Status. Without the option, intake is unchanged. See [ready statuses](docs/intake.md#ready-statuses).
 - Notion intake and publisher (2026-12-03): one standalone feed per data source; a person assigned on the
   page is its owner, not a claim. Intake rejects incomplete query, block or property reads and any query reaching
   500 rows. Without `--intent-property`, top-level paragraphs supply intent (capped at 500 runes). Paragraphs,
@@ -2297,6 +2303,17 @@ status before posting; drift returns 409. Decline, cancellation or invalid conse
 The re-read and POST are not atomic; the API rechecks authority and target eligibility. Removal may
 name an inactive recorded identity. Collaborator write and driver powers remain inactive until Slice 2.
 
+Read-only MCP `list_dispatchers` takes `workstream` and `dispatcher_status` takes `workstream` and
+`name`; they return the JSON of `dispatcher list --json` and `dispatcher status --json`. Person-only
+`--write` tools `add_dispatcher`, `set_dispatcher`, `remove_dispatcher`, `pause_dispatcher` and
+`resume_dispatcher` take the CLI's inputs, defaults and validation; `command` names only a command
+registered for dispatch, and `every`, `poll`, `idle` and `max_idle` are positive whole-second
+durations. They require form elicitation with the same RequestState nonce as the collaborator tools,
+show the full resulting dispatcher, and pin the stored definition (including its revision) and paused
+state; drift returns 409. Clients without form elicitation are refused with the equivalent CLI
+command. Set posts every field of the confirmed result. The re-read and POST are not atomic; the API
+rechecks owner or operator authority and refuses run tokens. See [runners](docs/runners.md#managing-dispatchers-from-mcp).
+
 Connector operations: next_work (maps to claim), get_bundle (get_context), report (heartbeat, sent automatically on an interval), ask_human (flag), submit_work (submit), drop_work (release), my_inbox (items flagged for this engineer).
 
 Behavior:
@@ -2313,7 +2330,8 @@ It and `my_inbox` are available on every local stdio MCP session. `my_inbox` lis
 tool: review the PR on GitHub, and the tracker closes the ask. Opt in with `metronome mcp --write` to also
 expose `answer_ask`, `approve_plan`, `send_back_plan`, `start_plan`, `drop_plan`, `drop_slice`, `sign_off_release`,
 `merge_pr`, `change_owner`, `finish_release`, `assign_runner`, `unassign_runner`, `ask_question`,
-`hand_off` and `take_back_handoff`.
+`hand_off`, `take_back_handoff`, `add_dispatcher`, `set_dispatcher`, `remove_dispatcher`,
+`pause_dispatcher` and `resume_dispatcher`.
 A session with a runner, a run token, or a held run cannot use these writes. The MCP client
 must support form elicitation:
 the person confirms the shown details, and a decline, cancellation, stale target or invalid confirmation
