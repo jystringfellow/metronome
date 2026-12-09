@@ -49,8 +49,6 @@ func sourceURL(raw, tokenEnv string) (string, error) {
 	return u.Scheme, nil
 }
 
-// gitEnv deliberately does not inherit Git, credential, proxy-command, tracing,
-// HOME or source-token variables. Only this exact URL receives the header.
 func gitEnv(home, raw, scheme, header string) []string {
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "TMPDIR=" + home, "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0"}
 	if systemRoot := os.Getenv("SystemRoot"); systemRoot != "" {
@@ -250,8 +248,6 @@ func treeMetadata(ctx context.Context, dir string, env []string, tree string, l 
 			break
 		}
 		total += size
-		// Continue counting metadata after a cap is crossed, retaining only a
-		// bounded prefix and largest-files list. No blobs are requested on refusal.
 		if len(entries) < l.MaxEntries {
 			entries = append(entries, entry)
 			ids = append(ids, fields[2])
@@ -374,7 +370,6 @@ func fetchBlobs(ctx context.Context, dir string, env []string, entries []Entry, 
 	return nil
 }
 
-// ValidatePin checks portable pin identity without accessing Git or credentials.
 func ValidatePin(source, subtree, commit, digest string) error {
 	if _, err := sourceURL(source, ""); err != nil {
 		return err

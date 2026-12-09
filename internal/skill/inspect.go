@@ -11,7 +11,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Extensions includes build and binary artifacts as well as common interpreters.
 const Extensions = ".py .pyw .pyc .sh .bash .zsh .fish .js .jsx .mjs .cjs .ts .tsx .rb .ps1 .psm1 .psd1 .bat .cmd .com .jar .class .exe .dll .so .dylib .wasm .pl .pm .php .lua .r .vbs .vbe .wsf .msi .scr .app .deb .rpm .bin"
 
 func script(p string, mode uint32, b []byte) bool {

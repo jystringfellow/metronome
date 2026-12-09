@@ -75,7 +75,6 @@ func TestSkillStorage(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertSkillValidationErrors(t, st, b, p)
-			// Guidance is advisory through blob and pin storage, not just archive creation.
 			warned, err := skill.Build([]skill.Entry{{Path: "SKILL.md", Mode: 0100644, Data: []byte("---\nname: " + strings.Repeat("é", 65) + "\ndescription: " + strings.Repeat("é", 1025) + "\n---\n" + strings.Repeat("body text body text body text body text body text\n", 501))}}, skill.Limits{})
 			if err != nil || len(warned.Warnings) != 4 {
 				t.Fatalf("guidance fixture: %v, %+v", err, warned.Warnings)
@@ -95,7 +94,6 @@ func TestSkillStorage(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Deduplication preserves the first durable timestamps and archive bytes.
 			duplicate := b
 			duplicate.CreatedAt = "2026-12-03T00:00:00Z"
 			if err := st.PutSkillBlob(ctx, duplicate); err != nil {
@@ -108,7 +106,7 @@ func TestSkillStorage(t *testing.T) {
 			}
 			got, err := st.GetSkillBlob(ctx, b.Digest)
 			if err != nil || !sameBlob(got, b) {
-				t.Fatalf("blob roundtrip differs: %v", err)
+				t.Fatalf("deduplication changed first blob timestamp or bytes: %v", err)
 			}
 			got.Archive[0] ^= 1
 			got, err = st.GetSkillBlob(ctx, b.Digest)
@@ -117,14 +115,13 @@ func TestSkillStorage(t *testing.T) {
 			}
 			gotPin, err := st.GetSkillVerifiedPin(ctx, p)
 			if err != nil || gotPin != p {
-				t.Fatalf("pin roundtrip: %+v %v", gotPin, err)
+				t.Fatalf("deduplication changed first pin timestamp: %+v %v", gotPin, err)
 			}
 			wrong := p
 			wrong.Path = "different"
 			if _, err := st.GetSkillVerifiedPin(ctx, wrong); !errors.Is(err, ErrSkillNotFound) {
 				t.Fatal("pin identity ignored path")
 			}
-			// A source tuple may have more than one historical verified digest.
 			other := testSkillBlob(t, "different prose")
 			if err := st.PutSkillBlob(ctx, other); err != nil {
 				t.Fatal(err)
@@ -132,7 +129,7 @@ func TestSkillStorage(t *testing.T) {
 			otherPin := p
 			otherPin.Digest = other.Digest
 			if err := st.PutSkillVerifiedPin(ctx, otherPin); err != nil {
-				t.Fatal(err)
+				t.Fatalf("historical digest for the same source tuple refused: %v", err)
 			}
 			invalid := b
 			invalid.Archive = []byte("corrupt")
@@ -143,10 +140,9 @@ func TestSkillStorage(t *testing.T) {
 			if err != nil || !sameBlob(got, b) {
 				t.Fatal("invalid incoming data removed good blob")
 			}
-			// Guidance warnings do not block persistence.
 			large := testSkillBlob(t, strings.Repeat("line\n", 501))
 			if err := st.PutSkillBlob(ctx, large); err != nil {
-				t.Fatal(err)
+				t.Fatal("guidance refused persistence", err)
 			}
 			var wg sync.WaitGroup
 			errs := make(chan error, 8)

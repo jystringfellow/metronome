@@ -28,7 +28,6 @@ func (r *expandedReader) Read(p []byte) (int, error) {
 	if remaining < 0 {
 		return 0, sizeError("archive expanded stream", r.n, r.limit, nil)
 	}
-	// Probe at most one byte beyond the budget, without computing MaxInt64+1.
 	if int64(len(p))-1 > remaining {
 		p = p[:remaining+1]
 	}
@@ -38,7 +37,6 @@ func (r *expandedReader) Read(p []byte) (int, error) {
 		if actual < 1<<63-1 {
 			actual++
 		}
-		// Saturate an unrepresentable observed count and keep future reads failed.
 		r.n = actual
 		r.exceeded = true
 		return n, sizeError("archive expanded stream", actual, r.limit, nil)
@@ -66,8 +64,6 @@ func readArchive(input io.Reader, limits Limits) ([]Entry, func(), error) {
 	}
 	defer gz.Close()
 	gz.Multistream(false)
-	// Bound framing and extended-header bytes too, before archive/tar can allocate
-	// or discard them. Budget is payload plus 16 KiB framing per allowed entry.
 	overhead := int64(l.MaxEntries)*16384 + 1024
 	if overhead < 0 || l.MaxExpanded > 1<<63-1-overhead {
 		return nil, noop, fmt.Errorf("invalid expanded budget")
@@ -142,8 +138,6 @@ func readArchive(input io.Reader, limits Limits) ([]Entry, func(), error) {
 			}
 		}
 	}
-	// Reaching tar EOF alone does not verify gzip's checksum, nor rule out hidden
-	// data after tar's end marker or a second gzip member.
 	tail := make([]byte, 1)
 	n, err := expanded.Read(tail)
 	if err != io.EOF || n != 0 {
@@ -161,8 +155,6 @@ func readArchive(input io.Reader, limits Limits) ([]Entry, func(), error) {
 	return entries, cleanup, nil
 }
 
-// Unpack verifies into private spools before publishing a new destination. The
-// destination must not exist. os.Root confines all writes even if parents race.
 func Unpack(input io.Reader, expectedDigest, expectedArchiveHash, destination string, limits Limits) error {
 	l, err := limits.normalized()
 	if err != nil {
@@ -252,16 +244,12 @@ func Unpack(input io.Reader, expectedDigest, expectedArchiveHash, destination st
 	if _, err := parent.Lstat(base); !os.IsNotExist(err) {
 		return fmt.Errorf("skill destination appeared during unpack")
 	}
-	// Windows cannot rename the stage while its directory handle is open.
 	if err := root.Close(); err != nil {
 		return err
 	}
 	return parent.Rename(stage, base)
 }
 
-// Pin every existing parent component before using it, refusing symlinks and
-// checking the opened directory identity. Later renames cannot redirect writes
-// through a replacement path. No writes occur during this traversal.
 func openDestinationParent(name string) (*os.Root, error) {
 	absolute, err := filepath.Abs(name)
 	if err != nil {

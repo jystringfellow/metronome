@@ -128,7 +128,6 @@ func TestPostgresCopySQLiteSkills(t *testing.T) {
 					}
 				}
 			}
-			// Reopening proves the auxiliary copy is durable independently of events.
 			dst.Close()
 			dst = testPostgres(t, url)
 			checkSessions()
@@ -148,7 +147,6 @@ func TestPostgresCopySQLiteSkillConflicts(t *testing.T) {
 			dst := testPostgres(t, pgtest.URL(t))
 			path, events := migrationSource(t)
 			source, b, pins := migrationSkills(t, path)
-			// An existing event prefix must survive refusal, without appending the suffix.
 			if _, err := dst.Append(ctx, events[:1]); err != nil {
 				t.Fatal(err)
 			}
@@ -208,8 +206,6 @@ func TestPostgresCopySQLiteSkillConflicts(t *testing.T) {
 					t.Fatal("conflict overwrote durable pin")
 				}
 			}
-			// The auxiliary transaction rolls back all rows, including rows before a
-			// conflicting pin. Source corruption can be repaired and retried normally.
 			if mode == "corrupt source" {
 				if err := source.PutSkillBlob(ctx, b); err != nil {
 					t.Fatal(err)
@@ -222,7 +218,6 @@ func TestPostgresCopySQLiteSkillConflicts(t *testing.T) {
 	}
 }
 func TestWalkSQLiteOptionalSkillTables(t *testing.T) {
-	// Runs without PostgreSQL and verifies optional-table detection independently.
 	for _, mode := range []string{"both", "none", "blobs", "pins"} {
 		t.Run(mode, func(t *testing.T) {
 			s, b, pins := migrationSkills(t, filepath.Join(t.TempDir(), "source.db"))
@@ -286,7 +281,6 @@ func TestPostgresCopySkillErrorsKeepSQLSTATE(t *testing.T) {
 			if err := dst.PutSkillBlob(t.Context(), b); err != nil {
 				t.Fatal(err)
 			}
-			// Fixed table names above are test-owned identifiers, never external input.
 			if _, err := dst.conn.Exec(t.Context(), `ALTER TABLE `+table+` RENAME TO example_old`); err != nil {
 				t.Fatal(err)
 			}

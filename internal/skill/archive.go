@@ -23,7 +23,6 @@ func (w *archiveSink) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Build returns no blob on refusal, including overflow during gzip.Close.
 func Build(entries []Entry, limits Limits) (Blob, error) {
 	l, err := limits.normalized()
 	if err != nil {
@@ -95,8 +94,6 @@ func Build(entries []Entry, limits Limits) (Blob, error) {
 	return Blob{Digest: d, Archive: archive, ArchiveSHA256: Hash(archive), Size: int64(len(archive)), ScriptBearing: len(scripts) > 0, Scripts: scripts, Warnings: warnings}, nil
 }
 
-// Verify checks bytes and all derived metadata; archive hashes use the same
-// sha256:hex notation as canonical digests, but hash the compressed bytes.
 func Verify(b Blob, limits Limits) error {
 	if !ValidDigest(b.Digest) || b.Size != int64(len(b.Archive)) || Hash(b.Archive) != b.ArchiveSHA256 {
 		return ErrVerification

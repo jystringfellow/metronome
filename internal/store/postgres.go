@@ -211,8 +211,6 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 		return fmt.Errorf("schema version %d is newer than this metronome supports (%d); upgrade metronome", version, postgresVersion)
 	}
 	if version == postgresVersion {
-		// Equal version numbers do not make a partial schema compatible. Never
-		// repair current-version auxiliary tables or reinterpret an earlier v3 shape.
 		for _, table := range []string{"events", "board_sessions", "skill_blobs", "skill_verified_pins"} {
 			exists, err := postgresRelationExists(ctx, tx, schema, table)
 			if err != nil {

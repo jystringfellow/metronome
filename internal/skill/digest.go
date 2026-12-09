@@ -12,8 +12,6 @@ import (
 
 func newBytesReader(b []byte) *bytes.Reader { return bytes.NewReader(b) }
 
-// Digest hashes sorted, length-prefixed path/mode/length/content records. Modes
-// are Git modes, not operating-system FileMode values.
 func Digest(entries []Entry) (string, error) {
 	if err := validate(entries); err != nil {
 		return "", err

@@ -39,10 +39,9 @@ func TestDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Independent fixed vector for the documented big-endian record format.
 	const want = "sha256:3f401fe5e348cddeca06b004a72dc8358d4666b353979d8b8ae1de3961817e46"
 	if d != want {
-		t.Fatalf("digest %s", d)
+		t.Fatalf("big-endian record digest: want %s, got %s", want, d)
 	}
 	entries := append(prose(), Entry{Path: "a", Mode: 0100755, Data: []byte("body")})
 	first := mustBuild(t, entries)
@@ -249,14 +248,13 @@ func TestUnpack(t *testing.T) {
 	if err := Unpack(bytes.NewReader(b.Archive), b.Digest, b.ArchiveSHA256, dest, Limits{}); err == nil {
 		t.Fatal("existing destination accepted")
 	}
-	// Unsorted archives hash to the same canonical digest.
 	unsorted := tarBytes(t, []*tar.Header{{Name: "z"}, {Name: "a"}}, [][]byte{[]byte("z"), []byte("a")})
 	d, err := Digest([]Entry{{Path: "a", Mode: 0100644, Data: []byte("a")}, {Path: "z", Mode: 0100644, Data: []byte("z")}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := Unpack(bytes.NewReader(unsorted), d, Hash(unsorted), filepath.Join(unpackTempDir(t), "out"), Limits{}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("unsorted archive with canonical digest refused: %v", err)
 	}
 	for _, change := range []func(*Blob){func(b *Blob) { b.Digest = Hash([]byte("wrong")) }, func(b *Blob) { b.Size++ }, func(b *Blob) { b.ScriptBearing = !b.ScriptBearing }, func(b *Blob) { b.ArchiveSHA256 = Hash(nil) }, func(b *Blob) { b.Archive = append([]byte(nil), b.Archive...); b.Archive[len(b.Archive)-5] ^= 1 }} {
 		changed := b
@@ -299,16 +297,13 @@ func TestUnpackMaliciousHeaders(t *testing.T) {
 		unpackRefused(t, tarBytes(t, headers, [][]byte{nil, nil}), Limits{})
 	}
 	unpackRefused(t, tarBytes(t, []*tar.Header{{Name: "link", Typeflag: tar.TypeSymlink, Mode: 0777, Linkname: "../../outside"}}, [][]byte{nil}), Limits{})
-	// PAX effective names are validated after extensions are interpreted.
 	for _, format := range []tar.Format{tar.FormatPAX, tar.FormatGNU} {
 		unpackRefused(t, tarBytes(t, []*tar.Header{{Name: strings.Repeat("x", 150) + "/../../outside", Format: format}}, [][]byte{nil}), Limits{})
 	}
-	// Compressible expansion bomb must be rejected from declared size, before copying.
 	bomb := tarBytes(t, []*tar.Header{{Name: "bomb"}}, [][]byte{make([]byte, 1<<20)})
 	unpackRefused(t, bomb, Limits{MaxBytes: 4096, MaxExpanded: 8192})
 	unpackRefused(t, tarBytes(t, []*tar.Header{{Name: "a"}, {Name: "b"}}, [][]byte{nil, nil}), Limits{MaxEntries: 1})
 	unpackRefused(t, tarBytes(t, []*tar.Header{{Name: "mode", Mode: 04755}}, [][]byte{nil}), Limits{})
-	// Tar EOF with extra decompressed payload must not hide bytes from verification.
 	raw := mustBuild(t, prose()).Archive
 	gz, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
@@ -489,7 +484,6 @@ func TestGitRedirectRefusalAndSecrecy(t *testing.T) {
 			t.Fatal("error leaked credential")
 		}
 	}
-	// A blocked server must be interrupted and reaped by the finite fetch deadline.
 	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	defer stalled.Close()
 	_, err = Fetch(t.Context(), FetchOptions{URL: stalled.URL + "/repo.git", Commit: strings.Repeat("a", 40), Timeout: 100 * time.Millisecond})
@@ -568,14 +562,13 @@ func TestExpandedReaderInt64Boundary(t *testing.T) {
 			}
 		}
 	}
-	// The largest budget accepted by ResolveLimits must remain usable by tar/gzip.
 	limits, err := ResolveLimits(Limits{MaxExpanded: math.MaxInt64 - 16384 - 1024, MaxEntries: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := mustBuild(t, prose())
 	if err := Unpack(bytes.NewReader(b.Archive), b.Digest, b.ArchiveSHA256, filepath.Join(unpackTempDir(t), "out"), limits); err != nil {
-		t.Fatal(err)
+		t.Fatalf("maximum expanded-stream budget refused: %v", err)
 	}
 }
 
@@ -591,9 +584,7 @@ func TestUnpackRegularFiles(t *testing.T) {
 	}
 }
 
-// Extended tar headers are consumed inside Next, before a file is returned.
-// Their expansion must hit the stream budget, independently of digest checking.
-func TestArchiveFramingExpansionBound(t *testing.T) {
+func TestArchiveExtendedHeadersHitStreamBudgetBeforeDigestCheck(t *testing.T) {
 	for _, typ := range []byte{tar.TypeXHeader, tar.TypeGNULongName, tar.TypeGNULongLink} {
 		t.Run(fmt.Sprint(typ), func(t *testing.T) {
 			var plain bytes.Buffer

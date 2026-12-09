@@ -14,8 +14,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/skill"
 )
 
-// walkSQLiteSkills detects each optional relation independently. A read-only
-// transaction pins one snapshot; only one archive row is retained at a time.
 func walkSQLiteSkills(ctx context.Context, source *SQLite, blob func(SkillBlob) error, pin func(SkillVerifiedPin) error) (string, error) {
 	tx, err := source.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

@@ -15,7 +15,6 @@ import (
 
 var ErrSkillNotFound = errors.New("skill not found")
 
-// SkillStorage is separate from the event log: blob writes allocate no sequence.
 type SkillStorage interface {
 	PutSkillBlob(context.Context, SkillBlob) error
 	GetSkillBlob(context.Context, string) (SkillBlob, error)
@@ -39,7 +38,6 @@ func BlobRecord(b skill.Blob) SkillBlob {
 	return SkillBlob{Digest: b.Digest, Archive: b.Archive, ArchiveSHA256: b.ArchiveSHA256, Size: b.Size, ScriptBearing: b.ScriptBearing}
 }
 
-// SkillLimits configures verification bounds for one store handle.
 type SkillLimits = skill.Limits
 
 func NewMemoryWithSkillLimits(limits SkillLimits) (*Memory, error) {
@@ -323,7 +321,6 @@ func (s *SQLite) GetSkillVerifiedPin(ctx context.Context, p SkillVerifiedPin) (o
 	return
 }
 
-// All PostgreSQL skill methods enter through this mutex and writer fence.
 func (s *Postgres) skillTx(ctx context.Context, f func(skillQueries) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -338,8 +335,6 @@ func (s *Postgres) skillTx(ctx context.Context, f func(skillQueries) error) erro
 	q := pgSkillQueries(tx)
 	q.limits = s.skillLimits
 	if err = f(q); err != nil {
-		// Query adapters already sanitize driver errors; preserve domain errors
-		// and the SQLSTATE of sanitized query failures.
 		return err
 	}
 	return postgresError("commit skill transaction", tx.Commit(ctx))

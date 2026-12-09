@@ -1,5 +1,3 @@
-// Package skill ingests pinned Git trees and verifies bounded, deterministic archives.
-// It never executes skill content.
 package skill
 
 import (
@@ -29,7 +27,6 @@ type Limits struct {
 	MaxEntries            int
 }
 
-// ResolveLimits fills defaults and validates arithmetic before any I/O.
 func ResolveLimits(l Limits) (Limits, error) { return l.normalized() }
 
 func (l Limits) normalized() (Limits, error) {

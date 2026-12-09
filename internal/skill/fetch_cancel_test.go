@@ -22,9 +22,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// The test binary impersonates Git only for this test's child environment. It
-// sends a partial response and synchronizes over a control socket before waiting
-// for cancellation, so the failure occurs during a stream rather than at startup.
 func runGitStreamHelper(address string) int {
 	control, err := net.Dial("tcp", address)
 	if err != nil {
@@ -68,7 +65,7 @@ func (c streamErrorContext) Err() error {
 	return nil
 }
 
-func TestFetchStreamContextErrors(t *testing.T) {
+func TestFetchStreamContextErrorsAfterHelperHandshake(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -99,8 +96,6 @@ func TestFetchStreamContextErrors(t *testing.T) {
 				}
 				base, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				// Trigger both terminal error kinds manually after the helper handshake;
-				// no elapsed-time assumption decides whether cancellation is mid-stream.
 				ctx := streamErrorContext{Context: base, terminal: terminal}
 				env := []string{"PATH=" + helperDir, "SystemRoot=" + os.Getenv("SystemRoot"), "METRONOME_SKILL_GIT_HELPER=" + listener.Addr().String()}
 				dir := t.TempDir()
