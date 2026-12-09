@@ -339,6 +339,9 @@ type Deps struct {
 	Now            func() time.Time
 	Wait           func(context.Context, time.Duration) error
 
+	// DefaultServer replaces the built-in fallback server address when non-empty.
+	DefaultServer string
+
 	SlackTransport http.RoundTripper
 	Handoff        func(secretenv.Snapshot) error
 	Received       *secretenv.Snapshot
@@ -396,8 +399,11 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.OpenBrowser == nil {
 		deps.OpenBrowser = browserOpener(runtime.GOOS, os.Environ)
 	}
+	if deps.DefaultServer == "" {
+		deps.DefaultServer = defaultServer
+	}
 	actorEnv := os.Getenv("METRONOME_ACTOR")
-	global, server, actor, requestID := globalFlags(errOut)
+	global, server, actor, requestID := globalFlags(errOut, deps.DefaultServer)
 	if err := global.Parse(args); err != nil {
 		return 2
 	}

@@ -48,7 +48,7 @@ func TestLoginRemembersDefaultServer(t *testing.T) {
 	unreachable.Close()
 
 	dir := t.TempDir()
-	deps := cli.Deps{ConfigDir: dir, Now: func() time.Time { return now }, Wait: func(context.Context, time.Duration) error { return nil }, OpenBrowser: func(string) error { return nil }}
+	deps := cli.Deps{ConfigDir: dir, Now: func() time.Time { return now }, Wait: func(context.Context, time.Duration) error { return nil }, OpenBrowser: func(string) error { return nil }, DefaultServer: unreachable.URL}
 	run := func(want int, args ...string) string {
 		t.Helper()
 		var out bytes.Buffer
