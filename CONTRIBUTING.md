@@ -133,7 +133,8 @@ reports, keep each run's checkout separate, and never put a credential in a bran
 - **Checks:** CI must pass on every job. Format with the Go version in `go.mod`, and run `go vet ./...` and the
   tests for what you changed. [README.md](README.md#developing) covers the board UI and browser tests.
 - **Rework:** to send a slice back to its runner, request changes or put `/metronome fix` on the first line of a
-  review or comment. Plain comments do not start rework.
+  review or comment. Unresolved trusted comments can queue triage after the quiet period, including on held or approved PRs.
+  Triage can be completed with a reasoned reply and does not require a code change.
 - **Merging:** the maintainer reviews, approves and merges.
 
 ### Hand-written PRs

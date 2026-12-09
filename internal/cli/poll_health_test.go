@@ -108,6 +108,7 @@ func TestPollHealthReportsReviewHold(t *testing.T) {
 	clock := func() time.Time { return now }
 	cfg := flow.DefaultConfig()
 	cfg.WorkstreamDefaults.Review.FallbackApprovers = &[]string{"team"}
+	cfg.WorkstreamDefaults.Review.QuietSeconds = new(7 * 24 * 3600)
 	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), clock)
 	if err != nil {
 		t.Fatal(err)

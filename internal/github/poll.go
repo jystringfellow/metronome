@@ -487,6 +487,11 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if len(target.AskIDs) > 0 {
 		defer p.withdrawHumanReview(ctx, target, snap, review, settings, &read, res)
 	}
+	var triageCurrent bool
+	sl, triageCurrent = p.endTriageAsk(ctx, sl, snap, res)
+	if !triageCurrent {
+		return
+	}
 	sl = p.syncCriteria(ctx, sl, snap, &read, res)
 	actions, notes := reconcileInPhase(sl, snap, settings, review, discovered, phaseLifecycle)
 	res.Notes = append(res.Notes, notes...)
@@ -555,6 +560,9 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 	}
 	if ok && open {
+		if !refresh() {
+			return
+		}
 		if held == nil && len(actions) == 0 && !snap.Draft && snap.HeadChecks == ChecksNone && matchesReviewHoldPR(sl, snap) && sl.PR.ChecksRecorded && sl.PR.ChecksGreen {
 			p.observeReviewHold(ctx, sl, snap, review, &read, res)
 		}
@@ -562,14 +570,26 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		inReview := (held == nil || admitted) && sameHead && sl.Status == flow.SliceInReview
 		approved := sameHead && sl.Status == flow.SliceApproved
 		recovering := sameHead && sameHeadRecovery(sl, snap)
-		usesReviews := sameHead && (inReview || recovering || sl.Status == flow.SliceApproved || (sl.MergeAsk != nil || sl.AutoMergeHold != nil) || len(target.AskIDs) != 0)
-		if p.Reviews != nil && (inReview || (recovering && sl.TracksReviewCommands(snap.Repo, snap.Number)) || (wroteReplies && usesReviews)) {
+		heldThreads := sameHead && sl.Status == flow.SlicePROpen && sl.ReviewHold != nil && sl.ReviewHold.Kind == flow.ReviewHoldThreads
+		usesReviews := sameHead && (heldThreads || inReview || recovering || sl.Status == flow.SliceApproved || (sl.MergeAsk != nil || sl.AutoMergeHold != nil) || len(target.AskIDs) != 0)
+		if p.Reviews != nil && ((approved && !snap.Draft) || heldThreads || inReview || (recovering && sl.TracksReviewCommands(snap.Repo, snap.Number)) || (wroteReplies && usesReviews)) {
 			capture(readFull)
 			p.readActivity(ctx, snap, &read, readFull)
 		}
 		if usesReviews {
 			p.completeReviews(ctx, snap, &read, &coverage)
 		}
+		if !refresh() {
+			return
+		}
+		if !snap.Draft {
+			p.triage(ctx, sl, snap, review, &read, res)
+			if !refresh() {
+				return
+			}
+		}
+		inReview = (held == nil || admitted) && sameHead && sl.Status == flow.SliceInReview
+		approved = sameHead && sl.Status == flow.SliceApproved
 		approvedChangeRequest := approved && review.ChangesRequested && p.approvedChangeRequest(ctx, sl, snap, review, &read, res)
 		if p.Reviews != nil && approvedChangeRequest {
 			p.readActivity(ctx, snap, &read, readFull)
@@ -616,7 +636,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 			res.Errors = append(res.Errors, err.Error())
 			return
 		}
-		p.mergeEffects(ctx, current, snap, settings, res)
+		p.mergeEffects(ctx, current, snap, settings, res, &read)
 	}
 	reconciled = ok && !merged && !replacement
 	if !deferred && !merged && (sl.MergeAsk != nil || sl.AutoMergeHold != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
@@ -723,9 +743,30 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 		note("slice PR or state changed")
 		return sl, false
 	}
+	if sl.KeptApprovalHead != "" {
+		p.completeReviews(ctx, snap, read, read.coverage)
+		if sl.KeptApprovalHead != snap.HeadSHA || snap.ReviewsIncomplete {
+			note("standing approval requires complete reviews on its original head")
+			return sl, false
+		}
+		held.Request.ChangesRequested = slices.ContainsFunc(latestVerdicts(snap.Reviews, sl.Approvers), func(r Review) bool { return r.State == ReviewChangesRequested && r.CommitSHA == snap.HeadSHA })
+	}
+	// New explicit work withdraws standing approval at admission. Threads must not
+	// prevent that work from reaching review, but unknown evidence and replies do.
+	admitNewWork := func(current flow.Slice, settled HumanReviewResult) bool {
+		if current.KeptApprovalHead == "" || !flow.IsReviewThreadsReason(settled.Reason) {
+			return false
+		}
+		if !held.Request.ChangesRequested && !slices.ContainsFunc(current.ReviewCommands, func(cmd flow.RecordedCommand) bool { return cmd.CarriedBy == "" }) {
+			return false
+		}
+		_, err := UnansweredThreads(settings, current, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
+		p.reportHoldScanError(current, snap, read, err, res)
+		return err == nil
+	}
 	settled, err := ReviewEntrySettled(settings, sl, owner, snap, read, p.canWrite(ctx, snap.Repo, res))
 	p.reportHoldScanError(sl, snap, read, err, res)
-	if settled.Readiness != ReadinessReady {
+	if settled.Readiness != ReadinessReady && !admitNewWork(sl, settled) {
 		note(settled.Reason)
 		p.recordReviewBlocker(ctx, sl, owner, snap, settings, read, settled, res)
 		return sl, false
@@ -736,7 +777,7 @@ func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Sna
 	}
 	settled, err = ReviewEntrySettled(settings, current, res.round.board.ItemOwner(current.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
 	p.reportHoldScanError(current, snap, read, err, res)
-	if settled.Readiness != ReadinessReady {
+	if settled.Readiness != ReadinessReady && !admitNewWork(current, settled) {
 		note(settled.Reason)
 		return current, false
 	}
@@ -900,6 +941,15 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 				}
 				p.readActivity(ctx, snap, read, readFull)
 				settled, err := ReviewSettled(review, sl, board.ItemOwner(sl.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
+				f, feedbackErr := assessFeedback(sl, review, board.ItemOwner(sl.ItemID), snap, read, p.now(), p.canWrite(ctx, snap.Repo, res))
+				if feedbackErr != nil {
+					err = feedbackErr
+				}
+				if (f.pending() || f.Command != nil || sl.KeptApprovalHead != "" || (sl.TriageAsk != nil && !sl.TriageAsk.Closed)) && settled.Readiness != ReadinessNotReady {
+					settled = reviewNotReady("review comments need a reply or a fix")
+				} else if !f.Known && settled.Readiness != ReadinessNotReady {
+					settled = unknown("review feedback incomplete")
+				}
 				if err != nil {
 					if read.Err == nil && !read.reported {
 						res.repoError(snap.Repo, sl.ID, err)

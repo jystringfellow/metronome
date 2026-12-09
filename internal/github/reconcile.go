@@ -54,6 +54,9 @@ func (a Action) String() string {
 	case "changes-requested":
 		return fmt.Sprintf("%s changes requested by %s", r.SliceID, r.By)
 	case "review-rework":
+		if r.Trigger == "triage" {
+			return fmt.Sprintf("%s triage: %d comments need a reply or a fix", r.SliceID, len(r.Comments))
+		}
 		if r.Trigger == "command" {
 			return fmt.Sprintf("%s rework requested by %s with %s", r.SliceID, r.By, a.CommandText)
 		}
@@ -417,6 +420,9 @@ func recordReviews(sl flow.Slice, snap *Snapshot, base api.GitHubRequest, green 
 	selectedFact, best := "", -1
 	for _, r := range latest {
 		if r.State != ReviewApproved {
+			continue
+		}
+		if sl.PR != nil && !sl.PR.ApprovalWithdrawnAt.IsZero() && !r.SubmittedAt.After(sl.PR.ApprovalWithdrawnAt) {
 			continue
 		}
 		if r.CommitSHA != snap.HeadSHA {

@@ -245,7 +245,7 @@ func (e *Engine) BranchUpdateRequested(ctx context.Context, actor, requestID, sl
 		if err != nil {
 			return err
 		}
-		if d.s.Workstreams[sl.Workstream].MergeSettings().UpdateBehind == "approved" && sl.Status != SliceApproved {
+		if d.s.Workstreams[sl.Workstream].MergeSettings().UpdateBehind == "approved" && (sl.Status != SliceApproved || sl.keptApproval.Standing || (sl.TriageAsk != nil && !sl.TriageAsk.Closed)) {
 			return fail(CodeConflict, "branch updates wait for approval")
 		}
 		if attempt < 0 || (attempt == 0 && baseSHA != "") {
@@ -332,9 +332,10 @@ func (e *Engine) PRRework(ctx context.Context, actor, requestID, sliceID, headSH
 			d.emit(EvBranchUpdateRefused, request)
 			return nil
 		}
-		if sl.Status == SliceApproved {
+		if sl.Status == SliceApproved || sl.keptApproval.Standing {
 			d.withdrawApproval(sl, headSHA)
 		}
+		d.closeTriageAsk(sl, reason)
 		d.closeReviewAsks(sl.ID, reason)
 		d.closeReplyAsks(sl.ID, reason)
 		d.emit(EvPRReworkRequested, request)
@@ -453,6 +454,8 @@ func mergePRLink(link, base, repo string, number int) string {
 
 func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) string {
 	switch {
+	case sl.keptApproval.Standing || (sl.TriageAsk != nil && !sl.TriageAsk.Closed):
+		return "review triage pending"
 	case sl.MergeHold != nil:
 		return sl.MergeHold.Status()
 	case sl.mergeHoldPending():
@@ -480,10 +483,17 @@ func (d *decider) closeItemMergeAsks(it *Item, answer string) {
 	}
 }
 
-func (d *decider) withdrawApproval(sl *Slice, headSHA string) {
+func (d *decider) withdrawApproval(sl *Slice, headSHA string, prior ...string) {
 	releasing := d.s.Items[sl.ItemID].Status == ItemReleasing
 	d.closeItemMergeAsks(d.s.Items[sl.ItemID], "approval withdrawn")
-	d.emit(EvApprovalWithdrawn, approvalWithdrawn{SliceID: sl.ID, WithdrawnSHA: sl.PR.ApprovedSHA, HeadSHA: headSHA})
+	sha := sl.PR.ApprovedSHA
+	if sha == "" {
+		sha = sl.keptApproval.Head
+	}
+	if sha == "" && len(prior) > 0 {
+		sha = prior[0]
+	}
+	d.emit(EvApprovalWithdrawn, approvalWithdrawn{SliceID: sl.ID, WithdrawnSHA: sha, HeadSHA: headSHA})
 	if releasing {
 		d.fillReleaseSlot(sl.Workstream)
 	}

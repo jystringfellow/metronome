@@ -251,6 +251,9 @@ func (s *State) visitRepoFields(visit func(*string, repoFieldKind), seq int64) {
 		for i := range sl.PendingCriteriaSync {
 			visit(&sl.PendingCriteriaSync[i].Repo, repoIdentity)
 		}
+		if sl.TriageAsk != nil {
+			visit(&sl.TriageAsk.Repo, repoIdentity)
+		}
 		if sl.ReviewHold != nil {
 			visit(&sl.ReviewHold.Repo, repoIdentity)
 		}

@@ -220,7 +220,7 @@ when a fresh merge ask is open. Out-of-date merge asks show a warning with their
 criteria revisions on both slice and item cards, even when a merge-order hold is present.
 The web and CLI boards also show a recorded review-entry hold on a `pr_open` slice. It retains its
 Execute slot and does not put the slice in the Held lane or the `hold_asks` field. An eligible thread hold
-can raise a separate reply ask for the item owner.
+queues review triage after the quiet period, or raises one tracked owner decision ask when triage is off.
 The board turns off transitions and animations when the browser prefers reduced motion.
 Without a saved choice, the board follows `prefers-color-scheme` and leaves `data-theme` unset on the document root.
 The Light/Dark switch stores `light` or `dark` in `localStorage` under `metronome.theme` and sets `data-theme` to
@@ -1121,7 +1121,7 @@ Their IDs cannot be submitted as reply targets. Stored claim history is stable a
 Runners report outcomes through the replies file rather than direct GitHub comments. A true entry's
 note explains “answered, no change needed” on an unchanged head, or “fixed” on a new head; a false
 entry's reason records what remains unresolved. The poller owns posting and thread resolution.
-The existing triggers, review-status scope and approval policies are unchanged by these conventions.
+The triage and standing-approval rules below extend these conventions to held and approved PRs.
 
 ### Review command tracking
 
@@ -1163,15 +1163,47 @@ The existing triggers, review-status scope and approval policies are unchanged b
   refusals also explain every enabled release route.
   A snapshot with no checks can update this observation only when the tracker already has green checks on
   that head; it cannot admit the slice. A generation fence protects both read-based hold updates and poller admission.
-- A complete current-head `threads` round may raise one `reply` ask to the item owner after
-  `review.hold_ask_after` (default 30 minutes, zero disables) on the engine clock since `threads_since`.
-  The ask names the PR and every unanswered thread URL. Ownerless holds are reported in loop health, not sent
-  to fallback approvers. A changed nonempty set updates board evidence, not the open ask. Unknown evidence
-  or a pending round with threads neither raises nor closes the ask; a complete empty set ends the episode
-  and closes the ask even if pending replies still block admission. A subsequent episode earns a new grace
-  period. Admission, other hold endings and disabling hold asks close the ask in the corresponding command.
-  While the hold is active on a non-draft PR, a same-head change from green to pending checks resets the
-  recorded checks and closes the ask with `PR checks reset` in the same command, without discarding the hold.
+- Held `pr_open` slices with complete current-head `threads` evidence and approved slices also triage
+  unresolved trusted feedback. `pending` and `unknown` holds never start triage. With
+  `review.quiet_period > 0`, the newest eligible comment starts the quiet-period deadline; another comment
+  resets it. The event is `review_rework_requested` with `trigger: triage`, and the brief carries
+  `history.review_trigger: triage`, `history.rework_reason: review_triage` and a notice that comments need
+  a reasoned reply or a fix, without requiring a code change. Explicit fix commands remain immediate.
+  Routine `APPROVED` review bodies are excluded unless they carry the configured fix command; unanswered
+  inline threads in an approving review still count, even when their comments predate approval
+  recording. Unanswered threads also remain eligible after an earlier rework cycle. Inline fix commands
+  are evaluated independently of whether a thread is already answered.
+  On held `pr_open` slices, command coverage still governs review entry: equal-time or newer
+  unanswered threads remain held and use quiet-period triage or a triage-off owner ask.
+- Triage started from approved keeps standing approval, including manual approval, and closes only this
+  slice's merge ask. It preserves an existing Release slot or awaiting-Release position. Completed
+  reply-only work on the same head restores approval after green checks, complete reviews without
+  `CHANGES_REQUESTED`, settled activity, posted replies and no uncarried commands. A new PR/head,
+  failed checks, parking, or any effectively unaddressed reply emits `approval_withdrawn`, closes item
+  merge asks and frees Release capacity. Blank-note addressed entries and omitted replies count as
+  unaddressed on an unchanged head; explicit false outcomes remain unaddressed. An unsuccessful
+  unchanged-head completion requires an approval newer than the withdrawal. A new change request or
+  uncarried fix command during standing triage withdraws approval and admits normal review/rework;
+  incomplete reviews continue to hold admission.
+- Approved branch updates (`update_behind: approved`) and merge readiness share the pending-feedback
+  guard. The quiet period, an open triage owner ask and triage in flight block updates and merge asks;
+  definite feedback closes stale merge asks. Incomplete activity, reviews, viewer or permission evidence
+  cannot authorize updates or advertise readiness. `PR.TriageSince` preserves the old feedback floor
+  across approval-withdrawing head moves, so comments posted on H1 are not hidden by H2's recording
+  time. Rework boundaries and fresh approval consume that boundary; a standing approval restore keeps
+  the triage-start boundary so comments posted during the run remain pending. Replacement PRs do not
+  inherit it. Approval freshness after withdrawal applies only to the unchanged head, and superseded
+  change requests do not become active again when an old approval cannot be reused.
+- With `review.quiet_period == 0`, eligible feedback instead raises one durable tracked `decide` ask
+  without a timeout.
+  Routing selects the first available tier: item owner, review fallback approvers, workstream owners,
+  instance operators, then poller actor with a warning note (deterministic selection within a tier).
+  This path supersedes delayed `hold_ask_after` reply asks for the same feedback. Thread asks cannot be
+  answered directly in Metronome: reply to or resolve the threads on GitHub, or request a fix. Answering
+  a conversation/review-comment-only ask marks those exact IDs handled, unblocking updates and readiness;
+  only newer feedback starts another episode. Complete blocker removal, PR/head/status changes and
+  confirmed draft/closed/missing observations close the ask without an answer. Unknown evidence does not.
+  Ask record/clear events and standing approval replay without GitHub reads; legacy logs remain readable.
 - The hold ends when the slice leaves `pr_open` or changes PR or head. It also ends on confirmed draft,
   closure, merge or absence of the held PR itself, even if no merge is recorded. Failed lookups and unrelated
   branch snapshots are not evidence of that PR's state. Manual review entry ends the hold through the normal

@@ -299,7 +299,7 @@ func renameFieldClassification() map[string]string {
 	classes := map[string]string{}
 	for class, fields := range map[string]string{
 		"traverse": `
-			ReviewScope.RunWindows[]{struct} Slice.RunWindows[]{struct} Slice.RunnerNotes[]{struct} SliceHistory.RunnerNotes[]{struct}
+			Slice.TriageAsk{struct} Slice.withdrawnApproval{struct} ReviewScope.RunWindows[]{struct} Slice.RunWindows[]{struct} Slice.RunnerNotes[]{struct} SliceHistory.RunnerNotes[]{struct}
 			AutoMergeHold.Approvals[]{struct} AutoMergeHold.Policy{struct}
 			Slice.AutoMergeHoldAsk{struct} Slice.AutoMergeHold{struct} Slice.AutoMergeVeto{struct}
 			AutoApproval.Gate{struct} BaselineSlice.SliceSpec{struct} CriteriaChange.Target{struct}
@@ -348,7 +348,7 @@ func renameFieldClassification() map[string]string {
 		`,
 
 		"identity": `
-			AutoMergeHold.Repo AutoMergeVeto.Repo
+			TriageAsk.Repo AutoMergeHold.Repo AutoMergeVeto.Repo
 			AdoptedPR.Repo CommandTracking.Repo DroppedPRObservation.Repo HistoryPR.Repo
 			MergeHold.Repo PR.Repo PendingCriteriaSync.Repo PendingReplies.Repo
 			RecordedCommand.Repo ReviewHold.Repo ReviewScope.Repo Slice.PushRepo
@@ -399,7 +399,8 @@ func renameFieldClassification() map[string]string {
 			slackAskOwner.postedTitle slackAskOwner.fallbackTitle
 		`,
 		"metadata": `
-			Run.GitHubLogin RunWindow.Login RunWindow.RunID
+			Slice.KeptApprovalHead TriageAsk.CommentIDs[] TriageAsk.FlagID TriageAsk.HeadSHA TriageAsk.LatestCommentID
+ Run.GitHubLogin RunWindow.Login RunWindow.RunID
 			ApprovalEvidence.AuthorType ApprovalEvidence.By ApprovalEvidence.HeadSHA ApprovalEvidence.Kind
 			ApprovalEvidence.ReviewID ApprovalEvidence.SliceID AutoMergeHold.HeadSHA
 			AutoMergeVeto.By AutoMergeVeto.HeadSHA Slice.AutoMergeManualHead

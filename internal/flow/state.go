@@ -177,29 +177,32 @@ type SliceSpec struct {
 }
 
 type PR struct {
-	MergeCommit    string    `json:"merge_commit,omitempty"`
-	MergedAt       time.Time `json:"merged_at,omitzero"`
-	HeadSeenAt     time.Time `json:"head_seen_at,omitzero"`
-	ReadySince     time.Time `json:"ready_since,omitzero"`
-	FirstSeenAt    time.Time `json:"first_seen_at,omitzero"`
-	CommandsFrom   time.Time `json:"commands_from,omitzero"`
-	Repo           string    `json:"repo"`
-	Number         int       `json:"number"`
-	HeadSHA        string    `json:"head_sha"`
-	ApprovedSHA    string    `json:"approved_sha,omitempty"`
-	approvedAt     time.Time
-	inReviewSHA    string
-	inReviewAt     time.Time
-	ApprovedKind   string `json:"approved_kind,omitempty"`
-	ApprovedBy     string `json:"approved_by,omitempty"`
-	ChecksGreen    bool   `json:"checks_green"`
-	ChecksRecorded bool   `json:"checks_recorded"`
+	ApprovalWithdrawnAt time.Time `json:"approval_withdrawn_at,omitzero"`
+	MergeCommit         string    `json:"merge_commit,omitempty"`
+	MergedAt            time.Time `json:"merged_at,omitzero"`
+	HeadSeenAt          time.Time `json:"head_seen_at,omitzero"`
+	ReadySince          time.Time `json:"ready_since,omitzero"`
+	FirstSeenAt         time.Time `json:"first_seen_at,omitzero"`
+	CommandsFrom        time.Time `json:"commands_from,omitzero"`
+	Repo                string    `json:"repo"`
+	Number              int       `json:"number"`
+	HeadSHA             string    `json:"head_sha"`
+	ApprovedSHA         string    `json:"approved_sha,omitempty"`
+	ApprovedAt          time.Time `json:"approved_at,omitzero"`
+	TriageSince         time.Time `json:"triage_since,omitzero"`
+	inReviewSHA         string
+	inReviewAt          time.Time
+	ApprovedKind        string `json:"approved_kind,omitempty"`
+	ApprovedBy          string `json:"approved_by,omitempty"`
+	ChecksGreen         bool   `json:"checks_green"`
+	ChecksRecorded      bool   `json:"checks_recorded"`
 }
 
 type keptApproval struct {
-	Kind string
-	Head string
-	By   string
+	Standing bool
+	Kind     string
+	Head     string
+	By       string
 }
 
 type RunWindow struct {
@@ -211,6 +214,8 @@ type RunWindow struct {
 }
 
 type Slice struct {
+	KeptApprovalHead    string                `json:"kept_approval_head,omitempty"`
+	TriageAsk           *TriageAsk            `json:"triage_ask,omitempty"`
 	RunWindows          []RunWindow           `json:"run_windows,omitempty"`
 	RunnerNotes         []ReviewComment       `json:"runner_notes,omitempty"`
 	AutoMergeHold       *AutoMergeHold        `json:"auto_merge_hold,omitempty"`
@@ -300,8 +305,10 @@ type Slice struct {
 
 	holdSavedReview bool
 	keptApproval    keptApproval
-	planGen         int
-	createdSeq      int64
+	// Preserve legacy failed-check recovery evidence across explicit withdrawal.
+	withdrawnApproval keptApproval
+	planGen           int
+	createdSeq        int64
 }
 
 func (sl *Slice) clearKeptApproval() {
@@ -604,7 +611,7 @@ func (s *State) sliceHistory(sl *Slice, recorded *ReviewSettings) SliceHistory {
 	}
 	var flags []*Flag
 	for _, flag := range s.Flags {
-		if !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskAutoMergeHold && flag.Ask != AskMerge && flag.Ask != AskReview && flag.Ask != AskReply {
+		if flag.resolution != flagClosedWithoutAnswer && !flag.withdrawn && flag.Subject.Kind == SubjectSlice && flag.Subject.ID == sl.ID && flag.Outcome == "resolved" && flag.Ask != AskAutoMergeHold && flag.Ask != AskMerge && flag.Ask != AskReview && flag.Ask != AskReply {
 			flags = append(flags, flag)
 		}
 	}

@@ -375,7 +375,7 @@ for chart checks and image upgrades.
   and `/v1/board`, so when `anonymous_reads` is enabled, group names and memberships are visible to
   unauthenticated readers alongside workstream names.
 - `review`: optional partial settings for reviews and rework. `changes_requested` defaults to true, `fix_command`
-  to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables; whole seconds up to seven
+  to `/metronome fix` (empty disables), `quiet_period` to `10m` (`0` disables automatic triage; whole seconds up to seven
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
   private/internal repositories and writers on public repositories. `trusted_bots` is an array of logins,
   empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
@@ -390,12 +390,12 @@ for chart checks and image upgrades.
   replies under the review admission rules. The setting applies in both delivery modes and never holds
   terminal notices. Set it with `workstream set NAME --ready-requires VALUE` or restore inheritance with
   `workstream set NAME --inherit review.ready_requires`.
-  `hold_ask_after` is a string duration (`"30m"` by default; whole seconds up to seven days) before a
-  complete unanswered-thread hold may open a `reply` ask to the item owner. A per-workstream `"0"`
+  `hold_ask_after` is the legacy delayed reply-ask duration (`"30m"` by default; whole seconds up to
+  seven days). Held-thread triage below supersedes that poller path. A per-workstream `"0"`
   explicitly disables it even when `workstream_defaults` enables it. Use `workstream set NAME
   --hold-ask-after 0` to disable it or `workstream set NAME --inherit review.hold_ask_after` to restore
   inheritance. Disabling closes any open reply asks; it does not change review admission or open asks
-  for fallback approvers. See [review comments](runners.md#review-comments).
+  for triage or fallback approvers. See [review comments](runners.md#review-comments).
   `fallback_approvers` lists Metronome identities for review-ready notices on items with no owner. It
   defaults to empty, preserves case and suffixes, rejects surrounding whitespace, and sorts and deduplicates
   exact identities. Each fallback approver gets a separate ask when an ownerless item's PR is ready for human review.
@@ -407,6 +407,21 @@ for chart checks and image upgrades.
   no controls except newline, no Unicode format characters, and no HTML comment delimiters (`<!--`, `-->`).
   Lines starting with three backticks or three tildes after up to three spaces are also refused to keep
   the reply marker hidden.
+  The quiet period also governs held `pr_open` and post-approval triage. Existing `quiet_period: 0`
+  workstreams now receive one durable owner `decide` ask for eligible feedback. Routing falls back from
+  item owner to `fallback_approvers`, workstream owners, instance operators and finally poller actor
+  (with a warning note). This supersedes `hold_ask_after` reply asks for the same episode. Inline-thread
+  asks require a GitHub reply/resolution or fix command; conversation/review-only asks can be answered
+  in Metronome, recording their IDs handled. Cleared blockers or changed PR/head/status auto-close asks.
+  Triage briefs use `review_trigger: triage` and `rework_reason: review_triage`: a reasoned reply or a fix
+  is sufficient. Standing approval and Release capacity survive clean unchanged-head reply-only work;
+  pushes, failed checks, parking or unaddressed replies withdraw approval. Routine `APPROVED` review
+  bodies without the fix command do not trigger triage. Pending feedback blocks `update_behind: approved`
+  and merge readiness during the quiet period and owner-ask/rework episode; incomplete evidence fails
+  closed. The feedback boundary survives head updates and standing restores so earlier and in-flight
+  comments are retained; other rework boundaries reset it. Unanswered inline threads remain eligible
+  even when they predate approval or an earlier rework. New change requests or uncarried commands
+  withdraw standing approval and proceed into normal review/rework.
   Omitted fields leave existing settings unmanaged. See [review comments](runners.md#review-comments).
 - `merge`: optional partial settings for PR merge readiness. `on_conflict` is `rework` (default) or `ignore`;
   `on_behind` is `update` (default), `rework` or `ignore`; `on_red_after_approval` is `rerun_then_rework`

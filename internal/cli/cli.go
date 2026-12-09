@@ -1812,6 +1812,8 @@ func describeHistory(h briefHistory, reason string) string {
 		return "checks failed after approval on " + h.FailedHead + "; the approval was withdrawn: fix the failure and push"
 	case flow.ResumeReviewCommand:
 		return "review command from " + h.ReworkBy
+	case flow.ResumeReviewTriage:
+		return "review comments need a reasoned reply or a fix"
 	case flow.ResumeReviewComments:
 		return "new review comments after a quiet period"
 	case flow.ResumeChangesRequested:

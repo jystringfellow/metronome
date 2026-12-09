@@ -574,6 +574,12 @@ func reviewTriggerFloor(sl flow.Slice) (time.Time, time.Time, string) {
 	if sl.ReworkAt.After(anchor) {
 		anchor = sl.ReworkAt
 	}
+	if sl.PR.ApprovedAt.After(anchor) {
+		anchor = sl.PR.ApprovedAt
+	}
+	if !sl.PR.TriageSince.IsZero() {
+		anchor = sl.PR.TriageSince
+	}
 	floor, cutoff := anchor, "head recording"
 	if !sl.PR.CommandsFrom.IsZero() {
 		submitFloor := sl.PR.CommandsFrom
@@ -848,6 +854,9 @@ func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity 
 		}
 	}
 	for _, review := range activity.ReviewBodies {
+		if matched, _ := commandBody(review.Body, settings.Command); sl.Status == flow.SliceApproved && review.State == ReviewApproved && !matched {
+			continue
+		}
 		if err := addComment(review.Comment, "review", review.CommitSHA == scope.head); err != nil {
 			return nil, bareCommand, err
 		}

@@ -946,8 +946,8 @@ func TestPollMergeAskClosesOnNewUnansweredThread(t *testing.T) {
 			})
 			calls := reviews.activityCalls
 			wantRecorded(t, pollMerge(t, poller))
-			if mergeable == "UNKNOWN" && reviews.activityCalls != calls {
-				t.Fatal("read activity at unknown mergeability without an open ask")
+			if mergeable == "UNKNOWN" && reviews.activityCalls != calls+1 {
+				t.Fatal("approved feedback was not refreshed at unknown mergeability")
 			}
 		})
 	}
@@ -1990,12 +1990,8 @@ func TestPollTopLevelFixDoesNotExemptMergeThreads(t *testing.T) {
 			reviews.activity.Threads = []github.Thread{{ID: "T1", Comments: []github.Comment{opener}}}
 			reviews.activity.Conversation = []github.Comment{command}
 			out := pollMerge(t, poller)
-			if existing {
-				wantRecorded(t, out, "merge-ready")
-			} else {
-				wantRecorded(t, out)
-			}
-			if sl := slice(t, eng); sl.MergeAsk != nil || sl.Status != flow.SliceApproved {
+			wantRecorded(t, out, "review-rework")
+			if sl := slice(t, eng); sl.MergeAsk != nil || sl.Status != flow.SliceQueued {
 				t.Fatal(sl)
 			}
 		})

@@ -1082,6 +1082,14 @@ func (d *decider) resolveFlag(f *Flag, answer, owner string) error {
 	if owner != "" && f.Owner != owner {
 		return fail(CodeConflict, "flag %s is owned by %s, not %s", f.ID, f.Owner, owner)
 	}
+	if sl := d.s.Slices[f.Subject.ID]; f.Subject.Kind == SubjectSlice && sl != nil && sl.TriageAsk != nil && sl.TriageAsk.FlagID == f.ID && !sl.TriageAsk.Closed {
+		if sl.TriageAsk.HasThreads {
+			return fail(CodeConflict, "%s", ReplyAskRefusal(d.s.Workstreams[sl.Workstream].ReviewSettings().Command))
+		}
+		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: answer, Resolution: flagAnswered, Owner: owner})
+		d.emit(EvTriageAskCleared, TriageAskRequest{SliceID: sl.ID, TriageAsk: *sl.TriageAsk})
+		return nil
+	}
 	if f.Ask == AskApprove && f.Subject.Kind == SubjectItem {
 		return fail(CodeConflict, "flag %s asks for plan approval; approve or drop the plan instead", f.ID)
 	}
@@ -1489,9 +1497,26 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 				d.cancelAutoMergeHold(d.s.Slices[id], reason)
 			}
 		}
+		standing := sl.keptApproval
+		approved := sl.Status == SliceApproved
+		oldSHA := ""
+		if sl.PR != nil {
+			oldSHA = sl.PR.ApprovedSHA
+		}
+		if oldSHA == "" {
+			oldSHA = standing.Head
+		}
+		changed := sl.PR != nil && (!sl.MatchesPR(repo, number) || sl.PR.HeadSHA != headSHA)
+		d.closeTriageAsk(sl, reason)
 		d.emit(EvPROpened, opened)
-		if sl.Status == SliceApproved {
-			d.withdrawApproval(sl, headSHA)
+		unsuccessful := false
+		for _, pending := range pendingRepliesAtHead(sl.PendingReplies, repo, number, headSHA) {
+			if pending.Head != "" && !pending.AllEffectivelyAddressed() {
+				unsuccessful = true
+			}
+		}
+		if approved || (standing.Standing && (changed || unsuccessful)) {
+			d.withdrawApproval(sl, headSHA, oldSHA, standing.Head)
 		}
 		return nil
 	})
@@ -1511,6 +1536,9 @@ func (e *Engine) ChecksCompletedWith(ctx context.Context, actor, requestID, slic
 			return fail(CodeConflict, "checks are for %s but the PR head is %s", headSHA, sl.PR.HeadSHA)
 		}
 		if !success {
+			if sl.keptApproval.Standing {
+				d.withdrawApproval(sl, headSHA)
+			}
 			d.closeItemMergeAsks(d.s.Items[sl.ItemID], "PR checks failed")
 			d.closeReviewAsks(sl.ID, "PR checks failed")
 			d.closeReplyAsks(sl.ID, "PR checks failed")
@@ -1587,6 +1615,10 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 			d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA})
 			return nil
 		}
+		if sl.keptApproval.Standing {
+			d.withdrawApproval(sl, headSHA)
+		}
+		d.closeTriageAsk(sl, "rework fixed")
 		d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
 		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
 		d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, By: by})
@@ -1665,7 +1697,7 @@ func (e *Engine) ReadyForReviewAt(ctx context.Context, actor, requestID, sliceID
 	return e.ReadyForReviewFenced(ctx, actor, requestID, sliceID, repo, number, head, nil)
 }
 
-func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, gen *int) (Result, error) {
+func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sliceID, repo string, number int, head string, gen *int, changesRequested ...bool) (Result, error) {
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		repo = d.s.CanonicalRepo(repo)
 
@@ -1691,7 +1723,35 @@ func (e *Engine) ReadyForReviewFenced(ctx context.Context, actor, requestID, sli
 			reason = noUnansweredReviewThread
 		}
 		d.closeReplyAsks(sl.ID, reason)
+		d.closeTriageAsk(sl, reason)
+		standing := sl.keptApproval
+		if standing.Standing {
+			for _, pending := range sl.PendingReplies {
+				if pending.Head != "" && !pending.AllEffectivelyAddressed() {
+					d.withdrawApproval(sl, sl.PR.HeadSHA)
+					standing = keptApproval{}
+					break
+				}
+			}
+		}
+		if standing.Standing && (standing.Head != sl.PR.HeadSHA || len(sl.PendingReplies) != 0) {
+			return fail(CodeConflict, "standing approval requires completed replies on its original head")
+		}
+		for _, cmd := range sl.ReviewCommands {
+			if standing.Standing && cmd.CarriedBy == "" {
+				d.withdrawApproval(sl, sl.PR.HeadSHA)
+				standing = keptApproval{}
+				break
+			}
+		}
+		if standing.Standing && len(changesRequested) > 0 && changesRequested[0] {
+			d.withdrawApproval(sl, sl.PR.HeadSHA)
+			standing = keptApproval{}
+		}
 		d.emit(EvPRReadyForReview, prReadyForReview{SliceID: sl.ID, AfterHold: gen != nil})
+		if standing.Standing {
+			d.approve(sl, sl.PR.HeadSHA, standing.By, standing.Kind)
+		}
 		return nil
 	})
 }
@@ -1775,6 +1835,7 @@ func (e *Engine) PRChangesRequestedWith(ctx context.Context, actor, requestID, s
 			d.withdrawApproval(sl, sl.PR.HeadSHA)
 		}
 		d.closeReviewAsks(sl.ID, "PR changes requested")
+		d.closeTriageAsk(sl, "PR status changed")
 		d.emit(EvPRChangesRequested, prChangesRequested{SliceID: sl.ID, By: by, Comments: comments, RunnerNotes: notesFrom(runnerNotes),
 			Overflow: overflow.Entries, OverflowOmitted: overflow.Omitted})
 		return nil
@@ -1874,6 +1935,7 @@ func (e *Engine) PRMergedWith(ctx context.Context, actor, requestID, sliceID, by
 		if sl.AutoMergeVeto != nil {
 			d.emit(EvAutoMergeVetoCleared, autoMergeEvent{SliceID: sl.ID})
 		}
+		d.closeTriageAsk(sl, "PR status changed")
 		d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease, MergeDetails: merge})
 		for _, waiting := range sortedSlices(d.s) {
 			if waiting.ID == sl.ID {
@@ -2010,6 +2072,10 @@ func (d *decider) approve(sl *Slice, headSHA, by string, kinds ...string) bool {
 		}
 	}
 	switch {
+	case d.s.Items[sl.ItemID].Status == ItemReleasing:
+		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind})
+	case d.s.Items[sl.ItemID].Status == ItemAwaitingRelease:
+		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind, KeepsReview: true})
 	case !allApproved:
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind})
 	case !d.releaseRequired(d.s.Items[sl.ItemID]):
@@ -2027,6 +2093,11 @@ func (d *decider) approve(sl *Slice, headSHA, by string, kinds ...string) bool {
 }
 
 func (d *decider) tick() {
+	for _, sl := range sortedSlices(d.s) {
+		if ask := sl.TriageAsk; ask != nil && !ask.Closed && ((sl.Status != SliceApproved && sl.Status != SlicePROpen) || !sl.MatchesPR(ask.Repo, ask.Number) || sl.PR.HeadSHA != ask.HeadSHA) {
+			d.closeTriageAsk(sl, "review triage target changed")
+		}
+	}
 	for _, sl := range sortedSlices(d.s) {
 		if sl.MergeHold != nil || sl.mergeHoldHandoff != nil {
 			if item := d.s.Items[sl.ItemID]; sl.Status == SliceMerged || sl.Status == SliceDropped || item.Status == ItemDone || item.Status == ItemDropped {
@@ -2066,6 +2137,10 @@ func (d *decider) tick() {
 			d.closeReviewAsks(sl.ID, "slice parked")
 			d.closeReplyAsks(sl.ID, "slice parked")
 			d.cancelAutoMergeHold(sl, "slice parked")
+			if sl.keptApproval.Standing {
+				d.withdrawApproval(sl, sl.PR.HeadSHA)
+			}
+			d.closeTriageAsk(sl, "slice parked")
 			d.emit(EvSliceParked, sliceRef{SliceID: sl.ID})
 			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "slice parked")
 		}
@@ -2169,11 +2244,15 @@ func (d *decider) tick() {
 	}
 }
 
-func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string) {
+func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string) string {
 	var timeout time.Time
 	if ask != AskAutoMergeHold && ask != AskReview && ask != AskReply {
 		timeout = d.now.Add(d.cfg.AskTimeout)
 	}
+	return d.raiseFlagUntil(subject, ask, owner, question, timeout)
+}
+
+func (d *decider) raiseFlagUntil(subject Subject, ask AskType, owner, question string, timeout time.Time) string {
 	var revision int64
 	if ask == AskMerge || ask == AskVerify {
 		_, _, meta, err := d.s.criteriaTarget(subject)
@@ -2181,10 +2260,12 @@ func (d *decider) raiseFlag(subject Subject, ask AskType, owner, question string
 			revision = meta.CriteriaRevision
 		}
 	}
+	id := d.nextFlagID()
 	d.emit(EvFlagRaised, flagRaised{CriteriaRevision: revision,
-		FlagID: d.nextFlagID(), Subject: subject, Ask: ask, Question: question,
+		FlagID: id, Subject: subject, Ask: ask, Question: question,
 		Owner: owner, TimeoutAt: timeout,
 	})
+	return id
 }
 
 func (d *decider) closeOpenFlags(subject Subject, ask AskType, answer string) {

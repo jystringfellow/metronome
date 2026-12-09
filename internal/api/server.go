@@ -269,6 +269,7 @@ type AutoMergeVetoRequest struct {
 }
 
 type GitHubRequest struct {
+	ChangesRequested bool                 `json:"changes_requested,omitempty"`
 	RunnerNotes      []flow.ReviewComment `json:"runner_notes,omitempty"`
 	AutoMergeHoldGen int                  `json:"auto_merge_hold_gen,omitempty"`
 	AuthorType       string               `json:"author_type,omitempty"`
@@ -646,6 +647,12 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/github/hold-ask", command(func(r *http.Request, c call, req flow.HoldAskRequest) (flow.Result, error) {
 		return eng.HoldAskNeeded(r.Context(), c.actor, req.RequestID(), req)
 	}))
+	mux.HandleFunc("POST /v1/github/triage-ask", command(func(r *http.Request, c call, req flow.TriageAskRequest) (flow.Result, error) {
+		return eng.TriageAskNeeded(r.Context(), c.actor, c.requestID, req)
+	}))
+	mux.HandleFunc("POST /v1/github/triage-ask-cleared", command(func(r *http.Request, c call, req flow.TriageAskRequest) (flow.Result, error) {
+		return eng.TriageAskCleared(r.Context(), c.actor, c.requestID, req)
+	}))
 	mux.HandleFunc("POST /v1/github/review-read", command(s.reviewRead))
 	mux.HandleFunc("POST /v1/github/{event}", command(func(r *http.Request, c call, req GitHubRequest) (flow.Result, error) {
 		ctx := r.Context()
@@ -694,15 +701,14 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		case "checks":
 			return eng.ChecksCompletedWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Success, req.Ready)
 		case "ready-for-review":
-			return eng.ReadyForReviewFenced(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.ReviewHoldGen)
+			return eng.ReadyForReviewFenced(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA, req.ReviewHoldGen, req.ChangesRequested)
 		case "approved":
 			return eng.PRApprovedWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.By, req.AuthorType, req.AuthorCanWrite)
 		case "changes-requested":
 			return eng.PRChangesRequestedWith(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments,
 				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted}, req.RunnerNotes)
 		case "review-rework":
-			return eng.ReviewReworkWith(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments,
-				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted}, req.RunnerNotes)
+			return eng.ReviewReworkFenced(ctx, c.actor, c.requestID, flow.ReviewReworkRequest{Repo: req.Repo, Number: req.Number, SliceID: req.SliceID, HeadSHA: req.HeadSHA, Trigger: req.Trigger, By: req.By, Comments: req.Comments, Overflow: req.Overflow, OverflowOmitted: req.OverflowOmitted, RunnerNotes: req.RunnerNotes, ReviewHoldGen: req.ReviewHoldGen})
 		case "review-commands-tracked":
 			if req.Held {
 				return eng.HoldReviewCommands(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number)

@@ -23,6 +23,7 @@ const (
 	EvReviewCommandRecorded  = "review_command_recorded"
 	ResumeReviewCommand      = "review_command"
 	ResumeReviewComments     = "review_comments"
+	ResumeReviewTriage       = "review_triage"
 	ReviewPageLimit          = 100
 	ReviewOverflowLimit      = 100
 	ReviewOverflowTextRunes  = 1000
@@ -245,6 +246,9 @@ func (e *Engine) ReviewRepliesPosted(ctx context.Context, actor, requestID strin
 				if !slices.Contains(req.Replied, comment.ID) {
 					return fail(CodeInvalid, "missing reply for %s", comment.ID)
 				}
+			}
+			if sl.keptApproval.Standing && !pending.AllEffectivelyAddressed() {
+				d.withdrawApproval(sl, sl.PR.HeadSHA)
 			}
 			d.emit(EvReviewRepliesPosted, req)
 			return nil
@@ -544,6 +548,9 @@ type ReviewComment struct {
 }
 
 type ReviewReworkRequest struct {
+	Repo            string          `json:"repo,omitempty"`
+	Number          int             `json:"number,omitempty"`
+	ReviewHoldGen   *int            `json:"review_hold_gen,omitempty"`
 	RunnerNotes     []ReviewComment `json:"runner_notes,omitempty"`
 	SliceID         string          `json:"slice_id"`
 	HeadSHA         string          `json:"head_sha"`
@@ -730,15 +737,29 @@ func (e *Engine) ReviewRework(ctx context.Context, actor, requestID, sliceID, he
 }
 
 func (e *Engine) ReviewReworkWith(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment, overflow ReviewOverflow, runnerNotes ...[]ReviewComment) (Result, error) {
+	return e.reviewReworkFenced(ctx, actor, requestID, sliceID, headSHA, trigger, by, comments, overflow, notesFrom(runnerNotes), nil)
+}
+
+func (e *Engine) ReviewReworkFenced(ctx context.Context, actor, requestID string, req ReviewReworkRequest) (Result, error) {
+	return e.reviewReworkFenced(ctx, actor, requestID, req.SliceID, req.HeadSHA, req.Trigger, req.By, req.Comments, ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted}, req.RunnerNotes, req.ReviewHoldGen, HistoryPR{Repo: req.Repo, Number: req.Number})
+}
+
+func (e *Engine) reviewReworkFenced(ctx context.Context, actor, requestID, sliceID, headSHA, trigger, by string, comments []ReviewComment, overflow ReviewOverflow, notes []ReviewComment, gen *int, targets ...HistoryPR) (Result, error) {
+	runnerNotes := [][]ReviewComment{notes}
 	return e.execute(ctx, actor, requestID, func(d *decider) error {
 		sl, err := d.sliceWithPR(sliceID)
 		if err != nil {
 			return err
 		}
-		if sl.Status != SliceInReview || sl.PR.HeadSHA != headSHA {
+		if len(targets) > 0 && ((targets[0].Repo != "" && d.s.CanonicalRepo(targets[0].Repo) != sl.PR.Repo) || (targets[0].Number != 0 && targets[0].Number != sl.PR.Number)) {
+			return fail(CodeConflict, "review rework PR changed")
+		}
+		held := sl.Status == SlicePROpen && sl.ReviewHold != nil && sl.ReviewHold.Kind == ReviewHoldThreads && sl.ReviewHold.ThreadsCurrent && gen != nil && *gen == sl.ReviewHoldGen
+		eligible := sl.Status == SliceInReview || ((trigger == "triage" || trigger == "command") && (sl.Status == SliceApproved || held))
+		if !eligible || sl.PR.HeadSHA != headSHA {
 			return fail(CodeConflict, "review rework requires the current head in review")
 		}
-		if (trigger != "command" && trigger != "comments") || len(comments) == 0 {
+		if (trigger != "command" && trigger != "comments" && trigger != "triage") || len(comments) == 0 {
 			return fail(CodeInvalid, "invalid review rework trigger or empty comments")
 		}
 		if err := validateComments(notesFrom(runnerNotes)); err != nil {
@@ -750,9 +771,25 @@ func (e *Engine) ReviewReworkWith(ctx context.Context, actor, requestID, sliceID
 		if err := validateOverflow(comments, overflow.Entries, overflow.Omitted); err != nil {
 			return err
 		}
+		d.closeTriageAsk(sl, "review rework requested")
+		d.closeReplyAsks(sl.ID, "review rework requested")
+		d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sl.ID}, AskMerge, "review triage requested")
+		d.cancelAutoMergeHold(sl, "review triage requested")
 		d.closeReviewAsks(sl.ID, "review rework requested")
 		d.emit(EvReviewReworkRequested, ReviewReworkRequest{SliceID: sliceID, HeadSHA: headSHA, Trigger: trigger, By: by,
 			RunnerNotes: notesFrom(runnerNotes), Comments: comments, Overflow: overflow.Entries, OverflowOmitted: overflow.Omitted})
 		return nil
 	})
+}
+
+// pendingRepliesAtHead projects the same head recording used by EvPROpened, so
+// the decider can emit withdrawal after opening and before reply acknowledgement.
+func pendingRepliesAtHead(pending []PendingReplies, repo string, number int, head string) []PendingReplies {
+	projected := slices.Clone(pending)
+	for i := range projected {
+		if projected[i].Head == "" && projected[i].Repo == repo && projected[i].Number == number {
+			projected[i].Head = head
+		}
+	}
+	return projected
 }

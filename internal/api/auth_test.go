@@ -633,6 +633,8 @@ func TestRunTokenScopeAndAttribution(t *testing.T) {
 		{"POST", "/v1/github/review-read", "", 403},
 		{"POST", "/v1/github/review-hold", "", 403},
 		{"POST", "/v1/github/hold-ask", "", 403},
+		{"POST", "/v1/github/triage-ask", "", 403},
+		{"POST", "/v1/github/triage-ask-cleared", "", 403},
 		{"POST", "/v1/github/review-hold-cleared", "", 403},
 		{"POST", "/v1/flags/F1/resolve", "", 403},
 		{"POST", "/v1/tick", "", 403},
