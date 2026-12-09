@@ -200,7 +200,6 @@ const projectRanksAndStatusesQuery = `query($owner: String!, $number: Int!, $fie
   }
 }`
 
-// ProjectRanksAndStatuses reads Rank and Status in the one paginated query ProjectRanks would make.
 func (g GH) ProjectRanksAndStatuses(ctx context.Context, project Project, rankField, statusField, repo string) (map[int]float64, map[int]string, error) {
 	data, err := g.call(ctx, project.Owner, "api", "graphql", "--paginate", "-f", "query="+projectRanksAndStatusesQuery, "-f", "owner="+project.Owner, "-F", "number="+strconv.Itoa(project.Number), "-f", "field="+rankField, "-f", "status="+statusField)
 	if err != nil {

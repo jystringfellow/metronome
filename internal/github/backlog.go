@@ -18,13 +18,11 @@ var InstanceName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 const claimPrefix = "metronome:claimed:"
 
 type IssueOptions struct {
-	Instance   string
-	ClaimLogin string
-	Assignee   string
-	Linked     map[int][]string
-	Plan       bool
-	// ReadyStatuses, when non-nil, leaves out unclaimed issues whose Statuses entry matches none of them,
-	// unless their ref is in Held.
+	Instance      string
+	ClaimLogin    string
+	Assignee      string
+	Linked        map[int][]string
+	Plan          bool
 	ReadyStatuses []string
 	Statuses      map[int]string
 	Held          map[string]bool
