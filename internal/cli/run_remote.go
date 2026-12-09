@@ -231,7 +231,7 @@ func (a *app) recordRemoteTask(ctx context.Context, b brief, task *remoteTask, d
 		return false
 	}
 	var result flow.Result
-	err := a.client.Post(ctx, "/v1/runs/"+b.Claim.RunID+"/remote-task", "", taskRecordRequest{Task: task.Task, Status: task.Status}, &result)
+	err := a.client.Post(ctx, "/v1/runs/"+escapePathSegment(b.Claim.RunID)+"/remote-task", "", taskRecordRequest{Task: task.Task, Status: task.Status}, &result)
 	if err != nil || !slices.ContainsFunc(result.Events, func(event flow.Event) bool { return event.Type == flow.EvRemoteTaskRecorded }) {
 		fmt.Fprintln(a.errOut, "metronome run: remote task is not resumable: could not record task")
 		return false
@@ -338,7 +338,7 @@ func (a *app) finishRemoteTask(ctx context.Context, b brief, runner, branchPath 
 		}
 		reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeAttemptTimeout)
 		var result flow.Result
-		err := a.client.Post(reportCtx, "/v1/runs/"+b.Claim.RunID+"/heartbeat", "", api.ReportRequest{Note: note}, &result)
+		err := a.client.Post(reportCtx, "/v1/runs/"+escapePathSegment(b.Claim.RunID)+"/heartbeat", "", api.ReportRequest{Note: note}, &result)
 		cancel()
 		if flow.CodeOf(err) == flow.CodeConflict {
 			return a.remoteAlreadyClosed(ctx, b, runner, task.displayRef(), branch, lease, nil)
@@ -369,7 +369,7 @@ func (a *app) remoteAlreadyClosed(ctx context.Context, b brief, runner, ref, bra
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeAttemptTimeout)
 	defer cancel()
 	var run flow.Run
-	if err := a.client.Get(ctx, "/v1/runs/"+b.Claim.RunID, &run); err != nil {
+	if err := a.client.Get(ctx, "/v1/runs/"+escapePathSegment(b.Claim.RunID), &run); err != nil {
 		return err
 	}
 	if run.ID == b.Claim.RunID && run.Closed && neutralServerCloseReason(run.ClosedReason) && ref != "" {

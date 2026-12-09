@@ -376,3 +376,53 @@ func TestDispatchUnsafeSummaryCannotOpenPR(t *testing.T) {
 		t.Fatal("unsafe summary could open a PR")
 	}
 }
+
+func TestDispatcherTokenAndLogin(t *testing.T) {
+	explicit, empty := "another-runner", ""
+	for _, tc := range []struct {
+		name  string
+		login *string
+		want  string
+	}{
+		{name: "inherited", want: "example-runner"},
+		{name: "explicit", login: &explicit, want: "another-runner"},
+		{name: "cleared", login: &empty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("METRONOME_GITHUB_LOGIN", "example-runner")
+			t.Setenv("GH_TOKEN", "ambient-credential")
+			engine := diagnosticEngine(t, time.Now, true)
+			a, posts := dispatchAppFixture(t, "")
+			a.client = &api.Client{BaseURL: "http://example.com", Actor: "pat", HTTP: api.LocalHTTP(api.Handler(engine))}
+			a.now, a.wait = time.Now, waitDelay
+			d := instance.DefaultDispatcher()
+			d.Runner = "example"
+			d.GitHubLogin = tc.login
+			d.GitHubToken = &instance.GitHubToken{Permissions: map[string]string{"actions": "read"}}
+			d.Command = []string{"sh", "-ec", `test -n "$METRONOME_GITHUB_TOKEN"; test -z "${GH_TOKEN-}"; printf safe/branch > "$METRONOME_BRANCH_FILE"`}
+			options := dispatcherOptions(d, "default")
+			if options.githubLogin != tc.want || options.githubToken != d.GitHubToken {
+				t.Fatal("dispatcher lost token policy or login selection")
+			}
+			b, err := a.claimWork(t.Context(), options.stage, options.runner, "", options.workstream, "", options.assigned, options.githubLogin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var run flow.Run
+			if err := a.client.Get(t.Context(), "/v1/runs/"+b.Claim.RunID, &run); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.want
+			if want == "" {
+				want, _ = flow.NormalizeGitHubLogin(b.Claim.RunAs)
+			}
+			if run.GitHubLogin != want {
+				t.Fatalf("claim login = %q, want %q", run.GitHubLogin, want)
+			}
+			result := a.dispatchChild(t.Context(), b, options)
+			if result.err != nil || result.reason != flow.CloseSubmitted || posts.Load() != 1 {
+				t.Fatal("scoped child did not submit", result, posts.Load())
+			}
+		})
+	}
+}

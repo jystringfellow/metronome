@@ -73,3 +73,31 @@ func TestProfileRejectsGitHubToken(t *testing.T) {
 		t.Fatal("profile accepted github_token")
 	}
 }
+
+func TestDispatcherTokenAndLoginValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, stage, login, permission, want string
+	}{
+		{"valid", "execute", "example-runner", "read", ""},
+		{"cleared", "execute", "", "read", ""},
+		{"invalid permission", "execute", "example-runner", "write", "github_token"},
+		{"invalid login", "execute", "pat@example.com", "read", "GitHub login"},
+		{"plan login", "plan", "example-runner", "read", "github_login requires stage execute"},
+		{"release login", "release", "example-runner", "read", "github_login requires stage execute"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := DefaultDispatcher()
+			d.Runner, d.Stage, d.Command = "example", tc.stage, []string{"example"}
+			d.GitHubLogin = &tc.login
+			d.GitHubToken = &GitHubToken{Permissions: map[string]string{"actions": tc.permission}}
+			err := d.Validate()
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

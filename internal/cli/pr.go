@@ -61,7 +61,7 @@ func (a *app) openSubmittedPR(ctx context.Context, b brief, branch string, summa
 		return fmt.Errorf("PR summary contained a credential")
 	}
 	var live brief
-	if err := a.client.Get(ctx, "/v1/runs/"+b.Claim.RunID+"/brief", &live); err != nil {
+	if err := a.client.Get(ctx, "/v1/runs/"+escapePathSegment(b.Claim.RunID)+"/brief", &live); err != nil {
 		return fmt.Errorf("read current criteria before opening PR: %w", err)
 	}
 	claimedPush, livePush := b.Slice.PushRepo, live.Slice.PushRepo

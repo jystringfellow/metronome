@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -65,8 +66,12 @@ func (a *app) dispatchCommand(ctx context.Context, args []string) error {
 
 func dispatcherOptions(d instance.Dispatcher, workstream string) runOptions {
 	options := runOptions{
-		githubToken: d.GitHubToken, args: d.Command, runner: d.Runner, assigned: d.Assigned, workstream: workstream,
+		githubToken: d.GitHubToken,
+		githubLogin: os.Getenv("METRONOME_GITHUB_LOGIN"), args: d.Command, runner: d.Runner, assigned: d.Assigned, workstream: workstream,
 		stage: d.Stage, every: d.Interval(), remote: d.Remote, openPR: d.OpenPR, prBase: d.PRBase, draft: d.Draft,
+	}
+	if d.GitHubLogin != nil {
+		options.githubLogin = *d.GitHubLogin
 	}
 	if d.Remote {
 		options.poll = 30 * time.Second
@@ -353,7 +358,7 @@ func (a app) dispatchRun(ctx context.Context, id string, runChild func(*app) (ru
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeAttemptTimeout)
 	defer cancel()
 	var run flow.Run
-	readErr := a.client.Get(read, "/v1/runs/"+id, &run)
+	readErr := a.client.Get(read, "/v1/runs/"+escapePathSegment(id), &run)
 	if readErr != nil {
 		err = errors.Join(err, readErr)
 	}
@@ -383,7 +388,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 	ref := flow.DispatcherFrom(ctx)
 	var adopted []flow.RecoverableRun
 	if ref != nil && config.Remote {
-		path := dispatcherPath(ref.Workstream, ref.Name) + "/recoverable-runs?stage=" + config.Stage
+		path := dispatcherPath(ref.Workstream, ref.Name) + "/recoverable-runs?stage=" + url.QueryEscape(config.Stage)
 		if err := a.client.Get(ctx, path, &adopted); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(a.errOut, "metronome dispatch: could not list recoverable runs: %s\n", a.redact(err.Error()))
 		}
@@ -597,7 +602,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 				for id := range unconfirmed {
 					var run flow.Run
 					read, cancel := context.WithTimeout(ctx, closeAttemptTimeout)
-					err := a.client.Get(read, "/v1/runs/"+id, &run)
+					err := a.client.Get(read, "/v1/runs/"+escapePathSegment(id), &run)
 					cancel()
 					if err == nil && run.Closed {
 						delete(unconfirmed, id)
@@ -618,7 +623,7 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		}
 		a.requestID = requestID
 		claimCtx, end := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		b, err := a.claimWork(claimCtx, options.stage, options.runner, "", options.workstream, "", options.assigned)
+		b, err := a.claimWork(claimCtx, options.stage, options.runner, "", options.workstream, "", options.assigned, options.githubLogin)
 		end()
 		if err != nil {
 			label := "claim error"

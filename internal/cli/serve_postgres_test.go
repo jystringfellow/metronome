@@ -388,7 +388,7 @@ func TestServePostgresStandbyUnderLockRejection(t *testing.T) {
 		return old(ctx, dsn, marker, waiting, func() {
 			onAcquired()
 			// Deliberately bypass the protocol gate between main acquisition and recheck.
-			if _, err := admin.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES(3)`); err != nil {
+			if _, err := admin.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES(4)`); err != nil {
 				t.Error("fixture mutation failed")
 			}
 			close(acquired)
@@ -436,7 +436,7 @@ func TestServePostgresStandbyUnderLockRejection(t *testing.T) {
 		t.Fatalf("failed recheck exit: %d", code)
 	}
 	var count int
-	if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM metronome_schema WHERE version=3`).Scan(&count); err != nil || count != 1 {
+	if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM metronome_schema WHERE version=4`).Scan(&count); err != nil || count != 1 {
 		t.Fatal("candidate altered incompatible metadata")
 	}
 	var mainReleased bool
