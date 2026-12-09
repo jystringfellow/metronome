@@ -150,6 +150,21 @@ func (s *State) AccessRequestsFor(cfg Config, workstream, viewer string) []Acces
 	})
 }
 
+// AccessSummary returns everyone with a recorded request on the workstream and how many are pending.
+func (s *State) AccessSummary(workstream string) ([]string, int) {
+	requesters, pending := []string{}, 0
+	for _, request := range s.accessRequests {
+		if request.Workstream == workstream {
+			requesters = append(requesters, request.Requester)
+			if request.Status == AccessPending {
+				pending++
+			}
+		}
+	}
+	slices.Sort(requesters)
+	return slices.Compact(requesters), pending
+}
+
 func (s *State) AccessRequest(id string) *AccessRequest {
 	request := s.accessRequests[id]
 	if request == nil {

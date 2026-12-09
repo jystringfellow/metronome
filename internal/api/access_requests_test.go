@@ -52,7 +52,7 @@ func TestAccessRequestHTTP(t *testing.T) {
 		if token == "" {
 			token = tokens[actor]
 		}
-		if token != "" {
+		if token != "" && token != "-" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		rec := httptest.NewRecorder()
@@ -88,6 +88,16 @@ func TestAccessRequestHTTP(t *testing.T) {
 		t.Fatalf("stranger list = %+v", other)
 	}
 	do("GET", base, "", "", "none", 401)
+	var board api.Board
+	if err := json.Unmarshal(do("GET", "/v1/board?workstream=team", "", "", "-", 200).Body.Bytes(), &board); err != nil {
+		t.Fatal(err)
+	}
+	if view := board.Workstreams[0]; strings.Join(view.AccessRequesters, ",") != "reader" || view.AccessPending != 1 {
+		t.Fatalf("board summary = %v %d", view.AccessRequesters, view.AccessPending)
+	}
+	if body := do("GET", "/v1/board?workstream=team", "", "", "-", 200).Body.String(); strings.Contains(body, "I review docs.") {
+		t.Fatal("board exposed the request message")
+	}
 
 	var events []flow.Event
 	if err := json.Unmarshal(do("GET", "/v1/events", "stranger", "", "", 200).Body.Bytes(), &events); err != nil {

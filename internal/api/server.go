@@ -977,6 +977,7 @@ func (s *server) buildBoard(query boardQueryKey) (*boardEntry, error) {
 			if (!view.Archived || archived) && (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
 				view.Members = st.WorkstreamMembers(s.eng.Config(), view.Name)
 				view.Collaborators = st.ActiveCollaborators(s.eng.Config(), view.Name)
+				view.AccessRequesters, view.AccessPending = st.AccessSummary(view.Name)
 				b.Workstreams = append(b.Workstreams, view)
 				keptWorkstreams[view.Name] = true
 			}

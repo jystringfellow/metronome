@@ -18,10 +18,17 @@ export function WorkstreamControls({ workstream, actions, canCreate, created, re
           <ActionForm name="add-collaborator" path={`${path}/add`} field="actor" label="Add collaborator" />
           <ActionForm name="remove-collaborator" path={`${path}/remove`} field="actor" label="Remove collaborator" />
         </>}
-        {actions && !workstream.archived && <AccessControls workstream={workstream} actor={actions.actor} revision={revision} />}
+        {actions && !workstream.archived && !manage && !workstream.collaborators?.includes(actions.actor) && !workstream.access_requesters?.includes(actions.actor) &&
+          <AccessRequestForm workstream={workstream} />}
+        {actions && !workstream.archived && (manage ? !!workstream.access_pending : workstream.access_requesters?.includes(actions.actor)) &&
+          <AccessControls workstream={workstream} actor={actions.actor} revision={revision} />}
       </>}
     </Stack>
   </ActionScope>;
+}
+
+function AccessRequestForm({ workstream }: { workstream: Workstream }) {
+  return <ActionForm name="request-access" path={`/v1/workstreams/${encodeURIComponent(workstream.name)}/access/request`} field="message" optional label="Request collaborator access" />;
 }
 
 function AccessControls({ workstream, actor, revision }: { workstream: Workstream; actor: string; revision?: number }) {
@@ -43,8 +50,7 @@ function AccessControls({ workstream, actor, revision }: { workstream: Workstrea
     </Typography>}
     {!hasRole && mine?.status === 'pending' &&
       <ActionForm name="withdraw-access" path={`${base}/${encodeURIComponent(mine.id)}/withdraw`} label="Withdraw request" />}
-    {!hasRole && mine?.status !== 'pending' &&
-      <ActionForm name="request-access" path={`${base}/request`} field="message" optional label="Request collaborator access" />}
+    {!hasRole && mine && mine.status !== 'pending' && <AccessRequestForm workstream={workstream} />}
     {access.can_decide && <Typography>Access requests: {pending.length ? '' : 'none pending'}</Typography>}
     {pending.map(request => <Stack key={request.id} data-access-request={request.id} spacing={0.5}>
       <Typography>{request.requester} asks to collaborate{request.message ? `: “${request.message}”` : ''}</Typography>

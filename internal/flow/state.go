@@ -1178,17 +1178,20 @@ type WorkstreamView struct {
 	PlanGate      PlanGate          `json:"plan_gate"`
 	Owners        []string          `json:"owners,omitempty"`
 	Members       []MemberView      `json:"members"`
-	Release       ReleaseSettings   `json:"release"`
-	Repos         []string          `json:"repos,omitempty"`
-	Groups        []string          `json:"groups,omitempty"`
-	Merge         MergeSettings     `json:"merge"`
-	Review        ReviewSettings    `json:"review"`
-	RunAs         string            `json:"run_as,omitempty"`
-	OwnerOnClaim  string            `json:"owner_on_claim"`
-	AdoptLabel    string            `json:"adopt_label,omitempty"`
-	Name          string            `json:"name"`
-	Limits        StageLimits       `json:"limits"`
-	Usage         StageUsage        `json:"usage"`
+	// AccessRequesters and AccessPending summarise access requests without their text.
+	AccessRequesters []string        `json:"access_requesters,omitempty"`
+	AccessPending    int             `json:"access_pending,omitempty"`
+	Release          ReleaseSettings `json:"release"`
+	Repos            []string        `json:"repos,omitempty"`
+	Groups           []string        `json:"groups,omitempty"`
+	Merge            MergeSettings   `json:"merge"`
+	Review           ReviewSettings  `json:"review"`
+	RunAs            string          `json:"run_as,omitempty"`
+	OwnerOnClaim     string          `json:"owner_on_claim"`
+	AdoptLabel       string          `json:"adopt_label,omitempty"`
+	Name             string          `json:"name"`
+	Limits           StageLimits     `json:"limits"`
+	Usage            StageUsage      `json:"usage"`
 }
 
 func (s *State) WorkstreamViews() []WorkstreamView {

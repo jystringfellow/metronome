@@ -70,7 +70,7 @@ func TestBoardPageAccessRequest(t *testing.T) {
 	page.waitFor(`document.querySelector('[data-access-request="` + second + `"]')?.textContent.includes('Please add me.')`)
 	fillWorkstreamAction(page, "decline-access:"+second, "reason", "Not this quarter.")
 	page.click(actionSelector("decline-access:" + second))
-	page.waitFor(`!document.querySelector('[data-access-request="` + second + `"]') && document.body.textContent.includes('none pending')`)
+	page.waitFor(`!document.querySelector('[data-access-request="` + second + `"]')`)
 	fixture.eng.View(func(st *flow.State) {
 		if request := st.AccessRequest(second); request.Status != flow.AccessDeclined || request.Reason != "Not this quarter." || request.DecidedBy != "pat" {
 			t.Fatalf("declined request = %+v", request)

@@ -205,7 +205,8 @@ Idempotency keys bind the workstream target too. UI controls are advisory; curre
 A signed-in person with no role on the selected workstream sees **Request collaborator access** with an
 optional message, then the request's state (pending, approved, declined with the reason, or withdrawn)
 and **Withdraw request** while it is pending. Owners and operators see pending requests with **Approve**
-and **Decline** (optional reason). See [Collaborator access requests](#collaborator-access-requests).
+and **Decline** (optional reason). The shared board view lists who has asked and how many requests are
+pending, never their text. See [Collaborator access requests](#collaborator-access-requests).
 
 The instance-file `auth.board_sign_in: anyone|roles` is admission policy. The existing public
 `/v1/auth/config` field `board_sign_in: device|redirect` describes the browser flow, not admission.

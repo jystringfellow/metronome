@@ -308,7 +308,9 @@ These are fixed in this version.
 `GET /v1/workstreams/{name}/access` returns `{"requests":[...],"can_decide":bool}`: every request on the
 workstream for its owners and operators, and only the caller's own requests (pending, approved, declined
 or withdrawn, with decider and reason) for anyone else. The event feed keeps access events but drops their
-`message` and `reason` for callers who are neither the requester nor a decider. The four access events
+`message` and `reason` for callers who are neither the requester nor a decider. Board workstream views carry
+`access_requesters` (everyone with a recorded request) and `access_pending` (a count), without text, so
+the board fetches `/access` only for a requester or for a decider with pending requests. The four access events
 are forward-only additions: logs written before them replay to identical state.
 
 Instance `workstream_creation` accepts `anyone` (default) or `operators`. Explicit `operators` requires
