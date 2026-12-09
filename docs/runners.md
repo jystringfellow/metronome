@@ -2326,3 +2326,11 @@ both installation owner and returned repository scope; see [GitHub App authentic
 Never print or persist credentials. Output is redacted even without a Metronome run token.
 Credential-bearing branch, plan, release, reply and PR-summary artifacts are refused, as are
 remote task references and status arguments containing credentials.
+
+Restart protection includes opaque credentials from earlier invocations: hosted dispatch retains
+only private SHA-256 fingerprints and byte lengths, committed before handing tokens to children.
+Recovered fingerprints protect output and artifacts even after those tokens expire. A recording
+failure withholds tokens and sets `METRONOME_GITHUB_TOKEN_ERROR`; a task whose protection could
+not be initialized is not resumable. Historical opted-in runs without protection are refused on
+recovery: stop the remote task and drop/reclaim the run. The fingerprint event is forward-only;
+see [upgrade and rollback precautions](github-app.md#scoped-dispatch-tokens).

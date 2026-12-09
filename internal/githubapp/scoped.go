@@ -107,7 +107,7 @@ func (s *Source) scopedInstallation(ctx context.Context, owner, repo string, res
 					Login string `json:"login"`
 				} `json:"account"`
 			}
-			if json.Unmarshal(data, &result) != nil || !ValidOwner(result.Account.Login) {
+			if !uniqueScopedJSON(data) || json.Unmarshal(data, &result) != nil || !ValidOwner(result.Account.Login) {
 				return "", fmt.Errorf("invalid dispatch installation owner")
 			}
 			entry.id = result.Account.Login

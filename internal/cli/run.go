@@ -147,7 +147,16 @@ func (a *app) resumeClaim(ctx context.Context, record flow.RecoverableRun, optio
 	if a.envSecrets == nil {
 		a.envSecrets = a.environmentSecrets()
 	}
-	a.dispatchSecrets = &dispatchSecrets{}
+	a.dispatchSecrets = &dispatchSecrets{tracked: record.DispatchTokensTracked}
+	if options.githubToken != nil && !record.DispatchTokensTracked {
+		return result, fmt.Errorf("cannot resume remote run without dispatch token protection; stop its remote task and reclaim the run")
+	}
+	for _, fingerprint := range record.DispatchTokenFingerprints {
+		if !fingerprint.Valid() {
+			return result, fmt.Errorf("invalid recovered dispatch token protection")
+		}
+		a.dispatchSecrets.addFingerprint(fingerprint)
+	}
 	if serviceStopping(ctx) {
 		return runResult{leftOpen: true}, nil
 	}
@@ -341,8 +350,8 @@ func (a *app) executeClaim(ctx context.Context, b brief, options runOptions, res
 	passRunToken := b.runToken != "" && oidc.SecureURL(a.runnerURL())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, a.out, a.errOut
 	if passRunToken || options.githubToken != nil {
-		stdout := &runTokenOutput{out: a.out, token: b.runToken, tokens: a.dispatchSecrets.snapshot(), redact: a.redact}
-		stderr := &runTokenOutput{out: a.errOut, token: b.runToken, tokens: a.dispatchSecrets.snapshot(), redact: a.redact}
+		stdout := &runTokenOutput{out: a.out, token: b.runToken, tokens: a.dispatchSecrets.snapshot(), redact: a.redact, holdback: max(0, a.dispatchSecrets.maxLength()-1), boundary: a.dispatchSecrets.safeBoundary}
+		stderr := &runTokenOutput{out: a.errOut, token: b.runToken, tokens: a.dispatchSecrets.snapshot(), redact: a.redact, holdback: max(0, a.dispatchSecrets.maxLength()-1), boundary: a.dispatchSecrets.safeBoundary}
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 		defer func() {
 			if err := errors.Join(stdout.flush(), stderr.flush()); err != nil {
@@ -679,7 +688,7 @@ func (a *app) readBranch(path, runToken string) (branch string, refused bool) {
 		return "", false
 	}
 	branch = strings.TrimSpace(string(data))
-	if (runToken != "" && strings.Contains(branch, runToken)) || flow.HoldsRunToken(branch) || a.redact(branch) != branch {
+	if (runToken != "" && strings.Contains(branch, runToken)) || a.unsafeArtifact(branch) {
 		fmt.Fprintln(a.errOut, "metronome run: $METRONOME_BRANCH_FILE contains a credential (a run token or GitHub token); not submitting it")
 		return "", true
 	}

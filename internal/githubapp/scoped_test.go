@@ -306,3 +306,80 @@ func TestScopedRejectsMalformedCaseFolding(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedLimitRejectsAmbiguousOwner(t *testing.T) {
+	_, vars := fixture(t)
+	for _, body := range []string{
+		`{"account":{"login":"example","login":"acme"}}`,
+		`{"account":{"login":"example"},"Account":{"login":"acme"}}`,
+		`{"account":{"login":"acme"}} {}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			var posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					fmt.Fprint(w, body)
+					return
+				}
+				posts.Add(1)
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(scopedResponse())
+			}))
+			defer server.Close()
+			vars["METRONOME_GITHUB_API_URL"] = server.URL
+			s := loadFixture(t, vars)
+			token, err := s.ScopedToken(t.Context(), "acme", []string{"acme/app"}, map[string]string{"actions": "read"})
+			if err == nil || token != "" || posts.Load() != 0 || s.limitOwner.id != "" {
+				t.Fatal("ambiguous installation owner accepted or cached")
+			}
+		})
+	}
+}
+
+func TestScopedMultipleRepositoriesPreserveCaches(t *testing.T) {
+	_, vars := fixture(t)
+	for _, duplicate := range []bool{false, true} {
+		t.Run(fmt.Sprint(duplicate), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					fmt.Fprint(w, `{"account":{"login":"acme"}}`)
+					return
+				}
+				var body struct {
+					Repositories []string          `json:"repositories"`
+					Permissions  map[string]string `json:"permissions"`
+				}
+				permissions := map[string]string{"contents": "read", "checks": "read"}
+				if json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body.Repositories, []string{"app", "other"}) || !reflect.DeepEqual(body.Permissions, permissions) {
+					t.Error("incorrect multi-repository request")
+				}
+				second := "ACME/OTHER"
+				if duplicate {
+					second = "ACME/APP"
+				}
+				result := scopedResponse()
+				result["permissions"] = permissions
+				result["repositories"] = []any{map[string]string{"full_name": "acme/app"}, map[string]string{"full_name": second}}
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(result)
+			}))
+			defer server.Close()
+			vars["METRONOME_GITHUB_API_URL"] = server.URL
+			s := loadFixture(t, vars)
+			full, read := &installationState{token: "cached-full"}, &installationState{token: "cached-read"}
+			s.installations[installationKey{"456", Full}] = full
+			s.installations[installationKey{"456", ReadOnly}] = read
+			token, err := s.ScopedToken(t.Context(), "acme", []string{"acme/other", "acme/app"}, map[string]string{"contents": "read", "checks": "read"})
+			if duplicate {
+				if err == nil || token != "" || len(s.issued) != 0 {
+					t.Fatal("duplicate response repository accepted")
+				}
+			} else if err != nil || token == "" || !s.Holds([]byte(token)) {
+				t.Fatal("complete multi-repository grant refused", err)
+			}
+			if len(s.installations) != 2 || s.installations[installationKey{"456", Full}] != full || s.installations[installationKey{"456", ReadOnly}] != read || full.token != "cached-full" || read.token != "cached-read" {
+				t.Fatal("dispatch modified installation caches")
+			}
+		})
+	}
+}

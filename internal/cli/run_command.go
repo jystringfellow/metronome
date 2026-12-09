@@ -292,7 +292,7 @@ func validateRunArtifacts(b brief, path, replies string, a *app) error {
 		return err
 	}
 	branch := strings.TrimSpace(string(data))
-	if strings.ContainsAny(branch, "\r\n") || (b.runToken != "" && strings.Contains(branch, b.runToken)) || flow.HoldsRunToken(branch) || a.redact(branch) != branch {
+	if strings.ContainsAny(branch, "\r\n") || (b.runToken != "" && strings.Contains(branch, b.runToken)) || a.unsafeArtifact(branch) {
 		return errors.New("invalid branch file")
 	}
 	if branch != "" {

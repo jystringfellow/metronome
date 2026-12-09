@@ -93,8 +93,8 @@ func (a *app) remoteStatus(ctx context.Context, task remoteTask, env []string, r
 	cmd.WaitDelay = 5 * time.Second
 	var out remoteOutput
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, &out, a.errOut
-	if tokens := a.dispatchSecrets.snapshot(); len(tokens) > 0 {
-		stderr := &runTokenOutput{out: cmd.Stderr, tokens: tokens, redact: a.redact}
+	if tokens := a.dispatchSecrets.snapshot(); len(tokens) > 0 || a.dispatchSecrets.maxLength() > 0 {
+		stderr := &runTokenOutput{out: cmd.Stderr, tokens: tokens, redact: a.redact, holdback: max(0, a.dispatchSecrets.maxLength()-1), boundary: a.dispatchSecrets.safeBoundary}
 		cmd.Stderr = stderr
 		defer func() {
 			if err := stderr.flush(); err != nil {
@@ -224,11 +224,15 @@ func (a *app) recordRemoteTask(ctx context.Context, b brief, task *remoteTask, d
 	}
 	unsafe := func(value string) bool {
 		return strings.Contains(value, dir) || strings.Contains(value, filepath.Join(filepath.Clean(os.TempDir()), "metronome-run-")) ||
-			strings.Contains(value, "/tmp/metronome-run-") || (b.runToken != "" && strings.Contains(value, b.runToken)) || flow.HoldsRunToken(value) || a.redact(value) != value
+			strings.Contains(value, "/tmp/metronome-run-") || (b.runToken != "" && strings.Contains(value, b.runToken)) || a.unsafeArtifact(value)
 	}
 	task.hideRef = unsafe(task.Task)
 	if task.hideRef || slices.ContainsFunc(task.Status, unsafe) {
 		fmt.Fprintln(a.errOut, "metronome run: remote task is not resumable: task or status command contains a credential or run directory")
+		return false
+	}
+	if invocation, ok := ctx.Value(dispatchInvocationKey{}).(dispatchInvocation); ok && invocation.token != nil && !a.dispatchSecrets.isTracked() {
+		fmt.Fprintln(a.errOut, "metronome run: remote task is not resumable: dispatch token protection could not be retained")
 		return false
 	}
 	var result flow.Result

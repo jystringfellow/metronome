@@ -2227,7 +2227,8 @@ read permissions, allowing only implicit `metadata: read`, and `repository_selec
 with exactly the nonempty requested `full_name` set. Omitted, malformed, extra, missing or wrong-owner
 repositories are refused; supplied `name` and `owner.login` must agree. Installation-limit mode also
 verifies the configured installation's `account.login` before minting, even for identical bare names
-under different owners. Non-dispatch installation-limit behavior is unchanged.
+under different owners. Ambiguous JSON in the installation-owner lookup or token grant is refused.
+Non-dispatch installation-limit behavior is unchanged.
 
 One owner receives `METRONOME_GITHUB_TOKEN`; multiple owners receive
 `METRONOME_GITHUB_TOKEN_<OWNER>` with uppercase alphanumerics and `_` replacing other characters.
@@ -2237,6 +2238,20 @@ commands without the declaration retain their existing behavior. Tokens never en
 events, logs, loop diagnostics or submitted artifacts. Exact invocation secrets remain protected through
 output draining and artifact validation even after expiry; credential-bearing task references, status
 arguments, branch/plan/release/reply files and PR summaries are refused.
+
+Hosted dispatch records SHA-256 fingerprints and byte lengths before giving a token to a child.
+The private `dispatch_tokens_recorded` event and run state contain no token values. Only the
+in-process dispatcher can record or recover fingerprints; public run, board and event responses
+omit them. Recovery restores all earlier invocation fingerprints, including expired tokens, before
+polling or validating artifacts. Stream redaction buffers enough raw trailing bytes to recognize
+split and overlapping opaque tokens. Failure to commit protection withholds token delivery and
+uses the ordinary mint-failure path. A task without a committed protection marker is not made
+resumable; an opted-in historical run without that marker is refused on recovery. Stop its remote
+task and drop/reclaim the run instead of resuming it without protection.
+
+`dispatch_tokens_recorded` is forward-only. Back up before enabling this feature and upgrade all
+readers before the active service. Old binaries cannot replay the new event; rollback requires
+restoring the pre-upgrade backup. Drain older opted-in remote runs before upgrading.
 
 Delivery is atomic across owners. Any preflight or mint failure still runs the command without token
 variables and with a one-line, secret-free `METRONOME_GITHUB_TOKEN_ERROR`. The total invocation budget

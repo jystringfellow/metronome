@@ -197,6 +197,7 @@ The request contains exactly the declared permissions and the run's owner-local 
 names. Responses must confirm the declared read permissions, with only optional implicit
 `metadata: read`, and `repository_selection: selected` with the complete requested repository
 set. Missing, empty, broader, malformed or wrong-owner scope fails closed.
+Ambiguous JSON, including duplicate installation-owner or grant fields, is refused.
 In installation-limit mode, dispatch first verifies `account.login` from the configured
 installation against the requested owner; it never falls back to another installation. These
 checks also prevent an identically named repository under another owner from receiving a token.
@@ -214,3 +215,16 @@ without tokens and sets `METRONOME_GITHUB_TOKEN_ERROR` to a one-line, secret-fre
 Known tokens are redacted from output and refused in submitted artifacts; the runner retains
 protection for expired invocation tokens until its output and artifacts have been handled.
 Commands must never print or persist credentials. Live GHES behavior remains unverified.
+
+Hosted dispatch commits only SHA-256 fingerprints and token byte lengths to private run state
+before delivering each credential. Recovery reloads those fingerprints before status polling, so
+opaque tokens from earlier submit or poll invocations remain redacted and cannot be submitted as
+artifacts, even after expiry. Raw credentials are never persisted. Fingerprints are omitted from
+public run, board and event responses; recording and recovery are in-process dispatcher operations.
+If fingerprint recording fails, token delivery fails atomically through `METRONOME_GITHUB_TOKEN_ERROR`.
+If protection could not be initialized, the remote task cannot be recorded as resumable.
+
+The new `dispatch_tokens_recorded` event is forward-only: back up before enabling this feature,
+upgrade readers before the active service, and restore the pre-upgrade backup for rollback to an
+older binary. Drain older opted-in remote runs first. Recovery refuses opted-in historical runs
+without the protection marker; stop their remote task and drop/reclaim the run.

@@ -1070,3 +1070,9 @@ poll, only for the run's repositories. It removes ambient `GH_TOKEN`, `GITHUB_TO
 enterprise variants. Commands without a declaration retain ambient-token behavior. See
 [runner variables and failures](runners.md#dispatch-github-tokens) and
 [App scope enforcement](github-app.md#scoped-dispatch-tokens).
+
+Opting into dispatch tokens also commits private token fingerprints for restart-safe output and
+artifact protection. Fingerprint storage failures use the token-error path. Back up before enabling
+the feature and upgrade readers before the service: `dispatch_tokens_recorded` is a forward-only
+event. Drain older opted-in remote tasks; unprotected historical runs cannot be resumed. Rollback
+to an older binary requires the pre-upgrade backup. See [scope and recovery enforcement](github-app.md#scoped-dispatch-tokens).

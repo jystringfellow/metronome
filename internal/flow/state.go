@@ -340,15 +340,17 @@ func without(ids []string, id string) []string {
 }
 
 type Run struct {
-	RemoteURL        string          `json:"remote_url,omitempty"`
-	GitHubLogin      string          `json:"github_login,omitempty"`
-	CriteriaRevision int64           `json:"criteria_revision"`
-	Dispatcher       *DispatcherRef  `json:"-"`
-	RemoteTask       string          `json:"-"`
-	RemoteStatus     []string        `json:"-"`
-	ReleaseOutcome   *ReleaseOutcome `json:"-"`
-	ReleaseFailure   string          `json:"-"`
-	ClosedAt         time.Time       `json:"-"`
+	DispatchTokensTracked     bool                       `json:"-"`
+	DispatchTokenFingerprints []DispatchTokenFingerprint `json:"-"`
+	RemoteURL                 string                     `json:"remote_url,omitempty"`
+	GitHubLogin               string                     `json:"github_login,omitempty"`
+	CriteriaRevision          int64                      `json:"criteria_revision"`
+	Dispatcher                *DispatcherRef             `json:"-"`
+	RemoteTask                string                     `json:"-"`
+	RemoteStatus              []string                   `json:"-"`
+	ReleaseOutcome            *ReleaseOutcome            `json:"-"`
+	ReleaseFailure            string                     `json:"-"`
+	ClosedAt                  time.Time                  `json:"-"`
 
 	TokenHash    string       `json:"-"`
 	Claimant     string       `json:"-"`
