@@ -54,6 +54,10 @@ function nextStepAction(item: Item, slices: Slice[], flags: Ask[], lookup: Looku
     if (run) return [manual, wait?.kind === 'run' ? wait.text : `Release run ${run.id} is claimed by ${run.runner_id}.`];
     if (item.release_signoff) return [`metronome answer ${shellArg(item.release_signoff)} "Signed off"`,
       wait?.kind === 'verify' ? wait.text : `Waiting for ${item.owner} to sign off ${item.release_signoff}.`, manual];
+    if (answerable && item.last_release?.outcome === 'failed' && answerable.ask === 'decide') {
+      return [`metronome answer --choice fix-forward ${shellArg(answerable.id)} "REASON"`,
+        `Release failed: ${item.last_release.reason ?? 'no reason given'}. Waiting for ${answerable.owner} to choose on ${answerable.id}: run-again (the default), fix-forward, release-done or drop (metronome answer --choice CHOICE ${shellArg(answerable.id)} "TEXT").`, manual];
+    }
     if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to answer ${answerable.id}.`, manual];
     return [`metronome next --stage release --runner ${runner} --item ${id}`,
       wait?.kind === 'unclaimed' ? wait.text : 'Waiting for a release runner.', manual];

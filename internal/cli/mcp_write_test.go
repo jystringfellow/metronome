@@ -29,7 +29,7 @@ func TestMCPWriteToolSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	confirmed := []string{"add_collaborator", "remove_collaborator", "add_rule", "answer_ask", "approve_plan", "ask_question", "assign_runner", "change_owner",
-		"confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "drop_slice", "finish_release", "hand_off", "merge_pr",
+		"confirm_proposal", "copy_rule", "decline_proposal", "drop_plan", "drop_slice", "finish_release", "fix_forward_release", "hand_off", "merge_pr",
 		"propose_action", "remove_rule", "revise_criteria", "send_back_plan", "share_rule", "sign_off_release", "start_plan",
 		"take_back_handoff", "unassign_runner", "unshare_rule", "withdraw_proposal"}
 	readOnly := []string{"list_proposals", "get_proposal", "list_rules"}

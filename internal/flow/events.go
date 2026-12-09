@@ -1789,6 +1789,8 @@ func (s *State) apply(e Event) error {
 		}
 	case EvReleaseReported:
 		return s.applyReleaseReported(e)
+	case EvReleaseFixForward:
+		return s.applyReleaseFixForward(e)
 	case EvReleaseDone:
 		it, err := s.itemFor(e.Data)
 		if err != nil {

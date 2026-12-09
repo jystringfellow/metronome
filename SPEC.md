@@ -2703,3 +2703,38 @@ and INSERT/UPDATE/DELETE for durable session writes. Schema CREATE normally make
 table owner; a pre-created SELECT/INSERT-only table fails at the first durable write.
 `migrate-store` copies events only, excluding sessions. Whole-database restores revive stored
 sessions until expiry or encryption-key rotation when durable sessions are enabled.
+
+### Fixing forward from a failed release
+
+A failed release report raises a decide ask for the item owner. The ask offers four choices, picked with
+`metronome answer --choice CHOICE FLAG TEXT` (API: `choice` on `POST /v1/flags/{id}/resolve`):
+
+- `run-again`: the check runs again. A plain answer with no `--choice` means the same, exactly as before.
+- `fix-forward`: adds a follow-up slice to the same item (also `metronome --request-id ID release fix ITEM --reason TEXT`,
+  API `POST /v1/items/{id}/release-fix`).
+- `release-done`: finishes the release by hand, like `metronome release-done`.
+- `drop`: drops the item.
+
+The text is recorded as the ask's answer, prefixed with the choice for the last three, and appears in
+`history.attempts[].failure_resolution`. A failed report now keeps the runner's `evidence` in the attempt as well.
+
+Fix forward appends one slice (`release_fix_forward` event) to the item. Its notes carry the failure reason, the
+runner's evidence and the owner's text. The slice repeats the repo of the item's last merged slice, queues like any
+other slice, and goes through execute, review and merge. The owner's explicit choice stands in for plan approval:
+no plan run is dispatched and the slice starts at the item's confirmed tier. When it merges, the item holds a Release
+slot again; the release brief lists every merged PR including the new one, and earlier attempts stay in
+`history`.
+
+**Release slot rule: released.** Fix forward returns the item to Executing and frees its Release slot at once,
+handing it to the best-ranked item awaiting release. While the slice is in flight the item counts nothing against the
+Release limit. It takes a slot again when the new slice's PR is approved, like any item, and waits as
+awaiting-release if the limit is then full. Choosing release-done or drop also frees the slot.
+
+Authority: the item owner, the item's named approver, the ask's owner and instance operators may choose
+`fix-forward`, `release-done` and `drop`; a run token never may. Same request ID retried adds no second slice (the
+engine returns the recorded events); a new request ID after the item has left the failed release is refused with a
+conflict. Fix forward is refused while the item has an amend in progress or another open ask (for example a
+dropped-PR merge flag), so resolve those first. Auto-merge holds belong to slices, and every earlier slice has
+merged, so the new slice starts with none and the usual veto and hold rules apply to it. The event is
+forward-only: logs written before it replay unchanged, and old failed-release asks keep working with any answer.
+The board does not yet offer the choice; use the CLI or API.
