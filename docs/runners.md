@@ -777,13 +777,35 @@ if none are named), or a comma-separated list of logins. Bots never count unless
 `--trusted-bots`, even in private repositories: a bot may quote text it did not write. An allowlisted bot
 counts regardless of the other trust setting. The poller's own replies never count.
 
-Quiet-period rework only counts comments after the last recorded head or rework, whichever is later.
-When the poller records a PR for a submitted slice, the fix command cutoff is the later of submit and
-last rework, but never later than the usual head-or-rework cutoff. Commands must be newer than the cutoff.
-This earlier window applies only to commands, not plain comments or the quiet period. Request changes
-behaviour is unchanged. Old PR records keep their original cutoff when replayed. Trusted, unhandled commands
-at or before the cutoff but after the last rework are noted once per poller process if not acted on through
-Request changes. A note does not create an event, and a restart can report the command again.
+### What counts as trusted feedback, and when it is picked up
+
+Thread state and command IDs decide what counts, not when a comment was posted. While a slice's PR is open:
+
+- Every unresolved, resolvable review thread started by a trusted author counts, whenever it was posted:
+  before the claim, before submit, or before the PR was first seen. A thread stops counting when it is
+  resolved (by the runner's reply-and-resolve or by a person) or when a later reply from the viewer or PR
+  author answers it. Thread feedback follows the quiet period (or an owner ask when `quiet_period` is `0`).
+- A `/metronome fix` command counts once, whenever it was posted. It is deduplicated by its comment or
+  review ID: if the ID is in the slice's recorded review commands, or a rework already carried it, it does
+  not trigger again. Otherwise the next rework carries it. A command is never dropped for being older than
+  the submit, the last head or the last rework.
+- Plain conversation comments and review bodies without the fix command never trigger rework on their own
+  (they still count toward the quiet period only when new since the last head or rework). Untrusted authors are
+  ignored everywhere. Comments written by the claiming run follow the same self-comment window as the rest of review
+  triage.
+
+"Trusted" is one rule, `review.trust` for people and `review.trusted_bots` for bots, applied identically to
+threads, fix commands and the merge gate below, so they cannot disagree.
+
+**Fallback for older logs.** The time cutoff (later of submit, head recording and last rework) now applies
+only to PR records written before this behaviour existed. Those records do not carry the
+`feedback_any_time` marker, so replay gives exactly the state they had before. Records written since carry
+it and use thread state and command IDs instead.
+
+**Merge gate.** A slice with an unresolved trusted thread or an unhandled trusted fix command is not merged,
+and auto-merge does not start for it, even when approved. It goes to triage: after the quiet period the
+rework is requested, or, when `quiet_period` is `0`, the item owner gets an ask. A slice is never held with no
+loop acting on it.
 
 The poller waits to record `ready-for-review` until activity is complete for the recorded PR head, the viewer
 is known, and pending replies on that PR are posted. An unresolved thread opened by a trusted commenter other

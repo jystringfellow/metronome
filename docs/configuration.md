@@ -446,6 +446,10 @@ for chart checks and image upgrades.
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
   private/internal repositories and writers on public repositories. `trusted_bots` is an array of logins,
   empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
+  The same trust rule decides which review threads and `/metronome fix` commands count and what gates merge: trusted
+  feedback counts whenever it was posted, a fix command counts once by its comment ID, and an approved slice with
+  unresolved trusted threads or an unhandled fix command is triaged instead of merged
+  (see [review comments](runners.md#what-counts-as-trusted-feedback-and-when-it-is-picked-up)).
   `required_ai_reviewers` lists GitHub logins expected to review the current head. Like `trusted_bots`, it
   trims whitespace, lowercases logins, and strips `[bot]`. It grants no rework trust: add a login to
   `trusted_bots` for that. Reviews from either list do not approve a slice unless the identity also qualifies as a
