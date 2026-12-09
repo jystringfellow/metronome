@@ -757,7 +757,7 @@ connector actor counts as a configured intake actor for applying source owner ch
   and existing status names; mapping `planning` requires mapping `ready`.
 
 GitHub source parameters include `repo`, `label`, `project`, `rank_field`, `status_field`,
-`ready_statuses`, `owner` and optional `comment_claims=read|write`. `ready_statuses` is a comma-separated
+`ready_statuses`, `owner`, optional `comment_claims=read|write` and optional `plan=true|false`. `ready_statuses` is a comma-separated
 list without empty entries and requires `project`; it passes `--ready-statuses` (and `--status-field` when
 set) to intake, which then imports only issues whose project Status matches, ignoring case. Claimed issues
 and items already planning or later are never filtered out, and Ready items that leave the listed statuses
@@ -780,6 +780,12 @@ is accepted with a project for compatibility and has no write effect. Intake ide
 The publishing target retains any project component and adds ` claims=comment` so it has its own
 cursor and state. Without `comment_claims`, existing commands, targets and maps are unchanged.
 See [claim comments](intake.md#github-claim-comments) for identity, trust, cleanup and race semantics.
+
+`plan=true` passes `--plan` to `github issues`, so each issue arrives as an item offered for planning, with
+its acceptance criteria on the item and no authored slice, instead of one authored slice. A planner can
+then split it; see [planning intake](intake.md#built-in-github-issues). `plan` accepts exactly `true` or
+`false` (default `false`); any other value is refused when the source is added or changed. Without `plan`, or
+with `plan=false`, the intake command is unchanged. `plan` is accepted only on GitHub sources.
 
 ### Azure slice children
 
