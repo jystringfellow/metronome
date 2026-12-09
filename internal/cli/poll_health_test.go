@@ -228,7 +228,7 @@ func TestPollHealthReportsRequiredChecksUnavailable(t *testing.T) {
 				case slices.Contains(args, "metronome/I2.1"):
 					return nil, errors.New(strings.Repeat("snapshot read failed. ", 30))
 				default:
-					return []byte(`[{"number":7,"headRefOid":"aaa","state":"OPEN","statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS"}]}]`), nil
+					return []byte(`[{"number":7,"reviewDecision":"","headRefOid":"aaa","state":"OPEN","statusCheckRollup":[{"__typename":"StatusContext","context":"CI","state":"SUCCESS"}]}]`), nil
 				}
 			}}
 			app := &app{out: io.Discard, errOut: io.Discard}

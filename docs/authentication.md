@@ -442,12 +442,13 @@ the subsequent board slice; collaborator management POSTs still refuse board ses
 | Collaborator item-owner plan approve/send-back | Allowed under existing plan-gate and self-approval rules; another collaborator cannot approve/refuse that item |
 | Change item owner | Current item owner with a role, or operator; owner/operator may recover an unroled current owner; target needs a role |
 | Manual release-done | Active item owner, distinct recorded item approver, or operator, preserving sign-off ownership checks |
+| Failed-release `release fix`, `answer --choice fix-forward/release-done/drop`, MCP `fix_forward_release`, and Slack choices | Active item owner, distinct recorded item approver or operator; Slack also requires the delivered ask addressee. No run tokens or local-loop exception |
 | Revise criteria / permanently drop slice | Active item owner; slice drop also permits workstream owner/operator |
 | Limits, inherit, settings, repos, groups, sources, dispatchers, owners, collaborators, members, merge-hold release | Workstream owner/operator |
 | Source adopt, archival and repository rename | Operator |
 | Backlog sync, unnamed intake, publisher advance | Workstream owner/operator or trusted in-process loop |
 | Named-source intake, source publisher writes | Trusted in-process loop only |
-| GitHub reporting/poller writes, including PR approval/merge observations and review-read | Operator or trusted in-process loop; adoption has the contributor exception |
+| GitHub reporting/poller writes, including PR approval/merge observations, review-approvals, approval-withdrawn and review-read | Operator or trusted in-process loop; adoption has the contributor exception |
 | Auto-merge veto/clear | Active item owner, recorded item/slice approver with current contribution on the workstream, workstream owner or operator |
 | MCP `merge_pr` | Exact merge-ask addressee, plus live GitHub merge gates; collaborator status alone grants nothing |
 | HTTP tick / CLI tick | Operator; trusted local-loop context alone does not qualify |
@@ -456,7 +457,9 @@ Generic ask answers cannot replace plan approval, release sign-off, merge, revie
 hold decisions. Hand-proposed plans now require the active item owner or distinct named approver,
 preserving the separate-person rule. Contribution never grants arbitrary plan or PR approval.
 A pending amend nomination grants plan-decision powers only; veto/clear and manual release use the
-recorded item approver, never the pending amend approver.
+recorded item approver, never the pending amend approver. The same recorded-approver rule applies to
+failed-release choices. An unroled failed-release ask owner can answer normally or choose `run-again`,
+but cannot choose fix-forward, release-done or drop.
 
 Run callbacks (heartbeat, flag, submit, release, release-report and propose) accept a run's own token
 or trusted local loop for a dispatcher run. Other runs require current contribution eligibility; bearer
@@ -481,3 +484,9 @@ Workstream owners can no longer run HTTP/CLI tick unless also operators. Generic
 to addressed ordinary asks or workstream contributors. Hand-proposed plan approval narrows to the active
 item owner or distinct named approver. Intake owners without a role under `owner_on_claim: keep` need an
 owner/operator to reassign to an eligible owner. Review existing automation for the matrix before upgrading.
+
+Failed-release automation using `release fix`, `POST /v1/items/{id}/release-fix`, `answer --choice`,
+MCP `fix_forward_release` or Slack choices must meet the release-decision authority above. Item owners
+without an active role and ordinary ask addressees lose these powers; authorized retries recheck current
+roles before replay, with 403 and zero events after revocation. Plain answers and `run-again` remain ordinary
+addressed answers. Local-loop context alone grants no release-decision authority.

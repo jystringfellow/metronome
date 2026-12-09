@@ -279,9 +279,9 @@ func (e *Engine) ReportRelease(ctx context.Context, actor, requestID, runID stri
 		}
 		var flag flagRaised
 		if report.Outcome == "failed" {
-			report.Summary, report.Evidence = "", ""
+			report.Summary = ""
 			flag.Ask = AskDecide
-			flag.Question = fmt.Sprintf("Release of %s failed: %s", it.ID, report.Reason)
+			flag.Question = releaseFailureQuestion(it, report.Reason)
 		} else {
 			report.Reason = ""
 			if it.needsRelease() {

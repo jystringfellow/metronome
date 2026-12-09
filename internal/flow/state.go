@@ -79,6 +79,7 @@ type Item struct {
 	SendBackReasonStale bool                       `json:"send_back_reason_stale,omitempty"`
 	ReleaseRunID        string                     `json:"release_run,omitempty"`
 	ReleaseAttempts     int                        `json:"release_attempts,omitempty"`
+	FixForwards         int                        `json:"fix_forwards,omitempty"`
 	ReleaseStalls       int                        `json:"release_stalls,omitempty"`
 	LastRelease         *ReleaseOutcome            `json:"last_release,omitempty"`
 	ReleaseSignoff      string                     `json:"release_signoff,omitempty"`
@@ -177,6 +178,8 @@ type SliceSpec struct {
 }
 
 type PR struct {
+	Approvals      []string  `json:"approvals,omitempty"`
+	ReviewDecision string    `json:"review_decision,omitempty"`
 	MergeCommit    string    `json:"merge_commit,omitempty"`
 	MergedAt       time.Time `json:"merged_at,omitzero"`
 	HeadSeenAt     time.Time `json:"head_seen_at,omitzero"`

@@ -610,6 +610,41 @@ All slices of the item must be approved or merged. An item on the release path m
 items approved under `--release-claim-tiers none` need no slot.
 A PR GitHub reports as blocked is not ready.
 
+GitHub `reviewDecision` gates slice approval, same-head recovery, live verification for auto-merge
+holds and veto overrides, and merge readiness. It must be known `APPROVED`, or explicitly empty
+(`gh pr list/view` empty string or GraphQL null) in a repository requiring no reviews, with an
+eligible approval at the current head. Missing fields, incomplete pages and decision disagreement
+between snapshot and activity or across pages hold approval. Required AI reviewers and fallback
+approvers remain additional workstream conditions. Delegate auto-merge approvals do not reach
+approved when GitHub rules require reviews the delegate cannot satisfy.
+
+While GitHub reports `REVIEW_REQUIRED` or `CHANGES_REQUESTED`, `PR.Approvals` records sorted,
+deduplicated Metronome-eligible current-head approvers, rather than all raw GitHub approvals, with
+`PR.ReviewDecision`. The idempotent `pr_approvals_recorded` event records changes and dismissals;
+initially empty sets do not generate events. Non-actionable change requests do not prevent partial
+recording or suppress otherwise eligible human-review asks. Actionable requests still queue rework.
+
+Every poll also reconciles existing approved slices at an unchanged open head when GitHub reports
+known `REVIEW_REQUIRED`. `/v1/github/approval-withdrawn` appends events returning the slice to
+`in_review` with recorded green checks, otherwise `pr_open`, restoring Review without taking
+Execute. It clears approval provenance, closes the item's merge asks and auto-merge holds, returns
+the item to executing and gives its freed Release slot to the next waiting item in that workstream.
+Replay produces the same state. In sign-in mode, both `POST /v1/github/review-approvals` and
+`POST /v1/github/approval-withdrawn` require an operator or trusted in-process loop, including retries.
+Unknown or conflicting evidence waits for a later poll.
+Non-actionable `CHANGES_REQUESTED` on an already-approved slice keeps its phase under this policy.
+Same-head rework recovery with an unsatisfied decision records green checks and returns to review
+without restoring either kept human or delegate approval or taking Release; unknown evidence retries.
+
+Manual `metronome github approved --slice S --head SHA --by WHO --review-decision APPROVED`
+can report the decision explicitly. Omitting `--review-decision` preserves legacy direct reporting,
+but that approval can be withdrawn on the next poll. Explicit `--review-decision ''` reports a known
+empty decision. Supplied nonempty decisions other than `APPROVED` cannot approve a slice.
+
+The poller also requires a known GitHub review decision of `APPROVED` or an explicitly empty
+decision before recording approval or declaring merge readiness. A delegate approval does not
+substitute for GitHub's required reviews.
+
 Among the latest verdicts from eligible reviewers (the slice's named approvers, or all reviewers if
 none are named), there must be an approval on the current head and no Request changes verdict. A later
 Request changes verdict or dismissal of the last current-head approval closes the ask without withdrawing
@@ -646,7 +681,9 @@ closes or stops being ready. Metronome opens a new ask if the PR becomes ready a
 With a non-empty `required_ai_reviewers` list and a GitHub review activity source, the poller can raise a
 `review` ask without approving the slice or changing `in_review`. The PR must be open and not a draft, with
 green checks on the snapshot head under the [merge readiness](#merge-readiness) rules. It must be mergeable
-and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a `REVIEW_REQUIRED` decision. `UNSTABLE` is allowed only when a
+and `CLEAN`, `HAS_HOOKS`, or `BLOCKED` with a known `REVIEW_REQUIRED` or `CHANGES_REQUESTED` decision.
+A non-actionable change request permits the ask when all other readiness gates pass; an actionable
+request still takes precedence and queues rework. `UNSTABLE` is allowed only when a
 complete read shows at least one required check, all required checks green, and at least one optional check
 failing or pending. The all-checks fallback does not qualify for this exception. `BEHIND` is allowed for
 human review only when GitHub reports `MERGEABLE` and the workstream uses `on_behind: update` and
@@ -1380,6 +1417,7 @@ specific item before managing its plan:
 | `sign_off_release` | The outcome, summary and evidence for the specific open release sign-off ask. |
 | `merge_pr` | The PR, title, base, full recorded head SHA and allowed merge method. |
 | `change_owner` | The current and new owner, plus board-visible asks that move. Pending proposals on them close as stale. |
+| `fix_forward_release` | Fix forward from a failed release: adds a follow-up slice to the same item through the workstream's plan gate (reason required). Same authority as `finish_release`; a retried confirmation adds no second slice. |
 | `finish_release` | Direct by-hand completion for the shown release wait, including the last report if present. Any open release run closes as superseded. |
 | `assign_runner` | The item, its status, current runner and assigner, and the new runner. |
 | `unassign_runner` | The item, its status, and the runner assignment to clear. |
@@ -1578,6 +1616,35 @@ Even a template-only dispatcher update requires that backup: older binaries bump
 revision when replaying its dispatcher-set event and stop resuming recorded remote runs. Reverting
 the template does not remove the event; restore the pre-upgrade backup before starting the older
 binary, discarding subsequent writes.
+
+### Managing dispatchers from MCP
+
+The local stdio MCP server (`metronome mcp`) exposes the same stored dispatcher operations, so an
+assistant can help an owner set up the plan, execute and release dispatchers of a workstream.
+
+- `list_dispatchers` (`workstream`) and `dispatcher_status` (`workstream`, `name`) are read-only and
+  available on every session. They return the same JSON as `dispatcher list WS --json` and
+  `dispatcher status WS NAME --json`: stage, registered command, runner, params, concurrency, idle and
+  failure limits, lease interval, remote polling, PR options, link template, revision and `paused`;
+  and `paused`, `open_runs` and `drained`. Like every MCP reply, values that match a run token, a
+  GitHub credential or a credential in the session's environment are replaced with `[redacted]`.
+- `add_dispatcher`, `set_dispatcher`, `remove_dispatcher`, `pause_dispatcher` and `resume_dispatcher`
+  exist only under `metronome mcp --write`, without a runner or run token. Add and set take
+  `workstream`, `name`, `command`, `runner`, `stage`, `params`, `every`, `assigned`, `concurrency`,
+  `remote`, `poll`, `idle`, `max_idle`, `max_failures`, `open_pr`, `pr_base`, `draft` and
+  `link_template`, with the CLI's defaults and validation. Set changes only the fields given, and
+  `params: {}` clears the parameters (`--no-params`). `command` names a command the operator
+  registered for dispatch; a raw command line or argument list is refused. `every`, `poll`, `idle`
+  and `max_idle` must be positive whole-second Go durations, such as `30s` or `5m`.
+- Each write first shows the full resulting dispatcher (for set, also the changed fields; for remove,
+  pause and resume, the current definition, revision and paused state) and asks the person to
+  confirm through MCP form elicitation. The confirmation is pinned to the definition and paused
+  state it showed: if either changes before the person confirms, the write is refused with
+  `conflict` and must be confirmed again in a new tool call. Decline or cancel writes nothing. A
+  client without form elicitation is refused with a message naming the equivalent `metronome
+  dispatcher` command.
+- The tracker enforces the same authority as the CLI: only workstream owners and instance operators
+  can write, and run tokens can neither read nor write dispatchers.
 
 ### Remote task links
 
@@ -2309,3 +2376,56 @@ send-back and release sign-off require item ownership with an active role; a dis
 plan-specific authority. MCP `answer_ask` can answer another person's ordinary ask on that workstream, while
 `merge_pr` and `sign_off_release` keep their exact addressee checks before confirmation. See the
 [permission matrix and upgrade notes](authentication.md#permission-matrix) before updating automation.
+
+### Fixing forward from a failed release
+
+A failed release report raises a decide ask for the item owner. The ask offers four choices, picked with
+`metronome answer --choice CHOICE FLAG TEXT` (API: `choice` on `POST /v1/flags/{id}/resolve`):
+
+- `run-again`: the check runs again. A plain answer with no `--choice` means the same, exactly as before.
+- `fix-forward`: adds a follow-up slice to the same item (also `metronome --request-id ID release fix ITEM --reason TEXT`,
+  API `POST /v1/items/{id}/release-fix`).
+- `release-done`: finishes the release by hand, like `metronome release-done`.
+- `drop`: drops the item.
+
+In Slack, the Answer button on the failed-release ask opens a modal with a menu of the four choices (run-again is
+preselected) above the text field; the menu appears on this ask only, and the engine refuses a choice on any other
+ask. A Slack answer follows the same rules and the same request-ID replay as any Slack answer, and records the
+Slack decision audit. The board shows the commands rather than a button.
+
+The text is recorded as the ask's answer, prefixed with the choice for the last three, and appears in
+`history.attempts[].failure_resolution`. A failed report now keeps the runner's `evidence` in the attempt as well.
+
+Fix forward adds one slice to the item (`release_fix_forward` event). Its notes carry the failure reason, the
+runner's evidence and the owner's text, and it repeats the repo of the item's last merged slice. The new slice goes
+through the workstream's plan gate like any other new work, at the item's confirmed tier. When the gate approves
+automatically (`never`, or `human-from-tier:N` above the tier), the slice is added and queued at once and the event
+records the gate. Otherwise Metronome proposes the slice as an amend to the item and asks the item owner to approve
+it; nothing runs until the owner approves with `metronome plan approve ITEM --revision N`, the same approval
+any amend takes. Declining it with `plan send-back ITEM --revision N --reason TEXT` sends the amend to a plan
+run, which proposes a replacement for the owner to approve. Once approved, the slice goes through execute, review
+and merge. When it merges, the item holds a Release slot again; the release brief lists every merged PR including
+the new one, and earlier attempts stay in `history`.
+
+**Release slot rule: released.** Fix forward returns the item to Executing and frees its Release slot at once,
+handing it to the best-ranked item awaiting release. While the slice is in flight the item counts nothing against the
+Release limit. It takes a slot again when the new slice's PR is approved, like any item, and waits as
+awaiting-release if the limit is then full. Choosing release-done or drop also frees the slot.
+
+In sign-in mode, `release fix`, `answer --choice fix-forward|release-done|drop`, MCP
+`fix_forward_release` and the corresponding API and Slack decisions require the item owner with an active
+workstream role, a distinct recorded item approver, or an instance operator. An ask addressee without that
+authority may still answer normally or choose `run-again`; collaborator or workstream-owner status alone
+never grants the other choices. Slack also requires the matching delivered receipt and addressee. A pending
+amend's approver gains no release-decision authority. Run tokens are refused, and trusted local-loop context
+alone grants nothing. Auth-off keeps the existing item-owner, named-approver, ask-owner and operator rules.
+
+Current authority is checked before housekeeping and request-ID replay: a revoked item owner gets 403 with
+zero events even on a formerly successful retry. An authorized same-request-ID retry adds no second slice;
+a new request ID after the item has left the failed release is refused with a conflict. Fix forward is refused
+while the item has an amend in progress or another open ask (for example a dropped-PR merge flag), so resolve those first. It is also refused with a conflict while any slice of the item
+holds an auto-merge hold or a running attempt. A release runs only once every slice has merged or dropped, which ends
+any hold or attempt, so this refusal guards against state no current command produces; the new slice starts with no
+hold and the usual veto and hold rules apply to it. The event is
+forward-only: logs written before it replay unchanged, and old failed-release asks keep working with any answer.
+The board's next-step line for a failed release shows the `answer --choice` command and names the four choices; MCP offers `fix_forward_release`.

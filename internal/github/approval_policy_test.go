@@ -203,13 +203,14 @@ func TestReviewsParseAccountTypes(t *testing.T) {
 		if !slices.Contains(args, "query="+reviewsQuery) || !strings.Contains(reviewsQuery, "author{login __typename}") {
 			t.Fatal(args)
 		}
-		return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","reviews":{"totalCount":3,"pageInfo":{"hasNextPage":false},"nodes":[
+		return []byte(`{"data":{"repository":{"pullRequest":{"headRefOid":"abc","reviewDecision":null,"reviews":{"totalCount":3,"pageInfo":{"hasNextPage":false},"nodes":[
    {"id":"user","author":{"login":"pat","__typename":"User"},"state":"APPROVED","commit":{"oid":"abc"}},
    {"id":"bot","author":{"login":"team[bot]","__typename":"Bot"},"state":"APPROVED","commit":{"oid":"abc"}},
    {"id":"unknown","author":{"login":"example","__typename":"Unknown"},"state":"APPROVED","commit":{"oid":"abc"}}
   ]}}}}}`), nil
 	}}
-	reviews, gaps, err := gh.Reviews(t.Context(), "acme/app", 7, "abc")
+	list, gaps, err := gh.Reviews(t.Context(), "acme/app", 7, "abc")
+	reviews := list.Reviews
 	if err != nil || len(gaps) != 0 || len(reviews) != 3 || calls != 1 {
 		t.Fatal(reviews, gaps, err, calls)
 	}

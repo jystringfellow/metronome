@@ -671,3 +671,285 @@ func TestAskAnswerUserCapPreservesSubmissionAndReplay(t *testing.T) {
 		t.Fatal("submitted handle stopped counting toward user cap")
 	}
 }
+
+func TestAnswerModalOffersReleaseChoicesOnlyWhenAsked(t *testing.T) {
+	for _, choices := range []bool{false, true} {
+		var captured string
+		client := NewWithTransport("test", askTransport(func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			captured = string(body)
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+		}))
+		if err := client.openChoiceModal(t.Context(), "trigger", "opaque", "Release failed", choices); err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			View struct {
+				Blocks []struct {
+					BlockID string `json:"block_id"`
+					Element struct {
+						Type          string `json:"type"`
+						ActionID      string `json:"action_id"`
+						InitialOption struct {
+							Value string `json:"value"`
+						} `json:"initial_option"`
+						Options []struct {
+							Value string `json:"value"`
+						} `json:"options"`
+					} `json:"element"`
+				} `json:"blocks"`
+			} `json:"view"`
+		}
+		if err := json.Unmarshal([]byte(captured), &body); err != nil {
+			t.Fatal(err)
+		}
+		blocks := body.View.Blocks
+		if !choices {
+			if len(blocks) != 2 || blocks[1].BlockID != answerBlock {
+				t.Fatal("plain modal changed", captured)
+			}
+			continue
+		}
+		if len(blocks) != 3 || blocks[1].BlockID != choiceBlock || blocks[2].BlockID != answerBlock {
+			t.Fatal(captured)
+		}
+		menu := blocks[1].Element
+		var got []string
+		for _, option := range menu.Options {
+			got = append(got, option.Value)
+		}
+		if menu.Type != "static_select" || menu.ActionID != choiceInput || menu.InitialOption.Value != flow.ReleaseChoiceRunAgain || !reflect.DeepEqual(got, flow.ReleaseChoices) {
+			t.Fatal(menu)
+		}
+	}
+}
+
+func choiceSubmission(t *testing.T, handle, choice, answer string) interaction {
+	t.Helper()
+	click := answerSubmission(t, handle, answer)
+	data := fmt.Sprintf(`{"choice":{"release_choice":{"type":"static_select","selected_option":{"value":%q}}}}`, choice)
+	var extra struct {
+		Choice map[string]struct {
+			Type           string  `json:"type"`
+			Value          *string `json:"value"`
+			SelectedOption *struct {
+				Value string `json:"value"`
+			} `json:"selected_option"`
+		} `json:"choice"`
+	}
+	if err := json.Unmarshal([]byte(data), &extra); err != nil {
+		t.Fatal(err)
+	}
+	click.View.State.Values[choiceBlock] = extra.Choice
+	return click
+}
+
+func TestAnswerSubmissionChoiceShapeAndEngineGuard(t *testing.T) {
+	principal := flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"}
+	for _, c := range []struct {
+		name    string
+		choices bool
+		submit  func(t *testing.T, handle string) interaction
+		want    string
+	}{
+		{"menu shown, no choice sent", true, func(t *testing.T, h string) interaction { return answerSubmission(t, h, "x") }, refusedReply},
+		{"menu not shown, choice sent", false, func(t *testing.T, h string) interaction {
+			return choiceSubmission(t, h, flow.ReleaseChoiceRunAgain, "x")
+		}, refusedReply},
+		{"fix forward on an ask that is not a failed release", true, func(t *testing.T, h string) interaction {
+			return choiceSubmission(t, h, flow.ReleaseChoiceFixForward, "x")
+		}, refusedReply},
+		{"drop on an ask that is not a failed release", true, func(t *testing.T, h string) interaction { return choiceSubmission(t, h, flow.ReleaseChoiceDrop, "x") }, refusedReply},
+		{"unknown choice", true, func(t *testing.T, h string) interaction { return choiceSubmission(t, h, "nonsense", "x") }, refusedReply},
+		{"run again is a plain answer", true, func(t *testing.T, h string) interaction {
+			return choiceSubmission(t, h, flow.ReleaseChoiceRunAgain, "x")
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, ask := answerFixture(t)
+			recordAnswer(f, ask)
+			wire := newSocketWire(t, f)
+			handle, ok := wire.bot.allocateAnswerModal(answerModal{Span: ask.SlackAskSpan, Choices: c.choices, SlackDecision: principal})
+			if !ok {
+				t.Fatal("handle")
+			}
+			before := f.engine.LastSeq()
+			got := wire.bot.decide(t.Context(), f.engine, f.config, c.submit(t, handle))
+			if got != c.want {
+				t.Fatal(got)
+			}
+			if c.want == refusedReply && f.engine.LastSeq() != before {
+				t.Fatal("a refused submission wrote")
+			}
+			if c.want == "" && f.engine.LastSeq() == before {
+				t.Fatal("the answer was not recorded")
+			}
+		})
+	}
+}
+
+func failedReleaseFixture(t *testing.T) (*deliveryFixture, flow.SlackAsk, string) {
+	t.Helper()
+	f := newDeliveryFixture(t, "pat")
+	ctx := t.Context()
+	f.ok(f.engine.StartPlan(ctx, "test", "", "", "I1"))
+	f.ok(f.engine.ProposePlan(ctx, "test", "", "I1", []flow.SliceSpec{{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}}}, ""))
+	tier := 2
+	f.ok(f.engine.ApprovePlan(ctx, "pat", "", "I1", &tier))
+	claim, ok := flow.ClaimFrom(f.ok(f.engine.Claim(ctx, "laptop", "", "laptop", "", "")))
+	if !ok {
+		t.Fatal("no slice claimed")
+	}
+	slice := claim.SliceID
+	f.ok(f.engine.Submit(ctx, "runner", "", claim.RunID, "metronome/"+slice))
+	f.ok(f.engine.PROpened(ctx, "github", "", slice, "acme/app", 10, "sha"))
+	f.ok(f.engine.ChecksCompleted(ctx, "github", "", slice, "sha", true))
+	f.ok(f.engine.ReadyForReview(ctx, "github", "", slice))
+	f.ok(f.engine.PRApproved(ctx, "github", "", slice, "sha", "rev"))
+	f.ok(f.engine.PRMerged(ctx, "github", "", slice, ""))
+	for _, other := range f.engine.SlackAsks() {
+		f.ok(f.engine.ResolveFlag(ctx, "pat", "", other.FlagID, "answered on the board"))
+	}
+	release, ok := flow.ReleaseClaimFrom(f.ok(f.engine.ClaimRelease(ctx, "runner", "", flow.ReleaseClaimRequest{Runner: "release-runner"})))
+	if !ok {
+		t.Fatal("no release run")
+	}
+	f.ok(f.engine.ReportRelease(ctx, "runner", "", release.RunID, flow.ReleaseReport{Outcome: "failed", Reason: "Health check failed"}))
+	var failure string
+	f.engine.View(func(s *flow.State) { failure = s.Items["I1"].ReleaseFailure })
+	for _, ask := range f.engine.SlackAsks() {
+		if ask.Action == "answer" && ask.FlagID == failure {
+			return f, ask, slice
+		}
+	}
+	t.Fatal("the failed-release ask is not offered in Slack")
+	return nil, flow.SlackAsk{}, ""
+}
+
+func TestSlackFailedReleaseAskOffersAndAppliesChoices(t *testing.T) {
+	for _, choice := range flow.ReleaseChoices {
+		t.Run(choice, func(t *testing.T) {
+			f, ask, _ := failedReleaseFixture(t)
+			recordAnswer(f, ask)
+			wire := newSocketWire(t, f)
+			if got := wire.bot.decide(t.Context(), f.engine, f.config, answerClick(t, ask)); got != "" {
+				t.Fatal(got)
+			}
+			body := receive(t, wire.ctx, wire.views)
+			if !strings.Contains(string(body["view"]), choiceInput) || !strings.Contains(string(body["view"]), flow.ReleaseChoiceFixForward) {
+				t.Fatal("the modal has no choice menu", string(body["view"]))
+			}
+			submit := choiceSubmission(t, openedHandle(t, body), choice, "the reason")
+			if got := wire.bot.decide(t.Context(), f.engine, f.config, submit); got != "" {
+				t.Fatal(got)
+			}
+			var item flow.Item
+			var history flow.ReleaseHistory
+			f.engine.View(func(s *flow.State) {
+				item = *s.Items["I1"]
+				history, _ = s.ReleaseHistoryOf("I1")
+			})
+			resolution := history.Attempts[0].FailureResolution
+			if resolution == nil {
+				t.Fatal("the answer is missing from the release history", history)
+			}
+			switch choice {
+			case flow.ReleaseChoiceRunAgain:
+				if item.Status != flow.ItemReleasing || len(item.Slices) != 1 || resolution.Answer != "the reason" {
+					t.Fatal(item, resolution)
+				}
+			case flow.ReleaseChoiceFixForward:
+				if item.Status != flow.ItemExecuting || len(item.Slices) != 1 || !item.AmendPending() || resolution.Answer != "fix-forward: the reason" {
+					t.Fatal(item, resolution)
+				}
+			case flow.ReleaseChoiceReleaseDone:
+				if item.Status != flow.ItemDone || resolution.Answer != "release-done: the reason" {
+					t.Fatal(item, resolution)
+				}
+			case flow.ReleaseChoiceDrop:
+				if item.Status != flow.ItemDropped || resolution.Answer != "drop: the reason" {
+					t.Fatal(item, resolution)
+				}
+			}
+		})
+	}
+}
+
+func TestSlackFailedReleaseChoicePermissions(t *testing.T) {
+	for _, choice := range []string{flow.ReleaseChoiceFixForward, flow.ReleaseChoiceReleaseDone, flow.ReleaseChoiceDrop} {
+		t.Run(choice, func(t *testing.T) {
+			f, ask, _ := failedReleaseFixture(t)
+			recordAnswer(f, ask)
+			cfg := flow.DefaultConfig()
+			cfg.SignIn = true
+			cfg.Operators = []string{"operator"}
+			eng, err := flow.NewEngine(t.Context(), cfg, f.storage, func() time.Time { return f.now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.engine = eng
+			f.ok(eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+			f.ok(eng.CreateWorkstream(t.Context(), "other-owner", "", "other", flow.PartialLimits{}))
+			f.ok(eng.AddCollaborator(t.Context(), "other-owner", "", "other", "lee"))
+			f.ok(eng.SyncBacklog(t.Context(), "other-owner", "", "other", []flow.BacklogItem{{Ref: "ACME-2", Title: "Other", Owner: "other-owner"}}))
+			claim := f.ok(eng.ClaimPlan(t.Context(), "lee", "", "planner", "other", "I2"))
+			grant, err := eng.RunGrant(claim.RunToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.now = f.now.Add(2 * cfg.Lease)
+			principal := flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"}
+			snapshot := func() string {
+				var data []byte
+				eng.View(func(st *flow.State) { data, _ = json.Marshal(st) })
+				return string(data)
+			}
+			before, state := eng.LastSeq(), snapshot()
+			for _, actor := range []string{"pat", "visitor", "sam", "lee"} {
+				for _, c := range []context.Context{t.Context(), flow.WithLocalLoop(t.Context()), flow.WithRunGrant(t.Context(), grant)} {
+					r, err := eng.AnswerSlackAskChoice(c, actor, ask.FlagID, ask.OwnedSeq, choice, "Patch the failure", principal)
+					if flow.CodeOf(err) != flow.CodeForbidden || len(r.Events) != 0 || eng.LastSeq() != before || snapshot() != state {
+						t.Fatal("unauthorized choice changed state", actor, r, err)
+					}
+				}
+			}
+			f.ok(eng.AddCollaborator(t.Context(), "operator", "", "default", "pat"))
+			f.ok(eng.AnswerSlackAskChoice(t.Context(), "pat", ask.FlagID, ask.OwnedSeq, choice, "Patch the failure", principal))
+			if !f.ok(eng.AnswerSlackAskChoice(t.Context(), "pat", ask.FlagID, ask.OwnedSeq, choice, "Patch the failure", principal)).Duplicate {
+				t.Fatal("authorized retry did not replay")
+			}
+			f.ok(eng.RemoveCollaborator(t.Context(), "operator", "", "default", "pat"))
+			before, state = eng.LastSeq(), snapshot()
+			r, err := eng.AnswerSlackAskChoice(t.Context(), "pat", ask.FlagID, ask.OwnedSeq, choice, "Patch the failure", principal)
+			if flow.CodeOf(err) != flow.CodeForbidden || len(r.Events) != 0 || eng.LastSeq() != before || snapshot() != state {
+				t.Fatal("revoked retry changed state", r, err)
+			}
+		})
+	}
+}
+
+func TestSlackUnroledFailedReleaseOwnerCanRunAgain(t *testing.T) {
+	for _, choice := range []string{"", flow.ReleaseChoiceRunAgain} {
+		t.Run(choice, func(t *testing.T) {
+			f, ask, _ := failedReleaseFixture(t)
+			recordAnswer(f, ask)
+			cfg := flow.DefaultConfig()
+			cfg.SignIn = true
+			cfg.Operators = []string{"operator"}
+			eng, err := flow.NewEngine(t.Context(), cfg, f.storage, func() time.Time { return f.now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.ok(eng.AnswerSlackAskChoice(t.Context(), "pat", ask.FlagID, ask.OwnedSeq, choice, "Try again", flow.SlackDecision{Team: "T123", User: "U123", Channel: "D123", TS: "123.0001"}))
+			eng.View(func(st *flow.State) {
+				it := st.Items["I1"]
+				if it.Status != flow.ItemReleasing || it.ReleaseFailure != "" || !it.HoldsRelease {
+					t.Fatal(it)
+				}
+			})
+		})
+	}
+}

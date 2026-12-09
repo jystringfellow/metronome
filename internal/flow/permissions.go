@@ -35,6 +35,16 @@ func canActAsItemOwner(st *State, cfg Config, it *Item, actor string) bool {
 func recordedDistinctApprover(it *Item, actor string) bool {
 	return it != nil && actor != "" && actor != it.Owner && it.Approver == actor
 }
+func canChooseReleaseFailure(st *State, cfg Config, it *Item, actor string) bool {
+	if it == nil {
+		return false
+	}
+	if cfg.isOperator(actor) || canActAsItemOwner(st, cfg, it, actor) || recordedDistinctApprover(it, actor) {
+		return true
+	}
+	f := st.Flags[it.ReleaseFailure]
+	return f != nil && actor != "" && actor == f.Owner && (!cfg.SignIn || canActAsItemOwner(st, cfg, it, actor))
+}
 func distinctApprover(it *Item, actor string) bool {
 	approver := it.Approver
 	if it.AmendPending() {
@@ -146,7 +156,7 @@ func (e *Engine) requirePermission(ctx context.Context, kind string, subject Sub
 				return nil
 			}
 			return fail(CodeForbidden, "run callbacks require a contributor claimant or workstream owner/operator")
-		case "approve", "send-back", "item-owner", "release-done", "set-owner":
+		case "approve", "send-back", "item-owner", "release-done", "release-choice", "set-owner":
 			allowed := canActAsItemOwner(st, e.cfg, it, actor)
 			if kind == "approve" {
 				allowed = canApprovePlan(st, e.cfg, it, actor)
@@ -157,11 +167,17 @@ func (e *Engine) requirePermission(ctx context.Context, kind string, subject Sub
 			if kind == "release-done" {
 				allowed = allowed || recordedDistinctApprover(it, actor) || e.cfg.isOperator(actor)
 			}
+			if kind == "release-choice" {
+				allowed = canChooseReleaseFailure(st, e.cfg, it, actor)
+			}
 			if kind == "set-owner" {
 				allowed = allowed || e.cfg.isOperator(actor) || (it != nil && !canContribute(st, e.cfg, ws, it.Owner) && e.canManage(ws, actor))
 			}
 			if allowed {
 				return nil
+			}
+			if kind == "release-choice" {
+				return fail(CodeForbidden, "failed-release choices require an item owner with an active workstream role, a distinct recorded approver or an instance operator")
 			}
 			return fail(CodeForbidden, "requires an item owner with an active workstream role or a distinct named plan approver")
 		case "answer":

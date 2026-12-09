@@ -807,3 +807,232 @@ func TestGitHubWritePermissionPreservesRunnerNotes(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewReportingPermissionBeforeHousekeepingAndReplay(t *testing.T) {
+	for _, command := range []string{"review-approvals", "approval-withdrawn"} {
+		for _, local := range []bool{false, true} {
+			t.Run(command+map[bool]string{false: "/operator", true: "/local"}[local], func(t *testing.T) {
+				h := newHarness(t, nil)
+				h.workstream("team", flow.PartialLimits{})
+				h.workstream("other", flow.PartialLimits{})
+				h.backlogIn("team", "ACME-1", "ACME-2")
+				h.approvedItem("I1", 1)
+				h.claim("runner")
+				h.toReview("I1.1")
+				if command == "approval-withdrawn" {
+					h.ok(h.eng.PRApproved(ctx(), "github", "", "I1.1", "sha-I1.1", "rev"))
+				}
+				h.ok(h.eng.AddCollaborator(ctx(), "pat", "", "team", "sam"))
+				h.ok(h.eng.AddCollaborator(ctx(), "pat", "", "other", "lee"))
+				claim := h.ok(h.eng.ClaimPlan(ctx(), "sam", "", "planner", "team", "I2"))
+				grant, err := h.eng.RunGrant(claim.RunToken)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sl := h.slice("I1.1")
+				write := func(c context.Context, actor, key, decision string) (flow.Result, error) {
+					if command == "review-approvals" {
+						return h.eng.PRApprovalsRecorded(c, actor, key, flow.PRApprovals{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number, HeadSHA: sl.PR.HeadSHA, Approvals: []string{" Rev ", "rev"}, ReviewDecision: decision})
+					}
+					return h.eng.PRApprovalWithdrawn(c, actor, key, sl.ID, sl.PR.Repo, sl.PR.Number, sl.PR.HeadSHA, sl.Version, &decision)
+				}
+				h.cfg.SignIn = true
+				h.eng = h.reload()
+				h.clock.advance(2 * h.cfg.Lease)
+				before, snapshot := h.eng.LastSeq(), permissionSnapshot(t, h.eng)
+				for _, actor := range []string{"visitor", "sam", "lee", "pat"} {
+					r, err := write(ctx(), actor, "write", "REVIEW_REQUIRED")
+					h.wantForbiddenWrite(before, r, err)
+					if !strings.Contains(err.Error(), "operator") {
+						t.Fatal(err)
+					}
+				}
+				r, err := write(flow.WithRunGrant(flow.WithLocalLoop(ctx()), grant), "operator", "write", "REVIEW_REQUIRED")
+				h.wantForbiddenWrite(before, r, err)
+				if snapshot != permissionSnapshot(t, h.eng) {
+					t.Fatal("denial changed state or expired a lease")
+				}
+				c, actor := ctx(), "operator"
+				if local {
+					c, actor = flow.WithLocalLoop(c), "service"
+				}
+				_, err = write(c, actor, "invalid", "APPROVED")
+				wantCode(t, err, flow.CodeInvalid)
+				r = h.ok(write(c, actor, "write", "REVIEW_REQUIRED"))
+				if len(r.Events) == 0 {
+					t.Fatal("authorized reporting wrote no events")
+				}
+				if r = h.ok(write(c, actor, "write", "REVIEW_REQUIRED")); !r.Duplicate {
+					t.Fatal("authorized retry did not replay")
+				}
+				original := h.eng
+				h.cfg.Operators = nil
+				h.eng = h.reload()
+				identicalPermissionReplay(t, original, h.eng)
+				before, snapshot = h.eng.LastSeq(), permissionSnapshot(t, h.eng)
+				r, err = write(ctx(), actor, "write", "REVIEW_REQUIRED")
+				h.wantForbiddenWrite(before, r, err)
+				if snapshot != permissionSnapshot(t, h.eng) {
+					t.Fatal("revoked replay changed state")
+				}
+				h.eng.View(func(st *flow.State) {
+					got := st.Slices[sl.ID]
+					if got.Status != flow.SliceInReview {
+						t.Fatal(got)
+					}
+					if command == "review-approvals" && !reflect.DeepEqual(got.PR.Approvals, []string{"rev"}) {
+						t.Fatal(got.PR)
+					}
+					if command == "approval-withdrawn" && (got.PR.ApprovedSHA != "" || st.Items[sl.ItemID].HoldsRelease) {
+						t.Fatal("withdrawal retained approval or Release slot")
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestReviewApprovalPermissionsBeforeVerifier(t *testing.T) {
+	for _, command := range []string{"approve", "rework-fixed"} {
+		for _, decision := range []*string{nil, new("APPROVED"), new("REVIEW_REQUIRED")} {
+			name := "omitted"
+			if decision != nil {
+				name = *decision
+			}
+			t.Run(command+"/"+name, func(t *testing.T) {
+				h, id := autoHoldHarness(t)
+				event := ""
+				if command == "approve" {
+					h.ok(h.eng.VetoAutoMerge(ctx(), "pat", "", id, "Revise"))
+				} else {
+					event = queueApprovalRework(h, id, "rework")
+				}
+				h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "sam"))
+				calls := 0
+				h.cfg.SignIn = true
+				h.cfg.ApprovalVerifier = approvalVerifierFunc(func(c context.Context, scope flow.ApprovalScope) (flow.ApprovalEvidence, error) {
+					calls++
+					return verifiedApproval(c, scope)
+				})
+				h.eng = h.reload()
+				pr := h.slice(id).PR
+				before, snapshot := h.eng.LastSeq(), permissionSnapshot(t, h.eng)
+				for _, actor := range []string{"visitor", "sam"} {
+					var r flow.Result
+					var err error
+					if command == "approve" {
+						r, err = h.eng.PRApprovedWith(ctx(), actor, "", id, pr.HeadSHA, "rev", "User", true, decision)
+					} else {
+						r, err = h.eng.ReworkFixedWith(ctx(), actor, "", id, pr.Repo, pr.Number, pr.HeadSHA, "", event, decision)
+					}
+					h.wantForbiddenWrite(before, r, err)
+				}
+				if calls != 0 || snapshot != permissionSnapshot(t, h.eng) {
+					t.Fatal("unauthorized request verified approval or changed state", calls)
+				}
+			})
+		}
+	}
+}
+
+func failedReleasePermissionHarness(t *testing.T) (*harness, string, flow.RunGrant) {
+	t.Helper()
+	h := newHarness(t, nil)
+	h.backlog(1)
+	h.ok(h.eng.StartPlan(ctx(), "planner", "", "", "I1"))
+	h.ok(h.eng.ProposePlan(ctx(), "planner", "", "I1", []flow.SliceSpec{{Title: "Example", Repo: "acme/app", Approvers: []string{"rev"}}}, "approver"))
+	h.ok(h.eng.ApprovePlan(ctx(), "pat", "", "I1", new(2)))
+	merged := h.claimAndApprove()
+	h.ok(h.eng.PRMerged(ctx(), "github", "", merged, "rev"))
+	run := h.claimRelease("runner", "I1")
+	h.ok(h.eng.ReportRelease(ctx(), "runner", "", run.RunID, releaseFailed))
+	flag := h.item("I1").ReleaseFailure
+	h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "pat"))
+	h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "sam"))
+	h.ok(h.eng.SeedOwners(ctx(), "operator", map[string][]string{"default": {"manager"}}))
+	h.workstream("other", flow.PartialLimits{})
+	h.ok(h.eng.AddCollaborator(ctx(), "pat", "", "other", "lee"))
+	h.backlogIn("other", "ACME-2")
+	claim := h.ok(h.eng.ClaimPlan(ctx(), "lee", "", "planner", "other", "I2"))
+	grant, err := h.eng.RunGrant(claim.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.SignIn = true
+	h.eng = h.reload()
+	return h, flag, grant
+}
+
+func TestFailedReleaseChoicePermissions(t *testing.T) {
+	for _, command := range []string{"release-fix", flow.ReleaseChoiceFixForward, flow.ReleaseChoiceReleaseDone, flow.ReleaseChoiceDrop} {
+		t.Run(command, func(t *testing.T) {
+			h, flag, grant := failedReleasePermissionHarness(t)
+			write := func(c context.Context, actor, key string) (flow.Result, error) {
+				if command == "release-fix" {
+					return h.eng.FixForward(c, actor, key, "I1", "Patch the failure")
+				}
+				return h.eng.ResolveReleaseFailure(c, actor, key, flag, command, "Patch the failure")
+			}
+			h.ok(h.eng.RemoveCollaborator(ctx(), "operator", "", "default", "pat"))
+			h.clock.advance(2 * h.cfg.Lease)
+			before, snapshot := h.eng.LastSeq(), permissionSnapshot(t, h.eng)
+			for _, actor := range []string{"visitor", "sam", "lee", "manager", "pat"} {
+				for _, c := range []context.Context{ctx(), flow.WithLocalLoop(ctx())} {
+					r, err := write(c, actor, "choose")
+					h.wantForbiddenWrite(before, r, err)
+					if !strings.Contains(err.Error(), "role") {
+						t.Fatal("refusal omitted required authority", err)
+					}
+				}
+			}
+			r, err := write(flow.WithRunGrant(ctx(), grant), "operator", "choose")
+			h.wantForbiddenWrite(before, r, err)
+			for _, id := range []string{flag, "missing"} {
+				r, err = h.eng.ResolveReleaseFailure(flow.WithRunGrant(ctx(), grant), "operator", "", id, command, "Patch")
+				h.wantForbiddenWrite(before, r, err)
+			}
+			if snapshot != permissionSnapshot(t, h.eng) || h.eng.Seen("choose") {
+				t.Fatal("refusal changed state, expired a lease or consumed a request ID")
+			}
+			h.ok(h.eng.AddCollaborator(ctx(), "operator", "", "default", "pat"))
+			h.ok(write(ctx(), "pat", "choose"))
+			if !h.ok(write(ctx(), "pat", "choose")).Duplicate {
+				t.Fatal("authorized retry did not replay")
+			}
+			h.ok(h.eng.RemoveCollaborator(ctx(), "operator", "", "default", "pat"))
+			before, snapshot = h.eng.LastSeq(), permissionSnapshot(t, h.eng)
+			r, err = write(ctx(), "pat", "choose")
+			h.wantForbiddenWrite(before, r, err)
+			if snapshot != permissionSnapshot(t, h.eng) {
+				t.Fatal("revoked retry changed state")
+			}
+			identicalPermissionReplay(t, h.eng, h.reload())
+		})
+		for _, actor := range []string{"pat", "approver", "operator"} {
+			t.Run(command+"/allowed/"+actor, func(t *testing.T) {
+				h, flag, _ := failedReleasePermissionHarness(t)
+				var r flow.Result
+				var err error
+				if command == "release-fix" {
+					r, err = h.eng.FixForward(ctx(), actor, "choose", "I1", "Patch the failure")
+				} else {
+					r, err = h.eng.ResolveReleaseFailure(ctx(), actor, "choose", flag, command, "Patch the failure")
+				}
+				h.ok(r, err)
+				if len(r.Events) == 0 {
+					t.Fatal("authorized choice wrote no events")
+				}
+				identicalPermissionReplay(t, h.eng, h.reload())
+			})
+		}
+	}
+}
+
+func TestUnroledFailedReleaseOwnerCanRunAgain(t *testing.T) {
+	h, flag, _ := failedReleasePermissionHarness(t)
+	h.ok(h.eng.RemoveCollaborator(ctx(), "operator", "", "default", "pat"))
+	h.ok(h.eng.ResolveReleaseFailure(ctx(), "pat", "", flag, flow.ReleaseChoiceRunAgain, "Try again"))
+	if it := h.item("I1"); it.Status != flow.ItemReleasing || it.ReleaseFailure != "" || !it.HoldsRelease {
+		t.Fatal(it)
+	}
+}

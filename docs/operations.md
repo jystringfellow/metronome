@@ -972,9 +972,14 @@ old-binary compatibility.
 Before upgrading, audit automation against the [permission matrix](authentication.md#permission-matrix).
 File `workstreams[].members` and runtime-added RuntimeMembers no longer grant driver eligibility; migrate
 eligible people to collaborators. Remote standalone GitHub pollers need an operator, and owner-only `tick`
-callers need operator authority. Supervised in-process loops retain their explicit service exceptions.
+callers need operator authority. GitHub review-approvals and approval-withdrawn reports also require an
+operator or trusted in-process loop. Supervised in-process loops retain their explicit service exceptions.
 Ordinary flag answers and hand-proposed plan approval now require the documented addressed/role authority.
 Recover items with unroled intake owners through a workstream owner/operator assigning an eligible owner.
+Failed-release `release fix`, `answer --choice fix-forward|release-done|drop`, MCP `fix_forward_release`
+and Slack choices require an active item owner, distinct recorded item approver or operator. An unroled
+ask addressee can still answer normally or choose `run-again`. Audit these callers before upgrading;
+local-loop context grants no extra authority, and revoked-authority retries return 403 without events.
 
 Service identity and runtime `run_as` collisions suspend collaborators without deleting records. This is
 recomputed immediately and on restart. An unseeded configured collaborator colliding with a persisted runtime

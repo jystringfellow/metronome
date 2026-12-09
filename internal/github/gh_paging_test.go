@@ -142,7 +142,7 @@ func (pages *reviewPages) run(_ context.Context, args ...string) ([]byte, error)
 		if pages.snapshotHead != "" {
 			head = pages.snapshotHead
 		}
-		pr := pageObject{"number": 7, "headRefOid": head, "state": pages.state, "mergeable": pages.mergeable, "mergeStateStatus": pages.mergeState,
+		pr := pageObject{"reviewDecision": "", "number": 7, "headRefOid": head, "state": pages.state, "mergeable": pages.mergeable, "mergeStateStatus": pages.mergeState,
 			"title": "Example", "author": pageObject{"login": "pat"}, "headRefName": "metronome/I1.1", "headRepository": pageObject{"name": "app"}, "headRepositoryOwner": pageObject{"login": "acme"},
 			"statusCheckRollup": []pageObject{{"__typename": "StatusContext", "state": "SUCCESS"}}, "mergedBy": pageObject{"login": "pat"}, "mergeCommit": pageObject{"oid": strings.Repeat("a", 40)}}
 		if slices.Contains(strings.Split(args[len(args)-1], ","), "reviews") {
@@ -170,7 +170,7 @@ func (pages *reviewPages) run(_ context.Context, args ...string) ([]byte, error)
 		fields[key] = value
 	}
 	query := fields["query"]
-	pr := pageObject{"headRefOid": pages.head, "author": pageObject{"login": "pat", "__typename": "User"}}
+	pr := pageObject{"reviewDecision": "", "headRefOid": pages.head, "author": pageObject{"login": "pat", "__typename": "User"}}
 	data := pageObject{"viewer": pageObject{"login": "viewer"}, "repository": pageObject{"visibility": "PRIVATE", "pullRequest": pr}}
 	var kind string
 	switch {
@@ -479,7 +479,7 @@ func (source branchSnapshot) PRForBranch(ctx context.Context, repo, branch strin
 	return source.gh.PRForBranch(ctx, repo, branch)
 }
 
-func (source branchSnapshot) Reviews(ctx context.Context, repo string, number int, head string) ([]github.Review, []github.Gap, error) {
+func (source branchSnapshot) Reviews(ctx context.Context, repo string, number int, head string) (github.ReviewList, []github.Gap, error) {
 	return source.gh.Reviews(ctx, repo, number, head)
 }
 
@@ -530,7 +530,7 @@ func TestPollOnePageCost(t *testing.T) {
 	const viewFields = fields + ",baseRefOid,baseRefName,title,body,author,headRefName,headRepository,headRepositoryOwner,isCrossRepository,labels"
 	const comment = `id url body createdAt author { login __typename }`
 	const page = `totalCount pageInfo { hasNextPage hasPreviousPage }`
-	const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){headRefOid reviewThreads(first:100){` + page + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + page + ` nodes{` + comment + `}}}} comments(last:100){` + page + ` nodes{` + comment + `}} reviews(last:100){` + page + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}} author{login __typename}}}}`
+	const query = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){visibility pullRequest(number:$number){reviewDecision headRefOid reviewThreads(first:100){` + page + ` nodes{id path line originalLine isResolved isOutdated comments(first:100){` + page + ` nodes{` + comment + `}}}} comments(last:100){` + page + ` nodes{` + comment + `}} reviews(last:100){` + page + ` nodes{id url body submittedAt state commit{oid} author{login __typename}}} author{login __typename}}}}`
 	for _, adopted := range []bool{false, true} {
 		for _, approved := range []bool{false, true} {
 			t.Run(fmt.Sprintf("adopted=%t approved=%t", adopted, approved), func(t *testing.T) {
@@ -1243,6 +1243,71 @@ func TestPollReportsCoverageFromRepliesAndHumanReviewWithdrawal(t *testing.T) {
 			coverage := result.Coverage[0]
 			if coverage.SliceID != sl.ID || coverage.Repo != snap.Repo || coverage.Number != snap.Number || coverage.HeadSHA != snap.HeadSHA || !slices.Equal(coverage.Gaps, wantGaps) {
 				t.Fatal(coverage)
+			}
+		})
+	}
+}
+
+func TestPagedReviewDecisionCoverage(t *testing.T) {
+	for _, mode := range []string{"omitted first", "omitted root", "drift root", "omitted nested", "drift nested", "null", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			pages := newReviewPages(t)
+			pages.editPage = func(kind string, pr pageObject) error {
+				if (mode == "omitted first" && kind == "first") || (mode == "omitted root" && kind == "root") || (mode == "omitted nested" && kind == "thread") {
+					delete(pr, "reviewDecision")
+				}
+				if (mode == "drift root" && kind == "root") || (mode == "drift nested" && kind == "thread") {
+					pr["reviewDecision"] = "REVIEW_REQUIRED"
+				}
+				if mode == "null" {
+					pr["reviewDecision"] = nil
+				}
+				return nil
+			}
+			activity, err := (github.GH{Run: pages.run}).Activity(context.Background(), "acme/app", 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantIncomplete := mode != "null" && mode != "empty"
+			if activity.Truncated != wantIncomplete || activity.ReviewDecisionUnknown != wantIncomplete || (wantIncomplete && len(activity.Gaps) == 0) {
+				t.Fatalf("mode %s: %+v", mode, activity)
+			}
+		})
+	}
+}
+
+func TestReviewListerDecisionCoverage(t *testing.T) {
+	for _, mode := range []string{"omitted first", "omitted later", "drift", "null", "empty"} {
+		t.Run(mode, func(t *testing.T) {
+			pages := newReviewPages(t)
+			pages.editPage = func(kind string, pr pageObject) error {
+				if kind != "snapshot" {
+					return nil
+				}
+				if mode == "omitted first" || (mode == "omitted later" && pages.reviewCalls > 1) {
+					delete(pr, "reviewDecision")
+				}
+				if mode == "drift" && pages.reviewCalls > 1 {
+					pr["reviewDecision"] = "REVIEW_REQUIRED"
+				}
+				if mode == "null" {
+					pr["reviewDecision"] = nil
+				}
+				return nil
+			}
+			list, gaps, err := (github.GH{Run: pages.run}).Reviews(context.Background(), "acme/app", 7, pages.head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantIncomplete := mode != "null" && mode != "empty"
+			if (len(gaps) > 0) != wantIncomplete || list.ReviewDecisionUnknown != wantIncomplete {
+				t.Fatal(list, gaps)
+			}
+			if mode == "omitted first" && pages.reviewCalls != 1 {
+				t.Fatal("kept paging after missing decision")
+			}
+			if !wantIncomplete && len(list.Reviews) != pages.reviews {
+				t.Fatal("lost reviews")
 			}
 		})
 	}
