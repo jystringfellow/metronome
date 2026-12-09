@@ -1202,10 +1202,12 @@ The default is five minutes. The global `--request-id` applies only to the claim
 
 The wrapper claims as `next` does, prints the text brief to stderr and starts the command. The command keeps
 stdin, stdout and stderr. With a run token, output is streamed through a redaction filter. Metronome's
-own messages go to stderr. The command inherits the environment with these overrides. For a dispatcher
-hosted by `serve`, that environment contains none of the captured DB URL, HTTP or Notion bearer values,
+own messages go to stderr. The command inherits the environment with these overrides, except that
+`METRONOME_GITHUB_TOKEN` and names starting with `METRONOME_GITHUB_TOKEN_` are stripped.
+For a dispatcher hosted by `serve`, that environment contains none of the captured DB URL, HTTP or Notion bearer values,
 or GitHub App settings. Ambient `GH_TOKEN`, `GITHUB_TOKEN` and their enterprise variants still reach
-runners; minted App tokens do not. This is an inheritance rule, not same-UID sandboxing. See
+runners unless the dispatcher declares [github_token](#dispatch-github-tokens), which replaces ambient
+tokens with a fresh scoped App token. This is an inheritance rule, not same-UID sandboxing. See
 [startup secret handling](operations.md#startup-secret-handling) for the guarantee and its limits.
 
 | Variable | Value |
@@ -1943,7 +1945,8 @@ with the lease or when the run closes.
 After service restart, matching dispatchers adopt recorded, open runs with a live lease before
 claiming more work. The stage, actor, workstream, dispatcher name and origin (file or stored) must match,
 as must the revision for a stored dispatcher. The service renews the lease and polls the same task
-without another claim, submit or token issuance. The resumed status command cannot raise a run-scoped ask
+without another claim, submit or Metronome run-token issuance. Opted-in dispatchers mint a fresh scoped
+GitHub token for each resumed status poll. The resumed status command cannot raise a run-scoped ask
 itself: it receives no `METRONOME_RUN_TOKEN`. An ask from the remote agent with its original token still flags
 the original run and stops polling. Unmatched runs are left for normal lease expiry; if the task was recorded,
 the close note names it.
@@ -2252,6 +2255,59 @@ unrelated or release-failure ask does not replace the line; failure details rema
 The board's Release card shows this line, and the drawer lists `release-done` as the next step while
 a release run is open, even if an unrelated ask is also open.
 
+### Fixing forward from a failed release
+
+A failed release report raises a decide ask for the item owner. The ask offers four choices, picked with
+`metronome answer --choice CHOICE FLAG TEXT` (API: `choice` on `POST /v1/flags/{id}/resolve`):
+
+- `run-again`: the check runs again. A plain answer with no `--choice` means the same, exactly as before.
+- `fix-forward`: adds a follow-up slice to the same item (also `metronome --request-id ID release fix ITEM --reason TEXT`,
+  API `POST /v1/items/{id}/release-fix`).
+- `release-done`: finishes the release by hand, like `metronome release-done`.
+- `drop`: drops the item.
+
+In Slack, the Answer button on the failed-release ask opens a modal with a menu of the four choices (run-again is
+preselected) above the text field; the menu appears on this ask only, and the engine refuses a choice on any other
+ask. A Slack answer follows the same rules and the same request-ID replay as any Slack answer, and records the
+Slack decision audit. The board shows the commands rather than a button.
+
+The text is recorded as the ask's answer, prefixed with the choice for the last three, and appears in
+`history.attempts[].failure_resolution`. A failed report now keeps the runner's `evidence` in the attempt as well.
+
+Fix forward adds one slice to the item (`release_fix_forward` event). Its notes carry the failure reason, the
+runner's evidence and the owner's text, and it repeats the repo of the item's last merged slice. The new slice goes
+through the workstream's plan gate like any other new work, at the item's confirmed tier. When the gate approves
+automatically (`never`, or `human-from-tier:N` above the tier), the slice is added and queued at once and the event
+records the gate. Otherwise Metronome proposes the slice as an amend to the item and asks the item owner to approve
+it; nothing runs until the owner approves with `metronome plan approve ITEM --revision N`, the same approval
+any amend takes. Declining it with `plan send-back ITEM --revision N --reason TEXT` sends the amend to a plan
+run, which proposes a replacement for the owner to approve. Once approved, the slice goes through execute, review
+and merge. When it merges, the item holds a Release slot again; the release brief lists every merged PR including
+the new one, and earlier attempts stay in `history`.
+
+**Release slot rule: released.** Fix forward returns the item to Executing and frees its Release slot at once,
+handing it to the best-ranked item awaiting release. While the slice is in flight the item counts nothing against the
+Release limit. It takes a slot again when the new slice's PR is approved, like any item, and waits as
+awaiting-release if the limit is then full. Choosing release-done or drop also frees the slot.
+
+In sign-in mode, `release fix`, `answer --choice fix-forward|release-done|drop`, MCP
+`fix_forward_release` and the corresponding API and Slack decisions require the item owner with an active
+workstream role, a distinct recorded item approver, or an instance operator. An ask addressee without that
+authority may still answer normally or choose `run-again`; collaborator or workstream-owner status alone
+never grants the other choices. Slack also requires the matching delivered receipt and addressee. A pending
+amend's approver gains no release-decision authority. Run tokens are refused, and trusted local-loop context
+alone grants nothing. Auth-off keeps the existing item-owner, named-approver, ask-owner and operator rules.
+
+Current authority is checked before housekeeping and request-ID replay: a revoked item owner gets 403 with
+zero events even on a formerly successful retry. An authorized same-request-ID retry adds no second slice;
+a new request ID after the item has left the failed release is refused with a conflict. Fix forward is refused
+while the item has an amend in progress or another open ask (for example a dropped-PR merge flag), so resolve those first. It is also refused with a conflict while any slice of the item
+holds an auto-merge hold or a running attempt. A release runs only once every slice has merged or dropped, which ends
+any hold or attempt, so this refusal guards against state no current command produces; the new slice starts with no
+hold and the usual veto and hold rules apply to it. The event is
+forward-only: logs written before it replay unchanged, and old failed-release asks keep working with any answer.
+The board's next-step line for a failed release shows the `answer --choice` command and names the four choices; MCP offers `fix_forward_release`.
+
 ### Checking which Metronome build is running
 
 Use this check only if the brief's `merged` list is non-empty and every PR in it has
@@ -2429,55 +2485,51 @@ plan-specific authority. MCP `answer_ask` can answer another person's ordinary a
 `merge_pr` and `sign_off_release` keep their exact addressee checks before confirmation. See the
 [permission matrix and upgrade notes](authentication.md#permission-matrix) before updating automation.
 
-### Fixing forward from a failed release
+## Dispatch GitHub tokens
 
-A failed release report raises a decide ask for the item owner. The ask offers four choices, picked with
-`metronome answer --choice CHOICE FLAG TEXT` (API: `choice` on `POST /v1/flags/{id}/resolve`):
+Hosted registered dispatch commands and file dispatchers may declare
+`github_token: {"permissions": {"actions": "read"}}` when the instance has a GitHub App.
+Any nonempty subset of `actions`, `contents`, `checks`, `deployments`, `statuses` and
+`metadata` is allowed, with every permission exactly `read`. This is not a standalone `run`
+flag or a runner profile setting.
 
-- `run-again`: the check runs again. A plain answer with no `--choice` means the same, exactly as before.
-- `fix-forward`: adds a follow-up slice to the same item (also `metronome --request-id ID release fix ITEM --reason TEXT`,
-  API `POST /v1/items/{id}/release-fix`).
-- `release-done`: finishes the release by hand, like `metronome release-done`.
-- `drop`: drops the item.
+The token scope comes from the current brief:
 
-In Slack, the Answer button on the failed-release ask opens a modal with a menu of the four choices (run-again is
-preselected) above the text field; the menu appears on this ask only, and the engine refuses a choice on any other
-ask. A Slack answer follows the same rules and the same request-ID replay as any Slack answer, and records the
-Slack decision audit. The board shows the commands rather than a button.
+| Stage | Repositories |
+| --- | --- |
+| Execute | `slice.repo` and nonempty `slice.push_repo` |
+| Release | Every `prs` entry's repository |
+| Plan | `workstream.repos`, authored `item.slices` repositories and `item.earlier_prs` repositories |
 
-The text is recorded as the ask's answer, prefixed with the choice for the last three, and appears in
-`history.attempts[].failure_resolution`. A failed report now keeps the runner's `evidence` in the attempt as well.
+`known_repos` never grants access. Owners are grouped case-insensitively. One owner receives
+`METRONOME_GITHUB_TOKEN`; multiple owners receive `METRONOME_GITHUB_TOKEN_<OWNER>`, uppercased
+with non-alphanumeric characters replaced by `_`. Mapped collisions, including suffix `ERROR`,
+fail before any mint request. `METRONOME_GITHUB_API_URL` is supplied only when explicitly set
+by the instance. Dispatch never inherits token variables in this reserved namespace, which
+also cannot be used as `--db-env`.
 
-Fix forward adds one slice to the item (`release_fix_forward` event). Its notes carry the failure reason, the
-runner's evidence and the owner's text, and it repeats the repo of the item's last merged slice. The new slice goes
-through the workstream's plan gate like any other new work, at the item's confirmed tier. When the gate approves
-automatically (`never`, or `human-from-tier:N` above the tier), the slice is added and queued at once and the event
-records the gate. Otherwise Metronome proposes the slice as an amend to the item and asks the item owner to approve
-it; nothing runs until the owner approves with `metronome plan approve ITEM --revision N`, the same approval
-any amend takes. Declining it with `plan send-back ITEM --revision N --reason TEXT` sends the amend to a plan
-run, which proposes a replacement for the owner to approve. Once approved, the slice goes through execute, review
-and merge. When it merges, the item holds a Release slot again; the release brief lists every merged PR including
-the new one, and earlier attempts stay in `history`.
+A fresh token is minted immediately before each invocation: local command, remote submit and
+every status poll, including after restart. It is never stored in the brief, events or remote
+task. Opting in removes ambient `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and
+`GITHUB_ENTERPRISE_TOKEN`. Commands without `github_token` keep their existing ambient-token
+behavior.
 
-**Release slot rule: released.** Fix forward returns the item to Executing and frees its Release slot at once,
-handing it to the best-ranked item awaiting release. While the slice is in flight the item counts nothing against the
-Release limit. It takes a slot again when the new slice's PR is approved, like any item, and waits as
-awaiting-release if the limit is then full. Choosing release-done or drop also frees the slot.
+Any validation or minting failure still starts the command with no dispatch token variables
+and `METRONOME_GITHUB_TOKEN_ERROR` containing a one-line, secret-free reason. This includes
+empty repositories, invalid owner mappings, missing installations, limit-mode owner mismatch,
+invalid response permissions/scope, timeouts and HTTP failures. Multi-owner delivery is
+all-or-nothing. Minting uses a ten-second invocation budget and at most two POST attempts per
+owner, without blocking lease renewal or bypassing poll pacing. Installation-limit mode verifies
+both installation owner and returned repository scope; see [GitHub App authentication](github-app.md).
 
-In sign-in mode, `release fix`, `answer --choice fix-forward|release-done|drop`, MCP
-`fix_forward_release` and the corresponding API and Slack decisions require the item owner with an active
-workstream role, a distinct recorded item approver, or an instance operator. An ask addressee without that
-authority may still answer normally or choose `run-again`; collaborator or workstream-owner status alone
-never grants the other choices. Slack also requires the matching delivered receipt and addressee. A pending
-amend's approver gains no release-decision authority. Run tokens are refused, and trusted local-loop context
-alone grants nothing. Auth-off keeps the existing item-owner, named-approver, ask-owner and operator rules.
+Never print or persist credentials. Output is redacted even without a Metronome run token.
+Credential-bearing branch, plan, release, reply and PR-summary artifacts are refused, as are
+remote task references and status arguments containing credentials.
 
-Current authority is checked before housekeeping and request-ID replay: a revoked item owner gets 403 with
-zero events even on a formerly successful retry. An authorized same-request-ID retry adds no second slice;
-a new request ID after the item has left the failed release is refused with a conflict. Fix forward is refused
-while the item has an amend in progress or another open ask (for example a dropped-PR merge flag), so resolve those first. It is also refused with a conflict while any slice of the item
-holds an auto-merge hold or a running attempt. A release runs only once every slice has merged or dropped, which ends
-any hold or attempt, so this refusal guards against state no current command produces; the new slice starts with no
-hold and the usual veto and hold rules apply to it. The event is
-forward-only: logs written before it replay unchanged, and old failed-release asks keep working with any answer.
-The board's next-step line for a failed release shows the `answer --choice` command and names the four choices; MCP offers `fix_forward_release`.
+Restart protection includes opaque credentials from earlier invocations: hosted dispatch retains
+only private SHA-256 fingerprints and byte lengths, committed before handing tokens to children.
+Recovered fingerprints protect output and artifacts even after those tokens expire. A recording
+failure withholds tokens and sets `METRONOME_GITHUB_TOKEN_ERROR`; a task whose protection could
+not be initialized is not resumable. Historical opted-in runs without protection are refused on
+recovery: stop the remote task and drop/reclaim the run. The fingerprint event is forward-only;
+see [upgrade and rollback precautions](github-app.md#scoped-dispatch-tokens).

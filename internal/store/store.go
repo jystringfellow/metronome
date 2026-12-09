@@ -17,10 +17,13 @@ import (
 var ErrDuplicateID = errors.New("duplicate event id")
 
 type Memory struct {
-	mu       sync.Mutex
-	events   []flow.Event
-	ids      map[string]bool
-	sessions map[[sha256.Size]byte]BoardSession
+	mu          sync.Mutex
+	events      []flow.Event
+	ids         map[string]bool
+	skillBlobs  map[string]SkillBlob
+	skillPins   map[[4]string]SkillVerifiedPin
+	skillLimits SkillLimits
+	sessions    map[[sha256.Size]byte]BoardSession
 }
 
 func NewMemory() *Memory { return &Memory{ids: map[string]bool{}} }
@@ -55,8 +58,9 @@ func (m *Memory) Append(_ context.Context, events []flow.Event) ([]flow.Event, e
 }
 
 type SQLite struct {
-	db      *sql.DB
-	hasAuth bool
+	db          *sql.DB
+	hasAuth     bool
+	skillLimits SkillLimits
 }
 
 func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
@@ -68,6 +72,7 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 	for _, stmt := range []string{
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA busy_timeout=5000`,
+		sqliteSkillsDDL,
 		sqliteBoardSessionsDDL,
 		boardSessionsActorIndex,
 		boardSessionsExpiryIndex,

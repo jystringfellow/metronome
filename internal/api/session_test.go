@@ -753,7 +753,7 @@ func TestBoardSessionRequestTable(t *testing.T) {
 				switch {
 				case !allowed[pattern]:
 					message := "not available to board sessions"
-					if strings.HasSuffix(path, "/remote-task") || strings.HasSuffix(path, "/recoverable-runs") {
+					if strings.HasSuffix(path, "/remote-task") || strings.HasSuffix(path, "/recoverable-runs") || strings.HasSuffix(path, "/dispatch-tokens") {
 						message = "only available in-process"
 					}
 					run(row{name: "R7/R9 disallowed " + pattern, request: boardRequest{method: method, path: path, marked: true, origin: f.origin, cookies: []*http.Cookie{signed}}, status: 403, message: message})

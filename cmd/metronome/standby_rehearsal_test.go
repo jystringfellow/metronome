@@ -323,6 +323,10 @@ func TestServePostgresStandbyRehearsal(t *testing.T) {
 			if err := admin.QueryRow(t.Context(), `SELECT max(version) FROM metronome_schema`).Scan(&version); err != nil || version != 3 {
 				t.Fatalf("schema version %d: %v", version, err)
 			}
+			var tables int
+			if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname IN ('events','metronome_schema','board_sessions','skill_blobs','skill_verified_pins')`).Scan(&tables); err != nil || tables != 5 {
+				t.Fatalf("combined v3 tables %d: %v", tables, err)
+			}
 			rollbackBin := os.Getenv("METRONOME_TEST_ROLLBACK_BINARY")
 			if rollbackBin == "" {
 				rollbackBin = bin

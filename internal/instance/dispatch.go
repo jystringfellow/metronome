@@ -7,12 +7,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
 type Dispatcher struct {
-	LinkTemplate string  `json:"link_template,omitempty"`
-	GitHubLogin  *string `json:"-"`
+	GitHubToken  *GitHubToken `json:"github_token,omitempty"`
+	LinkTemplate string       `json:"link_template,omitempty"`
+	GitHubLogin  *string      `json:"-"`
 	Schedule
 	Name        string   `json:"name"`
 	Runner      string   `json:"runner"`
@@ -36,7 +38,7 @@ func DefaultDispatcher() Dispatcher {
 
 func NewDispatcher(spec flow.DispatcherSpec, cmd RegisteredCommand) Dispatcher {
 	return Dispatcher{
-		Schedule: Schedule{Every: spec.Every, Actor: cmd.Actor}, Name: spec.Name, Command: cmd.Command,
+		GitHubToken: cmd.GitHubToken, Schedule: Schedule{Every: spec.Every, Actor: cmd.Actor}, Name: spec.Name, Command: cmd.Command,
 		Runner: spec.Runner, Stage: spec.Stage, Assigned: spec.Assigned, Concurrency: spec.Concurrency,
 		Idle: spec.Idle, MaxIdle: spec.MaxIdle, MaxFailures: spec.MaxFailures, Remote: spec.Remote,
 		LinkTemplate: spec.LinkTemplate, Poll: spec.Poll, OpenPR: spec.OpenPR, PRBase: spec.PRBase, Draft: spec.Draft,
@@ -78,6 +80,11 @@ func (dispatcher Dispatcher) Validate() error {
 }
 
 func (dispatcher Dispatcher) check(issues *validation.Issues) {
+	if dispatcher.GitHubToken != nil {
+		if err := githubapp.DispatchPermissions(dispatcher.GitHubToken.Permissions); err != nil && issues.Add("github_token", err) {
+			return
+		}
+	}
 	settings := flow.DispatcherSettings{
 		Runner: dispatcher.Runner, Stage: dispatcher.Stage, Assigned: dispatcher.Assigned, Concurrency: dispatcher.Concurrency,
 		Idle: dispatcher.Idle, MaxIdle: dispatcher.MaxIdle, MaxFailures: dispatcher.MaxFailures, Remote: dispatcher.Remote,

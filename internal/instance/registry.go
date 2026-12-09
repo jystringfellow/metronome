@@ -13,13 +13,14 @@ import (
 )
 
 type RegisteredCommand struct {
-	Name              string      `json:"name"`
-	Kind              string      `json:"kind"`
-	Command           []string    `json:"command"`
-	Actor             string      `json:"actor"`
-	GitHubOwner       string      `json:"github_owner"`
-	GitHubPermissions string      `json:"github_permissions,omitempty"`
-	Params            []Parameter `json:"params"`
+	GitHubToken       *GitHubToken `json:"github_token,omitempty"`
+	Name              string       `json:"name"`
+	Kind              string       `json:"kind"`
+	Command           []string     `json:"command"`
+	Actor             string       `json:"actor"`
+	GitHubOwner       string       `json:"github_owner"`
+	GitHubPermissions string       `json:"github_permissions,omitempty"`
+	Params            []Parameter  `json:"params"`
 }
 
 type Parameter struct {
@@ -76,6 +77,17 @@ func (cfg Config) compileCommands(issues *validation.Issues) map[string]register
 		}
 		if cmd.Kind != "intake" && cmd.Kind != "dispatch" {
 			if issues.Add(path+".kind", fmt.Errorf("registered command %s: kind must be intake or dispatch", cmd.Name)) {
+				return nil
+			}
+		}
+		if cmd.GitHubToken != nil {
+			var err error
+			if cmd.Kind != "dispatch" {
+				err = fmt.Errorf("github_token requires dispatch")
+			} else {
+				err = githubapp.DispatchPermissions(cmd.GitHubToken.Permissions)
+			}
+			if err != nil && issues.Add(path+".github_token", err) {
 				return nil
 			}
 		}
@@ -152,6 +164,20 @@ const (
 
 func (cfg Config) CheckLoopPolicy(redact func(string) string, status AppStatus, issues *validation.Issues) *LoopRegistry {
 	before := issues.Count()
+	if status == AppInactive {
+		for i, cmd := range cfg.Commands {
+			if cmd.GitHubToken != nil && issues.Add(validation.Path("commands", i)+".github_token", fmt.Errorf("github_token requires a GitHub App")) {
+				return nil
+			}
+		}
+		for i, ws := range cfg.Workstreams {
+			for j, d := range ws.Dispatch {
+				if d.GitHubToken != nil && issues.Add(validation.Path("workstreams", i, "dispatch", j)+".github_token", fmt.Errorf("github_token requires a GitHub App")) {
+					return nil
+				}
+			}
+		}
+	}
 	commands := cfg.compileCommands(issues)
 	if issues.Stopped() {
 		return nil

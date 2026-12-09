@@ -22,6 +22,11 @@ func TestNames(t *testing.T) {
 	if got := Names("PATH", config); !slices.Equal(got, want) {
 		t.Fatalf("reserved DB name or connector name included, or unexpected name order: %q", got)
 	}
+	for _, name := range []string{"METRONOME_GITHUB_TOKEN", "METRONOME_GITHUB_TOKEN_ERROR", "METRONOME_GITHUB_TOKEN_EXAMPLE", "metronome_github_token_example"} {
+		if got := Names(name, config); !slices.Equal(got, want) {
+			t.Fatalf("reserved DB name included: %s", name)
+		}
+	}
 	if got := Names("METRONOME_TEST_DB", config); !slices.Equal(got, append(slices.Clone(want), "METRONOME_TEST_DB")) {
 		t.Fatalf("permitted DB name missing: %q", got)
 	}

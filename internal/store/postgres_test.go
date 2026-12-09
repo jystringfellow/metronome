@@ -372,7 +372,7 @@ func TestPostgresUpgradesV2(t *testing.T) {
 	}
 	s.Close()
 	admin := adminConnection(t, url)
-	if _, err := admin.Exec(t.Context(), `DROP TABLE board_sessions; DELETE FROM metronome_schema; INSERT INTO metronome_schema(version) VALUES (2)`); err != nil {
+	if _, err := admin.Exec(t.Context(), `DROP TABLE board_sessions; DROP TABLE skill_verified_pins; DROP TABLE skill_blobs; DELETE FROM metronome_schema; INSERT INTO metronome_schema(version) VALUES (2)`); err != nil {
 		t.Fatal(err)
 	}
 	s = testPostgres(t, url)
@@ -461,10 +461,43 @@ func TestPostgresV3WriterDoesNotRepairSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := postgresCatalog(t, admin)
-			s = testPostgres(t, pgtest.Role(t, url))
-			s.Close()
+			s, err := OpenPostgres(t.Context(), pgtest.Role(t, url))
+			if s != nil {
+				s.Close()
+			}
+			if ddl == `DROP TABLE board_sessions` && (err == nil || !strings.Contains(err.Error(), "missing board_sessions table")) {
+				t.Fatal("partial v3 accepted", err)
+			}
+			if ddl != `DROP TABLE board_sessions` && err != nil {
+				t.Fatal("ordinary setup inspected session columns", err)
+			}
 			if postgresCatalog(t, admin) != before {
 				t.Fatal("v3 writer repaired schema")
+			}
+		})
+	}
+}
+
+func TestPostgresPartialV3RefusedWithoutRepair(t *testing.T) {
+	for _, ddl := range []string{`DROP TABLE skill_verified_pins`, `DROP TABLE skill_verified_pins; DROP TABLE skill_blobs`, `DROP TABLE events`} {
+		t.Run(ddl, func(t *testing.T) {
+			url := pgtest.URL(t)
+			s := testPostgres(t, url)
+			s.Close()
+			admin := adminConnection(t, url)
+			if _, err := admin.Exec(t.Context(), ddl); err != nil {
+				t.Fatal(err)
+			}
+			before := postgresCatalog(t, admin)
+			s, err := OpenPostgres(t.Context(), url)
+			if s != nil {
+				s.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "incompatible PostgreSQL schema v3: missing") {
+				t.Fatal("partial v3 accepted", err)
+			}
+			if postgresCatalog(t, admin) != before {
+				t.Fatal("partial v3 repaired")
 			}
 		})
 	}

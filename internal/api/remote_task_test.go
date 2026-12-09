@@ -61,9 +61,25 @@ func TestRemoteTaskLocalRoutesAndRedaction(t *testing.T) {
 	if err := client.Post(hosted, "/v1/claims", "", api.ClaimRequest{RunnerID: "builder"}, &claim); err != nil {
 		t.Fatal(err)
 	}
+	const fingerprintPath = "/v1/runs/R1/dispatch-tokens"
+	fingerprint := flow.DispatchTokenFingerprint{SHA256: strings.Repeat("ab", 32), Length: 40}
+	fingerprintBody, _ := json.Marshal(struct {
+		Fingerprints []flow.DispatchTokenFingerprint `json:"fingerprints"`
+	}{[]flow.DispatchTokenFingerprint{fingerprint}})
 	for _, auth := range []string{"", "Bearer example", "Bearer " + claim.RunToken} {
 		external(http.MethodPost, recordPath, auth, recordBody, http.StatusForbidden)
+		external(http.MethodPost, fingerprintPath, auth, string(fingerprintBody), http.StatusForbidden)
 		external(http.MethodGet, recoverPath, auth, "", http.StatusForbidden)
+	}
+	if err := client.Post(ctx, fingerprintPath, "", json.RawMessage(fingerprintBody), nil); flow.CodeOf(err) != flow.CodeConflict {
+		t.Fatal("unscoped local request recorded fingerprints", err)
+	}
+	var fingerprintResponse json.RawMessage
+	if err := client.Post(hosted, fingerprintPath, "", json.RawMessage(fingerprintBody), &fingerprintResponse); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(fingerprintResponse), fingerprint.SHA256) || strings.Contains(string(fingerprintResponse), `"fingerprints":`) {
+		t.Fatal("fingerprints exposed in command response")
 	}
 	checkRedacted := func(body string) {
 		t.Helper()
@@ -82,7 +98,11 @@ func TestRemoteTaskLocalRoutesAndRedaction(t *testing.T) {
 		}
 		checkRedacted(string(response))
 	}
-	checkRedacted(external(http.MethodGet, "/v1/events", "", "", http.StatusOK))
+	publicEvents := external(http.MethodGet, "/v1/events", "", "", http.StatusOK)
+	checkRedacted(publicEvents)
+	if strings.Contains(publicEvents, fingerprint.SHA256) || strings.Contains(publicEvents, `"fingerprints":`) {
+		t.Fatal("private fingerprints exposed in public events")
+	}
 	if body := external(http.MethodGet, "/v1/runs/R1", "", "", http.StatusOK); strings.Contains(body, private) || strings.Contains(body, `"dispatcher"`) {
 		t.Fatalf("private run data: %s", body)
 	}
@@ -95,7 +115,7 @@ func TestRemoteTaskLocalRoutesAndRedaction(t *testing.T) {
 			if len(recovered) != 0 {
 				t.Fatalf("execute run exposed to %s recovery: %+v", query, recovered)
 			}
-		} else if len(recovered) != 1 || len(recovered[0].Status) != 1 || recovered[0].Status[0] != private {
+		} else if len(recovered) != 1 || !recovered[0].DispatchTokensTracked || len(recovered[0].DispatchTokenFingerprints) != 1 || recovered[0].DispatchTokenFingerprints[0] != fingerprint || len(recovered[0].Status) != 1 || recovered[0].Status[0] != private {
 			t.Fatalf("local recovery %q = %+v", query, recovered)
 		}
 	}

@@ -597,6 +597,9 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	t.Setenv("METRONOME_GITHUB_APP_PRIVATE_KEY", "private-fixture")
 	t.Setenv("METRONOME_RUN_ID", "stale")
 	t.Setenv("METRONOME_RUN_TOKEN", "stale")
+	t.Setenv("METRONOME_GITHUB_TOKEN", "stale")
+	t.Setenv("METRONOME_GITHUB_TOKEN_EXAMPLE", "stale")
+	t.Setenv("METRONOME_GITHUB_TOKEN_ERROR", "stale")
 	t.Setenv("METRONOME_URL", "http://example.com")
 	t.Setenv("METRONOME_ACTOR", "stale")
 	path := filepath.Join(e.dir, "environment.json")
@@ -614,6 +617,11 @@ func checkRunEnvironment(t *testing.T, identity string) {
 	}
 	if _, exists := seen.Vars["METRONOME_RUN_TOKEN"]; exists {
 		t.Fatal("runner received a token for a non-loopback HTTP URL")
+	}
+	for _, name := range []string{"METRONOME_GITHUB_TOKEN", "METRONOME_GITHUB_TOKEN_EXAMPLE", "METRONOME_GITHUB_TOKEN_ERROR"} {
+		if _, exists := seen.Vars[name]; exists {
+			t.Fatalf("runner inherited reserved variable %s", name)
+		}
 	}
 	for key, want := range map[string]string{
 		"METRONOME_RUN_AS":      identity,

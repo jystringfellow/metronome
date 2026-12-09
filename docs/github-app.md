@@ -189,3 +189,48 @@ A standalone poller must use an operator identity when no `github_poll` actor is
 signed-in actor-header checks still apply, including on retries. A revision changes only
 criteria, unlike a plan amend; it preserves slice status and approval. Merge asks show when their raised
 revision is out of date, and prepared MCP merge confirmations must be renewed after an edit.
+
+## Scoped dispatch tokens
+
+Hosted dispatch commands can opt into `github_token.permissions` (see
+[configuration](configuration.md#dispatch-github-tokens)). This is separate from
+`github_permissions` and the cached intake/manager/publisher read set. Dispatch allows only
+`actions`, `contents`, `checks`, `deployments`, `statuses` and `metadata`, each at `read`.
+Every local invocation, remote submit and remote status poll, including polling resumed after
+restart, mints a fresh token. Dispatch never uses or changes the full/read-only token cache.
+
+The request contains exactly the declared permissions and the run's owner-local bare repository
+names. Responses must confirm the declared read permissions, with only optional implicit
+`metadata: read`, and `repository_selection: selected` with the complete requested repository
+set. Missing, empty, broader, malformed or wrong-owner scope fails closed.
+Ambiguous JSON, including duplicate installation-owner or grant fields, is refused.
+In installation-limit mode, dispatch first verifies `account.login` from the configured
+installation against the requested owner; it never falls back to another installation. These
+checks also prevent an identically named repository under another owner from receiving a token.
+Other GitHub consumers retain their existing installation-limit behavior.
+
+Minting has a ten-second total budget per invocation across all owners. Each owner gets at most
+two token POST attempts, including one possible 404 rediscovery in discovery mode. Transient
+transport, 429 and 5xx failures have one retry after one second; 422 has no retry. Discovery's
+existing bounded retries share the invocation deadline. Poll pacing and lease renewal remain
+independent of minting. No permission escalation or cached-token fallback is attempted.
+
+Tokens arrive only through the [runner environment](runners.md#dispatch-github-tokens), never
+in the brief or task record. Delivery is atomic across owners: any failure runs the command
+without tokens and sets `METRONOME_GITHUB_TOKEN_ERROR` to a one-line, secret-free reason.
+Known tokens are redacted from output and refused in submitted artifacts; the runner retains
+protection for expired invocation tokens until its output and artifacts have been handled.
+Commands must never print or persist credentials. Live GHES behavior remains unverified.
+
+Hosted dispatch commits only SHA-256 fingerprints and token byte lengths to private run state
+before delivering each credential. Recovery reloads those fingerprints before status polling, so
+opaque tokens from earlier submit or poll invocations remain redacted and cannot be submitted as
+artifacts, even after expiry. Raw credentials are never persisted. Fingerprints are omitted from
+public run, board and event responses; recording and recovery are in-process dispatcher operations.
+If fingerprint recording fails, token delivery fails atomically through `METRONOME_GITHUB_TOKEN_ERROR`.
+If protection could not be initialized, the remote task cannot be recorded as resumable.
+
+The new `dispatch_tokens_recorded` event is forward-only: back up before enabling this feature,
+upgrade readers before the active service, and restore the pre-upgrade backup for rollback to an
+older binary. Drain older opted-in remote runs first. Recovery refuses opted-in historical runs
+without the protection marker; stop their remote task and drop/reclaim the run.
