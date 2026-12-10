@@ -896,6 +896,11 @@ func (a *app) serve(parent context.Context) (result error) {
 	if err != nil {
 		return err
 	}
+	if moved, err := eng.MigrateFeedbackAnyTime(ctx, flow.SystemActor); err != nil {
+		return fmt.Errorf("feedback rule: %w", err)
+	} else if len(moved) > 0 {
+		fmt.Fprintf(a.out, "metronome moved %d open slice(s) onto the any-time feedback rule: %s\n", len(moved), strings.Join(moved, ", "))
+	}
 	if *configPath != "" {
 		if _, err := eng.ReconcileSkills(flow.WithInstanceConfig(ctx), cfg.Actor, skillPins); err != nil {
 			return fmt.Errorf("skills: %w", err)

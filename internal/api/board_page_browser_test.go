@@ -2793,3 +2793,56 @@ func TestBoardPageSkillProvenance(t *testing.T) {
 			text.includes('operator removed skill planner (was git.example.com/acme/skills@bbbbbbbbbbbb)');
 	})()`)
 }
+
+func TestBoardPageDialogLabelsOnlySlicesTheMigrationStillMovesAsOnTheOldTimeFloor(t *testing.T) {
+	boardBrowserPath(t)
+	eng, storage := boardEngine(t)
+	ok := boardRequireResult(t)
+	ctx := t.Context()
+	tier := 2
+	ok(eng.SyncBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "EX-1", Title: "Example", Owner: "pat", PredictedTier: &tier,
+		Slices: []flow.SliceSpec{{Title: "Open slice", Repo: "acme/app", Approvers: []string{"rev"}}, {Title: "Reworking slice", Repo: "acme/app", Approvers: []string{"rev"}}}}}))
+	ok(eng.StartPlan(ctx, "pat", "", "default", "I1"))
+	ok(eng.ApprovePlan(ctx, "pat", "", "I1", nil))
+	for i, id := range []string{"I1.1", "I1.2"} {
+		ok(eng.Claim(ctx, "runner", "", "runner", "", id))
+		ok(eng.Submit(ctx, "runner", "", fmt.Sprintf("R%d", i+1), "branch-"+id))
+		ok(eng.PROpened(ctx, "github", "", id, "acme/app", i+1, "head-"+id))
+	}
+	ok(eng.ChecksCompleted(ctx, "github", "", "I1.1", "head-I1.1", true))
+	ok(eng.ReadyForReview(ctx, "github", "", "I1.1"))
+	ok(eng.ChecksCompleted(ctx, "github", "", "I1.2", "head-I1.2", false))
+	events, err := storage.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range events {
+		var data map[string]json.RawMessage
+		if json.Unmarshal(events[i].Data, &data) == nil {
+			delete(data, "feedback_any_time")
+			events[i].Data, _ = json.Marshal(data)
+		}
+	}
+	legacy := store.NewMemory()
+	if _, err := legacy.Append(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	old, err := flow.NewEngine(ctx, operatedConfig(), legacy, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statuses []string
+	old.View(func(s *flow.State) {
+		for _, id := range []string{"I1.1", "I1.2"} {
+			statuses = append(statuses, string(s.SliceView(id).Status)+"/"+s.SliceView(id).FeedbackRule)
+		}
+	})
+	if fmt.Sprint(statuses) != "[in_review/time_floor queued/time_floor]" && fmt.Sprint(statuses) != "[in_review/time_floor stalled/time_floor]" {
+		t.Fatalf("fixture is not one open and one reworking time_floor slice: %v", statuses)
+	}
+	page := openBoardBrowser(t, api.Handler(old))
+	page.open("/items/I1?workstream=default")
+	page.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Open slice')`)
+	page.waitFor(`document.querySelectorAll('[role="dialog"] [data-feedback-rule="time_floor"]').length >= 1`)
+	page.check(`document.querySelectorAll('[role="dialog"] [data-feedback-rule="time_floor"]').length === 1 && document.querySelector('[role="dialog"] [data-feedback-rule="time_floor"]').textContent.includes('not yet moved')`)
+}

@@ -482,6 +482,7 @@ type sliceWork struct {
 	HoldAsks     []holdAskWork    `json:"hold_asks,omitempty"`
 	Rework       bool             `json:"rework"`
 	RunID        string           `json:"run_id,omitempty"`
+	FeedbackRule string           `json:"feedback_rule,omitempty"`
 }
 
 type holdAskWork struct {
@@ -619,7 +620,7 @@ func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in li
 			continue
 		}
 		work := sliceWork{ID: sl.ID, ItemID: sl.ItemID, Title: sl.Title, Repo: sl.Repo, Status: sl.Status,
-			WaitsOn: append([]string{}, sl.WaitsOn...), WaitsOnItems: append([]string{}, sl.WaitsOnItems...), Rework: sl.Rework, RunID: sl.RunID}
+			WaitsOn: append([]string{}, sl.WaitsOn...), WaitsOnItems: append([]string{}, sl.WaitsOnItems...), Rework: sl.Rework, RunID: sl.RunID, FeedbackRule: sl.FeedbackRule}
 		for _, ask := range sl.HoldAsks {
 			work.HoldAsks = append(work.HoldAsks, holdAskWork{ID: ask.ID, Ask: ask.Ask, Owner: ask.Owner, Question: ask.Question})
 		}
