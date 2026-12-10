@@ -1,0 +1,49 @@
+{
+ "request": "cg-c359fb00",
+ "status": "running",
+ "started_at": "2026-12-10T23:29:27Z",
+ "ask": "Build one draft PR on playlist-tech/metronome off main with AB#1604240, from spec of cg-1e148ae9 with CHANGE 1 (cover time from counted approver or required_ai_reviewers APPROVED latest verdict at head; new counted-approver test) and CHANGE 2 (Security Impact lines '- [ ] No security impact' / '- [ ] The security impact is documented below', heading exactly '## Security Impact', A7 updated).",
+ "based_on": "code-generator/cg-1e148ae9:.code-generator/spec.md",
+ "investigation": {
+  "playlist-tech/metronome": {
+   "default_branch": "main",
+   "base_sha": "fc5145a0a773b67674bbbcf7158d40ebeeb208a5",
+   "language": "Go (go 1.26.1 local)",
+   "ci": "GitHub Actions .github/workflows/ci.yml (test ubuntu/macos: gofmt, go vet, go test -race ./...; windows; postgres; helm; browser)",
+   "local_checks": "CONTRIBUTING.md 'Before you push': gofmt -l ., go build ./..., go vet ./..., go test ./internal/flow ./internal/api ./internal/github ./internal/instance + touched packages",
+   "codeowners": "none in repo",
+   "pr_template": "none in repo; no 'Security Impact' string in repo",
+   "findings": [
+    "internal/github/comments.go:855-880 addComment counts every Counted conversation comment with text toward quiet count via consider() (662-666); only skip is APPROVED review bodies on SliceApproved (886-889)",
+    "internal/github/comments.go:395-396 bot comments count iff login in trusted_bots",
+    "internal/github/comments.go:578-603 reviewTriggerFloor anchor uses sl.PR.ApprovedAt, set only by EvPRApproved (internal/flow/events.go:1622)",
+    "partial approvals (REVIEW_REQUIRED) recorded via partialApprovals internal/github/reconcile.go:546 -> Engine.PRApprovalsRecorded internal/flow/review_decision.go:22 (pr_approvals_recorded); does not move anchor",
+    "internal/github/poll.go:639 records partial approvals only when decision.Verdict == nil, so approval recording lags a firing rework verdict",
+    "post-approval triage reuses collectReviewEntries: internal/github/review_triage.go:27 assessFeedback, call at :98",
+    "settings: flow.ReviewSettings internal/flow/review.go:274, PartialReviewSettings :324, reviewFields internal/flow/settings.go:166, instance reviewWire internal/instance/config.go:197, CLI flags internal/cli/cli.go:109/2483/2624",
+    "poll test harness: commandPoll internal/github/review_commands_poll_test.go:21,54,82",
+    "replay: go test -run 'Replay|Golden|Legacy' ./internal/flow passes on main (133 PASS lines)",
+    "CHANGE 1 grounding: partialApprovals (internal/github/reconcile.go:546) records approvals from latestVerdicts(snap.Reviews, sl.Approvers) filtered by eligibleApproval (reconcile.go:526) with approvalPolicy (reconcile.go:484); ReviewSettings.CanApprove (internal/flow/review.go:298) excludes required_ai_reviewers and trusted_bots",
+    "approvalPolicy built at internal/github/poll.go:653-658 and internal/github/human_review.go:98-99,132-135; PollResult.mergeSettings at internal/github/poll.go:140",
+    "assessFeedback callers: internal/github/poll.go:989, review_triage.go:160, auto_merge_approval.go:67, poll_auto_merge.go:278; ReviewTrigger wrapper comments.go:612 called from human_review.go:76",
+    "CHANGE 2 grounding: merged PR #494 body uses '## Security Impact' with '- [x] No security impact' / '- [ ] The security impact is documented below'",
+    "AGENTS.md: repo public, keep it generic (no private names)"
+   ],
+   "depends_on": []
+  }
+ },
+ "questions": [],
+ "answers": null,
+ "assumptions": [
+  "AS1 revised: counted approver = partialApprovals predicate (latestVerdicts with sl.Approvers + eligibleApproval allowed) with requiredReviewReady=true for the cover; OR required_ai_reviewers login via latestVerdicts(nil); guard no CHANGES_REQUESTED latest verdict at head",
+  "AS5 revised: '- [x] No security impact' ticked with explanation, '- [ ] The security impact is documented below'",
+  "Security Impact check renumbered to A7 as the requester asked; CI check is A8",
+  "AS8: concurrent cg-01c283c1 conflicts are reported, not resolved by guessing",
+  "AS9: public repo, no private names in PR/code/docs"
+ ],
+ "spec_rounds": 0,
+ "spec_tests": [],
+ "spec_reopened": false,
+ "builders": [],
+ "pull_requests": []
+}
