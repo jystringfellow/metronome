@@ -161,6 +161,30 @@ Answers: none (no questions were asked).
   slice release run is open, unclaimed or failed for that item, naming the slice. An item has at most one
   open release run (slice or item) at a time. Dropping the item (failure choice `drop`) ends everything as
   today.
+- AS17 When the gate is read, and switching it off mid-flight (round 1 review). The gate is read once per
+  marked slice, at its merge: a marked slice that merges while `release.slice_gate` is on becomes "release
+  pending" (recorded by a gate-only event emitted with the merge, e.g. `slice_release_pending` with `slice_id`,
+  so replay never re-reads the setting), and from then on its slice release, kept dependent waits, deferred
+  item completion (AS16) and held Release slot (AS5) are driven by that recorded state, not by the current
+  setting. Turning the gate off afterwards does not strand anything: a release-pending slice can still be
+  claimed, reported (`released`/`failed`), finished by hand (`release-done`) or dropped with its item, and
+  completing it clears the kept waits, emits any deferred `item_done` and frees the slot exactly as with the
+  gate on. Turning the gate off only changes slices that merge afterwards: those clear their dependents at
+  merge as today. Turning it on likewise affects only marked slices that merge afterwards; already merged
+  marked slices are not retroactively gated. The AS3 statement "a marked slice under a workstream with the
+  gate off behaves exactly like an unmarked slice" applies to slices that merged while the gate was off.
+  AS9 is read accordingly: slice release events are emitted only for slices that merged release-pending.
+- AS18 Slice-scoped failure choices need the item-only guards in `internal/flow/fix_forward.go` extended
+  (round 1 review): `ResolveReleaseFailure` (fix_forward.go:50) refuses any flag whose `Subject.Kind` is not
+  `SubjectItem` (62-66, "flag %s is not a failed-release ask"); `releaseFailureChoice` (72) requires
+  `it.Status == ItemReleasing` and the flag to be `it.ReleaseFailure` (100-103); `releaseFailureQuestion`
+  (26-29) lists all four `ReleaseChoices`; the permission check at 76 and `canChooseReleaseFailure` (84) are
+  item-scoped. The builder adds a slice-scope path: a `SubjectSlice` failure ask resolves against the slice's
+  own failed slice release (the item may be `executing`), the question lists only `run-again`,
+  `release-done`, `drop`, and `fix-forward` is refused with a conflict naming slice scope. The same people may
+  choose as for an item release failure (item owner with an active workstream role, a distinct recorded
+  approver or an instance operator), and run tokens stay forbidden. The item-scope path is unchanged.
+
 ## Repository: playlist-tech/metronome
 
 Build/test: Go 1.26 (`go.mod`). Local checks per CONTRIBUTING.md "Before you push": `gofmt -l .` empty,
@@ -188,7 +212,8 @@ Files the change touches (expected; the builder may add tests files):
 - `internal/flow/slice_drop.go` — `item_done` emission (144, AS16), slot refill (120, AS15).
 - `internal/flow/review_decision.go` — GitHub `REVIEW_REQUIRED` approval withdrawal (66-77, AS15).
 - `internal/flow/commands.go` — `item_done` at last merge (2154-2160, AS16), `approve` (2267-2296) / slot filling (2235-2252) for AS5.
-- `internal/flow/fix_forward.go` — slice-scoped failure question and choice handling (AS7).
+- `internal/flow/fix_forward.go` — slice-scoped failure question and choice handling (AS7, AS18:
+  `ResolveReleaseFailure` 50/62-66, `releaseFailureChoice` 72/100-103, `releaseFailureQuestion` 26-29).
 - `internal/api/server.go` — `POST /v1/workstreams/{name}/release` (529) decodes `flow.PartialReleaseSettings`; release brief for a slice release run (`releaseRunBrief`, ~1254-1275), routes
   for setting/claim/report if new ones are needed.
 - `internal/api/brief.go` — `ReleaseBrief` (340-345) gains an optional `slice` section.
@@ -256,6 +281,11 @@ Single repository; no ordering.
   marked merge keeps it when a sibling's approval is withdrawn (AS15), and an item does not finish or become
   claimable for item-level Release while a merged marked slice's release is unclaimed, open or failed; the
   last slice release completion finishes an item that needs no item-level Release (AS16).
+
+- R14 (playlist-tech/metronome) The gate is read at each marked slice's merge; a slice that merged
+  release-pending finishes its slice release (claim, report, `release-done`, drop) whatever the current
+  setting, so switching the gate off never strands kept waits, deferred item completion or a held Release
+  slot; slices merging after the switch follow the new setting (AS17).
 
 ## Acceptance checks
 
@@ -339,10 +369,10 @@ change unless they exist on main.
   `internal/flow/testdata/pre_access_request.jsonl`/`.golden.json`), and the existing golden replay tests
   still pass. Command: `go test ./internal/flow -run 'TestSliceReleaseGateReplay|TestPreAccessRequestLogReplaysUnchanged' -count=1`.
   Expected: PASS.
-- A13 (R1–R10, R13, playlist-tech/metronome, level 1) Full local checks: `test -z "$(gofmt -l .)"`,
+- A13 (R1–R10, R13, R14, playlist-tech/metronome, level 1) Full local checks: `test -z "$(gofmt -l .)"`,
   `go build ./...`, `go vet ./...`, `go test ./internal/flow ./internal/api ./internal/github ./internal/instance ./internal/cli`.
   Expected: all exit 0, gofmt prints nothing.
-- A14 (R1–R10, R13, playlist-tech/metronome, level 2) CI mirror: the GitHub Actions `ci` workflow
+- A14 (R1–R10, R13, R14, playlist-tech/metronome, level 2) CI mirror: the GitHub Actions `ci` workflow
   (`.github/workflows/ci.yml`) jobs `test` (ubuntu, macos), `windows`, `postgres`, `helm` and `browser` are
   green on the PR head. Expected: all checks succeed.
 - A15 (R11, playlist-tech/metronome, level 1) `git diff origin/main -- docs/runners.md docs/configuration.md docs/backlog.md SPEC.md`
@@ -372,6 +402,16 @@ change unless they exist on main.
   refused naming the slice while the slice release is unclaimed, open or failed; after the slice is
   `released`, item-level Release is claimable and finishes with sign-off. Command:
   `go test ./internal/flow -run TestSliceGateMarkedFinalSliceDefersCompletion -count=1`. Expected: PASS.
+- A20 (R14, R6, playlist-tech/metronome, level 1) New test `TestSliceGateSwitchedOffMidFlight` in
+  `internal/flow`: (a) tier 0 item, gate on, slices 1 (marked) and 2 (`after:[1]`); slice 1 merges; the gate
+  is set off with `SetReleaseSettings`; slice 2 still waits; the slice release of slice 1 is claimed and
+  reported `released`; slice 2 becomes claimable, then merges, and the item is `done` with
+  `StageUsage(ws).Release` 0. (b) Same, but the slice release fails after the gate is switched off and the
+  owner answers `--choice release-done` on the slice-scoped ask: slice 2's wait clears. (c) With the gate off
+  from before the merge, a marked slice clears its dependent at merge (no slice release event). (d) Rebuilding
+  state from the event log of (a) gives the live state. Command:
+  `go test ./internal/flow -run TestSliceGateSwitchedOffMidFlight -count=1`. Expected: PASS.
+
 ## Out of scope
 
 - Structured release outputs reaching dependent slices' briefs (AB#1604046, separate later PR).
