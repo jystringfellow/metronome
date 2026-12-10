@@ -58,6 +58,8 @@ not depend on when Metronome records the approval.
   under trust `auto` on a private repository (`comments.go:404-407`) and its non-empty body counts.
   Never covered: a body that is a fix command (`commandBody(..., settings.Command)` matched), comments after the
   cover time, comments by people, thread comments, CHANGES_REQUESTED or COMMENTED review bodies.
+  Consequence (follows from not pairing logins): any trusted bot's conversation comment at or before the AI
+  approval is covered, including another trusted bot's. `docs/configuration.md` and `docs/runners.md` state this.
 - AS3: covered comments are excluded where they are collected, like the existing APPROVED-body skip: they do not
   count toward the quiet trigger and are not review entries. One helper decides coverage and is used in
   `collectReviewEntries` (`comments.go:806`, called from `reviewTrigger` at line 670 with the cover time in
@@ -126,7 +128,8 @@ Single repository; no ordering.
   qualifying approval (or posted after it), an unresolved review thread, and a `/metronome fix` command still
   start rework exactly as today.
 - R4 (playlist-tech/metronome): with the switch off (default), behaviour, recorded events, serialized settings and
-  replay are identical to `main`.
+  replay are identical to `main`. The only visible addition is the new field's `built_in` entry in the settings
+  `sources` view (`docs/runners.md:25-29`); tests that compare the full sources map are updated for it.
 - R5 (playlist-tech/metronome): one draft PR off `main` with `AB#1604240`, the two `## Security Impact` lines (AS5),
   Decisions and Open questions headings (AGENTS.md), no Slack links, diff under 1000 lines measured before the
   first push, left in draft.
@@ -143,7 +146,7 @@ Single repository; no ordering.
   APPROVED review at the head; clock past quiet: no triage `review-rework`. Paired control with the switch off and
   the same fixture DOES record the triage `review-rework`, proving the check exercises the change. Expected: PASS.
 - A3 (R3, playlist-tech/metronome, level 1): same command — subtests with the switch on each still start rework:
-  (a) CHANGES_REQUESTED review from `reviewer` at head records `changes-requested`; (b) bot summary with no AI
+  (a) CHANGES_REQUESTED review at head from `rev` (the harness slice's approver, `review_commands_poll_test.go:70`; `reviewTrigger` and `recordReviews` read change requests through `latestVerdicts(snap.Reviews, sl.Approvers)`) records `changes-requested`; (b) bot summary with no AI
   approval at head; (c) bot summary posted after the approval; (d) unresolved thread opened by the bot;
   (e) `/metronome fix` conversation command (trigger `command`), each records `review-rework`. Expected: PASS.
 - A4 (R4, playlist-tech/metronome, level 1): same command — subtest with the switch off and the A1 fixture
@@ -158,8 +161,9 @@ Single repository; no ordering.
 - A7 (R1-R4, playlist-tech/metronome, level 2): `test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...`
   (CI `test` job), and GitHub Actions `ci` green on the PR. Expected: PASS.
 - A8 (R5, playlist-tech/metronome, level 1): `git diff --stat origin/main...HEAD` total under 1000 lines before
-  the first push; PR is draft, body contains `AB#1604240` and exactly one ticked `## Security Impact` line and
-  no `slack.com` link. Expected: true.
+  the first push; PR is draft; body contains `AB#1604240`, a heading line exactly `## Security Impact` followed by
+  exactly the two AS5 lines verbatim (`- [ ] This change has security impact` and
+  `- [x] This change has no security impact` plus its explanation), and no `slack.com` link. Expected: true.
 
 ## Out of scope
 

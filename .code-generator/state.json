@@ -38,7 +38,7 @@
     "AS7 no workstream settings are changed",
     "Late approval recording (poll.go:639) is a symptom, not the cause; left unchanged because changing it alters recorded events with the switch off"
   ],
-  "spec_rounds": 1,
+  "spec_rounds": 2,
   "spec_tests": [
     {
       "round": 1,
@@ -58,6 +58,24 @@
         ]
       },
       "result": "fail; all findings addressed in spec revision"
+    },
+    {
+      "round": 2,
+      "traceability": "pass",
+      "grounding": "pass; added review_commands_poll_test.go:70 (Approvers rev), settings.go:312 SourcesForSettings, docs/runners.md:25-29",
+      "review": {
+        "task": "task-479dc420",
+        "verdict": "CHANGES_REQUESTED",
+        "blocking": [
+          "A3(a) change request must come from slice approver rev in harness"
+        ],
+        "minor": [
+          "A8 must check both exact Security Impact lines",
+          "document that any trusted bot comment before AI approval is covered",
+          "sources map gains built_in entry"
+        ]
+      },
+      "result": "fail; all findings addressed"
     }
   ],
   "spec_reopened": false,
