@@ -2743,8 +2743,19 @@ existing v2 schemas; it validates and locks sessions and both skill relations al
 Every later PostgreSQL schema change is a new schema version with one ordered, forward-only
 migration step after the v3 baseline. A writer runs pending steps in one transaction under the
 writer lock and schema gate, and logs each step it applies. A second start, or a writer that loses
-the race for the writer lock, applies nothing. Standbys never migrate an existing schema; they refuse
-pending steps and create the current schema only when the target is empty. Each step records a minimum
+the race for the writer lock, applies nothing. A standby whose schema is behind (a version from v3 up to
+its own minus one, or a v3 schema written before the skill tables existed) starts, reports ready as a
+standby, and serves and writes nothing: its checks take ACCESS SHARE locks in a read-only transaction
+and run no DDL. When it takes the writer lock it runs the pending steps once, the same steps a writer runs
+at startup, inside its takeover transaction under the exclusive schema gate, then serves. A standby that
+loses the race keeps waiting and checks the migrated schema like any current one. A behind standby checks
+everything its stored version already had: only tables and columns that its own pending steps add may be
+missing. A schema ahead of the standby's minimum reader, an empty version table, a version below v3, a
+missing `events` table, wrong column types, foreign tables or unknown stored event types are still
+refused before the standby tries the lock. A standby creates the current schema when the target is
+empty. Upgrade order with standby on: roll the new image out as the standby; the old writer keeps serving
+until it hands off, and the new pod migrates at takeover. Rolling back after that migration follows the
+minimum reader rule below. Each step records a minimum
 reader version in `metronome_schema.min_reader`. Additive steps (new table, nullable or defaulted
 column, index) keep the previous minimum, so a binary meeting it still starts as a writer or standby
 and rollback needs no restore. Any other step raises the minimum to its own version, and older binaries
@@ -3469,8 +3480,9 @@ the writer mutex and check admission, fencing and the event sequence before acce
 
 PostgreSQL ordinary setup migrates v1/v2 to v3 without changing event rows (v1 also gains `auth`).
 A foreign events table at version 0 or pre-existing auxiliary tables below v3 are refused.
-A partial current-v3 shape (including a session-only or skill-only v3 database) is refused
-without repair; the version number alone does not establish compatibility.
+A partial current-v3 shape is refused without repair; the version number alone does not establish
+compatibility. The one exception is the session-only v3 shape (both skill tables missing), which a
+writer completes at startup and a standby completes when it takes the writer lock, never while waiting.
 Current-v3 ordinary setup checks that all required tables exist, with no extra DDL or
 session-column inspection; standby validates exact ordered session columns under ACCESS SHARE and never repairs or migrates v1/v2. An empty standby
 creates metadata version 3, events, board_sessions and indexes, skill_blobs and

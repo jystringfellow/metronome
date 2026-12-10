@@ -176,7 +176,12 @@ func TestReadinessWithForwarding(t *testing.T) {
 	standby := api.NewService()
 	standby.StartStandby(time.Second)
 	standby.SetWriterURL("http://192.0.2.1:7340")
-	for state, want := range map[string]int{"standby": 200, "taking_over": 200, "draining": 503, "fenced": 503} {
+	// Draining and fenced do not return to an earlier state, so the order matters.
+	for _, step := range []struct {
+		state string
+		want  int
+	}{{"standby", 200}, {"taking_over", 200}, {"draining", 503}, {"fenced", 503}} {
+		state, want := step.state, step.want
 		standby.SetStatus(state)
 		response := httptest.NewRecorder()
 		standby.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))

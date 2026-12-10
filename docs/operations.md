@@ -338,10 +338,12 @@ upgrade also adds optional authenticated attribution to events. This slice suppl
 memory until the later opt-in durable-session integration.
 
 Back up before upgrading. **Stop all v2 writers**, then start a v3 writer **without `--standby`**
-to migrate. Start v3 standbys only after migration: a v3 standby never migrates v2 (or v1), and
-only creates tables on a genuinely empty schema. A current-v3 ordinary writer performs no
-repair or session-column inspection; it refuses any missing required table, including an earlier
-session-only or skill-only v3 shape. Restore a compatible backup rather than editing version rows.
+to migrate. Start v3 standbys only after migration: a v3 standby never migrates v2 (or v1).
+A current-v3 ordinary writer performs no session-column inspection. It refuses any missing
+required table, except that it creates both skill tables on an earlier session-only v3 shape; a
+standby does the same when it takes the writer lock (see [Schema migrations](#schema-migrations)).
+A skill-only or otherwise partial v3 shape is refused. Restore a compatible backup rather than
+editing version rows.
 Standby checks reject missing or altered auxiliary tables under ACCESS SHARE relation locks
 without DDL.
 
@@ -376,11 +378,36 @@ schema version a binary can support and still run against the migrated database:
   `schema version N is newer than this metronome supports (M) and needs one that supports at least vK;
   upgrade metronome`, or the matching `standby:` error, and changes nothing.
 
-A standby never migrates an existing schema. It refuses a schema with pending steps:
-`standby: incompatible schema version N; start a writer without --standby to migrate it to vM`.
-As with the v2 to v3 upgrade, back up, stop the old writers and start one new writer without
-`--standby` to migrate. Start standbys after that. A standby only creates the full current schema
-when the target schema is empty.
+A standby migrates only when it takes the writer lock. A standby started against a schema that is
+behind it (version v3 up to one below its own, or a session-only v3 schema missing both skill tables)
+starts, reports `/readyz` 200 `standby`, holds requests and writes nothing. Its checks run in a
+read-only transaction under ACCESS SHARE locks with no DDL. When it acquires the lock it runs the
+pending steps once, inside its takeover transaction under the exclusive schema gate, prints the same
+`PostgreSQL schema migrated ...` lines a writer does, and then serves. A second standby that loses the
+race keeps waiting and later finds the current schema with nothing to apply. A behind standby still
+checks everything its stored version already had; only what its own pending steps add may be missing.
+It still refuses, before trying the lock and without changing anything, a schema ahead of its minimum
+reader, an empty version table, a version below v3, a missing `events` table, altered columns, a
+partial set of skill tables, foreign tables or unknown stored event types. A standby creates the full
+current schema when the target schema is empty.
+
+Upgrade order for a schema change with standby on:
+
+1. Take a backup, as for any upgrade.
+2. Roll out the new image with `--standby`. The old writer keeps serving; the new pod reports ready as
+   a standby without touching the schema.
+3. When the old writer drains and releases the lock, the new pod migrates, replays and serves. Check
+   its log for the `PostgreSQL schema migrated` lines and `/readyz` for `ready`.
+
+Without standby, start one new writer without `--standby`, which migrates at startup.
+
+Rolling back after a standby has migrated is the same as after a writer has: the earlier binary
+starts, as a writer or with `--standby`, only if it meets the new version's minimum reader. After an
+additive step it does, and reads the migrated schema unchanged. After any other step it refuses with
+the `standby: incompatible schema version N needs a metronome that supports at least vK` error, or the
+writer equivalent, and the rollout stalls rather than rolling back; restore the pre-upgrade backup
+with all writers stopped. `TestPostgresStandbyRollingUpgrade` and
+`TestServePostgresStandbyBehindSchema` in `internal/store` exercise this sequence against PostgreSQL.
 
 **Binaries built before versioned migrations refuse any schema version above 3.** They do not read
 the minimum reader version. Once the first schema version above v3 ships, you cannot roll back to
