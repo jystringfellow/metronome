@@ -72,19 +72,21 @@ The fix reads the current head's approvals directly from the GitHub snapshot (`S
   The `approvalPolicy` (`reconcile.go:484`) for (i) is built the way the existing call sites build it
   (`internal/github/poll.go:653-658`, `internal/github/human_review.go:98-99,132-135`: item, merge settings,
   review settings, `canWrite`); at poll call sites that lack one, it comes from `res.items[sl.ItemID]` and
-  `res.mergeSettings[sl.Workstream]` (`internal/github/poll.go:140`). For the cover, `requiredReviewReady` is set
-  to `true`: it decides whether a delegate's approval may stand in for the required review, not whether the login
-  is an approver, and the cover never grants an approval. The `sl.AutoMergeVeto` rule inside `eligibleApproval`
-  stays in force. Slice status alone never supplies a cover time. Approvals are not tied to the comment's login.
+  `res.mergeSettings[sl.Workstream]` (`internal/github/poll.go:140`). `requiredReviewReady` is computed exactly as
+  the call site computes it for `partialApprovals` (`HumanReviewReadiness(...).Readiness == ReadinessReady`), never
+  forced: a delegate approval that Metronome would not record while the required AI review is unsatisfied gives
+  no cover time. The `sl.AutoMergeVeto` rule inside `eligibleApproval` stays in force. Slice status alone never supplies a cover time. Approvals are not tied to the comment's login.
 - AS2 (unchanged): with the switch on and a cover time present, these are "covered" (no text matching):
   (a) a conversation comment (`activity.Conversation`) by a bot author (`Author.Bot` or `[bot]` suffix; the only
   bot comments `Counted` accepts are `trusted_bots`) or by a `required_ai_reviewers` login of any account type,
   with `CreatedAt` at or before the cover time;
   (b) a `ReviewApproved` review body at the head (`ReviewBody.CommitSHA == snap.HeadSHA`) whose author is in
-  `required_ai_reviewers`, on any slice status (today skipped only on an `approved` slice,
-  `internal/github/comments.go:886-889`).
+  `required_ai_reviewers` or is a counted approver at the head (AS1 (i)), on any slice status. Today every
+  non-command APPROVED body is skipped only on an `approved` slice (`internal/github/comments.go:886-889`); an
+  approval's own body is part of that approval, so a counted approver's approving body would otherwise re-create
+  the incident on an `in_review` slice.
   Never covered: a body that is a fix command (`commandBody(..., settings.Command)` matched), comments after the
-  cover time, comments by people not in `required_ai_reviewers`, thread comments, CHANGES_REQUESTED or COMMENTED
+  cover time, conversation comments by people not in `required_ai_reviewers`, thread comments, CHANGES_REQUESTED or COMMENTED
   review bodies.
   Consequence (follows from not pairing logins): any trusted bot's conversation comment at or before the cover
   time is covered, including another trusted bot's. `docs/configuration.md` and `docs/runners.md` state this.
@@ -104,7 +106,8 @@ The fix reads the current head's approvals directly from the GitHub snapshot (`S
   `- [x] No security impact`
   `- [ ] The security impact is documented below`
   Explanation: it only narrows which already-trusted bot comments start a rework run; trust, permissions,
-  approvals and credentials are unchanged. Any "the user confirms at review" line goes under the heading, not in
+  approvals and credentials are unchanged. The ask says "Tick exactly one and explain it"; the two lines it quotes
+  are the unticked template, as in PR #494. Any "the user confirms at review" line goes under the heading, not in
   it. Source: merged PR #494's body uses these two lines; the repository has no PR template.
 - AS6: no CODEOWNERS file in the repository; the PR requests no reviewers. Code owners review and the user merges.
 - AS7: no workstream's settings are changed; enabling the switch stays with the user.
@@ -160,7 +163,7 @@ Single repository; no ordering.
 - R2 (playlist-tech/metronome): with the switch on, when the current head has a cover time (AS1: newest APPROVED
   latest verdict at the head by a counted approver or a `required_ai_reviewers` login, and no CHANGES_REQUESTED
   latest verdict at the head), a trusted bot's conversation comment posted at or before the cover time (any login)
-  and an AI reviewer's own non-command APPROVED body at the head do not count toward the quiet-period trigger and
+  and a non-command APPROVED body at the head by a `required_ai_reviewers` login or counted approver do not count toward the quiet-period trigger and
   start no `review-rework` and no post-approval triage, on an in-review or approved slice.
 - R3 (playlist-tech/metronome): with the switch on, a CHANGES_REQUESTED review at the head, a bot summary with no
   qualifying approval (or posted after it), an unresolved review thread, and a `/metronome fix` command still
@@ -184,7 +187,7 @@ Single repository; no ordering.
   review decision `REVIEW_REQUIRED`: trusted bot `reviewer-bot[bot]` posts a non-empty conversation summary at T;
   a user-type login that is NOT in `required_ai_reviewers` and that Metronome counts as an approver (the subtest
   asserts the same poll fixture, without the summary, records it in `pr_approvals_recorded`) submits an APPROVED
-  review at the head at T+4s; clock past T+quiet; `poll` records no `review-rework`. Paired control with the switch
+  review at the head at T+4s with a NON-EMPTY body (AS2 (b)); clock past T+quiet; `poll` records no `review-rework`. Paired control with the switch
   off and the same fixture records `review-rework` with trigger `comments`. Expected: PASS.
 - A3 (R2, playlist-tech/metronome, level 1): same command — subtest, switch on, slice `approved` (via the
   harness's approve path) with the bot summary posted AFTER `sl.PR.ApprovedAt` and before an APPROVED review at
@@ -198,7 +201,9 @@ Single repository; no ordering.
   AI approval and the cover still applies (no rework, A1 fixture); (g) the A1 case with the summary posted by the
   user-type `reviewer` login instead of the bot starts no rework; (h) documented edge: a second trusted bot's
   earlier conversation summary is covered unless that bot submits a CHANGES_REQUESTED review, which does start
-  rework. Expected: PASS.
+  rework; (i) a workstream with `required_ai_reviewers` set whose required AI review is not ready: an approval
+  that `eligibleApproval` allows only as a `delegate` (so `partialApprovals` does not record it) gives no cover
+  time, and a trusted bot's earlier summary still records `review-rework` (trigger `comments`). Expected: PASS.
 - A5 (R4, playlist-tech/metronome, level 1): same command — subtest with the switch off and the A1 fixture
   records `review-rework` with trigger `comments`, identical to `main`; plus
   `go test -count=1 -run 'Replay|Golden|Legacy' ./internal/flow` and

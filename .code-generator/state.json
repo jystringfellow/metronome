@@ -35,14 +35,37 @@
  "questions": [],
  "answers": null,
  "assumptions": [
-  "AS1 revised: counted approver = partialApprovals predicate (latestVerdicts with sl.Approvers + eligibleApproval allowed) with requiredReviewReady=true for the cover; OR required_ai_reviewers login via latestVerdicts(nil); guard no CHANGES_REQUESTED latest verdict at head",
   "AS5 revised: '- [x] No security impact' ticked with explanation, '- [ ] The security impact is documented below'",
   "Security Impact check renumbered to A7 as the requester asked; CI check is A8",
   "AS8: concurrent cg-01c283c1 conflicts are reported, not resolved by guessing",
-  "AS9: public repo, no private names in PR/code/docs"
+  "AS9: public repo, no private names in PR/code/docs",
+  "AS1 revised: counted approver = partialApprovals predicate (latestVerdicts with sl.Approvers + eligibleApproval allowed, call-site requiredReviewReady) OR required_ai_reviewers login via latestVerdicts(nil); guard no CHANGES_REQUESTED latest verdict at head",
+  "AS2(b) extended: a counted approver's own non-command APPROVED body at the head is covered (approval body is part of the approval); never-covered 'comments by people not in required_ai_reviewers' read as conversation comments"
  ],
- "spec_rounds": 0,
- "spec_tests": [],
+ "spec_rounds": 1,
+ "spec_tests": [
+  {
+   "round": 1,
+   "traceability": "pass (R1:A6,A8 R2:A1-A3 R3:A4 R4:A5 R5:A7)",
+   "grounding": "pass after fixes: eligibleApproval at reconcile.go:526 (not 525); Snapshot.Reviews at snapshot.go:79",
+   "review": {
+    "task": "task-592a4507",
+    "verdict": "CHANGES_REQUESTED",
+    "blocking": [
+     "AS1 forced requiredReviewReady=true lets an unrecorded delegate approval create a cover"
+    ],
+    "minor": [
+     "A2 approver body unpinned; counted approver APPROVED body counted on in_review",
+     "ticked vs literal unticked Security Impact lines"
+    ]
+   },
+   "fixes": [
+    "AS1 uses call-site requiredReviewReady; new A4(i) delegate-not-ready subtest",
+    "AS2(b) also covers counted approver's APPROVED body at head; A2 pins non-empty body; never-covered list wording clarified to 'conversation comments by people'",
+    "AS5 notes the ask says tick exactly one"
+   ]
+  }
+ ],
  "spec_reopened": false,
  "builders": [],
  "pull_requests": []
