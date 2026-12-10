@@ -480,7 +480,7 @@ func renameFieldClassification() map[string]string {
 			Slice.PermissionReworkBases[] Slice.Resume Slice.ReviewAskHead Slice.ReviewHandled[] Slice.CarriedCommands[]
 			Slice.ReviewReplies[] Slice.ReviewRequestIDs[] Slice.ReviewTrigger Slice.ReworkBy
 			Slice.ReworkEvent Slice.ReworkReason Slice.RunID Slice.Status Slice.SubmittedHead
-			Slice.WaitsOn[] Slice.Workstream SliceHistory.Branch SliceHistory.ChangesRequestedBy
+			Slice.WaitsFor[] Slice.WaitsOn[] Slice.Workstream SliceHistory.Branch SliceHistory.ChangesRequestedBy
 			SliceHistory.FailedHead SliceHistory.PreviousRun SliceHistory.Reason SliceHistory.ReviewTrigger
 			SliceHistory.ReworkBy SliceHistory.ReworkReason SliceSpec.Approvers[] SourceSpec.Command
 			SourceSpec.Every SourceSpec.Name SourceSpec.Params{key} State.Flags{key} DispatcherSettings.LinkTemplate

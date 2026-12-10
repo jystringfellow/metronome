@@ -155,6 +155,7 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	sl.WaitsFor = s.sliceWaitsFor(&sl)
 	if sl.keptApproval.Standing {
 		sl.KeptApprovalHead = sl.keptApproval.Head
 	}

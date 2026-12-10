@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -86,7 +87,11 @@ func (e *Engine) SetReleaseSettings(ctx context.Context, actor, requestID, works
 }
 
 func (d *decider) releaseRequired(it *Item) bool {
-	switch d.s.Workstreams[it.Workstream].ReleaseSettings().ClaimTiers {
+	return d.s.releaseRequired(it)
+}
+
+func (s *State) releaseRequired(it *Item) bool {
+	switch s.Workstreams[it.Workstream].ReleaseSettings().ClaimTiers {
 	case "none":
 		return false
 	case "all":
@@ -94,6 +99,127 @@ func (d *decider) releaseRequired(it *Item) bool {
 	default:
 		return it.needsRelease()
 	}
+}
+
+func (s *State) sliceGate(workstream string) bool {
+	ws := s.Workstreams[workstream]
+	return ws != nil && ws.ReleaseSettings().SliceGate
+}
+
+func (s *State) pendingSliceReleases(it *Item) []*Slice {
+	var pending []*Slice
+	for _, sl := range s.itemSlices(it.ID) {
+		if sl.ReleasePending {
+			pending = append(pending, sl)
+		}
+	}
+	return pending
+}
+
+// keepsReleaseSlot reports whether a slot taken under the slice gate must survive an approval withdrawal.
+func (s *State) keepsReleaseSlot(it *Item) bool {
+	if !it.SliceReleaseSlot {
+		return false
+	}
+	required := s.releaseRequired(it)
+	for _, sl := range s.itemSlices(it.ID) {
+		if sl.ReleasePending || (required && sl.Status == SliceMerged) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *State) clearWaitsOn(sl *Slice) {
+	for _, sibling := range s.itemSlices(sl.ItemID) {
+		if slices.Contains(sibling.WaitsOn, sl.ID) {
+			sibling.WaitsOn = without(sibling.WaitsOn, sl.ID)
+		}
+	}
+}
+
+func (s *State) sliceWaitsFor(sl *Slice) []string {
+	var waits []string
+	for _, id := range sl.WaitsOn {
+		if dep := s.Slices[id]; dep != nil && dep.Status == SliceMerged && dep.ReleasePending {
+			waits = append(waits, "release of "+id)
+		}
+	}
+	return waits
+}
+
+func (d *decider) mergeNeedsReleaseSlot(sl *Slice, it *Item) bool {
+	if !d.s.sliceGate(it.Workstream) {
+		return false
+	}
+	return sl.Release || (d.releaseRequired(it) && d.landsBeforeDependents(it) && d.landsAhead(sl, it))
+}
+
+func (d *decider) landsAhead(sl *Slice, it *Item) bool {
+	ahead := false
+	for _, id := range it.Slices {
+		sib := d.s.Slices[id]
+		if id == sl.ID || sib.Status == SliceApproved || sib.Status == SliceMerged || sib.Status == SliceDropped {
+			continue
+		}
+		if !d.waitsBehind(sib, sl.ID) {
+			return false
+		}
+		ahead = true
+	}
+	return ahead
+}
+
+func (d *decider) holdsReleaseSlot(it *Item) bool {
+	return it.HoldsRelease || d.heldReleaseSlots[it.ID]
+}
+
+func (d *decider) holdReleaseSlot(it *Item) {
+	if d.holdsReleaseSlot(it) || d.holdRelease || d.s.StageUsage(it.Workstream).Release+len(d.heldReleaseSlots) >= d.s.Workstreams[it.Workstream].Limits().Release {
+		return
+	}
+	if d.heldReleaseSlots == nil {
+		d.heldReleaseSlots = map[string]bool{}
+	}
+	d.heldReleaseSlots[it.ID] = true
+	d.emit(EvReleaseSlotHeld, itemRef{ItemID: it.ID})
+}
+
+// releaseSlotIdle reports whether a slot an executing item took under the slice gate is no longer needed once skip is set aside.
+func (d *decider) releaseSlotIdle(it *Item, skip string) bool {
+	if !it.SliceReleaseSlot || !it.HoldsRelease || it.Status != ItemExecuting {
+		return false
+	}
+	required := d.releaseRequired(it)
+	for _, sib := range d.s.itemSlices(it.ID) {
+		if sib.ID == skip {
+			continue
+		}
+		if sib.ReleasePending || (required && sib.Status == SliceMerged) || (sib.Status == SliceApproved && d.mergeNeedsReleaseSlot(sib, it)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *decider) freeReleaseSlot(it *Item) {
+	d.emit(EvReleaseSlotFreed, itemRef{ItemID: it.ID})
+	d.fillReleaseSlot(it.Workstream)
+}
+
+func (d *decider) wantsReleaseSlot(it *Item) bool {
+	if it.Status != ItemExecuting || d.holdsReleaseSlot(it) {
+		return false
+	}
+	if len(d.s.pendingSliceReleases(it)) > 0 {
+		return true
+	}
+	for _, sl := range d.s.itemSlices(it.ID) {
+		if sl.Status == SliceApproved && d.mergeNeedsReleaseSlot(sl, it) {
+			return true
+		}
+	}
+	return false
 }
 
 type ReleaseWait struct {
@@ -116,13 +242,16 @@ func (wait ReleaseWait) Ref() ReleaseWaitRef {
 }
 
 func (s *State) releaseWait(it *Item) *ReleaseWait {
-	if !it.HoldsRelease {
+	if !it.HoldsRelease || it.Status != ItemReleasing {
 		return nil
 	}
 	for _, id := range it.Slices {
 		if s.Slices[id].Status != SliceMerged && s.Slices[id].Status != SliceDropped {
 			return nil
 		}
+	}
+	if pending := s.pendingSliceReleases(it); len(pending) > 0 {
+		return &ReleaseWait{Kind: "slice", Text: "Waiting on the release of slice " + pending[0].ID}
 	}
 	if run := s.Runs[it.ReleaseRunID]; run != nil && !run.Closed {
 		return &ReleaseWait{Kind: "run", RunID: run.ID, Runner: run.RunnerID, Text: fmt.Sprintf("Release run %s by %s", run.ID, run.RunnerID)}
@@ -198,6 +327,9 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 			}
 			if it.Status != ItemReleasing || !it.HoldsRelease {
 				return fail(CodeConflict, "item %s is %s and does not hold a release slot", it.ID, it.Status)
+			}
+			if pending := d.s.pendingSliceReleases(it); len(pending) > 0 {
+				return fail(CodeConflict, "item %s waits on the release of slice %s", it.ID, pending[0].ID)
 			}
 			for _, sl := range d.s.itemSlices(it.ID) {
 				if sl.Status != SliceMerged && sl.Status != SliceDropped {

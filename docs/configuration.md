@@ -718,7 +718,8 @@ for chart checks and image upgrades.
   leaves the existing settings unmanaged. Recording `release.slice_gate` is forward-only: once it is set to
   `false`, inherited, or pinned as `"slice_gate": false` in the instance file, the `workstream_release_set`
   event names it, and older binaries fail replay with `invalid owned setting`. Rolling back the image alone
-  then fails; restore the pre-upgrade backup before starting the older binary.
+  then fails; restore the pre-upgrade backup before starting the older binary. What the gate records once
+  it is on is described in [slice releases](runners.md#slice-releases).
 - `plan_gate`: optional plan approval policy, for example `{"approval":"human_from_tier","human_from_tier":2}`.
   `approval` can also be `always` or `never`; omit `human_from_tier` for those modes. With
   `human_from_tier` approval, the tier must be 1–3. Omitting `plan_gate` leaves the existing override alone.

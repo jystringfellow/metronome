@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func gateChain(marked ...bool) []flow.SliceSpec {
@@ -293,4 +294,300 @@ func TestSliceReleaseGateReplay(t *testing.T) {
 			}
 		}
 	})
+}
+
+var sliceReleaseEvents = []string{flow.EvSliceReleasePending, flow.EvReleaseSlotHeld, flow.EvReleaseSlotFreed}
+
+// enableSliceGate records the gate as on by rewriting the log; the setter refuses true.
+func (h *harness) enableSliceGate() {
+	h.t.Helper()
+	h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.PartialReleaseSettings{SliceGate: new(false)}))
+	events, err := h.store.Load(ctx())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	last := events[len(events)-1]
+	if last.Type != flow.EvWorkstreamReleaseSet {
+		h.t.Fatalf("last event is %s, want %s", last.Type, flow.EvWorkstreamReleaseSet)
+	}
+	var data map[string]json.RawMessage
+	var settings map[string]any
+	if err := json.Unmarshal(last.Data, &data); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := json.Unmarshal(data["settings"], &settings); err != nil {
+		h.t.Fatal(err)
+	}
+	settings["slice_gate"] = true
+	data["settings"], _ = json.Marshal(settings)
+	events[len(events)-1].Data, _ = json.Marshal(data)
+	h.store = store.NewMemory()
+	if _, err := h.store.Append(ctx(), events); err != nil {
+		h.t.Fatal(err)
+	}
+	h.eng = h.reload()
+	var on bool
+	h.eng.View(func(s *flow.State) { on = s.Workstreams[flow.DefaultWorkstream].ReleaseSettings().SliceGate })
+	if !on {
+		h.t.Fatal("slice gate not on after reload")
+	}
+}
+
+func gatedHarness(t *testing.T, tier int, specs []flow.SliceSpec) *harness {
+	t.Helper()
+	h := gateHarness(t)
+	h.enableSliceGate()
+	h.backlog(1)
+	h.planGated("I1", tier, specs)
+	return h
+}
+
+func (h *harness) wantConflictNaming(err error, name string) {
+	h.t.Helper()
+	wantCode(h.t, err, flow.CodeConflict)
+	if !strings.Contains(err.Error(), name) {
+		h.t.Fatalf("error %v does not name %s", err, name)
+	}
+}
+
+func (h *harness) releaseUsage() int {
+	return h.usage().Release
+}
+
+func (h *harness) wantItemReleaseRefused(item, slice string) {
+	h.t.Helper()
+	_, err := h.eng.ReleaseDone(ctx(), "pat", "", item)
+	h.wantConflictNaming(err, slice)
+	_, err = h.eng.ClaimRelease(ctx(), "pat", "", flow.ReleaseClaimRequest{Runner: "release-runner", Item: item})
+	h.wantConflictNaming(err, slice)
+}
+
+func (h *harness) sliceView(id string) flow.Slice {
+	var out flow.Slice
+	h.eng.View(func(s *flow.State) { out = s.SliceView(id) })
+	return out
+}
+
+func (h *harness) itemView(id string) flow.Item {
+	var out flow.Item
+	h.eng.View(func(s *flow.State) { out = s.ItemView(id) })
+	return out
+}
+
+func TestSliceGateHoldsDependentsAtMerge(t *testing.T) {
+	h := gatedHarness(t, 0, gateChain(true, false))
+	h.approveNext("I1.1", 11)
+	if reason := flow.MergeReadinessBlocker(h.eng, "I1.1"); reason != "" || !h.item("I1").HoldsRelease {
+		t.Fatal(reason, h.item("I1"))
+	}
+	result := h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+	pending := slices.IndexFunc(result.Events, func(e flow.Event) bool { return e.Type == flow.EvSliceReleasePending })
+	merged := slices.IndexFunc(result.Events, func(e flow.Event) bool { return e.Type == flow.EvPRMerged })
+	if pending < 0 || merged < 0 || pending > merged {
+		t.Fatalf("slice_release_pending at %d, pr_merged at %d", pending, merged)
+	}
+	if sl := h.slice("I1.1"); !sl.ReleasePending || sl.Status != flow.SliceMerged {
+		t.Fatal(sl)
+	}
+	if h.slice("I1.2").Status != flow.SliceQueued || h.item("I1").Status != flow.ItemExecuting {
+		t.Fatal(h.slice("I1.2"), h.item("I1"))
+	}
+	h.wantWaits("I1.2", "I1.1")
+	if got := h.sliceView("I1.2").WaitsFor; !slices.Equal(got, []string{"release of I1.1"}) {
+		t.Fatal(got)
+	}
+	h.wantUnclaimable()
+	identicalReplay(h, "I1.2")
+}
+
+func TestSliceReleaseGateUnmarkedClearsAtMerge(t *testing.T) {
+	t.Run("unmarked slice", func(t *testing.T) {
+		h := gatedHarness(t, 0, gateChain(false, false))
+		h.approveNext("I1.1", 11)
+		h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+		h.wantWaits("I1.2")
+		if h.slice("I1.1").ReleasePending || h.item("I1").HoldsRelease || len(h.sliceView("I1.2").WaitsFor) != 0 {
+			t.Fatal(h.slice("I1.1"), h.item("I1"))
+		}
+		if claim := h.claim("runner"); claim.SliceID != "I1.2" {
+			t.Fatal(claim)
+		}
+		if eventCount(h, sliceReleaseEvents...) != 0 {
+			t.Fatal("unmarked slice emitted slice release events")
+		}
+	})
+	t.Run("item release with a marked slice", func(t *testing.T) {
+		h := gatedHarness(t, 2, []flow.SliceSpec{
+			{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}, Release: true},
+			{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}},
+		})
+		h.approveNext("I1.1", 11)
+		h.approveNext("I1.2", 12)
+		if it := h.item("I1"); it.Status != flow.ItemReleasing || !it.HoldsRelease || h.releaseUsage() != 1 {
+			t.Fatal(it)
+		}
+		h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+		h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.2", "pat"))
+		h.wantItemReleaseRefused("I1", "I1.1")
+		it := h.itemView("I1")
+		if it.Status != flow.ItemReleasing || !it.HoldsRelease || h.releaseUsage() != 1 {
+			t.Fatal(it)
+		}
+		if it.ReleaseWait == nil || it.ReleaseWait.Kind != "slice" || it.ReleaseWait.Text != "Waiting on the release of slice I1.1" {
+			t.Fatal(it.ReleaseWait)
+		}
+		identicalReplay(h, "I1.1")
+	})
+}
+
+func TestSliceGateMarkedFinalSliceDefersCompletion(t *testing.T) {
+	t.Run("no item release", func(t *testing.T) {
+		h := gatedHarness(t, 0, gateChain(true))
+		h.approveNext("I1.1", 11)
+		h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+		if it := h.item("I1"); it.Status != flow.ItemExecuting || !it.HoldsRelease || !h.slice("I1.1").ReleasePending || h.releaseUsage() != 1 {
+			t.Fatal(it, h.usage())
+		}
+		identicalReplay(h, "I1.1")
+	})
+	t.Run("item release", func(t *testing.T) {
+		h := gatedHarness(t, 2, gateChain(false, true))
+		h.approveNext("I1.1", 11)
+		h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+		h.approveNext("I1.2", 12)
+		h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.2", "pat"))
+		if it := h.item("I1"); it.Status != flow.ItemReleasing || !h.slice("I1.2").ReleasePending {
+			t.Fatal(it)
+		}
+		h.wantItemReleaseRefused("I1", "I1.2")
+		if it := h.item("I1"); it.Status != flow.ItemReleasing || !it.HoldsRelease {
+			t.Fatal(it)
+		}
+		identicalReplay(h, "I1.2")
+	})
+}
+
+func TestSliceReleaseCountsAgainstReleaseLimit(t *testing.T) {
+	h := gateHarness(t)
+	h.backlog(2)
+	h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", flow.DefaultWorkstream, flow.PartialLimits{Release: intp(1)}))
+	h.enableSliceGate()
+	h.planGated("I2", 2, []flow.SliceSpec{{Title: "other", Repo: "acme/app", Approvers: []string{"rev"}}})
+	h.approveNext("I2.1", 21)
+	h.ok(h.eng.PRMerged(ctx(), "github", "", "I2.1", "pat"))
+	if !h.item("I2").HoldsRelease || h.releaseUsage() != 1 {
+		t.Fatal(h.item("I2"))
+	}
+	h.planGated("I1", 0, gateChain(true, false))
+	h.approveNext("I1.1", 11)
+	if reason := flow.MergeReadinessBlocker(h.eng, "I1.1"); reason != "no longer ready: waiting for a release slot" || h.item("I1").HoldsRelease {
+		t.Fatal(reason, h.item("I1"))
+	}
+	h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I2"))
+	if !h.item("I1").HoldsRelease || h.releaseUsage() != 1 {
+		t.Fatal(h.item("I1"), h.usage())
+	}
+	if reason := flow.MergeReadinessBlocker(h.eng, "I1.1"); reason != "" {
+		t.Fatal(reason)
+	}
+	h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+	if !h.slice("I1.1").ReleasePending || h.releaseUsage() != 1 {
+		t.Fatal(h.slice("I1.1"), h.usage())
+	}
+	if it := h.item("I1"); it.Status != flow.ItemExecuting || !it.HoldsRelease || h.releaseUsage() != 1 || eventCount(h, flow.EvReleaseSlotHeld) != 1 {
+		t.Fatal(it, h.usage())
+	}
+	identicalReplay(h, "I1.1")
+}
+
+func TestSliceGateApprovalWithdrawnKeepsReleaseSlot(t *testing.T) {
+	setup := func(t *testing.T) *harness {
+		h := gateHarness(t)
+		h.backlog(2)
+		h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", flow.DefaultWorkstream, flow.PartialLimits{Release: intp(1)}))
+		h.enableSliceGate()
+		h.planGated("I1", 2, []flow.SliceSpec{
+			{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}, Release: true},
+			{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}},
+		})
+		h.approveNext("I1.1", 11)
+		h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+		taken := eventCount(h, flow.EvReleaseSlotTaken)
+		h.approveNext("I1.2", 12)
+		if it := h.item("I1"); it.Status != flow.ItemReleasing || h.releaseUsage() != 1 || eventCount(h, flow.EvReleaseSlotHeld) != 1 || eventCount(h, flow.EvReleaseSlotTaken) != taken+1 {
+			t.Fatal("the item-level release took a second slot", it, h.usage())
+		}
+		h.planGated("I2", 2, []flow.SliceSpec{{Title: "other", Repo: "acme/app", Approvers: []string{"rev"}}})
+		h.approveNext("I2.1", 21)
+		if h.item("I1").Status != flow.ItemReleasing || h.item("I2").Status != flow.ItemAwaitingRelease || h.releaseUsage() != 1 {
+			t.Fatal(h.item("I1"), h.item("I2"))
+		}
+		return h
+	}
+	check := func(t *testing.T, h *harness) {
+		t.Helper()
+		if it := h.item("I1"); !it.HoldsRelease || it.Status != flow.ItemExecuting || !h.slice("I1.1").ReleasePending {
+			t.Fatal(it)
+		}
+		if h.releaseUsage() != 1 || h.item("I2").Status != flow.ItemAwaitingRelease || h.item("I2").HoldsRelease {
+			t.Fatal(h.usage(), h.item("I2"))
+		}
+		identicalReplay(h, "I1.2")
+	}
+	t.Run("new head", func(t *testing.T) {
+		h := setup(t)
+		h.ok(h.eng.PROpened(ctx(), "github", "", "I1.2", "acme/app", 12, "head-I1.2-new"))
+		check(t, h)
+	})
+	t.Run("review required", func(t *testing.T) {
+		h := setup(t)
+		sl := h.slice("I1.2")
+		decision := "REVIEW_REQUIRED"
+		h.ok(h.eng.PRApprovalWithdrawn(ctx(), "github", "", "I1.2", "acme/app", 12, sl.PR.HeadSHA, sl.Version, &decision))
+		check(t, h)
+	})
+}
+
+func TestSliceGateDroppedApprovedMarkedSliceFreesSlot(t *testing.T) {
+	h := gatedHarness(t, 0, []flow.SliceSpec{
+		{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}, Release: true},
+		{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}},
+	})
+	h.approveNext("I1.1", 11)
+	if !h.item("I1").HoldsRelease || h.releaseUsage() != 1 {
+		t.Fatal(h.item("I1"))
+	}
+	h.ok(h.eng.DropSlice(ctx(), "pat", "", "I1.1", "moved elsewhere"))
+	if it := h.item("I1"); it.HoldsRelease || it.Status != flow.ItemExecuting || h.releaseUsage() != 0 {
+		t.Fatal("dropping the approved marked slice stranded its slot", it)
+	}
+	if eventCount(h, flow.EvReleaseSlotFreed) != 1 {
+		t.Fatal("no release_slot_freed recorded")
+	}
+	identicalReplay(h, "I1.2")
+}
+
+func TestSliceGateOffUnchangedRecordsNoGateEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  bool
+	}{{"unset", false}, {"false", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := gateHarness(t)
+			if tc.set {
+				h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", flow.DefaultWorkstream, flow.PartialReleaseSettings{SliceGate: new(false)}))
+			}
+			h.backlog(1)
+			h.planGated("I1", 0, gateChain(true, true))
+			h.approveNext("I1.1", 11)
+			h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+			h.wantWaits("I1.2")
+			h.approveNext("I1.2", 12)
+			h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.2", "pat"))
+			h.wantDone("I1")
+			if n := eventCount(h, flow.EvSliceReleasePending, flow.EvReleaseSlotHeld, flow.EvReleaseSlotFreed); n != 0 {
+				t.Fatalf("%d slice gate events with the gate off", n)
+			}
+		})
+	}
 }

@@ -2137,11 +2137,18 @@ func (d *decider) recordPRMerged(sliceID, by string, pr MergedPR, merge MergeDet
 	}
 	it := d.s.Items[sl.ItemID]
 	finishesWithoutRelease := !entersRelease && it.Status == ItemExecuting
+	releasePending := sl.Release && d.s.sliceGate(it.Workstream)
 	if sl.AutoMergeVeto != nil {
 		d.emit(EvAutoMergeVetoCleared, autoMergeEvent{SliceID: sl.ID})
 	}
 	d.closeTriageAsk(sl, "PR status changed")
+	if releasePending {
+		d.emit(EvSliceReleasePending, sliceRef{SliceID: sl.ID})
+	}
 	d.emit(EvPRMerged, prMerged{SliceID: sl.ID, FreesReview: finishesWithoutRelease, MergeDetails: merge})
+	if releasePending && !entersRelease {
+		d.holdReleaseSlot(it)
+	}
 	for _, waiting := range sortedSlices(d.s) {
 		if waiting.ID == sl.ID {
 			if waiting.MergeHold != nil || waiting.mergeHoldHandoff != nil {
@@ -2151,13 +2158,23 @@ func (d *decider) recordPRMerged(sliceID, by string, pr MergedPR, merge MergeDet
 			d.emit(EvMergeHoldLifted, mergeHoldLifted{SliceID: waiting.ID, KeepLifetime: true, Reason: "blocker PR merged"})
 		}
 	}
-	if finishesWithoutRelease {
+	if finishesWithoutRelease && !releasePending {
+		finished := true
 		for _, sib := range d.s.itemSlices(it.ID) {
-			if sib.ID != sl.ID && sib.Status != SliceMerged && sib.Status != SliceDropped {
-				return nil
+			if sib.ID != sl.ID && ((sib.Status != SliceMerged && sib.Status != SliceDropped) || sib.ReleasePending) {
+				finished = false
 			}
 		}
-		d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
+		if finished {
+			d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
+			if it.HoldsRelease {
+				d.fillReleaseSlot(it.Workstream)
+			}
+			return nil
+		}
+	}
+	if !releasePending && !d.releaseRequired(it) && d.releaseSlotIdle(it, sl.ID) {
+		d.freeReleaseSlot(it)
 	}
 	return nil
 }
@@ -2219,6 +2236,9 @@ func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID str
 				return fail(CodeConflict, "slice %s of item %s has not merged", sl.ID, it.ID)
 			}
 		}
+		if pending := d.s.pendingSliceReleases(it); len(pending) > 0 {
+			return fail(CodeConflict, "item %s waits on the release of slice %s", it.ID, pending[0].ID)
+		}
 		if it.ReleaseRunID != "" {
 			d.emit(EvRunClosed, runClosed{RunID: it.ReleaseRunID, Reason: CloseSuperseded})
 		}
@@ -2242,13 +2262,25 @@ func (d *decider) fillReleaseSlots(ws string, free int) {
 	}
 	var waiting []*Item
 	for _, w := range d.s.Items {
-		if w.Status == ItemAwaitingRelease && w.Workstream == ws {
+		if w.Workstream == ws && (w.Status == ItemAwaitingRelease || d.wantsReleaseSlot(w)) {
 			waiting = append(waiting, w)
 		}
 	}
 	for _, item := range takeReleaseSlots(waiting, free) {
-		d.emit(EvReleaseSlotTaken, itemRef{ItemID: item.ID})
+		d.takeReleaseSlot(item)
 	}
+}
+
+func (d *decider) takeReleaseSlot(it *Item) {
+	if it.Status == ItemAwaitingRelease {
+		d.emit(EvReleaseSlotTaken, itemRef{ItemID: it.ID})
+		return
+	}
+	if d.heldReleaseSlots == nil {
+		d.heldReleaseSlots = map[string]bool{}
+	}
+	d.heldReleaseSlots[it.ID] = true
+	d.emit(EvReleaseSlotHeld, itemRef{ItemID: it.ID})
 }
 
 func takeReleaseSlots(waiting []*Item, free int) []*Item {
@@ -2276,15 +2308,26 @@ func (d *decider) approve(sl *Slice, headSHA, by string, kinds ...string) bool {
 			allApproved = false
 		}
 	}
+	it := d.s.Items[sl.ItemID]
 	switch {
-	case d.s.Items[sl.ItemID].Status == ItemReleasing:
+	case it.Status == ItemReleasing:
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind})
-	case d.s.Items[sl.ItemID].Status == ItemAwaitingRelease:
+	case it.Status == ItemAwaitingRelease:
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind, KeepsReview: true})
 	case !allApproved:
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind})
-	case !d.releaseRequired(d.s.Items[sl.ItemID]):
+		if d.mergeNeedsReleaseSlot(sl, it) {
+			d.holdReleaseSlot(it)
+		}
+	case !d.releaseRequired(it):
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind, KeepsReview: true})
+		if d.mergeNeedsReleaseSlot(sl, it) {
+			d.holdReleaseSlot(it)
+		}
+	case d.holdsReleaseSlot(it):
+		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind, KeepsReview: true})
+		d.emit(EvReleaseSlotTaken, itemRef{ItemID: sl.ItemID})
+		return true
 	case d.s.StageUsage(sl.Workstream).Release < d.s.Workstreams[sl.Workstream].Limits().Release:
 		d.emit(EvPRApproved, prApproved{SliceID: sl.ID, HeadSHA: headSHA, By: by, Kind: kind, KeepsReview: true})
 		d.emit(EvReleaseSlotTaken, itemRef{ItemID: sl.ItemID})
@@ -2436,15 +2479,15 @@ func (d *decider) tick() {
 	held := map[string]int{}
 	waiting := map[string][]*Item{}
 	for _, it := range d.s.Items {
-		if it.HoldsRelease {
+		if d.holdsReleaseSlot(it) {
 			held[it.Workstream]++
-		} else if it.Status == ItemAwaitingRelease && !parked[it.ID] {
+		} else if (it.Status == ItemAwaitingRelease || d.wantsReleaseSlot(it)) && !parked[it.ID] {
 			waiting[it.Workstream] = append(waiting[it.Workstream], it)
 		}
 	}
 	for _, ws := range slices.Sorted(maps.Keys(waiting)) {
 		for _, it := range takeReleaseSlots(waiting[ws], d.s.Workstreams[ws].Limits().Release-held[ws]) {
-			d.emit(EvReleaseSlotTaken, itemRef{ItemID: it.ID})
+			d.takeReleaseSlot(it)
 		}
 	}
 }

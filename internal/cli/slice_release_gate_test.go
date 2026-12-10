@@ -7,6 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/flow"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 type recordedPost struct {
@@ -76,5 +80,71 @@ func TestWorkstreamSetReleaseSliceGate(t *testing.T) {
 	}
 	if text := e.ok("owner", "help"); !strings.Contains(text, "--release-slice-gate true|false") {
 		t.Fatal(text)
+	}
+}
+
+// sliceGateStore records release.slice_gate as true by rewriting the log; the setter refuses true.
+func sliceGateStore(t *testing.T) *store.Memory {
+	t.Helper()
+	seed := store.NewMemory()
+	eng, err := flow.NewEngine(t.Context(), operatedConfig(), seed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SetReleaseSettings(t.Context(), "operator", "", flow.DefaultWorkstream, flow.PartialReleaseSettings{SliceGate: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := seed.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range events {
+		if events[i].Type != flow.EvWorkstreamReleaseSet {
+			continue
+		}
+		var data map[string]json.RawMessage
+		var settings map[string]any
+		if err := json.Unmarshal(events[i].Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data["settings"], &settings); err != nil {
+			t.Fatal(err)
+		}
+		settings["slice_gate"] = true
+		data["settings"], _ = json.Marshal(settings)
+		events[i].Data, _ = json.Marshal(data)
+	}
+	gated := store.NewMemory()
+	if _, err := gated.Append(t.Context(), events); err != nil {
+		t.Fatal(err)
+	}
+	return gated
+}
+
+func TestListWorkNamesSliceReleaseWait(t *testing.T) {
+	e := newEnvWithStore(t, sliceGateStore(t))
+	e.ok("operator", "workstream", "set", "default", "--land-before-dependents", "on")
+	item := flow.BacklogItem{Ref: "ACME-1", Title: "Publish", Owner: "pat", PredictedTier: intp(0), Slices: []flow.SliceSpec{
+		{Title: "Publish the package", Repo: "acme/app", Release: true},
+		{Title: "Consume the package", Repo: "acme/app", After: []int{1}},
+	}}
+	e.ok("pat", "backlog", "sync", e.file("gate-items.json", api.BacklogRequest{Items: []flow.BacklogItem{item}}))
+	e.ok("pat", "plan", "start", "I1")
+	e.ok("pat", "plan", "approve", "I1")
+	e.ok("builder", "next", "--runner", "builder")
+	e.ok("builder", "submit", "R1", "--branch", "feature")
+	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "42", "--head", "abc")
+	e.ok("github", "github", "merged", "--slice", "I1.1", "--by", "pat")
+	p := startMCP(t, e.deps(), mcpArgs("pat", "--runner", "r2")...)
+	var work struct {
+		Slices []struct {
+			ID       string   `json:"id"`
+			WaitsOn  []string `json:"waits_on"`
+			WaitsFor []string `json:"waits_for"`
+		} `json:"slices"`
+	}
+	p.ok("list_work", map[string]any{"workstream": "default"}, &work)
+	if len(work.Slices) != 1 || work.Slices[0].ID != "I1.2" || len(work.Slices[0].WaitsFor) != 1 || work.Slices[0].WaitsFor[0] != "release of I1.1" {
+		t.Fatalf("list_work slices = %+v", work.Slices)
 	}
 }

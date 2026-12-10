@@ -97,6 +97,9 @@ const (
 	EvPRRouted                  = "pr_routed"
 	EvItemAwaitsRelease         = "item_awaits_release"
 	EvReleaseSlotTaken          = "release_slot_taken"
+	EvReleaseSlotHeld           = "release_slot_held"
+	EvReleaseSlotFreed          = "release_slot_freed"
+	EvSliceReleasePending       = "slice_release_pending"
 	EvPRMerged                  = "pr_merged"
 	EvItemDone                  = "item_done"
 	EvSliceDropped              = "slice_dropped"
@@ -1654,9 +1657,13 @@ func (s *State) apply(e Event) error {
 		sl.holdSavedReview = false
 		sl.Version++
 		it := s.Items[sl.ItemID]
+		keeps := s.keepsReleaseSlot(it)
 		if it.Status == ItemReleasing || it.Status == ItemAwaitingRelease {
-			it.Status, it.HoldsRelease = ItemExecuting, false
+			it.Status, it.HoldsRelease = ItemExecuting, keeps
+		} else if it.SliceReleaseSlot && !keeps {
+			it.HoldsRelease = false
 		}
+		it.SliceReleaseSlot = keeps
 		for _, sib := range s.itemSlices(it.ID) {
 			if sib.Status == SliceApproved || sib.Status == SliceMerged {
 				sib.HoldsReview = false
@@ -1875,6 +1882,24 @@ func (s *State) apply(e Event) error {
 			sl.HoldsReview = false
 			sl.holdSavedReview = false
 		}
+	case EvReleaseSlotHeld:
+		it, err := s.itemFor(e.Data)
+		if err != nil {
+			return err
+		}
+		it.HoldsRelease, it.SliceReleaseSlot = true, true
+	case EvReleaseSlotFreed:
+		it, err := s.itemFor(e.Data)
+		if err != nil {
+			return err
+		}
+		it.HoldsRelease, it.SliceReleaseSlot = false, false
+	case EvSliceReleasePending:
+		sl, err := s.sliceFor(e.Data)
+		if err != nil {
+			return err
+		}
+		sl.ReleasePending = true
 	case EvPRMerged:
 		var p prMerged
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1902,10 +1927,8 @@ func (s *State) apply(e Event) error {
 			sl.PR = &pr
 			s.recordRegisteredPRMerge(prKey(pr.Repo, pr.Number), e.At, p.MergedAt)
 		}
-		for _, sibling := range s.itemSlices(sl.ItemID) {
-			if slices.Contains(sibling.WaitsOn, sl.ID) {
-				sibling.WaitsOn = without(sibling.WaitsOn, sl.ID)
-			}
+		if !sl.ReleasePending {
+			s.clearWaitsOn(sl)
 		}
 		if p.FreesReview {
 			sl.HoldsReview = false
@@ -1938,7 +1961,7 @@ func (s *State) apply(e Event) error {
 		if err != nil {
 			return err
 		}
-		it.Status, it.HoldsPlan, it.HoldsRelease = ItemDropped, false, false
+		it.Status, it.HoldsPlan, it.HoldsRelease, it.SliceReleaseSlot = ItemDropped, false, false, false
 		it.ReleaseSignoff, it.ReleaseFailure = "", ""
 		it.ReleaseVerified = false
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
@@ -1948,7 +1971,7 @@ func (s *State) apply(e Event) error {
 		if err != nil {
 			return err
 		}
-		it.Status, it.HoldsRelease = ItemDone, false
+		it.Status, it.HoldsRelease, it.SliceReleaseSlot = ItemDone, false, false
 		for _, sl := range s.itemSlices(it.ID) {
 			sl.HoldsReview, sl.HoldsExecute = false, false
 			sl.holdSavedReview = false
@@ -1962,7 +1985,7 @@ func (s *State) apply(e Event) error {
 		if err != nil {
 			return err
 		}
-		it.Status, it.HoldsRelease = ItemDone, false
+		it.Status, it.HoldsRelease, it.SliceReleaseSlot = ItemDone, false, false
 		it.ReleaseSignoff, it.ReleaseFailure = "", ""
 		it.ReleaseVerified = false
 	case EvWaitsNotified:
