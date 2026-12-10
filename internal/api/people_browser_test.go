@@ -134,7 +134,8 @@ func TestBoardPagePeopleNewWorkstreamClosesRail(t *testing.T) {
 	page.viewport(390, 844)
 	page.waitFor(`!document.querySelector('#rail') && document.querySelector('#rail-toggle')`)
 	page.click(`#rail-toggle`)
-	page.waitFor(`document.querySelector('#rail') && document.querySelector('#rail-toggle').getAttribute('aria-expanded') === 'true'`)
+	page.waitFor(`document.querySelector('#rail') && document.querySelector('#rail-toggle').getAttribute('aria-expanded') === 'true' &&
+		document.querySelector('#new-workstream').getBoundingClientRect().left >= 0`)
 	createWorkstream(page, "team")
 	page.waitFor(`document.querySelector('#view-title')?.textContent === 'team' && ` + dialogClosed)
 	page.waitFor(`!document.querySelector('#rail') && document.querySelector('#rail-toggle').getAttribute('aria-expanded') === 'false'`)
