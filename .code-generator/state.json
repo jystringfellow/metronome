@@ -1,0 +1,59 @@
+{
+  "request": "cg-01c283c1",
+  "status": "running",
+  "ask": "Build part B1 (gate state, Release slot accounting, waits-for wording) of the opt-in per-slice release gate in playlist-tech/metronome, carved from code-generator/cg-46ee418b-metronome (ef35458+19eb0a1); one draft PR off main >= fc5145a with AB#1604044; setting still refuses true; B2/B3/C out of scope; stay out of internal/notion.",
+  "investigation": {
+    "playlist-tech/metronome": {
+      "default_branch": "main at fc5145a (part A merged)",
+      "ci": "GitHub Actions .github/workflows/ci.yml: gofmt, go vet, go test -race ./..., postgres store contract, helm, browser job running ui/check-bundle.sh",
+      "local_checks": "CONTRIBUTING.md 'Before you push': gofmt -l ., go build/vet ./..., go test ./internal/flow ./internal/api ./internal/github ./internal/instance (+touched pkgs)",
+      "reference": "code-generator/cg-46ee418b-metronome, merge-base cb1e1e5, 43 files +2089/-148",
+      "found": [
+        "internal/flow/commands.go:2049 recordPRMerged",
+        "commands.go:2267 approve",
+        "commands.go:2300 tick",
+        "commands.go:2239 fillReleaseSlots",
+        "commands.go:2169 ReleaseDoneIf",
+        "merge.go:471 mergeReadinessBlocker",
+        "merge.go:504 WaitsBehind",
+        "merge.go:535 landsBeforeDependents",
+        "merge.go:546 withdrawApproval",
+        "review_decision.go:52 PRApprovalWithdrawn",
+        "slice_drop.go:44 DropSliceExpected",
+        "release.go:118 releaseWait",
+        "release.go:186 ClaimRelease",
+        "release.go:50 PartialReleaseSettings.Check refuses slice_gate true",
+        "events.go:520 EvWorkstreamReleaseSet replay validates only claim_tiers",
+        "events.go:915 Release: spec.Release already on main",
+        "item_dependencies.go:156 SliceView",
+        "cli/mcp.go:475 sliceWork, :586 listWork",
+        "ui/src/Columns.tsx:127 waits on line",
+        "ui/src/api.ts:89 Slice type",
+        "internal/flow/feedback_migration_test.go log-rewrite reload pattern",
+        "internal/cli/cli_test.go:94 newEnvWithStore",
+        "docs/operations.md:137 part A forward-only entry",
+        "docs/configuration.md:713 release.slice_gate"
+      ],
+      "codeowners": "none found in .github/ or root",
+      "depends_on": []
+    }
+  },
+  "questions": [],
+  "answers": null,
+  "assumptions": [
+    "B1 adds events release_slot_held, release_slot_freed, slice_release_pending; slice_release_done is B3",
+    "Item-level guards (ReleaseDoneIf/ClaimRelease item path refusal, releaseWait slice kind, deferred completion) are B1",
+    "mergeNeedsReleaseSlot carried whole incl. landsAhead; landsBeforeDependents change is C and not made",
+    "Gate set in tests by rewriting a recorded workstream_release_set event to slice_gate true and reloading",
+    "planSlice.Release jsonschema wording unchanged",
+    "SPEC.md unchanged",
+    "Docs limited to B1 behaviour",
+    "UI bundle rebuilt for Columns.tsx change",
+    "1000-line limit as stated in the ask"
+  ],
+  "spec_rounds": 0,
+  "spec_tests": [],
+  "spec_reopened": false,
+  "builders": [],
+  "pull_requests": []
+}
