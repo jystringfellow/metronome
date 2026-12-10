@@ -101,6 +101,25 @@ func (s *skillRefServer) post(path, token, body string, want int) string {
 	return res.Body.String()
 }
 
+func (s *skillRefServer) postKey(key, body string, want int) flow.Result {
+	s.t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1/workstreams/default/dispatchers/build", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer owner-login")
+	req.Header.Set(api.HeaderRequestID, key)
+	res := httptest.NewRecorder()
+	s.svc.ServeHTTP(res, req)
+	if res.Code != want {
+		s.t.Fatalf("POST with key %s: got %d, want %d: %s", key, res.Code, want, res.Body)
+	}
+	var result flow.Result
+	if want == http.StatusOK {
+		if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	return result
+}
+
 func (s *skillRefServer) refusesBeforeFetch(token string) {
 	s.t.Helper()
 	before := s.eng.LastSeq()
@@ -219,4 +238,52 @@ func TestDispatcherSkillRefMovesADispatcherLeftBehindTheRegistry(t *testing.T) {
 	if err := json.Unmarshal([]byte(s.post("/skill-preview", "owner-login", ref, http.StatusOK)), &preview); err != nil || preview.Status != api.SkillRefRegistered || preview.OldCommit != "" {
 		t.Fatalf("preview once bound at the resolved commit %+v %v", preview, err)
 	}
+}
+
+func TestDispatcherSkillRefRetryReplaysAfterTheRefMoves(t *testing.T) {
+	s := newSkillRefServer(t)
+	first, second, third := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	ref := `{"skill_ref":"acme/skills//review@main"}`
+	confirm := func(commit string) string {
+		return `{"skill_ref":"acme/skills//review@main","skill_commit":"` + commit + `"}`
+	}
+	if result := s.postKey("bind-1", ref, http.StatusOK); result.Duplicate || result.Skill.Outcome != flow.SkillBindingRegistered || result.Skill.Pin.Commit != first {
+		t.Fatalf("register %+v", result.Skill)
+	}
+
+	s.admin.commit = second
+	before, calls := s.eng.LastSeq(), s.admin.calls
+	for _, body := range []string{ref, confirm(first)} {
+		result := s.postKey("bind-1", body, http.StatusOK)
+		if !result.Duplicate || result.Skill == nil || result.Skill.Outcome != flow.SkillBindingRegistered || result.Skill.Pin.Commit != first {
+			t.Fatalf("retry of the register after the ref moved %+v %+v", result, result.Skill)
+		}
+	}
+	if s.eng.LastSeq() != before || s.admin.calls != calls {
+		t.Fatalf("a retry changed state or reached skill resolution (%d calls)", s.admin.calls-calls)
+	}
+	if body := s.post("", "owner-login", ref, http.StatusConflict); !strings.Contains(body, "review the diff and confirm the new commit; nothing changed") {
+		t.Fatal(body)
+	}
+
+	if result := s.postKey("bind-2", confirm(second), http.StatusOK); result.Skill.Outcome != flow.SkillBindingUpdated || result.Skill.OldCommit != first || result.Skill.Pin.Commit != second {
+		t.Fatalf("confirmed re-pin %+v", result.Skill)
+	}
+	s.admin.commit = third
+	before = s.eng.LastSeq()
+	result := s.postKey("bind-2", confirm(second), http.StatusOK)
+	if !result.Duplicate || result.Skill.Outcome != flow.SkillBindingUpdated || result.Skill.OldCommit != first || result.Skill.Pin.Commit != second {
+		t.Fatalf("retry of the confirmed re-pin after the ref moved %+v", result.Skill)
+	}
+	if s.eng.LastSeq() != before {
+		t.Fatal("a retry changed state")
+	}
+	if body := s.post("", "owner-login", confirm(second), http.StatusConflict); !strings.Contains(body, "not the reviewed") {
+		t.Fatal(body)
+	}
+	s.eng.View(func(st *flow.State) {
+		if got := st.Workstreams["default"].Dispatchers["build"].SkillPin.Commit; got != second {
+			t.Fatalf("dispatcher pin %s", got)
+		}
+	})
 }

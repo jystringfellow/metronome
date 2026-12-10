@@ -152,6 +152,10 @@ func (s *server) bindSkillRef(ctx context.Context, actor, requestID, ws, name st
 	if req.Skill != nil {
 		return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "skill and skill_ref cannot be used together"}
 	}
+	// The ref may have moved since this request committed; a retry replays the original bind instead of re-resolving it.
+	if s.eng.Seen(requestID) {
+		return s.eng.BindDispatcherSkill(ctx, actor, requestID, ws, name, req.DispatcherPatch, flow.SkillPin{}, "")
+	}
 	plan, existing, err := s.planSkillRef(ctx, actor, ws, name, *req.SkillRef, false)
 	if err != nil {
 		return flow.Result{}, err

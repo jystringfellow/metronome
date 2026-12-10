@@ -300,15 +300,16 @@ func (e *Engine) CanManageWorkstream(ctx context.Context, actor, ws string) erro
 	return archivedConflict(state)
 }
 
+// BindDispatcherSkill replays an already committed request ID from its recorded events, so a retry may pass a zero pin.
 func (e *Engine) BindDispatcherSkill(ctx context.Context, actor, requestID, ws, name string, patch DispatcherPatch, pin SkillPin, previous string) (Result, error) {
-	if err := skill.ValidatePin(pin.SourceURL, pin.Path, pin.Commit, pin.Digest); err != nil || !ValidWorkstreamName(pin.Name) || pin.Repo == "" {
-		return Result{}, fail(CodeInvalid, "invalid skill pin")
-	}
 	if patch.Skill != nil {
 		return Result{}, fail(CodeInvalid, "skill and skill_ref cannot be used together")
 	}
 	binding := &SkillBinding{Outcome: SkillBindingBound, Pin: pin}
 	result, err := e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
+		if err := skill.ValidatePin(pin.SourceURL, pin.Path, pin.Commit, pin.Digest); err != nil || !ValidWorkstreamName(pin.Name) || pin.Repo == "" {
+			return fail(CodeInvalid, "invalid skill pin")
+		}
 		old := state.Dispatchers[name]
 		if old == nil {
 			return errUnknown("dispatcher", name)
@@ -352,10 +353,49 @@ func (e *Engine) BindDispatcherSkill(ctx context.Context, actor, requestID, ws, 
 		return Result{}, err
 	}
 	if result.Duplicate {
-		binding = skillBindingFrom(result.Events, pin)
+		bound, ok := boundSkillPinFrom(result.Events, ws, name)
+		if !ok {
+			return Result{}, fail(CodeConflict, "request ID %s was used for a different command", requestID)
+		}
+		binding = skillBindingFrom(result.Events, bound)
 	}
 	result.Skill = binding
 	return result, nil
+}
+
+func boundSkillPinFrom(events []Event, ws, name string) (SkillPin, bool) {
+	for _, ev := range events {
+		var pin SkillPin
+		switch ev.Type {
+		case EvDispatcherSet, EvDispatcherTuned:
+			var p dispatcherSet
+			if json.Unmarshal(ev.Data, &p) != nil || p.Workstream != ws || p.Name != name {
+				continue
+			}
+			pin = p.SkillPin
+			if p.Pending != nil {
+				pin = p.Pending.SkillPin
+			}
+		case EvDispatcherUpdatePending:
+			var p dispatcherUpdatePending
+			if json.Unmarshal(ev.Data, &p) != nil || p.Workstream != ws || p.Name != name {
+				continue
+			}
+			pin = p.SkillPin
+		default:
+			continue
+		}
+		if pin.Name != "" {
+			return pin, true
+		}
+	}
+	for _, ev := range events {
+		var change skillChange
+		if (ev.Type == EvSkillRegistered || ev.Type == EvSkillUpdated) && json.Unmarshal(ev.Data, &change) == nil && change.ByReference && change.Pin.Name != "" {
+			return change.Pin, true
+		}
+	}
+	return SkillPin{}, false
 }
 
 func skillBindingFrom(events []Event, pin SkillPin) *SkillBinding {
