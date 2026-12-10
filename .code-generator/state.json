@@ -55,10 +55,18 @@
       "round": 2,
       "traceability": "pass: R1-R14 covered by A1-A20",
       "grounding": "pass: added fix_forward.go:26-29,50,62-66,72,76,84,100-103; state.go:349-350 claimable; release.go:47-57",
-      "review": "pending"
+      "review": "APPROVE task-6ff9408a: both round-1 findings addressed; no blocking findings"
     }
   ],
   "spec_reopened": false,
-  "builders": [],
+  "builders": [
+    {
+      "repo": "playlist-tech/metronome",
+      "task_id": "task-e7c7f6f0",
+      "branch": "code-generator/cg-46ee418b-metronome",
+      "deadline": "2026-12-10T22:49:01Z",
+      "dependsOn": ""
+    }
+  ],
   "pull_requests": []
 }
