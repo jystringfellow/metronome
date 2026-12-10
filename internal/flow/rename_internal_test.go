@@ -445,7 +445,7 @@ func renameFieldClassification() map[string]string {
 			PR.Approvals[] PR.ReviewDecision PR.ApprovedSHA PR.HeadSHA PR.MergeCommit PR.inReviewSHA
 			PRObservation.State PRRouted.Base PRRouted.Head PRRouted.Teams[]
 			PRUnroutable.Reason PartialMergeSettings.Approvers[] PartialMergeSettings.AutoMergeDelay PartialMergeSettings.HoldTimeout
-			PartialMergeSettings.OnBehind PartialMergeSettings.OnConflict PartialMergeSettings.OnRedAfterApproval PartialMergeSettings.UpdateBehind
+			PartialMergeSettings.OnBehind PartialMergeSettings.OnConflict PartialMergeSettings.OnRedAfterApproval PartialMergeSettings.UpdateBehind PartialReleaseSettings.ClaimTiers
 			PartialReviewSettings.FallbackApprovers[] PartialReviewSettings.Logins[] PartialReviewSettings.PromoteDrafts PartialReviewSettings.ReadyRequires PartialReviewSettings.RequiredAIReviewers[]
 			PartialReviewSettings.Trust PartialReviewSettings.TrustedBots[] PendingReplies.Head PendingReplies.RunID
 			PendingReplies.StartHead PlanAmend.Approver PlanAmend.Flag PlanAmend.Phase

@@ -197,6 +197,7 @@ type SliceSpec struct {
 	After      []int    `json:"after,omitempty"`
 	SourceRef  string   `json:"source_ref,omitempty"`
 	PRs        []string `json:"prs,omitempty"`
+	Release    bool     `json:"release,omitempty"`
 }
 
 type PR struct {
@@ -295,6 +296,7 @@ type Slice struct {
 	Approvers           []string         `json:"approvers"`
 	After               []string         `json:"after,omitempty"`
 	WaitsOn             []string         `json:"waits_on,omitempty"`
+	Release             bool             `json:"release,omitempty"`
 	Status              SliceStatus      `json:"status"`
 	HoldsExecute        bool             `json:"holds_execute"`
 	HoldsReview         bool             `json:"holds_review"`
@@ -1146,7 +1148,7 @@ type Workstream struct {
 	defaults            *settingDefaults
 	stored              storedSettings
 	OwnPlanGate         *PlanGate                    `json:"-"`
-	OwnRelease          *ReleaseSettings             `json:"-"`
+	OwnRelease          PartialReleaseSettings       `json:"-"`
 	OwnMerge            PartialMergeSettings         `json:"-"`
 	OwnReview           PartialReviewSettings        `json:"-"`
 	OwnLimits           PartialLimits                `json:"-"`

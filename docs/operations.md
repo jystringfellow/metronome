@@ -134,6 +134,11 @@ upgraded service and restore a pre-upgrade backup before starting the older bina
 returned on `GET /v1/workstreams` and `GET /v1/board`, so when `anonymous_reads` is enabled, group names
 and memberships are visible to unauthenticated readers alongside workstream names.
 
+A `workstream_release_set` event that owns `release.slice_gate` is also forward-only: an older binary
+fails replay with an "invalid owned setting" error once any instance sets that setting to `false`,
+inherits it, or pins it in the instance file. To roll back across that event boundary, stop the upgraded
+service and restore a pre-upgrade backup before starting the older binary.
+
 Dropping a slice records `slice_dropped` and, when no non-dropped slices remain, `item_dropped`.
 An active slice lease is closed first in the same transaction. These events are forward-only: an
 older standby reader that does not recognize either event cannot take over a log containing it.

@@ -19,7 +19,7 @@ func TestCanonicalDefaultsCollectsIndependentErrors(t *testing.T) {
 	settings := flow.WorkstreamDefaults{
 		Review:  flow.PartialReviewSettings{ReadyRequires: &incorrect, Command: &incorrect},
 		Limits:  flow.PartialLimits{Ready: &negative, Release: &negative},
-		Release: &flow.ReleaseSettings{ClaimTiers: incorrect},
+		Release: flow.PartialReleaseSettings{ClaimTiers: new(incorrect)},
 	}
 	issues := &validation.Issues{All: true}
 	if result := settings.CanonicalWith(issues); !reflect.DeepEqual(result, flow.WorkstreamDefaults{}) {
@@ -171,7 +171,7 @@ func TestWorkstreamDefaultsRoundTrip(t *testing.T) {
 	defaults := flow.WorkstreamDefaults{
 		Review:  flow.PartialReviewSettings{TrustedBots: &bots, Command: &command},
 		Merge:   flow.PartialMergeSettings{OnBehind: &behind},
-		Release: &flow.ReleaseSettings{ClaimTiers: "all"}, PlanGate: &flow.PlanGate{Approval: "never"},
+		Release: flow.PartialReleaseSettings{ClaimTiers: new("all")}, PlanGate: &flow.PlanGate{Approval: "never"},
 		Limits: flow.PartialLimits{Release: intp(5), Ready: intp(20)},
 	}
 	h := newHarness(t, func(c *flow.Config) { c.WorkstreamDefaults = defaults })
@@ -210,7 +210,7 @@ func TestWorkstreamDefaultsRoundTrip(t *testing.T) {
 	h.cfg.WorkstreamDefaults = flow.WorkstreamDefaults{
 		Review:  flow.PartialReviewSettings{TrustedBots: &newBots, Command: &newCommand},
 		Merge:   flow.PartialMergeSettings{OnBehind: &newBehind},
-		Release: &flow.ReleaseSettings{ClaimTiers: "none"}, PlanGate: &flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2},
+		Release: flow.PartialReleaseSettings{ClaimTiers: new("none")}, PlanGate: &flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2},
 		Limits: flow.PartialLimits{Release: intp(9), Ready: intp(30)},
 	}
 	h.eng = h.reload()
@@ -320,7 +320,7 @@ func TestLegacyWorkstreamOwnershipUsesStoredSnapshots(t *testing.T) {
 	h.cfg.WorkstreamDefaults = flow.WorkstreamDefaults{
 		Review:  flow.PartialReviewSettings{TrustedBots: &bots, RequiredAIReviewers: &bots, FallbackApprovers: &bots, Command: &command},
 		Merge:   flow.PartialMergeSettings{OnBehind: &behind, OnConflict: &conflict, LandOlderFirst: new(true), HoldTimeout: new("5h0m0s")},
-		Release: &flow.ReleaseSettings{ClaimTiers: "all"}, PlanGate: &flow.PlanGate{Approval: "never"},
+		Release: flow.PartialReleaseSettings{ClaimTiers: new("all")}, PlanGate: &flow.PlanGate{Approval: "never"},
 		Limits: flow.PartialLimits{Ready: intp(30), Execute: intp(31), Release: intp(32)},
 	}
 	view := workstreamView(h.reload(), name)
@@ -512,7 +512,7 @@ func TestInheritReleaseLimitFillsInSameCommit(t *testing.T) {
 	}
 	wantEventTypes(t, setLimit(0), flow.EvWorkstreamLimitsSet)
 	wantEventTypes(t, h.ok(h.eng.Tick(ctx())))
-	wantEventTypes(t, h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", "default", flow.ReleaseSettings{ClaimTiers: "none"})), flow.EvWorkstreamReleaseSet)
+	wantEventTypes(t, h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", "default", flow.PartialReleaseSettings{ClaimTiers: new("none")})), flow.EvWorkstreamReleaseSet)
 	if !h.item("I1").HoldsRelease || h.item("I2").Status != flow.ItemAwaitingRelease || h.item("I3").Status != flow.ItemAwaitingRelease {
 		t.Fatal("updating settings changed already approved items")
 	}
