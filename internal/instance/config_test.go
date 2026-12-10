@@ -1073,7 +1073,7 @@ func TestNotionConnectorSource(t *testing.T) {
 	for _, tc := range []struct{ key, value string }{
 		{"token_env", "OTHER"}, {"publish", "true"}, {"status_map", "{}"}, {"foo", "bar"}, {"links_property", "Links"},
 		{"database", ""}, {"database", "00000000000000000000000000000002"}, {"ready_statuses", ""},
-		{"ready_statuses", "Ready,,New"}, {"done_statuses", "Done, "}, {"owner", ""},
+		{"ready_statuses", "Ready,,New"}, {"done_statuses", "Done, "}, {"owner", ""}, {"context_properties", "Spec,,Docs"},
 	} {
 		t.Run(tc.key+"/"+tc.value, func(t *testing.T) {
 			policy, err := (Config{Connectors: []Connector{profile}}).LoopPolicy(nil)
@@ -1110,7 +1110,7 @@ func TestNotionConnectorSource(t *testing.T) {
 			}
 			values := params()
 			for key, value := range map[string]string{"done_statuses": "Done", "status_property": "State", "title_property": "Title", "intent_property": "Intent",
-				"criteria_property": "Criteria", "owner_property": "People", "rank_property": "Rank", "labels_property": "Labels", "after_property": "After"} {
+				"criteria_property": "Criteria", "owner_property": "People", "rank_property": "Rank", "labels_property": "Labels", "after_property": "After", "context_properties": "Spec,Docs"} {
 				values[key] = value
 			}
 			var publish []string
@@ -1124,7 +1124,7 @@ func TestNotionConnectorSource(t *testing.T) {
 				Intake: RegisteredCommand{Name: profile.Name, Kind: "intake", Actor: profile.Actor, Command: []string{
 					"notion", "items", "--database=" + database, "--token-env=ACME_NOTION_BEARER", "--ready-statuses=Ready,New", "--done-statuses=Done",
 					"--status-property=State", "--title-property=Title", "--intent-property=Intent", "--criteria-property=Criteria", "--owner-property=People",
-					"--rank-property=Rank", "--labels-property=Labels", "--after-property=After", "--owner=owner",
+					"--rank-property=Rank", "--labels-property=Labels", "--after-property=After", "--context-properties=Spec,Docs", "--owner=owner",
 				}}}
 			if tc.publish {
 				want.StateMap = tc.mapping

@@ -761,6 +761,33 @@ requests per row and carries related pages as `after` refs in link order, withou
 self-references. Related pages outside the query result (including Done pages excluded by
 `--done-statuses`) are reported on stderr and not carried.
 
+`--context-properties NAME,...` (off by default) names relation properties whose linked pages carry an
+item's detail, for backlogs whose rows keep their real description on a linked page. Each name must be a
+relation in the row data source; it may relate to any data source. Unknown names, other property types and
+empty entries fail before the query. For every row, Metronome reads each named property in the order given,
+then follows its links in link order, reading each linked page once (repeated links and self-links are
+ignored). Each linked page's title and body text (the same top-level blocks as details) is appended to the
+item's details after the row's own details, separated by a blank line, as `[<Property>] <Title>` followed,
+when the body is nonempty, by a blank line and the body. An empty title becomes `Untitled`. Linked text is
+never used for the title, intent or criteria, relations are not followed recursively, and with
+`--intent-property` the details hold only the linked sections.
+
+Linked titles and bodies are redacted before any cut. Each linked body is capped at 1500 runes and ends in
+`…` when cut. At most 5 linked pages are read per item, and reading stops before the next linked page once
+details already exceed 4000 runes; the printed details keep the 4000-rune cap. Unread links are reported on
+stderr, at most once per cause per item:
+`notion:<row> context: <n> linked pages not read; limit is 5 pages` or
+`notion:<row> context: <n> linked pages not read; details reached 4000 runes`. A linked page the
+integration cannot read (HTTP 403 or 404) or that is in the trash is skipped with
+`notion:<row> context notion:<page> via "<Property>" skipped: HTTP <code>` or `... skipped: in trash`, and
+counts toward the 5-page limit. Any other failure, including invalid relation items and incomplete reads,
+fails intake as usual. Share the linked databases with the integration for their text to arrive.
+
+Each linked page costs about four extra requests (the page, its title and up to two block pages), so up to
+about 20 per row. At the worst case of 499 rows with 5 links each that is about 10,000 extra Notion requests
+per sync, which at Notion's average limit of about 3 requests per second, with the existing 429 retry, can
+take close to an hour. Without the setting no extra requests are made and output is unchanged.
+
 To guard against truncated reads, the query uses at most 99 open status options plus the empty
 status condition when done statuses are excluded. At **500 rows or more** intake fails even if the
 last response says there is no next page and omits the completeness marker. Any response with a

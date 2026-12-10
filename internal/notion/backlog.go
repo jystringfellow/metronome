@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,8 +24,14 @@ import (
 type ItemsOptions struct {
 	Database, Status, Title, Intent, Criteria, People, Rank, Labels, Owner string
 	After                                                                  string
-	Ready, Done                                                            []string
+	Ready, Done, Context                                                   []string
 	Local                                                                  map[string]flow.ItemStatus
+	Redact                                                                 func(string) string
+}
+
+type contextProperty struct {
+	name string
+	property
 }
 
 type page struct {
@@ -110,6 +117,18 @@ func (c Client) Items(ctx context.Context, settings ItemsOptions, notes io.Write
 			return nil, fmt.Errorf("Notion property %q must relate to this data source", settings.After)
 		}
 		props["after"] = prop
+	}
+	var linked []contextProperty
+	for _, name := range settings.Context {
+		prop, err := schema.property(name, "relation")
+		if err != nil {
+			return nil, err
+		}
+		linked = append(linked, contextProperty{name, prop})
+	}
+	redact := settings.Redact
+	if redact == nil {
+		redact = func(text string) string { return strings.ReplaceAll(text, c.Token, "[redacted]") }
 	}
 	for _, names := range [][]string{settings.Ready, settings.Done} {
 		if err := statusOptions(status, names); err != nil {
@@ -233,6 +252,11 @@ func (c Client) Items(ctx context.Context, settings ItemsOptions, notes io.Write
 		if err := c.populate(ctx, row.id, props, settings.Owner, row.labels, &item, inResult, notes); err != nil {
 			return nil, fmt.Errorf("%s: %w", item.Ref, err)
 		}
+		if len(linked) > 0 {
+			if err := c.readContext(ctx, row.id, linked, redact, &item, notes); err != nil {
+				return nil, fmt.Errorf("%s: reading context: %w", item.Ref, err)
+			}
+		}
 		items = append(items, item)
 	}
 	return items, nil
@@ -276,23 +300,17 @@ func (c Client) populate(ctx context.Context, id string, props map[string]proper
 			}
 			continue
 		}
-		var text strings.Builder
-		for _, value := range values {
-			var part struct {
-				Plain *string `json:"plain_text"`
-			}
-			if json.Unmarshal(value, &part) != nil || part.Plain == nil {
-				return fmt.Errorf("invalid Notion %s text item", field)
-			}
-			text.WriteString(*part.Plain)
+		text, err := plainText(values, field)
+		if err != nil {
+			return err
 		}
 		switch field {
 		case "title":
-			item.Title = strings.TrimSpace(text.String())
+			item.Title = strings.TrimSpace(text)
 		case "intent":
-			item.Intent = github.CapIntent(text.String())
+			item.Intent = github.CapIntent(text)
 		case "criteria":
-			for line := range strings.SplitSeq(text.String(), "\n") {
+			for line := range strings.SplitSeq(text, "\n") {
 				if line = strings.TrimSpace(line); line != "" {
 					item.Criteria = append(item.Criteria, line)
 				}
@@ -481,6 +499,164 @@ func (c Client) readAfter(ctx context.Context, page string, prop property, inRes
 		}
 	}
 	return after, nil
+}
+
+func plainText(values []json.RawMessage, field string) (string, error) {
+	var text strings.Builder
+	for _, value := range values {
+		var part struct {
+			Plain *string `json:"plain_text"`
+		}
+		if json.Unmarshal(value, &part) != nil || part.Plain == nil {
+			return "", fmt.Errorf("invalid Notion %s text item", field)
+		}
+		text.WriteString(*part.Plain)
+	}
+	return text.String(), nil
+}
+
+func relationIDs(values []json.RawMessage) ([]string, error) {
+	ids := make([]string, 0, len(values))
+	for _, value := range values {
+		var relation struct{ ID string }
+		if json.Unmarshal(value, &relation) != nil {
+			return nil, fmt.Errorf("invalid Notion relation item")
+		}
+		id, ok := ID(relation.ID)
+		if !ok {
+			return nil, fmt.Errorf("invalid Notion relation item")
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func (c Client) readContext(ctx context.Context, id string, linked []contextProperty, redact func(string) string, item *flow.BacklogItem, notes io.Writer) error {
+	const maxLinkedPages = 5
+	const maxDetailsRunes = 4000
+	type link struct{ property, id string }
+	var links []link
+	seen := map[string]bool{id: true}
+	for _, prop := range linked {
+		values, err := c.readProperty(ctx, id, prop.property)
+		if err != nil {
+			return err
+		}
+		ids, err := relationIDs(values)
+		if err != nil {
+			return err
+		}
+		for _, linkedID := range ids {
+			if !seen[linkedID] {
+				seen[linkedID] = true
+				links = append(links, link{prop.name, linkedID})
+			}
+		}
+	}
+	overLimit := max(len(links)-maxLinkedPages, 0)
+	links = links[:len(links)-overLimit]
+	unread := 0
+	for index, link := range links {
+		if utf8.RuneCountInString(github.CleanDetails(item.Details)) > maxDetailsRunes {
+			unread = len(links) - index
+			break
+		}
+		section, skipped, err := c.linkedSection(ctx, link.property, link.id, redact)
+		if err != nil {
+			return err
+		}
+		if skipped != "" {
+			fmt.Fprintf(notes, "notion:%s context notion:%s via %q skipped: %s\n", id, link.id, link.property, skipped)
+			continue
+		}
+		if item.Details != "" {
+			item.Details += "\n\n"
+		}
+		item.Details += section
+	}
+	if overLimit > 0 {
+		fmt.Fprintf(notes, "notion:%s context: %d linked pages not read; limit is %d pages\n", id, overLimit, maxLinkedPages)
+	}
+	if unread > 0 {
+		fmt.Fprintf(notes, "notion:%s context: %d linked pages not read; details reached %d runes\n", id, unread, maxDetailsRunes)
+	}
+	return nil
+}
+
+func unreadable(err error) (string, bool) {
+	var status *StatusError
+	if errors.As(err, &status) && (status.Code == http.StatusForbidden || status.Code == http.StatusNotFound) {
+		return "HTTP " + strconv.Itoa(status.Code), true
+	}
+	return "", false
+}
+
+func (c Client) linkedSection(ctx context.Context, name, id string, redact func(string) string) (section, skipped string, err error) {
+	defer func() {
+		if reason, ok := unreadable(err); ok {
+			section, skipped, err = "", reason, nil
+		}
+	}()
+	var linked page
+	if err := c.request(ctx, http.MethodGet, "pages/"+id, nil, nil, &linked); err != nil {
+		return "", "", err
+	}
+	if pageID, full := linked.full(); !full || pageID != id {
+		return "", "", fmt.Errorf("invalid Notion linked page")
+	}
+	if linked.InTrash {
+		return "", "in trash", nil
+	}
+	var title property
+	for _, entry := range linked.Properties {
+		if entry.Type == "title" {
+			if title.ID != "" || entry.ID == "" {
+				return "", "", fmt.Errorf("invalid Notion linked page title")
+			}
+			title = property{ID: entry.ID, Type: "title"}
+		}
+	}
+	if title.ID == "" {
+		return "", "", fmt.Errorf("invalid Notion linked page title")
+	}
+	values, err := c.readProperty(ctx, id, title)
+	if err != nil {
+		return "", "", err
+	}
+	text, err := plainText(values, "title")
+	if err != nil {
+		return "", "", err
+	}
+	text = strings.TrimSpace(strings.ReplaceAll(github.CleanDetails(redact(text)), "\n", " "))
+	if text == "" {
+		text = "Untitled"
+	}
+	_, body, err := c.bodyText(ctx, id)
+	if err != nil {
+		return "", "", err
+	}
+	section = "[" + name + "] " + text
+	if body = capLinkedBody(redact(body)); body != "" {
+		section += "\n\n" + body
+	}
+	return section, "", nil
+}
+
+func capLinkedBody(text string) string {
+	const maxRunes = 1500
+	text = github.CleanDetails(text)
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	const breaks = " \t\n"
+	cut := string(runes[:maxRunes-1])
+	if !strings.ContainsRune(breaks, runes[maxRunes-2]) && !strings.ContainsRune(breaks, runes[maxRunes-1]) {
+		if last := strings.LastIndexAny(cut, breaks); last >= 0 {
+			cut = cut[:last]
+		}
+	}
+	return strings.TrimRight(cut, breaks) + "…"
 }
 
 func (c Client) personEmail(ctx context.Context, values []json.RawMessage) (string, error) {

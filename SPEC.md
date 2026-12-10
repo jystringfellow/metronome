@@ -869,6 +869,10 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   after two requests. Intent and details end with an ellipsis when truncated by their cap or the block bound.
   Setting `--intent-property` skips block reads and leaves details empty. `--after-property` reads a paginated
   same-data-source relation, carrying only refs in the query result and noting excluded refs on stderr.
+  Off by default, `--context-properties` (source parameter `context_properties`) follows named relations to
+  any data source and appends each linked page's redacted title and body to details as `[<Property>] <Title>`,
+  capped at 1500 runes per page and 5 pages per item, stopping once details exceed 4000 runes; unreadable
+  (403/404) or trashed linked pages are skipped with a note on stderr, and other failures still fail intake.
   Publishing respects recorded human status edits, persists replay progress and pending writes
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.

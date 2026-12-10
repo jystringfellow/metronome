@@ -394,3 +394,87 @@ func TestNotionItemsCLICompletenessFailuresHaveNoStdout(t *testing.T) {
 		})
 	}
 }
+
+func TestNotionItemsCLIContextRedaction(t *testing.T) {
+	t.Setenv("NOTION_TOKEN", notionToken)
+	t.Setenv("METRONOME_ITEMS", "")
+	const linked = "00000000-0000-0000-0000-000000000020"
+	const schema = `{"object":"data_source","properties":{"Name":{"id":"title","type":"title"},"Spec":{"id":"spec_id","type":"relation","relation":{"data_source_id":"00000000-0000-0000-0000-000000000050"}},"Status":{"id":"status_id","type":"status","status":{"options":[{"id":"ready","name":"Ready"},{"id":"done","name":"Done"}]}}}}`
+	paragraph := func(text string) string {
+		return fmt.Sprintf(`{"object":"block","type":"paragraph","paragraph":{"rich_text":[{"plain_text":%q}]}}`, text)
+	}
+	for _, tc := range []struct{ name, title, rowBody, linkedBody string }{
+		{"title and body", "Spec " + notionToken, "", "Body " + notionToken},
+		{"token straddles cut", "Spec", "", strings.Repeat("x", 1490) + notionToken},
+		{"total length", "Spec", strings.Repeat("r", 3900), strings.Repeat("b", 1000)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := notionServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/data_sources/" + notionSource:
+					fmt.Fprint(w, schema)
+				case "/data_sources/" + notionSource + "/query":
+					fmt.Fprint(w, notionList(notionRow(notionPage, "ready")))
+				case "/pages/" + notionPage + "/properties/title":
+					fmt.Fprint(w, notionList(`{"object":"property_item","type":"title","title":{"plain_text":"Row"}}`))
+				case "/blocks/" + notionPage + "/children":
+					if tc.rowBody == "" {
+						fmt.Fprint(w, notionList(""))
+					} else {
+						fmt.Fprint(w, notionList(paragraph(tc.rowBody)))
+					}
+				case "/pages/" + notionPage + "/properties/spec_id":
+					fmt.Fprint(w, notionList(fmt.Sprintf(`{"object":"property_item","type":"relation","relation":{"id":%q}}`, linked)))
+				case "/pages/" + linked:
+					fmt.Fprintf(w, `{"object":"page","id":%q,"created_time":"2026-12-03T00:00:00Z","in_trash":false,"properties":{"Title":{"id":"title","type":"title"}}}`, linked)
+				case "/pages/" + linked + "/properties/title":
+					fmt.Fprint(w, notionList(fmt.Sprintf(`{"object":"property_item","type":"title","title":{"plain_text":%q}}`, tc.title)))
+				case "/blocks/" + linked + "/children":
+					fmt.Fprint(w, notionList(paragraph(tc.linkedBody)))
+				default:
+					t.Errorf("unexpected %s", r.URL)
+					w.WriteHeader(404)
+				}
+			})
+			args := []string{"notion", "items", "--database", notionSource, "--ready-statuses", "Ready", "--owner", "pat", "--token-env", "NOTION_TOKEN", "--context-properties", "Spec"}
+			var out, notes bytes.Buffer
+			code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{NotionBaseURL: url})
+			var result struct{ Items []flow.BacklogItem }
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil || code != 0 || len(result.Items) != 1 {
+				t.Fatal(code, out.String(), notes.String(), err)
+			}
+			details := result.Items[0].Details
+			for end := 8; end <= len(notionToken); end++ {
+				if strings.Contains(details, notionToken[:end]) {
+					t.Fatalf("token prefix %q survived in %q", notionToken[:end], details)
+				}
+			}
+			if strings.Contains(out.String()+notes.String(), notionToken) || utf8.RuneCountInString(details) > 4000 || !strings.Contains(details, "[Spec] ") {
+				t.Fatal(out.String(), notes.String())
+			}
+			if tc.name == "title and body" && details != "[Spec] Spec [redacted]\n\nBody [redacted]" {
+				t.Fatalf("%q", details)
+			}
+		})
+	}
+	t.Run("empty entry", func(t *testing.T) {
+		var out, notes bytes.Buffer
+		args := []string{"notion", "items", "--database", notionSource, "--ready-statuses", "Ready", "--owner", "pat", "--token-env", "NOTION_TOKEN", "--context-properties", "A,,B"}
+		if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{NotionBaseURL: "http://127.0.0.1:1"}); code != 2 || out.Len() != 0 || !strings.Contains(notes.String(), "--context-properties") {
+			t.Fatal(code, out.String(), notes.String())
+		}
+	})
+	t.Run("invalid property", func(t *testing.T) {
+		url := notionServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/data_sources/"+notionSource {
+				t.Errorf("unexpected %s", r.URL)
+			}
+			fmt.Fprint(w, schema)
+		})
+		var out, notes bytes.Buffer
+		args := []string{"notion", "items", "--database", notionSource, "--ready-statuses", "Ready", "--owner", "pat", "--token-env", "NOTION_TOKEN", "--context-properties", "Name"}
+		if code := cli.RunWithDeps(t.Context(), args, &out, &notes, cli.Deps{NotionBaseURL: url}); code != 1 || out.Len() != 0 || !strings.Contains(notes.String(), `"Name"`) {
+			t.Fatal(code, out.String(), notes.String())
+		}
+	})
+}
