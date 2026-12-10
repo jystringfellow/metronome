@@ -140,8 +140,9 @@ func TestBoardPageMembers(t *testing.T) {
 	svc.Ready(eng, storage)
 	page := openBoardBrowser(t, svc)
 	page.navigate("/?workstream=default")
-	page.waitFor(`document.querySelector('[aria-label="Workstream members"]')?.textContent.includes('pat@example.com')`)
-	page.waitFor(`document.querySelector('[aria-label="Workstream members"]')?.textContent.includes('service (inactive: reserved service identity)')`)
+	page.waitFor(personRole("pat@example.com", "Member"))
+	page.waitFor(personRow("service") + `?.textContent.includes('Member (inactive: reserved service identity)')`)
+	page.check(`!document.querySelector('[aria-label="Workstream members"]')`)
 }
 
 func TestBoardPageCSP(t *testing.T) {

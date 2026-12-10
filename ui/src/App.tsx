@@ -6,7 +6,8 @@ import { ClockContext } from './clock';
 import { CapacityChip, Columns, ItemCard, RelativeTime } from './Columns';
 import { active, groupStreams, groupWorkstreams, lookupBoard, mineItems, planGateText, scopedBoard, sessionMine, type Lookup } from './derive';
 import { eventPlacement, eventSentence, type BoardEvent } from './events';
-import { WorkstreamControls } from './WorkstreamControls';
+import { HeaderAccess, NewWorkstream, People } from './WorkstreamControls';
+import { ActionScope } from './BoardActions';
 import { WorkstreamHealth } from './Health';
 import { EventRow, ItemDialog } from './ItemDialog';
 import { BoardLink, EmptyFinder, hasIdentity, Navigation, Rail, Star, type Open, type StreamCount } from './Rail';
@@ -374,6 +375,15 @@ export function App() {
     };
   };
   const globalApprovers = formatApprovers(board?.usage?.per_approver);
+  const workstreamActions = actor === undefined || signingOut ? undefined : {
+    actor, operator: auth.state === 'session' && auth.operator,
+    refresh: () => { void controls.current?.refresh(true); },
+    expired: () => controls.current?.requireSignIn('expired', true),
+    checkSession: async () => { await controls.current?.checkSession(); },
+  };
+  const revision = snapshot?.events.recent.at(-1)?.seq;
+  const newWorkstream = workstreamActions && auth.state === 'session' && auth.can_create_workstream ? <NewWorkstream actions={workstreamActions}
+    created={name => { history.pushState(null, '', boardURL({ workstream: name })); window.dispatchEvent(new PopStateEvent('popstate')); }} /> : undefined;
 
   return <ClockContext.Provider value={snapshot ? snapshot.now - +snapshot.updated : 0}><Navigation.Provider value={open}>
     <AppBar position="static" color="default" elevation={0}>
@@ -409,20 +419,11 @@ export function App() {
       </Toolbar>
     </AppBar>
     <Stack direction="row" alignItems="flex-start">
-      {route.proposal === undefined && !signedOut && board && (narrow || !railHidden) && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor }}
+      {route.proposal === undefined && !signedOut && board && (narrow || !railHidden) && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor, newWorkstream }}
         explicitWorkstream={route.workstream} shown={railOpen} opened={railOpened} close={() => setRailOpen(false)} labelsFrom={full?.items ?? []} />}
       <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere' }}>
         {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
-        {!signedOut && route.proposal === undefined && board && <WorkstreamControls workstream={selected} revision={snapshot?.events.recent.at(-1)?.seq}
-          canCreate={auth.state === 'session' && auth.can_create_workstream}
-          created={name => { history.pushState(null, '', boardURL({ workstream: name })); window.dispatchEvent(new PopStateEvent('popstate')); }}
-          actions={actor === undefined || signingOut ? undefined : {
-            actor, operator: auth.state === 'session' && auth.operator,
-            refresh: () => { void controls.current?.refresh(true); },
-            expired: () => controls.current?.requireSignIn('expired', true),
-            checkSession: async () => { await controls.current?.checkSession(); },
-          }} />}
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
         {route.proposal !== undefined && <ProposalPanel key={`${route.proposal}:${actor ?? ''}:${signingOut}`} id={route.proposal}
           actor={actor} active={!signingOut} refreshRevision={refreshRevision} refresh={() => { void controls.current?.refresh(true); }}
@@ -432,6 +433,7 @@ export function App() {
             auth.reason === 'revoked' ? 'Your board session is no longer authorized.' : 'Sign in to continue.' :
             'This board needs an authenticating proxy that adds a bearer; reload after signing in.'}
         </Alert> : route.proposal === undefined && <>
+          <ActionScope workstream statusAtEnd scope={selected?.name} actions={selected && board ? workstreamActions : undefined}>
           <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap">
             <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
               <Typography id="view-title" tabIndex={-1} component="h1" variant="h4" fontWeight={700} className={selected || activeGroup ? 'mono' : undefined}>
@@ -448,6 +450,7 @@ export function App() {
                   }}
                   className="mono">{group}</BoardLink>)}
               </Stack>}
+              {selected && board && <HeaderAccess key={selected.name} workstream={selected} actions={workstreamActions} revision={revision} />}
               {!selected && activeGroup !== undefined && <>
                 <Chip size="small" data-tone="info" label="Group" />
                 <BoardLink underline="hover" data-key="clear-group" selection={{ ...selection, group: undefined, item: undefined }}
@@ -461,14 +464,8 @@ export function App() {
               <LastActivity event={snapshot?.events.activity.get(selected.name)} lookup={lookup!} />
             </Stack>}
           </Stack>
-          {selected && <Box component="section" aria-label="Workstream members">
-            <Typography variant="subtitle2" component="h2">Members</Typography>
-            {selected.members?.length ? <Box component="ul" sx={{ m: 0, pl: 3 }}>
-              {selected.members.map(member => <Typography key={member.actor} component="li" variant="body2">
-                {member.actor}{!member.active && ` (inactive: ${member.reason})`}
-              </Typography>)}
-            </Box> : <Typography variant="body2" color="text.secondary">None</Typography>}
-          </Box>}
+          {selected && <People key={selected.name} workstream={selected} actions={workstreamActions} revision={revision} />}
+          </ActionScope>
           {preferences.failed && <Alert severity="warning">Board preferences are not saved in this browser.</Alert>}
           {!board && !error && <CircularProgress aria-label="Loading board" />}
           {error && <Alert role="status" severity="warning">{snapshot ? `Not updated since ${snapshot.updated.toLocaleTimeString()}` : 'Not yet updated'}: {error}</Alert>}

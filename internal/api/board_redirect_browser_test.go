@@ -1448,7 +1448,7 @@ func TestBoardPageRedirectOpenAdmission(t *testing.T) {
 	page := fixture.page
 	page.call("Page.navigate", map[string]string{"url": fixture.origin + "/?workstream=default"}, true)
 	page.waitAcross(liveSession + ` && ` + sessionUI + `.textContent === 'Signed in as visitor'`)
-	page.waitFor(actionButton("create-workstream"))
+	page.waitFor(newWorkstreamButton)
 	page.check(`!` + actionButton("add-collaborator"))
 }
 
