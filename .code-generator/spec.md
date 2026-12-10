@@ -102,6 +102,23 @@ Answers: none (no questions were asked).
   explanations. Opened as a draft; never marked ready by the run. Repo has no CODEOWNERS file or PR
   template on main; reviewers are the maintainers per CONTRIBUTING.md §5.
 
+- AS15 Slot retention on approval withdrawal: today the `EvApprovalWithdrawn` apply
+  (`internal/flow/events.go:1652-1654`) returns an `ItemReleasing`/`ItemAwaitingRelease` item to
+  `ItemExecuting` with `HoldsRelease=false`, and `withdrawApproval` (`internal/flow/merge.go:546-560`) then
+  calls `fillReleaseSlot`. With the gate on, once an item holds its slot because a slice merged early or a
+  marked slice merged (AS5), a withdrawn approval on any sibling must not free that slot: the item keeps
+  counting once against `limits.release` while it has any merged slice that took the slot under the gate.
+  The withdrawn sibling goes back through review as today. Without such a merged slice (gate off, or no
+  gate-taken slot), the existing withdrawal behaviour is unchanged.
+- AS16 Item completion and item-level Release with slice releases outstanding: with the gate on, an item
+  neither finishes nor becomes claimable for item-level Release while any of its merged marked slices is
+  not yet `released` or finished by hand (`release-done` at slice scope). Concretely: the `item_done`
+  emission at the item's last merge (`internal/flow/commands.go:2154-2160`, and `internal/flow/slice_drop.go:144`)
+  is deferred until the last outstanding slice release completes, and is then emitted by that completion;
+  `ClaimRelease`'s `eligible` check (`internal/flow/release.go:166-193`) refuses item-level Release while a
+  slice release run is open, unclaimed or failed for that item, naming the slice. An item has at most one
+  open release run (slice or item) at a time. Dropping the item (failure choice `drop`) ends everything as
+  today.
 ## Repository: playlist-tech/metronome
 
 Build/test: Go 1.26 (`go.mod`). Local checks per CONTRIBUTING.md "Before you push": `gofmt -l .` empty,
@@ -120,8 +137,10 @@ Files the change touches (expected; the builder may add tests files):
   amend.go:475-478 (`sibling.Status != SliceMerged`) must also keep waiting on a merged-but-unreleased marked
   slice under the gate.
 - `internal/flow/merge.go` — `landsBeforeDependents` (535-537), `WaitsBehind` (504-521),
-  `mergeReadinessBlocker` (470-500).
-- `internal/flow/commands.go` — `approve` (2267-2296) / slot filling (2235-2252) for AS5.
+  `mergeReadinessBlocker` (470-500), `withdrawApproval` (546-560, AS15).
+- `internal/flow/events.go` `EvApprovalWithdrawn` apply (1652-1654, AS15) and `EvItemDone` apply (1942-1951).
+- `internal/flow/slice_drop.go` — `item_done` emission (144, AS16).
+- `internal/flow/commands.go` — `item_done` at last merge (2154-2160, AS16), `approve` (2267-2296) / slot filling (2235-2252) for AS5.
 - `internal/flow/fix_forward.go` — slice-scoped failure question and choice handling (AS7).
 - `internal/api/server.go` — release brief for a slice release run (`releaseRunBrief`, ~1254-1275), routes
   for setting/claim/report if new ones are needed.
@@ -184,6 +203,11 @@ Single repository; no ordering.
   `## Security Impact` heading with exactly one box ticked and explained, no Slack links, and no
   non-generic names; it stays draft. `internal/notion` is untouched.
 
+- R13 (playlist-tech/metronome) With the gate on, an item that holds its Release slot because of an early or
+  marked merge keeps it when a sibling's approval is withdrawn (AS15), and an item does not finish or become
+  claimable for item-level Release while a merged marked slice's release is unclaimed, open or failed; the
+  last slice release completion finishes an item that needs no item-level Release (AS16).
+
 ## Acceptance checks
 
 All level 1 (toolchain) unless stated; commands run from the checkout root. Test names are created by the
@@ -242,14 +266,18 @@ change unless they exist on main.
   has no `slice_gate` key. Command: `go test ./internal/flow -run TestSliceGateOffUnchanged -count=1`.
   Expected: PASS.
 - A12 (R10, playlist-tech/metronome, level 1) New test `TestSliceReleaseGateReplay` in `internal/flow`:
-  rebuild state from the engine's event log (as existing replay tests do, e.g.
-  `internal/flow/access_requests_replay_test.go`) for both a gate-on scenario (A4 flow, including a failed
-  report) and a gate-off scenario, and compare the replayed state to the live state. Command:
-  `go test ./internal/flow -run TestSliceReleaseGateReplay -count=1`. Expected: PASS.
-- A13 (R1–R10, playlist-tech/metronome, level 1) Full local checks: `test -z "$(gofmt -l .)"`,
+  (a) rebuild state from the engine's event log for a gate-on scenario (A4 flow, including a failed report)
+  and a gate-off scenario and compare it to the live state; (b) replay a log fixture recorded on main before
+  the change (a new `internal/flow/testdata/pre_slice_release_gate.jsonl` covering settings, a chained
+  pair, merge, item Release and sign-off, generated from `cb1e1e5` code) against a golden state file, in the
+  style of `TestPreAccessRequestLogReplaysUnchanged` (`internal/flow/access_requests_replay_test.go:42`,
+  `internal/flow/testdata/pre_access_request.jsonl`/`.golden.json`), and the existing golden replay tests
+  still pass. Command: `go test ./internal/flow -run 'TestSliceReleaseGateReplay|TestPreAccessRequestLogReplaysUnchanged' -count=1`.
+  Expected: PASS.
+- A13 (R1–R10, R13, playlist-tech/metronome, level 1) Full local checks: `test -z "$(gofmt -l .)"`,
   `go build ./...`, `go vet ./...`, `go test ./internal/flow ./internal/api ./internal/github ./internal/instance ./internal/cli`.
   Expected: all exit 0, gofmt prints nothing.
-- A14 (R1–R10, playlist-tech/metronome, level 2) CI mirror: the GitHub Actions `ci` workflow
+- A14 (R1–R10, R13, playlist-tech/metronome, level 2) CI mirror: the GitHub Actions `ci` workflow
   (`.github/workflows/ci.yml`) jobs `test` (ubuntu, macos), `windows`, `helm` and `browser` are
   green on the PR head. Expected: all checks succeed.
 - A15 (R11, playlist-tech/metronome, level 1) `git diff origin/main -- docs/runners.md docs/configuration.md docs/backlog.md SPEC.md`
@@ -264,6 +292,19 @@ change unless they exist on main.
   `## Open questions`, exactly one line `## Security Impact` with exactly one `[x]`, the Release-limit and
   bypass explanations, no Slack links. Expected: all true.
 
+- A18 (R13, playlist-tech/metronome, level 1) New test `TestSliceGateApprovalWithdrawnKeepsReleaseSlot` in
+  `internal/flow`: tier 2 item, gate on, `land_before_dependents` on, `limits.release` 1, chained slices 1 and
+  2; after slice 1 merges early (item holds the slot), slice 2 is approved then its approval is withdrawn by
+  a new head; the item still holds the slot, `StageUsage(ws).Release` is 1, and a second item awaiting
+  release does not take it. Command: `go test ./internal/flow -run TestSliceGateApprovalWithdrawnKeepsReleaseSlot -count=1`.
+  Expected: PASS.
+- A19 (R13, playlist-tech/metronome, level 1) New test `TestSliceGateMarkedFinalSliceDefersCompletion` in
+  `internal/flow`: (a) tier 0 item (no item Release), gate on, single marked slice: after merge the item is
+  not `done` and its slice release is claimable; after `released` the item is `done` and its slot is free.
+  (b) tier 2 item, gate on, marked final slice: after merge, an item-level release claim with `--item` is
+  refused naming the slice while the slice release is unclaimed, open or failed; after the slice is
+  `released`, item-level Release is claimable and finishes with sign-off. Command:
+  `go test ./internal/flow -run TestSliceGateMarkedFinalSliceDefersCompletion -count=1`. Expected: PASS.
 ## Out of scope
 
 - Structured release outputs reaching dependent slices' briefs (AB#1604046, separate later PR).
