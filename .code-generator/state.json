@@ -1,6 +1,6 @@
 {
   "request": "cg-3b2c3a31",
-  "status": "running",
+  "status": "done",
   "started_at": "2026-12-10T19:42:45Z",
   "ask": "Build part A (setting key release.slice_gate + SliceSpec release mark, inert, true refused) of the five-part split of the slice release gate in playlist-tech/metronome, carved from #493 head ef35458; one draft PR off main with AB#1604044.",
   "investigation": {
@@ -61,8 +61,22 @@
       "task": "task-7eb3b164",
       "branch": "code-generator/cg-3b2c3a31-metronome",
       "dependsOn": "",
-      "deadline": "2026-12-11T00:48:18Z"
+      "deadline": "2026-12-11T00:48:18Z",
+      "result": "ready",
+      "completed_at": "2026-12-10T21:38:37Z"
     }
   ],
-  "pull_requests": []
+  "pull_requests": [
+    {
+      "repo": "playlist-tech/metronome",
+      "url": "https://github.com/playlist-tech/metronome/pull/494",
+      "action": "ready",
+      "levels_reached": [
+        1,
+        2
+      ],
+      "head": "b960c52",
+      "draft": false
+    }
+  ]
 }
