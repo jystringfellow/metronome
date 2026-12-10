@@ -1290,6 +1290,8 @@ The triage and standing-approval rules below extend these conventions to held an
   `feedback_any_time_enabled` event per slice. The request ID is fixed by slice and PR, so a restart, a second
   start or a replay never adds another; merged, dropped and reworking slices are left alone (a rework resubmit
   records its PR under the rule). The move is forward-only and only this event, never replay, turns the rule on.
+  Older binaries cannot replay `feedback_any_time_enabled`: back up before upgrading; rollback requires
+  restoring a pre-event backup and loses later writes.
   Slice views, the board and `list_work` carry `feedback_rule` (`any_time` or `time_floor`) for a slice with a
   recorded PR.
 - Merge readiness uses the same feedback: an approved slice with an unresolved trusted thread or an unhandled

@@ -217,6 +217,11 @@ appends one `feedback_any_time_enabled` event for each open slice (submitted, `p
 feedback rule: ...`. Restarts and a second start append nothing more; merged, dropped and reworking slices are
 not touched. No poller change is needed.
 
+`feedback_any_time_enabled` is a forward-only event: an older binary cannot replay it. Because the first
+upgraded start appends it, take and verify a **pre-upgrade backup** before that start if rollback may be
+needed. To roll back, stop the upgraded service and restore a compatible pre-event backup (such as the
+pre-upgrade backup) before starting the older binary, losing subsequent writes.
+
 To see which slices are still on the old time floor, read `feedback_rule` on each slice in `metronome board
 --json` or `GET /v1/board`, in the `list_work` MCP tool, or in the slice detail on the board. `time_floor` on an
 open slice means it has not been moved (for example the server has not been restarted on the new build); on a
