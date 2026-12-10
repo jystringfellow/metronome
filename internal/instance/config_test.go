@@ -1587,6 +1587,17 @@ func TestReviewConfig(t *testing.T) {
 			t.Fatal(policy, cfg, err)
 		}
 	}
+	for _, policy := range []string{flow.PromoteDraftsOff, flow.PromoteDraftsChecksGreen} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{"review":{"promote_drafts":"` + policy + `"}},"workstreams":[{"name":"example","review":{"promote_drafts":"` + policy + `"}}]}`))
+		if err != nil || cfg.Workstreams[0].Review.PromoteDrafts == nil || *cfg.Workstreams[0].Review.PromoteDrafts != policy {
+			t.Fatal(policy, cfg, err)
+		}
+	}
+	for _, invalid := range []string{`{"promote_drafts":"bogus"}`, `{"promote_drafts":""}`} {
+		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":` + invalid + `}]}`)); err == nil || !strings.Contains(err.Error(), "promote_drafts") {
+			t.Fatalf("accepted %s: %v", invalid, err)
+		}
+	}
 	for _, invalid := range []string{`{"unexpected":true}`, `{"quiet_period":"-1s"}`, `{"trust":[]}`, `{"trusted_bots":["!bad"]}`, `{"required_ai_reviewers":["!bad"]}`, `{"fallback_approvers":[" pat"]}`, `{"fallback_approvers":[""]}`, `{"ready_requires":"invalid"}`, `{"reply_footer":"a\u0000b"}`, `{"reply_footer":"<!-- x"}`, `{"reply_footer":"` + strings.Repeat("x", 1001) + `"}`} {
 		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":` + invalid + `}]}`)); err == nil {
 			t.Fatalf("accepted %s", invalid)

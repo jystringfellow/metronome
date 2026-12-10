@@ -23,6 +23,8 @@ type Poller struct {
 	MergeHost             string
 	DroppedPRClosedWindow time.Duration
 	DroppedPRs            *DroppedPRTracker
+	Drafts                DraftPromoter
+	DraftPromotions       *DraftPromotionTracker
 	ReviewCache           *ReviewCache
 	BodyEditor            PRBodyEditor
 	MergeFiles            MergeChangedFilesSource
@@ -591,6 +593,9 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if ok && open {
 		if !refresh() {
 			return
+		}
+		if held == nil {
+			p.promoteDraft(ctx, sl, snap, review, target.AskIDs, res)
 		}
 		if held == nil && len(actions) == 0 && !snap.Draft && snap.HeadChecks == ChecksNone && matchesReviewHoldPR(sl, snap) && sl.PR.ChecksRecorded && sl.PR.ChecksGreen {
 			p.observeReviewHold(ctx, sl, snap, review, &read, res)

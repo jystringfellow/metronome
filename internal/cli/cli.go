@@ -109,6 +109,7 @@ Workstreams:
   workstream set NAME --hold-ask-after 30m|0
   workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
   workstream set NAME --ready-requires checks|complete_activity|no_open_threads
+  workstream set NAME --promote-drafts off|checks_green  mark a slice's draft PR ready for review on green checks
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
@@ -2163,7 +2164,7 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	if *closedWindow <= 0 || *closedWindow%time.Second != 0 {
 		return usagef("--dropped-pr-closed-window must be a positive whole-second Go duration")
 	}
-	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{}, *closedWindow, &github.DroppedPRTracker{}, &github.ReviewCache{})
+	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{}, *closedWindow, &github.DroppedPRTracker{}, &github.DraftPromotionTracker{}, &github.ReviewCache{})
 	if *every == 0 {
 		return a.pollOnce(ctx, p)
 	}
@@ -2199,16 +2200,17 @@ func withReviewBudget[T any](source T, budget int) T {
 	return source
 }
 
-func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, closedWindow time.Duration, droppedPRs *github.DroppedPRTracker, cache *github.ReviewCache) github.Poller {
+func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, closedWindow time.Duration, droppedPRs *github.DroppedPRTracker, draftPromotions *github.DraftPromotionTracker, cache *github.ReviewCache) github.Poller {
 	source := withReviewBudget(a.prs, budget)
 	merger, _ := any(source).(github.PRMerger)
+	drafts, _ := any(source).(github.DraftPromoter)
 	host := "github.com"
 	if a.credentials != nil && a.credentials.getenv != nil {
 		if configured := a.credentials.getenv("GH_HOST"); configured != "" {
 			host = configured
 		}
 	}
-	return github.Poller{Merger: merger, MergeHost: host, DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
+	return github.Poller{Merger: merger, MergeHost: host, DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, Drafts: drafts, DraftPromotions: draftPromotions, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
 		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped, ReviewCache: cache}
 }
 
@@ -2456,7 +2458,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay}
 	var landOlderFirst, landBeforeDependents *string
-	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
+	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires, promoteDrafts *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
 	}
@@ -2482,6 +2484,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		holdAskAfter = fs.String("hold-ask-after", "", "")
 		trust = fs.String("trust", "", "")
 		readyRequires = fs.String("ready-requires", "", "")
+		promoteDrafts = fs.String("promote-drafts", "", "")
 		for name := range reviewLists {
 			fs.String(name, "", "")
 		}
@@ -2631,6 +2634,8 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			settings.Trust = trust
 		} else if f.Name == "ready-requires" {
 			settings.ReadyRequires = readyRequires
+		} else if f.Name == "promote-drafts" {
+			settings.PromoteDrafts = promoteDrafts
 		} else if target := reviewLists[f.Name]; target != nil {
 			values := []string{}
 			if raw := f.Value.String(); raw != "" {
