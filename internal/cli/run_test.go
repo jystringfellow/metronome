@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -346,8 +347,30 @@ func TestReleaseWrappersRefuseOpenPR(t *testing.T) {
 	}
 }
 
+// helperWatchdog bounds a test that re-execs the test binary. Under -race on
+// darwin a forked child can stall before exec, leaving cmd.Start blocked in
+// syscall.forkExec where no context reaches it; without this the package hangs
+// until go test's 10m timeout. The bound is far above the slowest test.
+const helperWatchdog = 2 * time.Minute
+
+var helperWatched sync.Map
+
 func helper(t *testing.T, args ...string) []string {
 	t.Helper()
+	if _, armed := helperWatched.LoadOrStore(t, true); !armed {
+		name := t.Name()
+		timer := time.AfterFunc(helperWatchdog, func() {
+			buf := make([]byte, 1<<24)
+			buf = buf[:runtime.Stack(buf, true)]
+			fmt.Fprintf(os.Stderr, "%s: still running %s after arming the helper-subprocess watchdog; goroutines:\n%s\n", name, helperWatchdog, buf)
+			fmt.Fprintf(os.Stderr, "FAIL\t%s exceeded helper watchdog %s\n", name, helperWatchdog)
+			os.Exit(1)
+		})
+		t.Cleanup(func() {
+			timer.Stop()
+			helperWatched.Delete(t)
+		})
+	}
 	t.Setenv("METRONOME_TEST_HELPER", "1")
 	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	return append([]string{os.Args[0]}, args...)
