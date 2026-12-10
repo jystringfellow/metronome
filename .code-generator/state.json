@@ -1,6 +1,6 @@
 {
   "request": "cg-8b5a0161",
-  "status": "running",
+  "status": "needs-human",
   "ask": "Opt-in per-slice release gate (release.slice_gate, SliceSpec release:true) in playlist-tech/metronome; dependents clear on released not merge; land_before_dependents works with Release when gate on; draft PR with AB#1604044.",
   "investigation": {
     "playlist-tech/metronome": {
@@ -56,7 +56,7 @@
       "round": 3,
       "traceability": "pass: R1-R13 covered (A1-A19)",
       "grounding": "pass: review_decision.go:52 PRApprovalWithdrawn, 66-77; slice_drop.go:120; fix_forward.go:135,201; release.go:354; poll_auto_merge.go:317-326; ci.yml postgres job line 36",
-      "review": "pending"
+      "review": "CHANGES_REQUESTED task-1bd9e179: blocking AS2 option (b) (single ReleaseSettings scalar) makes release.slice_gate impossible to inherit/clear on its own, contradicting AS1/R1/A1 -> require per-key releaseFields; minor A11 compares proposal payloads that differ by the release mark"
     }
   ],
   "spec_reopened": false,
