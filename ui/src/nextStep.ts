@@ -129,6 +129,11 @@ function nextStepAction(item: Item, slices: Slice[], flags: Ask[], lookup: Looku
       return ['', text, '', review.pr];
     }
     const reviewers = review.approvers?.join(', ');
+    const unapproved = slices.filter(slice => slice.id !== review.id && slice.status !== 'approved');
+    const dependents = review.status === 'approved' && unapproved.length > 0 && unapproved.every(slice => waitsBehind(slice, review.id, lookup)) ? unapproved.map(slice => slice.id) : [];
+    if (review.pr?.checks_green && dependents.length) {
+      return ['', `Waiting for the PR to merge; no merge ask while ${dependents.join(', ')} ${dependents.length === 1 ? 'waits' : 'wait'} on it to merge first.`, '', review.pr];
+    }
     return ['', !review.pr?.checks_green ? 'Waiting on green checks.' : review.status === 'approved' ? 'Waiting for the PR to merge.' :
       `Waiting on review${reviewers ? ` by ${reviewers}` : ''}.`, '', review.pr];
   }
@@ -143,6 +148,20 @@ function nextStepAction(item: Item, slices: Slice[], flags: Ask[], lookup: Looku
   if (droppedWait) return ['', `${droppedWait.id} waits on ${droppedWait.waits_on?.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}; a person must decide how to change the plan.`];
   if (!active(item) || item.status === 'shelved') return ['', `This item is ${item.status}.`];
   return ['', 'Waiting for the remaining dependencies or stage capacity.'];
+}
+
+function waitsBehind(slice: Slice, target: string, lookup: Lookup) {
+  const seen = new Set<string>();
+  const pending = [...(slice.waits_on ?? [])];
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (id === target) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const dependency = lookup.slices.get(id);
+    if (dependency && !['merged', 'dropped'].includes(dependency.status)) pending.push(...(dependency.waits_on ?? []));
+  }
+  return false;
 }
 
 export function reviewHoldReleaseHint(command?: string) {

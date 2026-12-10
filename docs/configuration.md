@@ -40,7 +40,7 @@ signal drain. See [operations](operations.md) for shutdown budgets and rollout p
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "hold_ask_after": "30m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
-        "land_older_first": false, "hold_timeout": "4h"},
+        "land_older_first": false, "hold_timeout": "4h", "land_before_dependents": false},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -593,6 +593,16 @@ for chart checks and image upgrades.
   Both keys inherit independently from `workstream_defaults.merge` or the built-ins. Set either key to pin
   it (including explicit `false`), or use `workstream set NAME --inherit merge.land_older_first,merge.hold_timeout`
   to clear both pins.
+  `land_before_dependents` is a boolean (default `false`). Normally no slice gets a merge ask or an
+  auto-merge hold until every slice of its item is approved, merged or dropped, so a slice whose sibling
+  has `after` on it waits forever: the sibling cannot start until the slice merges. When enabled, an
+  unapproved sibling whose unmerged `waits_on` chain leads back to the slice no longer counts against the
+  slice's readiness or auto-merge eligibility, so each slice gets its ask or hold in dependency order.
+  Other unapproved siblings still block. Items that need a Release slot keep waiting for every slice.
+  Whatever the setting, closing a merge ask for this reason records `waiting on a sibling that depends on
+  this slice`, and the board names the waiting siblings on the approved slice. It inherits like the other
+  keys; clear a pin with `--inherit merge.land_before_dependents`. The key is omitted from settings JSON
+  and recorded policy while it is `false`.
   `auto_tiers` is a sorted unique list of integer tiers 0..3, default `[]`; tier 3 requires explicit opt-in too.
   `approvers` is a list of GitHub logins, default `[]`, trimmed, lowercased, stripped of terminal `[bot]`,
   sorted and deduplicated. Validation is offline syntax-only using the same login syntax as review
@@ -637,7 +647,9 @@ for chart checks and image upgrades.
   GitHub approval verification for every unmerged sibling pass. Adopted, unverified and multi-repository
   items stay manual. Required AI reviews must pass for human-approved holds as well as delegate holds.
   Only unmerged PRs count for the single-repository gate; already merged PRs in
-  another repository do not block a hold. Holds release Execute/Review slots; they have no ask timeout
+  another repository do not block a hold. With `land_before_dependents` on, siblings that wait on the
+  slice are not checked for a hold or attempt either; an unmerged PR in another repository still forces
+  a manual merge. Holds release Execute/Review slots; they have no ask timeout
   and cannot be answered. Cancellation or expiry restores the slice's pre-hold Review reservation,
   never Execute. Releasing items and siblings without a pre-hold reservation do not reclaim Review.
   Usage can exceed the Review limit when another claim used the freed capacity; further allocations wait for capacity without revoking existing holders.

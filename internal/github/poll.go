@@ -1012,7 +1012,7 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 		})
 		if req.Success && ((autoMergeReviewed && item.PlanConfirmedTier && policy.AutoTierAllowed(item.ConfirmedTier)) ||
 			(sl.LastAutoMergeAttempt != nil && sl.LastAutoMergeAttempt.HeadSHA == req.HeadSHA)) {
-			if err := p.itemLiveMergeReadiness(ctx, item, board, policy, review); err != nil {
+			if err := p.itemLiveMergeReadiness(ctx, sl, item, board, policy, review); err != nil {
 				if !errors.Is(err, errAutoMergeUnready) {
 					res.Notes = append(res.Notes, sl.ID+": merge readiness held: "+err.Error())
 					return nil
