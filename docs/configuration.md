@@ -1031,7 +1031,8 @@ current profile's mapping only while both targets still match the stored pair.
 For Notion, owners select an allowed `database`, supply comma-separated `ready_statuses`, and set
 at least one of `owner` (a fallback owner) and `owner_property`. Optional parameters are `done_statuses`,
 `status_property`, `title_property`, `intent_property`, `criteria_property`, `rank_property`,
-`labels_property`, and `after_property`. `links_property` is allowed only with publishing enabled.
+`labels_property`, `after_property`, and `context_properties` (comma-separated relation names, passed as
+`--context-properties`; empty entries are rejected). `links_property` is allowed only with publishing enabled.
 See [Notion intake and publishing](intake.md#built-in-notion) for what each property does.
 
 Owners select a profile with `source add ... --command NAME`; they cannot override the executable,
