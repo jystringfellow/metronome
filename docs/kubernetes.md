@@ -218,6 +218,19 @@ delay Service eligibility after readiness. B can receive requests immediately, s
 delay counts against each request's arrival-based `standby.hold`. Five seconds is not a universal
 routing guarantee.
 
+### Upgrades that change the schema
+
+An upgrade whose image adds PostgreSQL schema steps rolls out with standby on like any other. The
+candidate starts against the older schema, reports 200 `standby` and becomes Kubernetes Ready
+without changing the schema, so the rollout progresses while the incumbent keeps serving. When the
+incumbent drains and releases the writer lock, the candidate runs the pending steps once, inside its
+takeover under the schema gate, then replays and reports `ready`; its log prints one `PostgreSQL schema
+migrated` line per step. Take a backup before the upgrade. The candidate still refuses, and the rollout
+stalls with the incumbent serving, a schema that is damaged or ahead of what it can read. Rolling back
+after the takeover migrated works only to an image that meets the new version's minimum reader, which an
+additive step keeps; otherwise the earlier image refuses to start and you restore the backup with all
+writers stopped. See [Schema migrations](operations.md#schema-migrations).
+
 ### Verify routing in staging
 
 Run these observations in separate foreground terminals while performing a compatible image
