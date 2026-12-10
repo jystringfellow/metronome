@@ -1,0 +1,222 @@
+{
+  "workstreams": {
+    "default": {
+      "name": "default"
+    }
+  },
+  "items": {
+    "I1": {
+      "criteria_revision": 0,
+      "plan_confirmed_tier": true,
+      "plan_approved_by": "pat",
+      "release_attempts": 1,
+      "last_release": {
+        "outcome": "released",
+        "summary": "Deployment verified",
+        "evidence": "https://example.com/deployments/42",
+        "at": "2026-11-26T09:00:00Z"
+      },
+      "pr_check": 1,
+      "workstream": "default",
+      "id": "I1",
+      "ref": "ACME-1",
+      "title": "item 1",
+      "intent": "",
+      "labels": [],
+      "owner": "pat",
+      "source_owner": "pat",
+      "value": 0,
+      "predicted_tier": 2,
+      "confirmed_tier": 2,
+      "rank": 1,
+      "status": "done",
+      "holds_plan": false,
+      "holds_release": false,
+      "front": false,
+      "approver": "pat",
+      "slices": [
+        "I1.1",
+        "I1.2"
+      ],
+      "added_at": "2026-11-26T09:00:00Z",
+      "proposal_revision": 6
+    }
+  },
+  "slices": {
+    "I1.1": {
+      "run_windows": [
+        {
+          "run_id": "R1",
+          "login": "",
+          "start": "2026-11-26T09:00:00Z",
+          "end": "2026-11-26T09:00:00Z"
+        }
+      ],
+      "push_repo": "acme/app",
+      "criteria_revision": 0,
+      "criteria_pr_body_synced_rev": 0,
+      "workstream": "default",
+      "id": "I1.1",
+      "item_id": "I1",
+      "seq": 1,
+      "title": "slice 1",
+      "repo": "acme/app",
+      "criteria": null,
+      "approvers": [
+        "rev"
+      ],
+      "status": "merged",
+      "holds_execute": false,
+      "holds_review": false,
+      "rework": false,
+      "last_run_id": "R1",
+      "front": false,
+      "submitted_at": "2026-11-26T09:00:00Z",
+      "branch": "metronome/I1.1",
+      "version": 7,
+      "pr": {
+        "merged_at": "2026-11-26T09:00:00Z",
+        "head_seen_at": "2026-11-26T09:00:00Z",
+        "first_seen_at": "2026-11-26T09:00:00Z",
+        "commands_from": "2026-11-26T09:00:00Z",
+        "repo": "acme/app",
+        "number": 10,
+        "head_sha": "sha-I1.1",
+        "approved_sha": "sha-I1.1",
+        "approved_at": "2026-11-26T09:00:00Z",
+        "approved_by": "rev",
+        "checks_green": true,
+        "checks_recorded": true,
+        "feedback_any_time": true
+      }
+    },
+    "I1.2": {
+      "run_windows": [
+        {
+          "run_id": "R2",
+          "login": "",
+          "start": "2026-11-26T09:00:00Z",
+          "end": "2026-11-26T09:00:00Z"
+        }
+      ],
+      "push_repo": "acme/app",
+      "criteria_revision": 0,
+      "criteria_pr_body_synced_rev": 0,
+      "workstream": "default",
+      "id": "I1.2",
+      "item_id": "I1",
+      "seq": 2,
+      "title": "slice 2",
+      "repo": "acme/app",
+      "criteria": null,
+      "approvers": [
+        "rev"
+      ],
+      "after": [
+        "I1.1"
+      ],
+      "status": "merged",
+      "holds_execute": false,
+      "holds_review": false,
+      "rework": false,
+      "last_run_id": "R2",
+      "front": false,
+      "submitted_at": "2026-11-26T09:00:00Z",
+      "branch": "metronome/I1.2",
+      "version": 7,
+      "pr": {
+        "merged_at": "2026-11-26T09:00:00Z",
+        "head_seen_at": "2026-11-26T09:00:00Z",
+        "first_seen_at": "2026-11-26T09:00:00Z",
+        "commands_from": "2026-11-26T09:00:00Z",
+        "repo": "acme/app",
+        "number": 10,
+        "head_sha": "sha-I1.2",
+        "approved_sha": "sha-I1.2",
+        "approved_at": "2026-11-26T09:00:00Z",
+        "approved_by": "rev",
+        "checks_green": true,
+        "checks_recorded": true,
+        "feedback_any_time": true
+      }
+    }
+  },
+  "runs": {
+    "R1": {
+      "bundle_hash": "sha256:de38e59f55330afd15c618d3e800e00cb46da52cae6c43d34e427e7595cdbf3d",
+      "criteria_revision": 0,
+      "id": "R1",
+      "slice_id": "I1.1",
+      "runner_id": "runner",
+      "started_at": "2026-11-26T09:00:00Z",
+      "lease_until": "2026-11-26T09:15:00Z",
+      "closed": true,
+      "closed_reason": "submitted"
+    },
+    "R2": {
+      "bundle_hash": "sha256:f5f7679fac76865113386aba08c56bd77cbd552c27e54585f5171678cb837f41",
+      "criteria_revision": 0,
+      "id": "R2",
+      "slice_id": "I1.2",
+      "runner_id": "runner",
+      "started_at": "2026-11-26T09:00:00Z",
+      "lease_until": "2026-11-26T09:15:00Z",
+      "closed": true,
+      "closed_reason": "submitted"
+    },
+    "R3": {
+      "bundle_hash": "sha256:13df4b920929058dbbf7c80b1fa6d07d05abd94cd33a274dcf102b5bf5fdb137",
+      "criteria_revision": 0,
+      "stage": "release",
+      "item_id": "I1",
+      "id": "R3",
+      "slice_id": "",
+      "runner_id": "release-runner",
+      "started_at": "2026-11-26T09:00:00Z",
+      "lease_until": "2026-11-26T09:15:00Z",
+      "closed": true,
+      "closed_reason": "reported"
+    }
+  },
+  "flags": {
+    "F1": {
+      "criteria_revision": 0,
+      "current_criteria_revision": 0,
+      "id": "F1",
+      "subject": {
+        "kind": "item",
+        "id": "I1"
+      },
+      "ask": "approve",
+      "question": "Approve the plan for item 1 (2 slices) and confirm tier 2? planner proposed it and cannot approve or decline it. Approve with: metronome plan approve I1. Decline with: metronome plan send-back I1 --reason TEXT.",
+      "owner": "pat",
+      "raised_at": "2026-11-26T09:00:00Z",
+      "timeout_at": "2026-11-27T09:00:00Z",
+      "closed": true,
+      "outcome": "resolved",
+      "answer": "plan approved",
+      "answered_by": "pat",
+      "answered_at": "2026-11-26T09:00:00Z"
+    },
+    "F2": {
+      "criteria_revision": 0,
+      "current_criteria_revision": 0,
+      "id": "F2",
+      "subject": {
+        "kind": "item",
+        "id": "I1"
+      },
+      "ask": "verify",
+      "question": "Release of I1 reported: Deployment verified (https://example.com/deployments/42). Answer \"Signed off\" to finish; other answers are refused. Criteria revision 0: []",
+      "owner": "pat",
+      "raised_at": "2026-11-26T09:00:00Z",
+      "timeout_at": "0001-01-01T00:00:00Z",
+      "closed": true,
+      "outcome": "resolved",
+      "answer": "Signed off",
+      "answered_by": "pat",
+      "answered_at": "2026-11-26T09:00:00Z"
+    }
+  },
+  "handoffs": {}
+}

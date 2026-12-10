@@ -73,6 +73,7 @@ passed directly or as `slices` in a [plan object with decisions](runners.md#deci
 | `approvers` | array of strings | No | empty | GitHub logins whose reviews count; when empty, anyone's review counts. |
 | `after` | array of integers | No | empty | 1-based positions of other slices in this item's array that must merge first. |
 | `after_items` | array of strings | No | empty | Refs of items that must be done before this slice is claimed. |
+| `release` | boolean | No | `false` | Marks a slice that produces something later slices need after it merges. Recorded on the slice only; it has no effect on scheduling. |
 
 Required strings must be nonempty. Dependency positions must be in range, distinct, not refer to the
 slice itself and not form a cycle. Unknown JSON fields are refused. All items are validated before refill,

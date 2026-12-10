@@ -702,7 +702,12 @@ for chart checks and image upgrades.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
   finishes every tier at its last merge. The setting is evaluated at final PR approval and does not
-  reroute items already in Release. Omitting `release` leaves the existing setting unmanaged.
+  reroute items already in Release. `slice_gate` (default `false`) is reserved for a per-slice release gate
+  for slices planned with `"release": true`; that gate is not yet implemented, so `"slice_gate": true` is
+  refused for now, and a later change enables it. `claim_tiers` and `slice_gate` are separate settings
+  (`release.claim_tiers`, `release.slice_gate`): either key may be given alone, each inherits on its own, and
+  `slice_gate` is omitted from settings JSON and recorded policy while it is `false`. Omitting `release`
+  leaves the existing settings unmanaged.
 - `plan_gate`: optional plan approval policy, for example `{"approval":"human_from_tier","human_from_tier":2}`.
   `approval` can also be `always` or `never`; omit `human_from_tier` for those modes. With
   `human_from_tier` approval, the tier must be 1–3. Omitting `plan_gate` leaves the existing override alone.

@@ -319,7 +319,7 @@ func TestWorkstreamSettingsRequireManagement(t *testing.T) {
 			return e.SetWorkstreamGroups(c, actor, id, ws, []string{"platform"})
 		}},
 		{"release", flow.EvWorkstreamReleaseSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
-			return e.SetReleaseSettings(c, actor, id, ws, flow.ReleaseSettings{ClaimTiers: "all"})
+			return e.SetReleaseSettings(c, actor, id, ws, flow.PartialReleaseSettings{ClaimTiers: new("all")})
 		}},
 		{"review", flow.EvWorkstreamReviewSet, func(c context.Context, e *flow.Engine, actor, id, ws string) (flow.Result, error) {
 			return e.SetReviewSettings(c, actor, id, ws, flow.PartialReviewSettings{QuietSeconds: &quiet})
