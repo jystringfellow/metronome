@@ -48,8 +48,6 @@ func (a Action) String() string {
 		return fmt.Sprintf("%s %s at %s", r.SliceID, a.Event, short(r.HeadSHA))
 	case "adopted":
 		return a.AdoptionText
-	case "feedback-any-time":
-		return fmt.Sprintf("%s moved onto the any-time feedback rule for %s#%d", r.SliceID, r.Repo, r.Number)
 	case "pr-opened":
 		return fmt.Sprintf("%s pr-opened %s#%d at %s", r.SliceID, r.Repo, r.Number, short(r.HeadSHA))
 	case "checks":

@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -819,29 +820,49 @@ type feedbackAnyTimeEnabled struct {
 	Number  int    `json:"number"`
 }
 
-// EnableFeedbackAnyTime moves an open slice whose PR predates the any-time feedback rule onto it, once. It is
-// forward-only: nothing turns the rule back off, and a slice already on it is left alone without an event.
-func (e *Engine) EnableFeedbackAnyTime(ctx context.Context, actor, requestID, sliceID, repo string, number int) (Result, error) {
-	ctx = e.requirePermission(ctx, "github", Subject{}, "")
-	return e.execute(ctx, actor, requestID, func(d *decider) error {
-		repo = d.s.CanonicalRepo(repo)
-		if repo == "" || number <= 0 || !utf8.ValidString(repo) {
-			return fail(CodeInvalid, "invalid feedback rule PR")
+// MigrateFeedbackAnyTime moves every open slice whose recorded PR predates the any-time feedback rule onto it and
+// returns the IDs of the slices it moved. It runs when an instance starts on a build that has the rule, before any
+// poller reads feedback, so a poller never sees a half-migrated instance and needs no request of its own.
+//
+// Each move is one forward-only feedback_any_time_enabled event with a request ID fixed by slice and PR. A slice
+// already on the rule, or one that is merged, dropped, parked or reworking, is left alone with no event, so a
+// restart, a second engine start or a replay of the same log never emits a second event for a slice. Replaying a
+// log without the event keeps the time floor: only this step, never replay, turns the rule on.
+func (e *Engine) MigrateFeedbackAnyTime(ctx context.Context, actor string) ([]string, error) {
+	if actor == "" {
+		actor = SystemActor
+	}
+	type target struct {
+		id, repo string
+		number   int
+	}
+	var targets []target
+	e.View(func(s *State) {
+		for _, sl := range s.Slices {
+			if sl.OnLegacyFeedbackFloor() {
+				targets = append(targets, target{sl.ID, sl.PR.Repo, sl.PR.Number})
+			}
 		}
-		sl, err := d.sliceWithPR(sliceID)
-		if err != nil {
-			return err
-		}
-		if !sl.MatchesPR(repo, number) {
-			return fail(CodeConflict, "feedback rule PR changed")
-		}
-		if sl.PR.FeedbackAnyTime {
-			return nil
-		}
-		if !sl.OnLegacyFeedbackFloor() {
-			return fail(CodeConflict, "slice %s is not open for the feedback rule", sl.ID)
-		}
-		d.emit(EvFeedbackAnyTimeEnabled, feedbackAnyTimeEnabled{SliceID: sliceID, Repo: repo, Number: number})
-		return nil
 	})
+	slices.SortFunc(targets, func(a, b target) int { return strings.Compare(a.id, b.id) })
+	var moved []string
+	for _, t := range targets {
+		var emitted bool
+		_, err := e.execute(ctx, actor, fmt.Sprintf("feedback-any-time:%s:%s#%d", t.id, t.repo, t.number), func(d *decider) error {
+			sl := d.s.Slices[t.id]
+			if sl == nil || !sl.OnLegacyFeedbackFloor() || !sl.MatchesPR(t.repo, t.number) {
+				return nil
+			}
+			d.emit(EvFeedbackAnyTimeEnabled, feedbackAnyTimeEnabled{SliceID: t.id, Repo: t.repo, Number: t.number})
+			emitted = true
+			return nil
+		})
+		if err != nil {
+			return moved, fmt.Errorf("move %s onto the any-time feedback rule: %w", t.id, err)
+		}
+		if emitted {
+			moved = append(moved, t.id)
+		}
+	}
+	return moved, nil
 }

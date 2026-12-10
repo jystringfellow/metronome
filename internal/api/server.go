@@ -730,8 +730,6 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			return eng.PRRework(ctx, c.actor, c.requestID, req.SliceID, req.HeadSHA, req.Reason, req.Detail, flow.ReworkOutcome{
 				BaseSHA: req.BaseSHA, Attempt: req.Attempt, Permission: req.Permission, TimedOut: req.TimedOut,
 			})
-		case "feedback-any-time":
-			return eng.EnableFeedbackAnyTime(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number)
 		case "pr-opened":
 			return eng.PROpened(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number, req.HeadSHA)
 		case "checks":

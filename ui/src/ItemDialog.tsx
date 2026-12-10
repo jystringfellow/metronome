@@ -239,6 +239,7 @@ function Details({ item, lookup, events, selection, actions }: {
         {slice.pr && slice.status !== 'dropped' && <Typography variant="body2"><PRLink pr={slice.pr} ask={slice.merge_hold ? undefined : slice.merge_ask} /> · {slice.pr.checks_recorded ?
           slice.pr.checks_green ? 'Checks passed' : 'Checks failed' : 'Checks not recorded'}
           {slice.merge_hold ? ` · ${mergeHoldText(slice.merge_hold)}` : slice.merge_ask && ` · ${slice.merge_ask.criteria_out_of_date ? 'Merge ask' : 'Ready to merge'} · for @${slice.merge_ask.owner}`}</Typography>}
+        {slice.pr && slice.status !== 'dropped' && slice.status !== 'merged' && slice.feedback_rule && <Typography variant="body2" color="text.secondary" data-feedback-rule={slice.feedback_rule}>Review feedback: {slice.feedback_rule === 'any_time' ? 'counted whenever it was posted' : 'old time floor (not yet moved to the any-time rule)'}</Typography>}
         {slice.status !== 'dropped' && slice.merge_ask?.criteria_out_of_date && <Typography data-criteria-ask sx={{ color: 'var(--warn)' }}>{criteriaAskText(slice.merge_ask)}</Typography>}
         {criteriaSyncPending(item, slice) &&
           <Typography data-criteria-sync sx={{ color: 'var(--warn)' }}>PR criteria sync pending · body revision {slice.criteria_pr_body_synced_rev ?? 0} · required owner revision {criteriaBodyRevision(slice)} · current revision {slice.criteria_revision ?? 0}</Typography>}

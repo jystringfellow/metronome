@@ -317,9 +317,6 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		return
 	}
 	sl = current
-	if sl.OnLegacyFeedbackFloor() {
-		sl = p.moveToAnyTime(ctx, sl, res)
-	}
 	res.reviewHeld(sl)
 	defer func() {
 		hold, held := res.Held[sl.ID]
@@ -682,26 +679,6 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if !deferred && !merged && (sl.MergeAsk != nil || sl.AutoMergeHold != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
 		p.recordMergeReadiness(ctx, sl.ID, snap, review, &read, false, res)
 	}
-}
-
-// moveToAnyTime records the one forward-only event that puts an open slice with a pre-change PR record onto the
-// any-time feedback rule, then re-reads the slice so this round already applies the rule. The request ID is fixed
-// per slice and PR, so concurrent pollers and restarts collapse into one event.
-func (p Poller) moveToAnyTime(ctx context.Context, sl flow.Slice, res *PollResult) flow.Slice {
-	action := Action{Event: "feedback-any-time", RequestID: fmt.Sprintf("github:%s:%s#%d:feedback-any-time", sl.ID, sl.PR.Repo, sl.PR.Number),
-		Request: api.GitHubRequest{SliceID: sl.ID, Repo: sl.PR.Repo, Number: sl.PR.Number}}
-	var out flow.Result
-	if err := p.trackerPost(ctx, "/v1/github/"+action.Event, action.RequestID, action.Request, &out, res); err != nil {
-		res.Errors = append(res.Errors, action.String()+": "+err.Error())
-		return sl
-	}
-	if !out.Duplicate && len(out.Events) > 0 {
-		res.Recorded = append(res.Recorded, action)
-	}
-	if current, err := p.cachedSlice(ctx, res, sl.ID); err == nil {
-		return current
-	}
-	return sl
 }
 
 func (p Poller) holdReadyForReview(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, held Action, read *ActivityRead, res *PollResult) (flow.Slice, bool) {
