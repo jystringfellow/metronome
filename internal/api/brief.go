@@ -349,6 +349,7 @@ func ReleaseBriefClaim(c flow.ReleaseClaim) Brief {
 	return Brief{Claim: BriefClaim{SkillPin: c.SkillPin, BundleHash: c.BundleHash, Stage: c.Stage, ItemID: c.ItemID, RunID: c.RunID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
 }
 
+// ReleaseContext projects the item, its merged PRs and earlier attempts from board and release history views.
 func ReleaseContext(c flow.ReleaseClaim, items []flow.Item, slices []flow.Slice, history flow.ReleaseHistory) (ReleaseBrief, error) {
 	p := ReleaseBrief{Claim: c, PRs: []ReleasePR{}, History: history}
 	if p.History.Attempts == nil {
