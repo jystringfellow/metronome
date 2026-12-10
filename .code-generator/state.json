@@ -1,0 +1,14 @@
+{
+  "request": "cg-46ee418b",
+  "status": "running",
+  "ask": "Opt-in per-slice release gate (release.slice_gate as its own setting key, SliceSpec release:true) in playlist-tech/metronome; dependents clear on released not merge; land_before_dependents works with Release when gate on; A11 compares only post-proposal events; draft PR with AB#1604044. Supersedes cg-8b5a0161.",
+  "investigation": {},
+  "questions": [],
+  "answers": null,
+  "assumptions": [],
+  "spec_rounds": 0,
+  "spec_tests": [],
+  "spec_reopened": false,
+  "builders": [],
+  "pull_requests": []
+}
