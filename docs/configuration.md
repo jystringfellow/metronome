@@ -241,6 +241,12 @@ moved ref, in its confirmation.
 Entries registered this way live in the event log, not the instance file. Startup reconciliation keeps
 them, and they appear in `skill list`. If the instance file later declares the same name, the file
 takes the entry over. After that, removing the name from the file removes the entry.
+A registry entry is shared by name across workstreams, but each dispatcher keeps the commit it was
+bound to: editing another setting such as `--concurrency` never moves it, and another workstream
+re-pinning the same name leaves it alone. Re-bind the dispatcher with `--skill` to move it.
+With `--json`, the resolver line and a moved ref's diff go to stderr and stdout carries only the JSON
+result. `by_reference` registrations are forward-only; see
+[operations](operations.md) before rolling back.
 
 Selected Plan, Execute and Release claims verify the bound archive in the database before
 allocating a run or token. Missing or changed bytes refuse the claim and record a deduplicated

@@ -351,6 +351,30 @@ func (e *Engine) BindDispatcherSkill(ctx context.Context, actor, requestID, ws, 
 	if err != nil {
 		return Result{}, err
 	}
+	if result.Duplicate {
+		binding = skillBindingFrom(result.Events, pin)
+	}
 	result.Skill = binding
 	return result, nil
+}
+
+func skillBindingFrom(events []Event, pin SkillPin) *SkillBinding {
+	binding := &SkillBinding{Outcome: SkillBindingBound, Pin: pin}
+	for _, ev := range events {
+		if ev.Type != EvSkillRegistered && ev.Type != EvSkillUpdated {
+			continue
+		}
+		var change skillChange
+		if json.Unmarshal(ev.Data, &change) != nil || change.Name != pin.Name {
+			continue
+		}
+		binding.Pin = change.Pin
+		if ev.Type == EvSkillRegistered {
+			binding.Outcome = SkillBindingRegistered
+		} else {
+			binding.Outcome, binding.OldCommit = SkillBindingUpdated, change.OldCommit
+		}
+		break
+	}
+	return binding
 }

@@ -144,7 +144,7 @@ Workstreams:
   dispatcher set WORKSTREAM NAME --skill OWNER/REPO//PATH@REF|CATALOG-NAME [--config FILE] [--yes]
         owner or operator; resolves REF to a full commit, registers the pin if needed and binds it in one
         step, subject to skill_sources. A moved REF shows the diff and asks first (--yes confirms).
-        A CATALOG-NAME runs skill_resolver from FILE.
+        A CATALOG-NAME runs skill_resolver from FILE. With --json, the resolver line and diff go to stderr.
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
   dispatcher pause|resume|status WORKSTREAM NAME [--json]
   skill list [--json]           print the server's registered skills

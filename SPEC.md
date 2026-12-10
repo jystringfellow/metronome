@@ -2970,9 +2970,21 @@ previewed commit. Catalog names resolve only in the CLI: with `--config FILE`, t
 
 Registry events written this way carry `by_reference: true`. Startup reconciliation keeps such entries
 when the instance file omits them. A file declaration of the same name takes the entry over
-(`skill_updated` without the flag), after which normal reconciliation applies. Stored dispatcher edits
-resolve a reference-registered name from the replayed registry, subject to the current
-`skill_sources`. Older logs lack the field and replay unchanged.
+(`skill_updated` without the flag), after which normal reconciliation applies. A reference-registered
+entry is shared by name across workstreams, so the registry holds the latest pin while each dispatcher
+keeps the pin it was bound to. A stored dispatcher edit that keeps a reference-registered skill name
+(for example `--concurrency`) keeps that dispatcher's own pinned commit, subject to the current
+`skill_sources` and sandbox rule; only a re-bind of that dispatcher by its own owner or an operator
+moves it. Another workstream re-pinning the shared entry therefore leaves this dispatcher where it was.
+With `--json`, the CLI writes the `skill_resolver` line and a moved ref's diff to stderr so stdout is
+only the JSON result. A repeated request ID returns the recorded outcome (`registered`, `updated` or
+`bound`), rebuilt from the recorded registry events. Older logs lack the field and replay unchanged.
+The `by_reference` field is forward-only. Older builds ignore it and replay such entries as
+file-declared, so their startup reconciliation removes every reference-registered skill the instance
+file omits (`skill_removed`), and rolling forward again replays that removal. Rolling back below this
+change therefore requires restoring a pre-upgrade backup, or re-registering those skills afterwards
+(`skill add`, or `dispatcher set --skill OWNER/REPO//PATH@REF` again); dispatcher pins already bound
+survive, but an edit to such a dispatcher is refused as an unknown skill until the name is registered.
 
 ## 10. Local connector and tool adapters
 

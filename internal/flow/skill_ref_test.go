@@ -106,3 +106,73 @@ func TestBindDispatcherSkillRefusals(t *testing.T) {
 		}
 	})
 }
+
+func TestBindDispatcherSkillRepinInOneWorkstreamLeavesAnotherOnItsCommit(t *testing.T) {
+	h := bindHarness(t)
+	h.ok(h.eng.CreateWorkstream(ctx(), "owner2", "", "other", flow.PartialLimits{}))
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner = "ship", "worker", "runner"
+	h.ok(h.eng.AddDispatcher(ctx(), "owner2", "", "other", spec))
+
+	first, second := referencePin("a"), referencePin("b")
+	h.ok(h.eng.BindDispatcherSkill(ctx(), "owner", "", "default", "build", flow.DispatcherPatch{}, first, ""))
+	h.ok(h.eng.BindDispatcherSkill(ctx(), "owner2", "", "other", "ship", flow.DispatcherPatch{}, first, first.Commit))
+	moved := h.ok(h.eng.BindDispatcherSkill(ctx(), "owner2", "", "other", "ship", flow.DispatcherPatch{}, second, first.Commit))
+	if moved.Skill.Outcome != flow.SkillBindingUpdated {
+		t.Fatalf("re-pin %+v", moved.Skill)
+	}
+	pins := func() (registry, w1, w2 flow.SkillPin) {
+		h.eng.View(func(s *flow.State) {
+			registry = s.Skills["lint"]
+			w1 = s.Workstreams["default"].Dispatchers["build"].SkillPin
+			w2 = s.Workstreams["other"].Dispatchers["ship"].SkillPin
+		})
+		return
+	}
+	if registry, w1, w2 := pins(); registry != second || w2 != second || w1 != first {
+		t.Fatalf("after re-pin registry %s, W1 %s, W2 %s", registry.Commit, w1.Commit, w2.Commit)
+	}
+
+	concurrency := 3
+	tuned := h.ok(h.eng.SetDispatcher(ctx(), "owner", "", "default", "build", flow.DispatcherPatch{Concurrency: &concurrency}))
+	if tuned.Dispatcher == nil || tuned.Dispatcher.Outcome == "unchanged" {
+		t.Fatalf("concurrency edit %+v", tuned.Dispatcher)
+	}
+	h.eng = h.reload()
+	if _, w1, _ := pins(); w1 != first {
+		t.Fatalf("a --concurrency edit rebound W1 from %s to %s", first.Commit, w1.Commit)
+	}
+	h.eng.View(func(s *flow.State) {
+		if got := s.Workstreams["default"].Dispatchers["build"].Concurrency; got != 3 {
+			t.Fatalf("concurrency %d", got)
+		}
+	})
+
+	h.ok(h.eng.BindDispatcherSkill(ctx(), "owner", "", "default", "build", flow.DispatcherPatch{}, second, second.Commit))
+	if _, w1, _ := pins(); w1 != second {
+		t.Fatalf("W1's own re-bind did not move it: %s", w1.Commit)
+	}
+}
+
+func TestBindDispatcherSkillDuplicateRequestReportsRecordedOutcome(t *testing.T) {
+	h := bindHarness(t)
+	first, second := referencePin("a"), referencePin("b")
+	registered := h.ok(h.eng.BindDispatcherSkill(ctx(), "owner", "req-register", "default", "build", flow.DispatcherPatch{}, first, ""))
+	retry := h.ok(h.eng.BindDispatcherSkill(ctx(), "owner", "req-register", "default", "build", flow.DispatcherPatch{}, first, first.Commit))
+	if !retry.Duplicate || retry.Skill == nil || *retry.Skill != *registered.Skill || retry.Skill.Outcome != flow.SkillBindingRegistered {
+		t.Fatalf("duplicate registration reported %+v, original %+v", retry.Skill, registered.Skill)
+	}
+
+	updated := h.ok(h.eng.BindDispatcherSkill(ctx(), "owner", "req-update", "default", "build", flow.DispatcherPatch{}, second, first.Commit))
+	h.eng = h.reload()
+	retry = h.ok(h.eng.BindDispatcherSkill(ctx(), "owner", "req-update", "default", "build", flow.DispatcherPatch{}, second, second.Commit))
+	if !retry.Duplicate || retry.Skill == nil || *retry.Skill != *updated.Skill || retry.Skill.Outcome != flow.SkillBindingUpdated || retry.Skill.OldCommit != first.Commit {
+		t.Fatalf("duplicate re-pin reported %+v, original %+v", retry.Skill, updated.Skill)
+	}
+
+	bound := h.ok(h.eng.BindDispatcherSkill(ctx(), "owner", "req-bound", "default", "build", flow.DispatcherPatch{}, second, second.Commit))
+	retry = h.ok(h.eng.BindDispatcherSkill(ctx(), "owner", "req-bound", "default", "build", flow.DispatcherPatch{}, second, second.Commit))
+	if retry.Skill == nil || *retry.Skill != *bound.Skill || retry.Skill.Outcome != flow.SkillBindingBound {
+		t.Fatalf("duplicate bind reported %+v, original %+v", retry.Skill, bound.Skill)
+	}
+}

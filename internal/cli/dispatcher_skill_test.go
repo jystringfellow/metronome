@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -88,13 +90,18 @@ func newBindHarness(t *testing.T, source, extra string) *bindHarness {
 
 func (h *bindHarness) run(actor, stdin string, terminal bool, args ...string) (string, int) {
 	h.t.Helper()
+	var out bytes.Buffer
+	code := h.runTo(&out, &out, actor, stdin, terminal, args...)
+	return out.String(), code
+}
+
+func (h *bindHarness) runTo(stdout, stderr *bytes.Buffer, actor, stdin string, terminal bool, args ...string) int {
+	h.t.Helper()
 	svc := api.NewService()
 	svc.SkillAdmin(&skillAdmin{cfg: h.cfg, storage: h.st, getenv: os.Getenv})
 	svc.Ready(h.eng, h.st)
-	var out bytes.Buffer
 	deps := Deps{HTTP: &http.Client{Transport: recordingTransport{h, skillTransport{svc}}}, Stdin: strings.NewReader(stdin), Terminal: func() bool { return terminal }}
-	code := RunWithDeps(h.t.Context(), append([]string{"--server", "http://metronome.test", "--as", actor}, args...), &out, &out, deps)
-	return out.String(), code
+	return RunWithDeps(h.t.Context(), append([]string{"--server", "http://metronome.test", "--as", actor}, args...), stdout, stderr, deps)
 }
 
 func (h *bindHarness) set(actor string, args ...string) (string, int) {
@@ -329,5 +336,49 @@ func TestDispatcherSetSkillCatalogNameChecksSourcesBeforeFetch(t *testing.T) {
 
 	if out, code := refused.set("owner", "build", "--skill", "catalog-review"); code == 0 || !strings.Contains(out, "pass --config FILE") {
 		t.Fatalf("catalog name without --config exit %d: %s", code, out)
+	}
+}
+
+func TestDispatcherSetSkillJSONKeepsStdoutPure(t *testing.T) {
+	decode := func(t *testing.T, stdout *bytes.Buffer) flow.Result {
+		t.Helper()
+		var result flow.Result
+		dec := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
+		if err := dec.Decode(&result); err != nil {
+			t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+		}
+		if _, err := dec.Token(); err != io.EOF {
+			t.Fatalf("stdout carries more than the JSON result:\n%s", stdout)
+		}
+		return result
+	}
+
+	script, _ := writeResolver(t, "acme/skills//review@main")
+	h := newBindHarness(t, "", fmt.Sprintf(",\n  \"skill_resolver\": {\"command\": [%q]}", script))
+	var stdout, stderr bytes.Buffer
+	if code := h.runTo(&stdout, &stderr, "owner", "", false, "dispatcher", "set", "default", "build", "--skill", "catalog-review", "--config", h.config, "--json"); code != 0 {
+		t.Fatalf("catalog bind exit %d: %s%s", code, stdout.String(), stderr.String())
+	}
+	result := decode(t, &stdout)
+	if result.Skill == nil || result.Skill.Outcome != flow.SkillBindingRegistered || result.Skill.Pin.Commit != h.head {
+		t.Fatalf("catalog bind result %+v", result.Skill)
+	}
+	if !strings.Contains(stderr.String(), "skill_resolver: catalog-review -> acme/skills//review@main") {
+		t.Fatalf("resolver line missing from stderr: %s", stderr.String())
+	}
+
+	first := h.head
+	second := h.repo.commit(map[string]string{"review/SKILL.md": "new guidance\n"})
+	stdout.Reset()
+	stderr.Reset()
+	if code := h.runTo(&stdout, &stderr, "owner", "", false, "dispatcher", "set", "default", "build", "--skill", "acme/skills//review@main", "--yes", "--json"); code != 0 {
+		t.Fatalf("moved ref exit %d: %s%s", code, stdout.String(), stderr.String())
+	}
+	result = decode(t, &stdout)
+	if result.Skill == nil || result.Skill.Outcome != flow.SkillBindingUpdated || result.Skill.OldCommit != first || result.Skill.Pin.Commit != second {
+		t.Fatalf("moved ref result %+v", result.Skill)
+	}
+	if !strings.Contains(stderr.String(), "diff "+first+".."+second) || !strings.Contains(stderr.String(), "+new guidance") {
+		t.Fatalf("moved-ref diff missing from stderr: %s", stderr.String())
 	}
 }

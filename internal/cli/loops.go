@@ -280,12 +280,16 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		}
 		req := api.DispatcherSetRequest{DispatcherPatch: patch}
 		if patch.Skill != nil && *patch.Skill != "" {
-			ref, err := a.dispatcherSkillRef(ctx, *patch.Skill, *configPath)
+			notes := a.out
+			if *asJSON {
+				notes = a.errOut
+			}
+			ref, err := a.dispatcherSkillRef(ctx, notes, *patch.Skill, *configPath)
 			if err != nil {
 				return err
 			}
 			if ref != "" {
-				preview, err := a.previewDispatcherSkill(ctx, path, ref, *yes)
+				preview, err := a.previewDispatcherSkill(ctx, notes, path, ref, *yes)
 				if err != nil {
 					return err
 				}

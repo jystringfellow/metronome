@@ -13,7 +13,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/instance"
 )
 
-func (a *app) dispatcherSkillRef(ctx context.Context, value, configPath string) (string, error) {
+func (a *app) dispatcherSkillRef(ctx context.Context, w io.Writer, value, configPath string) (string, error) {
 	if _, _, _, ok, err := instance.ParseSkillRef(value); err != nil {
 		return "", usagef("%v", err)
 	} else if ok {
@@ -48,11 +48,11 @@ func (a *app) dispatcherSkillRef(ctx context.Context, value, configPath string) 
 	if !source.SkillPathAllowed(path) {
 		return "", fmt.Errorf("skill path %q is outside the source's path_prefix", path)
 	}
-	fmt.Fprintf(a.out, "skill_resolver: %s -> %s\n", value, resolved)
+	fmt.Fprintf(w, "skill_resolver: %s -> %s\n", value, resolved)
 	return resolved, nil
 }
 
-func (a *app) previewDispatcherSkill(ctx context.Context, dispatcher, ref string, yes bool) (api.DispatcherSkillPreview, error) {
+func (a *app) previewDispatcherSkill(ctx context.Context, w io.Writer, dispatcher, ref string, yes bool) (api.DispatcherSkillPreview, error) {
 	var preview api.DispatcherSkillPreview
 	if err := a.client.Post(ctx, dispatcher+"/skill-preview", "", api.DispatcherSkillRequest{SkillRef: ref}, &preview); err != nil {
 		return preview, err
@@ -60,17 +60,17 @@ func (a *app) previewDispatcherSkill(ctx context.Context, dispatcher, ref string
 	if preview.Status != api.SkillRefMoved {
 		return preview, nil
 	}
-	fmt.Fprintf(a.out, "diff %s..%s (%s//%s)\n", preview.OldCommit, preview.Commit, preview.Repo, preview.Path)
+	fmt.Fprintf(w, "diff %s..%s (%s//%s)\n", preview.OldCommit, preview.Commit, preview.Repo, preview.Path)
 	if preview.Diff == "" {
-		fmt.Fprintln(a.out, "no content changes")
+		fmt.Fprintln(w, "no content changes")
 	} else {
-		fmt.Fprint(a.out, preview.Diff)
+		fmt.Fprint(w, preview.Diff)
 		if !strings.HasSuffix(preview.Diff, "\n") {
-			fmt.Fprintln(a.out)
+			fmt.Fprintln(w)
 		}
 	}
 	if preview.Truncated {
-		fmt.Fprintln(a.out, "(diff truncated)")
+		fmt.Fprintln(w, "(diff truncated)")
 	}
 	if yes {
 		return preview, nil

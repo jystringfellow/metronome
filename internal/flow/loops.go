@@ -677,11 +677,14 @@ type SkillSourcePolicy interface {
 	SkillSourceAllowed(repo, path string) bool
 }
 
-func (d *decider) resolveSkill(name string, sandboxed bool) (SkillPin, error) {
+func (d *decider) resolveSkill(name string, sandboxed bool, current SkillPin) (SkillPin, error) {
 	pin, ok := d.s.Skills[name]
 	byReference := ok && d.s.SkillsByReference[name]
 	if d.boundSkill != nil && d.boundSkill.Name == name {
 		pin, byReference = *d.boundSkill, true
+	} else if byReference && current.Name == name {
+		// A reference registration is shared across workstreams; only this dispatcher's own re-bind moves its pin.
+		pin = current
 	}
 	if byReference {
 		if pin.Scripts == "sandboxed" && !sandboxed {
@@ -712,10 +715,16 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 	if err := d.validateLoop(ws, "dispatch", &spec.SourceSpec); err != nil {
 		return err
 	}
-	pin := SkillPin{}
+	pin, current := SkillPin{}, SkillPin{}
+	if old != nil {
+		current = old.SkillPin
+		if old.Pending != nil {
+			current = old.Pending.SkillPin
+		}
+	}
 	if spec.Skill != "" {
 		var err error
-		if pin, err = d.resolveSkill(spec.Skill, spec.Sandboxed); err != nil {
+		if pin, err = d.resolveSkill(spec.Skill, spec.Sandboxed, current); err != nil {
 			return err
 		}
 	}
