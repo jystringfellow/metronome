@@ -92,6 +92,10 @@ func (s *Service) holdOrForward(w http.ResponseWriter, r *http.Request, hold tim
 						} else if body, err = io.ReadAll(r.Body); err != nil {
 							w.WriteHeader(http.StatusBadRequest)
 							return false
+						} else {
+							// Restore the drained body so a request served locally after takeover keeps it.
+							r.Body = io.NopCloser(bytes.NewReader(body))
+							r.ContentLength = int64(len(body))
 						}
 					}
 				}

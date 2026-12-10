@@ -135,6 +135,43 @@ func TestStandbyHoldsThroughSwitchThenServes(t *testing.T) {
 			t.Fatalf("held request after takeover: %d", code)
 		}
 	})
+	t.Run("held write keeps its body across takeover", func(t *testing.T) {
+		mode.Store(0)
+		standby := api.NewService()
+		standby.StartStandby(5 * time.Second)
+		standby.SetStatus("standby")
+		front := httptest.NewServer(standby)
+		defer front.Close()
+		standby.SetWriterURL(backend.URL)
+		db := store.NewMemory()
+		eng, err := flow.NewEngine(t.Context(), flow.DefaultConfig(), db, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			standby.Bootstrap(eng, db)
+			standby.Ready(eng, db)
+		}()
+		request, err := http.NewRequest(http.MethodPost, front.URL+"/v1/workstreams", strings.NewReader(`{"name":"held"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set(api.HeaderActor, "pat")
+		resp, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("held write after takeover: %d %s", resp.StatusCode, body)
+		}
+		code, list, _ := get(t, front.URL, "/v1/workstreams")
+		if code != 200 || !strings.Contains(list, `"held"`) {
+			t.Fatalf("workstream from held write missing: %d %s", code, list)
+		}
+	})
 }
 
 func TestStandbyHoldExpiresWith503(t *testing.T) {
