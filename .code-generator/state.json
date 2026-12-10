@@ -1,0 +1,52 @@
+{
+  "request": "cg-3b2c3a31",
+  "status": "running",
+  "started_at": "2026-12-10T19:42:45Z",
+  "ask": "Build part A (setting key release.slice_gate + SliceSpec release mark, inert, true refused) of the five-part split of the slice release gate in playlist-tech/metronome, carved from #493 head ef35458; one draft PR off main with AB#1604044.",
+  "investigation": {
+    "playlist-tech/metronome": {
+      "default_branch": "main",
+      "main_head": "cb1e1e5 (same as #493 base)",
+      "reference": "PR #493 head ef35458 on branch code-generator/cg-46ee418b-metronome, draft, open, 43 files +2008/-146",
+      "build": "Go (go.mod). Local checks CONTRIBUTING.md 'Before you push' (line 147): gofmt -l ., go build ./..., go vet ./..., go test ./internal/flow ./internal/api ./internal/github ./internal/instance (+ touched packages).",
+      "ci": "GitHub Actions .github/workflows/ci.yml: test (ubuntu, macos; gofmt, go vet, go test -race ./...), windows, postgres, helm, browser",
+      "codeowners": "none found in repo (no CODEOWNERS file)",
+      "agents_md": "Keep it generic (no real org/repo names); Decisions and Open questions headings in PR body; no code comments by default",
+      "touch_points": [
+        "internal/flow/release.go:22 type ReleaseSettings; :47 Engine.SetReleaseSettings(…, ReleaseSettings)",
+        "internal/flow/settings.go:198 releaseFields (single scalar key release.claim_tiers over *ReleaseSettings); :300 WorkstreamSettingFields",
+        "internal/flow/state.go:189 type SliceSpec; Workstream.OwnRelease *ReleaseSettings",
+        "internal/flow/events.go ~909 plan approval creates slices from SliceSpec",
+        "internal/flow/amend.go ~204 baseline SliceSpec, ~469 amend approval assignment",
+        "internal/instance/config.go:47-52 WorkstreamDefaults.Release, Workstream.Release *flow.ReleaseSettings; validation at ef35458 :520 and :637",
+        "internal/api/server.go:529 POST /v1/workstreams/{name}/release decodes flow.ReleaseSettings",
+        "internal/cli/cli.go:105 help, :2459-2541 workstream set release-claim-tiers handling",
+        "internal/cli/mcp.go:407 proposed slice input struct (AfterItems), ~791 SliceSpec construction",
+        "docs/configuration.md:702 release bullet; docs/backlog.md:62 Slice fields (plan proposal schema)",
+        "internal/cli/serve_config_test.go:244 TestServeRestartWithChangedDefaultsWritesNoEvents",
+        "internal/flow/access_requests_replay_test.go:42 TestPreAccessRequestLogReplaysUnchanged",
+        "ef35458 new tests: internal/flow/slice_release_gate_test.go (TestReleaseSliceGateSetting, TestSliceReleaseMarkProposalAndAmend, TestSliceGateOffUnchanged, TestSliceReleaseGateReplay), internal/cli/slice_release_gate_test.go (TestWorkstreamSetReleaseSliceGate), internal/api/slice_release_gate_test.go (TestReleaseSettingsRoutePartial), testdata/pre_slice_release_gate.{jsonl,golden.json} (252 lines)"
+      ],
+      "in_flight": "PR #492 (cg-21e59d2a, draft promotion / review settings) and #491 (cg-8b6f63af, internal/notion) open; stay out of internal/notion, rebase if docs/configuration.md or cli.go collide",
+      "dependencies": "single repository"
+    }
+  },
+  "questions": [],
+  "answers": null,
+  "assumptions": [
+    "Refusal of slice_gate=true lives in flow.PartialReleaseSettings.Validate(), covering the CLI (local, before posting), the engine's SetReleaseSettings (API route) and instance-file release objects / workstream_defaults.release.",
+    "CLI refuses --release-slice-gate true locally as a usage error; nothing is posted.",
+    "Key-independence tests use an explicit false pin on release.slice_gate since true cannot be set.",
+    "The mark is carried onto Slice.Release (omitempty) at plan approval, amend approval and amend baseline; no other gate fields on Slice; amend WaitsOn condition unchanged.",
+    "SPEC.md and docs/runners.md unchanged; plan proposal schema = docs/backlog.md 'Slice fields' table.",
+    "Replay fixture copied from ef35458; golden regenerated only from main code if it does not match; B1 assertions (ReleasePending/Released) removed.",
+    "Gate-on replay subtest dropped; a gate-off replay of a merged marked slice is kept.",
+    "--release-claim-tiers and --release-slice-gate may be combined in one POST, as in ef35458.",
+    "PR body has Decisions and Open questions headings and the exact Security Impact block with 'No security impact' ticked."
+  ],
+  "spec_rounds": 0,
+  "spec_tests": [],
+  "spec_reopened": false,
+  "builders": [],
+  "pull_requests": []
+}
