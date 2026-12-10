@@ -22,9 +22,23 @@ func TestBoardPageAccessRequest(t *testing.T) {
 	page.waitFor(requestAccessButton)
 	page.check(`!` + actionButton("add-collaborator"))
 
+	const requestDialog = `document.querySelector('[data-dialog="request-access"] [role="dialog"]')`
+	page.click(`[data-header-access] [data-key="request-access"]`)
+	page.waitFor(requestDialog + ` && document.activeElement?.name === 'message'`)
+	page.check(`!document.querySelector('[data-header-access]').contains(` + requestDialog + `) && document.getElementById(` + requestDialog + `.getAttribute('aria-labelledby')).textContent === 'Request collaborator access' &&
+		` + requestDialog + `.querySelector('[data-action="request-access"]').getAttribute('aria-label') === 'Send access request'`)
+	for range 4 {
+		page.key("Shift+Tab")
+		page.check(requestDialog + `.contains(document.activeElement)`)
+	}
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[data-dialog="request-access"]') && document.activeElement === ` + requestAccessButton)
+
 	before := fixture.eng.LastSeq()
 	requestAccess(page, "I can review docs.")
 	page.waitFor(`document.querySelector('[data-header-access] [data-access-mine="pending"]')?.textContent === 'Request pending' && ` + actionButton("withdraw-access"))
+	page.waitFor(`!document.querySelector('[data-dialog="request-access"]')`)
+	page.check(`Array.from(document.querySelectorAll('[data-workstream-status]')).every(line => !line.textContent.includes('Saved'))`)
 	events := fixture.eng.EventsAfter(before, 0)
 	if len(events) != 1 || events[0].Type != flow.EvAccessRequested || events[0].Actor != "reader" || events[0].Auth == nil {
 		t.Fatalf("board request events = %+v", events)
@@ -86,6 +100,6 @@ func TestBoardPageAccessRequest(t *testing.T) {
 	page.allowErrors(browserErrorEntry{"/v1/workstreams/default/access/request", 409})
 	before = fixture.eng.LastSeq()
 	requestAccess(page, "")
-	page.waitFor(`document.querySelector('[data-workstream-status]')?.textContent.includes('declined; ask again after')`)
+	page.waitFor(`document.querySelector('[data-dialog="request-access"] [data-workstream-status]')?.textContent.includes('declined; ask again after')`)
 	fixture.noEventsSince(before)
 }

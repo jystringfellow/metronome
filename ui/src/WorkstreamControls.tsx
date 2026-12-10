@@ -1,5 +1,5 @@
 import { Box, Button, Dialog, DialogContent, DialogTitle, IconButton, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { readAccess, type AccessRequests, type Workstream } from './api';
 import { ActionForm, ActionScope, type BoardActions } from './BoardActions';
 
@@ -52,11 +52,10 @@ export function HeaderAccess({ workstream, actions, revision }: { workstream: Wo
   const requested = eligible && !!actor && !!workstream.access_requesters?.includes(actor);
   const access = useAccess(workstream, actor, requested, revision);
   const [asking, setAsking] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
-  const formId = useId();
+  const title = useId();
   if (!actions || !eligible || (requested && !access) || access?.can_decide) return null;
   const mine = access?.requests.filter(request => request.requester === actions.actor).at(-1);
-  const cancel = () => { setAsking(false); requestAnimationFrame(() => opener.current?.focus()); };
+  const close = () => setAsking(false);
   return <Box data-header-access={workstream.name}>
     {mine?.status === 'pending' ? <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
       <Typography data-access-mine="pending" variant="body2" sx={{ fontWeight: 600 }}>Request pending</Typography>
@@ -67,13 +66,20 @@ export function HeaderAccess({ workstream, actions, revision }: { workstream: Wo
       {mine && <Typography data-access-mine={mine.status} variant="body2" color="text.secondary">
         Access request {mine.status}{mine.decided_by && mine.status !== 'withdrawn' ? ` by ${mine.decided_by}` : ''}{mine.reason ? ` (${mine.reason})` : ''}
       </Typography>}
-      {!asking && <Button ref={opener} variant="outlined" data-key="request-access" aria-expanded={false} aria-controls={formId}
-        onClick={() => setAsking(true)}>Request access</Button>}
-      {asking && <Box id={formId} role="group" aria-label="Request collaborator access">
-        <ActionForm name="request-access" path={`${accessPath(workstream)}/request`} field="message" optional fieldLabel="Message (optional)"
-          label="Send request" accessibleName="Send access request" autoFocus onSaved={() => setAsking(false)}
-          after={<Button onClick={cancel}>Cancel</Button>} />
-      </Box>}
+      <Button variant="outlined" data-key="request-access" aria-haspopup="dialog" onClick={() => setAsking(true)}>Request access</Button>
+      <Dialog open={asking} onClose={close} aria-labelledby={title} data-dialog="request-access" fullWidth maxWidth="xs">
+        <Stack direction="row" alignItems="center" justifyContent="space-between" pr={1}>
+          <DialogTitle id={title}>Request collaborator access</DialogTitle>
+          <IconButton aria-label="Close" onClick={close}><span aria-hidden="true">×</span></IconButton>
+        </Stack>
+        <DialogContent>
+          <ActionScope workstream actions={actions} statusAtEnd>
+            <ActionForm name="request-access" path={`${accessPath(workstream)}/request`} field="message" optional fieldLabel="Message (optional)"
+              label="Send request" accessibleName="Send access request" autoFocus onSaved={close}
+              after={<Button onClick={close}>Cancel</Button>} />
+          </ActionScope>
+        </DialogContent>
+      </Dialog>
     </Stack>}
   </Box>;
 }

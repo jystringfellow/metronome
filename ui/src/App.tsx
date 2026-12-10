@@ -383,7 +383,7 @@ export function App() {
   };
   const revision = snapshot?.events.recent.at(-1)?.seq;
   const newWorkstream = workstreamActions && auth.state === 'session' && auth.can_create_workstream ? <NewWorkstream actions={workstreamActions}
-    created={name => { history.pushState(null, '', boardURL({ workstream: name })); window.dispatchEvent(new PopStateEvent('popstate')); }} /> : undefined;
+    created={name => { setRailOpen(false); history.pushState(null, '', boardURL({ workstream: name })); window.dispatchEvent(new PopStateEvent('popstate')); }} /> : undefined;
 
   return <ClockContext.Provider value={snapshot ? snapshot.now - +snapshot.updated : 0}><Navigation.Provider value={open}>
     <AppBar position="static" color="default" elevation={0}>

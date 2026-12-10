@@ -123,6 +123,23 @@ func TestBoardPagePeopleNewWorkstreamDialog(t *testing.T) {
 	page.waitFor(personRole("reader", "Owner"))
 }
 
+func TestBoardPagePeopleNewWorkstreamClosesRail(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.issue("reader", time.Now().Add(time.Hour))
+	fixture.signIn()
+	page.waitFor(newWorkstreamButton)
+	page.viewport(390, 844)
+	page.waitFor(`!document.querySelector('#rail') && document.querySelector('#rail-toggle')`)
+	page.click(`#rail-toggle`)
+	page.waitFor(`document.querySelector('#rail') && document.querySelector('#rail-toggle').getAttribute('aria-expanded') === 'true'`)
+	createWorkstream(page, "team")
+	page.waitFor(`document.querySelector('#view-title')?.textContent === 'team' && ` + dialogClosed)
+	page.waitFor(`!document.querySelector('#rail') && document.querySelector('#rail-toggle').getAttribute('aria-expanded') === 'false'`)
+}
+
 func TestBoardPagePeopleSection(t *testing.T) {
 	boardBrowserPath(t)
 	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) {
