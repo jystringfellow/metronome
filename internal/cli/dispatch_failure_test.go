@@ -166,11 +166,22 @@ func TestDispatchChildDiagnosticRealExit(t *testing.T) {
 			if test.stop {
 				done := make(chan finishedRun, 1)
 				go func() { done <- local.dispatchChild(ctx, claim, options) }()
-				readyErr := waitDiagnosticFile(ctx, ready)
-				cancel()
-				result = <-done
-				if readyErr != nil {
-					t.Fatal(readyErr)
+				// A child that dies before it is ready must fail with its status, not at the deadline.
+				readyCtx, stopReady := context.WithCancel(ctx)
+				readyErr := make(chan error, 1)
+				go func() { readyErr <- waitDiagnosticFile(readyCtx, ready) }()
+				select {
+				case err := <-readyErr:
+					stopReady()
+					cancel()
+					result = <-done
+					if err != nil {
+						t.Fatalf("child never became ready: %v (%s)", err, describeFinished(result))
+					}
+				case result = <-done:
+					stopReady()
+					<-readyErr
+					t.Fatalf("child exited before it was ready to be cancelled: %s", describeFinished(result))
 				}
 			} else {
 				result = local.dispatchChild(ctx, claim, options)
