@@ -370,7 +370,7 @@ func ReleaseContext(c flow.ReleaseClaim, items []flow.Item, slices []flow.Slice,
 			continue
 		}
 		p.Item = ReleaseItem{BriefItem: makeBriefItem(it), Tier: it.ConfirmedTier}
-		for _, id := range it.Slices {
+		for _, id := range flow.ReleaseSliceIDs(it.Slices, func(id string) bool { return byID[id].Status == flow.SliceDropped }) {
 			pr := byID[id].PR
 			if pr == nil {
 				return p, fmt.Errorf("release slice %s has no PR", id)

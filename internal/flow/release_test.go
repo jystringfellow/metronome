@@ -759,7 +759,7 @@ func TestReleaseWaitPrecedence(t *testing.T) {
 	item := &flow.Item{ID: "I1", Workstream: flow.DefaultWorkstream, Status: flow.ItemReleasing, HoldsRelease: true,
 		Slices: []string{"I1.1"}, ReleaseRunID: "R1", ReleaseSignoff: "F4", ReleaseFailure: "F3"}
 	state.Items[item.ID] = item
-	state.Slices["I1.1"] = &flow.Slice{Status: flow.SliceMerged}
+	state.Slices["I1.1"] = &flow.Slice{Status: flow.SliceMerged, PR: &flow.PR{Repo: "acme/app", Number: 7}}
 	state.Runs["R1"] = &flow.Run{ID: "R1", RunnerID: "deploy"}
 	for _, id := range []string{"F4", "F3", "F2", "F1"} {
 		state.Flags[id] = &flow.Flag{ID: id, Owner: "owner", Subject: flow.Subject{Kind: flow.SubjectItem, ID: item.ID}}
@@ -782,6 +782,11 @@ func TestReleaseWaitPrecedence(t *testing.T) {
 	want(&flow.ReleaseWait{Kind: "verify", FlagID: "F4", Owner: "owner", Text: "Verify ask F4 waiting on owner"})
 	state.Flags["F4"].Closed = true
 	want(&flow.ReleaseWait{Kind: "unclaimed", Text: "No release runner is dispatching for this workstream"})
+	state.Slices["I1.1"].PR = nil
+	want(&flow.ReleaseWait{Kind: "blocked", Text: "Release cannot be claimed: release slice I1.1 has no PR"})
+	state.Runs["R1"].Closed = false
+	want(&flow.ReleaseWait{Kind: "run", RunID: "R1", Runner: "deploy", Text: "Release run R1 by deploy"})
+	state.Runs["R1"].Closed = true
 	item.Status, item.HoldsRelease = flow.ItemAwaitingRelease, false
 	want(nil)
 	item.Status, item.HoldsRelease = flow.ItemReleasing, true
