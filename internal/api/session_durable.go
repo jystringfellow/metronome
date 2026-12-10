@@ -181,8 +181,8 @@ func (s *Service) forgetBoardSession(ctx context.Context, key [sha256.Size]byte)
 	return nil
 }
 
-// installSession installs a board session in the durable store when one is
-// configured, and otherwise in memory under the role-holder capacity policy.
+// installSession installs a board session under the role-holder capacity
+// policy, in the durable store when one is configured and otherwise in memory.
 func (s *Service) installSession(r *http.Request, replace [][sha256.Size]byte, identity oidc.Identity, tokenExpires time.Time, mode string, eng *flow.Engine) (string, boardSession, error) {
 	session := boardSession{Identity: identity, Expires: tokenExpires.UTC()}
 	durable := s.durableSessions()
@@ -193,15 +193,39 @@ func (s *Service) installSession(r *http.Request, replace [][sha256.Size]byte, i
 		}
 		return id, session, nil
 	}
-	id := newBoardID()
-	key := boardID(id)
-	replace = append([][sha256.Size]byte(nil), replace...)
+	s.installMu.Lock()
+	defer s.installMu.Unlock()
+	now := s.boardNow()
+	rows, err := durable.store.ListBoardSessions(r.Context(), now)
+	if err != nil {
+		return "", boardSession{}, err
+	}
+	var actors map[string]bool
+	if len(rows) >= sessionLimit {
+		actors = eng.RoleHolders()
+	}
+	remove := make(map[[sha256.Size]byte]bool)
+	for _, key := range replace {
+		remove[key] = true
+	}
 	for _, cookie := range r.Cookies() {
 		if cookie.Name == s.boardCookieName(false) {
-			replace = append(replace, boardID(cookie.Value))
+			remove[boardID(cookie.Value)] = true
 		}
 	}
-	now := s.boardNow()
+	slots := make([]sessionSlot, 0, len(rows))
+	for _, row := range rows {
+		slots = append(slots, sessionSlot{key: row.KeyHash, actor: row.Actor, expires: row.Expires})
+	}
+	if !admitSession(slots, remove, identity.Actor, actors) {
+		return "", boardSession{}, errSessionCapacity
+	}
+	replace = make([][sha256.Size]byte, 0, len(remove))
+	for key := range remove {
+		replace = append(replace, key)
+	}
+	id := newBoardID()
+	key := boardID(id)
 	if limit := now.Add(durable.maxLifetime).UTC(); limit.Before(session.Expires) {
 		session.Expires = limit
 	}

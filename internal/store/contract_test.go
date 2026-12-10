@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1055,6 +1057,32 @@ func contractBoardSessions(t *testing.T, factory storeFactory) {
 	stale(session(1026, "", now))
 	must(s.ClearBoardSessions(ctx))
 	get(session(1027, "", now), false)
+	listed := []store.BoardSession{session(31, "pat", now.Add(2*time.Hour)), session(32, "sam", now.Add(time.Hour)), session(33, "sam", now.Add(time.Hour))}
+	short := session(34, "pat", now.Add(time.Second))
+	for _, row := range append(listed, short) {
+		install(row)
+	}
+	slices.SortFunc(listed, func(a, b store.BoardSession) int {
+		if c := a.Expires.Compare(b.Expires); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.KeyHash[:], b.KeyHash[:])
+	})
+	rows, err := s.ListBoardSessions(ctx, short.Expires)
+	must(err)
+	if len(rows) != len(listed) {
+		t.Fatalf("listed %d sessions, want %d", len(rows), len(listed))
+	}
+	for i, row := range rows {
+		want := listed[i]
+		if row.KeyHash != want.KeyHash || row.Actor != want.Actor || !row.Expires.Equal(want.Expires) || row.Generation != 1 || len(row.Envelope) != 0 {
+			t.Fatalf("listed session %d: %+v, want %+v without envelope", i, row, want)
+		}
+	}
+	must(s.ClearBoardSessions(ctx))
+	if rows, err := s.ListBoardSessions(ctx, now); err != nil || len(rows) != 0 {
+		t.Fatal("cleared sessions still listed", rows, err)
+	}
 	if events, err := s.Load(ctx); err != nil || !reflect.DeepEqual(events, eventRows) {
 		t.Fatal("sessions changed event log", err)
 	}

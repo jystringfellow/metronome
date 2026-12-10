@@ -24,6 +24,7 @@ const boardSessionsExpiryIndex = `CREATE INDEX IF NOT EXISTS board_sessions_expi
 type sessionQueries struct {
 	exec func(string, ...any) (int64, error)
 	scan func(string, []any, ...any) error
+	each func(string, []any, func(func(...any) error) error) error
 }
 
 func sqliteSessionQueries(ctx context.Context, tx *sql.Tx) sessionQueries {
@@ -38,6 +39,19 @@ func sqliteSessionQueries(ctx context.Context, tx *sql.Tx) sessionQueries {
 		scan: func(q string, args []any, dest ...any) error {
 			return tx.QueryRowContext(ctx, q, args...).Scan(dest...)
 		},
+		each: func(q string, args []any, fn func(func(...any) error) error) error {
+			rows, err := tx.QueryContext(ctx, q, args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				if err := fn(rows.Scan); err != nil {
+					return err
+				}
+			}
+			return rows.Err()
+		},
 	}
 }
 
@@ -48,6 +62,19 @@ func postgresSessionQueries(ctx context.Context, tx pgx.Tx) sessionQueries {
 			return r.RowsAffected(), e
 		},
 		scan: func(q string, args []any, dest ...any) error { return tx.QueryRow(ctx, q, args...).Scan(dest...) },
+		each: func(q string, args []any, fn func(func(...any) error) error) error {
+			rows, err := tx.Query(ctx, q, args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				if err := fn(rows.Scan); err != nil {
+					return err
+				}
+			}
+			return rows.Err()
+		},
 	}
 }
 
@@ -95,6 +122,26 @@ func getBoardSession(q sessionQueries, hash [sha256.Size]byte) (BoardSession, bo
 	}
 	s.KeyHash, s.Expires = hash, time.Unix(0, expiry).UTC()
 	return s, true, nil
+}
+
+func listBoardSessions(q sessionQueries, now time.Time) ([]BoardSession, error) {
+	var rows []BoardSession
+	err := q.each(`SELECT key_hash, actor, expires_at, generation FROM board_sessions WHERE expires_at > $1 ORDER BY expires_at, key_hash`, []any{now.UTC().UnixNano()}, func(scan func(...any) error) error {
+		var row BoardSession
+		var hash []byte
+		var expiry int64
+		if err := scan(&hash, &row.Actor, &expiry, &row.Generation); err != nil {
+			return err
+		}
+		if len(hash) != sha256.Size {
+			return errors.New("board session hash has the wrong length")
+		}
+		copy(row.KeyHash[:], hash)
+		row.Expires = time.Unix(0, expiry).UTC()
+		rows = append(rows, row)
+		return nil
+	})
+	return rows, err
 }
 
 func installBoardSession(q sessionQueries, s BoardSession, replacements [][sha256.Size]byte, now time.Time) error {
@@ -169,6 +216,15 @@ func (s *SQLite) GetBoardSession(ctx context.Context, hash [sha256.Size]byte) (r
 	return
 }
 
+func (s *SQLite) ListBoardSessions(ctx context.Context, now time.Time) (rows []BoardSession, err error) {
+	err = s.withBoardSessions(ctx, func(q sessionQueries) error {
+		var readErr error
+		rows, readErr = listBoardSessions(q, now)
+		return readErr
+	})
+	return
+}
+
 func (s *SQLite) InstallBoardSession(ctx context.Context, row BoardSession, replacements [][sha256.Size]byte, now time.Time) error {
 	return s.withBoardSessions(ctx, func(q sessionQueries) error { return installBoardSession(q, row, replacements, now) })
 }
@@ -207,6 +263,15 @@ func (s *Postgres) GetBoardSession(ctx context.Context, hash [sha256.Size]byte) 
 	err = s.withBoardSessions(ctx, func(q sessionQueries) error {
 		var readErr error
 		row, found, readErr = getBoardSession(q, hash)
+		return readErr
+	})
+	return
+}
+
+func (s *Postgres) ListBoardSessions(ctx context.Context, now time.Time) (rows []BoardSession, err error) {
+	err = s.withBoardSessions(ctx, func(q sessionQueries) error {
+		var readErr error
+		rows, readErr = listBoardSessions(q, now)
 		return readErr
 	})
 	return

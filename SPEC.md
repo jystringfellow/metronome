@@ -3458,6 +3458,8 @@ chooses existing rows by `(expires_at ASC, key_hash ASC)` using unsigned byte or
 first and global second. Expired inputs and collisions with retained hashes fail without changes.
 Callers must use fresh hashes for sign-in. Memory copies envelopes on input/output.
 Get returns the stored row without interpreting expiry; the later integration handles expired reads.
+List returns every row with expiry after the supplied now, ordered by `(expires_at, key_hash)`, with hash,
+actor, expiry and generation but no envelope; `serve` reads it to apply the role-holder capacity policy before install.
 Conditional update preserves the installed actor, rewrites expiry and envelope only for an existing
 hash at the expected generation, and increments that generation. Stale or absent rows return
 applied=false without error and cannot be resurrected after delete, replacement, eviction or clear.

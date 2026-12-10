@@ -20,6 +20,8 @@ type BoardSession struct {
 
 type BoardSessionStore interface {
 	GetBoardSession(context.Context, [sha256.Size]byte) (BoardSession, bool, error)
+	// ListBoardSessions returns every unexpired row ordered by expiry then key hash, without envelopes.
+	ListBoardSessions(context.Context, time.Time) ([]BoardSession, error)
 	InstallBoardSession(context.Context, BoardSession, [][sha256.Size]byte, time.Time) error
 	UpdateBoardSession(context.Context, BoardSession, int64) (bool, error)
 	DeleteBoardSession(context.Context, [sha256.Size]byte) error
@@ -62,6 +64,31 @@ func (m *Memory) GetBoardSession(ctx context.Context, hash [sha256.Size]byte) (B
 	return copyBoardSession(s), ok, nil
 }
 
+func (m *Memory) ListBoardSessions(ctx context.Context, now time.Time) ([]BoardSession, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var rows []BoardSession
+	for _, row := range m.sessions {
+		if row.Expires.After(now) {
+			rows = append(rows, BoardSession{KeyHash: row.KeyHash, Actor: row.Actor, Expires: row.Expires.UTC(), Generation: row.Generation})
+		}
+	}
+	sortBoardSessions(rows)
+	return rows, nil
+}
+
+func sortBoardSessions(rows []BoardSession) {
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Expires.Equal(rows[j].Expires) {
+			return bytes.Compare(rows[i].KeyHash[:], rows[j].KeyHash[:]) < 0
+		}
+		return rows[i].Expires.Before(rows[j].Expires)
+	})
+}
+
 func (m *Memory) InstallBoardSession(ctx context.Context, s BoardSession, replacements [][sha256.Size]byte, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -87,12 +114,7 @@ func (m *Memory) InstallBoardSession(ctx context.Context, s BoardSession, replac
 	for _, row := range next {
 		ordered = append(ordered, row)
 	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].Expires.Equal(ordered[j].Expires) {
-			return bytes.Compare(ordered[i].KeyHash[:], ordered[j].KeyHash[:]) < 0
-		}
-		return ordered[i].Expires.Before(ordered[j].Expires)
-	})
+	sortBoardSessions(ordered)
 	actorCount := 0
 	for _, row := range ordered {
 		if row.Actor == s.Actor {

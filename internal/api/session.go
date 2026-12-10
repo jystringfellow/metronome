@@ -625,6 +625,63 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 	writeJSON(w, http.StatusOK, buildIdentity(eng, installed.Identity, true, &installed.Expires, s.auth.Config.InstanceID))
 }
 
+type sessionSlot struct {
+	key     [sha256.Size]byte
+	actor   string
+	expires time.Time
+}
+
+func soonerSlot(slot sessionSlot, key [sha256.Size]byte, expires time.Time) bool {
+	return expires.IsZero() || slot.expires.Before(expires) || slot.expires.Equal(expires) && bytes.Compare(slot.key[:], key[:]) < 0
+}
+
+// admitSession applies the capacity policy for an arriving session: it adds
+// the evictions to remove, or reports false when the arrival is refused.
+func admitSession(slots []sessionSlot, remove map[[sha256.Size]byte]bool, actor string, actors map[string]bool) bool {
+	var actorKey, unroledKey, oldestKey [sha256.Size]byte
+	var actorExpiry, unroledExpiry, oldestExpiry time.Time
+	count, actorCount := 0, 0
+	hasUnroled := false
+	for _, current := range slots {
+		if !actors[current.actor] {
+			hasUnroled = true
+		}
+		if remove[current.key] {
+			continue
+		}
+		count++
+		if soonerSlot(current, oldestKey, oldestExpiry) {
+			oldestKey, oldestExpiry = current.key, current.expires
+		}
+		if !actors[current.actor] && soonerSlot(current, unroledKey, unroledExpiry) {
+			unroledKey, unroledExpiry = current.key, current.expires
+		}
+		if current.actor == actor {
+			actorCount++
+			if soonerSlot(current, actorKey, actorExpiry) {
+				actorKey, actorExpiry = current.key, current.expires
+			}
+		}
+	}
+	if len(slots) >= sessionLimit && !actors[actor] && !hasUnroled {
+		return false
+	}
+	if actorCount >= sessionsPerActor {
+		remove[actorKey] = true
+		count--
+	}
+	if count >= sessionLimit {
+		if !unroledExpiry.IsZero() {
+			remove[unroledKey] = true
+		} else if actors[actor] {
+			remove[oldestKey] = true
+		} else {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]byte, session boardSession, eng *flow.Engine) (string, bool) {
 	s.installMu.Lock()
 	defer s.installMu.Unlock()
@@ -656,46 +713,12 @@ func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]by
 			delete(s.sessions, key)
 		}
 	}
-	var actorKey, unroledKey, oldestKey [sha256.Size]byte
-	var actorExpiry, unroledExpiry, oldestExpiry time.Time
-	count, actorCount := 0, 0
-	hasUnroled := false
+	slots := make([]sessionSlot, 0, len(s.sessions))
 	for key, current := range s.sessions {
-		if !actors[current.Actor] {
-			hasUnroled = true
-		}
-		if remove[key] {
-			continue
-		}
-		count++
-		if oldestExpiry.IsZero() || current.Expires.Before(oldestExpiry) {
-			oldestKey, oldestExpiry = key, current.Expires
-		}
-		if !actors[current.Actor] && (unroledExpiry.IsZero() || current.Expires.Before(unroledExpiry)) {
-			unroledKey, unroledExpiry = key, current.Expires
-		}
-		if current.Actor == session.Actor {
-			actorCount++
-			if actorExpiry.IsZero() || current.Expires.Before(actorExpiry) || current.Expires.Equal(actorExpiry) && bytes.Compare(key[:], actorKey[:]) < 0 {
-				actorKey, actorExpiry = key, current.Expires
-			}
-		}
+		slots = append(slots, sessionSlot{key: key, actor: current.Actor, expires: current.Expires})
 	}
-	if len(s.sessions) >= sessionLimit && !actors[session.Actor] && !hasUnroled {
+	if !admitSession(slots, remove, session.Actor, actors) {
 		return "", false
-	}
-	if actorCount >= sessionsPerActor {
-		remove[actorKey] = true
-		count--
-	}
-	if count >= sessionLimit {
-		if !unroledExpiry.IsZero() {
-			remove[unroledKey] = true
-		} else if actors[session.Actor] {
-			remove[oldestKey] = true
-		} else {
-			return "", false
-		}
 	}
 	for key := range remove {
 		delete(s.sessions, key)

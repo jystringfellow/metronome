@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
@@ -349,6 +351,84 @@ func TestDurableBoardSessionsRefuseShortKey(t *testing.T) {
 	for _, key := range [][]byte{nil, make([]byte, 16), make([]byte, 33)} {
 		if svc.DurableBoardSessions(store.NewMemory(), key, time.Hour) == nil {
 			t.Fatalf("accepted a %d-byte key", len(key))
+		}
+	}
+}
+
+func durableSessionCount(t *testing.T, sessions store.BoardSessionStore, now time.Time) int {
+	t.Helper()
+	rows, err := sessions.ListBoardSessions(t.Context(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(rows)
+}
+
+func TestDurableBoardSessionCapacityProtectsRoles(t *testing.T) {
+	f := newBoardFixture(t, false)
+	boardPermissions(t, f, "")
+	f.useDurable(f.options, f.storage, durableKey, 24*time.Hour)
+	operator := &http.Cookie{Name: sessionCookie, Value: "operator-session"}
+	if err := api.FillDurableBoardSessions(f.backend.Load(), operator.Value, oidc.Identity{Actor: "operator", Issuer: f.issuer.URL, Subject: "operator-sub"}, f.now().Add(time.Minute),
+		func(i int) string { return fmt.Sprintf("reader-%d", i) }); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 8 {
+		f.signIn(fmt.Sprintf("new-reader-%d", i), "reader-sub", time.Hour)
+		if n := durableSessionCount(t, f.storage, f.now()); n != 1024 {
+			t.Fatalf("durable session count: %d", n)
+		}
+	}
+	f.assertSession(operator, "operator")
+}
+
+func TestDurableBoardSessionAllRoleCapacity(t *testing.T) {
+	for _, redirect := range []bool{false, true} {
+		for _, actor := range []string{"reader", "owner"} {
+			t.Run(fmt.Sprintf("redirect=%t/%s", redirect, actor), func(t *testing.T) {
+				var f *boardFixture
+				if redirect {
+					f = newRedirectFixture(t, redirectOptions{})
+				} else {
+					f = newBoardFixture(t, false)
+				}
+				for i := 1; i < 1024; i++ {
+					f.cfg.Operators = append(f.cfg.Operators, fmt.Sprintf("operator-%d", i))
+				}
+				boardPermissions(t, f, "")
+				boardRequireResult(t)(f.eng.AddOwner(t.Context(), "operator", "", "default", "owner"))
+				svc := f.useDurable(f.options, f.storage, durableKey, 24*time.Hour)
+				if err := api.FillDurableBoardSessions(svc, "prior", oidc.Identity{Actor: "operator", Issuer: f.issuer.URL, Subject: "operator-sub"}, f.now().Add(time.Hour),
+					func(i int) string { return fmt.Sprintf("operator-%d", i) }); err != nil {
+					t.Fatal(err)
+				}
+				allowed := actor != "reader"
+				if redirect {
+					started := f.beginRedirect("")
+					f.issue(f.tokenClaims(started, actor))
+					response := f.callback(started.callbackQuery(), started.cookie)
+					if allowed {
+						assertSignedIn(t, response, started, "/")
+						f.assertSession(response.cookies[1], actor)
+					} else {
+						assertCallbackPage(t, response, 429, "/")
+					}
+				} else {
+					pending := f.started().cookies[0]
+					response := f.finish(pending, map[string]any{"id_token": f.token(actor, actor+"-sub", time.Hour)})
+					if allowed {
+						response.check(t, 200, "-"+pendingCookie, sessionCookie)
+					} else {
+						response.check(t, 429, "-"+pendingCookie)
+					}
+				}
+				if n := durableSessionCount(t, f.storage, f.now()); n != 1024 {
+					t.Fatalf("durable session count: %d", n)
+				}
+				if !allowed {
+					f.assertSession(&http.Cookie{Name: sessionCookie, Value: "prior"}, "operator")
+				}
+			})
 		}
 	}
 }

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -53,6 +55,37 @@ func FillBoardSessions(s *Service, unrelated string, identity oidc.Identity, exp
 	for len(s.sessions) < sessionLimit {
 		s.sessions[boardID(newBoardID())] = boardSession{Identity: identity, Expires: expiry.Add(time.Minute)}
 	}
+}
+
+// FillDurableBoardSessions fills the durable store to the global cap with one
+// valid session for unrelated and filler rows whose actors filler names.
+func FillDurableBoardSessions(s *Service, unrelated string, identity oidc.Identity, expiry time.Time, filler func(int) string) error {
+	durable := s.durableSessions()
+	ctx, now := context.Background(), s.boardNow()
+	mode := s.auth.Config.BoardSignIn
+	row := store.BoardSession{KeyHash: boardID(unrelated), Actor: identity.Actor, Expires: expiry.UTC(), Generation: 1}
+	sealed, err := durable.seal(row, sessionEnvelope{Issuer: identity.Issuer, Subject: identity.Subject, Mode: mode, ClientID: s.boardModeClientID(mode), TokenExpires: row.Expires})
+	if err != nil {
+		return err
+	}
+	row.Envelope = sealed
+	if err := durable.store.InstallBoardSession(ctx, row, nil, now); err != nil {
+		return err
+	}
+	for i := 1; i < sessionLimit; i++ {
+		fill := store.BoardSession{KeyHash: boardID(newBoardID()), Actor: filler(i), Expires: expiry.Add(time.Minute).UTC(), Envelope: []byte{0}}
+		if err := durable.store.InstallBoardSession(ctx, fill, nil, now); err != nil {
+			return err
+		}
+	}
+	rows, err := durable.store.ListBoardSessions(ctx, now)
+	if err != nil {
+		return err
+	}
+	if len(rows) != sessionLimit {
+		return fmt.Errorf("filled %d durable sessions", len(rows))
+	}
+	return nil
 }
 
 func OpenBoardSessionEnvelope(s *Service, row store.BoardSession) (map[string]any, bool) {
