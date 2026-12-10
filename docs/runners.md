@@ -802,6 +802,13 @@ only to PR records written before this behaviour existed. Those records do not c
 `feedback_any_time` marker, so replay gives exactly the state they had before. Records written since carry
 it and use thread state and command IDs instead.
 
+**Moving open slices onto the rule.** When the server starts on a build with the any-time rule, it moves each
+open slice (submitted, `pr_open`, `in_review`, `approved`) that is still on the time cutoff onto the rule with one
+`feedback_any_time_enabled` event, once. A trusted thread or fix command from before the slice's last submit is
+then triaged or reworked on the next poll exactly as for a newly recorded PR. Merged and dropped slices, and
+slices reworking, are not migrated. `list_work` and the board show each slice's `feedback_rule`: `any_time` or
+`time_floor`.
+
 **Merge gate.** A slice with an unresolved trusted thread or an unhandled trusted fix command is not merged,
 and auto-merge does not start for it, even when approved. It goes to triage: after the quiet period the
 rework is requested, or, when `quiet_period` is `0`, the item owner gets an ask. A slice is never held with no

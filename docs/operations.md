@@ -209,6 +209,19 @@ and the event store contain the complete events and should be protected accordin
 An older binary cannot replay `action_proposed`, `action_confirmed` or `action_closed`. To roll back after
 recording them, follow the pre-upgrade backup and restore process above.
 
+## Moving open slices onto the any-time feedback rule
+
+On the first start of `metronome serve` after an upgrade that adds the any-time feedback rule, the server
+appends one `feedback_any_time_enabled` event for each open slice (submitted, `pr_open`, `in_review`,
+`approved`) whose PR was recorded before the rule, and prints `metronome moved N open slice(s) onto the any-time
+feedback rule: ...`. Restarts and a second start append nothing more; merged, dropped and reworking slices are
+not touched. No poller change is needed.
+
+To see which slices are still on the old time floor, read `feedback_rule` on each slice in `metronome board
+--json` or `GET /v1/board`, in the `list_work` MCP tool, or in the slice detail on the board. `time_floor` on an
+open slice means it has not been moved (for example the server has not been restarted on the new build); on a
+merged or dropped slice it is expected and stays.
+
 ## Upgrading GitHub pollers
 
 Upgrade the server before upgrading `metronome github poll` clients. Newer pollers send
