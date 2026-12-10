@@ -328,7 +328,11 @@ func TestDurableBoardSessionStoreErrors(t *testing.T) {
 		f.useDurable(f.options, sessions, durableKey, 24*time.Hour)
 		pending := f.started().cookies[0]
 		sessions.down.Store(true)
-		f.finish(pending, map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour)}).check(t, 503, "-"+pendingCookie)
+		f.finish(pending, map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour)}).check(t, 503)
+		sessions.down.Store(false)
+		retried := f.request(f.marked(sessionPoll, pending))
+		retried.check(t, 200, "-"+pendingCookie, sessionCookie)
+		f.assertSession(retried.cookies[len(retried.cookies)-1], "operator")
 	})
 	t.Run("redirect install", func(t *testing.T) {
 		f := newRedirectFixture(t, redirectOptions{})

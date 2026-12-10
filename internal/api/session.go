@@ -44,6 +44,7 @@ type pendingFlow struct {
 	stop     chan struct{}
 	poke     chan struct{}
 	done     bool
+	claimed  bool
 	session  boardSession
 	redirect *redirectFlow
 }
@@ -586,9 +587,10 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 	pending := s.pending[key]
 	now := s.boardNow()
 	var session boardSession
+	var claimed *pendingFlow
 	if pending != nil {
 		expired := !now.Before(pending.due())
-		if !expired && !pending.done {
+		if !expired && (!pending.done || pending.claimed) {
 			oldDue := pending.due()
 			pending.lastSeen = now
 			pending.rearmOnChange(oldDue)
@@ -596,31 +598,48 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 			writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
 			return
 		}
-		s.removePending(key, pending)
-		if !expired {
+		if expired {
+			s.removePending(key, pending)
+		} else {
 			session = pending.session
+			pending.claimed = true
+			claimed = pending
 		}
 	}
 	s.mu.Unlock()
-	s.boardCookie(w, true, "")
+	consume := func() {
+		s.mu.Lock()
+		if claimed != nil {
+			s.removePending(key, claimed)
+		}
+		s.mu.Unlock()
+		s.boardCookie(w, true, "")
+	}
 	tokenExpires := session.Expires
 	if !now.Before(tokenExpires) {
+		consume()
 		signInRequired(w)
 		return
 	}
 	if !s.boardEligible(eng, session.Actor) {
+		consume()
 		writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "sign-in is not an operator or workstream owner"})
 		return
 	}
 	id, installed, err := s.installSession(r, nil, session.Identity, tokenExpires, "device", eng)
 	if errors.Is(err, errSessionCapacity) {
+		consume()
 		writeJSON(w, http.StatusTooManyRequests, flow.Error{Code: "rate_limited", Message: "board session capacity reserved for workstream role holders"})
 		return
 	}
 	if err != nil {
+		s.mu.Lock()
+		claimed.claimed = false
+		s.mu.Unlock()
 		boardSessionsUnavailable(w)
 		return
 	}
+	consume()
 	s.boardCookie(w, false, id)
 	writeJSON(w, http.StatusOK, buildIdentity(eng, installed.Identity, true, &installed.Expires, s.auth.Config.InstanceID))
 }

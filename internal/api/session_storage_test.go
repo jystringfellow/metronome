@@ -310,3 +310,37 @@ func TestBoardSessionGlobalCapTieBreak(t *testing.T) {
 		})
 	}
 }
+
+func TestBoardSessionGlobalCapTieBreaksByLowestKeyHash(t *testing.T) {
+	eng, now := sessionStorageEngine(t)
+	for _, filler := range []string{"reader", "operator"} {
+		t.Run(filler, func(t *testing.T) {
+			s := NewService(AuthOptions{Now: func() time.Time { return now }})
+			s.sessions = make(map[[32]byte]boardSession)
+			for i := 0; i < sessionLimit; i++ {
+				actor := filler
+				if filler == "reader" {
+					actor = fmt.Sprintf("reader-%d", i)
+				}
+				s.sessions[boardID(fmt.Sprint(i))] = boardSession{Identity: oidc.Identity{Actor: actor}, Expires: now.Add(time.Hour)}
+			}
+			var lowest [32]byte
+			first := true
+			for key := range s.sessions {
+				if first || bytes.Compare(key[:], lowest[:]) < 0 {
+					lowest, first = key, false
+				}
+			}
+			req := httptest.NewRequest("POST", "/v1/session/poll", nil)
+			if _, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: "owner"}, Expires: now.Add(time.Hour)}, eng); !ok {
+				t.Fatal("role holder refused")
+			}
+			if _, exists := s.sessions[lowest]; exists {
+				t.Fatal("equal-expiry global cap kept the lowest key hash")
+			}
+			if len(s.sessions) != sessionLimit {
+				t.Fatalf("session count %d", len(s.sessions))
+			}
+		})
+	}
+}

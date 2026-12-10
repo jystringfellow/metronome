@@ -413,7 +413,7 @@ key after restoring a backup taken from a deployment you no longer trust.
 Each actor keeps at most 16 sessions and a server at most 1,024, whether durable sessions are on or off.
 A new sign-in beyond either cap evicts the soonest-expiring session first, breaking ties by the lowest key
 hash. A store error while reading a session, signing out or installing a new session returns `503` without
-changing the session cookie; the board treats a `503` as temporary and keeps polling. Expired rows are
+changing the session cookie; a device sign-in whose install fails keeps its approved pending flow, so the board's next poll can complete it. The board treats a `503` as temporary and keeps polling. Expired rows are
 deleted on the serve tick. With durable sessions off, `serve` deletes any stored rows at startup.
 
 To roll back, remove `auth.board_durable_sessions` and `auth.board_session_max_lifetime` and restart. The

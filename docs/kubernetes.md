@@ -323,9 +323,11 @@ backup restored. Follow the [version rollback procedure](operations.md#postgresq
 restart tests are not historical-image rollback evidence; rehearse the designated earlier image
 in staging before release.
 
-Board sessions and pending device/redirect sign-in flows are replica-local. Overlap can require
-sign-in again and disrupt an in-progress sign-in; standby does not provide board authentication
-continuity. Keep these limits in staging and release evidence alongside routing and rollback checks.
+Pending device/redirect sign-in flows are always replica-local, so overlap can disrupt an in-progress
+sign-in. Board sessions are replica-local unless `auth.board_durable_sessions` is on; with it on they live in
+the store and the new writer honours them after takeover until the token expires (see
+[durable board sessions](authentication.md#durable-sessions)). Without it, overlap requires signing in again.
+Keep these limits in staging and release evidence alongside routing and rollback checks.
 
 ## Configuration and values
 
@@ -405,7 +407,8 @@ session and proxy identity headers are not Metronome credentials.
 
 To enable [board sign-in](authentication.md#board-sign-in), set `auth.board_origin` to the public
 HTTPS origin, not the internal service address. The chart runs one replica: a pod restart drops
-board sessions, so users must sign in again. When `authProxy.enabled` and `config.auth.board_origin`
+board sessions, so users must sign in again, unless `auth.board_durable_sessions` is on, in which case sessions
+survive the restart until the token expires. When `authProxy.enabled` and `config.auth.board_origin`
 are set, the chart defaults `config.auth.trusted_proxies` to `["127.0.0.1/32", "::1/128"]` unless
 you supply a list. An explicit `[]` opts out. Add ingress CIDRs only if those actual infrastructure
 hops appear in the sanitized `X-Forwarded-For` chain and can be trusted to preserve it; see the

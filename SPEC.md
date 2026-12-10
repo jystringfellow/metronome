@@ -1828,8 +1828,9 @@ owner across workstreams under the existing command rules. Sessions can also rea
 only the addressee can confirm or decline a pending proposal from the board. Plan approval requires the
 displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
-CLI and run-token replay keep their old rules. Until the later opt-in durable-session integration, sessions expire with the verified token, live in one
-replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
+CLI and run-token replay keep their old rules. Sessions expire with the verified token. By default they live in one replica's memory and do not survive restart;
+with `auth.board_durable_sessions` they live in the store and survive restart and writer handover until the token
+expires, while pending device and redirect sign-in flows stay replica-local. Signing out does not revoke the issuer's token.
 `auth.board_sign_in` is exactly `anyone` (default) or `roles`; a nonempty setting requires
 `board_origin` and unknown values fail startup/config check. Direct API construction fails closed to
 `roles` for unknown nonempty values. `anyone` admits all verified actors passing issuer, audience,
@@ -1844,7 +1845,7 @@ controls using POST `/v1/workstreams/{name}/collaborators/add|remove`. Active co
 ordinary asks on their stream; release sign-off retains the item-owner requirement. Collaborator added,
 removed and seeded events render in activity. Idempotency fingerprints include the workstream name.
 
-Each mapped actor holds at most four live sessions, replacing its soonest-expiring session on arrival.
+Each mapped actor holds at most 16 live sessions, replacing its soonest-expiring session (lowest key hash on a tie) on arrival.
 The replica cap is 1024. Expired sessions are cleared first, then unroled sessions are evicted before
 operators, active owners or active collaborators. Unroled arrivals receive 429 when all slots are held
 by role holders; role holders may evict the soonest-expiring role-holder session as a last resort.
