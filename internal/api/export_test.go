@@ -57,8 +57,6 @@ func FillBoardSessions(s *Service, unrelated string, identity oidc.Identity, exp
 	}
 }
 
-// FillDurableBoardSessions fills the durable store to the global cap with one
-// valid session for unrelated and filler rows whose actors filler names.
 func FillDurableBoardSessions(s *Service, unrelated string, identity oidc.Identity, expiry time.Time, filler func(int) string) error {
 	durable := s.durableSessions()
 	ctx, now := context.Background(), s.boardNow()

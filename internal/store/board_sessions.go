@@ -20,7 +20,6 @@ type BoardSession struct {
 
 type BoardSessionStore interface {
 	GetBoardSession(context.Context, [sha256.Size]byte) (BoardSession, bool, error)
-	// ListBoardSessions returns every unexpired row ordered by expiry then key hash, without envelopes.
 	ListBoardSessions(context.Context, time.Time) ([]BoardSession, error)
 	InstallBoardSession(context.Context, BoardSession, [][sha256.Size]byte, time.Time) error
 	UpdateBoardSession(context.Context, BoardSession, int64) (bool, error)

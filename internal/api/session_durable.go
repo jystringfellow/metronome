@@ -181,8 +181,8 @@ func (s *Service) forgetBoardSession(ctx context.Context, key [sha256.Size]byte)
 	return nil
 }
 
-// installSession installs a board session under the role-holder capacity
-// policy, in the durable store when one is configured and otherwise in memory.
+// installSession installs a board session in the durable store when one is
+// configured, and otherwise in memory under the role-holder capacity policy.
 func (s *Service) installSession(r *http.Request, replace [][sha256.Size]byte, identity oidc.Identity, tokenExpires time.Time, mode string, eng *flow.Engine) (string, boardSession, error) {
 	session := boardSession{Identity: identity, Expires: tokenExpires.UTC()}
 	durable := s.durableSessions()

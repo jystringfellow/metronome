@@ -635,8 +635,6 @@ func soonerSlot(slot sessionSlot, key [sha256.Size]byte, expires time.Time) bool
 	return expires.IsZero() || slot.expires.Before(expires) || slot.expires.Equal(expires) && bytes.Compare(slot.key[:], key[:]) < 0
 }
 
-// admitSession applies the capacity policy for an arriving session: it adds
-// the evictions to remove, or reports false when the arrival is refused.
 func admitSession(slots []sessionSlot, remove map[[sha256.Size]byte]bool, actor string, actors map[string]bool) bool {
 	var actorKey, unroledKey, oldestKey [sha256.Size]byte
 	var actorExpiry, unroledExpiry, oldestExpiry time.Time
