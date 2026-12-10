@@ -1292,7 +1292,15 @@ The triage and standing-approval rules below extend these conventions to held an
   the single `Counted` trust rule (people per `review.trust`, bots only if in `review.trusted_bots`). The time
   cutoff (`reviewTriggerFloor`: later of submit, head recording and last rework) remains only for PR records
   from logs written before this change, which lack the `feedback_any_time` marker; replay of those logs yields
-  identical state.
+  identical state. When `metronome serve` starts on a build with the rule, it moves every open slice (submitted,
+  `pr_open`, `in_review` or `approved`) whose PR record lacks the marker onto the rule by appending one
+  `feedback_any_time_enabled` event per slice. The request ID is fixed by slice and PR, so a restart, a second
+  start or a replay never adds another; merged, dropped and reworking slices are left alone (a rework resubmit
+  records its PR under the rule). The move is forward-only and only this event, never replay, turns the rule on.
+  Older binaries cannot replay `feedback_any_time_enabled`: back up before upgrading; rollback requires
+  restoring a pre-event backup and loses later writes.
+  Slice views, the board and `list_work` carry `feedback_rule` (`any_time` or `time_floor`) for a slice with a
+  recorded PR.
 - Merge readiness uses the same feedback: an approved slice with an unresolved trusted thread or an unhandled
   trusted fix command is neither merged nor auto-merged. It goes to triage, or to an owner ask when
   `review.quiet_period` is `0`; it is never held without a loop acting on it.
@@ -2743,8 +2751,19 @@ existing v2 schemas; it validates and locks sessions and both skill relations al
 Every later PostgreSQL schema change is a new schema version with one ordered, forward-only
 migration step after the v3 baseline. A writer runs pending steps in one transaction under the
 writer lock and schema gate, and logs each step it applies. A second start, or a writer that loses
-the race for the writer lock, applies nothing. Standbys never migrate an existing schema; they refuse
-pending steps and create the current schema only when the target is empty. Each step records a minimum
+the race for the writer lock, applies nothing. A standby whose schema is behind (a version from v3 up to
+its own minus one, or a v3 schema written before the skill tables existed) starts, reports ready as a
+standby, and serves and writes nothing: its checks take ACCESS SHARE locks in a read-only transaction
+and run no DDL. When it takes the writer lock it runs the pending steps once, the same steps a writer runs
+at startup, inside its takeover transaction under the exclusive schema gate, then serves. A standby that
+loses the race keeps waiting and checks the migrated schema like any current one. A behind standby checks
+everything its stored version already had: only tables and columns that its own pending steps add may be
+missing. A schema ahead of the standby's minimum reader, an empty version table, a version below v3, a
+missing `events` table, wrong column types, foreign tables or unknown stored event types are still
+refused before the standby tries the lock. A standby creates the current schema when the target is
+empty. Upgrade order with standby on: roll the new image out as the standby; the old writer keeps serving
+until it hands off, and the new pod migrates at takeover. Rolling back after that migration follows the
+minimum reader rule below. Each step records a minimum
 reader version in `metronome_schema.min_reader`. Additive steps (new table, nullable or defaulted
 column, index) keep the previous minimum, so a binary meeting it still starts as a writer or standby
 and rollback needs no restore. Any other step raises the minimum to its own version, and older binaries
@@ -3441,8 +3460,9 @@ the writer mutex and check admission, fencing and the event sequence before acce
 
 PostgreSQL ordinary setup migrates v1/v2 to v3 without changing event rows (v1 also gains `auth`).
 A foreign events table at version 0 or pre-existing auxiliary tables below v3 are refused.
-A partial current-v3 shape (including a session-only or skill-only v3 database) is refused
-without repair; the version number alone does not establish compatibility.
+A partial current-v3 shape is refused without repair; the version number alone does not establish
+compatibility. The one exception is the session-only v3 shape (both skill tables missing), which a
+writer completes at startup and a standby completes when it takes the writer lock, never while waiting.
 Current-v3 ordinary setup checks that all required tables exist, with no extra DDL or
 session-column inspection; standby validates exact ordered session columns under ACCESS SHARE and never repairs or migrates v1/v2. An empty standby
 creates metadata version 3, events, board_sessions and indexes, skill_blobs and

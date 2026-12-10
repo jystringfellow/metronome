@@ -127,22 +127,3 @@ func TestPostgresV3PartialShapesStillRefused(t *testing.T) {
 		})
 	}
 }
-
-func TestPostgresStandbyDoesNotCreateSkillTables(t *testing.T) {
-	url := pgtest.URL(t)
-	admin := adminConnection(t, url)
-	createSessionOnlyV3(t, admin)
-	s, err := OpenPostgresStandby(t.Context(), url, false, func() {}, func() {})
-	if err == nil {
-		s.Close()
-		t.Fatal("a standby accepted a schema without the skill tables")
-	}
-	if !strings.Contains(err.Error(), "missing skill_blobs table") {
-		t.Fatalf("standby error: %v", err)
-	}
-	for _, table := range []string{"skill_blobs", "skill_verified_pins"} {
-		if postgresTableExists(t, admin, table) {
-			t.Fatalf("a standby created %s", table)
-		}
-	}
-}

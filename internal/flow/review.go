@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -21,6 +22,7 @@ const (
 	EvReviewReworkRequested  = "review_rework_requested"
 	EvReviewCommandsTracked  = "review_commands_tracked"
 	EvReviewCommandRecorded  = "review_command_recorded"
+	EvFeedbackAnyTimeEnabled = "feedback_any_time_enabled"
 	ResumeReviewCommand      = "review_command"
 	ResumeReviewComments     = "review_comments"
 	ResumeReviewTriage       = "review_triage"
@@ -796,4 +798,60 @@ func pendingRepliesAtHead(pending []PendingReplies, repo string, number int, hea
 		}
 	}
 	return projected
+}
+
+func (sl Slice) OnLegacyFeedbackFloor() bool {
+	if sl.PR == nil || sl.PR.FeedbackAnyTime {
+		return false
+	}
+	switch sl.Status {
+	case SliceSubmitted, SlicePROpen, SliceInReview, SliceApproved:
+		return true
+	}
+	return false
+}
+
+type feedbackAnyTimeEnabled struct {
+	SliceID string `json:"slice_id"`
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+}
+
+func (e *Engine) MigrateFeedbackAnyTime(ctx context.Context, actor string) ([]string, error) {
+	if actor == "" {
+		actor = SystemActor
+	}
+	type target struct {
+		id, repo string
+		number   int
+	}
+	var targets []target
+	e.View(func(s *State) {
+		for _, sl := range s.Slices {
+			if sl.OnLegacyFeedbackFloor() {
+				targets = append(targets, target{sl.ID, sl.PR.Repo, sl.PR.Number})
+			}
+		}
+	})
+	slices.SortFunc(targets, func(a, b target) int { return strings.Compare(a.id, b.id) })
+	var moved []string
+	for _, t := range targets {
+		var emitted bool
+		_, err := e.execute(ctx, actor, fmt.Sprintf("feedback-any-time:%s:%s#%d", t.id, t.repo, t.number), func(d *decider) error {
+			sl := d.s.Slices[t.id]
+			if sl == nil || !sl.OnLegacyFeedbackFloor() || !sl.MatchesPR(t.repo, t.number) {
+				return nil
+			}
+			d.emit(EvFeedbackAnyTimeEnabled, feedbackAnyTimeEnabled{SliceID: t.id, Repo: t.repo, Number: t.number})
+			emitted = true
+			return nil
+		})
+		if err != nil {
+			return moved, fmt.Errorf("move %s onto the any-time feedback rule: %w", t.id, err)
+		}
+		if emitted {
+			moved = append(moved, t.id)
+		}
+	}
+	return moved, nil
 }

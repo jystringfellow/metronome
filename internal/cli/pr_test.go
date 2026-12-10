@@ -94,7 +94,7 @@ func TestRunForkPR(t *testing.T) {
 					wantReads = 2
 				}
 				if code != wantCode || creates != wantCreates || reads != wantReads || (code != 0 && !strings.Contains(output.String(), owner+":topic")) {
-					t.Fatal(code, creates, reads, output.String())
+					t.Fatalf("%s (want exit %d); creates=%d reads=%d (want %d/%d); output:\n%s", cli.DescribeChildExit(code), wantCode, creates, reads, wantCreates, wantReads, output.String())
 				}
 			})
 		}

@@ -464,7 +464,6 @@ func TestPostgresStandbySessionColumns(t *testing.T) {
 func TestPostgresStandbySkillRelations(t *testing.T) {
 	for _, change := range []string{
 		`DROP TABLE skill_verified_pins`,
-		`DROP TABLE skill_verified_pins; DROP TABLE skill_blobs`,
 		`ALTER TABLE skill_blobs ALTER COLUMN size TYPE integer`,
 		`ALTER TABLE skill_verified_pins ALTER COLUMN verified_at DROP NOT NULL`,
 	} {
@@ -484,8 +483,8 @@ func TestPostgresStandbySkillRelations(t *testing.T) {
 			if err == nil || StandbyAttempts() != before {
 				t.Fatalf("malformed skill relations accepted: %v", err)
 			}
-			if change == `DROP TABLE skill_verified_pins; DROP TABLE skill_blobs` && err.Error() != "standby: missing skill_blobs table" {
-				t.Fatalf("skill relations were not checked in lock order: %v", err)
+			if change == `DROP TABLE skill_verified_pins` && err.Error() != "standby: missing skill_verified_pins table" {
+				t.Fatalf("one missing skill table was not refused by name: %v", err)
 			}
 		})
 	}
