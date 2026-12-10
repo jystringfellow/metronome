@@ -410,7 +410,7 @@ func renameFieldClassification() map[string]string {
 		"metadata": `
 			AccessRequest.Addressees[] AccessRequest.DecidedBy AccessRequest.ID AccessRequest.Requester
 			AccessRequest.Status AccessRequest.Workstream State.accessRequests{key}
-			Slice.KeptApprovalHead TriageAsk.CommentIDs[] TriageAsk.FlagID TriageAsk.HeadSHA TriageAsk.LatestCommentID
+			Slice.FeedbackRule Slice.KeptApprovalHead TriageAsk.CommentIDs[] TriageAsk.FlagID TriageAsk.HeadSHA TriageAsk.LatestCommentID
  AutoMergeAttempt.Outcome AutoMergeHold.AttemptID AutoMergeRecord.ApprovedBy AutoMergeRecord.ApprovedKind
  AutoMergeStart.AttemptID AutoMergeStart.HeadSHA AutoMergeStart.HoldID AutoMergeStart.Method AutoMergeStart.SliceID
 			Run.GitHubLogin RunWindow.Login RunWindow.RunID

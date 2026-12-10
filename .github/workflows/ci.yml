@@ -67,13 +67,18 @@ jobs:
           grep -E -- '--- (PASS|FAIL|SKIP): Test(Contract|Postgres|ServePostgres)' test.log
           for name in \
             TestPostgresLockHolderHighBit \
+            TestPostgresStandbyBehindDamageRefused \
+            TestPostgresStandbyBehindMigrationRace \
+            TestPostgresStandbyBehindSchema \
             TestPostgresStandbyCheck \
             TestPostgresStandbyGate \
+            TestPostgresStandbyRollingUpgrade \
             TestPostgresStandbyUnprivilegedRole \
             TestServePostgresAndMigrate \
             TestServePostgresFenceExit \
             TestServePostgresLegacyHolder \
             TestServePostgresShutdownOrder \
+            TestServePostgresStandbyBehindSchema \
             TestServePostgresStandbyConfigStartup \
             TestServePostgresStandbyHold \
             TestServePostgresStandbyRehearsal; do

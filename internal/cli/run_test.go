@@ -1474,7 +1474,13 @@ func TestRunPlanningCloseReplayAndUnauthorized(t *testing.T) {
 			var out bytes.Buffer
 			code := cli.RunWithDeps(t.Context(), args, &out, &out, e.deps())
 			if code != test.exit || proposeCount != test.attempts || readCount != test.reads || !strings.Contains(out.String(), test.message) {
-				t.Fatalf("exit=%d proposals=%d reads=%d; expected %d/%d/%d and %q", code, proposeCount, readCount, test.exit, test.attempts, test.reads, test.message)
+				shown := out.String()
+				for _, bearer := range []string{claim.RunToken, personToken} {
+					if bearer != "" {
+						shown = strings.ReplaceAll(shown, bearer, "[bearer]")
+					}
+				}
+				t.Fatalf("%s proposals=%d reads=%d; expected exit %d, %d/%d and %q; output:\n%s", cli.DescribeChildExit(code), proposeCount, readCount, test.exit, test.attempts, test.reads, test.message, shown)
 			}
 			if strings.Contains(out.String(), claim.RunToken) || strings.Contains(out.String(), personToken) {
 				t.Fatal("wrapper printed the bearer")

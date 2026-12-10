@@ -494,17 +494,3 @@ func TestPostgresStandbyCreatesCurrentSchema(t *testing.T) {
 		t.Fatalf("a standby-created v4 schema differs from a writer-created one:\n%s", diff)
 	}
 }
-
-func TestPostgresStandbyRefusesPendingMigration(t *testing.T) {
-	url := pgtest.URL(t)
-	admin := adminConnection(t, url)
-	buildFrozenShape(t, admin, "v3.sql")
-	s, err := openPostgresStandby(t.Context(), url, false, nil, nil, examplePostgresMigrations[:1])
-	if err == nil {
-		s.Close()
-		t.Fatal("a standby accepted a schema that needs migrating")
-	}
-	if err.Error() != "standby: incompatible schema version 3; start a writer without --standby to migrate it to v4" {
-		t.Fatal(err)
-	}
-}
