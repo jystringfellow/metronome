@@ -42,8 +42,15 @@
     "--release-claim-tiers and --release-slice-gate may be combined in one workstream set, not with other flags",
     "No questions asked: the brief and the prior spec answer everything that would change the build"
   ],
-  "spec_rounds": 0,
-  "spec_tests": [],
+  "spec_rounds": 1,
+  "spec_tests": [
+    {
+      "round": 1,
+      "traceability": "pass: R1-R13 each covered by A1-A19; all checks name playlist-tech/metronome",
+      "grounding": "pass: verified at main cb1e1e5 this run: settings.go:16,48-55,109,185,198-200,233,247,300,315; release.go:22,47,59,157,164-170,242,296,354,370; events.go:520-532,905-912,1627/1652-1654,1942; merge.go:87,471,495,498,504,534-535,546; review_decision.go:52,67,75; commands.go:118,707,832,1241,2160,2235,2267; slice_drop.go:120,144; fix_forward.go:17-23,135,201; api/server.go:523,529,1255; api/brief.go:340; instance/config.go:50,101,511,629; cli.go:105,2469,2504,2539; mcp.go:440,480,623; Columns.tsx:126; poll_auto_merge.go:318; dispatcher_drain.go:223; access_requests_replay_test.go:42; testdata/pre_access_request.jsonl; docs runners.md:2376, configuration.md:608,702, backlog.md:62; ci.yml jobs test/windows/postgres/helm/browser; ui/check-bundle.sh",
+      "review": "pending"
+    }
+  ],
   "spec_reopened": false,
   "builders": [],
   "pull_requests": []
