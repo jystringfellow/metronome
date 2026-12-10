@@ -16,12 +16,12 @@ import (
 const mirrorStateBudget = 240 * 1024
 const mirrorOperationCap = 100
 const mirrorIssueCap = 20
-const mirrorRetryLimit = 5
 const mirrorUnresolvedRounds = 20
 
 type sliceWork struct {
 	Failures     int      `json:"failures,omitempty"`
 	FailedRound  string   `json:"failed_round,omitempty"`
+	Since        int64    `json:"since,omitempty"`
 	Ref          string   `json:"ref"`
 	ItemID       string   `json:"item"`
 	SliceID      string   `json:"slice"`
@@ -39,6 +39,7 @@ type sliceWork struct {
 	Predecessors []int    `json:"predecessors,omitempty"`
 	After        []string `json:"after,omitempty"`
 	SyncLinks    bool     `json:"sync_links,omitempty"`
+	Source       int      `json:"source,omitempty"`
 }
 
 func (w sliceWork) key() string { return w.Ref + "/" + w.SliceID + "/g" + strconv.Itoa(w.Gen) }
@@ -276,6 +277,31 @@ func (s *publishState) clearCallHolds(key string) {
 
 func holdCode(code string) bool {
 	return code == "create_auth_required" || code == "create_forbidden" || code == "create_rate_limited"
+}
+
+func (s *publishState) preHTTPIssue(code string, notes io.Writer) {
+	if s.MetronomeHealth == nil {
+		s.MetronomeHealth = &mirrorHealth{}
+	}
+	h := s.MetronomeHealth
+	if slices.ContainsFunc(h.Issues, func(i mirrorIssue) bool { return i.Key == "" && i.Code == code }) || h.Omitted[issueDigest("")+"/"+code].Code != "" {
+		return
+	}
+	if notes != nil {
+		fmt.Fprintf(notes, "slice publisher: %s\n", code)
+	}
+	i := mirrorIssue{Code: code, Summary: code}
+	if len(h.Issues) >= mirrorIssueCap || len(s.Pending)+len(s.Ambiguous)+len(h.Issues) >= mirrorOperationCap {
+		s.omit(i)
+		return
+	}
+	h.Issues = append(h.Issues, i)
+}
+
+func (s *publishState) clearPreHTTPIssues() {
+	for _, code := range []string{azLoginRequired, azNetwork, azUnavailable} {
+		s.clearIssue("", code)
+	}
 }
 
 func (s *publishState) issue(w sliceWork, code string, notes io.Writer) {

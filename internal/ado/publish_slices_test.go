@@ -281,6 +281,9 @@ func mirrorOptions(t *testing.T) PublishOptions {
 	o.SliceSinceSet = true
 	o.MaxChildrenPerItem = 10
 	o.TypeMapping = map[string]map[string]string{"Task": {"claimed": "Doing", "merged": "Done", "dropped": "Done"}}
+	policy := DefaultRetryPolicy
+	policy.CreateMinAge = 0
+	o.Retry = &policy
 	return o
 }
 func mirrorRecord(seq int64, slice int, transition string) flow.Transition {

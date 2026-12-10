@@ -1,8 +1,8 @@
-import type { Board, CriteriaChange, Gate, Subject } from './api';
-import { lookupBoard, planGateText, stages, subjectItem, type Lookup } from './derive';
+import type { Board, CriteriaChange, Gate, SkillPin, Subject } from './api';
+import { lookupBoard, planGateText, skillRef, stages, subjectItem, type Lookup } from './derive';
 
 type EventData = Partial<CriteriaChange> & {
-  dropped_items?: string[]; handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
+  actor?: string; requester?: string; collaborators?: string[]; dropped_items?: string[]; handoff_id?: string; previous_assignment?: { runner: string; by: string } | null;
  hold?: import('./api').AutoMergeHold; veto?: import('./api').AutoMergeVeto; approved_by?: string; approved_kind?: string;
   restored?: { runner: string; by: string } | null;
   answer?: string; approver?: string; ask?: string; branch?: string; by?: string; claimed_by?: string;
@@ -13,6 +13,7 @@ type EventData = Partial<CriteriaChange> & {
   subject?: Subject; flags?: string[]; groups?: string[]; slices?: unknown[]; slice_ids?: string[];
   gate?: Gate; limits?: Record<string, number>; success?: boolean; number?: number;
   tier?: number; confirmed_tier?: number; dropped_slices?: string[];
+  name?: string; pin?: SkillPin; skill_pin?: SkillPin; old_commit?: string; new_commit?: string;
 };
 export type BoardEvent = { id: string; seq: number; at: string; actor?: string; type: string; data?: EventData };
 export type EventState = {
@@ -122,6 +123,13 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
     case 'criteria_revised': if (data.target?.id && data.revision !== undefined) text = `${actor} revised criteria for ${data.target.id} to revision ${data.revision}${data.reason ? `: ${data.reason}` : ''}`; break;
     case 'workstream_archived': text = `${actor} archived workstream ${data.workstream}; dropped items: ${data.dropped_items?.join(', ') || 'none'}`; break;
     case 'workstream_unarchived': text = `${actor} unarchived workstream ${data.workstream}`; break;
+    case 'workstream_collaborator_added': text = `${actor} added ${data.actor} as a collaborator of ${ws}`; break;
+    case 'workstream_collaborator_removed': text = `${actor} removed ${data.actor} as a collaborator of ${ws}`; break;
+    case 'workstream_collaborators_seeded': text = `${actor} seeded collaborators of ${ws}: ${(data.collaborators ?? []).join(', ') || 'none'}`; break;
+    case 'workstream_access_requested': text = `${data.requester} requested collaborator access to ${ws}`; break;
+    case 'workstream_access_approved': text = `${actor} approved ${data.requester} as a collaborator of ${ws}`; break;
+    case 'workstream_access_declined': text = `${actor} declined ${data.requester}'s access request for ${ws}`; break;
+    case 'workstream_access_withdrawn': text = `${data.requester} withdrew their access request for ${ws}`; break;
     case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
     case 'workstream_groups_set': if (ws) text = data.groups?.length ? `${actor} set groups for ${ws}: ${data.groups.join(', ')}` : `${actor} cleared groups for ${ws}`; break;
     case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
@@ -141,6 +149,10 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
       const reason = reasons[data.reason as keyof typeof reasons];
       if (reason) text = `${run} ${reason}`;
     } break;
+    case 'skill_registered': if (data.name && data.pin?.commit) text = `${actor} registered skill ${data.name} at ${skillRef(data.pin)}`; break;
+    case 'skill_updated': if (data.name && data.pin?.commit) text = `${actor} updated skill ${data.name}${data.old_commit ? ` from ${data.old_commit.slice(0, 12)}` : ''} to ${skillRef(data.pin)}`; break;
+    case 'skill_removed': if (data.name) text = `${actor} removed skill ${data.name}${data.pin?.commit ? ` (was ${skillRef(data.pin)})` : ''}`; break;
+    case 'skill_fetch_failed': if (data.skill_pin?.commit) text = `Skill ${data.skill_pin.name} at ${skillRef(data.skill_pin)} could not be delivered${data.reason ? `: ${data.reason}` : ''}`; break;
     case 'publisher_advanced': if (ws && data.publisher) text = `${actor} advanced publisher ${data.publisher} in ${ws}`; break;
   }
   if (text && ['item_done', 'release_done'].includes(event.type) && data.dropped_slices?.length) text += `; dropped slices: ${data.dropped_slices.join(', ')}`;

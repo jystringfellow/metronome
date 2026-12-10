@@ -99,11 +99,18 @@ func approvalSnapshotJSON(s *State, id string) []byte {
 }
 func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []ApprovalEvidence, error) {
 	var data []byte
+	var held []string
 	e.View(func(s *State) {
 		if by == "" {
 			sl := s.Slices[id]
-			if sl == nil || !(&decider{s: s}).autoMergeStructurallyEligible(sl, s.Items[sl.ItemID]) {
+			d := &decider{s: s}
+			if sl == nil || !d.autoMergeStructurallyEligible(sl, s.Items[sl.ItemID]) {
 				return
+			}
+			for _, sib := range s.itemSlices(sl.ItemID) {
+				if d.heldBehind(sl, sib, s.Items[sl.ItemID]) {
+					held = append(held, sib.ID)
+				}
 			}
 		}
 		data = approvalSnapshotJSON(s, id)
@@ -124,7 +131,7 @@ func (e *Engine) liveApprovals(ctx context.Context, id, by string) (string, []Ap
 	fence := ""
 	var evidence []ApprovalEvidence
 	for _, sl := range snap.Slices {
-		if sl.Status == SliceMerged || sl.Status == SliceDropped {
+		if sl.Status == SliceMerged || sl.Status == SliceDropped || slices.Contains(held, sl.ID) {
 			continue
 		}
 		if by != "" && sl.ID != id {
@@ -164,7 +171,7 @@ func (d *decider) autoMergeStructurallyEligible(sl *Slice, it *Item) bool {
 	count := 0
 	for _, id := range it.Slices {
 		sib := d.s.Slices[id]
-		if sib.Status == SliceMerged || sib.Status == SliceDropped {
+		if sib.Status == SliceMerged || sib.Status == SliceDropped || d.heldBehind(sl, sib, it) {
 			continue
 		}
 		if sib.Status != SliceApproved || sib.keptApproval.Standing || (sib.TriageAsk != nil && !sib.TriageAsk.Closed) || sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != sl.PR.Repo || sib.AutoMergeVeto != nil || sib.PR.HeadSHA == "" || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
@@ -187,7 +194,7 @@ func (d *decider) autoMergeEligible(sl *Slice, it *Item, evidence []ApprovalEvid
 	}
 	for _, id := range it.Slices {
 		sib := d.s.Slices[id]
-		if sib.Status == SliceMerged || sib.Status == SliceDropped {
+		if sib.Status == SliceMerged || sib.Status == SliceDropped || d.heldBehind(sl, sib, it) {
 			continue
 		}
 		if !slices.ContainsFunc(evidence, func(ev ApprovalEvidence) bool {

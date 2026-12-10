@@ -66,7 +66,11 @@ func (a *app) prepareSkill(ctx context.Context, b brief, options runOptions, dir
 	if !skill.ValidDigest(pin.Digest) {
 		return nil, errors.New("invalid skill digest")
 	}
-	env := []string{"METRONOME_SKILL_REF=" + flow.SkillRef(*pin)}
+	kind := "skill"
+	if pin.Kind == "plugin" {
+		kind = "plugin"
+	}
+	env := []string{"METRONOME_SKILL_REF=" + flow.SkillRef(*pin), "METRONOME_SKILL_KIND=" + kind}
 	if b.resumed {
 		return env, nil
 	}

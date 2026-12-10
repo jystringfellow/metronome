@@ -176,6 +176,60 @@ func TestRunnerSkillCacheFreshReadOnlyAndResume(t *testing.T) {
 	}
 }
 
+func TestRunnerSkillKindEnv(t *testing.T) {
+	isolateSkillCache(t)
+	for _, kind := range []string{"", "skill", "plugin"} {
+		t.Run("kind "+kind, func(t *testing.T) {
+			blob := pluginHydrationBlob(t, `{"name":"p"}`)
+			cfg := hydrationConfig(blob)
+			cfg.Skills[0].Kind = kind
+			pin, err := cfg.ResolveSkill("review", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(blob.Archive) }))
+			defer server.Close()
+			a := app{cacheDir: t.TempDir(), out: io.Discard, errOut: io.Discard, client: &api.Client{BaseURL: server.URL}}
+			b := serverClosureBrief("execute")
+			b.Claim.SkillPin, b.runToken = &pin, "own-grant"
+			want := "skill"
+			if kind == "plugin" {
+				want = "plugin"
+			}
+			t.Setenv("METRONOME_SKILL_KIND", "inherited")
+			options := runOptions{runner: "runner", env: []string{"METRONOME_SKILL_KIND=override"}}
+			_, env, cleanup, err := a.prepareRun(t.Context(), b, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			if got := skillEnvMap(env)["METRONOME_SKILL_KIND"]; got != want {
+				t.Fatalf("METRONOME_SKILL_KIND = %q, want %q", got, want)
+			}
+			b.resumed, b.runToken = true, ""
+			_, resumedEnv, resumedCleanup, err := a.prepareRun(t.Context(), b, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resumedCleanup()
+			if got := skillEnvMap(resumedEnv)["METRONOME_SKILL_KIND"]; got != want {
+				t.Fatalf("resumed run is not delivered again but must still name its kind: METRONOME_SKILL_KIND = %q, want %q", got, want)
+			}
+			b.Claim.SkillPin, b.resumed = nil, false
+			_, unbound, unboundCleanup, err := a.prepareRun(t.Context(), b, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unboundCleanup()
+			for key := range skillEnvMap(unbound) {
+				if strings.HasPrefix(key, "METRONOME_SKILL_") {
+					t.Fatal("unbound run must get no skill variables, whatever is inherited, but received", key)
+				}
+			}
+		})
+	}
+}
+
 func TestRunnerSkillSymlinkedTempAncestor(t *testing.T) {
 	isolateSkillCache(t)
 	base, err := filepath.EvalSymlinks(t.TempDir())

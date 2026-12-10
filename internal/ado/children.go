@@ -174,23 +174,9 @@ func rejectedMetadata(err error) bool {
 	return errors.As(err, &exit) && exit.StatusCode >= 400 && exit.StatusCode < 500 && exit.StatusCode != 401 && exit.StatusCode != 407 && exit.StatusCode != 403 && exit.StatusCode != 429 && exit.StatusCode != 408
 }
 
-func authRequired(err error) bool {
-	var exit *azExitError
-	return errors.As(err, &exit) && (exit.StatusCode == 401 || exit.StatusCode == 407)
-}
-
 func preflightFailureCode(err error) string {
-	if authRequired(err) {
-		return "create_auth_required"
-	}
-	var exit *azExitError
-	if errors.As(err, &exit) {
-		if exit.StatusCode == 403 {
-			return "create_forbidden"
-		}
-		if exit.StatusCode == 429 {
-			return "create_rate_limited"
-		}
+	if code := roundHoldCode(err); code != "" {
+		return code
 	}
 	if rejectedMetadata(err) {
 		return "create_config"
@@ -203,6 +189,9 @@ func roundHoldCode(err error) string {
 	if !errors.As(err, &exit) {
 		return ""
 	}
+	if exit.StatusCode == 0 {
+		return exit.Kind
+	}
 	switch exit.StatusCode {
 	case 401, 407:
 		return "create_auth_required"
@@ -212,6 +201,10 @@ func roundHoldCode(err error) string {
 		return "create_rate_limited"
 	}
 	return ""
+}
+
+func preHTTPCode(code string) bool {
+	return code == azLoginRequired || code == azNetwork || code == azUnavailable
 }
 
 func conflictStatus(err error) bool {

@@ -12,9 +12,15 @@ Set `auth` in [the instance file](configuration.md) or pass flags to `serve`:
 metronome serve --auth-issuer https://issuer.example --auth-audience metronome \
   --auth-client-id example-cli --auth-actor-claim preferred_username
 metronome login --server https://metronome.example.com
-metronome --server https://metronome.example.com board
+metronome board
 metronome logout --server https://metronome.example.com
 ```
+
+`login --server URL` (or `--server URL login`) remembers that server as the default once sign-in succeeds,
+so later commands such as `metronome board` use it without `--server`. The default is stored in
+`metronome/defaults.json` under the user config directory. `--server` and `METRONOME_URL` still override it,
+in that order; signing in to another server with `--server` replaces it. A login that takes its server
+only from `METRONOME_URL` leaves the saved default unchanged. `logout` does not clear it.
 
 By default, existing `client_id`-only servers use device sign-in: `login` prints the
 verification link and code and tries to open the base link. With the instance-file setting
@@ -177,11 +183,40 @@ bearer, the board stays read-only and uses local Me for Mine.
 The board sign-in API uses device codes. `POST /v1/session/start` returns the verification URL and user
 code. After signing in at the issuer, poll `POST /v1/session/poll` at the returned interval until it
 returns the signed-in identity (`202` means still pending). Each request carries the pending cookie
-issued by start. The service checks the configured OIDC token and only signs in configured operators
-or current workstream owners. Neither the proxy identity nor an item owner title alone grants a session.
+issued by start. The service checks issuer, audience, actor domain and required email verification.
+`auth.board_sign_in` defaults to `anyone`: every verified person can sign in, including active collaborators
+and people without a workstream role. This widens board read access to verified people within `actor_domain`.
+Set `auth.board_sign_in: roles` to retain operator/current workstream-owner admission and role-loss logout;
+combine it with `workstream_creation: operators` for the previous restricted behavior. A session proves
+identity; the engine permission matrix still decides every action. A proxy identity alone grants no session.
 The board shows the user code, verification URL, and a complete verification link only when the issuer
-provides one. After sign-in, Me shows the session actor, and Mine matches that actor exactly against an
-item's owner or assigned runner. It does not use aliases or count items merely assigned by the actor.
+provides one. After sign-in, Me shows the session actor. Mine includes workstreams the actor owns even
+with zero personal items, as well as workstreams with matching items. Mine matches item cards and counts
+against the exact item owner or assigned runner. It does not use aliases or count items merely assigned by the actor.
+
+Sessions are capped at 16 per mapped actor and 1024 per replica. New sign-in replaces that actor's
+soonest-expiring session at the per-actor cap. Expired sessions are removed first; at global capacity,
+unroled sessions are evicted before operators, active workstream owners and active collaborators.
+An unroled arrival receives 429 if every slot belongs to a role holder; a role holder can replace the
+soonest-expiring role-holder session as a last resort. Failed admission preserves existing live sessions.
+The 429 refusal also applies when replacing a live session presented at sign-in start or completion;
+presenting that cookie does not free a reserved slot. Expired sessions are reclaimed before this check.
+
+Signed-in people can create a workstream with `POST /v1/workstreams` (`{"name":"example"}`), becoming
+its owner, unless `workstream_creation: operators` restricts creation. Owners/operators can view, add and
+remove collaborators in the selected workstream through `/v1/workstreams/{name}/collaborators/add|remove`
+with `{"actor":"sam"}`. Active collaborators can answer ordinary asks there; release sign-off retains
+its item-owner check. `/v1/whoami` and device completion report `operator` and `can_create_workstream`.
+Idempotency keys bind the workstream target too. UI controls are advisory; current engine checks apply.
+
+A signed-in person with no role on the selected workstream sees **Request collaborator access** with an
+optional message, then the request's state (pending, approved, declined with the reason, or withdrawn)
+and **Withdraw request** while it is pending. Owners and operators see pending requests with **Approve**
+and **Decline** (optional reason). The shared board view lists who has asked and how many requests are
+pending, never their text. See [Collaborator access requests](#collaborator-access-requests).
+
+The instance-file `auth.board_sign_in: anyone|roles` is admission policy. The existing public
+`/v1/auth/config` field `board_sign_in: device|redirect` describes the browser flow, not admission.
 
 A replica holds at most 64 pending flows, with at most 4 per client IP, including flows in discovery
 or finished but not yet collected. `POST /v1/session/start` returns `429` at either cap; rate-limit that
@@ -204,8 +239,8 @@ or origin checks. For app-facing peer configuration and staging verification in 
 
 The resulting cookie is `HttpOnly`, `SameSite=Strict` and scoped to `/`. An HTTPS `board_origin` gives
 it the `__Host-` prefix and `Secure` even if the proxy terminates TLS. The session ends at the token's
-expiry, or at the next request after the actor loses their last eligible role. By default sessions use
-one replica's memory, so a restart or standby takeover requires another sign-in; with
+expiry; only in `roles` mode does losing the last operator/active-owner role end it on the next request. By
+default sessions use one replica's memory, so a restart or standby takeover requires another sign-in; with
 [durable sessions](#durable-sessions) they are kept in the event store's database instead. Pending device
 flows never transfer between replicas. Overlapping rollout does not promise seamless browser
 authentication: a request may reach a replica that has neither its cookie session nor pending device
@@ -214,7 +249,7 @@ through replay, configuration and owner seeding; timeout or failed startup retur
 `Retry-After: 1`, while health/readiness probes remain accessible. No refresh token is kept. `POST
 /v1/session/sign-out` ends the local session without revoking the provider token.
 A successful re-sign-in replaces all existing local sessions identified by session cookies on the
-completing poll. Pending, expired, denied or ineligible attempts leave those sessions intact.
+completing poll or redirect callback. Pending, expired, denied or ineligible attempts leave those sessions intact.
 The board pauses updates when `session_expires` is reached, when a request returns `401`, or when the server
 revokes the session. Signing in again resumes polling without reloading. **Sign out** removes board actions
 and restores local Me wherever anonymous reads are allowed.
@@ -237,7 +272,7 @@ A matching retry returns the previous events; reusing the key for a different ac
 Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` unchanged on `/v1/`. Metronome
 does not trust proxy identity or forwarded-origin headers, and refuses an actor header that conflicts
 with a board write's signed-in actor. See [Kubernetes](kubernetes.md#authenticating-proxy-and-ingress).
-Roll out to staging first. To roll back, remove `auth.board_origin`, `auth.board_sign_in_timeout` and
+Roll out to staging first. To roll back, remove `auth.board_sign_in`, `auth.board_origin`, `auth.board_sign_in_timeout` and
 `auth.trusted_proxies`, restart, and verify `/v1/session/*` returns `404` and the board and CLI still
 use the configured read mode, with no browser sign-in or actions.
 
@@ -291,7 +326,7 @@ If the browser blocks or cancels the navigation to the issuer, the button stays 
 page is reloaded; a reload recovers.
 
 With `board_auto_sign_in: true`, opening the board signed out tries a silent sign-in once. If the issuer
-session is live and the person is an operator or workstream owner, the board signs in without a click;
+session is live and the person passes the configured board admission policy, the board signs in without a click;
 otherwise it quietly shows the read-only board (or the sign-in-required view when anonymous reads are off)
 with a Sign in button. Each browser tab remembers in `sessionStorage` that it tried, and also that its user
 signed out or that its session expired or was revoked. Nothing clears these suppression markers, including
@@ -302,8 +337,8 @@ If storage reads or writes fail, silent sign-in is refused.
 
 There is one bounded exception for a server restart or standby takeover. With authentication enabled,
 `GET /v1/auth/config` publishes a random, non-secret, 128-bit `instance_id` generated for each API Service.
-It stays stable through startup into readiness. Board-session `GET /v1/whoami` includes the same ID;
-bearer and auth-off identities omit it, and device session polling is unchanged. A tab entering a board
+It stays stable through startup into readiness. Board-session `GET /v1/whoami` and device completion include the same ID;
+bearer and auth-off identities omit it. A tab entering a board
 session records its whoami ID and `session_expires` together in `metronome.session_instance`, without an
 extra config read. Missing or invalid identity metadata invalidates earlier evidence.
 
@@ -320,7 +355,7 @@ redirect. Manual Sign in remains available and cancels the check; Sign out cance
 A failed attempt leaves Sign in available and cannot loop across reloads.
 
 A changed ID indicates a process change only: it cannot distinguish a restart from unobserved revocation.
-The callback still verifies tokens, expiry and current operator/workstream-owner eligibility before granting
+The callback still verifies tokens, expiry and the configured board admission policy before granting
 access. An actor revoked before a restart may cause one attempt, but cannot acquire a session through it.
 Same-instance expiry or revocation, local expiry timers, `403` and ambiguous session-check failures consume
 the evidence without recovery; a later restart or reload does not revive it. A discarded tab carrying a
@@ -402,6 +437,22 @@ when enabled. Dedicated GET requires sign-in in OIDC mode, as owners do. POST `/
 Add refuses service actors, any workstream's run_as and unsafe identities. Remove validates format and
 redaction safety but permits collided recorded identities. Active eligibility is recomputed against
 current config and run_as state; removal is durable even for a one-time file seed.
+
+### Collaborator access requests
+
+A verified person with no role on a workstream can request collaborator access with
+`POST /v1/workstreams/{name}/access/request` and an optional `{"message":"..."}` of at most 500 bytes.
+Messages holding a run token or GitHub credential are refused. The request is one ask addressed to the
+workstream's owners and answerable by them and instance operators; a second request while one is pending
+changes nothing. `POST /v1/workstreams/{name}/access/{id}/approve` adds the requester as a collaborator
+through the collaborator command and closes the ask; `/decline` closes it with an optional
+`{"reason":"..."}`; the requester can `/withdraw` a pending request. Only owners and operators decide, a
+requester can never decide their own request, and run tokens can neither file nor decide one.
+Each person may hold one pending request per workstream and 3 overall; a workstream holds at most 20
+pending requests; a declined person may ask that workstream again after 24 hours.
+`GET /v1/workstreams/{name}/access` lists every request for owners and operators and only the caller's
+own for anyone else. In the event feed, access messages and reasons are visible only to the requester
+and the deciders. The CLI is `metronome workstream access list|request|withdraw|approve|decline`.
 Run tokens cannot manage them, even for an owning claimant. OIDC attributes writes to the verified actor
 and rejects a conflicting `X-Metronome-Actor` header. Listing managed definitions requires sign-in in OIDC
 mode, even with anonymous board reads enabled.
@@ -472,8 +523,8 @@ containing a run-token or GitHub-token shape, whichever credential authenticates
 
 The engine checks current roles before housekeeping, request-ID replay and writes. A refusal returns
 403 with no events. A sign-in proves identity; it does not grant a workstream role. These checks apply
-to API, CLI, MCP and Slack decisions. Board sign-in remains restricted to owners and operators until
-the subsequent board slice; collaborator management POSTs still refuse board sessions.
+to API, CLI, MCP, Slack and board decisions. Open board admission grants read access, not contribution
+or management authority. An unauthorized write returns a role-specific 403 without ending an open-mode session.
 
 | Action in sign-in mode | Required authority |
 | --- | --- |
@@ -491,6 +542,8 @@ the subsequent board slice; collaborator management POSTs still refuse board ses
 | Failed-release `release fix`, `answer --choice fix-forward/release-done/drop`, MCP `fix_forward_release`, and Slack choices | Active item owner, distinct recorded item approver or operator; Slack also requires the delivered ask addressee. No run tokens or local-loop exception |
 | Revise criteria / permanently drop slice | Active item owner; slice drop also permits workstream owner/operator |
 | Limits, inherit, settings, repos, groups, sources, dispatchers, owners, collaborators, members, merge-hold release | Workstream owner/operator |
+| Request collaborator access | Verified person with no role on that workstream; withdraw is requester-only |
+| Approve/decline collaborator access | Workstream owner/operator other than the requester |
 | Source adopt, archival and repository rename | Operator |
 | Backlog sync, unnamed intake, publisher advance | Workstream owner/operator or trusted in-process loop |
 | Named-source intake, source publisher writes | Trusted in-process loop only |

@@ -9,10 +9,20 @@ export { stages } from './derive';
 type Counts = Record<Lowercase<Stage>, number>;
 export type Gate = { approval?: string; human_from_tier?: number };
 export type Member = { actor: string; file: boolean; runtime: boolean; active: boolean; reason: string };
-export type Workstream = { owners?: string[]; review?: { command?: string }; archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[] };
+export type Workstream = { owners?: string[]; collaborators?: string[]; review?: { command?: string }; archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[]; access_requesters?: string[]; access_pending?: number };
+export type AccessRequest = { id: string; workstream: string; requester: string; message?: string; addressees: string[];
+  status: 'pending' | 'approved' | 'declined' | 'withdrawn'; requested_at: string; decided_by?: string; decided_at?: string; reason?: string };
+export type AccessRequests = { requests: AccessRequest[]; can_decide: boolean };
+
+export async function readAccess(workstream: string, signal: AbortSignal): Promise<AccessRequests> {
+  const response = await fetch(`/v1/workstreams/${encodeURIComponent(workstream)}/access`, { credentials: 'same-origin', cache: 'no-store', signal });
+  if (!response.ok) throw new Error('Could not load access requests');
+  return response.json();
+}
 export type UnroutablePR = { pr: string; head: string; base: string; reason: string };
 export type TeamNotifyUnroutable = { count: number; prs: UnroutablePR[]; next?: { repo: string; number: number }; exhausted: boolean };
-export type Loop = { workstream?: string; kind: string; target?: string; stage?: string; state: string;
+export type SkillPin = { name: string; repo: string; source_url: string; path: string; commit: string; digest: string; scripts?: string };
+export type Loop = { workstream?: string; kind: string; target?: string; stage?: string; state: string; skill?: string; sandboxed?: boolean;
   running?: boolean; last_run_at?: string; last_error?: string; summary?: string; failing_since?: string; stopped_at?: string; merge_holds?: number; unroutable?: TeamNotifyUnroutable };
 
 export async function readUnroutable(after: NonNullable<TeamNotifyUnroutable['next']>, signal: AbortSignal): Promise<TeamNotifyUnroutable> {
@@ -45,9 +55,9 @@ export type Item = CriteriaMetadata & {
   previous_owner?: string; added_at?: string; predicted_tier?: number; confirmed_tier?: number;
   dependencies?: ItemDependency[]; shelved_reason?: string; plan_resume?: string;
   send_back_reason?: string; send_back_reason_stale?: boolean;
-  proposal?: ProposedSlice[]; proposed_by?: string; proposal_runner?: string; proposal_revision?: number;
+  proposal?: ProposedSlice[]; proposal_skill?: SkillPin; proposed_by?: string; proposal_runner?: string; proposal_revision?: number;
   proposal_decisions?: PlanDecision[]; decisions?: DecisionAnswer[]; decision_revision?: number;
-  holds_plan?: boolean; amend?: { affected: number[]; phase: string; revision?: number; patch?: ProposedSlice[]; source?: string; approver?: string; proposed_by?: string };
+  holds_plan?: boolean; amend?: { affected: number[]; phase: string; revision?: number; patch?: ProposedSlice[]; source?: string; approver?: string; proposed_by?: string; skill_pin?: SkillPin };
   planned_slices?: { title: string }[]; plan_approved_by?: string; started?: string;
   auto_approval?: { notice_id: string; gate: Gate; tier: number }; prs?: string[];
   earlier_work?: boolean; prs_complete?: boolean; pr_check?: number;
@@ -83,7 +93,7 @@ export type Slice = CriteriaMetadata & {
   review_hold?: ReviewHold;
 };
 export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;
-  started_at?: string; last_note?: string; remote_url?: string };
+  started_at?: string; last_note?: string; remote_url?: string; skill_pin?: SkillPin };
 export type Subject = { kind: string; id: string };
 export type Ask = { criteria_revision?: number; current_criteria_revision?: number; criteria_out_of_date?: boolean; id: string; owner: string; question: string; subject: Subject; ask?: string; raised_at?: string };
 export type Proposal = { source: string; hand_proposer?: string; revision: number };
@@ -100,7 +110,7 @@ export type Board = {
   limits?: { per_approver: number }; usage?: { per_approver: Record<string, number> };
 };
 
-export type Session = { session: true; actor: string; session_expires: string; instance_id?: string };
+export type Session = { operator: boolean; can_create_workstream: boolean; session: true; actor: string; session_expires: string; instance_id?: string };
 export type PendingAction = {
   id: string; kind: 'answer' | 'plan_approve'; flag_id: string; item_id: string; addressee: string;
   status: string; stale_reason?: string; redacted?: boolean; plan_seq?: number; note?: string;
@@ -114,7 +124,7 @@ type ConfigResult = { ok: boolean; mode?: BoardSignIn; instanceID?: string; serv
 type SignInMode = { browserSessions: boolean; boardSignIn?: BoardSignIn; boardAutoSignIn: boolean };
 type Auth = { state: 'none' } | ({ state: 'anonymous' } & SignInMode) |
   ({ state: 'sign-in-required'; reason?: SignInReason } & SignInMode) |
-  { state: 'signed-in'; actor: string } | { state: 'session'; actor: string; expires: string };
+  { state: 'signed-in'; actor: string } | { state: 'session'; actor: string; expires: string; operator: boolean; can_create_workstream: boolean };
 type Snapshot = { board: Board; updated: Date; now: number; events: EventState; changes: Set<string>; previous?: Date };
 type Controls = {
   refresh: (immediate?: boolean) => Promise<void>;
@@ -275,7 +285,7 @@ export function useBoard() {
       session = identity;
       whoamiUnauthorized = false;
       browserSessions = true;
-      setAuth({ state: 'session', actor: identity.actor, expires: identity.session_expires });
+      setAuth({ state: 'session', actor: identity.actor, expires: identity.session_expires, operator: identity.operator, can_create_workstream: identity.can_create_workstream });
       scheduleExpiry();
     }
     function resume(next: Session | 'signed-out') {
@@ -308,7 +318,10 @@ export function useBoard() {
         const sessionsTemporarilyUnreadable = response.status === 503;
         if (sessionsTemporarilyUnreadable) return;
         const who = response.ok ? await response.json() : undefined;
-        if (epoch === generation && who?.session !== true) requireSignIn('revoked', response.status === 401);
+        if (epoch === generation) {
+          if (who?.session !== true) requireSignIn('revoked', response.status === 401);
+          else enterSession(who);
+        }
       } catch {
         if (epoch === generation) requireSignIn('revoked');
       }

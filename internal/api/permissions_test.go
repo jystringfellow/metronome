@@ -92,16 +92,16 @@ func TestRunCallbackPermissionHTTP(t *testing.T) {
 	}
 }
 
-func TestCollaboratorBoardSessionPOSTRefused(t *testing.T) {
+func TestCollaboratorBoardSessionPOSTAllowed(t *testing.T) {
 	f := newBoardFixture(t, false)
 	cookie := f.signIn("operator", "operator-id", time.Hour)
 	before := f.eng.LastSeq()
 	for _, action := range []string{"add", "remove"} {
 		req := f.marked("/v1/workstreams/default/collaborators/"+action, cookie)
 		req.body = `{"actor":"sam"}`
-		f.request(req).check(t, http.StatusForbidden)
-		if f.eng.LastSeq() != before {
-			t.Fatal("board collaborator POST appended events")
+		f.request(req).check(t, http.StatusOK)
+		if f.eng.LastSeq() <= before {
+			t.Fatal("board collaborator POST did not append events")
 		}
 	}
 }

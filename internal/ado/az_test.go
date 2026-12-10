@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -305,4 +306,72 @@ func TestAZBatches(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestAZPreHTTPClassification(t *testing.T) {
+	for name, want := range map[string]string{
+		"login_missing":        azLoginRequired,
+		"login_expired":        azLoginRequired,
+		"no_subscription":      azLoginRequired,
+		"subscription_unknown": azLoginRequired,
+		"account_login":        azLoginRequired,
+		"token_rejected":       azLoginRequired,
+		"network_dns":          azNetwork,
+		"network_refused":      azNetwork,
+		"network_unreachable":  azNetwork,
+	} {
+		t.Run(name, func(t *testing.T) {
+			stderr, err := os.ReadFile(filepath.Join("testdata", "az_stderr_"+name+".txt"))
+			if err != nil || len(stderr) == 0 {
+				t.Fatal("missing stderr fixture captured from real az 2.94.1 / azure-devops 1.0.12", err)
+			}
+			if status, kind := classifyAZFailure(stderr); status != 0 || kind != want {
+				t.Fatal("real az 2.94.1 / azure-devops 1.0.12 stderr was not classified as a pre-HTTP failure", status, kind)
+			}
+			check := func(err error) {
+				t.Helper()
+				var exit *azExitError
+				if !errors.As(err, &exit) || exit.Kind != want || exit.StatusCode != 0 || roundHoldCode(err) != want {
+					t.Fatalf("pre-HTTP Kind must be set and StatusCode must be zero: %+v %v", exit, err)
+				}
+				for _, leaked := range []string{"ERROR", "TF400813", "proxy", "login command"} {
+					if strings.Contains(err.Error(), leaked) {
+						t.Fatal("diagnostic text leaked", err)
+					}
+				}
+			}
+			raw := &exec.ExitError{Stderr: stderr}
+			_, err = (AZ{Run: func(context.Context, ...string) ([]byte, error) { return nil, raw }}).invoke(t.Context(), "https://dev.azure.com/example", "acme", "wiql", nil, nil, "POST", "", nil)
+			check(err)
+			if runtime.GOOS == "windows" {
+				return
+			}
+			dir := t.TempDir()
+			script := "#!/bin/sh\ncat '" + filepath.Join(dir, "stderr") + "' >&2\nexit 1\n"
+			if os.WriteFile(filepath.Join(dir, "stderr"), stderr, 0600) != nil || os.WriteFile(filepath.Join(dir, "az"), []byte(script), 0700) != nil {
+				t.Fatal("fixture setup")
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			_, err = (AZ{}).invoke(t.Context(), "https://dev.azure.com/example", "acme", "workitemtypes", nil, nil, "GET", "", nil)
+			check(err)
+		})
+	}
+	t.Run("missing binary", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		_, err := runAZ(t.Context(), "devops", "invoke")
+		var exit *azExitError
+		if !errors.As(err, &exit) || exit.Kind != azUnavailable || exit.StatusCode != 0 || roundHoldCode(err) != azUnavailable {
+			t.Fatal(err)
+		}
+		_, err = (AZ{}).invoke(t.Context(), "https://dev.azure.com/example", "acme", "wiql", nil, nil, "POST", "", nil)
+		if !errors.As(err, &exit) || exit.Kind != azUnavailable {
+			t.Fatal(err)
+		}
+	})
+	t.Run("HTTP status wins", func(t *testing.T) {
+		login, _ := os.ReadFile(filepath.Join("testdata", "az_stderr_login_missing.txt"))
+		if status, kind := classifyAZFailure(append([]byte("HTTP 403\n"), login...)); status != 403 || kind != "" {
+			t.Fatal(status, kind)
+		}
+	})
 }

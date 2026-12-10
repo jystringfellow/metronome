@@ -505,6 +505,52 @@ offered items do not acquire dependencies on them. A query returning both Featur
 Product Backlog Items therefore imports only the Features; previously tracked children remain undisturbed
 through the ignored-ref contract above. Unmarked work items retain their existing behavior.
 
+### Child work items as pre-planned slices
+
+With `--slice-type TYPE` (a stored source passes it when it sets `slice_type`), `ado items` also reads
+the Hierarchy-Forward children of every work item the query returns, in further `workitemsbatch`
+requests, and turns each item's open children of exactly that type (case-insensitively) into its
+pre-planned slices. Children of other types, children in another project, and `Done`, `Closed` or
+`Removed` children are ignored. Without `--slice-type`, intake is unchanged and children are never read.
+
+| Slice field | Child mapping |
+| --- | --- |
+| `title` | `System.Title`. |
+| `repo` | `Repo: OWNER/NAME` in the child's Description or Acceptance Criteria, then the repository of its first PR, then the parent's own `Repo:` line. |
+| `criteria` | The child's Acceptance Criteria, read like an item's. |
+| `notes` | The child's Description without `Repo:` and `PR:` lines, capped at 8192 bytes. |
+| `prs` | `PR:` lines plus GitHub pull request Hyperlinks on the child (Metronome's own `Metronome slice` links excluded). They stay on the slice; the item's `prs` are unchanged. |
+| `after` | Predecessor links to open siblings of the slice type, as slice positions. Other predecessors are noted and not carried. |
+| `source_ref` | The child's `AB#N` ref. |
+
+Open children are ordered by rank, then ID, and replace the single slice the parent's own `Repo:` line
+would describe. An open child in the same query result is reported in `ignored` rather than offered as
+an item of its own.
+
+- **Markers.** A child carrying this instance's active `metronome:slice:INSTANCE:…` marker or retired
+  `metronome:slice-retired:INSTANCE:…` marker, of any generation, is read like an unmarked child. When
+  the plan is approved, the publisher binds each imported slice to its child by replacing this
+  instance's earlier markers with the slice's active marker, so a prior generation's child is rebound and
+  no second child is created. A child carrying another instance's *active* marker holds the parent with
+  a note naming the child; other instances' retired markers are ignored.
+- **Holds.** These hold the parent (`claimed_by` plus a stderr note) without failing the read: another
+  instance's active marker on a child, a child that cannot be parsed (no title, no repository, an invalid
+  `Repo:` or `PR:` line), and a parent that names its own PRs while it has open children. A held parent's
+  open children are still kept out of the item list.
+- **Children already tracked as items.** Intake does not import a new item's children while one of them
+  is already a tracked item that is not Done or Dropped. The parent is held with a note naming that item,
+  and the tracked item keeps running.
+
+An imported plan goes through the plan gate like any other human-approved plan: `plan start` offers it as
+a proposal whose source is `imported`, and the gate never approves it automatically. Unlike slices
+authored in the backlog, it can be declined or sent back. **Imported children are offered once.** A
+send-back or decline does not reinstall the same children as the plan: the next plan comes from a
+planner. If the children change while the item is Ready, intake replaces the item's imported plan and
+offers the new one at the next `plan start`. Once a plan is in flight, edits to a child, new children
+and closed children are reported in intake notes, saying whether the child's slice has started, and
+never applied; amend the plan to apply them. An amend can neither change a slice's `source_ref` or
+`prs` nor append a slice that names them.
+
 Supply a flat WIQL query in a file or the GUID of a saved flat query, not both. Install the Azure DevOps
 extension for `az` and sign in via `az login` or `az devops login`; credentials stay with the CLI.
 The command uses these read-only requests (the POST bodies are in private temporary files):
@@ -1139,7 +1185,7 @@ retirement runs in current-page record order.
 Retirement moves to mapped `dropped` State when mapped and swaps the active tag for
 `metronome:slice-retired:INSTANCE:SLICE_ID:gN`, preserving unrelated tags and never deleting a child.
 Failed retirement stays pending. An uncertain invisible create remains lookup-only retirement work with
-`has_pending=true` until visibility or bounded retry exhaustion (five failed lookup rounds),
+`has_pending=true` until visibility or exhaustion of the retire limit after the create age floor,
 even when the same slice ID is reapproved in generation N+1. Exhaustion leaves terminal evidence and
 may leave a late-visible child open remotely; inspect it separately.
 A rejected mapped retirement State is isolated with a tag-only PATCH; its `invalid_state` issue remains
@@ -1256,12 +1302,25 @@ reconcile and receive only child State updates: explicit per-type `slice_dropped
 item-level completion remains separate. Exact-generation rejection evidence suppresses `child_missing`;
 compacted ref-level scopes cannot prove rejection for another slice or generation.
 
-Only uncertain POST fences consume a fixed allowance of five unsuccessful marker lookups,
-with no minimum age or per-type limits. They remain lookup-only and never authorize another POST.
-The POST reservation counts no lookup failure. Pages charge at most once per named publish round
-(per invocation otherwise); supersession and payload changes preserve the remaining allowance.
-Retirement fences have no exemption. A marker found on the final lookup binds before exhaustion.
-Exhaustion leaves a durable `retry_exhausted` issue and may leave an invisible child open remotely.
+Retry limits are per work type. Each counts charged failures, at most one per named publish round
+(per invocation otherwise): `--create-retry-limit` (default 5) for creates, including uncertain POST
+fences; `--update-retry-limit` (default 10) for bound child reads and updates; `--retire-retry-limit`
+(default 5) for retirements, including the lookup-only retirement of an uncertain POST; and
+`--lookup-retry-limit` (default 10) for lookup-only reconciliation that never POSTed. Limits must be
+positive, and they and `--create-min-age` require `--slice-type`. A create, and the retirement of an
+uncertain POST, also never gives up before `--create-min-age` (default `24h`, zero allowed) has passed
+since the POST, or since the first charged failure of a never-POSTed create. State written before the
+age floor existed starts the age at its first charged failure. Uncertain POST fences remain lookup-only
+and never authorize another POST. The POST reservation counts no lookup failure. Payload changes restart
+the count for bound and never-POSTed work; supersession and payload changes preserve an uncertain
+POST's count and age. A marker found on the final lookup binds before exhaustion. Exhaustion leaves a
+durable `retry_exhausted` issue naming the failing code and the active marker, and may leave an
+invisible child open remotely. An exhausted update keeps its binding for later retirement or item
+completion; an exhausted item-completion effect leaves `completion_unresolved`.
+When a superseded generation has an unresolved uncertain POST, its retirement obligation stays in
+Pending as lookup-only retirement work. Later supersessions, later generations of the same slice,
+replayed pages and restarts keep it. The first marker lookup that finds the child retires it, and it
+gives up only under the retire limit and the create age floor, with `retry_exhausted` naming the marker.
 Definite non-hold 4xx rejections of active child reads, updates or retirements (except PATCH 409/412) are isolated as
 `child_update_failed` or `retire_failed` without further idle retries; confirmed 404 remains
 `child_missing`. An isolated non-final update retains the child ID for later retirement or item
@@ -1269,10 +1328,11 @@ completion, while discarding the rejected title, State and PR payload without id
 Metadata may establish an invalid State after an unclassified az exit; remaining title, link or
 retirement-tag effects must still succeed. HTTP holds, 408 and 5xx failures stay queued.
 Transient and unclassified failures otherwise retain their queued work.
-Never-POSTed creates and pending PATCHes survive unclassified, transient, 5xx and incomplete-response
-failures without exhausting. Their coalesced title, State, PR links and retirement intent stay queued.
+Never-POSTed creates and pending PATCHes keep their coalesced title, State, PR links and retirement
+intent queued through unclassified, transient, 5xx and incomplete-response failures until their type's
+limit, and for creates the age floor, is reached.
 A prolonged outage may cause `queue_full`, holding the cursor until recovery drains the queue.
-Backoff and final give-up policy are deferred to I162.
+Backoff remains deferred to I162.
 
 Caps and held work do not increment failures.
 HTTP 401/407
@@ -1285,8 +1345,21 @@ Credential holds never become `create_config` or uncertain POST fences for defin
 Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
 from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
 bounded 64 KiB stderr prefix and returns status only, never diagnostic text or failed stdout.
-Conflicting statuses, bare process errors, startup errors and arbitrary login text remain unclassified.
+Failures before any HTTP response are classified apart from HTTP 4xx/5xx, from the same bounded stderr
+and only when it names no HTTP status: a missing az binary (`az_unavailable`), a network, proxy or DNS
+failure (`az_network`), and a login or token error (`az_login_required`). Login errors cover no login,
+an expired login, no usable subscription and a rejected PAT. ADO answers a rejected PAT with
+`TF400813`, which az prints without a status. Each holds the round like a credential hold. No pre-HTTP
+failure counts toward any retry limit, and pending, ambiguous and fenced work stays queued unchanged.
+Each kind is one `metronome_health` issue, not one per slice, and it clears on the next successful az
+call. A login refusal or missing binary on a create POST means nothing was created, so the create stays
+queued rather than becoming an uncertain POST. A network failure on a POST remains uncertain and uses
+the lookup-only fence. Held and fenced work still counts toward the 100-operation cap and the 240 KiB
+state budget, so a long outage can reach `queue_full`.
+Conflicting statuses, bare process errors and other unrecognized text remain unclassified.
 An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
+Classification tests use stderr captured from real az runs (`internal/ado/testdata/az_stderr_*`);
+other az versions remain **Unverified**.
 Synthetic fixtures supply HTTP statuses; live az HTTP-status reporting, POST and WIQL behavior
 remain **Unverified**.
 

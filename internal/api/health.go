@@ -29,6 +29,9 @@ type Service struct {
 	brand           atomic.Pointer[brand.Assets]
 	reviews         atomic.Pointer[ReviewReader]
 	sources         atomic.Pointer[SourceReader]
+	skills          atomic.Pointer[SkillAdmin]
+	canceller       atomic.Pointer[DispatcherCanceller]
+	cancelWait      atomic.Int64
 	reviewReads     *reviewReadStore
 	boardSessions
 	admission sync.Mutex
@@ -100,6 +103,11 @@ func NewService(options ...AuthOptions) *Service {
 			s.auth.BoardSignInTimeout = 15 * time.Minute
 		}
 	}
+	if s.auth.BoardSignIn == "" || s.auth.BoardSignIn == "anyone" {
+		s.auth.BoardSignIn = "anyone"
+	} else {
+		s.auth.BoardSignIn = "roles"
+	}
 	return s
 }
 
@@ -151,6 +159,25 @@ func (s *Service) sourceReader() SourceReader {
 		return *reader
 	}
 	return nil
+}
+
+func (s *Service) DispatcherCanceller(canceller DispatcherCanceller) {
+	s.canceller.Store(&canceller)
+}
+
+func (s *Service) SetDispatcherCancelWait(wait time.Duration) {
+	s.cancelWait.Store(int64(wait))
+}
+
+func (s *Service) dispatcherCanceller() (DispatcherCanceller, time.Duration) {
+	wait := DefaultDispatcherCancelWait
+	if configured := time.Duration(s.cancelWait.Load()); configured > 0 {
+		wait = configured
+	}
+	if canceller := s.canceller.Load(); canceller != nil {
+		return *canceller, wait
+	}
+	return nil, wait
 }
 
 func (s *Service) Reviews(reader ReviewReader) {

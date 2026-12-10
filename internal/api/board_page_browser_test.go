@@ -2712,3 +2712,84 @@ func TestBoardPageAutoMergeVetoPreservesNextWork(t *testing.T) {
 		})
 	}
 }
+
+func TestBoardPageSkillProvenance(t *testing.T) {
+	boardBrowserPath(t)
+	now := time.Now()
+	review := &flow.SkillPin{Name: "review", Repo: "acme/skills", SourceURL: "https://github.com/acme/skills.git", Path: "review",
+		Commit: strings.Repeat("a", 40), Digest: "sha256:" + strings.Repeat("1", 64), Scripts: "none"}
+	planner := &flow.SkillPin{Name: "planner", Repo: "acme/skills", SourceURL: "https://git.example.com/acme/skills.git", Path: "plan",
+		Commit: strings.Repeat("b", 40), Digest: "sha256:" + strings.Repeat("2", 64), Scripts: "sandboxed"}
+	snapshot := api.Board{
+		Workstreams:  []flow.WorkstreamView{{Name: "example", Limits: flow.DefaultConfig().Limits.Stages()}},
+		LeaseSeconds: 900,
+		Items: []flow.Item{
+			{ID: "I1", Workstream: "example", Ref: "EX-1", Title: "Execute item", Status: flow.ItemExecuting, Slices: []string{"I1.1"},
+				Amend: &flow.PlanAmend{Phase: "proposed", Affected: []int{1}, Revision: 7, Skill: review}},
+			{ID: "I2", Workstream: "example", Ref: "EX-2", Title: "Planning item", Status: flow.ItemPlanning, HoldsPlan: true, Approver: "pat",
+				Proposal: []flow.SliceSpec{{Title: "Proposed slice", Repo: "acme/app"}}, ProposalRevision: 3, ProposalSkill: planner},
+		},
+		Slices:   []flow.Slice{{ID: "I1.1", ItemID: "I1", Workstream: "example", Status: flow.SliceRunning, Title: "Running slice"}},
+		Runs:     []flow.Run{{ID: "R1", SliceID: "I1.1", ItemID: "I1", RunnerID: "team-runner", LeaseUntil: now.Add(10 * time.Minute), SkillPin: review}},
+		PlanRuns: []flow.Run{{ID: "R2", ItemID: "I2", RunnerID: "team-planner", LeaseUntil: now.Add(10 * time.Minute), SkillPin: planner}},
+		Flags:    []flow.Flag{},
+		Loops: []supervise.LoopStatus{{Name: "build", Kind: "dispatch", Origin: "stored", Workstream: "example", Target: "build", Stage: "execute",
+			State: "healthy", LastRunAt: now, Summary: "claimed nothing", Skill: "review", Sandboxed: true}},
+	}
+	eng, storage := boardEngine(t)
+	ctx := flow.WithInstanceConfig(t.Context())
+	updated := *review
+	updated.Commit, updated.Digest = strings.Repeat("c", 40), "sha256:"+strings.Repeat("3", 64)
+	for _, pins := range []map[string]flow.SkillPin{{"review": *review, "planner": *planner}, {"review": updated, "planner": *planner}, {"review": updated}} {
+		if _, err := eng.ReconcileSkills(ctx, "operator", pins); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := api.NewService()
+	svc.Ready(eng, storage)
+	page := openBoardBrowser(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/board" {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		svc.ServeHTTP(w, r)
+	}))
+	page.open("/?workstream=example")
+	runCard := `document.querySelector('a[data-card="I1"][data-id="I1.1"]').closest('article')`
+	page.waitFor(`document.querySelector('a[data-card="I1"][data-id="I1.1"]')?.textContent.includes('R1')`)
+	page.check(runCard + `.querySelector('[data-skill-ref="acme/skills@aaaaaaaaaaaa"]')?.textContent === 'skill review · acme/skills@aaaaaaaaaaaa'`)
+	page.check(`document.querySelector('a[data-card="I2"][data-id="I2"]').closest('article').querySelector('[data-skill-ref="git.example.com/acme/skills@bbbbbbbbbbbb"]')?.textContent === 'skill planner · git.example.com/acme/skills@bbbbbbbbbbbb · sandboxed'`)
+	page.click(`[data-key="health:toggle"]`)
+	page.waitFor(`document.querySelector('#workstream-health-list')?.textContent.includes('dispatch build (skill review, sandboxed) ran')`)
+
+	page.focus(`a[data-card="I1"][data-id="I1.1"]`)
+	page.key("Enter")
+	section := func(title string) string {
+		return fmt.Sprintf(`[...document.querySelectorAll('[role="dialog"] section')].find(s => s.querySelector('h3')?.textContent === %q)`, title)
+	}
+	page.waitFor(`(` + section("Slices") + `)?.querySelector('[data-skill-ref="acme/skills@aaaaaaaaaaaa"]')`)
+	page.check(`(` + section("Plan amend") + `)?.querySelector('[data-amend-skill="acme/skills@aaaaaaaaaaaa"]')?.textContent === 'Proposed by a run with skill review · acme/skills@aaaaaaaaaaaa'`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+
+	page.focus(`a[data-card="I2"][data-id="I2"]`)
+	page.key("Enter")
+	page.waitFor(`(` + section("Proposed plan") + `)?.querySelector('[data-proposal-skill="git.example.com/acme/skills@bbbbbbbbbbbb"]')?.textContent === 'Proposed by a run with skill planner · git.example.com/acme/skills@bbbbbbbbbbbb · sandboxed'`)
+	page.check(`(` + section("Planning run") + `)?.querySelector('[data-skill-ref="git.example.com/acme/skills@bbbbbbbbbbbb"]')`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('[role="dialog"]')`)
+
+	page.open("/")
+	page.waitFor(`document.querySelector('[data-key="events:toggle"]')`)
+	page.click(`[data-key="events:toggle"]`)
+	page.waitFor(`document.querySelector('#events-list')?.textContent.includes('operator registered skill review at acme/skills@aaaaaaaaaaaa')`)
+	page.check(`(() => {
+		const text = document.querySelector('#events-list').textContent;
+		return text.includes('operator registered skill planner at git.example.com/acme/skills@bbbbbbbbbbbb') &&
+			text.includes('operator updated skill review from aaaaaaaaaaaa to acme/skills@cccccccccccc') &&
+			text.includes('operator removed skill planner (was git.example.com/acme/skills@bbbbbbbbbbbb)');
+	})()`)
+}

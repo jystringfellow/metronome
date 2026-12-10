@@ -249,6 +249,10 @@ func prepareApproval(ctx context.Context, client api.Client, actor string, input
 	return confirmation[approvalPin]{pin: approvalPin{ItemID: item.ID, Revision: item.ProposalRevision, Tier: item.PredictedTier, Overrides: overrides}, message: message.String()}, nil
 }
 
+func backlogAuthoredView(item *flow.Item) bool {
+	return len(item.PlannedSlices) > 0 && item.Started == "" && !flow.ImportedSlices(item.PlannedSlices)
+}
+
 func autoPlanSendBackSlices(board api.Board, item *flow.Item, actor string) (string, error) {
 	if item.AmendPending() {
 		return "", &flow.Error{Code: flow.CodeConflict, Message: "the baseline cannot be withdrawn while an amend proposal is pending"}
@@ -256,7 +260,7 @@ func autoPlanSendBackSlices(board api.Board, item *flow.Item, actor string) (str
 	if item.AutoApproval == nil || item.Status != flow.ItemExecuting || item.ProposalRevision <= 0 || item.Owner != actor {
 		return "", errors.New("only the item owner can send back an executing, automatically approved plan")
 	}
-	if len(item.PlannedSlices) > 0 && item.Started == "" || item.ProposalSource == "backlog" {
+	if backlogAuthoredView(item) || item.ProposalSource == "backlog" {
 		return "", errors.New("an authored backlog plan cannot be sent back")
 	}
 	return materialisedSlices(board, item, true)
@@ -290,7 +294,7 @@ func pendingSendBackRefusal(proposal api.BoardProposal, item *flow.Item, actor s
 	if item.Status != flow.ItemPlanning || len(item.Proposal) == 0 || item.ProposalRevision <= 0 {
 		return fmt.Errorf("item %s has no pending plan revision", item.ID)
 	}
-	if len(item.PlannedSlices) > 0 && item.Started == "" || proposal.Source == "backlog" {
+	if backlogAuthoredView(item) || proposal.Source == "backlog" {
 		return &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("the plan for %s is the slices authored in its backlog item, so it cannot be declined or withdrawn; to change the plan, edit the backlog item", item.ID)}
 	}
 	if proposal.Source == "hand" && proposal.HandProposer == actor || proposal.Source == "claimant" && item.ProposedBy == actor {
@@ -350,9 +354,13 @@ func prepareStartPlan(ctx context.Context, client api.Client, _ string, input it
 	fmt.Fprintf(&message, "Start planning %q (%s)?\nRef: %s\nWorkstream: %s\nOwner: %s\nPredicted tier: %d\nPlan usage: %d/%d",
 		item.Title, item.ID, item.Ref, stream.Name, item.Owner, item.PredictedTier, stream.Usage.Plan, stream.Limits.Plan)
 	authored := &flow.PlanStartAuthored{}
-	if len(item.PlannedSlices) > 0 && item.Started == "" && !item.EarlierWork {
+	if backlogAuthoredView(item) && !item.EarlierWork {
 		authored.Propose, authored.Slices = true, item.PlannedSlices
 		message.WriteString("\nStarting this item also proposes its backlog-authored slices:")
+		writeProposedSlices(&message, item.PlannedSlices)
+	} else if item.ImportPending {
+		authored.Propose, authored.Slices = true, item.PlannedSlices
+		message.WriteString("\nStarting this item also proposes the slices read from its source item's child work items, for approval:")
 		writeProposedSlices(&message, item.PlannedSlices)
 	}
 	return confirmation[startPlanPin]{pin: startPlanPin{

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -76,4 +77,64 @@ func TestDispatcherSkillAuthorization(t *testing.T) {
 	spec.Skill = "unknown"
 	spec.Sandboxed = true
 	post("owner-login", "/v1/workstreams/default/dispatchers", spec, 400)
+}
+
+type stubSkillAdmin struct{ calls int }
+
+func (s *stubSkillAdmin) PinSkill(context.Context, api.SkillPinRequest) (api.SkillPinResponse, error) {
+	s.calls++
+	return api.SkillPinResponse{}, nil
+}
+func (s *stubSkillAdmin) DiffSkill(context.Context, api.SkillDiffRequest) (api.SkillDiffResponse, error) {
+	s.calls++
+	return api.SkillDiffResponse{}, nil
+}
+func (s *stubSkillAdmin) VerifySkills(_ context.Context, refs []flow.SkillReference) (api.SkillVerifyResponse, error) {
+	s.calls++
+	return api.SkillVerifyResponse{Referenced: len(refs)}, nil
+}
+
+func TestSkillAdminRequiresOperator(t *testing.T) {
+	ctx := t.Context()
+	storage := store.NewMemory()
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	eng, err := flow.NewEngine(ctx, cfg, storage, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = eng.SyncBacklog(ctx, "owner", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Example", Owner: "owner"}}); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := eng.ClaimPlan(ctx, "owner", "", "runner", "default", "I1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := api.NewService(api.AuthOptions{Authenticator: ruleAuthenticator{"operator-login": "operator", "reader-login": "reader"}})
+	admin := &stubSkillAdmin{}
+	svc.SkillAdmin(admin)
+	svc.Ready(eng, storage)
+	do := func(token, method, path, body string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		res := httptest.NewRecorder()
+		svc.ServeHTTP(res, req)
+		return res.Code
+	}
+	for _, path := range []string{"/v1/skills/pin", "/v1/skills/diff", "/v1/skills/verify"} {
+		for _, token := range []string{"reader-login", claim.RunToken} {
+			if code := do(token, http.MethodPost, path, "{}"); code != http.StatusForbidden {
+				t.Fatalf("%s with %s: %d", path, token, code)
+			}
+		}
+		if code := do("operator-login", http.MethodPost, path, "{}"); code != http.StatusOK {
+			t.Fatalf("%s as operator: %d", path, code)
+		}
+	}
+	if admin.calls != 3 {
+		t.Fatal("admin calls", admin.calls)
+	}
+	if code := do("reader-login", http.MethodGet, "/v1/skills", ""); code != http.StatusOK {
+		t.Fatal("registry list", code)
+	}
 }

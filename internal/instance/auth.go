@@ -16,6 +16,7 @@ import (
 )
 
 type Auth struct {
+	BoardSignIn             string          `json:"board_sign_in,omitempty"`
 	CLISignIn               string          `json:"cli_sign_in,omitempty"`
 	CLICodeClientID         string          `json:"cli_code_client_id,omitempty"`
 	IDPHint                 string          `json:"idp_hint,omitempty"`
@@ -66,6 +67,12 @@ func (a *Auth) Check(issues *validation.Issues) {
 		if strings.TrimSpace(field.value) == "" && add(field.name, fmt.Errorf("auth requires audience and actor_claim"), "must not be blank") {
 			return
 		}
+	}
+	if a.BoardSignIn != "" && a.BoardSignIn != "anyone" && a.BoardSignIn != "roles" && add("board_sign_in", fmt.Errorf("auth board_sign_in must be anyone or roles")) {
+		return
+	}
+	if a.BoardSignIn != "" && a.BoardOrigin == "" && add("board_sign_in", fmt.Errorf("auth board_sign_in requires board_origin")) {
+		return
 	}
 	if a.BoardOrigin != "" {
 		if strings.TrimSpace(a.ClientID) == "" && a.BoardClientID == "" && add("client_id", fmt.Errorf("auth board_origin requires client_id")) {

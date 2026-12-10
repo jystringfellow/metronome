@@ -35,6 +35,8 @@ type MergeSettings struct {
 	UpdateBehind       string   `json:"update_behind"`
 	LandOlderFirst     bool     `json:"land_older_first"`
 	HoldTimeout        string   `json:"hold_timeout"`
+	// Omitted while off so events and policy snapshots stay byte-identical to logs written before it existed.
+	LandBeforeDependents bool `json:"land_before_dependents,omitempty"`
 }
 
 func DefaultMergeSettings() MergeSettings {
@@ -83,15 +85,16 @@ func (ws Workstream) MergeSettings() MergeSettings {
 }
 
 type PartialMergeSettings struct {
-	AutoTiers          *[]int    `json:"auto_tiers,omitempty"`
-	Approvers          *[]string `json:"approvers,omitempty"`
-	AutoMergeDelay     *string   `json:"auto_merge_delay,omitempty"`
-	OnConflict         *string   `json:"on_conflict,omitempty"`
-	OnBehind           *string   `json:"on_behind,omitempty"`
-	OnRedAfterApproval *string   `json:"on_red_after_approval,omitempty"`
-	UpdateBehind       *string   `json:"update_behind,omitempty"`
-	LandOlderFirst     *bool     `json:"land_older_first,omitempty"`
-	HoldTimeout        *string   `json:"hold_timeout,omitempty"`
+	AutoTiers            *[]int    `json:"auto_tiers,omitempty"`
+	Approvers            *[]string `json:"approvers,omitempty"`
+	AutoMergeDelay       *string   `json:"auto_merge_delay,omitempty"`
+	OnConflict           *string   `json:"on_conflict,omitempty"`
+	OnBehind             *string   `json:"on_behind,omitempty"`
+	OnRedAfterApproval   *string   `json:"on_red_after_approval,omitempty"`
+	UpdateBehind         *string   `json:"update_behind,omitempty"`
+	LandOlderFirst       *bool     `json:"land_older_first,omitempty"`
+	HoldTimeout          *string   `json:"hold_timeout,omitempty"`
+	LandBeforeDependents *bool     `json:"land_before_dependents,omitempty"`
 }
 
 func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, error) {
@@ -147,6 +150,9 @@ func (p PartialMergeSettings) MergeWith(settings MergeSettings, issues *validati
 	}
 	if p.LandOlderFirst != nil {
 		settings.LandOlderFirst = *p.LandOlderFirst
+	}
+	if p.LandBeforeDependents != nil {
+		settings.LandBeforeDependents = *p.LandBeforeDependents
 	}
 	if p.HoldTimeout != nil {
 		duration, err := time.ParseDuration(*p.HoldTimeout)
@@ -475,15 +481,59 @@ func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) str
 	case !sl.PR.ChecksRecorded || !sl.PR.ChecksGreen:
 		return "no longer ready: checks are not green"
 	}
+	var dependents []string
 	for _, id := range it.Slices {
-		if status := d.s.Slices[id].Status; status != SliceApproved && status != SliceMerged && status != SliceDropped {
-			return "no longer ready: not every slice of the item is approved"
+		sib := d.s.Slices[id]
+		if status := sib.Status; status != SliceApproved && status != SliceMerged && status != SliceDropped {
+			if !d.waitsBehind(sib, sl.ID) {
+				return "no longer ready: not every slice of the item is approved"
+			}
+			dependents = append(dependents, id)
 		}
+	}
+	if len(dependents) > 0 && !d.landsBeforeDependents(it) {
+		return "no longer ready: waiting on a sibling that depends on this slice (" + strings.Join(dependents, ", ") + ")"
 	}
 	if it.Status == ItemAwaitingRelease || (it.Status == ItemReleasing && !it.HoldsRelease) {
 		return "no longer ready: waiting for a release slot"
 	}
 	return ""
+}
+
+// WaitsBehind reports whether sib cannot be claimed until target merges, following unmerged waits_on links.
+func WaitsBehind(sib *Slice, target string, lookup func(string) *Slice) bool {
+	seen := map[string]bool{}
+	pending := slices.Clone(sib.WaitsOn)
+	for len(pending) > 0 {
+		id := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if id == target {
+			return true
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if dep := lookup(id); dep != nil && dep.Status != SliceMerged && dep.Status != SliceDropped {
+			pending = append(pending, dep.WaitsOn...)
+		}
+	}
+	return false
+}
+
+func (d *decider) waitsBehind(sib *Slice, target string) bool {
+	return WaitsBehind(sib, target, func(id string) *Slice { return d.s.Slices[id] })
+}
+
+// heldBehind reports whether an unapproved sibling is excused from blocking sl's merge.
+func (d *decider) heldBehind(sl, sib *Slice, it *Item) bool {
+	return sib.Status != SliceApproved && sib.Status != SliceMerged && sib.Status != SliceDropped &&
+		d.landsBeforeDependents(it) && d.waitsBehind(sib, sl.ID)
+}
+
+// Release-gated items keep waiting for every slice: an early merge would bypass the Release slot.
+func (d *decider) landsBeforeDependents(it *Item) bool {
+	return d.s.Workstreams[it.Workstream].MergeSettings().LandBeforeDependents && !d.releaseRequired(it)
 }
 
 func (d *decider) closeItemMergeAsks(it *Item, answer string) {
@@ -573,7 +623,7 @@ func (e *Engine) ClearConflictRework(ctx context.Context, actor, requestID, slic
 			return fail(CodeConflict, "the head %s is the one sent back for conflict rework", headSHA)
 		}
 		if headSHA != sl.PR.HeadSHA {
-			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
+			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA, AnyTime: true})
 		}
 		d.emit(EvReworkCleared, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, By: by})
 		return nil

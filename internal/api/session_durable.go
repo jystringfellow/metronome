@@ -19,14 +19,16 @@ import (
 )
 
 const (
-	sessionPerActor     = 16
 	BoardSessionKeySize = 32
 	envelopeV1          = byte(1)
 	envelopeNonceSize   = 12
 	envelopeDomain      = "metronome board session"
 )
 
-var errSessionKey = errors.New("board session key must be 32 bytes")
+var (
+	errSessionKey      = errors.New("board session key must be 32 bytes")
+	errSessionCapacity = errors.New("board session capacity reserved for workstream role holders")
+)
 
 type durableBoardSessions struct {
 	store       store.BoardSessionStore
@@ -179,7 +181,18 @@ func (s *Service) forgetBoardSession(ctx context.Context, key [sha256.Size]byte)
 	return nil
 }
 
-func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]byte, identity oidc.Identity, tokenExpires time.Time, mode string) (string, boardSession, error) {
+// installSession installs a board session in the durable store when one is
+// configured, and otherwise in memory under the role-holder capacity policy.
+func (s *Service) installSession(r *http.Request, replace [][sha256.Size]byte, identity oidc.Identity, tokenExpires time.Time, mode string, eng *flow.Engine) (string, boardSession, error) {
+	session := boardSession{Identity: identity, Expires: tokenExpires.UTC()}
+	durable := s.durableSessions()
+	if durable == nil {
+		id, installed := s.installBoardSession(r, replace, session, eng)
+		if !installed {
+			return "", boardSession{}, errSessionCapacity
+		}
+		return id, session, nil
+	}
 	id := newBoardID()
 	key := boardID(id)
 	replace = append([][sha256.Size]byte(nil), replace...)
@@ -188,61 +201,20 @@ func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]by
 			replace = append(replace, boardID(cookie.Value))
 		}
 	}
-	session := boardSession{Identity: identity, Expires: tokenExpires.UTC()}
-	if durable := s.durableSessions(); durable != nil {
-		now := s.boardNow()
-		if limit := now.Add(durable.maxLifetime).UTC(); limit.Before(session.Expires) {
-			session.Expires = limit
-		}
-		row := store.BoardSession{KeyHash: key, Actor: identity.Actor, Expires: session.Expires, Generation: 1}
-		envelope := sessionEnvelope{Issuer: identity.Issuer, Subject: identity.Subject, Mode: mode, ClientID: s.boardModeClientID(mode),
-			TokenExpires: tokenExpires.UTC(), TokenLifetime: int64(tokenExpires.Sub(now) / time.Second)}
-		sealed, err := durable.seal(row, envelope)
-		if err != nil {
-			return "", boardSession{}, err
-		}
-		row.Envelope = sealed
-		if err := durable.store.InstallBoardSession(r.Context(), row, replace, now); err != nil {
-			return "", boardSession{}, err
-		}
-		return id, session, nil
+	now := s.boardNow()
+	if limit := now.Add(durable.maxLifetime).UTC(); limit.Before(session.Expires) {
+		session.Expires = limit
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sessions == nil {
-		s.sessions = make(map[[sha256.Size]byte]boardSession)
+	row := store.BoardSession{KeyHash: key, Actor: identity.Actor, Expires: session.Expires, Generation: 1}
+	envelope := sessionEnvelope{Issuer: identity.Issuer, Subject: identity.Subject, Mode: mode, ClientID: s.boardModeClientID(mode),
+		TokenExpires: tokenExpires.UTC(), TokenLifetime: int64(tokenExpires.Sub(now) / time.Second)}
+	sealed, err := durable.seal(row, envelope)
+	if err != nil {
+		return "", boardSession{}, err
 	}
-	for _, old := range replace {
-		delete(s.sessions, old)
+	row.Envelope = sealed
+	if err := durable.store.InstallBoardSession(r.Context(), row, replace, now); err != nil {
+		return "", boardSession{}, err
 	}
-	evict := func(match func(boardSession) bool) {
-		var victim [sha256.Size]byte
-		var oldest time.Time
-		found := false
-		for candidate, current := range s.sessions {
-			if !match(current) {
-				continue
-			}
-			if !found || current.Expires.Before(oldest) || current.Expires.Equal(oldest) && bytes.Compare(candidate[:], victim[:]) < 0 {
-				victim, oldest, found = candidate, current.Expires, true
-			}
-		}
-		if found {
-			delete(s.sessions, victim)
-		}
-	}
-	owned := 0
-	for _, current := range s.sessions {
-		if current.Actor == identity.Actor {
-			owned++
-		}
-	}
-	for ; owned >= sessionPerActor; owned-- {
-		evict(func(current boardSession) bool { return current.Actor == identity.Actor })
-	}
-	if len(s.sessions) >= sessionLimit {
-		evict(func(boardSession) bool { return true })
-	}
-	s.sessions[key] = session
 	return id, session, nil
 }

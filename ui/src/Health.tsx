@@ -23,8 +23,13 @@ function loopName(loop: Loop) {
   return loop.kind === 'github_poll' ? 'GitHub polling' : loop.target ? `${loop.kind} ${loop.target}` : loop.kind;
 }
 
+export function loopBinding(loop: Loop) {
+  return [loop.skill && `skill ${loop.skill}`, loop.sandboxed && 'sandboxed'].filter(Boolean).join(', ');
+}
+
 function loopHealth(loop: Loop): { tone: Tone; label: string; sentence: string } {
-  const name = loopName(loop);
+  const binding = loopBinding(loop);
+  const name = binding ? `${loopName(loop)} (${binding})` : loopName(loop);
   const error = loop.last_error ? `: ${loop.last_error}` : '';
   switch (loop.state) {
     case 'healthy': return { tone: 'ok', label: 'Healthy', sentence: `${name} ran ${loopDuration(loop.last_run_at)} ago, ${loop.summary}` };

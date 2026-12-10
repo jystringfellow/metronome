@@ -17,6 +17,7 @@ type RegisteredCommand struct {
 	Name              string       `json:"name"`
 	Kind              string       `json:"kind"`
 	Command           []string     `json:"command"`
+	Cancel            []string     `json:"cancel,omitempty"`
 	Actor             string       `json:"actor"`
 	GitHubOwner       string       `json:"github_owner"`
 	GitHubPermissions string       `json:"github_permissions,omitempty"`
@@ -103,6 +104,17 @@ func (cfg Config) compileCommands(issues *validation.Issues) map[string]register
 		}
 		if cmd.Kind != "intake" && cmd.GitHubPermissions != "" {
 			if issues.Add(path+".github_permissions", fmt.Errorf("registered command %s: github_permissions requires intake", cmd.Name)) {
+				return nil
+			}
+		}
+		if cmd.Cancel != nil {
+			var err error
+			if cmd.Kind != "dispatch" {
+				err = fmt.Errorf("registered command %s: cancel requires dispatch", cmd.Name)
+			} else if len(cmd.Cancel) == 0 || cmd.Cancel[0] == "" {
+				err = fmt.Errorf("registered command %s: cancel must have a nonempty executable", cmd.Name)
+			}
+			if err != nil && issues.Add(path+".cancel", err) {
 				return nil
 			}
 		}

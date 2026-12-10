@@ -99,7 +99,7 @@ func TestMirrorCompletionReconcilesUncertainPOST(t *testing.T) {
 				s := runMirror(t, m, o, a)
 				s.initMirror(o)
 				w := s.Ambiguous[workFor(a).key()]
-				w.Failures = mirrorRetryLimit
+				w.Failures = DefaultRetryPolicy.Create
 				w.Retire = retire
 				s.Ambiguous[w.key()] = w
 				o.RoundID = "same"
@@ -255,6 +255,7 @@ func TestMirrorProcessHTTPHolds(t *testing.T) {
 
 func TestMirrorUnclassifiedQueueSaturationRecovers(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
+	o.Retry = nil
 	o.MaxChildrenPerItem = 200
 	az := AZ{Run: func(ctx context.Context, args ...string) ([]byte, error) {
 		if slices.Contains(args, "workitemtypes") {

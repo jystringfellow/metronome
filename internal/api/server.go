@@ -292,6 +292,7 @@ type GitHubRequest struct {
 	WaitsOnSlice     string               `json:"waits_on_slice,omitempty"`
 	SliceVersion     int                  `json:"slice_version,omitempty"`
 	ReviewHoldGen    *int                 `json:"review_hold_gen,omitempty"`
+	CommandID        string               `json:"command_id,omitempty"`
 	BaseSHA          string               `json:"base_sha,omitempty"`
 	Attempt          int                  `json:"attempt,omitempty"`
 	Permission       bool                 `json:"permission,omitempty"`
@@ -361,6 +362,7 @@ type server struct {
 	health        *supervise.Health
 	reviews       ReviewReader
 	sources       SourceReader
+	service       *Service
 	reviewReads   *reviewReadStore
 	boardCache    *boardCache
 	authEnabled   bool
@@ -376,7 +378,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux := &routeMux{ServeMux: http.NewServeMux(), boardCache: s.boardCache}
 	registerBoard(mux, branding)
 	mux.HandleFunc("GET /favicon.svg", asset("favicon.svg", "image/svg+xml"))
-	mux.HandleFunc("GET /v1/whoami", whoami)
+	mux.HandleFunc("GET /v1/whoami", s.whoami)
 	mux.HandleFunc("GET /v1/board", s.board)
 	mux.HandleFunc("POST /v1/slices/{id}/drop", command(func(r *http.Request, c call, req SliceDropRequest) (flow.Result, error) {
 		if flow.HoldsRunToken(req.Reason) || githubapp.Redact(req.Reason) != req.Reason {
@@ -496,6 +498,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 		service = NewService()
 		service.Health(health)
 	}
+	s.service = service
 	registerNotify(mux, eng, service)
 	s.authEnabled = service.auth.Authenticator != nil
 	s.boardSessions = s.authEnabled && service.auth.BoardOrigin != ""
@@ -537,6 +540,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("GET /v1/runs/{id}/history", s.history)
 	mux.HandleFunc("GET /v1/runs/{id}/brief", s.brief)
 	mux.HandleFunc("GET /v1/runs/{id}/skill", s.runSkill)
+	s.registerSkills(mux, service)
 	s.registerRemoteTaskRoutes(mux)
 	mux.HandleFunc("POST /v1/tick", s.tick)
 	mux.HandleFunc("POST /v1/backlog/sync", command(func(r *http.Request, c call, req BacklogRequest) (flow.Result, error) {
@@ -745,7 +749,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 			return eng.PRChangesRequestedWith(ctx, c.actor, c.requestID, req.SliceID, req.By, req.Comments,
 				flow.ReviewOverflow{Entries: req.Overflow, Omitted: req.OverflowOmitted}, req.RunnerNotes)
 		case "review-rework":
-			return eng.ReviewReworkFenced(ctx, c.actor, c.requestID, flow.ReviewReworkRequest{Repo: req.Repo, Number: req.Number, SliceID: req.SliceID, HeadSHA: req.HeadSHA, Trigger: req.Trigger, By: req.By, Comments: req.Comments, Overflow: req.Overflow, OverflowOmitted: req.OverflowOmitted, RunnerNotes: req.RunnerNotes, ReviewHoldGen: req.ReviewHoldGen})
+			return eng.ReviewReworkFenced(ctx, c.actor, c.requestID, flow.ReviewReworkRequest{Repo: req.Repo, Number: req.Number, SliceID: req.SliceID, HeadSHA: req.HeadSHA, Trigger: req.Trigger, By: req.By, Comments: req.Comments, Overflow: req.Overflow, OverflowOmitted: req.OverflowOmitted, RunnerNotes: req.RunnerNotes, ReviewHoldGen: req.ReviewHoldGen, CommandID: req.CommandID})
 		case "review-commands-tracked":
 			if req.Held {
 				return eng.HoldReviewCommands(ctx, c.actor, c.requestID, req.SliceID, req.Repo, req.Number)
@@ -974,6 +978,7 @@ func (s *server) buildBoard(query boardQueryKey) (*boardEntry, error) {
 			if (!view.Archived || archived) && (ws == "" || view.Name == ws) && (group == "" || slices.Contains(view.Groups, group)) {
 				view.Members = st.WorkstreamMembers(s.eng.Config(), view.Name)
 				view.Collaborators = st.ActiveCollaborators(s.eng.Config(), view.Name)
+				view.AccessRequesters, view.AccessPending = st.AccessSummary(view.Name)
 				b.Workstreams = append(b.Workstreams, view)
 				keptWorkstreams[view.Name] = true
 			}

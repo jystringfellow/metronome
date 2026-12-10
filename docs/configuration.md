@@ -41,7 +41,7 @@ signal drain. See [operations](operations.md) for shutdown budgets and rollout p
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "hold_ask_after": "30m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
-        "land_older_first": false, "hold_timeout": "4h"},
+        "land_older_first": false, "hold_timeout": "4h", "land_before_dependents": false},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -98,7 +98,19 @@ Use the actual full 40-hex commit and canonical SHA-256 tree digest; the example
 that relative subtree, including the subtree itself, at path-component boundaries. An omitted prefix
 allows the repository root. Paths must be safe relative Git tree paths: no leading slash, parent or
 dot components, backslashes or ambiguous names; empty or `.` selects the root. Names must be unique.
-`kind` defaults to `skill`; `scripts` defaults to `none` and also accepts `sandboxed`.
+`kind` defaults to `skill` and also accepts `plugin`; any other value is refused. `scripts` defaults to
+`none` and also accepts `sandboxed`.
+
+A `kind: plugin` entry is pinned, verified, delivered, retained and shown in provenance exactly like a
+skill, and a dispatcher binds it with the same `skill: NAME`. `config check` stays offline and only
+checks the kind. At startup, hydration (for freshly fetched and already stored trees alike) also
+requires `.claude-plugin/plugin.json` to exist and parse as a JSON object, and refuses the entry,
+naming `skills.<index>`, if it does not. Every path the manifest declares in `skills`, `commands`,
+`agents`, `outputStyles`, `hooks`, `mcpServers` or `lspServers`, and every `${CLAUDE_PLUGIN_ROOT}/…`
+path inside inline hook or tool server definitions, must be relative and stay inside the pinned tree,
+including through symlinks. A plugin that declares hooks or tool servers (or ships `hooks/hooks.json`,
+`.mcp.json` or `.lsp.json`) is refused at `skills.<index>.scripts` unless registered
+`"scripts": "sandboxed"`, which binds only to a dispatcher with `sandboxed: true`.
 
 A source's optional `url` defaults to `https://github.com/<owner>/<repo>.git`. HTTPS and credential-free
 HTTP or local `file:///absolute/path` sources are supported. URLs cannot contain credentials, query
@@ -107,8 +119,8 @@ unset. Startup captures these values through the secret handoff, strips their va
 environments and redacts diagnostics, including quoted or escaped credential values in early
 configuration decode errors. `--secret-file` treats them as private credentials;
 `--secret-files-only` refuses direct values. They cannot double as `--db-env`.
-`METRONOME_SKILL_DIR`, `METRONOME_SKILL_REF`, `METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY`
-are reserved runtime names and cannot be database or source credential names.
+`METRONOME_SKILL_DIR`, `METRONOME_SKILL_KIND`, `METRONOME_SKILL_REF`, `METRONOME_SKILL_ARCHIVE` and
+`METRONOME_SKILL_QUERY` are reserved runtime names and cannot be database or source credential names.
 
 `skill_max_bytes` defaults to 25 MiB (26,214,400 compressed bytes); it must be positive. Expanded
 payload is capped at four times that limit, with at most 10,000 entries. `skill_retention` defaults
@@ -124,7 +136,54 @@ verified exact `(source URL, path, commit, digest)` tuple whose stored blob stil
 with a matching digest alone is insufficient. Both fresh and cached trees are refused at
 `skills.0.scripts` (using the entry's zero-based index) if script-bearing content is declared `none`.
 Hydration failure stops startup before traffic or loops start; Git availability is therefore a
-startup dependency for new pins. Standby readiness retains its documented standby/takeover semantics.
+startup dependency for new pins unless they were pre-staged with `skill add` (below). Standby readiness
+retains its documented standby/takeover semantics.
+
+### Manage pins with the CLI
+
+Registry entries are reviewed configuration, so the `skill` commands edit the instance file (or print a
+patch) rather than changing the running registry. They talk to a running server, which does all Git
+access with its own allowlist and source credentials; the CLI never needs a source credential.
+`add`, `update` and `verify` require an instance operator when authentication is enabled; run tokens
+are always refused. `list` is a read.
+
+- `metronome skill add NAME OWNER/REPO//PATH@REF --config FILE [--scripts none|sandboxed] [--print]`
+  has the server resolve `REF` (branch, tag, `HEAD` or full SHA) to its full 40-character commit, fetch
+  and verify the tree, and store its archive and verified `(source URL, path, commit, digest)` tuple.
+  It prints the file list with script-bearing files marked `[script]`, the digest, the archive size
+  and any authoring-guidance warnings (these never refuse), then writes the pinned entry into the
+  `skills` list of `FILE`, leaving the rest of the file's bytes unchanged. `--print` prints the patch
+  instead. A script-bearing tree is refused unless `--scripts sandboxed` is given, and nothing is
+  written. `OWNER/REPO` must already be in the running server's `skill_sources` and in `FILE`.
+- `metronome skill update NAME [@REF] --config FILE [--scripts none|sandboxed] [--print]` prints the
+  server's `git diff --stat --patch` between the pinned commit and `REF` (default `HEAD`), restricted
+  to the entry's path, before re-pinning and rewriting the entry. Diffs over 1 MiB are cut and marked.
+- `metronome skill verify [--json]` asks the server to re-verify every stored blob and to check that
+  every referenced pin has a present, valid blob: active registry entries, stored dispatcher bindings
+  (active and pending), open runs and runs closed within `skill_retention`. It prints each tampered
+  and missing digest with what references it and exits `1` if there are any.
+- `metronome skill list [--json]` prints the server's active registry: name, `repo@short-sha`
+  (prefixed with the source host when it is not github.com), path, digest and scripts policy.
+
+`skill add` stores the archive before the reviewed file is deployed, and retention keeps every blob
+younger than `skill_retention`. Deploying the reviewed file within that window therefore hydrates
+the new pin from the database without contacting Git; see [operations](operations.md#skill-hydration-and-retention).
+
+### Skill resolver hook
+
+```json
+{"skill_resolver": {"command": ["./resolve-skill.sh"]}}
+```
+
+`skill_resolver` optionally maps a catalog name to a repository reference. When the second argument
+of `skill add` is not shaped like `OWNER/REPO//PATH@REF`, the CLI runs the command with the catalog
+name in `METRONOME_SKILL_QUERY`, no standard input and a 30-second timeout. It must print exactly one
+`OWNER/REPO//PATH@REF` line (at most 4 KiB). The output is checked like any other input: a source
+that is not in `skill_sources`, or a path outside its `path_prefix`, is refused before the server is
+called, and the server checks its own allowlist again. The hook runs on the operator's machine
+without Metronome, GitHub or source credentials. Only `skill add` runs it: claims, startup hydration,
+dispatchers and runners never invoke it, and always use the stored pinned tree. `command` must be a
+nonempty argument list whose first element is not blank; `config check` validates it offline.
 
 File dispatchers and stored dispatchers accept `skill` (a registry name) and `sandboxed` (default
 `false`). A skill declared `scripts: sandboxed` requires `sandboxed: true`, regardless of whether its
@@ -311,6 +370,12 @@ for chart checks and image upgrades.
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
   replacing the inherited parameter namespace; never substitute them into argv. Treat values as data
   in your command and don't put secrets in them: they are persisted with the stored definition.
+  Optional `cancel` (dispatch only) is an argv that cancels one remote task. It is rejected for intake
+  commands and when it is empty or its executable is empty. Loop health and loop logs redact its
+  arguments like `command`. When a remote stored dispatcher using this command stages a pending update,
+  `serve` runs `cancel` once for each held run whose task reference is known, with the definition being
+  replaced: see [cancelling held tasks](runners.md#cancel-held-tasks-during-a-pending-update) for the
+  execution and environment contract. Without `cancel`, pending updates only drain.
 - `connectors`: optional operator-bound profiles for built-in source adapters (see below). Their names
   share the `commands` namespace. They cannot be used as dispatchers.
 - `branding`: optional board `name`, `logo`, `logo_dark`, `favicon`, `theme` and `show_metronome_mark`
@@ -339,6 +404,11 @@ for chart checks and image upgrades.
   Cached login refresh uses either configured CLI client regardless of the fresh-login flow.
   Invalid server hint settings permit device-page launch on fallback; unsafe authorization URLs do not.
   See [CLI sign-in](authentication.md) for fallback triggers, launch boundaries and client setup.
+  `board_sign_in` accepts exactly `anyone` (default) or `roles`; any nonempty value requires
+  `board_origin`. Unknown, padded or differently cased values fail validation. Open admission widens board
+  reads to verified people in `actor_domain`; `roles` admits only operators/current active-workstream owners.
+  Combine `roles` with `workstream_creation: operators` for restricted admission and creation. This
+  instance-file policy differs from `/v1/auth/config`’s `board_sign_in: device|redirect` flow selector.
   `board_origin` enables board sign-in and
   requires `client_id` unless `board_client_id` is set. It must be the exact external HTTPS origin (HTTP only on loopback), with a
   lowercase host and no path, even `/`, query, fragment or user info. Omit default ports (HTTPS 443,
@@ -460,6 +530,10 @@ for chart checks and image upgrades.
   days). `trust` accepts `auto`, `all`, `write`, `approvers` or an array of logins. `auto` counts people on
   private/internal repositories and writers on public repositories. `trusted_bots` is an array of logins,
   empty by default; bots can quote someone else's text, so they require explicit trust on any repository.
+  The same trust rule decides which review threads and `/metronome fix` commands count and what gates merge: trusted
+  feedback counts whenever it was posted, a fix command counts once by its comment ID, and an approved slice with
+  unresolved trusted threads or an unhandled fix command is triaged instead of merged
+  (see [review comments](runners.md#what-counts-as-trusted-feedback-and-when-it-is-picked-up)).
   `required_ai_reviewers` lists GitHub logins expected to review the current head. Like `trusted_bots`, it
   trims whitespace, lowercases logins, and strips `[bot]`. It grants no rework trust: add a login to
   `trusted_bots` for that. Reviews from either list do not approve a slice unless the identity also qualifies as a
@@ -540,6 +614,16 @@ for chart checks and image upgrades.
   Both keys inherit independently from `workstream_defaults.merge` or the built-ins. Set either key to pin
   it (including explicit `false`), or use `workstream set NAME --inherit merge.land_older_first,merge.hold_timeout`
   to clear both pins.
+  `land_before_dependents` is a boolean (default `false`). Normally no slice gets a merge ask or an
+  auto-merge hold until every slice of its item is approved, merged or dropped, so a slice whose sibling
+  has `after` on it waits forever: the sibling cannot start until the slice merges. When enabled, an
+  unapproved sibling whose unmerged `waits_on` chain leads back to the slice no longer counts against the
+  slice's readiness or auto-merge eligibility, so each slice gets its ask or hold in dependency order.
+  Other unapproved siblings still block. Items that need a Release slot keep waiting for every slice.
+  Whatever the setting, closing a merge ask for this reason records `waiting on a sibling that depends on
+  this slice`, and the board names the waiting siblings on the approved slice. It inherits like the other
+  keys; clear a pin with `--inherit merge.land_before_dependents`. The key is omitted from settings JSON
+  and recorded policy while it is `false`.
   `auto_tiers` is a sorted unique list of integer tiers 0..3, default `[]`; tier 3 requires explicit opt-in too.
   `approvers` is a list of GitHub logins, default `[]`, trimmed, lowercased, stripped of terminal `[bot]`,
   sorted and deduplicated. Validation is offline syntax-only using the same login syntax as review
@@ -584,7 +668,9 @@ for chart checks and image upgrades.
   GitHub approval verification for every unmerged sibling pass. Adopted, unverified and multi-repository
   items stay manual. Required AI reviews must pass for human-approved holds as well as delegate holds.
   Only unmerged PRs count for the single-repository gate; already merged PRs in
-  another repository do not block a hold. Holds release Execute/Review slots; they have no ask timeout
+  another repository do not block a hold. With `land_before_dependents` on, siblings that wait on the
+  slice are not checked for a hold or attempt either; an unmerged PR in another repository still forces
+  a manual merge. Holds release Execute/Review slots; they have no ask timeout
   and cannot be answered. Cancellation or expiry restores the slice's pre-hold Review reservation,
   never Execute. Releasing items and siblings without a pre-hold reservation do not reclaim Review.
   Usage can exceed the Review limit when another claim used the freed capacity; further allocations wait for capacity without revoking existing holders.
@@ -928,6 +1014,9 @@ metronome source add example board --command boards --param project=acme --param
 
 - The value must exactly match (case-sensitively) an entry of the profile's `slice_types`; otherwise the
   source is rejected.
+- Metronome appends `--slice-type=<type>` to the `ado items` intake command, which then reads each item's
+  open children of that type as its pre-planned slices (see
+  [child work items](intake.md#child-work-items-as-pre-planned-slices)).
 - Metronome appends `--slice-type=<type>` and `--server-cutover` to the paired `ado publish` command and
   requests slice lifecycle batches. Mirroring starts at the source event that set the type
   (`slice_mirror_since`), so slices created before it keep routing to the parent.
@@ -979,6 +1068,9 @@ persistent publisher state file and a `publish --slice-lifecycle` feed. Choose e
 Creation must strictly follow cutover; older slices retain parent routing. `--max-children-per-item`
 defaults to 10, must be positive and counts across pages using `METRONOME_PUBLISH_ROUND`.
 `--board-url` (fallback `METRONOME_BOARD_URL`) optionally supplies a safe HTTP(S) board Hyperlink.
+`--create-retry-limit` (5), `--update-retry-limit` (10), `--retire-retry-limit` (5), `--lookup-retry-limit`
+(10) and `--create-min-age` (`24h`) set when failed child work gives up; see
+[slice children](intake.md#opt-in-slice-children). Stored sources do not pass them, so they use the defaults.
 State overrides use the existing per-type `--map`; explicit empty maps suppress child State writes,
 while absent `merged` falls back to `done`. PR links belong to the child; parent ownership effects stay
 on the parent. A stored source sets these flags itself through its `slice_type` parameter

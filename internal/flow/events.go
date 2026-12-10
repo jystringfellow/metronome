@@ -187,18 +187,19 @@ type itemSourceAdopted struct {
 }
 
 type itemUpdated struct {
-	Criteria    []string  `json:"criteria,omitempty"`
-	After       []string  `json:"after,omitempty"`
-	PRs         []string  `json:"prs,omitempty"`
-	PRsComplete bool      `json:"prs_complete,omitempty"`
-	ItemID      string    `json:"item_id"`
-	Rank        int       `json:"rank,omitempty"`
-	Title       string    `json:"title"`
-	Intent      string    `json:"intent"`
-	Details     string    `json:"details,omitempty"`
-	Labels      []string  `json:"labels,omitempty"`
-	Started     string    `json:"started,omitempty"`
-	Takeover    *Takeover `json:"takeover,omitempty"`
+	Criteria       []string     `json:"criteria,omitempty"`
+	After          []string     `json:"after,omitempty"`
+	PRs            []string     `json:"prs,omitempty"`
+	PRsComplete    bool         `json:"prs_complete,omitempty"`
+	ItemID         string       `json:"item_id"`
+	Rank           int          `json:"rank,omitempty"`
+	Title          string       `json:"title"`
+	Intent         string       `json:"intent"`
+	Details        string       `json:"details,omitempty"`
+	Labels         []string     `json:"labels,omitempty"`
+	Started        string       `json:"started,omitempty"`
+	Takeover       *Takeover    `json:"takeover,omitempty"`
+	ImportedSlices *[]SliceSpec `json:"imported_slices,omitempty"`
 }
 
 type itemShelved struct {
@@ -212,6 +213,7 @@ const (
 	proposalHand     = "hand"
 	proposalBacklog  = "backlog"
 	proposalClaimant = "claimant"
+	proposalImported = "imported"
 )
 
 type planProposed struct {
@@ -321,6 +323,7 @@ type prOpened struct {
 	Number       int       `json:"number"`
 	HeadSHA      string    `json:"head_sha"`
 	CommandsFrom time.Time `json:"commands_from,omitzero"`
+	AnyTime      bool      `json:"feedback_any_time,omitempty"`
 }
 
 type checksCompleted struct {
@@ -437,7 +440,9 @@ func (s *State) apply(e Event) error {
 		return s.applySlackDigestSent(e)
 	case EvPersonSettingSet:
 		return s.applyPersonSetting(e)
-	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherTuned, EvDispatcherUpdatePending, EvDispatcherRemoved,
+	case EvAccessRequested, EvAccessApproved, EvAccessDeclined, EvAccessWithdrawn:
+		return s.applyAccess(e)
+	case EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherTuned, EvDispatcherUpdatePending, EvDispatcherCancelRecorded, EvDispatcherRemoved,
 		EvDispatcherPaused, EvDispatcherResumed:
 		return s.applyManagement(e)
 	case EvWorkstreamRunAsSet:
@@ -491,7 +496,7 @@ func (s *State) apply(e Event) error {
 		it.PlanConfirmedTier = false
 		it.PlanApprovedBy = ""
 		it.planGen++
-		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
+		s.Slices[p.SliceID] = &Slice{ID: p.SliceID, ItemID: it.ID, Workstream: it.Workstream, Seq: 1, Title: p.SliceTitle, Repo: p.Repo, Criteria: p.Criteria, Approvers: p.Approvers, Status: SlicePROpen, HoldsReview: true, Branch: p.Branch, Version: 1, PR: &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: e.At, HeadSeenAt: e.At, FeedbackAnyTime: p.AnyTime}, Adopted: &AdoptedPR{Repo: p.Repo, Number: p.Number, Branch: p.Branch, Author: p.Author}}
 		s.Slices[p.SliceID].planGen, s.Slices[p.SliceID].createdSeq = it.planGen, e.Seq
 		it.Slices = append(it.Slices, p.SliceID)
 		s.Slices[p.SliceID].PushRepo = p.HeadRepo
@@ -761,6 +766,9 @@ func (s *State) apply(e Event) error {
 		it.PRsComplete = p.PRsComplete
 		it.After = slices.Clone(p.After)
 		it.Started = p.Started
+		if p.ImportedSlices != nil {
+			it.PlannedSlices = slices.Clone(*p.ImportedSlices)
+		}
 		if e.Type == EvItemRestored || it.Takeover == nil {
 			it.Takeover = p.Takeover
 			it.takeoverSeq = 0
@@ -825,6 +833,9 @@ func (s *State) apply(e Event) error {
 		it.ProposalSkill = p.Skill
 		it.Proposal, it.Approver = p.Slices, p.Approver
 		it.ProposalDecisions = p.Decisions
+		if p.Source == proposalImported {
+			it.importOffered = slices.Clone(p.Slices)
+		}
 		it.ProposalRevision = e.Seq
 		it.ApprovedRevision = 0
 		it.ApprovalOverrides = nil
@@ -891,7 +902,8 @@ func (s *State) apply(e Event) error {
 			}
 			s.Slices[id] = &Slice{
 				planGen: it.planGen, createdSeq: e.Seq,
-				Notes:      spec.Notes,
+				Notes:     spec.Notes,
+				SourceRef: spec.SourceRef, SourcePRs: slices.Clone(spec.PRs),
 				Workstream: it.Workstream,
 				ID:         id, ItemID: it.ID, Seq: i + 1, Title: spec.Title, Repo: spec.Repo,
 				Criteria: spec.Criteria, Approvers: spec.Approvers, Status: SliceQueued,
@@ -1466,7 +1478,7 @@ func (s *State) apply(e Event) error {
 			}
 		}
 		newCriteriaPR := sl.PR == nil || sl.PR.Repo != p.Repo || sl.PR.Number != p.Number
-		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head, CommandsFrom: p.CommandsFrom, TriageSince: triageSince, ApprovalWithdrawnAt: withdrawnAt}
+		sl.PR = &PR{Repo: p.Repo, Number: p.Number, HeadSHA: p.HeadSHA, FirstSeenAt: first, HeadSeenAt: head, CommandsFrom: p.CommandsFrom, FeedbackAnyTime: p.AnyTime, TriageSince: triageSince, ApprovalWithdrawnAt: withdrawnAt}
 		if newCriteriaPR {
 			sl.PendingCriteriaSync = nil
 			sl.CriteriaPRBodySyncedRev = 0
@@ -1788,6 +1800,9 @@ func (s *State) apply(e Event) error {
 		sl.FailedHead, sl.ChangesRequestedBy = "", ""
 		sl.ReworkAt = e.At
 		sl.ReviewComments, sl.ReviewTrigger, sl.ReworkBy = p.Comments, p.Trigger, p.By
+		if p.CommandID != "" && !slices.Contains(sl.CarriedCommands, p.CommandID) {
+			sl.CarriedCommands = append(sl.CarriedCommands, p.CommandID)
+		}
 		sl.RunnerNotes = slices.Clone(p.RunnerNotes)
 		sl.setReviewOverflow(p.Overflow, p.OverflowOmitted)
 		sl.Version++

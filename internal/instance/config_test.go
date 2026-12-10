@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -2107,5 +2108,23 @@ func TestGitHubConnectorRepoCaseAuthorization(t *testing.T) {
 				t.Fatal("input params mutated")
 			}
 		})
+	}
+}
+
+func TestBoardSignInPolicy(t *testing.T) {
+	for _, value := range []string{"", "anyone", "roles", "unknown", " anyone", "roles ", "Anyone", " "} {
+		for _, origin := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%q/origin=%t", value, origin), func(t *testing.T) {
+				cfg, err := loadBoardAuth(t, origin, `,"board_sign_in":`+strconv.Quote(value))
+				valid := value == "" || origin && (value == "anyone" || value == "roles")
+				if valid {
+					if err != nil || cfg.Auth.BoardSignIn != value {
+						t.Fatalf("policy: %+v %v", cfg.Auth, err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "board_sign_in") {
+					t.Fatalf("accepted invalid policy: %v", err)
+				}
+			})
+		}
 	}
 }

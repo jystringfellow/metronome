@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -424,8 +425,19 @@ func (a *app) signIn(ctx context.Context, args []string, logout bool) error {
 	if err := writeToken(path, token); err != nil {
 		return err
 	}
+	if a.serverExplicit || serverFlagSet(fs) {
+		if err := writeDefaultServer(a.configDir, *server); err != nil {
+			return fmt.Errorf("signed in, but could not save %s as the default server: %w", *server, err)
+		}
+	}
 	fmt.Fprintf(a.out, "signed in to %s as %s\n", *server, a.redact(who.Actor))
 	return nil
+}
+
+func serverFlagSet(fs *flag.FlagSet) bool {
+	var set bool
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == "server" })
+	return set
 }
 
 func (a *app) resolveRunnerActor(ctx context.Context) error {

@@ -1107,7 +1107,7 @@ func TestAnonymousBoardAndLocalCalls(t *testing.T) {
 	req.Header.Set(api.HeaderActor, "pat")
 	rec := httptest.NewRecorder()
 	api.Handler(eng).ServeHTTP(rec, req)
-	if rec.Code != 200 || rec.Body.String() != "{\"actor\":\"pat\",\"issuer\":\"\",\"subject\":\"\",\"authenticated\":false}\n" {
+	if rec.Code != 200 || rec.Body.String() != "{\"actor\":\"pat\",\"issuer\":\"\",\"subject\":\"\",\"operator\":false,\"can_create_workstream\":false,\"authenticated\":false}\n" {
 		t.Fatalf("auth off: %d %s", rec.Code, rec.Body.String())
 	}
 }

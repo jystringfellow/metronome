@@ -28,7 +28,8 @@ returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, o
 - `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
   `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
-  `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`
+  `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
+  `merge.land_before_dependents`
 - `release.claim_tiers` and `plan_gate.approval` (including the human approval tier)
 - `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
 
@@ -515,7 +516,8 @@ skips the manual merge click after the hold and fresh live gates. Green checks, 
 remain required. Runner credentials must not approve PRs; GitHub already prevents PR author self-approval.
 
 Dependent slices cannot auto-merge early: prerequisites, all sibling approvals and land-older-first
-holds/rechecks must permit readiness. During an active attempt veto, same-head rework and dropping any
+holds/rechecks must permit readiness. With `merge.land_before_dependents` on, a sibling that cannot start
+until this slice merges does not count against this slice's readiness or auto-merge eligibility. During an active attempt veto, same-head rework and dropping any
 slice of the item return 409. Drop conflicts identify the blocking slice and attempt.
 A new PR head rejects old result callbacks. An unknown result or a crash between attempt and PUT
 requires inspecting GitHub and manual recovery; observing a merge preserves the attempt's provenance.
@@ -538,6 +540,13 @@ Workstreams choose these readiness policies with `workstream set`:
 - `--land-older-first on|off` (default `off`): prioritize `conflicts_with_base` rework and hold newer overlapping PRs within the same workstream and repository.
 - `--hold-timeout DURATION` (default `4h0m0s`): a positive whole-second Go duration up to seven days.
   Changing the blocking PR does not extend the timeout.
+- `--land-before-dependents on|off` (default `off`): an approved, green slice gets its merge ask, or its
+  auto-merge hold on an opted-in tier, while the only unapproved siblings are ones whose `after` chain leads
+  back to it. Each slice of an `after` chain then merges in dependency order. Siblings with no such
+  dependency still block, and items that need a Release slot still wait for every slice. With the setting
+  off, the board names the waiting siblings on the approved slice; merging it on GitHub frees them.
+  Like the other merge flags it cannot be combined with non-merge settings, and
+  `--inherit merge.land_before_dependents` clears the pin.
 
 For example, `metronome workstream set NAME --land-older-first on --hold-timeout 90m` uses the same settings as
 `POST /v1/workstreams/{name}/merge` with `{"land_older_first":true,"hold_timeout":"90m"}`. Both settings
@@ -777,13 +786,35 @@ if none are named), or a comma-separated list of logins. Bots never count unless
 `--trusted-bots`, even in private repositories: a bot may quote text it did not write. An allowlisted bot
 counts regardless of the other trust setting. The poller's own replies never count.
 
-Quiet-period rework only counts comments after the last recorded head or rework, whichever is later.
-When the poller records a PR for a submitted slice, the fix command cutoff is the later of submit and
-last rework, but never later than the usual head-or-rework cutoff. Commands must be newer than the cutoff.
-This earlier window applies only to commands, not plain comments or the quiet period. Request changes
-behaviour is unchanged. Old PR records keep their original cutoff when replayed. Trusted, unhandled commands
-at or before the cutoff but after the last rework are noted once per poller process if not acted on through
-Request changes. A note does not create an event, and a restart can report the command again.
+### What counts as trusted feedback, and when it is picked up
+
+Thread state and command IDs decide what counts, not when a comment was posted. While a slice's PR is open:
+
+- Every unresolved, resolvable review thread started by a trusted author counts, whenever it was posted:
+  before the claim, before submit, or before the PR was first seen. A thread stops counting when it is
+  resolved (by the runner's reply-and-resolve or by a person) or when a later reply from the viewer or PR
+  author answers it. Thread feedback follows the quiet period (or an owner ask when `quiet_period` is `0`).
+- A `/metronome fix` command counts once, whenever it was posted. It is deduplicated by its comment or
+  review ID: if the ID is in the slice's recorded review commands, or a rework already carried it, it does
+  not trigger again. Otherwise the next rework carries it. A command is never dropped for being older than
+  the submit, the last head or the last rework.
+- Plain conversation comments and review bodies without the fix command never trigger rework on their own
+  (they still count toward the quiet period only when new since the last head or rework). Untrusted authors are
+  ignored everywhere. Comments written by the claiming run follow the same self-comment window as the rest of review
+  triage.
+
+"Trusted" is one rule, `review.trust` for people and `review.trusted_bots` for bots, applied identically to
+threads, fix commands and the merge gate below, so they cannot disagree.
+
+**Fallback for older logs.** The time cutoff (later of submit, head recording and last rework) now applies
+only to PR records written before this behaviour existed. Those records do not carry the
+`feedback_any_time` marker, so replay gives exactly the state they had before. Records written since carry
+it and use thread state and command IDs instead.
+
+**Merge gate.** A slice with an unresolved trusted thread or an unhandled trusted fix command is not merged,
+and auto-merge does not start for it, even when approved. It goes to triage: after the quiet period the
+rework is requested, or, when `quiet_period` is `0`, the item owner gets an ask. A slice is never held with no
+loop acting on it.
 
 The poller waits to record `ready-for-review` until activity is complete for the recorded PR head, the viewer
 is known, and pending replies on that PR are posted. An unresolved thread opened by a trusted commenter other
@@ -1476,6 +1507,16 @@ runtime-added RuntimeMembers grant no permissions or driver eligibility. Explici
 `workstream_creation: operators` restricts runtime creation; the default `anyone` preserves it.
 The collaborator MCP tools pin active state and re-read before posting; the read and POST are not atomic.
 
+A person without a role asks for collaborator access with
+`metronome workstream access request WS [MESSAGE]` (or the board, or `POST /v1/workstreams/{name}/access/request`).
+Owners and operators list requests with `workstream access list WS` and decide with
+`workstream access approve WS ID` (adds the collaborator) or `workstream access decline WS ID [REASON]`;
+the requester can `workstream access withdraw WS ID`. A requester never decides their own request,
+collaborators cannot decide, and run tokens can neither file nor decide, so a runner that needs a role must
+ask a person to request it. Limits: one pending request per workstream, 3 per person, 20 per workstream,
+and 24 hours after a decline before asking again. See
+[Collaborator access requests](authentication.md#collaborator-access-requests).
+
 ### Clear your inbox over MCP
 
 For a separate local session as yourself, sign in to the tracker and enable `--write` in the MCP client:
@@ -1700,12 +1741,57 @@ removes it. Skill collection retains both active and pending pins. Unknown skill
 sandbox policy are rejected before the update is recorded.
 
 `dispatcher set --json` returns `flow.Result` with `dispatcher.outcome` (`unchanged`, `applied_in_place`,
-`applied` or `pending`), `affected_runs` and `pending_runs`; text output names the same outcome and runs.
+`applied`, `pending` or `cancelled`), `affected_runs`, `cancelled_runs` and `pending_runs`; text output names
+the same outcome and runs.
 For in-place tuning, `affected_runs` names the sorted open runs attributed to that dispatcher at the update,
 which remain held; `pending_runs` is empty because tuning needs no drain. Replaying the same request ID
 returns the original lists even if runs have since started or finished.
 `dispatcher status --json` exposes `pending_update`; `dispatcher list --json` includes `pending`.
-Pending means tracker runs are draining, not that the platform tasks have been cancelled.
+Pending means tracker runs are draining. Platform tasks are cancelled only through a registered
+`cancel` command, described next.
+
+### Cancel held tasks during a pending update
+
+A registered dispatch command may declare `cancel`, an argv that stops one remote task (see
+[configuration](configuration.md)). When `dispatcher set` stages `workstream_dispatcher_update_pending`
+on a remote stored dispatcher whose current command declares `cancel`, the service cancels every held run
+whose task reference it knows: the recorded reference of a resumable run, or the in-memory reference of a
+non-resumable run.
+
+Each cancellation runs under the service's loop context, in parallel with the others:
+
+- `cancel[0]` is executed directly with the remaining arguments, without a shell, with stdin from the null
+  device, in its own process group, and with stdout discarded. Stderr goes to the service log, redacted.
+- It has one minute. On timeout the process group receives SIGTERM, and the process is killed five seconds
+  later.
+- Its environment is the sanitized runner environment without Metronome credentials, plus the replaced
+  definition's `METRONOME_PARAM_*` values and `METRONOME_TASK` naming the task. `METRONOME_RUN_TOKEN` is
+  never set.
+- Exit 0 confirms the task is cancelled. Any other exit, a start failure or the timeout is a failed cancel.
+
+Cancellation runs at most once per held run for each staged update (workstream, name and the staging
+event's sequence), so a retry with the same `--request-id` waits for the same cancellations rather than
+starting new ones. Staging a later update retries a failed cancel; an in-flight or confirmed one is never
+repeated.
+
+The request commits the pending update first, then waits at most 10 seconds in total, well inside the
+CLI's 30-second client timeout. If every held run is cancelled cleanly within that wait, each confirmed run
+is closed as released with `remote_terminated: true` and a note naming the cancelled task, the pending
+definition is promoted with `workstream_dispatcher_set`, and the outcome is `cancelled`, naming
+`affected_runs` and `cancelled_runs`. Otherwise the outcome is `pending`, naming `affected_runs`,
+`cancelled_runs` and `pending_runs`. That happens when the command has no `cancel`, the service hosts no
+canceller, a task reference is not yet known, a cancel fails, or the wait ends first. A retry after the
+update was promoted for any other reason reports `applied`.
+
+Cancellations that are still running continue in the background after the response. Each final result is
+recorded with `workstream_dispatcher_cancel_recorded` and appears under `pending_update.cancellations`
+in `dispatcher status --json` and `pending.cancellations` in `dispatcher list --json`, as `run_id`,
+`task`, `state` (`cancelled` or `failed`) and a redacted `detail`. Confirmed runs close with the note above.
+A run whose cancel fails stays open and keeps polling until its task finishes or reports a terminal
+status. Runs closed because their task was cancelled do not count toward `max_failures`, so a partial
+cancellation does not stop the dispatcher. When a run that was submitting reports its task reference
+while the update is pending, that task is cancelled too. After a restart with an update still pending,
+the service resumes cancellation for adopted resumable runs.
 
 A terminal platform status (`succeeded`, `failed` or `cancelled`) permits the matching hosted dispatcher
 to close with `remote_terminated: true`: release for failed/cancelled tasks, or submit/propose/release-report
@@ -1745,7 +1831,8 @@ dispatcher clears pending and preserves the immediate-release behavior for recor
 cancel platform tasks. Pause/resume is independent and cannot bypass pending fencing. Neither reversion,
 removal nor pause/resume clears an existing termination-verification hold.
 
-The new `workstream_dispatcher_tuned` and `workstream_dispatcher_update_pending` events are forward-only.
+The new `workstream_dispatcher_tuned`, `workstream_dispatcher_update_pending` and
+`workstream_dispatcher_cancel_recorded` events are forward-only.
 Back up and upgrade readers before the writer; rollback requires restoring a pre-upgrade backup before
 opening it with an older binary.
 
@@ -2086,7 +2173,7 @@ For each status call, exit zero and write one line:
 | Wrapper interrupted while polling | Terminate the status command, report and drop. | 128 + signal (143 for caller cancellation) |
 | Service shuts down while polling a recorded run | Stop the poller without a note or close; an already obtained terminal status takes precedence. | 0 if left open |
 | Service resumes a recorded run | Renew with a resume note and poll without submitting again. | As for the eventual status |
-| Stored remote dispatcher execution fields change | Keep attributed runs open and fence new claims until they close; then promote the pending definition. Unconfirmed nonterminal closures raise durable verify holds. | — |
+| Stored remote dispatcher execution fields change | Keep attributed runs open and fence new claims until they close; then promote the pending definition. Unconfirmed nonterminal closures raise durable verify holds. With a registered `cancel`, [cancel held tasks](#cancel-held-tasks-during-a-pending-update) and release them confirmed. | — |
 | Stored dispatcher is removed | Release recorded runs with a note; the remote task is not cancelled. | — |
 | Stored dispatcher scheduling or template changes | Scheduling edits tune in place and can restart stopped loops after drain. Template-only and unchanged sets keep runs and do not restart active or stopped loops. | — |
 
@@ -2581,7 +2668,8 @@ POSTs to `/v1/workstreams/NAME/archive` or `/unarchive`. MCP `list_work` accepts
 history read-only, subject to current sign-in eligibility. Old events and authorized run/release
 history stay readable by ID, even after the ref is imported as a new item elsewhere. The overview
 and rail remain filtered. Archival does not extend board-cookie permissions or guarantee session
-eligibility for an owner whose only stream is archived.
+eligibility under `auth.board_sign_in: roles` for an owner whose only stream is archived.
+Default `anyone` sessions retain verified read access after archival.
 
 These events are forward-only: unarchive does not make an older binary safe. Before archiving, remove
 instance declarations and stored loops and finish work/asks. Drain and stop the old publisher before
@@ -2668,13 +2756,14 @@ source hosts appear in the displayed reference, for example
 | `METRONOME_SKILL_DIR` | Absolute path to a fresh, validated, read-only skill folder for this run. Executable bits are preserved. |
 | `METRONOME_SKILL_REF` | Stable `repo@short-sha digest` provenance, prefixed with the source host when it differs from github.com. |
 | `METRONOME_SKILL_ARCHIVE` | Absolute path to the cached compressed archive, for remote submit commands to upload into their own sandbox. |
+| `METRONOME_SKILL_KIND` | `skill` or `plugin`: the registry kind of the bound entry. For a plugin, `METRONOME_SKILL_DIR` is the plugin root that holds `.claude-plugin/plugin.json`. |
 
 Unbound runs receive none of these variables. Inherited values and loop overrides cannot replace
 delivery values. Runner-owned temporary roots are resolved before extraction, including platform
 temp-directory symlinks; archive and destination path validation stays strict. The folder lasts until
 the command and its polling finish, then cleanup restores write permissions and removes it. Remote adapters must copy/upload the folder or archive before
 returning their task reference; local paths do not exist on a remote worker. After restart a resumed
-remote task receives only `METRONOME_SKILL_REF`: there is no new submit, token, download or extraction.
+remote task receives only `METRONOME_SKILL_REF` and `METRONOME_SKILL_KIND`: there is no new submit, token, download or extraction.
 
 The runner needs no Git access or source credentials. It downloads
 `GET /v1/runs/{id}/skill` with its own run token through a capped streaming reader. With sign-in

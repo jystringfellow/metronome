@@ -299,6 +299,7 @@ func renameFieldClassification() map[string]string {
 	classes := map[string]string{}
 	for class, fields := range map[string]string{
 		"traverse": `
+			State.accessRequests{value}{struct}
 			Slice.TriageAsk{struct} Slice.withdrawnApproval{struct}
  AutoMergeAttempt.AutoMergeStart{struct} AutoMergeAttempt.Record{struct}
  AutoMergeRecord.Approvals[]{struct} AutoMergeRecord.Policy{struct} Slice.LastAutoMergeAttempt{struct}
@@ -311,7 +312,7 @@ func renameFieldClassification() map[string]string {
 			Item.Amend{struct} Item.ApprovalOverrides[]{struct} Item.Assignment{struct}
 			Item.AutoApproval{struct} Item.CriteriaMetadata{struct} Item.Decisions[]{struct}
 			Item.Dependencies[]{struct} Item.LastRelease{struct} Item.PRObserved[]{struct}
-			Item.PlannedSlices[]{struct} Item.ProposalDecisions[]{struct} Item.Proposal[]{struct}
+			Item.PlannedSlices[]{struct} Item.ProposalDecisions[]{struct} Item.Proposal[]{struct} Item.importOffered[]{struct}
 			Item.ReleaseWait{struct} Item.RetiredCriteria{value}{struct} Item.Takeover{struct}
 			Item.withdrawnDecisions[]{struct} PRRouted.Unroutable{struct} PendingCriteriaSync.CriteriaChange{struct}
 			PendingReplies.Comments[]{struct} PendingReplies.Replies[]{struct} PersonSettings.NotifySlack{struct}
@@ -339,7 +340,7 @@ func renameFieldClassification() map[string]string {
 			State.defaults{struct} State.lastEvent{struct} State.liveRules{key}{struct}
 			State.personSettings{value}{struct} State.prRegistry{value}{struct} State.rulePending{value}{struct}
 			State.rules{value}{struct} State.seen{value}{struct} State.slackAskOwners{value}[]{struct}
-			State.slackDigests{value}{struct} StoredDispatcher.Pending{struct} PendingDispatcherUpdate.Spec{struct} PendingDispatcherUpdate.SkillPin{struct} Flag.UnconfirmedRemote{struct} UnconfirmedRemoteHold.Dispatcher{struct} StoredDispatcher.DispatcherSpec{struct} StoredSource.SourceSpec{struct}
+			State.slackDigests{value}{struct} StoredDispatcher.Pending{struct} PendingDispatcherUpdate.Spec{struct} PendingDispatcherUpdate.SkillPin{struct} PendingDispatcherUpdate.Cancellations[]{struct} Flag.UnconfirmedRemote{struct} UnconfirmedRemoteHold.Dispatcher{struct} StoredDispatcher.DispatcherSpec{struct} StoredSource.SourceSpec{struct}
 			Workstream.Dispatchers{value}{struct} Workstream.OwnLimits{struct} Workstream.OwnMerge{struct}
 			Workstream.OwnPlanGate{struct} Workstream.OwnRelease{struct} Workstream.OwnReview{struct}
 			Workstream.Sources{value}{struct} Workstream.defaults{struct} Workstream.stored{struct}
@@ -365,10 +366,10 @@ func renameFieldClassification() map[string]string {
 		"ref": `
 			Item.After[] Item.Ref ItemDependency.Ref RulePair.Ref
 			Slice.AfterItems[] Slice.WaitsOnItems[] SliceSpec.AfterItems[] State.adoptedFrom{value}{key}
-			State.byRef{key}
+			State.byRef{key} Slice.SourceRef SliceSpec.SourceRef
 		`,
 		"lowercase-ref": `
-			Item.PRs[] PRObservation.Ref PRRouted.PR State.prRegistry{key}
+			Item.PRs[] PRObservation.Ref PRRouted.PR State.prRegistry{key} Slice.SourcePRs[] SliceSpec.PRs[]
 		`,
 		"target": `
 			Item.SourceTarget State.Publishers{key} StoredSource.PublishTarget StoredSource.Target
@@ -378,7 +379,7 @@ func renameFieldClassification() map[string]string {
 			SourceSpec.Params{value}
 		`,
 		"immutable-or-opaque": `
- Item.ProposalSkill{struct} PlanAmend.Skill{struct} Run.BundleHash State.SkillFailures{key} DispatcherSettings.Skill Run.SkillPin{struct} SkillPin.Commit SkillPin.Digest SkillPin.Name SkillPin.Path SkillPin.Repo SkillPin.Scripts SkillPin.SourceURL State.Skills{key} State.Skills{value}{struct} StoredDispatcher.SkillPin{struct}
+ Item.ProposalSkill{struct} PlanAmend.Skill{struct} Run.BundleHash State.SkillFailures{key} DispatcherSettings.Skill Run.SkillPin{struct} SkillPin.Commit SkillPin.Digest SkillPin.Kind SkillPin.Name SkillPin.Path SkillPin.Repo SkillPin.Scripts SkillPin.SourceURL State.Skills{key} State.Skills{value}{struct} StoredDispatcher.SkillPin{struct}
 			DispatchTokenFingerprint.SHA256 Run.DispatchTokenFingerprints[]{struct}
 			Event.Actor Event.Data{bytes} Event.ID Event.Type
 			EventAuth.Issuer EventAuth.Request EventAuth.RunToken EventAuth.Subject
@@ -387,6 +388,7 @@ func renameFieldClassification() map[string]string {
 			slackAskOwner.postedRef slackAskOwner.fallbackRef
 		`,
 		"authored": `
+			AccessRequest.Message AccessRequest.Reason
 			AutoMergeVeto.Reason SliceHistory.AutoMergeVetoReason
 			CriteriaChange.Criteria[] CriteriaChange.PreviousCriteria[] CriteriaChange.Reason CriteriaMetadata.CriteriaRevisedReason
 			DecisionAnswer.Answer DecisionAnswer.Assumed DecisionAnswer.Question DecisionChange.Answer
@@ -406,6 +408,8 @@ func renameFieldClassification() map[string]string {
 			slackAskOwner.postedTitle slackAskOwner.fallbackTitle
 		`,
 		"metadata": `
+			AccessRequest.Addressees[] AccessRequest.DecidedBy AccessRequest.ID AccessRequest.Requester
+			AccessRequest.Status AccessRequest.Workstream State.accessRequests{key}
 			Slice.KeptApprovalHead TriageAsk.CommentIDs[] TriageAsk.FlagID TriageAsk.HeadSHA TriageAsk.LatestCommentID
  AutoMergeAttempt.Outcome AutoMergeHold.AttemptID AutoMergeRecord.ApprovedBy AutoMergeRecord.ApprovedKind
  AutoMergeStart.AttemptID AutoMergeStart.HeadSHA AutoMergeStart.HoldID AutoMergeStart.Method AutoMergeStart.SliceID
@@ -417,7 +421,7 @@ func renameFieldClassification() map[string]string {
 			Assignment.Runner Assignment.Subject AutoApproval.NoticeID AutoApproval.RunID
 			BaselineSlice.ID CommandTracking.Seen[] CriteriaChange.Actor CriteriaChange.EventID
 			CriteriaChange.Origin CriteriaMetadata.CriteriaRevisedBy DecisionAnswer.AnsweredBy DispatcherRef.Name
-			PendingDispatcherUpdate.AffectedRuns[] UnconfirmedRemoteHold.RunID UnconfirmedRemoteHold.Task DispatcherRef.Origin DispatcherRef.Workstream DispatcherSettings.Idle DispatcherSettings.MaxIdle
+			PendingDispatcherUpdate.AffectedRuns[] DispatcherCancellation.RunID DispatcherCancellation.Task DispatcherCancellation.State DispatcherCancellation.Detail UnconfirmedRemoteHold.RunID UnconfirmedRemoteHold.Task DispatcherRef.Origin DispatcherRef.Workstream DispatcherSettings.Idle DispatcherSettings.MaxIdle
 			DispatcherSettings.PRBase DispatcherSettings.Poll DispatcherSettings.Runner DispatcherSettings.Stage
 			DroppedPRObservation.SliceID Flag.AnsweredBy Flag.Ask Flag.ID
 			Flag.Outcome Flag.Owner Flag.resolution Flag.itemID Handoff.By
@@ -473,7 +477,7 @@ func renameFieldClassification() map[string]string {
 			Slice.Branch Slice.ChangesRequestedBy Slice.CriteriaSyncComments[] Slice.DroppedBy
 			Slice.FailedHead Slice.ID Slice.ItemID Slice.LastMergeAskID
 			Slice.LastReplyAskID Slice.LastReviewAskID Slice.LastRunID Slice.MergeHoldBypassHead
-			Slice.PermissionReworkBases[] Slice.Resume Slice.ReviewAskHead Slice.ReviewHandled[]
+			Slice.PermissionReworkBases[] Slice.Resume Slice.ReviewAskHead Slice.ReviewHandled[] Slice.CarriedCommands[]
 			Slice.ReviewReplies[] Slice.ReviewRequestIDs[] Slice.ReviewTrigger Slice.ReworkBy
 			Slice.ReworkEvent Slice.ReworkReason Slice.RunID Slice.Status Slice.SubmittedHead
 			Slice.WaitsOn[] Slice.Workstream SliceHistory.Branch SliceHistory.ChangesRequestedBy

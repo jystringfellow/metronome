@@ -327,8 +327,8 @@ func (f *boardFixture) signIn(actor, subject string, expires time.Duration) *htt
 	response := f.finish(pending, map[string]any{"id_token": f.token(actor, subject, expires), "access_token": "not-selected", "refresh_token": "must-not-be-kept"})
 	response.check(f.t, 200, "-"+pendingCookie, sessionCookie)
 	id := boardDecode[api.Identity](f.t, response)
-	if strings.Contains(string(response.data), "instance_id") {
-		f.t.Fatalf("device poll exposed instance ID: %s", response.data)
+	if id.InstanceID == "" {
+		f.t.Fatal("device poll omitted instance ID")
 	}
 	if id.Actor != actor || id.Subject != subject || id.Issuer != f.issuer.URL || !id.Session || !id.Authenticated || !id.SessionExpires.Equal(f.now().Add(expires)) {
 		f.t.Fatalf("unexpected identity: %+v", id)
@@ -599,6 +599,8 @@ func TestBoardSessionRequestTable(t *testing.T) {
 	for _, front := range []string{"direct", "hosted"} {
 		t.Run(front, func(t *testing.T) {
 			f := newBoardFixture(t, front == "hosted")
+			f.options.BoardSignIn = "roles"
+			f.use(f.options, false)
 			ok := boardRequireResult(t)
 			ok(f.eng.AddOwner(t.Context(), "operator", "", "default", "pat"))
 			ok(f.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{{Ref: "EXAMPLE-1", Title: "Export", Owner: "pat"}}))
@@ -739,10 +741,12 @@ func TestBoardSessionRequestTable(t *testing.T) {
 			for _, path := range append(public, boardAssetPaths(t)...) {
 				run(row{name: "R5 HEAD " + path, request: update(read(path, stale), func(r *boardRequest) { r.method, r.marked = "HEAD", true }), status: 200})
 			}
-			allowed := map[string]bool{"POST /v1/slices/{id}/auto-merge/veto": true, "POST /v1/criteria/revise": true, "GET /v1/team-notify/unroutable": true, "GET /v1/whoami": true, "GET /v1/board": true, "GET /v1/events": true, "GET /v1/workstreams": true,
+			allowed := map[string]bool{"POST /v1/workstreams": true, "POST /v1/workstreams/{name}/collaborators/add": true, "POST /v1/workstreams/{name}/collaborators/remove": true, "POST /v1/slices/{id}/auto-merge/veto": true, "POST /v1/criteria/revise": true, "GET /v1/team-notify/unroutable": true, "GET /v1/whoami": true, "GET /v1/board": true, "GET /v1/events": true, "GET /v1/workstreams": true,
 				"GET /v1/proposals/{id}": true, "POST /v1/proposals/{id}/confirm": true, "POST /v1/proposals/{id}/decline": true,
 				"POST /v1/items/{id}/assign": true, "POST /v1/items/{id}/unassign": true, "POST /v1/items/{id}/plan/approve": true,
-				"POST /v1/items/{id}/plan/send-back": true, "POST /v1/flags/{id}/resolve": true}
+				"POST /v1/items/{id}/plan/send-back": true, "POST /v1/flags/{id}/resolve": true,
+				"GET /v1/workstreams/{name}/access": true, "POST /v1/workstreams/{name}/access/request": true, "POST /v1/workstreams/{name}/access/{id}/approve": true,
+				"POST /v1/workstreams/{name}/access/{id}/decline": true, "POST /v1/workstreams/{name}/access/{id}/withdraw": true}
 			wildcard := regexp.MustCompile(`\{[^}]+\}`)
 			for _, pattern := range api.RoutePatterns(f.eng, boardBrand()) {
 				method, path, _ := strings.Cut(pattern, " ")
@@ -757,7 +761,9 @@ func TestBoardSessionRequestTable(t *testing.T) {
 						message = "only available in-process"
 					}
 					run(row{name: "R7/R9 disallowed " + pattern, request: boardRequest{method: method, path: path, marked: true, origin: f.origin, cookies: []*http.Cookie{signed}}, status: 403, message: message})
-				case pattern == "GET /v1/proposals/{id}":
+				case method == "POST" && strings.HasPrefix(path, "/v1/workstreams"):
+					continue
+				case pattern == "GET /v1/proposals/{id}" || pattern == "GET /v1/workstreams/{name}/access":
 					run(row{name: "R9 allowed " + pattern, request: read(path, signed), status: 404})
 				case method == "GET":
 					run(row{name: "R9 allowed " + pattern, request: read(path, signed), status: 200})
@@ -848,6 +854,8 @@ func TestBoardSessionsWhileEngineStarts(t *testing.T) {
 
 func TestBoardDeviceFlow(t *testing.T) {
 	f := newBoardFixture(t, false)
+	f.options.BoardSignIn = "roles"
+	f.use(f.options, false)
 	seq := f.eng.LastSeq()
 	f.request(f.marked(sessionPoll)).check(t, 401)
 	f.request(f.marked(sessionPoll, &http.Cookie{Name: pendingCookie, Value: "unknown"})).check(t, 401, "-"+pendingCookie)
@@ -1363,6 +1371,8 @@ func TestBoardSessionReplacement(t *testing.T) {
 	for _, mode := range []string{"single", "duplicate cookies", "store full", "pending", "expired", "denied", "ineligible"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newBoardFixture(t, false)
+			f.options.BoardSignIn = "roles"
+			f.use(f.options, false)
 			old := f.signIn("operator", "operator-sub", time.Hour)
 			cookies := []*http.Cookie{old}
 			whoami := func(cookie *http.Cookie) boardResponse {

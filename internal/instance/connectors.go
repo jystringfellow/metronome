@@ -150,7 +150,7 @@ func ValidDBEnv(name string) bool {
 		}
 	}
 	switch name {
-	case "METRONOME_SKILL_DIR", "METRONOME_SKILL_REF", "METRONOME_SKILL_ARCHIVE", "METRONOME_SKILL_QUERY", "METRONOME_PUBLISH_ROUND", "METRONOME_PUBLISHER_ADOPTED_AWAY", "METRONOME_PUBLISHER_CONFIG", "METRONOME_BOARD_URL", "METRONOME_BOARD_SESSION_KEY", "METRONOME_BOARD_SESSION_KEY_FILE", "METRONOME_ACTOR", "METRONOME_BRANCH_FILE", "METRONOME_BRIEF", "METRONOME_CONTEXT",
+	case "METRONOME_SKILL_DIR", "METRONOME_SKILL_KIND", "METRONOME_SKILL_REF", "METRONOME_SKILL_ARCHIVE", "METRONOME_SKILL_QUERY", "METRONOME_PUBLISH_ROUND", "METRONOME_PUBLISHER_ADOPTED_AWAY", "METRONOME_PUBLISHER_CONFIG", "METRONOME_BOARD_URL", "METRONOME_BOARD_SESSION_KEY", "METRONOME_BOARD_SESSION_KEY_FILE", "METRONOME_ACTOR", "METRONOME_BRANCH_FILE", "METRONOME_BRIEF", "METRONOME_CONTEXT",
 		"METRONOME_CREDENTIALS", "METRONOME_GITHUB_API_URL", "METRONOME_GITHUB_TOKEN", "METRONOME_INTAKE_PROVIDER", "METRONOME_ITEMS",
 		"METRONOME_ITEM_ID", "METRONOME_NOTIFY_PHASE", "METRONOME_NOTICE_STATE", "METRONOME_PLAN_FILE", "METRONOME_PUBLISHER",
 		"METRONOME_PUBLISHER_REPO", "METRONOME_PUBLISHER_STATE", "METRONOME_RELEASE_FILE", "METRONOME_REPLIES_FILE",
@@ -602,6 +602,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		intake = optionalFlag(intake, "wiql", c.WIQL[wiql])
 		intake = optionalFlag(intake, "ready-states", params["ready_states"])
 		intake = optionalFlag(intake, "take-assigned", params["take_assigned"])
+		intake = optionalFlag(intake, "slice-type", sliceType)
 		resolved.Publish = append([]string{"ado", "publish"}, args...)
 		resolved.Publish = append(resolved.Publish, "--assignee="+c.Assignee, "--process="+c.Process)
 		resolved.Publish = optionalFlag(resolved.Publish, "take-assigned", params["take_assigned"])

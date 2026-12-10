@@ -38,7 +38,60 @@ against the upstream repository. See [instance configuration](docs/configuration
 - [docs/kubernetes.md](docs/kubernetes.md): deploying the Helm chart with PostgreSQL or SQLite.
 - [docs/releasing.md](docs/releasing.md): publishing and signing releases.
 
+## Install
+
+On macOS or Linux with [Homebrew](https://brew.sh), add the tap and trust it once, then install:
+
+```sh
+brew tap playlist-tech/public
+brew trust playlist-tech/public
+brew install metronome
+```
+
+`playlist-tech/public` is a third-party tap, and newer Homebrew refuses to load a formula from a tap that is not
+trusted. To trust only this formula instead of the whole tap, run
+`brew trust --formula playlist-tech/public/metronome` in place of the `brew trust` line above.
+
+On Windows with [Scoop](https://scoop.sh), add the bucket under the name `playlist-tech` and install from it by the
+same name:
+
+```powershell
+scoop bucket add playlist-tech https://github.com/playlist-tech/homebrew-public
+scoop install playlist-tech/metronome
+```
+
+Windows is a lightly tested client platform.
+
+After each release, upgrade with `brew upgrade metronome` or `scoop update metronome`.
+
+A copy installed earlier with `go install` lives in `$GOPATH/bin` (usually `~/go/bin`), which is often earlier on
+`PATH` than the package manager's directory, so it shadows the package-manager install. Remove that copy, or
+reorder `PATH` so the package manager's directory comes first. `metronome version` shows which one runs: for a
+release build its CLI line shows the release tag and commit, for example
+`cli:     version v0.0.1 commit 4e4c113296142a338398e1c4928068b9eeb31a82 modified false`.
+
+Each [GitHub release](https://github.com/playlist-tech/metronome/releases) also carries the archives for
+macOS and Linux (arm64 and amd64) and Windows (amd64), a `checksums.txt`, and build provenance you can check
+with `gh attestation verify FILE --repo playlist-tech/metronome`. Contributors can build from source with the
+Go version in `go.mod`: `go install ./cmd/metronome`.
+
+Sign in once and the CLI remembers the server:
+
+```sh
+metronome login --server https://metronome.example.com
+metronome version
+```
+
+`metronome version` prints the CLI's and the server's versions and warns when they differ by a minor version
+or more.
+
 ## What runs today
+
+Board sign-in defaults to any verified person (`auth.board_sign_in: anyone`), widening read access within
+`actor_domain`; `roles` keeps operator/active-owner admission. Pair `roles` with
+`workstream_creation: operators` for restricted creation. Sessions grant identity; engine roles decide writes.
+The board offers workstream creation, owner/operator collaborator controls and ordinary ask answers for
+active collaborators. API `POST /v1/workstreams` takes `{"name":"example"}`; creation makes the caller owner.
 
 Use `metronome workstream collaborators list|add|remove WS [ACTOR]` to manage persistent per-workstream
 collaborators as an owner or operator, and `workstream show WS [--json]` to see active collaborators.
@@ -460,8 +513,12 @@ go test ./...
 
 The React + MUI board at `/` ships inside the Go binary. Item links use `/items/<id>`; old `/ui-v2`
 board and item links redirect to the new URLs. With [board sign-in](docs/authentication.md#board-sign-in), people
-can approve and send back plans, assign and unassign items, and answer asks as themselves. Mine shows items the
-signed-in actor owns or is assigned to. Without a board session, the board stays read-only and Mine uses local Me.
+can create workstreams when permitted, manage collaborators as owners/operators, approve and send back plans,
+assign and unassign items, and answer asks as themselves. `whoami` and device completion expose
+`operator` and `can_create_workstream`; server role refusals keep open-mode sessions signed in. Mine includes
+workstreams the signed-in actor owns and workstreams containing items they own or are assigned to. Personal
+item cards and counts follow item ownership and assignment. Without a board session, the board stays
+read-only and Mine uses local Me.
 Go builds and tests do not need Node. To change the React board, use the Node version pinned in
 `ui/.nvmrc`, run `(cd ui && npm ci && npm run build)`, and include the generated `internal/api/board/`
 files with the source changes. Run `ui/check-bundle.sh` on a clean checkout to check that rebuilding

@@ -24,7 +24,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 		return a.adoPublish(ctx, args[1:])
 	}
 	if len(args) == 0 || args[0] != "items" {
-		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]] [--take-assigned WHO,...]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--no-default-map] [--map TRANSITION=STATE|TYPE:TRANSITION=STATE|TYPE:=] [--take-assigned WHO,...]")
+		return usagef("usage: ado items --org URL --project NAME (--wiql FILE | --query ID) [--owner WHO] [--ready-states S,...] [--instance NAME [--assignee WHO]] [--take-assigned WHO,...] [--slice-type TYPE]; or ado publish --org URL --project NAME --instance NAME --assignee WHO [--process PROCESS] [--no-default-map] [--map TRANSITION=STATE|TYPE:TRANSITION=STATE|TYPE:=] [--take-assigned WHO,...]")
 	}
 	fs := newFlags("ado items")
 	org := fs.String("org", "", "")
@@ -36,6 +36,7 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	instance := fs.String("instance", "", "")
 	assignee := fs.String("assignee", "", "")
 	takeAssigned := fs.String("take-assigned", "", "")
+	sliceType := fs.String("slice-type", "", "")
 	if err := parse(fs, args[1:], 0); err != nil {
 		return err
 	}
@@ -67,6 +68,9 @@ func (a *app) ado(ctx context.Context, args []string) error {
 	}
 	if fileSet == querySet {
 		return usagef("specify exactly one of --wiql or --query")
+	}
+	if *sliceType != "" && !ado.ValidSliceType(*sliceType) {
+		return usagef("--slice-type must name a work item type")
 	}
 	target := ado.Target{Org: orgURL, Project: projectName, QueryID: *query}
 	if fileSet {
@@ -119,10 +123,34 @@ func (a *app) ado(ctx context.Context, args []string) error {
 			}
 		}
 	}
+	var children []ado.WorkItem
+	if *sliceType != "" {
+		listed := map[int]bool{}
+		for _, item := range items {
+			listed[item.ID] = true
+		}
+		var ids []int
+		for _, item := range items {
+			for _, id := range item.Children {
+				if !listed[id] {
+					listed[id] = true
+					ids = append(ids, id)
+				}
+			}
+		}
+		if len(ids) > 0 {
+			if children, err = a.boards.WorkItems(ctx, target.Org, target.Project, ids); err != nil {
+				return err
+			}
+		}
+	}
 	items = ado.EnrichArtifactPRs(ctx, a.boards, target, items, taken)
 	result, err := ado.Backlog(items, strings.TrimSpace(*owner), ready, *instance, strings.TrimSpace(*assignee), taken...)
 	if err != nil {
 		return err
+	}
+	if *sliceType != "" {
+		result = ado.ImportChildSlices(result, items, children, *sliceType, *instance)
 	}
 	for _, note := range result.Notes {
 		fmt.Fprintln(a.errOut, note)

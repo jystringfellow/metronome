@@ -68,6 +68,43 @@ func (a *app) workstreamCollaborators(ctx context.Context, args []string) error 
 	return usagef("usage: workstream collaborators list|add|remove WORKSTREAM [ACTOR]")
 }
 
+func (a *app) workstreamAccess(ctx context.Context, args []string) error {
+	path := func() string { return workstreamPath(args[1]) + "/access" }
+	switch {
+	case len(args) == 2 && args[0] == "list":
+		var result api.AccessRequestsResponse
+		if err := a.client.Get(ctx, path(), &result); err != nil {
+			return err
+		}
+		w := tabwriter.NewWriter(a.out, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "ID\tSTATUS\tREQUESTER\tREQUESTED\tDECIDED BY\tTEXT")
+		for _, request := range result.Requests {
+			text := request.Message
+			if request.Reason != "" {
+				text = request.Reason
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", request.ID, request.Status, request.Requester, request.RequestedAt.UTC().Format("2006-01-02T15:04:05Z"),
+				request.DecidedBy, strings.ReplaceAll(text, "\n", " "))
+		}
+		return w.Flush()
+	case (len(args) == 2 || len(args) == 3) && args[0] == "request":
+		body := api.AccessRequestBody{}
+		if len(args) == 3 {
+			body.Message = args[2]
+		}
+		return a.post(ctx, path()+"/request", body)
+	case len(args) == 3 && args[0] == "withdraw":
+		return a.post(ctx, path()+"/"+escapePathSegment(args[2])+"/withdraw", struct{}{})
+	case (len(args) == 3 || len(args) == 4) && (args[0] == "approve" || args[0] == "decline"):
+		body := api.AccessDecisionBody{}
+		if len(args) == 4 {
+			body.Reason = args[3]
+		}
+		return a.post(ctx, path()+"/"+escapePathSegment(args[2])+"/"+args[0], body)
+	}
+	return usagef("usage: workstream access list|request|withdraw|approve|decline WORKSTREAM [ID] [MESSAGE|REASON]")
+}
+
 func (a *app) workstreamMembers(ctx context.Context, args []string) error {
 	if len(args) == 2 && args[0] == "list" {
 		var result api.MembersResponse
@@ -247,7 +284,8 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 			return writeJSON(a.out, result)
 		}
 		if change := result.Dispatcher; change != nil {
-			fmt.Fprintf(a.out, "dispatcher %s/%s: %s; affected runs: %s; pending runs: %s\n", change.Workstream, change.Name, change.Outcome, dash(strings.Join(change.AffectedRuns, ", ")), dash(strings.Join(change.PendingRuns, ", ")))
+			fmt.Fprintf(a.out, "dispatcher %s/%s: %s; affected runs: %s; cancelled runs: %s; pending runs: %s\n", change.Workstream, change.Name, change.Outcome,
+				dash(strings.Join(change.AffectedRuns, ", ")), dash(strings.Join(change.CancelledRuns, ", ")), dash(strings.Join(change.PendingRuns, ", ")))
 			return nil
 		}
 		return writeJSON(a.out, result)

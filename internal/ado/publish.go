@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -29,6 +30,33 @@ type PublishOptions struct {
 	SliceSince                                  int64
 	MaxChildrenPerItem                          int
 	AdoptedAway                                 map[string]int64
+	Retry                                       *RetryPolicy
+	Now                                         func() time.Time
+}
+
+type RetryPolicy struct {
+	Create, Update, Retire, Lookup int
+	CreateMinAge                   time.Duration
+}
+
+var DefaultRetryPolicy = RetryPolicy{Create: 5, Update: 10, Retire: 5, Lookup: 10, CreateMinAge: 24 * time.Hour}
+
+func (p RetryPolicy) Valid() bool {
+	return p.Create > 0 && p.Update > 0 && p.Retire > 0 && p.Lookup > 0 && p.CreateMinAge >= 0
+}
+
+func (o PublishOptions) retry() RetryPolicy {
+	if o.Retry != nil {
+		return *o.Retry
+	}
+	return DefaultRetryPolicy
+}
+
+func (o PublishOptions) now() time.Time {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now()
 }
 
 func ValidStateMapType(name string) bool {

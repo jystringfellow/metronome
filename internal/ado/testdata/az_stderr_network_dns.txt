@@ -1,0 +1,1 @@
+ERROR: Error occurred in request., ProxyError: HTTPSConnectionPool(host='dev.azure.com', port=443): Max retries exceeded with url: /example/_apis (Caused by ProxyError('Unable to connect to proxy', NameResolutionError("HTTPSConnection(host='proxy.metronome.invalid', port=3128): Failed to resolve 'proxy.metronome.invalid' ([Errno -2] Name or service not known)")))

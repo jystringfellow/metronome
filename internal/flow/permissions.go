@@ -255,3 +255,30 @@ func (e *Engine) checkHandoffReplayPermission(ctx context.Context, actor, reques
 	}
 	return nil
 }
+
+func (e *Engine) HasAnyRole(actor string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return hasAnyWorkstreamRole(e.state, e.cfg, actor)
+}
+
+func (e *Engine) RoleHolders() map[string]bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	actors := make(map[string]bool)
+	for _, actor := range e.cfg.Operators {
+		actors[actor] = true
+	}
+	for _, ws := range e.state.Workstreams {
+		if ws.Archived {
+			continue
+		}
+		for _, actor := range ws.Owners {
+			actors[actor] = true
+		}
+		for _, actor := range e.state.ActiveCollaborators(e.cfg, ws.Name) {
+			actors[actor] = true
+		}
+	}
+	return actors
+}

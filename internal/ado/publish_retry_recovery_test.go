@@ -186,6 +186,7 @@ func TestMirrorAllCallsUnauthorizedOutageRecoversLosslessly(t *testing.T) {
 
 func TestMirrorRawProcessOutageRetainsCreate(t *testing.T) {
 	m, o := newMirrorServer(t), mirrorOptions(t)
+	o.Retry = nil
 	w := workFor(mirrorRecord(1, 1, "slice_created"))
 	w.Title = "Queued"
 	s := mirrorState(t, o)
@@ -199,7 +200,7 @@ func TestMirrorRawProcessOutageRetainsCreate(t *testing.T) {
 			t.Fatal(err)
 		}
 		s = mirrorState(t, o)
-		if len(s.Pending) != 1 || s.Pending[w.key()].Failures != 0 || m.posts != 0 {
+		if len(s.Pending) != 1 || s.Pending[w.key()].Failures != min(round+1, DefaultRetryPolicy.Create) || m.posts != 0 {
 			t.Fatal(s, m.posts)
 		}
 	}
@@ -426,7 +427,7 @@ func TestMirrorRetirementExhaustionAndItemCompletionCleanup(t *testing.T) {
 				}
 				return
 			}
-			for i := 0; i < 5; i++ {
+			for i := 0; i < DefaultRetryPolicy.Retire-1; i++ {
 				input := ""
 				if i == 0 {
 					input = mirrorInput(event)

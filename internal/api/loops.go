@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -16,6 +17,19 @@ import (
 
 type CollaboratorsResponse struct {
 	Collaborators []string `json:"collaborators"`
+}
+
+type AccessRequestsResponse struct {
+	Requests  []flow.AccessRequest `json:"requests"`
+	CanDecide bool                 `json:"can_decide"`
+}
+
+type AccessRequestBody struct {
+	Message string `json:"message,omitempty"`
+}
+
+type AccessDecisionBody struct {
+	Reason string `json:"reason,omitempty"`
 }
 
 type OwnersResponse struct {
@@ -136,6 +150,36 @@ func registerLoopRoutes[S, P any](mux *routeMux, kind string,
 	}))
 }
 
+const DefaultDispatcherCancelWait = 10 * time.Second
+
+type DispatcherCanceller func(ctx context.Context, staged flow.DispatcherChange, pendingSeq int64) *flow.DispatcherChange
+
+func (s *server) setDispatcher(ctx context.Context, actor, requestID, ws, name string, patch flow.DispatcherPatch) (flow.Result, error) {
+	result, err := s.eng.SetDispatcher(ctx, actor, requestID, ws, name, patch)
+	if err != nil || result.Dispatcher == nil {
+		return result, err
+	}
+	var pendingSeq int64
+	for _, ev := range result.Events {
+		if ev.Type == flow.EvDispatcherUpdatePending {
+			pendingSeq = ev.Seq
+		}
+	}
+	if pendingSeq == 0 || s.service == nil {
+		return result, nil
+	}
+	canceller, wait := s.service.dispatcherCanceller()
+	if canceller == nil {
+		return result, nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if change := canceller(waitCtx, *result.Dispatcher, pendingSeq); change != nil {
+		result.Dispatcher = change
+	}
+	return result, nil
+}
+
 func (s *server) registerManagement(mux *routeMux) {
 	eng := s.eng
 	mux.HandleFunc("POST /v1/repos/rename", managementCommand(func(r *http.Request, c call, req RepoRenameRequest) (flow.Result, error) {
@@ -194,6 +238,31 @@ func (s *server) registerManagement(mux *routeMux) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
 		}))
 	}
+	const access = "/v1/workstreams/{name}/access"
+	mux.HandleFunc("GET "+access, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		eng.View(func(st *flow.State) {
+			name, viewer := r.PathValue("name"), r.Header.Get(HeaderActor)
+			if st.Workstreams[name] == nil {
+				writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"})
+				return
+			}
+			writeJSON(w, http.StatusOK, AccessRequestsResponse{Requests: st.AccessRequestsFor(eng.Config(), name, viewer), CanDecide: st.CanDecideAccess(eng.Config(), name, viewer)})
+		})
+	})
+	mux.HandleFunc("POST "+access+"/request", managementCommand(func(r *http.Request, c call, req AccessRequestBody) (flow.Result, error) {
+		return eng.RequestAccess(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Message)
+	}))
+	for action, fn := range map[string]func(context.Context, string, string, string, string, string) (flow.Result, error){
+		"approve": eng.ApproveAccess, "decline": eng.DeclineAccess,
+	} {
+		mux.HandleFunc("POST "+access+"/{id}/"+action, managementCommand(func(r *http.Request, c call, req AccessDecisionBody) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("id"), req.Reason)
+		}))
+	}
+	mux.HandleFunc("POST "+access+"/{id}/withdraw", managementCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+		return eng.WithdrawAccess(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("id"))
+	}))
 	registerLoopRoutes(mux, "sources", listSources(eng), eng.AddSource, eng.SetSource, eng.RemoveSource)
 	registerLoopRoutes(mux, "dispatchers", managementRead(eng, func(ws *flow.Workstream) []DispatcherView {
 		views := make([]DispatcherView, 0, len(ws.Dispatchers))
@@ -201,7 +270,7 @@ func (s *server) registerManagement(mux *routeMux) {
 			views = append(views, DispatcherView{StoredDispatcher: *ws.Dispatchers[name], Paused: ws.Paused[name]})
 		}
 		return views
-	}), eng.AddDispatcher, eng.SetDispatcher, eng.RemoveDispatcher, flow.DefaultDispatcherSpec)
+	}), eng.AddDispatcher, s.setDispatcher, eng.RemoveDispatcher, flow.DefaultDispatcherSpec)
 	const dispatcher = "/v1/workstreams/{name}/dispatchers/{loop}"
 	for action, fn := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
 		"pause": eng.PauseDispatcher, "resume": eng.ResumeDispatcher,

@@ -1376,6 +1376,33 @@ func TestWorkstreamMergeFlags(t *testing.T) {
 	}
 }
 
+func TestWorkstreamLandBeforeDependentsFlag(t *testing.T) {
+	e := newEnv(t)
+	check := func(on bool, source string) {
+		t.Helper()
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(e.ok("pat", "workstream", "list", "--json")), &views); err != nil || len(views) != 1 {
+			t.Fatal(views, err)
+		}
+		if views[0].Merge.LandBeforeDependents != on || views[0].Sources["merge.land_before_dependents"] != source {
+			t.Fatal(views[0])
+		}
+	}
+	check(false, "built_in")
+	e.ok("operator", "workstream", "set", "default", "--land-before-dependents", "on")
+	check(true, "workstream")
+	e.ok("operator", "workstream", "set", "default", "--land-before-dependents", "off")
+	check(false, "workstream")
+	e.ok("operator", "workstream", "set", "default", "--inherit", "merge.land_before_dependents")
+	check(false, "built_in")
+	for _, args := range [][]string{{"--land-before-dependents", "true"}, {"--land-before-dependents", "on", "--execute", "1"},
+		{"--land-before-dependents", "on", "--changes-requested", "on"}, {"--inherit", "merge.land_before_dependents", "--land-before-dependents", "on"}} {
+		if output, code := e.run("operator", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+			t.Fatal(output)
+		}
+	}
+}
+
 func TestBoardLabels(t *testing.T) {
 	e := newEnv(t)
 	items := []flow.BacklogItem{

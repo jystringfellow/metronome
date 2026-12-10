@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -24,7 +25,34 @@ var (
 	ErrReleased           = errors.New("PostgreSQL writer lock released")
 )
 
-const postgresVersion = 3
+const postgresBaseVersion = 3
+
+type postgresMigration struct {
+	version   int
+	minReader int
+	name      string
+	ddl       func(schema string) []string
+}
+
+var postgresMigrations = []postgresMigration{}
+
+var postgresVersion = postgresSchemaVersion(postgresMigrations)
+
+func postgresSchemaVersion(migrations []postgresMigration) int {
+	if len(migrations) == 0 {
+		return postgresBaseVersion
+	}
+	return migrations[len(migrations)-1].version
+}
+
+type AppliedMigration struct {
+	From, To, MinReader int
+	Name                string
+}
+
+func (m AppliedMigration) String() string {
+	return fmt.Sprintf("PostgreSQL schema migrated v%d -> v%d: %s (minimum reader v%d)", m.From, m.To, m.Name, m.MinReader)
+}
 
 type Postgres struct {
 	mu             sync.Mutex
@@ -39,17 +67,27 @@ type Postgres struct {
 	fencedCh       chan struct{}
 	releaseOnce    sync.Once
 	releaseErr     error
+	migrations     []postgresMigration
+	version        int
+	applied        []AppliedMigration
 }
+
+func (s *Postgres) AppliedMigrations() []AppliedMigration { return slices.Clone(s.applied) }
 
 func OpenPostgres(ctx context.Context, url string) (*Postgres, error) {
 	return OpenPostgresWriter(ctx, url, false)
 }
 
 func OpenPostgresWriter(ctx context.Context, url string, marker bool) (*Postgres, error) {
+	return openPostgresWriter(ctx, url, marker, postgresMigrations)
+}
+
+func openPostgresWriter(ctx context.Context, url string, marker bool, migrations []postgresMigration) (*Postgres, error) {
 	s, err := newPostgres(url, marker)
 	if err != nil {
 		return nil, err
 	}
+	s.migrations = migrations
 	if err := s.connect(ctx, true); err != nil {
 		return nil, err
 	}
@@ -64,7 +102,7 @@ func newPostgres(url string, marker bool) (*Postgres, error) {
 	config.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
 		return &pgconn.CancelRequestContextWatcherHandler{Conn: conn, DeadlineDelay: time.Second}
 	}
-	return &Postgres{config: config, marker: marker, fencedCh: make(chan struct{})}, nil
+	return &Postgres{config: config, marker: marker, fencedCh: make(chan struct{}), migrations: postgresMigrations}, nil
 }
 
 func (s *Postgres) Fenced() <-chan struct{} { return s.fencedCh }
@@ -159,7 +197,8 @@ func (s *Postgres) connect(ctx context.Context, initial bool) error {
 	if _, err := conn.Exec(ctx, `SET search_path TO `+pgx.Identifier{*schema}.Sanitize()); err != nil {
 		return postgresError("set schema", err)
 	}
-	if err := setupPostgres(ctx, conn, *schema, initial); err != nil {
+	applied, version, err := setupPostgres(ctx, conn, *schema, initial, s.version, s.migrations)
+	if err != nil {
 		if errors.Is(err, ErrFenced) {
 			s.setFenced()
 		}
@@ -173,65 +212,104 @@ func (s *Postgres) connect(ctx context.Context, initial bool) error {
 		s.setFenced()
 		return ErrFenced
 	}
-	s.conn, s.schema, s.lastSeq = conn, *schema, seq
+	s.conn, s.schema, s.lastSeq, s.version = conn, *schema, seq, version
+	if initial {
+		s.applied = applied
+	}
 	keep = true
 	return nil
 }
 
-func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial bool) error {
+func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial bool, expect int, migrations []postgresMigration) ([]AppliedMigration, int, error) {
+	current := postgresSchemaVersion(migrations)
 	tx, err := conn.Begin(ctx)
 	if err != nil {
-		return postgresError("begin schema migration", err)
+		return nil, 0, postgresError("begin schema migration", err)
 	}
 	defer rollbackPostgres(tx)
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, postgresLockKey("metronome-gate-v1:", schema)); err != nil {
-		return postgresError("acquire schema gate", err)
+		return nil, 0, postgresError("acquire schema gate", err)
 	}
 	hasVersionTable, err := postgresRelationExists(ctx, tx, schema, "metronome_schema")
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	var version int
 	if hasVersionTable {
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(version),0) FROM metronome_schema`).Scan(&version); err != nil {
 			var pgErr *pgconn.PgError
 			if !initial && errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42703") {
-				return ErrFenced
+				return nil, 0, ErrFenced
 			}
-			return postgresError("read schema version", err)
+			return nil, 0, postgresError("read schema version", err)
 		}
 	}
-	if !initial && version != postgresVersion {
-		return ErrFenced
+	if !initial && version != expect {
+		return nil, 0, ErrFenced
 	}
 	if version < 0 {
-		return errors.New("unsupported negative PostgreSQL schema version")
+		return nil, 0, errors.New("unsupported negative PostgreSQL schema version")
 	}
-	if version > postgresVersion {
-		return fmt.Errorf("schema version %d is newer than this metronome supports (%d); upgrade metronome", version, postgresVersion)
+	if version > current {
+		minReader, err := postgresMinReader(ctx, tx, schema, version)
+		if err != nil {
+			return nil, 0, err
+		}
+		if minReader > current {
+			return nil, 0, fmt.Errorf("schema version %d is newer than this metronome supports (%d) and needs one that supports at least v%d; upgrade metronome", version, current, minReader)
+		}
+		if err := postgresRequireTables(ctx, tx, schema, version, false); err != nil {
+			return nil, 0, err
+		}
+		return nil, version, postgresError("commit schema check", tx.Commit(ctx))
 	}
-	if version == postgresVersion {
-		var missing []string
-		for _, table := range []string{"events", "board_sessions", "skill_blobs", "skill_verified_pins"} {
-			exists, err := postgresRelationExists(ctx, tx, schema, table)
-			if err != nil {
-				return err
-			}
-			if !exists {
-				missing = append(missing, table)
-			}
+	if version >= postgresBaseVersion {
+		if err := postgresRequireTables(ctx, tx, schema, version, initial && version == postgresBaseVersion); err != nil {
+			return nil, 0, err
 		}
-		if initial && len(missing) == 2 && missing[0] == "skill_blobs" && missing[1] == "skill_verified_pins" {
-			if _, err := tx.Exec(ctx, postgresSkillsDDL); err != nil {
-				return postgresError("create skill tables", err)
-			}
-			missing = nil
-		}
-		if len(missing) > 0 {
-			return fmt.Errorf("incompatible PostgreSQL schema v%d: missing %s table; restore a compatible backup", postgresVersion, missing[0])
-		}
-		return postgresError("commit schema check", tx.Commit(ctx))
+	} else if err := createPostgresBaseline(ctx, tx, schema, version, hasVersionTable); err != nil {
+		return nil, 0, err
 	}
+	applied, err := applyPostgresMigrations(ctx, tx, schema, max(version, postgresBaseVersion), migrations)
+	if err != nil {
+		return nil, 0, err
+	}
+	if version == current {
+		return nil, version, postgresError("commit schema check", tx.Commit(ctx))
+	}
+	return applied, current, postgresError("commit schema migration", tx.Commit(ctx))
+}
+
+func postgresRequireTables(ctx context.Context, tx pgx.Tx, schema string, version int, repair bool) error {
+	var missing []string
+	for _, table := range []string{"events", "board_sessions", "skill_blobs", "skill_verified_pins"} {
+		exists, err := postgresRelationExists(ctx, tx, schema, table)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			missing = append(missing, table)
+		}
+	}
+	if repair && len(missing) == 2 && missing[0] == "skill_blobs" && missing[1] == "skill_verified_pins" {
+		if _, err := tx.Exec(ctx, postgresSkillsDDL); err != nil {
+			return postgresError("create skill tables", err)
+		}
+		missing = nil
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("incompatible PostgreSQL schema v%d: missing %s table; restore a compatible backup", version, missing[0])
+	}
+	return nil
+}
+
+const (
+	postgresSchemaTableDDL = `CREATE TABLE metronome_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`
+	postgresEventsDDL      = `CREATE TABLE events (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '')`
+	postgresEventsAuthDDL  = `ALTER TABLE events ADD COLUMN auth text NOT NULL DEFAULT ''`
+)
+
+func createPostgresBaseline(ctx context.Context, tx pgx.Tx, schema string, version int, hasVersionTable bool) error {
 	exists, err := postgresRelationExists(ctx, tx, schema, "events")
 	if err != nil {
 		return err
@@ -253,16 +331,16 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 		}
 	}
 	if !hasVersionTable {
-		if _, err := tx.Exec(ctx, `CREATE TABLE metronome_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+		if _, err := tx.Exec(ctx, postgresSchemaTableDDL); err != nil {
 			return postgresError("create schema version table", err)
 		}
 	}
 	if version == 1 {
-		if _, err := tx.Exec(ctx, `ALTER TABLE events ADD COLUMN auth text NOT NULL DEFAULT ''`); err != nil {
+		if _, err := tx.Exec(ctx, postgresEventsAuthDDL); err != nil {
 			return postgresError("upgrade event table", err)
 		}
 	} else if version == 0 {
-		if _, err := tx.Exec(ctx, `CREATE TABLE events (seq bigint PRIMARY KEY CHECK (seq > 0), id text NOT NULL UNIQUE, type text NOT NULL, at text NOT NULL, actor text NOT NULL, data bytea NOT NULL, auth text NOT NULL DEFAULT '')`); err != nil {
+		if _, err := tx.Exec(ctx, postgresEventsDDL); err != nil {
 			return postgresError("create event table", err)
 		}
 	}
@@ -274,10 +352,58 @@ func setupPostgres(ctx context.Context, conn *pgx.Conn, schema string, initial b
 	if _, err := tx.Exec(ctx, postgresSkillsDDL); err != nil {
 		return postgresError("create skill tables", err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES ($1)`, postgresVersion); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO metronome_schema(version) VALUES ($1)`, postgresBaseVersion); err != nil {
 		return postgresError("record schema version", err)
 	}
-	return postgresError("commit schema migration", tx.Commit(ctx))
+	return nil
+}
+
+func postgresMinReaderDDL(schema string) string {
+	return `ALTER TABLE ` + pgx.Identifier{schema, "metronome_schema"}.Sanitize() + ` ADD COLUMN IF NOT EXISTS min_reader integer`
+}
+
+func applyPostgresMigrations(ctx context.Context, tx pgx.Tx, schema string, version int, migrations []postgresMigration) ([]AppliedMigration, error) {
+	var applied []AppliedMigration
+	for _, step := range migrations {
+		if step.version <= version {
+			continue
+		}
+		if step.version != version+1 {
+			return nil, fmt.Errorf("PostgreSQL schema migration to v%d does not follow v%d", step.version, version)
+		}
+		if _, err := tx.Exec(ctx, postgresMinReaderDDL(schema)); err != nil {
+			return nil, postgresError("record minimum reader column", err)
+		}
+		for _, ddl := range step.ddl(schema) {
+			if _, err := tx.Exec(ctx, ddl); err != nil {
+				return nil, postgresError(fmt.Sprintf("migrate schema to v%d", step.version), err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()+`(version, min_reader) VALUES ($1, $2)`, step.version, step.minReader); err != nil {
+			return nil, postgresError("record schema version", err)
+		}
+		applied = append(applied, AppliedMigration{From: version, To: step.version, MinReader: step.minReader, Name: step.name})
+		version = step.version
+	}
+	return applied, nil
+}
+
+func postgresMinReader(ctx context.Context, tx pgx.Tx, schema string, version int) (int, error) {
+	var hasColumn bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname='metronome_schema' AND a.attname='min_reader' AND a.attnum>0 AND NOT a.attisdropped)`, schema).Scan(&hasColumn); err != nil {
+		return 0, postgresError("check minimum reader column", err)
+	}
+	if !hasColumn {
+		return version, nil
+	}
+	var minReader *int
+	if err := tx.QueryRow(ctx, `SELECT MAX(min_reader) FROM `+pgx.Identifier{schema, "metronome_schema"}.Sanitize()).Scan(&minReader); err != nil {
+		return 0, postgresError("read minimum reader version", err)
+	}
+	if minReader == nil {
+		return version, nil
+	}
+	return *minReader, nil
 }
 
 func postgresRelationExists(ctx context.Context, conn pgx.Tx, schema, name string) (bool, error) {

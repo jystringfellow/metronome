@@ -229,7 +229,7 @@ func TestMirrorMarkerVisibleBeforeExhaustion(t *testing.T) {
 			m.uncertain, m.hidden = true, true
 			r := mirrorRecord(1, 1, "slice_created")
 			runMirror(t, m, o, r)
-			for i := 0; i < mirrorRetryLimit-1; i++ {
+			for i := 0; i < DefaultRetryPolicy.Create-1; i++ {
 				o.RoundID = fmt.Sprint(i)
 				if retire && i == 0 {
 					runMirror(t, m, o, mirrorRecord(2, 1, "slice_superseded"))
@@ -303,7 +303,7 @@ func TestMirrorOpaqueSupersessionQueueDrainsWithoutDuplicatePOST(t *testing.T) {
 			if len(s.Pending) != 100 || len(s.Ambiguous) != 0 || m.posts != 100 {
 				t.Fatal(s, m.posts)
 			}
-			for round := 1; round < mirrorRetryLimit-1; round++ {
+			for round := 1; round < DefaultRetryPolicy.Create-1; round++ {
 				o.RoundID = fmt.Sprint(round)
 				for page := 0; page < 2; page++ {
 					if _, _, err := publishRound(t, az, o, input); err == nil || !strings.Contains(err.Error(), "queue_full") {
@@ -312,7 +312,7 @@ func TestMirrorOpaqueSupersessionQueueDrainsWithoutDuplicatePOST(t *testing.T) {
 				}
 				s = mirrorState(t, o)
 				for _, w := range s.Pending {
-					if !w.Retire || !w.LookupOnly || w.Failures != min(round+1, mirrorRetryLimit) {
+					if !w.Retire || !w.LookupOnly || w.Failures != min(round+1, DefaultRetryPolicy.Create) {
 						t.Fatal("round accounting or premature expiry", round, w)
 					}
 				}

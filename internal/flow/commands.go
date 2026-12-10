@@ -224,6 +224,9 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 				return nil, fail(CodeInvalid, "backlog item %q: %s", bi.Ref, err.(*Error).Message)
 			}
 		}
+		if err := validateImportedSpecs(bi.Ref, bi.Slices); err != nil {
+			return nil, err
+		}
 		var labels []string
 		seen := map[string]bool{}
 		for index, raw := range bi.Labels {
@@ -373,6 +376,7 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 			}
 		}
 		sort.Slice(existing, func(i, j int) bool { return existing[i].ID < existing[j].ID })
+		held := d.holdTrackedChildren(items, known)
 		ready := d.s.StageUsage(workstream).Ready
 		for _, it := range existing {
 			rank := positions[it.Ref]
@@ -419,10 +423,19 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 					if it.Takeover == nil {
 						takeover = bi.Takeover
 					}
-					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || it.Details != bi.Details || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || it.PRsComplete != bi.PRsComplete || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil {
-						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Details: bi.Details, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: takeover})
+					var imported *[]SliceSpec
+					if importRefresh(it, bi) {
+						specs := slices.Clone(bi.Slices)
+						imported = &specs
 					}
-					d.noteBacklogDifferences(it, bi)
+					if it.Rank != rank || it.Title != bi.Title || it.Intent != bi.Intent || it.Details != bi.Details || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels) || !slices.Equal(it.PRs, bi.PRs) || it.PRsComplete != bi.PRsComplete || !slices.Equal(it.After, bi.After) || it.Started != bi.Started || takeover != nil || imported != nil {
+						d.emit(EvItemUpdated, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: rank, Title: bi.Title, Intent: bi.Intent, Details: bi.Details, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: takeover, ImportedSlices: imported})
+					}
+					if imported != nil {
+						d.note("%s (%s): the source item's child work items changed; the imported plan follows them", it.Ref, it.ID)
+					} else {
+						d.noteBacklogDifferences(it, bi)
+					}
 				}
 			case ItemShelved:
 				if rank == 0 && it.ShelvedReason == "claimed" {
@@ -432,6 +445,9 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 			case ItemPlanning, ItemExecuting, ItemAwaitingRelease, ItemReleasing:
 				if rank != 0 && bi.ClaimedBy == "" && d.s.canRefreshInPlanning(it) && (it.Title != bi.Title || it.Intent != bi.Intent || it.Details != bi.Details || !slices.Equal(it.Criteria, bi.Criteria) || !slices.Equal(it.Labels, bi.Labels)) {
 					d.emit(EvItemUpdated, itemUpdated{ItemID: it.ID, Title: bi.Title, Intent: bi.Intent, Details: bi.Details, Criteria: bi.Criteria, Labels: bi.Labels})
+				}
+				if rank != 0 {
+					d.noteChildEdits(it, bi)
 				}
 				if rank != 0 && d.s.heldDependenciesChanged(it, bi.After, positions) {
 					d.note("%s (%s, %s): the source changed after; intake updates after only on Ready items; a person must decide", it.Ref, it.ID, it.Status)
@@ -465,6 +481,10 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 				continue
 			}
 			if it != nil && it.Status != ItemShelved {
+				continue
+			}
+			if reason := held[bi.Ref]; reason != "" {
+				d.note("%s is held: %s", bi.Ref, reason)
 				continue
 			}
 			if bi.ClaimedBy != "" {
@@ -581,7 +601,8 @@ func (scope PlanStartAuthored) equal(other PlanStartAuthored) bool {
 func equalSliceSpec(left, right SliceSpec) bool {
 	return left.Title == right.Title && left.Repo == right.Repo && left.Notes == right.Notes &&
 		slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) &&
-		slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems)
+		slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems) &&
+		left.SourceRef == right.SourceRef && slices.Equal(left.PRs, right.PRs)
 }
 
 func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workstream, itemID string, pre PlanPreconditions, expected *PlanStartAuthored) (Result, error) {
@@ -650,8 +671,11 @@ func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workst
 			}
 		}
 		var authored PlanStartAuthored
+		source := proposalBacklog
 		if it.backlogAuthored() && !it.hasEarlierWork() {
 			authored = PlanStartAuthored{Propose: true, Slices: it.PlannedSlices}
+		} else if it.pendingImport() {
+			authored, source = PlanStartAuthored{Propose: true, Slices: it.PlannedSlices}, proposalImported
 		}
 		if expected != nil && !expected.equal(authored) {
 			return fail(CodeConflict, "backlog-authored proposal scope changed; confirm the plan start again")
@@ -667,7 +691,7 @@ func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workst
 			approver = driver
 		}
 		if authored.Propose {
-			d.proposePlan(it, authored.Slices, nil, approver, proposalBacklog, "")
+			d.proposePlan(it, authored.Slices, nil, approver, source, "")
 		}
 		return nil
 	})
@@ -716,9 +740,37 @@ func (e *Engine) ProposePlanWithDecisions(ctx context.Context, actor, requestID,
 	})
 }
 
+func validateImportedSpecs(ref string, specs []SliceSpec) error {
+	seen := map[string]bool{}
+	for index, spec := range specs {
+		if spec.SourceRef == "" {
+			if len(spec.PRs) > 0 || len(seen) > 0 {
+				return fail(CodeInvalid, "backlog item %q slice %d: prs and source_ref come only from child work items, and every slice of an imported plan needs a source_ref", ref, index+1)
+			}
+			continue
+		}
+		if index > 0 && specs[0].SourceRef == "" {
+			return fail(CodeInvalid, "backlog item %q slice %d: every slice of an imported plan needs a source_ref", ref, index+1)
+		}
+		if !validAdoptionRef(spec.SourceRef) || utf8.RuneCountInString(spec.SourceRef) > 200 || spec.SourceRef == ref || seen[spec.SourceRef] {
+			return fail(CodeInvalid, "backlog item %q slice %d has an invalid or repeated source_ref", ref, index+1)
+		}
+		seen[spec.SourceRef] = true
+		if _, err := NormalisePRs(spec.PRs); err != nil {
+			return fail(CodeInvalid, "backlog item %q slice %d: %s", ref, index+1, err.(*Error).Message)
+		}
+	}
+	return nil
+}
+
 func (d *decider) validateProposal(it *Item, slices []SliceSpec) error {
 	if err := validateSpecs(slices); err != nil {
 		return err
+	}
+	for index, spec := range slices {
+		if spec.SourceRef != "" || len(spec.PRs) > 0 {
+			return fail(CodeInvalid, "slice %d: source_ref and prs come only from the source item's child work items", index+1)
+		}
 	}
 	graph := d.s.itemGraph(it.Workstream)
 	for _, spec := range slices {
@@ -784,6 +836,9 @@ func (d *decider) proposePlan(it *Item, slices []SliceSpec, decisions []PlanDeci
 	}
 	if source == proposalBacklog {
 		question += " The slices came from the backlog."
+	}
+	if source == proposalImported {
+		question += " The slices came from the source item's child work items; send it back to have a planner plan it instead."
 	}
 	if runID != "" {
 		question += fmt.Sprintf(" Runner %s proposed it under run %s.", d.s.Runs[runID].RunnerID, runID)
@@ -1573,7 +1628,7 @@ func (e *Engine) PROpened(ctx context.Context, actor, requestID, sliceID, repo s
 		if sl.Status == SliceApproved && repo == sl.PR.Repo && number == sl.PR.Number && headSHA == sl.PR.HeadSHA {
 			return fail(CodeConflict, "slice %s is approved at %s; only a new head withdraws the approval", sl.ID, headSHA)
 		}
-		opened := prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA}
+		opened := prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA, AnyTime: true}
 		if sl.Status == SliceSubmitted && !sl.SubmittedAt.IsZero() {
 			opened.CommandsFrom = sl.SubmittedAt
 		}
@@ -1721,7 +1776,7 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 			d.withdrawApproval(sl, headSHA)
 		}
 		d.closeTriageAsk(sl, "rework fixed")
-		d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA})
+		d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: repo, Number: number, HeadSHA: headSHA, AnyTime: true})
 		d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
 		d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, By: by})
 		return nil
@@ -2068,7 +2123,7 @@ func (d *decider) recordPRMerged(sliceID, by string, pr MergedPR, merge MergeDet
 		}
 		moved := pr.HeadSHA != sl.PR.HeadSHA
 		if moved {
-			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA})
+			d.emit(EvPROpened, prOpened{SliceID: sl.ID, Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, AnyTime: true})
 		}
 		if sl.Status != SliceRunning && moved && pr.ChecksGreen {
 			d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: pr.HeadSHA, Success: true})

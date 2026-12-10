@@ -54,6 +54,7 @@ type prAdopted struct {
 	Branch        string   `json:"branch"`
 	HeadSHA       string   `json:"head_sha"`
 	Author        string   `json:"author"`
+	AnyTime       bool     `json:"feedback_any_time,omitempty"`
 }
 
 var prPattern = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
@@ -131,7 +132,7 @@ func (e *Engine) AdoptPR(ctx context.Context, actor, requestID string, a Adoptio
 				return fail(CodeConflict, "branch %s of %s is already followed by slice %s", a.Branch, a.Repo, sl.ID)
 			}
 		}
-		p := prAdopted{Workstream: a.Workstream, ItemID: a.ItemID, Repo: d.s.CanonicalRepo(strings.ToLower(a.Repo)), Number: a.Number, Branch: a.Branch, HeadSHA: a.HeadSHA, Author: a.Author, Criteria: []string{}, Approvers: []string{}}
+		p := prAdopted{Workstream: a.Workstream, ItemID: a.ItemID, Repo: d.s.CanonicalRepo(strings.ToLower(a.Repo)), Number: a.Number, Branch: a.Branch, HeadSHA: a.HeadSHA, Author: a.Author, Criteria: []string{}, Approvers: []string{}, AnyTime: true}
 		p.HeadRepo = d.s.CanonicalRepo(strings.ToLower(a.HeadRepo))
 		if a.ItemID == "" {
 			if p.Workstream == "" {
