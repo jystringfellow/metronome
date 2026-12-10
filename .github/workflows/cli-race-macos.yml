@@ -28,16 +28,48 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+      # Under -race on darwin a forked helper child can stall before exec,
+      # blocking cmd.Start in syscall.forkExec; that is a Go runtime stall, not
+      # a race. The helper watchdog turns it into a fast "exceeded helper
+      # watchdog" exit. A run whose only failure is that signature is retried
+      # up to twice so one runtime stall does not redden a zero-tolerance
+      # stress job. Data races, test failures and anything else are never
+      # retried and fail the job.
       - name: Run the internal/cli suite 30 consecutive times with -race
         run: |
+          max_retries=2
           failed=0
+          stall_retries=0
+          log="$(mktemp)"
           for run in $(seq 1 30); do
-            echo "::group::internal/cli -race run ${run}/30"
-            if ! go test -race -count=1 ./internal/cli; then
+            attempt=0
+            while true; do
+              echo "::group::internal/cli -race run ${run}/30 (attempt $((attempt + 1)))"
+              set +e
+              go test -race -count=1 ./internal/cli 2>&1 | tee "${log}"
+              status=${PIPESTATUS[0]}
+              set -e
+              echo "::endgroup::"
+              if [ "${status}" -eq 0 ]; then
+                break
+              fi
+              if grep -q 'exceeded helper watchdog' "${log}" \
+                && ! grep -q 'WARNING: DATA RACE' "${log}" \
+                && ! grep -Eq '^[[:space:]]*--- FAIL:' "${log}"; then
+                attempt=$((attempt + 1))
+                if [ "${attempt}" -le "${max_retries}" ]; then
+                  stall_retries=$((stall_retries + 1))
+                  echo "::warning::internal/cli -race run ${run}/30 hit the known darwin fork/exec stall; retrying (${attempt}/${max_retries})"
+                  continue
+                fi
+                failed=$((failed + 1))
+                echo "::error::internal/cli -race run ${run}/30 still stalled after ${max_retries} retries"
+                break
+              fi
               failed=$((failed + 1))
-              echo "::error::internal/cli -race run ${run}/30 failed"
-            fi
-            echo "::endgroup::"
+              echo "::error::internal/cli -race run ${run}/30 failed (not the known fork/exec stall)"
+              break
+            done
           done
-          echo "${failed} of 30 internal/cli -race runs failed"
+          echo "${failed} of 30 internal/cli -race runs failed (${stall_retries} fork/exec-stall retries)"
           test "${failed}" -eq 0
