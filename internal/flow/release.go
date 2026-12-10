@@ -101,7 +101,36 @@ func (s *State) releaseWait(it *Item) *ReleaseWait {
 	if flag := s.Flags[it.ReleaseSignoff]; flag != nil && !flag.Closed {
 		return &ReleaseWait{Kind: "verify", FlagID: flag.ID, Owner: flag.Owner, Text: fmt.Sprintf("Verify ask %s waiting on %s", flag.ID, flag.Owner)}
 	}
+	if reason := s.releaseBlock(it); reason != "" {
+		return &ReleaseWait{Kind: "blocked", Text: "Release cannot be claimed: " + reason}
+	}
 	return &ReleaseWait{Kind: "unclaimed", Text: "No release runner is dispatching for this workstream"}
+}
+
+// ReleaseSliceIDs lists the slices a release verifies: every slice that is not dropped.
+// An item whose slices are all dropped keeps its full list.
+func ReleaseSliceIDs(ids []string, dropped func(id string) bool) []string {
+	var out []string
+	for _, id := range ids {
+		if !dropped(id) {
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return ids
+	}
+	return out
+}
+
+// releaseBlock is why a release brief for the item cannot be built, or empty when it can.
+func (s *State) releaseBlock(it *Item) string {
+	ids := ReleaseSliceIDs(it.Slices, func(id string) bool { return s.Slices[id] != nil && s.Slices[id].Status == SliceDropped })
+	for _, id := range ids {
+		if sl := s.Slices[id]; sl == nil || sl.PR == nil {
+			return fmt.Sprintf("release slice %s has no PR", id)
+		}
+	}
+	return ""
 }
 
 type ReleaseClaimRequest struct {
@@ -151,6 +180,9 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 			}
 			if it.ReleaseRunID != "" {
 				return fail(CodeConflict, "item %s has release run %s", it.ID, it.ReleaseRunID)
+			}
+			if reason := d.s.releaseBlock(it); reason != "" {
+				return fail(CodeConflict, "item %s cannot be released: %s", it.ID, reason)
 			}
 			for _, flag := range d.s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID}) {
 				if req.Item == "" || flag.ID != it.ReleaseFailure {

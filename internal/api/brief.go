@@ -349,7 +349,7 @@ func ReleaseBriefClaim(c flow.ReleaseClaim) Brief {
 	return Brief{Claim: BriefClaim{SkillPin: c.SkillPin, BundleHash: c.BundleHash, Stage: c.Stage, ItemID: c.ItemID, RunID: c.RunID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
 }
 
-// ReleaseContext projects the item, its merged PRs and earlier attempts from board and release history views.
+// ReleaseContext projects the item, the merged PRs of its slices that are not dropped, and earlier attempts from board and release history views.
 func ReleaseContext(c flow.ReleaseClaim, items []flow.Item, slices []flow.Slice, history flow.ReleaseHistory) (ReleaseBrief, error) {
 	p := ReleaseBrief{Claim: c, PRs: []ReleasePR{}, History: history}
 	if p.History.Attempts == nil {
@@ -370,7 +370,7 @@ func ReleaseContext(c flow.ReleaseClaim, items []flow.Item, slices []flow.Slice,
 			continue
 		}
 		p.Item = ReleaseItem{BriefItem: makeBriefItem(it), Tier: it.ConfirmedTier}
-		for _, id := range it.Slices {
+		for _, id := range flow.ReleaseSliceIDs(it.Slices, func(id string) bool { return byID[id].Status == flow.SliceDropped }) {
 			pr := byID[id].PR
 			if pr == nil {
 				return p, fmt.Errorf("release slice %s has no PR", id)

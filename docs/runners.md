@@ -2053,7 +2053,7 @@ using each brief comment ID at most once; see [review comments](#review-comments
 ### `release`
 
 The [release brief](#release-work) contains `claim`, `item` (owner, confirmed tier, intent, details, criteria and
-labels), `prs` (repository, number, URL, merge commit and merge time), and `history` (earlier attempts
+labels), `prs` (repository, number, URL, merge commit and merge time of each slice that is not dropped), and `history` (earlier attempts
 and resolved failure asks). The command gets `METRONOME_STAGE=release`,
 `METRONOME_ITEM_ID`, and `METRONOME_RELEASE_FILE` alongside `METRONOME_BRIEF`. It gets no branch,
 replies, plan or summary file.
@@ -2365,7 +2365,13 @@ metronome run --stage release --runner releaser --item I1 -- ./watch-deploy
 metronome run --stage release --runner releaser --remote --poll 10s -- ./submit-release
 ```
 
-An item must hold a Release slot and have all slices merged. Use `--item I1` to choose an item,
+An item must hold a Release slot and have all slices merged or dropped. Dropped slices are not release
+work: the brief and the claim leave them out, so an item whose remaining slices merged releases normally
+even if a sibling was dropped to move its work elsewhere. An item whose slices are all dropped is dropped
+and never reaches Release. A claim refuses an item whose brief cannot be built, such as one whose
+remaining slice has no PR, and creates no run, so a dispatcher retrying it leaves no dropped run behind.
+An automatic claim skips that item and claims the next eligible one in the same pass; `--item` names the
+reason in a 409. The item shows the reason as its `release_wait` (below). Use `--item I1` to choose an item,
 `--assigned` to claim only assigned items, and `report RUN --note TEXT` to renew a standalone claim.
 The brief identifies the claim and lease, item owner, confirmed tier, intent, details, acceptance criteria and
 labels; it lists each merged PR with its repository, number, URL, merge commit and merge time, plus
@@ -2434,7 +2440,7 @@ or an ask; a run superseded while the service was down is not polled after resta
 
 Confirmed MCP `finish_release` is the same direct by-hand completion, not `sign_off_release` on a verify
 ask. It sends `expected_wait` to `POST /v1/items/{id}/release-done`: `{"kind":"run","run_id":"R2"}`,
-`{"kind":"verify","flag_id":"F3"}`, or `{"kind":"unclaimed"}`. If the current wait no longer matches,
+`{"kind":"verify","flag_id":"F3"}`, `{"kind":"blocked"}`, or `{"kind":"unclaimed"}`. If the current wait no longer matches,
 the tracker returns 409 and does not finish the release. On a fresh POST the tracker checks authority
 first: an unauthorized actor gets 403 without processing lease expiry or checking the release state
 or wait. MCP can return 409 before it sends the POST if the target is stale or is not ready to finish.
@@ -2443,7 +2449,9 @@ the original result. A bodyless request or `{}` omits the wait check, not the au
 
 When an item holds a Release slot and all its slices have merged, `/v1/board` includes a `release_wait`
 line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waiting on <owner>` for an
-open sign-off ask. Otherwise it says `No release runner is dispatching for this workstream`. That
+open sign-off ask. If the release brief cannot be built, the wait has kind `blocked` and says
+`Release cannot be claimed: release slice I1.1 has no PR` (or the other reason); MCP `list_work` repeats
+that text as the item's `release_blocked`. Otherwise it says `No release runner is dispatching for this workstream`. That
 fallback describes the lack of an active claim or sign-off, not the dispatcher configuration. An
 unrelated or release-failure ask does not replace the line; failure details remain in `last_release`.
 The board's Release card shows this line, and the drawer lists `release-done` as the next step while

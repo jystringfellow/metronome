@@ -136,8 +136,15 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   item approver, or an instance operator can finish by hand, even with an open release claim. Manual completion
   supersedes that claim and prevents a late report or ask. Generic `AskVerify` flags neither grant nor
   block permission to finish by hand. Run tokens cannot finish a release by hand.
+  Dropped slices are not release work: the release brief, the release claim and the merged check consider
+  only slices that are not dropped, so an item with merged slices and dropped siblings releases normally
+  and its brief lists only the merged slices' PRs. An item whose slices are all dropped is dropped, as before.
+  A claim refuses an item whose release brief cannot be built, for example because a remaining slice has
+  no PR, without creating a run; an automatic claim skips it and claims the next eligible item in the same pass.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
-  the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
+  the open sign-off ask, `blocked` with the reason the release brief cannot be built, or the fallback that
+  no release runner is dispatching for the workstream. MCP `list_work` shows the blocked reason as the
+  item's `release_blocked`. The reason is derived from current state, so it needs no event and replay is unchanged.
   The board's Release card shows that line. For those items, the drawer's next step is manual completion
   if a release run is open, otherwise sign-off, an answerable ask, or claiming a release run, in that order.
 - `/healthz` reports the answering process's version, commit and modified state; a null modified state
@@ -388,7 +395,7 @@ and lists dropped slice IDs explicitly, including on done items. Dropped slices 
 Up next, Review, slot holders and Needs attention, and retained PRs are historical evidence rather than
 current review or merge actions. The historical PR row says “merged on GitHub after the drop” when
 `slice.dropped_pr_merged` is present and “no merge observed” otherwise, without promising continued polling.
-Merged progress and Release next steps count only non-dropped slices;
+Merged progress, Release next steps and the release brief count only non-dropped slices;
 all-dropped items are dropped, not release candidates. The workstream summary distinguishes dropped items,
 merged slices and dropped slices. Dependent siblings show the dropped prerequisite and plan-change guidance.
 History and activity format `slice_dropped`, `item_dropped`, `run_closed` with reason `slice_dropped`, and
