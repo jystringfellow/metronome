@@ -507,13 +507,14 @@ type State struct {
 	byRef             map[string]string
 	adoptedFrom       map[sourceProvenance]map[string]int64
 	Publishers        map[string]PublisherCursor `json:"-"`
-	Workstreams       map[string]*Workstream     `json:"workstreams"`
-	Items             map[string]*Item           `json:"items"`
-	Slices            map[string]*Slice          `json:"slices"`
-	Runs              map[string]*Run            `json:"runs"`
-	Flags             map[string]*Flag           `json:"flags"`
-	Handoffs          map[string]*Handoff        `json:"handoffs"`
-	Proposals         map[string]*Proposal       `json:"-"`
+	accessRequests    map[string]*AccessRequest
+	Workstreams       map[string]*Workstream `json:"workstreams"`
+	Items             map[string]*Item       `json:"items"`
+	Slices            map[string]*Slice      `json:"slices"`
+	Runs              map[string]*Run        `json:"runs"`
+	Flags             map[string]*Flag       `json:"flags"`
+	Handoffs          map[string]*Handoff    `json:"handoffs"`
+	Proposals         map[string]*Proposal   `json:"-"`
 
 	personSettings  map[string]PersonSettings
 	slackDigests    map[string]slackDigestBasis
@@ -1171,24 +1172,26 @@ func (s *State) StageUsage(ws string) StageUsage {
 }
 
 type WorkstreamView struct {
-	Collaborators []string          `json:"collaborators"`
-	Archived      bool              `json:"archived,omitempty"`
-	ArchivedAt    time.Time         `json:"archived_at,omitzero"`
-	Sources       map[string]string `json:"sources"`
-	PlanGate      PlanGate          `json:"plan_gate"`
-	Owners        []string          `json:"owners,omitempty"`
-	Members       []MemberView      `json:"members"`
-	Release       ReleaseSettings   `json:"release"`
-	Repos         []string          `json:"repos,omitempty"`
-	Groups        []string          `json:"groups,omitempty"`
-	Merge         MergeSettings     `json:"merge"`
-	Review        ReviewSettings    `json:"review"`
-	RunAs         string            `json:"run_as,omitempty"`
-	OwnerOnClaim  string            `json:"owner_on_claim"`
-	AdoptLabel    string            `json:"adopt_label,omitempty"`
-	Name          string            `json:"name"`
-	Limits        StageLimits       `json:"limits"`
-	Usage         StageUsage        `json:"usage"`
+	Collaborators    []string          `json:"collaborators"`
+	Archived         bool              `json:"archived,omitempty"`
+	ArchivedAt       time.Time         `json:"archived_at,omitzero"`
+	Sources          map[string]string `json:"sources"`
+	PlanGate         PlanGate          `json:"plan_gate"`
+	Owners           []string          `json:"owners,omitempty"`
+	Members          []MemberView      `json:"members"`
+	AccessRequesters []string          `json:"access_requesters,omitempty"`
+	AccessPending    int               `json:"access_pending,omitempty"`
+	Release          ReleaseSettings   `json:"release"`
+	Repos            []string          `json:"repos,omitempty"`
+	Groups           []string          `json:"groups,omitempty"`
+	Merge            MergeSettings     `json:"merge"`
+	Review           ReviewSettings    `json:"review"`
+	RunAs            string            `json:"run_as,omitempty"`
+	OwnerOnClaim     string            `json:"owner_on_claim"`
+	AdoptLabel       string            `json:"adopt_label,omitempty"`
+	Name             string            `json:"name"`
+	Limits           StageLimits       `json:"limits"`
+	Usage            StageUsage        `json:"usage"`
 }
 
 func (s *State) WorkstreamViews() []WorkstreamView {

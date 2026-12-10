@@ -138,6 +138,23 @@ func (s *server) redactProposalEvents(r *http.Request, events []flow.Event) erro
 				events[index].Data = json.RawMessage(`{"redacted":true}`)
 				continue
 			}
+			if ev.Type == flow.EvAccessRequested || ev.Type == flow.EvAccessApproved || ev.Type == flow.EvAccessDeclined || ev.Type == flow.EvAccessWithdrawn {
+				var data map[string]json.RawMessage
+				if err = json.Unmarshal(ev.Data, &data); err != nil {
+					return
+				}
+				var id string
+				_ = json.Unmarshal(data["access_id"], &id)
+				if verified && st.CanSeeAccessText(s.eng.Config(), id, actor) {
+					continue
+				}
+				delete(data, "message")
+				delete(data, "reason")
+				if events[index].Data, err = json.Marshal(data); err != nil {
+					return
+				}
+				continue
+			}
 			p := st.ProposalForEvent(ev.ID)
 			if p == nil && !verified && (ev.Type == flow.EvPlanApproved || ev.Type == flow.EvAmendApproved || ev.Type == flow.EvFlagResolved) {
 				var data map[string]json.RawMessage

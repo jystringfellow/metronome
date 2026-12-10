@@ -17,11 +17,11 @@ import (
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
-func globalFlags(errOut io.Writer) (fs *flag.FlagSet, server, actor, requestID *string) {
+func globalFlags(errOut io.Writer, fallbackServer string) (fs *flag.FlagSet, server, actor, requestID *string) {
 	fs = flag.NewFlagSet("metronome", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	fs.Usage = func() { fmt.Fprint(errOut, usage) }
-	server = fs.String("server", envOr("METRONOME_URL", defaultServer), "")
+	server = fs.String("server", envOr("METRONOME_URL", fallbackServer), "")
 	actor = fs.String("as", envOr("METRONOME_ACTOR", os.Getenv("USER")), "")
 	requestID = fs.String("request-id", "", "")
 	return
@@ -31,7 +31,7 @@ func Main(ctx context.Context, argv []string, out, errOut io.Writer) int {
 	executable := secretenv.ExecutableAtStartup()
 	if marker, present := os.LookupEnv(secretenv.Marker); present {
 		snapshot, err := secretenv.Receive(marker, argv, func(snapshot secretenv.Snapshot) ([]string, bool) {
-			global, _, _, _ := globalFlags(io.Discard)
+			global, _, _, _ := globalFlags(io.Discard, defaultServer)
 			if err := global.Parse(argv[1:]); err != nil || global.NArg() == 0 || global.Arg(0) != "serve" {
 				return nil, false
 			}

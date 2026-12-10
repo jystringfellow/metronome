@@ -299,6 +299,7 @@ func renameFieldClassification() map[string]string {
 	classes := map[string]string{}
 	for class, fields := range map[string]string{
 		"traverse": `
+			State.accessRequests{value}{struct}
 			Slice.TriageAsk{struct} Slice.withdrawnApproval{struct}
  AutoMergeAttempt.AutoMergeStart{struct} AutoMergeAttempt.Record{struct}
  AutoMergeRecord.Approvals[]{struct} AutoMergeRecord.Policy{struct} Slice.LastAutoMergeAttempt{struct}
@@ -378,7 +379,7 @@ func renameFieldClassification() map[string]string {
 			SourceSpec.Params{value}
 		`,
 		"immutable-or-opaque": `
- Item.ProposalSkill{struct} PlanAmend.Skill{struct} Run.BundleHash State.SkillFailures{key} DispatcherSettings.Skill Run.SkillPin{struct} SkillPin.Commit SkillPin.Digest SkillPin.Name SkillPin.Path SkillPin.Repo SkillPin.Scripts SkillPin.SourceURL State.Skills{key} State.Skills{value}{struct} State.SkillsByReference{key} StoredDispatcher.SkillPin{struct}
+ Item.ProposalSkill{struct} PlanAmend.Skill{struct} Run.BundleHash State.SkillFailures{key} DispatcherSettings.Skill Run.SkillPin{struct} SkillPin.Commit SkillPin.Digest SkillPin.Kind SkillPin.Name SkillPin.Path SkillPin.Repo SkillPin.Scripts SkillPin.SourceURL State.Skills{key} State.Skills{value}{struct} State.SkillsByReference{key} StoredDispatcher.SkillPin{struct}
 			DispatchTokenFingerprint.SHA256 Run.DispatchTokenFingerprints[]{struct}
 			Event.Actor Event.Data{bytes} Event.ID Event.Type
 			EventAuth.Issuer EventAuth.Request EventAuth.RunToken EventAuth.Subject
@@ -387,6 +388,7 @@ func renameFieldClassification() map[string]string {
 			slackAskOwner.postedRef slackAskOwner.fallbackRef
 		`,
 		"authored": `
+			AccessRequest.Message AccessRequest.Reason
 			AutoMergeVeto.Reason SliceHistory.AutoMergeVetoReason
 			CriteriaChange.Criteria[] CriteriaChange.PreviousCriteria[] CriteriaChange.Reason CriteriaMetadata.CriteriaRevisedReason
 			DecisionAnswer.Answer DecisionAnswer.Assumed DecisionAnswer.Question DecisionChange.Answer
@@ -406,6 +408,8 @@ func renameFieldClassification() map[string]string {
 			slackAskOwner.postedTitle slackAskOwner.fallbackTitle
 		`,
 		"metadata": `
+			AccessRequest.Addressees[] AccessRequest.DecidedBy AccessRequest.ID AccessRequest.Requester
+			AccessRequest.Status AccessRequest.Workstream State.accessRequests{key}
 			Slice.KeptApprovalHead TriageAsk.CommentIDs[] TriageAsk.FlagID TriageAsk.HeadSHA TriageAsk.LatestCommentID
  AutoMergeAttempt.Outcome AutoMergeHold.AttemptID AutoMergeRecord.ApprovedBy AutoMergeRecord.ApprovedKind
  AutoMergeStart.AttemptID AutoMergeStart.HeadSHA AutoMergeStart.HoldID AutoMergeStart.Method AutoMergeStart.SliceID

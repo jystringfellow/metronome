@@ -286,6 +286,34 @@ In sign-in mode, active collaborators can contribute on their workstream and qua
 File members and RuntimeMembers grant no permissions or driver eligibility. Board admission defaults to verified people; `auth.board_sign_in: roles` retains the owner/operator gate.
 The engine enforces the [permission matrix](docs/authentication.md#permission-matrix) before housekeeping or replay.
 
+**Collaborator access requests.** A signed-in person with no role on a workstream (not an operator,
+owner or active collaborator) can ask for collaborator access from the board, `metronome workstream access request WS [MESSAGE]` or
+`POST /v1/workstreams/{name}/access/request` with an optional `{"message":"..."}`. The request is one ask,
+`A1`, `A2` and so on, addressed to the workstream's owners at filing time and answerable by those owners
+and instance operators. The message is trimmed, at most 500 bytes of text, and refused if it holds a run
+token or a GitHub credential. With sign-in on the request needs a verified sign-in; run tokens can never
+file, decide or withdraw one. A second request while one is pending is a no-op with a note.
+
+An owner or operator approves with `POST /v1/workstreams/{name}/access/{id}/approve`, which records
+`workstream_access_approved` and, in the same append, adds the requester through the collaborator command's
+`workstream_collaborator_added` event and checks. `/decline` records `workstream_access_declined` with an
+optional `{"reason":"..."}` under the same text rules. The requester alone may `/withdraw` a pending
+request (`workstream_access_withdrawn`). A requester cannot decide their own request, even after gaining
+a role; collaborators and people with no role cannot decide any request. Decisions on an archived
+workstream are refused.
+
+Limits: one pending request per person per workstream, at most 3 pending requests per person and 20 per
+workstream, and a 24-hour cooldown after a decline before the same person may ask that workstream again.
+These are fixed in this version.
+
+`GET /v1/workstreams/{name}/access` returns `{"requests":[...],"can_decide":bool}`: every request on the
+workstream for its owners and operators, and only the caller's own requests (pending, approved, declined
+or withdrawn, with decider and reason) for anyone else. The event feed keeps access events but drops their
+`message` and `reason` for callers who are neither the requester nor a decider. Board workstream views carry
+`access_requesters` (everyone with a recorded request) and `access_pending` (a count), without text, so
+the board fetches `/access` only for a requester or for a decider with pending requests. The four access events
+are forward-only additions: logs written before them replay to identical state.
+
 Instance `workstream_creation` accepts `anyone` (default) or `operators`. Explicit `operators` requires
 an operator to create workstreams, even with auth off; startup instance declarations remain allowed.
 Run tokens cannot create workstreams. With auth off actor headers are self-asserted, so this setting
@@ -898,7 +926,7 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   the source item without changing its State or assignment; later mapped writes respect human edits using
   the snapshot's State as the initial baseline and never clear the person's assignment.
 - Slice: a one-session piece of an item with its own acceptance criteria. It counts against Execute from claim until its PR moves into review, and it reserves a Review slot at claim.
-- PR: one per slice per repo touched, so slices do not stack and parallel slices never share a PR. Each PR gets its own effective tier from that repo's approver. Its slice reserved a Review slot at claim, held until the PR is approved. The item's effective tier is the highest among its PRs. No PR of an item with several PRs merges until all of them are approved, and they then merge together. An approved PR releases its Review slot while it waits for its siblings, so an item can have more PRs than Review slots. If an approved PR's branch changes, it needs a fresh Review slot and a new approval. The item releases when all its PRs have merged.
+- PR: one per slice per repo touched, so slices do not stack and parallel slices never share a PR. Each PR gets its own effective tier from that repo's approver. Its slice reserved a Review slot at claim, held until the PR is approved. The item's effective tier is the highest among its PRs. No PR of an item with several PRs merges until all of them are approved, and they then merge together, unless `merge.land_before_dependents` lets a slice merge ahead of siblings that wait on it. An approved PR releases its Review slot while it waits for its siblings, so an item can have more PRs than Review slots. If an approved PR's branch changes, it needs a fresh Review slot and a new approval. The item releases when all its PRs have merged.
   If checks fail after approval and rework is queued, a green rerun at the same head restores the recorded
   approval with its original approver while the slice waits for rework. Unknown mergeability, or a conflict or
   behind policy of `rework` that applies to the PR, defers restoration. Claimed rework still follows the run
@@ -945,6 +973,17 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   queue heads by rework, held slots, front, local position, item addition time, workstream and slice ID.
   Changing a head can change which workstream wins, but never reverses a local queue. With the setting
   off everywhere, the claim order is unchanged. Eligibility and slot capacity still govern claims.
+  `merge.land_before_dependents` defaults to `false`. Off, a slice raises no merge ask and starts no
+  auto-merge hold while any sibling is unapproved, even a sibling whose `after` chain leads back to it
+  and which therefore cannot be claimed until it merges. On, such a sibling (an unapproved, unmerged,
+  undropped slice whose unmerged `waits_on` links reach this slice) does not count against this slice's
+  merge readiness, auto-merge structural eligibility, live approval verification or the poller's live
+  sibling checks. Any other unapproved sibling still blocks. Items whose release is required keep
+  waiting for every slice so an early merge cannot skip the Release slot. When the only remaining
+  blockers are such siblings and the setting is off, or the item needs a release, readiness reports
+  `no longer ready: waiting on a sibling that depends on this slice (IDS)` and the board names them on
+  the approved slice. The key is omitted from settings and policy JSON while `false`, so logs written
+  with it off replay and serialize as before.
   `merge.hold_timeout` defaults to four hours and accepts positive whole-second Go durations up to
   seven days, stored in canonical form. Both fields independently resolve from workstream override to
   `workstream_defaults.merge` to built-in; explicit `false` overrides, and `--inherit` clears a pin.
@@ -1962,8 +2001,9 @@ With `cli_token: id_token` a board session ends when its ID token expires, so a 
 a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
 sign in again silently while the issuer session lasts, so leave `board_auto_sign_in` off on shared
 devices.
-The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
-runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
+The board acts as the session actor. Me is read-only. Mine includes workstreams owned by the signed-in actor
+and workstreams with a matching personal item. Item cards and personal counts match the exact item owner
+or assigned runner. Bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
 and revocation pause polling until the person signs in again, without requiring a page reload.
 
@@ -2074,7 +2114,8 @@ but the next poll can withdraw them. A supplied nonempty decision other than `AP
 
 `merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
 skips the merge click after the veto hold. All existing gates remain: green checks,
-complete settled reviews, no blocking findings, every PR of the item approved, and GitHub branch rules.
+complete settled reviews, no blocking findings, every PR of the item approved (except siblings excused by
+`merge.land_before_dependents`), and GitHub branch rules.
 One eligible approval suffices on an opted-in tier, including tier 3; repositories needing more enforce
 that count in GitHub rules. Eligible single-repository items enter an event-sourced `auto_merge_hold` after ordinary readiness passes.
 Structural eligibility for the entire unmerged sibling set is checked before any GitHub read.
@@ -2723,7 +2764,7 @@ The instance file accepts `skill_sources: [{repo, path_prefix?, url?, token_env?
 identities and optional subtree prefixes at component boundaries. URL defaults to
 `https://github.com/<owner>/<repo>.git`; explicit HTTPS, credential-free HTTP and local file URLs
 are supported under §9.1's URL rules. Credentials require HTTPS. Entries have unique names,
-`kind: skill` (default), a full 40-hex commit, canonical SHA-256 digest, safe relative subtree and
+`kind: skill` (default) or `kind: plugin` (see below), a full 40-hex commit, canonical SHA-256 digest, safe relative subtree and
 `scripts: none` (default) or `sandboxed`. `skill_max_bytes` defaults to 25 MiB compressed and
 `skill_retention` to `720h`; explicit nonpositive values are refused.
 
@@ -2739,12 +2780,33 @@ Pins pre-staged with `skill add`/`update` (section 9.4) are exact verified tuple
 hydration needs no Git; other new pins depend on Git availability during deployment.
 Standby/takeover probe statuses retain their documented lifecycle meanings.
 
+**Plugins.** `kind: plugin` pins a plugin tree exactly as a skill is pinned: same sources, path
+rules, commit and digest, fetch, verified-tuple cache, archive, delivery, retention and provenance;
+the verified archive for a digest never depends on the kind. Any other `kind` value is refused at
+`skills.<index>.kind` by config check. Config check stays offline and does not read the tree.
+Hydration, on both fetch and cache hit (a stored blob is inspected again), additionally requires the
+manifest `.claude-plugin/plugin.json` to exist as a regular file and parse as a JSON object, and
+refuses the entry at `skills.<index>` otherwise. It then validates every path the manifest declares:
+the string, list or `source` values of `skills`, `commands`, `agents` and `outputStyles`; a string
+path, list or inline definition for `hooks`, `mcpServers` and `lspServers`; and each
+`${CLAUDE_PLUGIN_ROOT}/…` path inside inline definitions or referenced definition files. A path must
+be relative, and must stay inside the pinned tree at every step including through in-tree symlinks;
+absolute paths, backslashes, `..` climbing out of the tree and a root variable not followed by `/`
+are refused. Symlinks that leave the tree are already refused when the tree is built or read back.
+A plugin is executable when it declares non-empty `hooks`, `mcpServers` or `lspServers`, or ships
+`hooks/hooks.json`, `.mcp.json` or `.lsp.json`. An executable plugin registered `scripts: none`
+(default) is refused at `skills.<index>.scripts`; `scripts: sandboxed` binds only to a
+`sandboxed: true` dispatcher, as for a script-bearing skill. Script-bearing classification of the
+tree (§9.1) applies to plugins unchanged. A pinned plugin's `kind` appears in the `skill_pin` as
+`"kind":"plugin"`; skill pins omit it, so existing pins, registry events and `bundle_hash` values
+are unchanged and logs written before this field replay identically.
+
 Source credential variables join startup secret capture, private secret-file classification,
 child-environment stripping and diagnostic redaction. Startup initializes redaction from raw declared
 credential names and captured or mounted values before strict configuration decoding, including
 quoted/escaped forms in early errors. Fetch uses an explicit captured lookup and
-never restores credentials to the process environment. `METRONOME_SKILL_DIR`, `METRONOME_SKILL_REF`,
-`METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY` are reserved against credential/database use.
+never restores credentials to the process environment. `METRONOME_SKILL_DIR`, `METRONOME_SKILL_KIND`,
+`METRONOME_SKILL_REF`, `METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY` are reserved against credential/database use.
 
 Dispatcher file/API/CLI settings accept `skill` and `sandboxed` (default false), including explicit
 clearing. A `scripts: sandboxed` skill requires a `sandboxed: true` dispatcher. This flag is an
@@ -2811,8 +2873,9 @@ symlinks work without relaxing the unpacker's rejection of symlinked destination
 Files and directories lose write bits, preserving executable bits; cleanup restores permissions
 without following symlinks. Source credentials stay server-side. A bound fresh run exports absolute
 `METRONOME_SKILL_DIR`, stable `METRONOME_SKILL_REF` and, for remote submission, absolute
-`METRONOME_SKILL_ARCHIVE`. A recovered remote task skips download/unpack even without a run token
-and exports only REF. Inherited delivery variables cannot override these values. Delivery failure
+`METRONOME_SKILL_ARCHIVE`. Every bound run also exports `METRONOME_SKILL_KIND`, `skill` or `plugin`;
+an unbound run exports no `METRONOME_SKILL_*` variable. A recovered remote task skips
+download/unpack even without a run token and exports only REF and KIND. Inherited delivery variables cannot override these values. Delivery failure
 starts no child and releases using the run's own grant and a sanitized fixed failure reason.
 During fresh standalone skill preparation, SIGINT and SIGTERM cancel delivery and clean temporary
 artifacts before attempting that release; release failure remains an error.
@@ -2829,7 +2892,7 @@ Structured pins always retain the full commit, digest, source URL, repository, s
 unimplemented. It is `sha256:<lowercase hex>` over compact UTF-8 JSON with fields in this exact order:
 `stage` (`plan`, `execute`, `release`), `workstream`, `target` (slice ID for execute, item ID otherwise),
 and optional `skill_pin`. The pin's field order is `name`, `repo`, `source_url`, `path`, `commit`,
-`digest`, optional `scripts`; JSON uses Go encoding/json escaping with no trailing newline.
+`digest`, optional `scripts`, optional `kind` (present only as `plugin`); JSON uses Go encoding/json escaping with no trailing newline.
 An absent pin omits `skill_pin`; empty scripts omit `scripts`. No run ID, token, lease, credential
 name/value, timestamps or untracked resolver context enters the hash. Reclaims with the same inputs
 have the same hash. Historical events without these additive fields are never backfilled.
@@ -2926,6 +2989,8 @@ Runner credentials must not approve PRs. Never grant ruleset bypass to enable au
 owner check; POST requires a workstream owner or operator. Exact event-backed Idempotency-Key retries
 bind caller, action, workstream and target. No-op writes consume no durable key. Aggregate workstream
 and board views also expose active collaborators; they do not expose inactive stored entries.
+`metronome workstream access list|request|withdraw|approve|decline WS [ID] [MESSAGE|REASON]` drives
+collaborator access requests (section 4) over the same `/access` routes.
 
 Read-only MCP `list_collaborators` takes `workstream`. Person-only `--write` tools
 `add_collaborator` and `remove_collaborator` take `workstream` and `actor`, require form elicitation,

@@ -62,8 +62,9 @@ export function ActionScope({ actions, children, workstream }: { actions?: Board
   </ActionContext.Provider>;
 }
 
-export function ActionForm({ name, path, label, field, args, onSaved }: {
-  name: string; path: string; label: string; field?: 'reason' | 'runner' | 'answer' | 'name' | 'actor'; args?: Record<string, number>; onSaved?: (value: string) => void;
+export function ActionForm({ name, path, label, field, args, onSaved, optional }: {
+  name: string; path: string; label: string; field?: 'reason' | 'runner' | 'answer' | 'name' | 'actor' | 'message'; args?: Record<string, number>; onSaved?: (value: string) => void;
+  optional?: boolean;
 }) {
   const actions = useContext(ActionContext);
   const [value, setValue] = useState('');
@@ -74,13 +75,13 @@ export function ActionForm({ name, path, label, field, args, onSaved }: {
   const matchingRetry = retry && retry.name === name && retry.path === path && retry.body === action.body ? retry : undefined;
   return <Box component="form" onSubmit={event => {
     event.preventDefault();
-    if (!field || text) actions.submit(action, matchingRetry?.id);
+    if (!field || text || optional) actions.submit(action, matchingRetry?.id);
   }}>
     <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap" mt={1}>
-      {field && <TextField name={field} label={{ reason: 'Reason', runner: 'Runner name', answer: 'Answer', name: 'Workstream name', actor: 'Collaborator' }[field]}
-        size="small" multiline={field === 'answer' || field === 'reason'} required value={value} disabled={actions.busy}
+      {field && <TextField name={field} label={{ reason: 'Reason', runner: 'Runner name', answer: 'Answer', name: 'Workstream name', actor: 'Collaborator', message: 'Message' }[field]}
+        size="small" multiline={field === 'answer' || field === 'reason' || field === 'message'} required={!optional} value={value} disabled={actions.busy}
         onChange={event => { setValue(event.target.value); if (retry?.name === name) actions.clearRetry(); }} />}
-      <Button type="submit" disabled={actions.busy || (!!field && !text)} data-action={name}>{matchingRetry ? `Retry: ${label}` : label}</Button>
+      <Button type="submit" disabled={actions.busy || (!!field && !text && !optional)} data-action={name}>{matchingRetry ? `Retry: ${label}` : label}</Button>
     </Stack>
   </Box>;
 }

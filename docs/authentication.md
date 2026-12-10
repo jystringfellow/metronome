@@ -190,8 +190,9 @@ Set `auth.board_sign_in: roles` to retain operator/current workstream-owner admi
 combine it with `workstream_creation: operators` for the previous restricted behavior. A session proves
 identity; the engine permission matrix still decides every action. A proxy identity alone grants no session.
 The board shows the user code, verification URL, and a complete verification link only when the issuer
-provides one. After sign-in, Me shows the session actor, and Mine matches that actor exactly against an
-item's owner or assigned runner. It does not use aliases or count items merely assigned by the actor.
+provides one. After sign-in, Me shows the session actor. Mine includes workstreams the actor owns even
+with zero personal items, as well as workstreams with matching items. Mine matches item cards and counts
+against the exact item owner or assigned runner. It does not use aliases or count items merely assigned by the actor.
 
 Sessions are capped at four per mapped actor and 1024 per replica. New sign-in replaces that actor's
 soonest-expiring session at the per-actor cap. Expired sessions are removed first; at global capacity,
@@ -207,6 +208,12 @@ remove collaborators in the selected workstream through `/v1/workstreams/{name}/
 with `{"actor":"sam"}`. Active collaborators can answer ordinary asks there; release sign-off retains
 its item-owner check. `/v1/whoami` and device completion report `operator` and `can_create_workstream`.
 Idempotency keys bind the workstream target too. UI controls are advisory; current engine checks apply.
+
+A signed-in person with no role on the selected workstream sees **Request collaborator access** with an
+optional message, then the request's state (pending, approved, declined with the reason, or withdrawn)
+and **Withdraw request** while it is pending. Owners and operators see pending requests with **Approve**
+and **Decline** (optional reason). The shared board view lists who has asked and how many requests are
+pending, never their text. See [Collaborator access requests](#collaborator-access-requests).
 
 The instance-file `auth.board_sign_in: anyone|roles` is admission policy. The existing public
 `/v1/auth/config` field `board_sign_in: device|redirect` describes the browser flow, not admission.
@@ -384,6 +391,22 @@ when enabled. Dedicated GET requires sign-in in OIDC mode, as owners do. POST `/
 Add refuses service actors, any workstream's run_as and unsafe identities. Remove validates format and
 redaction safety but permits collided recorded identities. Active eligibility is recomputed against
 current config and run_as state; removal is durable even for a one-time file seed.
+
+### Collaborator access requests
+
+A verified person with no role on a workstream can request collaborator access with
+`POST /v1/workstreams/{name}/access/request` and an optional `{"message":"..."}` of at most 500 bytes.
+Messages holding a run token or GitHub credential are refused. The request is one ask addressed to the
+workstream's owners and answerable by them and instance operators; a second request while one is pending
+changes nothing. `POST /v1/workstreams/{name}/access/{id}/approve` adds the requester as a collaborator
+through the collaborator command and closes the ask; `/decline` closes it with an optional
+`{"reason":"..."}`; the requester can `/withdraw` a pending request. Only owners and operators decide, a
+requester can never decide their own request, and run tokens can neither file nor decide one.
+Each person may hold one pending request per workstream and 3 overall; a workstream holds at most 20
+pending requests; a declined person may ask that workstream again after 24 hours.
+`GET /v1/workstreams/{name}/access` lists every request for owners and operators and only the caller's
+own for anyone else. In the event feed, access messages and reasons are visible only to the requester
+and the deciders. The CLI is `metronome workstream access list|request|withdraw|approve|decline`.
 Run tokens cannot manage them, even for an owning claimant. OIDC attributes writes to the verified actor
 and rejects a conflicting `X-Metronome-Actor` header. Listing managed definitions requires sign-in in OIDC
 mode, even with anonymous board reads enabled.
@@ -473,6 +496,8 @@ or management authority. An unauthorized write returns a role-specific 403 witho
 | Failed-release `release fix`, `answer --choice fix-forward/release-done/drop`, MCP `fix_forward_release`, and Slack choices | Active item owner, distinct recorded item approver or operator; Slack also requires the delivered ask addressee. No run tokens or local-loop exception |
 | Revise criteria / permanently drop slice | Active item owner; slice drop also permits workstream owner/operator |
 | Limits, inherit, settings, repos, groups, sources, dispatchers, owners, collaborators, members, merge-hold release | Workstream owner/operator |
+| Request collaborator access | Verified person with no role on that workstream; withdraw is requester-only |
+| Approve/decline collaborator access | Workstream owner/operator other than the requester |
 | Source adopt, archival and repository rename | Operator |
 | Backlog sync, unnamed intake, publisher advance | Workstream owner/operator or trusted in-process loop |
 | Named-source intake, source publisher writes | Trusted in-process loop only |

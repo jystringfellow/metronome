@@ -19,6 +19,19 @@ type CollaboratorsResponse struct {
 	Collaborators []string `json:"collaborators"`
 }
 
+type AccessRequestsResponse struct {
+	Requests  []flow.AccessRequest `json:"requests"`
+	CanDecide bool                 `json:"can_decide"`
+}
+
+type AccessRequestBody struct {
+	Message string `json:"message,omitempty"`
+}
+
+type AccessDecisionBody struct {
+	Reason string `json:"reason,omitempty"`
+}
+
 type OwnersResponse struct {
 	Owners []string `json:"owners"`
 }
@@ -234,6 +247,31 @@ func (s *server) registerManagement(mux *routeMux) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
 		}))
 	}
+	const access = "/v1/workstreams/{name}/access"
+	mux.HandleFunc("GET "+access, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		eng.View(func(st *flow.State) {
+			name, viewer := r.PathValue("name"), r.Header.Get(HeaderActor)
+			if st.Workstreams[name] == nil {
+				writeError(w, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"})
+				return
+			}
+			writeJSON(w, http.StatusOK, AccessRequestsResponse{Requests: st.AccessRequestsFor(eng.Config(), name, viewer), CanDecide: st.CanDecideAccess(eng.Config(), name, viewer)})
+		})
+	})
+	mux.HandleFunc("POST "+access+"/request", managementCommand(func(r *http.Request, c call, req AccessRequestBody) (flow.Result, error) {
+		return eng.RequestAccess(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Message)
+	}))
+	for action, fn := range map[string]func(context.Context, string, string, string, string, string) (flow.Result, error){
+		"approve": eng.ApproveAccess, "decline": eng.DeclineAccess,
+	} {
+		mux.HandleFunc("POST "+access+"/{id}/"+action, managementCommand(func(r *http.Request, c call, req AccessDecisionBody) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("id"), req.Reason)
+		}))
+	}
+	mux.HandleFunc("POST "+access+"/{id}/withdraw", managementCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+		return eng.WithdrawAccess(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("id"))
+	}))
 	registerLoopRoutes(mux, "sources", listSources(eng), eng.AddSource, eng.SetSource, eng.RemoveSource)
 	registerLoopRoutes(mux, "dispatchers", managementRead(eng, func(ws *flow.Workstream) []DispatcherView {
 		views := make([]DispatcherView, 0, len(ws.Dispatchers))

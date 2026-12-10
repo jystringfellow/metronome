@@ -1,0 +1,8 @@
+{"seq":1,"id":"b5906be992f6d8886c4570b2","type":"workstream_created","at":"2026-11-26T09:00:00Z","actor":"pat","data":{"own":[],"workstream":"example","limits":{"ready":10,"plan":3,"execute":5,"review":8,"release":2}}}
+{"seq":2,"id":"49c717d9b07c29fc5a71fa7f","type":"workstream_owner_added","at":"2026-11-26T09:00:00Z","actor":"pat","data":{"workstream":"example","actor":"pat"}}
+{"seq":3,"id":"f2572cf2617254295b12f5e5","type":"workstream_collaborators_seeded","at":"2026-11-26T09:00:00Z","actor":"instance","data":{"collaborators":["sam"],"workstream":"example"}}
+{"seq":4,"id":"add-lee/0","type":"workstream_collaborator_added","at":"2026-11-26T09:00:00Z","actor":"pat","data":{"workstream":"example","actor":"lee"}}
+{"seq":5,"id":"remove-sam/0","type":"workstream_collaborator_removed","at":"2026-11-26T09:00:00Z","actor":"pat","data":{"workstream":"example","actor":"sam"}}
+{"seq":6,"id":"member/0","type":"workstream_member_added","at":"2026-11-26T09:00:00Z","actor":"pat","data":{"workstream":"example","actor":"kim"}}
+{"seq":7,"id":"c53bfd924e0c7698a56c6a29","type":"item_added","at":"2026-11-26T09:00:00Z","actor":"pat","data":{"workstream":"example","item_id":"I1","ref":"EX-1","title":"EX-1","intent":"","owner":"pat","value":0,"predicted_tier":2,"rank":1}}
+{"seq":8,"id":"da1822953bcdbc57f7ee0526","type":"item_added","at":"2026-11-26T09:00:00Z","actor":"pat","data":{"workstream":"example","item_id":"I2","ref":"EX-2","title":"EX-2","intent":"","owner":"pat","value":0,"predicted_tier":2,"rank":2}}

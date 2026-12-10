@@ -40,7 +40,7 @@ signal drain. See [operations](operations.md) for shutdown budgets and rollout p
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "hold_ask_after": "30m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
-        "land_older_first": false, "hold_timeout": "4h"},
+        "land_older_first": false, "hold_timeout": "4h", "land_before_dependents": false},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -97,7 +97,19 @@ Use the actual full 40-hex commit and canonical SHA-256 tree digest; the example
 that relative subtree, including the subtree itself, at path-component boundaries. An omitted prefix
 allows the repository root. Paths must be safe relative Git tree paths: no leading slash, parent or
 dot components, backslashes or ambiguous names; empty or `.` selects the root. Names must be unique.
-`kind` defaults to `skill`; `scripts` defaults to `none` and also accepts `sandboxed`.
+`kind` defaults to `skill` and also accepts `plugin`; any other value is refused. `scripts` defaults to
+`none` and also accepts `sandboxed`.
+
+A `kind: plugin` entry is pinned, verified, delivered, retained and shown in provenance exactly like a
+skill, and a dispatcher binds it with the same `skill: NAME`. `config check` stays offline and only
+checks the kind. At startup, hydration (for freshly fetched and already stored trees alike) also
+requires `.claude-plugin/plugin.json` to exist and parse as a JSON object, and refuses the entry,
+naming `skills.<index>`, if it does not. Every path the manifest declares in `skills`, `commands`,
+`agents`, `outputStyles`, `hooks`, `mcpServers` or `lspServers`, and every `${CLAUDE_PLUGIN_ROOT}/…`
+path inside inline hook or tool server definitions, must be relative and stay inside the pinned tree,
+including through symlinks. A plugin that declares hooks or tool servers (or ships `hooks/hooks.json`,
+`.mcp.json` or `.lsp.json`) is refused at `skills.<index>.scripts` unless registered
+`"scripts": "sandboxed"`, which binds only to a dispatcher with `sandboxed: true`.
 
 A source's optional `url` defaults to `https://github.com/<owner>/<repo>.git`. HTTPS and credential-free
 HTTP or local `file:///absolute/path` sources are supported. URLs cannot contain credentials, query
@@ -106,8 +118,8 @@ unset. Startup captures these values through the secret handoff, strips their va
 environments and redacts diagnostics, including quoted or escaped credential values in early
 configuration decode errors. `--secret-file` treats them as private credentials;
 `--secret-files-only` refuses direct values. They cannot double as `--db-env`.
-`METRONOME_SKILL_DIR`, `METRONOME_SKILL_REF`, `METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY`
-are reserved runtime names and cannot be database or source credential names.
+`METRONOME_SKILL_DIR`, `METRONOME_SKILL_KIND`, `METRONOME_SKILL_REF`, `METRONOME_SKILL_ARCHIVE` and
+`METRONOME_SKILL_QUERY` are reserved runtime names and cannot be database or source credential names.
 
 `skill_max_bytes` defaults to 25 MiB (26,214,400 compressed bytes); it must be positive. Expanded
 payload is capped at four times that limit, with at most 10,000 entries. `skill_retention` defaults
@@ -638,6 +650,16 @@ for chart checks and image upgrades.
   Both keys inherit independently from `workstream_defaults.merge` or the built-ins. Set either key to pin
   it (including explicit `false`), or use `workstream set NAME --inherit merge.land_older_first,merge.hold_timeout`
   to clear both pins.
+  `land_before_dependents` is a boolean (default `false`). Normally no slice gets a merge ask or an
+  auto-merge hold until every slice of its item is approved, merged or dropped, so a slice whose sibling
+  has `after` on it waits forever: the sibling cannot start until the slice merges. When enabled, an
+  unapproved sibling whose unmerged `waits_on` chain leads back to the slice no longer counts against the
+  slice's readiness or auto-merge eligibility, so each slice gets its ask or hold in dependency order.
+  Other unapproved siblings still block. Items that need a Release slot keep waiting for every slice.
+  Whatever the setting, closing a merge ask for this reason records `waiting on a sibling that depends on
+  this slice`, and the board names the waiting siblings on the approved slice. It inherits like the other
+  keys; clear a pin with `--inherit merge.land_before_dependents`. The key is omitted from settings JSON
+  and recorded policy while it is `false`.
   `auto_tiers` is a sorted unique list of integer tiers 0..3, default `[]`; tier 3 requires explicit opt-in too.
   `approvers` is a list of GitHub logins, default `[]`, trimmed, lowercased, stripped of terminal `[bot]`,
   sorted and deduplicated. Validation is offline syntax-only using the same login syntax as review
@@ -682,7 +704,9 @@ for chart checks and image upgrades.
   GitHub approval verification for every unmerged sibling pass. Adopted, unverified and multi-repository
   items stay manual. Required AI reviews must pass for human-approved holds as well as delegate holds.
   Only unmerged PRs count for the single-repository gate; already merged PRs in
-  another repository do not block a hold. Holds release Execute/Review slots; they have no ask timeout
+  another repository do not block a hold. With `land_before_dependents` on, siblings that wait on the
+  slice are not checked for a hold or attempt either; an unmerged PR in another repository still forces
+  a manual merge. Holds release Execute/Review slots; they have no ask timeout
   and cannot be answered. Cancellation or expiry restores the slice's pre-hold Review reservation,
   never Execute. Releasing items and siblings without a pre-hold reservation do not reclaim Review.
   Usage can exceed the Review limit when another claim used the freed capacity; further allocations wait for capacity without revoking existing holders.

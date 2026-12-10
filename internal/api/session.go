@@ -218,7 +218,7 @@ func boardAction(r *http.Request) bool {
 	}
 	switch group {
 	case "workstreams":
-		return action == "collaborators/add" || action == "collaborators/remove"
+		return action == "collaborators/add" || action == "collaborators/remove" || action == "access/request" || accessDecisionAction(action)
 	case "criteria":
 		return id == "revise" && action == "" && path == "revise"
 	case "items":
@@ -242,8 +242,17 @@ func boardRead(r *http.Request) bool {
 	case "/v1/whoami", "/v1/board", "/v1/events", "/v1/workstreams", "/v1/team-notify/unroutable":
 		return true
 	}
+	if name, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/workstreams/"), "/access"); ok && strings.HasPrefix(r.URL.Path, "/v1/workstreams/") {
+		return name != "" && name != "." && name != ".." && !strings.Contains(name, "/")
+	}
 	id, ok := strings.CutPrefix(r.URL.Path, "/v1/proposals/")
 	return ok && id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
+}
+
+func accessDecisionAction(action string) bool {
+	parts := strings.Split(action, "/")
+	return len(parts) == 3 && parts[0] == "access" && parts[1] != "" && parts[1] != "." && parts[1] != ".." &&
+		(parts[2] == "approve" || parts[2] == "decline" || parts[2] == "withdraw")
 }
 
 func boardFingerprint(r *http.Request, req any) (string, error) {

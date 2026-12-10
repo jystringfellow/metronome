@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/instance"
@@ -45,6 +46,15 @@ func hydrateSkills(ctx context.Context, cfg instance.Config, st store.SkillStora
 		}
 		if blob.ScriptBearing && entry.Scripts != "sandboxed" {
 			return nil, fmt.Errorf("skills.%d.scripts: script-bearing tree requires sandboxed", i)
+		}
+		if entry.Kind == instance.KindPlugin {
+			report, err := skill.InspectPlugin(blob.Archive, cfg.SkillLimits())
+			if err != nil {
+				return nil, fmt.Errorf("skills.%d: %w", i, err)
+			}
+			if report.Executable && entry.Scripts != "sandboxed" {
+				return nil, fmt.Errorf("skills.%d.scripts: plugin declares %s and requires sandboxed", i, strings.Join(report.Executables, ", "))
+			}
 		}
 		if !cached {
 			if err = st.PutSkillBlob(ctx, blob); err != nil {

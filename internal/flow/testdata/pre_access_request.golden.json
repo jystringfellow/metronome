@@ -1,0 +1,66 @@
+{
+  "workstreams": {
+    "default": {
+      "name": "default"
+    },
+    "example": {
+      "owners": [
+        "pat"
+      ],
+      "name": "example",
+      "created_at": "2026-11-26T09:00:00Z"
+    }
+  },
+  "items": {
+    "I1": {
+      "criteria_revision": 0,
+      "plan_confirmed_tier": false,
+      "pr_check": 1,
+      "workstream": "example",
+      "id": "I1",
+      "ref": "EX-1",
+      "title": "EX-1",
+      "intent": "",
+      "labels": [],
+      "owner": "pat",
+      "source_owner": "pat",
+      "value": 0,
+      "predicted_tier": 2,
+      "confirmed_tier": 0,
+      "rank": 1,
+      "status": "ready",
+      "holds_plan": false,
+      "holds_release": false,
+      "front": false,
+      "slices": [],
+      "added_at": "2026-11-26T09:00:00Z"
+    },
+    "I2": {
+      "criteria_revision": 0,
+      "plan_confirmed_tier": false,
+      "pr_check": 1,
+      "workstream": "example",
+      "id": "I2",
+      "ref": "EX-2",
+      "title": "EX-2",
+      "intent": "",
+      "labels": [],
+      "owner": "pat",
+      "source_owner": "pat",
+      "value": 0,
+      "predicted_tier": 2,
+      "confirmed_tier": 0,
+      "rank": 2,
+      "status": "ready",
+      "holds_plan": false,
+      "holds_release": false,
+      "front": false,
+      "slices": [],
+      "added_at": "2026-11-26T09:00:00Z"
+    }
+  },
+  "slices": {},
+  "runs": {},
+  "flags": {},
+  "handoffs": {}
+}

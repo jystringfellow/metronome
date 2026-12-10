@@ -780,3 +780,121 @@ func TestServeWithoutConfigPreservesSkillRegistry(t *testing.T) {
 		})
 	}
 }
+
+func pluginHydrationBlob(t *testing.T, manifest string, extra ...skill.Entry) skill.Blob {
+	t.Helper()
+	entries := append([]skill.Entry{{Path: "README.md", Mode: 0100644, Data: []byte("plugin")}}, extra...)
+	if manifest != "" {
+		entries = append(entries, skill.Entry{Path: skill.PluginManifestPath, Mode: 0100644, Data: []byte(manifest)})
+	}
+	b, err := skill.Build(entries, skill.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestHydratePlugins(t *testing.T) {
+	const content = `{"name":"p","skills":"./skills"}`
+	const hooks = `{"name":"p","hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/fmt.sh"}]}]}}`
+	const servers = `{"name":"p","mcpServers":{"s":{"command":"${CLAUDE_PLUGIN_ROOT}/server"}}}`
+	tests := []struct {
+		name     string
+		manifest string
+		scripts  string
+		wantErr  string
+	}{
+		{"content only", content, "", ""},
+		{"hooks refused without scripts", hooks, "none", "skills.0.scripts"},
+		{"hooks refused by default", hooks, "", "skills.0.scripts"},
+		{"hooks sandboxed", hooks, "sandboxed", ""},
+		{"tool servers refused without scripts", servers, "none", "skills.0.scripts"},
+		{"tool servers sandboxed", servers, "sandboxed", ""},
+		{"missing manifest", "", "sandboxed", "skills.0"},
+		{"unparseable manifest", "{", "sandboxed", "skills.0"},
+		{"path escapes", `{"skills":"../elsewhere"}`, "sandboxed", "skills.0"},
+		{"hook command escapes", `{"hooks":{"x":[{"command":"${CLAUDE_PLUGIN_ROOT}/../x"}]}}`, "sandboxed", "skills.0"},
+	}
+	for _, tt := range tests {
+		for _, cached := range []bool{false, true} {
+			t.Run(tt.name+map[bool]string{false: " fresh", true: " stored earlier and rechecked as plugin"}[cached], func(t *testing.T) {
+				b := pluginHydrationBlob(t, tt.manifest)
+				cfg := hydrationConfig(b)
+				cfg.Skills[0].Kind = "plugin"
+				cfg.Skills[0].Scripts = tt.scripts
+				st := store.NewMemory()
+				old := fetchSkill
+				t.Cleanup(func() { fetchSkill = old })
+				fetched := 0
+				fetchSkill = func(context.Context, skill.FetchOptions) (skill.Blob, error) {
+					fetched++
+					return b, nil
+				}
+				if cached {
+					if err := st.PutSkillBlob(t.Context(), store.BlobRecord(b)); err != nil {
+						t.Fatal(err)
+					}
+					if err := st.PutSkillVerifiedPin(t.Context(), store.SkillVerifiedPin{SourceURL: "https://github.com/acme/skills.git", Path: "review", CommitSHA: cfg.Skills[0].Commit, Digest: b.Digest}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				pins, err := hydrateSkills(t.Context(), cfg, st, os.Getenv)
+				if (fetched == 0) != cached {
+					t.Fatalf("fetched %d times, cached=%v", fetched, cached)
+				}
+				if tt.wantErr == "" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					if pins["review"].Kind != "plugin" {
+						t.Fatalf("pin %+v", pins["review"])
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("want error containing %q, got %v", tt.wantErr, err)
+				}
+				if !cached {
+					if _, err := st.GetSkillBlob(t.Context(), b.Digest); !errors.Is(err, store.ErrSkillNotFound) {
+						t.Fatal("refused plugin was stored")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHydrateSkillKindDoesNotInspectManifest(t *testing.T) {
+	b := pluginHydrationBlob(t, "{")
+	cfg := hydrationConfig(b)
+	old := fetchSkill
+	t.Cleanup(func() { fetchSkill = old })
+	fetchSkill = func(context.Context, skill.FetchOptions) (skill.Blob, error) { return b, nil }
+	if _, err := hydrateSkills(t.Context(), cfg, store.NewMemory(), os.Getenv); err != nil {
+		t.Fatal("skill kind validated a plugin manifest:", err)
+	}
+}
+
+func TestPluginConfigCheckIsOffline(t *testing.T) {
+	clearCheckApp(t)
+	b := pluginHydrationBlob(t, "")
+	cfg := hydrationConfig(b)
+	cfg.Skills[0].Kind = "plugin"
+	oldFetch := fetchSkill
+	t.Cleanup(func() { fetchSkill = oldFetch })
+	fetchSkill = func(context.Context, skill.FetchOptions) (skill.Blob, error) {
+		t.Fatal("config check fetched")
+		return skill.Blob{}, nil
+	}
+	data, _ := json.Marshal(cfg)
+	var notes bytes.Buffer
+	if code := RunWithDeps(t.Context(), []string{"config", "check", writeCheckFile(t, string(data))}, io.Discard, &notes, Deps{}); code != 0 {
+		t.Fatalf("exit %d: %s", code, &notes)
+	}
+	cfg.Skills[0].Kind = "bundle"
+	data, _ = json.Marshal(cfg)
+	notes.Reset()
+	if code := RunWithDeps(t.Context(), []string{"config", "check", writeCheckFile(t, string(data))}, io.Discard, &notes, Deps{}); code != 3 || !strings.Contains(notes.String(), "skills.0.kind") {
+		t.Fatalf("exit %d: %s", code, &notes)
+	}
+}

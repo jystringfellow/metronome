@@ -332,8 +332,12 @@ export function App() {
   }
   const normalized = query.trim().toLowerCase();
   const matchesItem = (entry: Item) => `${entry.ref} ${entry.title}`.toLowerCase().includes(normalized);
-  const visibleStream = (stream?: StreamCount) => stream && (route.filter === 'all' ||
-    (route.filter === 'favorites' ? preferences.favorites.has(stream.ws.name) : stream.mineCount > 0));
+  const visibleStream = (stream?: StreamCount) => {
+    if (!stream) return false;
+    if (route.filter === 'favorites') return preferences.favorites.has(stream.ws.name);
+    return route.filter === 'all' || stream.mineCount > 0 ||
+      (actor !== undefined && stream.ws.owners?.includes(actor));
+  };
   const streams = [...counts.values()].filter(stream => visibleStream(stream) &&
     (stream.ws.name.toLowerCase().includes(normalized) || (stream.ws.groups ?? []).some(group => group.includes(normalized))));
   const hasGroups = !!board?.workstreams.some(ws => (ws.groups?.length ?? 0) > 0);
@@ -410,7 +414,7 @@ export function App() {
       <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere' }}>
         {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
-        {!signedOut && route.proposal === undefined && board && <WorkstreamControls workstream={selected}
+        {!signedOut && route.proposal === undefined && board && <WorkstreamControls workstream={selected} revision={snapshot?.events.recent.at(-1)?.seq}
           canCreate={auth.state === 'session' && auth.can_create_workstream}
           created={name => { history.pushState(null, '', boardURL({ workstream: name })); window.dispatchEvent(new PopStateEvent('popstate')); }}
           actions={actor === undefined || signingOut ? undefined : {

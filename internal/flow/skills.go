@@ -25,6 +25,7 @@ type SkillPin struct {
 	Commit    string `json:"commit"`
 	Digest    string `json:"digest"`
 	Scripts   string `json:"scripts,omitempty"`
+	Kind      string `json:"kind,omitempty"`
 }
 type SkillPolicy interface {
 	ResolveSkill(string, bool) (SkillPin, error)

@@ -11,6 +11,11 @@ import (
 	"github.com/jystringfellow/metronome/internal/validation"
 )
 
+const (
+	KindSkill  = "skill"
+	KindPlugin = "plugin"
+)
+
 type SkillSource struct {
 	Repo       string `json:"repo"`
 	PathPrefix string `json:"path_prefix,omitempty"`
@@ -112,7 +117,11 @@ func (cfg Config) ResolveSkill(name string, sandboxed bool) (flow.SkillPin, erro
 		if scripts == "" {
 			scripts = "none"
 		}
-		return flow.SkillPin{Name: s.Name, Repo: s.Repo, SourceURL: source.SourceURL(), Path: s.Path, Commit: s.Commit, Digest: s.Digest, Scripts: scripts}, nil
+		pin := flow.SkillPin{Name: s.Name, Repo: s.Repo, SourceURL: source.SourceURL(), Path: s.Path, Commit: s.Commit, Digest: s.Digest, Scripts: scripts}
+		if s.Kind == KindPlugin {
+			pin.Kind = KindPlugin
+		}
+		return pin, nil
 	}
 	return flow.SkillPin{}, fmt.Errorf("unknown skill")
 }
@@ -166,8 +175,8 @@ func (cfg Config) checkSkills(issues *validation.Issues) {
 			}
 		}
 		names[s.Name] = true
-		if s.Kind != "" && s.Kind != "skill" {
-			if add(p+".kind", "must be skill") {
+		if s.Kind != "" && s.Kind != KindSkill && s.Kind != KindPlugin {
+			if add(p+".kind", "must be skill or plugin") {
 				return
 			}
 		}

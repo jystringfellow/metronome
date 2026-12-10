@@ -114,6 +114,7 @@ Workstreams:
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
   workstream set NAME --auto-tiers 0,1 --merge-approvers LOGIN,... --auto-merge-delay DURATION
   workstream set NAME --land-older-first on|off --hold-timeout DURATION
+  workstream set NAME --land-before-dependents on|off  raise a slice's merge ask before siblings that wait on it
   merge-hold release SLICE_ID  release the merge hold for the current PR head
   workstream archive|unarchive NAME [--json]  operator-only; archive drops Ready/shelved items and releases refs
         Idle keeps the queue. Archive retires it; --archived includes active and archived streams.
@@ -127,6 +128,10 @@ Workstreams:
   workstream collaborators list|add|remove WORKSTREAM [ACTOR]
         Active collaborators can contribute and qualify as drivers on their workstream;
         explicit workstream_creation: operators restricts runtime workstream creation.
+  workstream access list|request|withdraw|approve|decline WORKSTREAM [ID] [MESSAGE|REASON]
+        A signed-in person with no role requests collaborator access with an optional message;
+        owners and operators approve (adds the collaborator) or decline with an optional reason.
+        Limits: one open request per workstream, 3 open per person, 20 open per workstream, 24h after a decline.
   workstream members list|add|remove WORKSTREAM [ACTOR]
         Legacy file and runtime members grant no permissions or driver eligibility; use collaborators.
   source add|set WORKSTREAM NAME [--command REG] [--param KEY=VALUE ... | --no-params] [--every D]
@@ -343,6 +348,8 @@ type Deps struct {
 	Now            func() time.Time
 	Wait           func(context.Context, time.Duration) error
 
+	DefaultServer string
+
 	SlackTransport http.RoundTripper
 	Handoff        func(secretenv.Snapshot) error
 	Received       *secretenv.Snapshot
@@ -400,8 +407,11 @@ func RunWithDeps(ctx context.Context, args []string, out, errOut io.Writer, deps
 	if deps.OpenBrowser == nil {
 		deps.OpenBrowser = browserOpener(runtime.GOOS, os.Environ)
 	}
+	if deps.DefaultServer == "" {
+		deps.DefaultServer = defaultServer
+	}
 	actorEnv := os.Getenv("METRONOME_ACTOR")
-	global, server, actor, requestID := globalFlags(errOut)
+	global, server, actor, requestID := globalFlags(errOut, deps.DefaultServer)
 	if err := global.Parse(args); err != nil {
 		return 2
 	}
@@ -2326,7 +2336,7 @@ func mergeFilesSource(source github.Source, adopt github.PRSource) github.MergeC
 
 func (a *app) workstream(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators")
+		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators|access")
 	}
 	sub := args[0]
 	if sub == "owners" {
@@ -2334,6 +2344,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	}
 	if sub == "collaborators" {
 		return a.workstreamCollaborators(ctx, args[1:])
+	}
+	if sub == "access" {
+		return a.workstreamAccess(ctx, args[1:])
 	}
 	if sub == "members" {
 		return a.workstreamMembers(ctx, args[1:])
@@ -2432,7 +2445,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return nil
 	}
 	if sub != "create" && sub != "set" {
-		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators")
+		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators|access")
 	}
 	var p flow.PartialLimits
 	var adoptLabel, runAs, repos, groups, ownerOnClaim *string
@@ -2441,7 +2454,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var autoTiers, mergeApprovers *string
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay}
-	var landOlderFirst *string
+	var landOlderFirst, landBeforeDependents *string
 	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
@@ -2450,6 +2463,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		autoTiers = fs.String("auto-tiers", "", "")
 		mergeApprovers = fs.String("merge-approvers", "", "")
 		landOlderFirst = fs.String("land-older-first", "", "")
+		landBeforeDependents = fs.String("land-before-dependents", "", "")
 		inherit = fs.String("inherit", "", "")
 		releaseTiers = fs.String("release-claim-tiers", "", "")
 		planApproval = fs.String("plan-approval", "", "")
@@ -2580,6 +2594,12 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 				settingErr = usagef("land-older-first must be on or off")
 			}
 			merge.LandOlderFirst = &value
+		} else if f.Name == "land-before-dependents" {
+			value := *landBeforeDependents == "on"
+			if *landBeforeDependents != "on" && *landBeforeDependents != "off" {
+				settingErr = usagef("land-before-dependents must be on or off")
+			}
+			merge.LandBeforeDependents = &value
 		} else if f.Name == "adopt-label" {
 			labelSet = true
 		} else if f.Name == "run-as" {
