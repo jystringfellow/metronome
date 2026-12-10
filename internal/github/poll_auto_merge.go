@@ -42,7 +42,7 @@ func (p Poller) autoMergePass(ctx context.Context, sl flow.Slice, board api.Boar
 		if err != nil {
 			return target, preview, err
 		}
-		if sibling.Status == flow.SliceMerged || sibling.Status == flow.SliceDropped {
+		if sibling.Status == flow.SliceMerged || sibling.Status == flow.SliceDropped || heldBehind(board, policy, sl, sibling) {
 			continue
 		}
 		pr := sibling.PR
@@ -314,13 +314,24 @@ func (p Poller) liveMergeReviewReadiness(ctx context.Context, sibling flow.Slice
 	return nil
 }
 
-func (p Poller) itemLiveMergeReadiness(ctx context.Context, item flow.Item, board api.Board, policy flow.MergeSettings, review flow.ReviewSettings) error {
+// heldBehind skips siblings that wait on sl; the tracker still refuses release-gated items itself.
+func heldBehind(board api.Board, policy flow.MergeSettings, sl, sibling flow.Slice) bool {
+	return policy.LandBeforeDependents && sibling.Status != flow.SliceApproved && flow.WaitsBehind(&sibling, sl.ID, func(id string) *flow.Slice {
+		found, _, err := boardSlice(board, id)
+		if err != nil {
+			return nil
+		}
+		return &found
+	})
+}
+
+func (p Poller) itemLiveMergeReadiness(ctx context.Context, sl flow.Slice, item flow.Item, board api.Board, policy flow.MergeSettings, review flow.ReviewSettings) error {
 	for _, id := range item.Slices {
 		sibling, _, err := boardSlice(board, id)
 		if err != nil {
 			return err
 		}
-		if sibling.Status == flow.SliceMerged || sibling.Status == flow.SliceDropped {
+		if sibling.Status == flow.SliceMerged || sibling.Status == flow.SliceDropped || heldBehind(board, policy, sl, sibling) {
 			continue
 		}
 		if sibling.PR == nil || sibling.Status != flow.SliceApproved || sibling.PR.HeadSHA != sibling.PR.ApprovedSHA {

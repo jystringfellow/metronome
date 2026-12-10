@@ -926,7 +926,7 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   the source item without changing its State or assignment; later mapped writes respect human edits using
   the snapshot's State as the initial baseline and never clear the person's assignment.
 - Slice: a one-session piece of an item with its own acceptance criteria. It counts against Execute from claim until its PR moves into review, and it reserves a Review slot at claim.
-- PR: one per slice per repo touched, so slices do not stack and parallel slices never share a PR. Each PR gets its own effective tier from that repo's approver. Its slice reserved a Review slot at claim, held until the PR is approved. The item's effective tier is the highest among its PRs. No PR of an item with several PRs merges until all of them are approved, and they then merge together. An approved PR releases its Review slot while it waits for its siblings, so an item can have more PRs than Review slots. If an approved PR's branch changes, it needs a fresh Review slot and a new approval. The item releases when all its PRs have merged.
+- PR: one per slice per repo touched, so slices do not stack and parallel slices never share a PR. Each PR gets its own effective tier from that repo's approver. Its slice reserved a Review slot at claim, held until the PR is approved. The item's effective tier is the highest among its PRs. No PR of an item with several PRs merges until all of them are approved, and they then merge together, unless `merge.land_before_dependents` lets a slice merge ahead of siblings that wait on it. An approved PR releases its Review slot while it waits for its siblings, so an item can have more PRs than Review slots. If an approved PR's branch changes, it needs a fresh Review slot and a new approval. The item releases when all its PRs have merged.
   If checks fail after approval and rework is queued, a green rerun at the same head restores the recorded
   approval with its original approver while the slice waits for rework. Unknown mergeability, or a conflict or
   behind policy of `rework` that applies to the PR, defers restoration. Claimed rework still follows the run
@@ -973,6 +973,17 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   queue heads by rework, held slots, front, local position, item addition time, workstream and slice ID.
   Changing a head can change which workstream wins, but never reverses a local queue. With the setting
   off everywhere, the claim order is unchanged. Eligibility and slot capacity still govern claims.
+  `merge.land_before_dependents` defaults to `false`. Off, a slice raises no merge ask and starts no
+  auto-merge hold while any sibling is unapproved, even a sibling whose `after` chain leads back to it
+  and which therefore cannot be claimed until it merges. On, such a sibling (an unapproved, unmerged,
+  undropped slice whose unmerged `waits_on` links reach this slice) does not count against this slice's
+  merge readiness, auto-merge structural eligibility, live approval verification or the poller's live
+  sibling checks. Any other unapproved sibling still blocks. Items whose release is required keep
+  waiting for every slice so an early merge cannot skip the Release slot. When the only remaining
+  blockers are such siblings and the setting is off, or the item needs a release, readiness reports
+  `no longer ready: waiting on a sibling that depends on this slice (IDS)` and the board names them on
+  the approved slice. The key is omitted from settings and policy JSON while `false`, so logs written
+  with it off replay and serialize as before.
   `merge.hold_timeout` defaults to four hours and accepts positive whole-second Go durations up to
   seven days, stored in canonical form. Both fields independently resolve from workstream override to
   `workstream_defaults.merge` to built-in; explicit `false` overrides, and `--inherit` clears a pin.
@@ -2103,7 +2114,8 @@ but the next poll can withdraw them. A supplied nonempty decision other than `AP
 
 `merge.auto_tiers` with empty `merge.approvers` still requires a write-access human approval and only
 skips the merge click after the veto hold. All existing gates remain: green checks,
-complete settled reviews, no blocking findings, every PR of the item approved, and GitHub branch rules.
+complete settled reviews, no blocking findings, every PR of the item approved (except siblings excused by
+`merge.land_before_dependents`), and GitHub branch rules.
 One eligible approval suffices on an opted-in tier, including tier 3; repositories needing more enforce
 that count in GitHub rules. Eligible single-repository items enter an event-sourced `auto_merge_hold` after ordinary readiness passes.
 Structural eligibility for the entire unmerged sibling set is checked before any GitHub read.

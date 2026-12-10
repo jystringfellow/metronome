@@ -28,7 +28,8 @@ returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, o
 - `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
   `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
-  `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`
+  `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
+  `merge.land_before_dependents`
 - `release.claim_tiers` and `plan_gate.approval` (including the human approval tier)
 - `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
 
@@ -515,7 +516,8 @@ skips the manual merge click after the hold and fresh live gates. Green checks, 
 remain required. Runner credentials must not approve PRs; GitHub already prevents PR author self-approval.
 
 Dependent slices cannot auto-merge early: prerequisites, all sibling approvals and land-older-first
-holds/rechecks must permit readiness. During an active attempt veto, same-head rework and dropping any
+holds/rechecks must permit readiness. With `merge.land_before_dependents` on, a sibling that cannot start
+until this slice merges does not count against this slice's readiness or auto-merge eligibility. During an active attempt veto, same-head rework and dropping any
 slice of the item return 409. Drop conflicts identify the blocking slice and attempt.
 A new PR head rejects old result callbacks. An unknown result or a crash between attempt and PUT
 requires inspecting GitHub and manual recovery; observing a merge preserves the attempt's provenance.
@@ -538,6 +540,13 @@ Workstreams choose these readiness policies with `workstream set`:
 - `--land-older-first on|off` (default `off`): prioritize `conflicts_with_base` rework and hold newer overlapping PRs within the same workstream and repository.
 - `--hold-timeout DURATION` (default `4h0m0s`): a positive whole-second Go duration up to seven days.
   Changing the blocking PR does not extend the timeout.
+- `--land-before-dependents on|off` (default `off`): an approved, green slice gets its merge ask, or its
+  auto-merge hold on an opted-in tier, while the only unapproved siblings are ones whose `after` chain leads
+  back to it. Each slice of an `after` chain then merges in dependency order. Siblings with no such
+  dependency still block, and items that need a Release slot still wait for every slice. With the setting
+  off, the board names the waiting siblings on the approved slice; merging it on GitHub frees them.
+  Like the other merge flags it cannot be combined with non-merge settings, and
+  `--inherit merge.land_before_dependents` clears the pin.
 
 For example, `metronome workstream set NAME --land-older-first on --hold-timeout 90m` uses the same settings as
 `POST /v1/workstreams/{name}/merge` with `{"land_older_first":true,"hold_timeout":"90m"}`. Both settings
