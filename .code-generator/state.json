@@ -1,0 +1,14 @@
+{
+  "request": "cg-8b6f63af",
+  "status": "running",
+  "ask": "Open a draft PR adding an optional, off-by-default Notion source setting that follows named relation properties to linked pages (any data source) and attaches their title and body text, labelled, capped and redacted, to the item's details. Task AB#1604021. Sanitised per AGENTS.md 'Keep it generic': private names and requester contact omitted.",
+  "investigation": {},
+  "questions": [],
+  "answers": null,
+  "assumptions": [],
+  "spec_rounds": 0,
+  "spec_tests": [],
+  "spec_reopened": false,
+  "builders": [],
+  "pull_requests": []
+}
