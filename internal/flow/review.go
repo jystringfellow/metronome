@@ -21,6 +21,7 @@ const (
 	EvReviewReworkRequested  = "review_rework_requested"
 	EvReviewCommandsTracked  = "review_commands_tracked"
 	EvReviewCommandRecorded  = "review_command_recorded"
+	EvFeedbackAnyTimeEnabled = "feedback_any_time_enabled"
 	ResumeReviewCommand      = "review_command"
 	ResumeReviewComments     = "review_comments"
 	ResumeReviewTriage       = "review_triage"
@@ -796,4 +797,51 @@ func pendingRepliesAtHead(pending []PendingReplies, repo string, number int, hea
 		}
 	}
 	return projected
+}
+
+// OnLegacyFeedbackFloor reports whether sl is an open slice whose recorded PR was written before the any-time
+// feedback rule and has not been moved onto it. Merged, dropped, parked and reworking slices are not open here:
+// a rework resubmits through a PR recording, which already carries the rule.
+func (sl Slice) OnLegacyFeedbackFloor() bool {
+	if sl.PR == nil || sl.PR.FeedbackAnyTime {
+		return false
+	}
+	switch sl.Status {
+	case SliceSubmitted, SlicePROpen, SliceInReview, SliceApproved:
+		return true
+	}
+	return false
+}
+
+type feedbackAnyTimeEnabled struct {
+	SliceID string `json:"slice_id"`
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+}
+
+// EnableFeedbackAnyTime moves an open slice whose PR predates the any-time feedback rule onto it, once. It is
+// forward-only: nothing turns the rule back off, and a slice already on it is left alone without an event.
+func (e *Engine) EnableFeedbackAnyTime(ctx context.Context, actor, requestID, sliceID, repo string, number int) (Result, error) {
+	ctx = e.requirePermission(ctx, "github", Subject{}, "")
+	return e.execute(ctx, actor, requestID, func(d *decider) error {
+		repo = d.s.CanonicalRepo(repo)
+		if repo == "" || number <= 0 || !utf8.ValidString(repo) {
+			return fail(CodeInvalid, "invalid feedback rule PR")
+		}
+		sl, err := d.sliceWithPR(sliceID)
+		if err != nil {
+			return err
+		}
+		if !sl.MatchesPR(repo, number) {
+			return fail(CodeConflict, "feedback rule PR changed")
+		}
+		if sl.PR.FeedbackAnyTime {
+			return nil
+		}
+		if !sl.OnLegacyFeedbackFloor() {
+			return fail(CodeConflict, "slice %s is not open for the feedback rule", sl.ID)
+		}
+		d.emit(EvFeedbackAnyTimeEnabled, feedbackAnyTimeEnabled{SliceID: sliceID, Repo: repo, Number: number})
+		return nil
+	})
 }

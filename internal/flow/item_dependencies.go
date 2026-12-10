@@ -195,6 +195,10 @@ func (s *State) SliceView(id string) Slice {
 		pr := *sl.PR
 		pr.Approvals = slices.Clone(pr.Approvals)
 		sl.PR = &pr
+		sl.FeedbackRule = FeedbackRuleTimeFloor
+		if pr.FeedbackAnyTime {
+			sl.FeedbackRule = FeedbackRuleAnyTime
+		}
 	}
 	if sl.ReviewHold != nil {
 		hold := *sl.ReviewHold

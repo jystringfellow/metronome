@@ -25,6 +25,14 @@ const (
 
 type SliceStatus string
 
+// FeedbackRule values describe how trusted review feedback is counted for a slice's recorded PR.
+const (
+	// FeedbackRuleAnyTime counts trusted feedback whenever it was posted.
+	FeedbackRuleAnyTime = "any_time"
+	// FeedbackRuleTimeFloor applies the older cutoff: feedback before the submit, claim or head recording is ignored.
+	FeedbackRuleTimeFloor = "time_floor"
+)
+
 const (
 	SliceQueued    SliceStatus = "queued"
 	SliceRunning   SliceStatus = "running"
@@ -236,6 +244,7 @@ type RunWindow struct {
 
 type Slice struct {
 	KeptApprovalHead     string                `json:"kept_approval_head,omitempty"`
+	FeedbackRule         string                `json:"feedback_rule,omitempty"`
 	TriageAsk            *TriageAsk            `json:"triage_ask,omitempty"`
 	RunWindows           []RunWindow           `json:"run_windows,omitempty"`
 	RunnerNotes          []ReviewComment       `json:"runner_notes,omitempty"`

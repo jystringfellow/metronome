@@ -1745,6 +1745,18 @@ func (s *State) apply(e Event) error {
 		sl.setReviewOverflow(p.Overflow, p.OverflowOmitted)
 		sl.ReviewRequestIDs = append(sl.ReviewRequestIDs, e.ID)
 		sl.Version++
+	case EvFeedbackAnyTimeEnabled:
+		var p feedbackAnyTimeEnabled
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil || sl.PR == nil {
+			return errUnknown("slice PR", p.SliceID)
+		}
+		if sl.PR.Repo == p.Repo && sl.PR.Number == p.Number {
+			sl.PR.FeedbackAnyTime = true
+		}
 	case EvReviewCommandsTracked:
 		var p reviewCommandsTracked
 		if err := json.Unmarshal(e.Data, &p); err != nil {
