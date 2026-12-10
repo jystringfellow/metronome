@@ -21,8 +21,6 @@ func (h *harness) mergedWithDroppedSibling() {
 	}
 }
 
-// unbuildableRelease puts I1 in Release with a merged slice that carries no PR, the shape a release
-// brief cannot be built from, then readies I2 for release normally.
 func (h *harness) unbuildableRelease() {
 	h.t.Helper()
 	h.backlog(2)
@@ -33,7 +31,7 @@ func (h *harness) unbuildableRelease() {
 		{ID: "fixture-release-slot-taken", Type: flow.EvReleaseSlotTaken, At: h.clock.Now(), Data: json.RawMessage(`{"item_id":"I1"}`)},
 		{ID: "fixture-merged-without-pr", Type: flow.EvPRMerged, At: h.clock.Now(), Data: json.RawMessage(`{"slice_id":"I1.1"}`)},
 	}); err != nil {
-		h.t.Fatal(err)
+		h.t.Fatal("merging I1.1 without a PR, the shape a release brief cannot be built from:", err)
 	}
 	h.eng = h.reload()
 	h.approvedItemAt("I2", 1, 2)
@@ -66,11 +64,11 @@ func TestReleaseClaimSkipsDroppedSlices(t *testing.T) {
 func TestReleaseSliceIDsExcludeDroppedUnlessAllDropped(t *testing.T) {
 	dropped := map[string]bool{"I1.2": true}
 	if got := flow.ReleaseSliceIDs([]string{"I1.1", "I1.2", "I1.3"}, func(id string) bool { return dropped[id] }); !reflect.DeepEqual(got, []string{"I1.1", "I1.3"}) {
-		t.Fatal(got)
+		t.Fatal("release slices must exclude dropped slices:", got)
 	}
 	all := []string{"I1.1", "I1.2"}
 	if got := flow.ReleaseSliceIDs(all, func(string) bool { return true }); !reflect.DeepEqual(got, all) {
-		t.Fatal(got)
+		t.Fatal("an item whose slices are all dropped must keep its full release list:", got)
 	}
 }
 
@@ -145,15 +143,13 @@ func TestReleaseDroppedSliceLogReplay(t *testing.T) {
 		}
 		return data
 	}
-	// The churn an older build left: each claim of the item opened a release run, and the dispatcher dropped it
-	// because the brief could not be read.
 	if _, err := h.store.Append(ctx(), []flow.Event{
 		{ID: "legacy-release-claimed-1", Type: flow.EvReleaseClaimed, At: h.clock.Now(), Data: claimData("R90", "I1")},
 		{ID: "legacy-run-closed-1", Type: flow.EvRunClosed, At: h.clock.Now(), Data: json.RawMessage(`{"run_id":"R90","reason":"released"}`)},
 		{ID: "legacy-release-claimed-2", Type: flow.EvReleaseClaimed, At: h.clock.Now(), Data: claimData("R91", "I1")},
 		{ID: "legacy-run-closed-2", Type: flow.EvRunClosed, At: h.clock.Now(), Data: json.RawMessage(`{"run_id":"R91","reason":"released"}`)},
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatal("appending the release runs an older build opened per claim and closed because the brief could not be read:", err)
 	}
 	snapshot := func(eng *flow.Engine) string {
 		var data []byte

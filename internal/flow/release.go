@@ -107,8 +107,6 @@ func (s *State) releaseWait(it *Item) *ReleaseWait {
 	return &ReleaseWait{Kind: "unclaimed", Text: "No release runner is dispatching for this workstream"}
 }
 
-// ReleaseSliceIDs lists the slices a release verifies: every slice that is not dropped.
-// An item whose slices are all dropped keeps its full list.
 func ReleaseSliceIDs(ids []string, dropped func(id string) bool) []string {
 	var out []string
 	for _, id := range ids {
@@ -122,7 +120,6 @@ func ReleaseSliceIDs(ids []string, dropped func(id string) bool) []string {
 	return out
 }
 
-// releaseBlock is why a release brief for the item cannot be built, or empty when it can.
 func (s *State) releaseBlock(it *Item) string {
 	ids := ReleaseSliceIDs(it.Slices, func(id string) bool { return s.Slices[id] != nil && s.Slices[id].Status == SliceDropped })
 	for _, id := range ids {
