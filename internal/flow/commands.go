@@ -602,7 +602,7 @@ func equalSliceSpec(left, right SliceSpec) bool {
 	return left.Title == right.Title && left.Repo == right.Repo && left.Notes == right.Notes &&
 		slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) &&
 		slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems) &&
-		left.SourceRef == right.SourceRef && slices.Equal(left.PRs, right.PRs)
+		left.SourceRef == right.SourceRef && slices.Equal(left.PRs, right.PRs) && left.Release == right.Release
 }
 
 func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workstream, itemID string, pre PlanPreconditions, expected *PlanStartAuthored) (Result, error) {
