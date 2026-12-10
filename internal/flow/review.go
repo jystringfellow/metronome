@@ -800,9 +800,6 @@ func pendingRepliesAtHead(pending []PendingReplies, repo string, number int, hea
 	return projected
 }
 
-// OnLegacyFeedbackFloor reports whether sl is an open slice whose recorded PR was written before the any-time
-// feedback rule and has not been moved onto it. Merged, dropped, parked and reworking slices are not open here:
-// a rework resubmits through a PR recording, which already carries the rule.
 func (sl Slice) OnLegacyFeedbackFloor() bool {
 	if sl.PR == nil || sl.PR.FeedbackAnyTime {
 		return false
@@ -820,14 +817,6 @@ type feedbackAnyTimeEnabled struct {
 	Number  int    `json:"number"`
 }
 
-// MigrateFeedbackAnyTime moves every open slice whose recorded PR predates the any-time feedback rule onto it and
-// returns the IDs of the slices it moved. It runs when an instance starts on a build that has the rule, before any
-// poller reads feedback, so a poller never sees a half-migrated instance and needs no request of its own.
-//
-// Each move is one forward-only feedback_any_time_enabled event with a request ID fixed by slice and PR. A slice
-// already on the rule, or one that is merged, dropped, parked or reworking, is left alone with no event, so a
-// restart, a second engine start or a replay of the same log never emits a second event for a slice. Replaying a
-// log without the event keeps the time floor: only this step, never replay, turns the rule on.
 func (e *Engine) MigrateFeedbackAnyTime(ctx context.Context, actor string) ([]string, error) {
 	if actor == "" {
 		actor = SystemActor

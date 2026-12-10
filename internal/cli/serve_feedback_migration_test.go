@@ -12,9 +12,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
-// serve moves the open slices of a log written before the any-time feedback rule onto it when it starts, and a
-// restart on the same database moves nothing more.
-func TestServeMovesOpenSlicesOntoAnyTimeFeedbackRule(t *testing.T) {
+func TestServeMovesOpenSlicesOfAPreRuleLogOntoAnyTimeFeedbackRuleAndARestartMovesNothingMore(t *testing.T) {
 	ctx := t.Context()
 	original := store.NewMemory()
 	first, err := flow.NewEngine(ctx, operatedConfig(), original, nil)

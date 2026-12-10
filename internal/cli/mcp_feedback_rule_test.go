@@ -10,9 +10,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
-// list_work shows which feedback rule a slice with a recorded PR is on, so an operator can find the slices an
-// upgrade has not yet moved, and shows the move once it has run.
-func TestMCPListWorkShowsFeedbackRule(t *testing.T) {
+func TestMCPListWorkShowsWhichFeedbackRuleASliceIsOnAndShowsTheMoveOnceItHasRun(t *testing.T) {
 	ctx := t.Context()
 	original := store.NewMemory()
 	first, err := flow.NewEngine(ctx, operatedConfig(), original, nil)

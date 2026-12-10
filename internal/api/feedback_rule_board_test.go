@@ -11,9 +11,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
-// The board data shows which feedback rule a slice with a recorded PR is on, so an operator can find the slices an
-// upgrade has not yet moved.
-func TestBoardShowsFeedbackRule(t *testing.T) {
+func TestBoardShowsWhichFeedbackRuleASliceIsOnSoOperatorsCanFindSlicesAnUpgradeHasNotMoved(t *testing.T) {
 	eng, storage := boardEngine(t)
 	ctx, ok := t.Context(), boardRequireResult(t)
 	tier := 2

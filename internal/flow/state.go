@@ -25,11 +25,8 @@ const (
 
 type SliceStatus string
 
-// FeedbackRule values describe how trusted review feedback is counted for a slice's recorded PR.
 const (
-	// FeedbackRuleAnyTime counts trusted feedback whenever it was posted.
-	FeedbackRuleAnyTime = "any_time"
-	// FeedbackRuleTimeFloor applies the older cutoff: feedback before the submit, claim or head recording is ignored.
+	FeedbackRuleAnyTime   = "any_time"
 	FeedbackRuleTimeFloor = "time_floor"
 )
 

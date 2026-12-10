@@ -354,6 +354,7 @@ type reworkFixed struct {
 	SliceID string `json:"slice_id"`
 	HeadSHA string `json:"head_sha"`
 	By      string `json:"by,omitempty"`
+	AnyTime bool   `json:"feedback_any_time,omitempty"`
 }
 
 type reworkMerged = reworkFixed
@@ -1545,6 +1546,7 @@ func (s *State) apply(e Event) error {
 		}
 		sl.clearKeptApproval()
 		sl.PR.TriageSince = time.Time{}
+		sl.PR.FeedbackAnyTime = sl.PR.FeedbackAnyTime || p.AnyTime
 		s.startReviewWait(sl, e)
 		if sl.ReworkReason == ResumeReviewCommand {
 			sl.endReworkCycle(true)

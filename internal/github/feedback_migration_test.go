@@ -11,10 +11,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/store"
 )
 
-// A slice recorded before the any-time rule, with a trusted fix command from before its submit, ignores the
-// command until the instance moves it onto the rule; after the move the next poll reworks it exactly as a PR
-// recorded under the rule does.
-func TestPollMigratedSliceTriagesFeedbackFromBeforeSubmit(t *testing.T) {
+func TestPollIgnoresFixCommandFromBeforeSubmitUntilTheSliceIsMovedThenReworksItAsForAPRRecordedUnderTheRule(t *testing.T) {
 	submitted := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 	clock := submitted
 	now := func() time.Time { return clock }
@@ -59,9 +56,7 @@ func TestPollMigratedSliceTriagesFeedbackFromBeforeSubmit(t *testing.T) {
 	}
 }
 
-// An unresolved trusted thread from before the slice's submit is likewise ignored by a slice still on the time
-// floor, and is triaged once the instance has moved the slice onto the rule.
-func TestPollMigratedSliceTriagesUnresolvedThreadFromBeforeSubmit(t *testing.T) {
+func TestPollIgnoresUnresolvedThreadFromBeforeSubmitOnTheTimeFloorAndTriagesItOnceTheSliceIsMoved(t *testing.T) {
 	submitted := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 	clock := submitted
 	now := func() time.Time { return clock }

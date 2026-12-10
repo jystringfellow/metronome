@@ -481,8 +481,7 @@ type sliceWork struct {
 	HoldAsks     []holdAskWork    `json:"hold_asks,omitempty"`
 	Rework       bool             `json:"rework"`
 	RunID        string           `json:"run_id,omitempty"`
-	// FeedbackRule is any_time or time_floor for a slice with a recorded PR; open time_floor slices still need moving.
-	FeedbackRule string `json:"feedback_rule,omitempty"`
+	FeedbackRule string           `json:"feedback_rule,omitempty"`
 }
 
 type holdAskWork struct {
