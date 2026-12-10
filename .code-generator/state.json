@@ -1,6 +1,6 @@
 {
   "request": "cg-21e59d2a",
-  "status": "running",
+  "status": "needs-human",
   "ask": "Open a draft PR in playlist-tech/metronome adding opt-in automatic promotion of a slice's draft PR to ready for review (AB#1604031).",
   "investigation": {
     "playlist-tech/metronome": {
@@ -51,8 +51,32 @@
       "task_id": "task-bd8cb336",
       "branch": "code-generator/cg-21e59d2a-metronome",
       "dependsOn": "",
-      "deadline": "2026-12-10T21:28:12Z"
+      "deadline": "2026-12-10T21:28:12Z",
+      "phase": "Failed",
+      "action": "draft",
+      "overall_status": "incomplete"
     }
   ],
-  "pull_requests": []
+  "pull_requests": [
+    {
+      "repo": "playlist-tech/metronome",
+      "url": "https://github.com/playlist-tech/metronome/pull/492",
+      "action": "draft",
+      "levels_reached": [
+        1,
+        2
+      ],
+      "head": "42bbdaa",
+      "github_draft_flag": false,
+      "additions": 712,
+      "deletions": 19,
+      "changed_files": 19
+    }
+  ],
+  "gaps": [
+    "Builder task-bd8cb336 ended Failed/incomplete with action draft: macOS 'internal/cli -race x30' CI job failed 2 of 30 runs (TestRunForkPR child segfault, TestServeConfigDispatcher timing); not proven pre-existing on main",
+    "PR #492 reads draft:false on GitHub although it opened as a draft; conductor did not change draft state",
+    "PR Sentry asked HUMAN_REVIEW on the Security Impact rule before the section was simplified; not re-run",
+    "Levels 3 and 4 not reached"
+  ]
 }
