@@ -298,10 +298,14 @@ func openPostgresStandby(ctx context.Context, url string, advertise bool, waitin
 	return s, nil
 }
 
-func standbyConnect(ctx context.Context, s *Postgres, advertise bool) (*pgx.Conn, string, error) {
+// standbyConnect opens the standby's connection. dialed reports whether the
+// connection was established, even when a later setup step failed: a server
+// that accepted us and then dropped the session is worth retrying, while one
+// that never accepted us (bad address or credentials) is not.
+func standbyConnect(ctx context.Context, s *Postgres, advertise bool) (*pgx.Conn, string, bool, error) {
 	conn, err := pgx.ConnectConfig(ctx, s.config.Copy())
 	if err != nil {
-		return nil, "", postgresError("standby connect", err)
+		return nil, "", false, postgresError("standby connect", err)
 	}
 	ok := false
 	defer func() {
@@ -311,22 +315,22 @@ func standbyConnect(ctx context.Context, s *Postgres, advertise bool) (*pgx.Conn
 	}()
 	var current *string
 	if err := conn.QueryRow(ctx, `SELECT current_schema()`).Scan(&current); err != nil {
-		return nil, "", postgresError("standby schema", err)
+		return nil, "", true, postgresError("standby schema", err)
 	}
 	if current == nil {
-		return nil, "", fatalStandby("standby: search_path has no current schema")
+		return nil, "", true, fatalStandby("standby: search_path has no current schema")
 	}
 	schema := *current
 	if _, err := conn.Exec(ctx, `SET search_path TO `+pgx.Identifier{schema}.Sanitize()); err != nil {
-		return nil, "", postgresError("standby search path", err)
+		return nil, "", true, postgresError("standby search path", err)
 	}
 	if advertise {
 		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock_shared($1)`, postgresLockKey("metronome-handoff-v1:", schema)); err != nil {
-			return nil, "", postgresError("standby marker", err)
+			return nil, "", true, postgresError("standby marker", err)
 		}
 	}
 	ok = true
-	return conn, schema, nil
+	return conn, schema, true, nil
 }
 
 func sleepStandby(ctx context.Context, d time.Duration) error {
@@ -388,8 +392,9 @@ func (s *Postgres) standbyWait(ctx context.Context, advertise bool, waiting, acq
 	}
 	for {
 		if conn == nil {
-			c, sc, err := standbyConnect(ctx, s, advertise)
+			c, sc, dialed, err := standbyConnect(ctx, s, advertise)
 			if err != nil {
+				connected = connected || dialed
 				if err = transient(err); err != nil {
 					return nil, "", err
 				}
