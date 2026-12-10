@@ -354,6 +354,7 @@ type reworkFixed struct {
 	SliceID string `json:"slice_id"`
 	HeadSHA string `json:"head_sha"`
 	By      string `json:"by,omitempty"`
+	AnyTime bool   `json:"feedback_any_time,omitempty"`
 }
 
 type reworkMerged = reworkFixed
@@ -571,6 +572,9 @@ func (s *State) apply(e Event) error {
 		}
 		if p.Settings.ReadyRequires == "" {
 			p.Settings.ReadyRequires = ReadyRequiresChecks
+		}
+		if p.Settings.PromoteDrafts == "" {
+			p.Settings.PromoteDrafts = PromoteDraftsOff
 		}
 		if p.Settings.RequiredAIReviewers == nil {
 			p.Settings.RequiredAIReviewers = []string{}
@@ -1553,6 +1557,7 @@ func (s *State) apply(e Event) error {
 		}
 		sl.clearKeptApproval()
 		sl.PR.TriageSince = time.Time{}
+		sl.PR.FeedbackAnyTime = sl.PR.FeedbackAnyTime || p.AnyTime
 		s.startReviewWait(sl, e)
 		if sl.ReworkReason == ResumeReviewCommand {
 			sl.endReworkCycle(true)
@@ -1753,6 +1758,18 @@ func (s *State) apply(e Event) error {
 		sl.setReviewOverflow(p.Overflow, p.OverflowOmitted)
 		sl.ReviewRequestIDs = append(sl.ReviewRequestIDs, e.ID)
 		sl.Version++
+	case EvFeedbackAnyTimeEnabled:
+		var p feedbackAnyTimeEnabled
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil || sl.PR == nil {
+			return errUnknown("slice PR", p.SliceID)
+		}
+		if sl.PR.Repo == p.Repo && sl.PR.Number == p.Number {
+			sl.PR.FeedbackAnyTime = true
+		}
 	case EvReviewCommandsTracked:
 		var p reviewCommandsTracked
 		if err := json.Unmarshal(e.Data, &p); err != nil {

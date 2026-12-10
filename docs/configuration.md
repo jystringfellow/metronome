@@ -593,6 +593,14 @@ for chart checks and image upgrades.
   replies under the review admission rules. The setting applies in both delivery modes and never holds
   terminal notices. Set it with `workstream set NAME --ready-requires VALUE` or restore inheritance with
   `workstream set NAME --inherit review.ready_requires`.
+  `promote_drafts` lets the GitHub poller mark a slice's draft PR ready for review. `off` (default) never
+  moves a draft into review; `checks_green` marks the slice's recorded, open draft PR ready once checks are
+  green at the recorded head, the slice is `pr_open` with no run in flight and no review, merge or auto-merge
+  hold, ask or veto, and the PR's timeline has no convert-to-draft event. A PR a person moved back to draft is
+  never promoted again. A failed attempt is a poll note, retried on a later round. Promotion uses the existing
+  GitHub identity and needs pull-request write. See [draft promotion](runners.md#draft-promotion). Set it with
+  `workstream set NAME --promote-drafts VALUE` or restore inheritance with
+  `workstream set NAME --inherit review.promote_drafts`.
   `hold_ask_after` is the legacy delayed reply-ask duration (`"30m"` by default; whole seconds up to
   seven days). Held-thread triage below supersedes that poller path. A per-workstream `"0"`
   explicitly disables it even when `workstream_defaults` enables it. Use `workstream set NAME
@@ -1088,7 +1096,8 @@ current profile's mapping only while both targets still match the stored pair.
 For Notion, owners select an allowed `database`, supply comma-separated `ready_statuses`, and set
 at least one of `owner` (a fallback owner) and `owner_property`. Optional parameters are `done_statuses`,
 `status_property`, `title_property`, `intent_property`, `criteria_property`, `rank_property`,
-`labels_property`, and `after_property`. `links_property` is allowed only with publishing enabled.
+`labels_property`, `after_property`, and `context_properties` (comma-separated relation names, passed as
+`--context-properties`; empty entries are rejected). `links_property` is allowed only with publishing enabled.
 See [Notion intake and publishing](intake.md#built-in-notion) for what each property does.
 
 Owners select a profile with `source add ... --command NAME`; they cannot override the executable,

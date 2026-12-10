@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -21,6 +22,7 @@ const (
 	EvReviewReworkRequested  = "review_rework_requested"
 	EvReviewCommandsTracked  = "review_commands_tracked"
 	EvReviewCommandRecorded  = "review_command_recorded"
+	EvFeedbackAnyTimeEnabled = "feedback_any_time_enabled"
 	ResumeReviewCommand      = "review_command"
 	ResumeReviewComments     = "review_comments"
 	ResumeReviewTriage       = "review_triage"
@@ -264,8 +266,14 @@ const (
 	ReadyRequiresNoOpenThreads    = "no_open_threads"
 )
 
+const (
+	PromoteDraftsOff         = "off"
+	PromoteDraftsChecksGreen = "checks_green"
+)
+
 type ReviewSettings struct {
 	ReadyRequires       string   `json:"ready_requires,omitempty"`
+	PromoteDrafts       string   `json:"promote_drafts"`
 	ChangesRequested    bool     `json:"changes_requested"`
 	Command             string   `json:"command"`
 	QuietSeconds        int      `json:"quiet_seconds"`
@@ -280,7 +288,7 @@ type ReviewSettings struct {
 }
 
 func DefaultReviewSettings() ReviewSettings {
-	return ReviewSettings{ReadyRequires: ReadyRequiresChecks, ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, HoldAskAfterSeconds: 1800, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
+	return ReviewSettings{ReadyRequires: ReadyRequiresChecks, PromoteDrafts: PromoteDraftsOff, ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, HoldAskAfterSeconds: 1800, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
 }
 
 func NormalizeBotLogin(login string) string {
@@ -315,6 +323,7 @@ func (footer *ReplyFooter) UnmarshalJSON(data []byte) error {
 
 type PartialReviewSettings struct {
 	ReadyRequires       *string      `json:"ready_requires,omitempty"`
+	PromoteDrafts       *string      `json:"promote_drafts,omitempty"`
 	ChangesRequested    *bool        `json:"changes_requested,omitempty"`
 	Command             *string      `json:"command,omitempty"`
 	QuietSeconds        *int         `json:"quiet_seconds,omitempty"`
@@ -397,6 +406,16 @@ func (p PartialReviewSettings) MergeWith(settings ReviewSettings, issues *valida
 			settings.ReadyRequires = *p.ReadyRequires
 		default:
 			if issues.Add(validation.Path(path, "ready_requires"), fail(CodeInvalid, "review ready_requires must be checks, complete_activity or no_open_threads")) {
+				return settings
+			}
+		}
+	}
+	if p.PromoteDrafts != nil {
+		switch *p.PromoteDrafts {
+		case PromoteDraftsOff, PromoteDraftsChecksGreen:
+			settings.PromoteDrafts = *p.PromoteDrafts
+		default:
+			if issues.Add(validation.Path(path, "promote_drafts"), fail(CodeInvalid, "review promote_drafts must be off or checks_green")) {
 				return settings
 			}
 		}
@@ -796,4 +815,60 @@ func pendingRepliesAtHead(pending []PendingReplies, repo string, number int, hea
 		}
 	}
 	return projected
+}
+
+func (sl Slice) OnLegacyFeedbackFloor() bool {
+	if sl.PR == nil || sl.PR.FeedbackAnyTime {
+		return false
+	}
+	switch sl.Status {
+	case SliceSubmitted, SlicePROpen, SliceInReview, SliceApproved:
+		return true
+	}
+	return false
+}
+
+type feedbackAnyTimeEnabled struct {
+	SliceID string `json:"slice_id"`
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+}
+
+func (e *Engine) MigrateFeedbackAnyTime(ctx context.Context, actor string) ([]string, error) {
+	if actor == "" {
+		actor = SystemActor
+	}
+	type target struct {
+		id, repo string
+		number   int
+	}
+	var targets []target
+	e.View(func(s *State) {
+		for _, sl := range s.Slices {
+			if sl.OnLegacyFeedbackFloor() {
+				targets = append(targets, target{sl.ID, sl.PR.Repo, sl.PR.Number})
+			}
+		}
+	})
+	slices.SortFunc(targets, func(a, b target) int { return strings.Compare(a.id, b.id) })
+	var moved []string
+	for _, t := range targets {
+		var emitted bool
+		_, err := e.execute(ctx, actor, fmt.Sprintf("feedback-any-time:%s:%s#%d", t.id, t.repo, t.number), func(d *decider) error {
+			sl := d.s.Slices[t.id]
+			if sl == nil || !sl.OnLegacyFeedbackFloor() || !sl.MatchesPR(t.repo, t.number) {
+				return nil
+			}
+			d.emit(EvFeedbackAnyTimeEnabled, feedbackAnyTimeEnabled{SliceID: t.id, Repo: t.repo, Number: t.number})
+			emitted = true
+			return nil
+		})
+		if err != nil {
+			return moved, fmt.Errorf("move %s onto the any-time feedback rule: %w", t.id, err)
+		}
+		if emitted {
+			moved = append(moved, t.id)
+		}
+	}
+	return moved, nil
 }

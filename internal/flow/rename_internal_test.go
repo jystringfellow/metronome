@@ -410,7 +410,7 @@ func renameFieldClassification() map[string]string {
 		"metadata": `
 			AccessRequest.Addressees[] AccessRequest.DecidedBy AccessRequest.ID AccessRequest.Requester
 			AccessRequest.Status AccessRequest.Workstream State.accessRequests{key}
-			Slice.KeptApprovalHead TriageAsk.CommentIDs[] TriageAsk.FlagID TriageAsk.HeadSHA TriageAsk.LatestCommentID
+			Slice.FeedbackRule Slice.KeptApprovalHead TriageAsk.CommentIDs[] TriageAsk.FlagID TriageAsk.HeadSHA TriageAsk.LatestCommentID
  AutoMergeAttempt.Outcome AutoMergeHold.AttemptID AutoMergeRecord.ApprovedBy AutoMergeRecord.ApprovedKind
  AutoMergeStart.AttemptID AutoMergeStart.HeadSHA AutoMergeStart.HoldID AutoMergeStart.Method AutoMergeStart.SliceID
 			Run.GitHubLogin RunWindow.Login RunWindow.RunID
@@ -446,7 +446,7 @@ func renameFieldClassification() map[string]string {
 			PRObservation.State PRRouted.Base PRRouted.Head PRRouted.Teams[]
 			PRUnroutable.Reason PartialMergeSettings.Approvers[] PartialMergeSettings.AutoMergeDelay PartialMergeSettings.HoldTimeout
 			PartialMergeSettings.OnBehind PartialMergeSettings.OnConflict PartialMergeSettings.OnRedAfterApproval PartialMergeSettings.UpdateBehind
-			PartialReviewSettings.FallbackApprovers[] PartialReviewSettings.Logins[] PartialReviewSettings.ReadyRequires PartialReviewSettings.RequiredAIReviewers[]
+			PartialReviewSettings.FallbackApprovers[] PartialReviewSettings.Logins[] PartialReviewSettings.PromoteDrafts PartialReviewSettings.ReadyRequires PartialReviewSettings.RequiredAIReviewers[]
 			PartialReviewSettings.Trust PartialReviewSettings.TrustedBots[] PendingReplies.Head PendingReplies.RunID
 			PendingReplies.StartHead PlanAmend.Approver PlanAmend.Flag PlanAmend.Phase
 			PlanAmend.ProposedBy PlanAmend.RunID PlanAmend.Source PlanGate.Approval
@@ -462,7 +462,7 @@ func renameFieldClassification() map[string]string {
 			ReviewComment.Path ReviewHold.Head ReviewHold.Kind ReviewReply.Comment
 			ReviewScope.Approvers[] ReviewScope.Handled[] ReviewScope.HeadSHA ReviewScope.Owned[]
 			ReviewScope.Replies[] ReviewScope.SliceID ReviewScope.Stored[] ReviewSettings.FallbackApprovers[]
-			ReviewSettings.Logins[] ReviewSettings.ReadyRequires ReviewSettings.RequiredAIReviewers[] ReviewSettings.Trust
+			ReviewSettings.Logins[] ReviewSettings.PromoteDrafts ReviewSettings.ReadyRequires ReviewSettings.RequiredAIReviewers[] ReviewSettings.Trust
 			ReviewSettings.TrustedBots[] Rule.ID Rule.Owner Rule.Trigger
 			Rule.Workstream Rule.keys[] RuleMatch.Rule RuleMatch.Workstream
 			RulePair.Event RulePair.FlagID RulePair.ID RulePair.ItemID

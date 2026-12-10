@@ -136,8 +136,15 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   item approver, or an instance operator can finish by hand, even with an open release claim. Manual completion
   supersedes that claim and prevents a late report or ask. Generic `AskVerify` flags neither grant nor
   block permission to finish by hand. Run tokens cannot finish a release by hand.
+  Dropped slices are not release work: the release brief, the release claim and the merged check consider
+  only slices that are not dropped, so an item with merged slices and dropped siblings releases normally
+  and its brief lists only the merged slices' PRs. An item whose slices are all dropped is dropped, as before.
+  A claim refuses an item whose release brief cannot be built, for example because a remaining slice has
+  no PR, without creating a run; an automatic claim skips it and claims the next eligible item in the same pass.
   For fully merged items holding a slot, `/v1/board` includes `release_wait`: the open release run,
-  the open sign-off ask, or the fallback that no release runner is dispatching for the workstream.
+  the open sign-off ask, `blocked` with the reason the release brief cannot be built, or the fallback that
+  no release runner is dispatching for the workstream. MCP `list_work` shows the blocked reason as the
+  item's `release_blocked`. The reason is derived from current state, so it needs no event and replay is unchanged.
   The board's Release card shows that line. For those items, the drawer's next step is manual completion
   if a release run is open, otherwise sign-off, an answerable ask, or claiming a release run, in that order.
 - `/healthz` reports the answering process's version, commit and modified state; a null modified state
@@ -388,7 +395,7 @@ and lists dropped slice IDs explicitly, including on done items. Dropped slices 
 Up next, Review, slot holders and Needs attention, and retained PRs are historical evidence rather than
 current review or merge actions. The historical PR row says “merged on GitHub after the drop” when
 `slice.dropped_pr_merged` is present and “no merge observed” otherwise, without promising continued polling.
-Merged progress and Release next steps count only non-dropped slices;
+Merged progress, Release next steps and the release brief count only non-dropped slices;
 all-dropped items are dropped, not release candidates. The workstream summary distinguishes dropped items,
 merged slices and dropped slices. Dependent siblings show the dropped prerequisite and plan-change guidance.
 History and activity format `slice_dropped`, `item_dropped`, `run_closed` with reason `slice_dropped`, and
@@ -862,6 +869,10 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   after two requests. Intent and details end with an ellipsis when truncated by their cap or the block bound.
   Setting `--intent-property` skips block reads and leaves details empty. `--after-property` reads a paginated
   same-data-source relation, carrying only refs in the query result and noting excluded refs on stderr.
+  Off by default, `--context-properties` (source parameter `context_properties`) follows named relations to
+  any data source and appends each linked page's redacted title and body to details as `[<Property>] <Title>`,
+  capped at 1500 runes per page and 5 pages per item, stopping once details exceed 4000 runes; unreadable
+  (403/404) or trashed linked pages are skipped with a note on stderr, and other failures still fail intake.
   Publishing respects recorded human status edits, persists replay progress and pending writes
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
@@ -1012,7 +1023,7 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   `metronome merge-hold release SLICE_ID` or `POST /v1/slices/{id}/merge-hold/release`, not a run token or
   browser board action. Parking or replacement PR identity clears the clock and bypass. An ordinary lift does not reopen
   an ask. The board API, CLI and UI show `waits on #A`; GitHub polling health counts active holds.
-- Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
+- Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold. Metronome does not move a draft PR into review unless the workstream sets `review.promote_drafts: checks_green` (default `off`). Then the poller marks the slice's recorded, open draft PR ready for review on GitHub once checks are recorded green at the recorded head and live checks are green, the slice is `pr_open`, not adopted, with no run in flight and no review-entry hold, merge ask or hold, auto-merge hold or veto, open triage ask, amend hold or open review ask, and the PR's timeline has no convert-to-draft event. A PR moved back to draft is never promoted again. Promotion adds no flow event: the next poll records the now non-draft PR through this same `ready-for-review` path. A failed promotion is a poll note, retried on a later round, never twice in one round.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
   - Stalled: its run's lease expired. Keeps every slot it holds, and another runner can claim it unless it is held. A stall that lasts past the stall timeout (Open) parks it.
@@ -1285,7 +1296,15 @@ The triage and standing-approval rules below extend these conventions to held an
   the single `Counted` trust rule (people per `review.trust`, bots only if in `review.trusted_bots`). The time
   cutoff (`reviewTriggerFloor`: later of submit, head recording and last rework) remains only for PR records
   from logs written before this change, which lack the `feedback_any_time` marker; replay of those logs yields
-  identical state.
+  identical state. When `metronome serve` starts on a build with the rule, it moves every open slice (submitted,
+  `pr_open`, `in_review` or `approved`) whose PR record lacks the marker onto the rule by appending one
+  `feedback_any_time_enabled` event per slice. The request ID is fixed by slice and PR, so a restart, a second
+  start or a replay never adds another; merged, dropped and reworking slices are left alone (a rework resubmit
+  records its PR under the rule). The move is forward-only and only this event, never replay, turns the rule on.
+  Older binaries cannot replay `feedback_any_time_enabled`: back up before upgrading; rollback requires
+  restoring a pre-event backup and loses later writes.
+  Slice views, the board and `list_work` carry `feedback_rule` (`any_time` or `time_floor`) for a slice with a
+  recorded PR.
 - Merge readiness uses the same feedback: an approved slice with an unresolved trusted thread or an unhandled
   trusted fix command is neither merged nor auto-merged. It goes to triage, or to an owner ask when
   `review.quiet_period` is `0`; it is never held without a loop acting on it.
@@ -2736,8 +2755,19 @@ existing v2 schemas; it validates and locks sessions and both skill relations al
 Every later PostgreSQL schema change is a new schema version with one ordered, forward-only
 migration step after the v3 baseline. A writer runs pending steps in one transaction under the
 writer lock and schema gate, and logs each step it applies. A second start, or a writer that loses
-the race for the writer lock, applies nothing. Standbys never migrate an existing schema; they refuse
-pending steps and create the current schema only when the target is empty. Each step records a minimum
+the race for the writer lock, applies nothing. A standby whose schema is behind (a version from v3 up to
+its own minus one, or a v3 schema written before the skill tables existed) starts, reports ready as a
+standby, and serves and writes nothing: its checks take ACCESS SHARE locks in a read-only transaction
+and run no DDL. When it takes the writer lock it runs the pending steps once, the same steps a writer runs
+at startup, inside its takeover transaction under the exclusive schema gate, then serves. A standby that
+loses the race keeps waiting and checks the migrated schema like any current one. A behind standby checks
+everything its stored version already had: only tables and columns that its own pending steps add may be
+missing. A schema ahead of the standby's minimum reader, an empty version table, a version below v3, a
+missing `events` table, wrong column types, foreign tables or unknown stored event types are still
+refused before the standby tries the lock. A standby creates the current schema when the target is
+empty. Upgrade order with standby on: roll the new image out as the standby; the old writer keeps serving
+until it hands off, and the new pod migrates at takeover. Rolling back after that migration follows the
+minimum reader rule below. Each step records a minimum
 reader version in `metronome_schema.min_reader`. Additive steps (new table, nullable or defaulted
 column, index) keep the previous minimum, so a binary meeting it still starts as a writer or standby
 and rollback needs no restore. Any other step raises the minimum to its own version, and older binaries
@@ -3491,8 +3521,9 @@ the writer mutex and check admission, fencing and the event sequence before acce
 
 PostgreSQL ordinary setup migrates v1/v2 to v3 without changing event rows (v1 also gains `auth`).
 A foreign events table at version 0 or pre-existing auxiliary tables below v3 are refused.
-A partial current-v3 shape (including a session-only or skill-only v3 database) is refused
-without repair; the version number alone does not establish compatibility.
+A partial current-v3 shape is refused without repair; the version number alone does not establish
+compatibility. The one exception is the session-only v3 shape (both skill tables missing), which a
+writer completes at startup and a standby completes when it takes the writer lock, never while waiting.
 Current-v3 ordinary setup checks that all required tables exist, with no extra DDL or
 session-column inspection; standby validates exact ordered session columns under ACCESS SHARE and never repairs or migrates v1/v2. An empty standby
 creates metadata version 3, events, board_sessions and indexes, skill_blobs and

@@ -460,14 +460,15 @@ type workstreamWork struct {
 }
 
 type itemWork struct {
-	ID         string          `json:"id"`
-	Ref        string          `json:"ref"`
-	Title      string          `json:"title"`
-	Status     flow.ItemStatus `json:"status"`
-	Owner      string          `json:"owner"`
-	Workstream string          `json:"workstream"`
-	Labels     []string        `json:"labels"`
-	Runner     string          `json:"assigned_runner,omitempty"`
+	ID             string          `json:"id"`
+	Ref            string          `json:"ref"`
+	Title          string          `json:"title"`
+	Status         flow.ItemStatus `json:"status"`
+	Owner          string          `json:"owner"`
+	Workstream     string          `json:"workstream"`
+	Labels         []string        `json:"labels"`
+	Runner         string          `json:"assigned_runner,omitempty"`
+	ReleaseBlocked string          `json:"release_blocked,omitempty"`
 }
 
 type sliceWork struct {
@@ -481,6 +482,7 @@ type sliceWork struct {
 	HoldAsks     []holdAskWork    `json:"hold_asks,omitempty"`
 	Rework       bool             `json:"rework"`
 	RunID        string           `json:"run_id,omitempty"`
+	FeedbackRule string           `json:"feedback_rule,omitempty"`
 }
 
 type holdAskWork struct {
@@ -608,6 +610,9 @@ func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in li
 		if it.Assignment != nil {
 			work.Runner = it.Assignment.Runner
 		}
+		if it.ReleaseWait != nil && it.ReleaseWait.Kind == "blocked" {
+			work.ReleaseBlocked = it.ReleaseWait.Text
+		}
 		view.Items = append(view.Items, work)
 	}
 	for _, sl := range board.Slices {
@@ -615,7 +620,7 @@ func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in li
 			continue
 		}
 		work := sliceWork{ID: sl.ID, ItemID: sl.ItemID, Title: sl.Title, Repo: sl.Repo, Status: sl.Status,
-			WaitsOn: append([]string{}, sl.WaitsOn...), WaitsOnItems: append([]string{}, sl.WaitsOnItems...), Rework: sl.Rework, RunID: sl.RunID}
+			WaitsOn: append([]string{}, sl.WaitsOn...), WaitsOnItems: append([]string{}, sl.WaitsOnItems...), Rework: sl.Rework, RunID: sl.RunID, FeedbackRule: sl.FeedbackRule}
 		for _, ask := range sl.HoldAsks {
 			work.HoldAsks = append(work.HoldAsks, holdAskWork{ID: ask.ID, Ask: ask.Ask, Owner: ask.Owner, Question: ask.Question})
 		}

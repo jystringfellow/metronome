@@ -26,7 +26,7 @@ Use `metronome workstream list --json` for the complete CLI settings view. Its `
 returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, or `built_in` for each of:
 
 - `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
-  `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`
+  `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`, `review.promote_drafts`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
   `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
   `merge.land_before_dependents`
@@ -811,6 +811,13 @@ only to PR records written before this behaviour existed. Those records do not c
 `feedback_any_time` marker, so replay gives exactly the state they had before. Records written since carry
 it and use thread state and command IDs instead.
 
+**Moving open slices onto the rule.** When the server starts on a build with the any-time rule, it moves each
+open slice (submitted, `pr_open`, `in_review`, `approved`) that is still on the time cutoff onto the rule with one
+`feedback_any_time_enabled` event, once. A trusted thread or fix command from before the slice's last submit is
+then triaged or reworked on the next poll exactly as for a newly recorded PR. Merged and dropped slices, and
+slices reworking, are not migrated. `list_work` and the board show each slice's `feedback_rule`: `any_time` or
+`time_floor`.
+
 **Merge gate.** A slice with an unresolved trusted thread or an unhandled trusted fix command is not merged,
 and auto-merge does not start for it, even when approved. It goes to triage: after the quiet period the
 rework is requested, or, when `quiet_period` is `0`, the item owner gets an ask. A slice is never held with no
@@ -855,6 +862,9 @@ strict merge settlement. Same-head approval recovery queues pending command rewo
 Missing review access, incomplete or wrong-head activity, and failed reads or capture leave the slice in
 `pr_open`; the poll reports
 `ready for review held: <reason>`. The operator `github ready-for-review` and `rework-fixed` still work without this hold.
+A draft PR never enters review while it is a draft. It stays in `pr_open` until a person marks it ready for review on
+GitHub, or until the poller marks it ready under `review.promote_drafts: checks_green` (see
+[Draft promotion](#draft-promotion)). Either way, review entry then goes through this same hold.
 
 The review-entry hold appears on the web and CLI boards and in `/v1/board` as `review_hold`. It keeps the
 slice in `pr_open` with its Execute slot. `threads` lists unanswered trusted threads;
@@ -922,8 +932,9 @@ On the slice's recorded, open PR, Metronome captures trusted commands during the
 rework, including while queued, running, submitted, or waiting for checks on the rework head. The held window
 starts at `ReadySince`, the recorded time checks are green on a non-draft PR; if checks were already green
 without that timestamp, the poller records it when first observing the PR ready. The window does not cover
-commands posted while a green PR was still a draft before it was first marked ready. Approval ends tracking;
-changing back to draft does not pause it. The held pass scans resolved threads too, so commands posted after
+commands posted while a green PR was still a draft before it was first marked ready, whether a person or
+[draft promotion](#draft-promotion) marked it ready. Approval ends tracking;
+changing back to draft does not pause it, and draft promotion never marks that PR ready again. The held pass scans resolved threads too, so commands posted after
 the floor are not lost if the thread is resolved before the poll. Ordinary capture skips resolved threads.
 After writing replies during the hold, the poller reads and captures again before entering review.
 
@@ -1016,6 +1027,38 @@ the number of such carried commands (at most 100). Counts describe the claim-tim
 
 Deploy the server before the poller: older servers reject the new overflow fields. Like page one, overflow
 is in the rework event on `/v1/events`; its text is not in the board or `/v1/runs/{id}/history`.
+
+### Draft promotion
+
+By default Metronome never moves a draft PR into review. With `review.promote_drafts: checks_green`
+(`workstream set NAME --promote-drafts checks_green`, or `promote_drafts` under `review` in instance config), the
+GitHub poller marks a slice's draft PR ready for review with GitHub's `markPullRequestReadyForReview` mutation.
+`off` is the default. The poller makes that call only when all of these hold in the same round:
+
+- the PR is the slice's recorded PR, open, and a draft;
+- the live head is the recorded head;
+- checks are recorded green for that head and the live check rollup is `success`;
+- the slice is not adopted;
+- the slice is `pr_open` with no run in flight;
+- there is no review-entry hold, merge ask, merge hold, auto-merge hold or auto-merge veto, no open triage ask,
+  no amend hold, and no open review ask;
+- the PR's timeline has no convert-to-draft event.
+
+Metronome never converts a PR to draft, so a convert-to-draft event means a person moved the PR back to draft
+after it was ready. That PR is never promoted again, whatever its checks. When the timeline cannot be read,
+promotion is held for that round and the poll reports `draft promotion held: timeline unavailable: <reason>`.
+
+Promotion records nothing by itself. On the next poll the PR is no longer a draft, and the usual
+`ready-for-review` path, with its review-entry hold, records it. Review asks, required AI reviews, merge
+readiness and auto-merge then continue unchanged.
+
+Each attempt is keyed `github:<slice>:<repo>#<n>:promote-draft:<head>:v<slice version>`. The poller makes at
+most one attempt per key per round and never repeats a key that succeeded. A failed mutation, such as a
+missing permission, a rate limit or a GraphQL error, adds the note `<slice>: draft promotion failed: <reason>`,
+not a poll error, and the same key is retried on a later round at the normal poll cadence.
+
+The mutation runs as Metronome's existing GitHub identity and needs pull-request write, which the poller
+already uses to edit PR bodies and to reply to and resolve review threads.
 
 ### How a runner should reply
 
@@ -1430,8 +1473,9 @@ Retries reuse the reply marker without duplicates; an authorised person can reso
 If the branch has only closed or merged PRs, no new one is created, unless every one of them ended before the
 run claimed the slice. Those are stale PRs from earlier work on a reused branch name: `--open-pr` logs that it is
 ignoring them and opens a new PR. A closed or merged PR from after the claim still stops the run. A new PR targets the repository's
-default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. Both
-flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
+default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. A draft PR
+enters review when a person marks it ready, or when [draft promotion](#draft-promotion) is on and its checks
+are green at the recorded head. Both flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
 Source text is length-limited and quoted. The host reads `review.pr_footer` at opening time and appends
 it verbatim, adding no attribution of its own. If the footer cannot be read or the PR cannot be opened,
 the wrapper exits 1 and names the branch and repository for manual recovery. The submit remains recorded.
@@ -2062,7 +2106,7 @@ using each brief comment ID at most once; see [review comments](#review-comments
 ### `release`
 
 The [release brief](#release-work) contains `claim`, `item` (owner, confirmed tier, intent, details, criteria and
-labels), `prs` (repository, number, URL, merge commit and merge time), and `history` (earlier attempts
+labels), `prs` (repository, number, URL, merge commit and merge time of each slice that is not dropped), and `history` (earlier attempts
 and resolved failure asks). The command gets `METRONOME_STAGE=release`,
 `METRONOME_ITEM_ID`, and `METRONOME_RELEASE_FILE` alongside `METRONOME_BRIEF`. It gets no branch,
 replies, plan or summary file.
@@ -2374,7 +2418,13 @@ metronome run --stage release --runner releaser --item I1 -- ./watch-deploy
 metronome run --stage release --runner releaser --remote --poll 10s -- ./submit-release
 ```
 
-An item must hold a Release slot and have all slices merged. Use `--item I1` to choose an item,
+An item must hold a Release slot and have all slices merged or dropped. Dropped slices are not release
+work: the brief and the claim leave them out, so an item whose remaining slices merged releases normally
+even if a sibling was dropped to move its work elsewhere. An item whose slices are all dropped is dropped
+and never reaches Release. A claim refuses an item whose brief cannot be built, such as one whose
+remaining slice has no PR, and creates no run, so a dispatcher retrying it leaves no dropped run behind.
+An automatic claim skips that item and claims the next eligible one in the same pass; `--item` names the
+reason in a 409. The item shows the reason as its `release_wait` (below). Use `--item I1` to choose an item,
 `--assigned` to claim only assigned items, and `report RUN --note TEXT` to renew a standalone claim.
 The brief identifies the claim and lease, item owner, confirmed tier, intent, details, acceptance criteria and
 labels; it lists each merged PR with its repository, number, URL, merge commit and merge time, plus
@@ -2443,7 +2493,7 @@ or an ask; a run superseded while the service was down is not polled after resta
 
 Confirmed MCP `finish_release` is the same direct by-hand completion, not `sign_off_release` on a verify
 ask. It sends `expected_wait` to `POST /v1/items/{id}/release-done`: `{"kind":"run","run_id":"R2"}`,
-`{"kind":"verify","flag_id":"F3"}`, or `{"kind":"unclaimed"}`. If the current wait no longer matches,
+`{"kind":"verify","flag_id":"F3"}`, `{"kind":"blocked"}`, or `{"kind":"unclaimed"}`. If the current wait no longer matches,
 the tracker returns 409 and does not finish the release. On a fresh POST the tracker checks authority
 first: an unauthorized actor gets 403 without processing lease expiry or checking the release state
 or wait. MCP can return 409 before it sends the POST if the target is stale or is not ready to finish.
@@ -2452,7 +2502,9 @@ the original result. A bodyless request or `{}` omits the wait check, not the au
 
 When an item holds a Release slot and all its slices have merged, `/v1/board` includes a `release_wait`
 line: `Release run R<n> by <runner>` for an open run, or `Verify ask F<n> waiting on <owner>` for an
-open sign-off ask. Otherwise it says `No release runner is dispatching for this workstream`. That
+open sign-off ask. If the release brief cannot be built, the wait has kind `blocked` and says
+`Release cannot be claimed: release slice I1.1 has no PR` (or the other reason); MCP `list_work` repeats
+that text as the item's `release_blocked`. Otherwise it says `No release runner is dispatching for this workstream`. That
 fallback describes the lack of an active claim or sign-off, not the dispatcher configuration. An
 unrelated or release-failure ask does not replace the line; failure details remain in `last_release`.
 The board's Release card shows this line, and the drawer lists `release-done` as the next step while
