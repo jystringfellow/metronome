@@ -43,8 +43,9 @@ No answers were needed (no questions asked).
    false for items that need Release; the early-merge slot path is written but unreachable until C.
 4. **Setting the gate in tests.** The setter refuses `true` (`PartialReleaseSettings.Check` in
    `internal/flow/release.go`) and must not change. Tests set the gate directly by recording
-   `release.slice_gate: false` through `SetReleaseSettings`, rewriting that recorded
-   `workstream_release_set` event's `settings.slice_gate` to `true` in a fresh `store.NewMemory()` and
+   `release.slice_gate: false` through `SetReleaseSettings`, adding `"slice_gate": true`
+   to that recorded `workstream_release_set` event's `settings` (the key is omitted while `false`; `own`
+   already lists `release.slice_gate`) in a fresh `store.NewMemory()` and
    reloading the engine — the same pattern as `reloadFromLogWithoutFeedbackAnyTime` in
    `internal/flow/feedback_migration_test.go`. Replay accepts it because the replay path in
    `internal/flow/events.go` (`case EvWorkstreamReleaseSet`) validates with `ReleaseSettings.Validate`, which
@@ -119,7 +120,9 @@ from CONTRIBUTING.md "Before you push": `gofmt -l .` empty, `go build ./...`, `g
 - `internal/cli/mcp.go`: `sliceWork.WaitsFor []string json:"waits_for,omitempty"` filled in `listWork`.
 - `ui/src/api.ts` (`waits_for?: string[]` on `Slice`), `ui/src/Columns.tsx` (`SliceState` "waits on" line
   shows `release of ID`), rebuilt `internal/api/board/assets/`.
-- Tests (new, carved from reference `internal/flow/slice_release_gate_test.go`,
+- Tests carved from the reference `internal/flow/slice_release_gate_test.go` are **added to the existing
+  file on `main`** (part A's tests and helpers stay as they are — do not copy the reference file whole, its
+  `TestReleaseSliceGateSetting` expects `true` to succeed), plus new files carved from reference
   `internal/flow/slice_release_gate_export_test.go`, `internal/api/slice_release_gate_test.go`,
   `internal/cli/slice_release_gate_test.go`), with the gate set directly (assumption 4).
 - Docs: `docs/operations.md`, `docs/runners.md`, `docs/configuration.md` (assumption 7).
