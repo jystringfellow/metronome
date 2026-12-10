@@ -40,7 +40,18 @@ func fatalStandby(format string, args ...any) error {
 
 func isFatalStandby(err error) bool {
 	var fatal *fatalStandbyError
-	return errors.As(err, &fatal)
+	if errors.As(err, &fatal) {
+		return true
+	}
+	var state *sqlStateError
+	if !errors.As(err, &state) || len(state.code) < 2 {
+		return false
+	}
+	switch state.code[:2] {
+	case "08", "40", "53", "57", "58":
+		return false
+	}
+	return true
 }
 
 // standbyChecked is a barrier for package-local protocol tests.

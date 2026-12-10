@@ -3242,6 +3242,34 @@ handoff protocol, not schema or payload compatibility; cold replay can still ref
 The fresh check catches ungated changes committed before it; arbitrary concurrent SQL outside
 the protocol after validation is outside this guarantee.
 
+### Permanent warm standby (`standby.replicas` above 1)
+
+With `--standby` and `--advertise-url`, a standby is permanent: it keeps waiting for the writer lock for as
+long as the writer lives, so an instance can keep two replicas through node evictions. Exactly one process
+holds the writer lock and appends; every other replica is a standby and never appends.
+
+Each process that holds or waits for the lock publishes where it serves HTTP. The writer stores its
+`--advertise-url` under the lock (the chart passes `http://$(POD_IP):7340`), and a waiting standby reads it.
+A standby forwards each board, API, CLI and MCP request to that writer unchanged and returns the writer's
+status and body. A forwarded request carries `X-Metronome-Forwarded`, and a standby never forwards a request
+that already carries it, so two standbys that disagree about the writer cannot loop a request. The standby does
+not authenticate on the writer's behalf; the writer authenticates the forwarded request as it does a direct one.
+When the writer stops, a request that the writer answers `503` with `X-Metronome-Unavailable`, or that cannot
+reach it, is held for up to `--standby-hold` and replayed (bodies up to 1 MiB) against the next writer, or against
+this process once it takes over. If the hold expires the answer is `503` with `Retry-After: 1`. A `SIGTERM`
+or a dropped connection on the writer starts the takeover. Without an advertised writer (for example a writer
+started without `--advertise-url`) a standby holds requests as before.
+
+While waiting, a standby runs the full schema and event-type check once per connection, then only reads the
+lock table, so a long wait adds no per-attempt `SELECT DISTINCT type FROM events` and no gate contention with
+appends. A standby that loses its database connection reconnects with backoff (0.5s to 10s) and keeps waiting;
+only errors that waiting cannot clear (an incompatible schema, a SQL error other than a connection or server
+availability class) end it. Readiness is unchanged: a waiting standby reports `200 standby`, and `draining` and
+`fenced` remain `503`.
+
+Board sessions are held in memory by the process that signed the user in, so a request forwarded to the writer
+signs in on the writer, and a takeover signs board users out until durable sessions land (#451).
+
 Readiness is 503 starting, 200 standby after compatibility, 200 taking_over after acquisition, 200
 ready after startup, and 503 draining or fenced. After configuration and owner seeding, startup
 reconciles stored loops (registering them in health and starting their supervision) and registers the

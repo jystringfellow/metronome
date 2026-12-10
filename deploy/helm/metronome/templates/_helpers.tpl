@@ -112,7 +112,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if not (has .Values.database.type (list "postgres" "sqlite")) -}}
 {{- fail "database.type must be postgres or sqlite" -}}
 {{- end -}}
-{{- $replicas := .Values.standby.replicas | default 1 -}}
+{{- $replicas := .Values.standby.replicas -}}
 {{- if or (not (has (kindOf $replicas) (list "int" "int64" "float64"))) (ne (float64 $replicas) (floor (float64 $replicas))) (lt (float64 $replicas) 1.0) -}}
 {{- fail "standby.replicas must be an integer of at least 1" -}}
 {{- end -}}

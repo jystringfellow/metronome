@@ -112,6 +112,31 @@ From another terminal, request `http://localhost:7340/readyz` and open `http://l
 the board. Startup and liveness probes use `/healthz`; readiness uses `/readyz` to check store health after replay, or to admit bounded waiting traffic
 in standby mode. Probes directly address Metronome, not an authenticating proxy.
 
+## Two replicas with a permanent standby
+
+Set `standby.enabled=true` and `standby.replicas=2` to run one writer and one permanent warm standby. The
+default `standby.replicas: 1` renders the single replica of today. Values above 1 need `standby.enabled=true`
+and PostgreSQL. Each pod passes `--advertise-url http://$POD_IP:7340` (the pod IP comes from the downward API),
+so the Service can reach either pod: the standby is Ready (`/readyz` is `200 standby`) and forwards every
+request to the writer, returning the writer's status and body. If the writer pod is evicted or its connection
+drops, the standby takes the writer lock, holds requests for up to `standby.hold` meanwhile, and answers `503`
+with `Retry-After: 1` if the hold expires.
+
+```
+standby:
+  enabled: true
+  replicas: 2
+  podDisruptionBudget:
+    enabled: true   # minAvailable: 1; requires replicas of at least 2
+```
+
+`standby.podDisruptionBudget.enabled` adds a PodDisruptionBudget with `minAvailable: 1`, so a node drain never
+evicts both pods. The chart refuses it with one replica, where it would block every drain.
+
+Board sessions live in the memory of the pod that signed the user in, so a takeover signs board users out until
+durable sessions land (#451). To tell which pod is the writer, call `/readyz` on each pod: the writer answers
+`{"status":"ready"}` and the standby answers `{"status":"standby","writer":"http://<pod-ip>:7340"}`.
+
 ## Standby rollouts (PostgreSQL only)
 
 Standby is opt-in: the chart keeps one desired replica, with one surge candidate and exactly one

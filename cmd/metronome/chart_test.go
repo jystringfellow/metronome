@@ -408,6 +408,35 @@ envFromSecrets: [example-secrets]
 		mustRender(t, "-f", postgres, "--set", "standby.enabled=false,standby.hold=null,standby.minReadySeconds=-1,terminationGracePeriodSeconds=19")
 	})
 
+	t.Run("standby replicas", func(t *testing.T) {
+		replicas := func(document string) int {
+			var deployment struct{ Spec struct{ Replicas int } }
+			if err := yaml.Unmarshal([]byte(document), &deployment); err != nil {
+				t.Fatal(err)
+			}
+			return deployment.Spec.Replicas
+		}
+		single := mustRender(t, "-f", postgres, "--set", "standby.enabled=true")
+		if replicas(single["Deployment"]) != 1 || single["PodDisruptionBudget"] != "" {
+			t.Fatalf("default standby must keep one replica and no budget:\n%s", single["Deployment"])
+		}
+		chartOmits(t, single["Deployment"], "--advertise-url", "POD_IP")
+		pair := mustRender(t, "-f", postgres, "--set", "standby.enabled=true,standby.replicas=2,standby.podDisruptionBudget.enabled=true")
+		if replicas(pair["Deployment"]) != 2 {
+			t.Fatalf("expected two replicas:\n%s", pair["Deployment"])
+		}
+		chartContains(t, pair["Deployment"], "--advertise-url", "http://$(POD_IP):7340", "fieldPath: status.podIP", "--standby")
+		chartContains(t, pair["PodDisruptionBudget"], "kind: PodDisruptionBudget", "minAvailable: 1")
+		noBudget := mustRender(t, "-f", postgres, "--set", "standby.enabled=true,standby.replicas=2")
+		if noBudget["PodDisruptionBudget"] != "" {
+			t.Fatal("the budget must be optional")
+		}
+		refuse(t, "standby.replicas above 1 requires standby.enabled=true", "-f", postgres, "--set", "standby.replicas=2")
+		refuse(t, "standby.podDisruptionBudget.enabled requires standby.replicas of at least 2", "-f", postgres, "--set", "standby.enabled=true,standby.podDisruptionBudget.enabled=true")
+		for _, value := range []string{"0", "-1", "1.5", "true", `"2"`} {
+			refuse(t, "standby.replicas must be an integer of at least 1", "-f", postgres, "--set", "standby.enabled=true", "-f", chartValues(t, "standby: {replicas: "+value+"}"))
+		}
+	})
 	t.Run("standby hold", func(t *testing.T) {
 		for _, value := range []string{"25", "0", "true", "null", `""`, `"25"`, `"bogus"`, `"1d"`, `"-25s"`, `"25s garbage"`, `"1e2s"`, `"999999999999999999999h"`, `"9223372036854775808ns"`, `"9223372036854775807ns1ns"`, `"0s"`, `".999999999s"`} {
 			t.Run("invalid/"+value, func(t *testing.T) {

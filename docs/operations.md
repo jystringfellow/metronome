@@ -517,6 +517,16 @@ source sessions remain unchanged. Users must sign in again on the destination wh
 are integrated. Keep the original SQLite file as a backup.
 Check `/readyz` and ensure `last_seq` equals the sequence reported by the migration before resuming the loops.
 
+## Permanent standby and finding the writer
+
+With two replicas (`standby.replicas: 2`), one process is the writer and the other waits as a permanent
+standby. The standby forwards board, API, CLI and MCP requests to the writer, so a client may use either pod.
+To find the writer, call `/readyz` on each pod. The writer reports `ready`. A standby reports `standby` with
+a `writer` field holding the address it forwards to. A standby takes over when the writer receives `SIGTERM` or
+loses its database connection; requests wait up to `--standby-hold` and then get `503` with `Retry-After: 1`.
+A standby that loses its own database connection reconnects and keeps waiting. Until durable board sessions
+land (#451), a takeover signs board users out. See [Kubernetes](kubernetes.md#two-replicas-with-a-permanent-standby).
+
 ## Probes
 
 For a hosted instance, use `metronome serve --config instance.json` with a database on persistent storage

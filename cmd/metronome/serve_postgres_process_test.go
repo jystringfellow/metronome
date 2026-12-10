@@ -52,6 +52,12 @@ func startPostgresChild(t *testing.T, bin, dsn string, args ...string) *postgres
 	ln.Close()
 	dir := t.TempDir()
 	child := &postgresChild{url: "http://" + addr, done: make(chan struct{})}
+	args = slices.Clone(args)
+	for i := range args {
+		if args[i] == "{url}" {
+			args[i] = child.url
+		}
+	}
 	child.cmd = exec.Command(bin, append([]string{"serve", "--addr", addr, "--db-env", "METRONOME_DB", "--tick", "1h"}, args...)...)
 	child.cmd.Dir = dir
 	child.cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
@@ -479,4 +485,106 @@ func TestServePostgresShutdownOrder(t *testing.T) {
 			t.Fatal("drain write lost or duplicated")
 		}
 	}
+}
+
+func fetch(t *testing.T, url string) (int, string) {
+	t.Helper()
+	client := http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+func TestServePostgresStandbyForwardsAndTakesOver(t *testing.T) {
+	dsn := pgtest.URL(t)
+	bin := standbyBinary(t)
+	a := startPostgresChild(t, bin, dsn, "--advertise-url", "{url}")
+	waitChildState(t, a, "ready")
+	b := startPostgresChild(t, bin, dsn, "--standby", "--standby-hold", "6s", "--advertise-url", "{url}")
+	waitChildState(t, b, "standby")
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if code, _ := fetch(t, b.url+"/v1/workstreams"); code == 200 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("standby never forwarded to the writer")
+		}
+	}
+	if first := rolloutWrite(b.url, "forwarded-1"); first.err != nil || first.code != 201 && first.code != 200 {
+		t.Fatalf("write through the standby: %+v", first)
+	}
+	if direct := rolloutWrite(a.url, "direct-1"); direct.err != nil || direct.code/100 != 2 {
+		t.Fatalf("write on the writer: %+v", direct)
+	}
+	for _, path := range []string{"/v1/workstreams", "/v1/board", "/v1/workstreams/nope"} {
+		directCode, directBody := fetch(t, a.url+path)
+		forwardedCode, forwardedBody := fetch(t, b.url+path)
+		if directCode != forwardedCode || directBody != forwardedBody {
+			t.Fatalf("%s differs: direct %d %q, forwarded %d %q", path, directCode, directBody, forwardedCode, forwardedBody)
+		}
+	}
+	if code, status := probeState(b.url); code != 200 || status != "standby" {
+		t.Fatalf("waiting standby readiness %d %q", code, status)
+	}
+
+	observer := postgresAdmin(t, dsn)
+	main, _, _ := handoffKeys(t, observer)
+	var got bool
+	if err := observer.QueryRow(t.Context(), `SELECT pg_try_advisory_lock($1)`, main).Scan(&got); err != nil || got {
+		t.Fatalf("a second process could take the writer lock while forwarding (err %v)", err)
+	}
+
+	results := make(chan rolloutSample, 20)
+	stop := make(chan struct{})
+	go func() {
+		defer close(results)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			results <- rolloutWrite(b.url, fmt.Sprintf("takeover-%d", i))
+		}
+	}()
+	time.Sleep(300 * time.Millisecond)
+	a.signal(t)
+	a.wait(t, true)
+	waitChildState(t, b, "ready")
+	time.Sleep(300 * time.Millisecond)
+	close(stop)
+	created := map[string]int{}
+	for sample := range results {
+		switch {
+		case sample.err != nil:
+			t.Fatalf("write failed outright: %+v", sample)
+		case sample.code/100 == 2:
+			created[sample.key]++
+		case sample.code != 503:
+			t.Fatalf("unexpected status: %+v", sample)
+		}
+	}
+	if len(created) == 0 {
+		t.Fatal("no write succeeded across the takeover")
+	}
+	_, body := fetch(t, b.url+"/v1/workstreams")
+	for key := range created {
+		if strings.Count(body, `"`+key+`"`) == 0 {
+			t.Fatalf("acknowledged write %s is missing after takeover", key)
+		}
+	}
+	if err := observer.QueryRow(t.Context(), `SELECT pg_try_advisory_lock($1)`, main).Scan(&got); err != nil || got {
+		t.Fatalf("the new writer does not hold the lock (err %v)", err)
+	}
+	if code, status := probeState(b.url); code != 200 || status != "ready" {
+		t.Fatalf("takeover readiness %d %q", code, status)
+	}
+	b.signal(t)
+	b.wait(t, true)
 }
