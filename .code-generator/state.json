@@ -1,1 +1,49 @@
-{"request":"cg-21e59d2a","status":"running","ask":"Open a draft PR in playlist-tech/metronome adding opt-in automatic promotion of a slice's draft PR to ready for review (AB#1604031).","investigation":{},"questions":[],"answers":null,"assumptions":[],"spec_rounds":0,"spec_tests":[],"spec_reopened":false,"builders":[],"pull_requests":[]}
+{
+  "request": "cg-21e59d2a",
+  "status": "running",
+  "ask": "Open a draft PR in playlist-tech/metronome adding opt-in automatic promotion of a slice's draft PR to ready for review (AB#1604031).",
+  "investigation": {
+    "playlist-tech/metronome": {
+      "default_branch": "main",
+      "head": "cb1e1e5",
+      "language": "Go (go.mod), board UI under ui/",
+      "ci": "GitHub Actions .github/workflows/ci.yml: jobs test (gofmt, go vet, go test -race ./... on ubuntu/macos), windows, postgres; plus cli-race-macos.yml, release.yml",
+      "local_checks": "CONTRIBUTING.md:147 gofmt -l ., go build ./..., go vet ./..., go test ./internal/flow ./internal/api ./internal/github ./internal/instance",
+      "codeowners": "none found",
+      "pr_template": "none found",
+      "settings": "ReviewSettings internal/flow/review.go:269; PartialReviewSettings review.go:317; MergeWith review.go:396; reviewFields internal/flow/settings.go:171; reviewWire internal/instance/config.go:191; CLI flags internal/cli/cli.go:2484,2632; usage cli.go:97-130",
+      "poller": "Poller struct internal/github/poll.go:21; per-slice flow poll.go:505-680; ready-for-review action reconcile.go:409; holdReadyForReview poll.go:684; Poller built at internal/cli/cli.go:2211",
+      "graphql_writes": "GH.ReplyToThread/ResolveThread internal/github/comments.go:136-170 via g.call (project.go:44)",
+      "event": "EvPRReadyForReview internal/flow/events.go:78",
+      "slice_fields": "Adopted, RunID, Status, ReviewHold, MergeAsk, MergeHold, AutoMergeHold, AutoMergeVeto, TriageAsk, AmendHold in internal/flow/state.go:242-320",
+      "timeline": "no existing timelineItems read; new",
+      "docs": "docs/runners.md:29,855-866,925-933,1440; docs/configuration.md:520-545; SPEC.md:1022",
+      "dependencies": "single repository; none"
+    }
+  },
+  "questions": [],
+  "answers": null,
+  "assumptions": [
+    "promote_drafts string enum off|checks_green modeled on ready_requires; CLI --promote-drafts; path review.promote_drafts",
+    "Any ConvertToDraftEvent on the timeline blocks promotion permanently; unreadable timeline holds promotion with a note",
+    "Promotion is recorded by the existing ready-for-review action/EvPRReadyForReview on the next poll; no new flow event",
+    "Dedup key github:<slice>:<repo>#<n>:promote-draft:<head>:v<version> in an in-process tracker; failures are notes, retried at normal cadence only",
+    "New optional DraftPromoter interface implemented by GH via GraphQL, wired as Poller.Drafts",
+    "docs/runners.md has no literal 'never moves a draft' sentence; builder updates the draft/ready passages and adds a Draft promotion subsection",
+    "No repo-documented PR size limit; builder applies its own size policy and proposes a split instead of pushing if over",
+    "No CODEOWNERS or PR template in repo; PR body follows CONTRIBUTING.md section 5 plus Security Impact",
+    "Stay out of internal/notion; rebase if docs/configuration.md conflicts with cg-8b6f63af"
+  ],
+  "spec_rounds": 1,
+  "spec_tests": [
+    {
+      "round": 1,
+      "traceability": "pass: R1->A1,A2,A9; R2->A7; R3->A3,A4,A6; R4->A5; R5->A3; R6->A8; R7->A10; R8->A11; all name playlist-tech/metronome",
+      "grounding": "pass: all named files/symbols found at main cb1e1e5 (see investigation); draft_promotion.go, DraftPromoter, Drafts, PromoteDrafts, --promote-drafts are created by the change",
+      "review": "pending"
+    }
+  ],
+  "spec_reopened": false,
+  "builders": [],
+  "pull_requests": []
+}
