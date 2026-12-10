@@ -2,10 +2,46 @@
   "request": "cg-46ee418b",
   "status": "running",
   "ask": "Opt-in per-slice release gate (release.slice_gate as its own setting key, SliceSpec release:true) in playlist-tech/metronome; dependents clear on released not merge; land_before_dependents works with Release when gate on; A11 compares only post-proposal events; draft PR with AB#1604044. Supersedes cg-8b5a0161.",
-  "investigation": {},
+  "investigation": {
+    "playlist-tech/metronome": {
+      "default_branch": "main",
+      "base": "cb1e1e5",
+      "ci": "GitHub Actions .github/workflows/ci.yml jobs test(12), windows(26), postgres(36), helm(91), browser(104)",
+      "build": "Go; gofmt -l ., go build ./..., go vet ./..., go test ./internal/flow ./internal/api ./internal/github ./internal/instance ./internal/cli",
+      "codeowners": "none on main (no CODEOWNERS, no PR template)",
+      "agents_md": "AGENTS.md:37 Keep it generic",
+      "facts": [
+        "releaseFields settings.go:198-200 single scalar over *ReleaseSettings",
+        "mergeFields settings.go:185-196 per-key over PartialMergeSettings merge.go:87",
+        "ReleaseSettings release.go:22-24; SetReleaseSettings release.go:47; releaseRequired release.go:59",
+        "EvWorkstreamReleaseSet replay events.go:520-532",
+        "OwnRelease state.go:1149; WorkstreamDefaults.Release settings.go:16; storedSettings.release settings.go:109",
+        "API POST release server.go:529 (full ReleaseSettings), merge route server.go:523 partial",
+        "instance config.go:50,101,511,629",
+        "CLI --release-claim-tiers cli.go:105,2469,2504,2537-2545",
+        "plan_proposed emitted commands.go:832 with Slices specs (records release mark)",
+        "slice creation events.go:905-912; amend.go:466-480",
+        "EvPRMerged WaitsOn clear events.go:~1902-1904",
+        "landsBeforeDependents merge.go:535, WaitsBehind 504, mergeReadinessBlocker 471, withdrawApproval 546",
+        "PRApprovalWithdrawn review_decision.go:52,67,75",
+        "fillReleaseSlot commands.go:2235, callers slice_drop.go:120, fix_forward.go:135,201, release.go:354",
+        "EvItemDone commands.go:2160, slice_drop.go:144",
+        "ReleaseChoices fix_forward.go:17-23",
+        "ClaimRelease release.go:157; ReportRelease release.go:296; ReleaseReport 242",
+        "releaseRunBrief api/server.go:1255; ReleaseBrief api/brief.go:340-345",
+        "mcp.go propose_plan 440, waits_on 480; ui Columns.tsx:126-128; poller heldBehind poll_auto_merge.go:318",
+        "docs: runners.md Release work 2376; configuration.md release 702, land_before_dependents 608; backlog.md Slice fields 62"
+      ]
+    }
+  },
   "questions": [],
   "answers": null,
-  "assumptions": [],
+  "assumptions": [
+    "Carried forward AS1-AS16 from cg-8b5a0161 with AS1/AS2 rewritten for separate release.claim_tiers / release.slice_gate keys over PartialReleaseSettings (see spec.md)",
+    "'Both keys omitted from JSON while off' read as slice_gate in settings/policy/event JSON and the slice release mark when unset; sources map lists release.slice_gate like every key",
+    "--release-claim-tiers and --release-slice-gate may be combined in one workstream set, not with other flags",
+    "No questions asked: the brief and the prior spec answer everything that would change the build"
+  ],
   "spec_rounds": 0,
   "spec_tests": [],
   "spec_reopened": false,
