@@ -483,8 +483,9 @@ func TestReviewPollerDroppedPRConfiguration(t *testing.T) {
 	tracker := &github.DroppedPRTracker{}
 	skipped := &github.SkippedCommands{}
 	cache := &github.ReviewCache{}
-	poller := local.reviewPoller(nil, 3, skipped, time.Minute, tracker, cache)
-	if poller.DroppedPRs != tracker || poller.DroppedPRClosedWindow != time.Minute || poller.Skipped != skipped || poller.ReviewCache != cache {
+	promotions := &github.DraftPromotionTracker{}
+	poller := local.reviewPoller(nil, 3, skipped, time.Minute, tracker, promotions, cache)
+	if poller.DroppedPRs != tracker || poller.DroppedPRClosedWindow != time.Minute || poller.Skipped != skipped || poller.ReviewCache != cache || poller.DraftPromotions != promotions || poller.Drafts != nil {
 		t.Fatal(poller)
 	}
 }
@@ -511,8 +512,11 @@ func TestReviewPollerWiresIntegrationMerger(t *testing.T) {
 		}
 		return ""
 	}}}
-	poller := local.reviewPoller(nil, 3, nil, 0, nil, nil)
+	poller := local.reviewPoller(nil, 3, nil, 0, nil, nil, nil)
 	if _, ok := poller.Merger.(github.GH); !ok || poller.MergeHost != "git.example.com" {
 		t.Fatal("integration merge capability or host missing", poller)
+	}
+	if _, ok := poller.Drafts.(github.GH); !ok {
+		t.Fatal("draft promoter missing", poller)
 	}
 }
