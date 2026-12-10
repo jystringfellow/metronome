@@ -331,12 +331,18 @@ func TestBoardSessionGlobalCapTieBreaksByLowestKeyHash(t *testing.T) {
 					lowest, first = key, false
 				}
 			}
+			before := maps.Clone(s.sessions)
 			req := httptest.NewRequest("POST", "/v1/session/poll", nil)
 			if _, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: "owner"}, Expires: now.Add(time.Hour)}, eng); !ok {
 				t.Fatal("role holder refused")
 			}
 			if _, exists := s.sessions[lowest]; exists {
 				t.Fatal("equal-expiry global cap kept the lowest key hash")
+			}
+			for key := range before {
+				if _, kept := s.sessions[key]; !kept && key != lowest {
+					t.Fatalf("global cap evicted %x besides the lowest key hash %x", key, lowest)
+				}
 			}
 			if len(s.sessions) != sessionLimit {
 				t.Fatalf("session count %d", len(s.sessions))
