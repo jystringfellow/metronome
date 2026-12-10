@@ -29,17 +29,37 @@
   "questions": [],
   "answers": null,
   "assumptions": [
-    "AS1 approved head = slice approved, or a latest APPROVED verdict at head from a required_ai_reviewers login with no CHANGES_REQUESTED latest verdict at head; not tied to the comment's login",
-    "AS2 covered summary = bot-authored conversation comment, not a fix command, CreatedAt <= newest qualifying approval SubmittedAt; no text matching",
-    "AS3 covered summaries are excluded from review entries like the existing APPROVED-body skip, which also stops post-approval triage from them",
+    "AS1 cover time = SubmittedAt of newest APPROVED latest verdict at head (latestVerdicts(snap.Reviews,nil)) from a required_ai_reviewers login, with no CHANGES_REQUESTED latest verdict at head; slice status alone gives no cover time",
+    "AS2 covered = bot conversation comments at/before cover time, plus non-command APPROVED review bodies at head from required_ai_reviewers on any slice status; no text matching",
+    "AS3 one coverage helper used in collectReviewEntries (trigger) and assessFeedback (triage); live_reviews.go unchanged by intent",
     "AS4 switch review.approval_covers_bot_summaries (bool, default false, omitempty), CLI --approval-covers-bot-summaries on|off",
     "AS5 no PR template in repo; Security Impact lines: '- [ ] This change has security impact' / '- [x] This change has no security impact' with explanation",
     "AS6 no CODEOWNERS in repo; PR requests no reviewers itself",
     "AS7 no workstream settings are changed",
     "Late approval recording (poll.go:639) is a symptom, not the cause; left unchanged because changing it alters recorded events with the switch off"
   ],
-  "spec_rounds": 0,
-  "spec_tests": [],
+  "spec_rounds": 1,
+  "spec_tests": [
+    {
+      "round": 1,
+      "traceability": "pass: R1->A6,A7; R2->A1,A2,A7; R3->A3; R4->A4,A5; R5->A8; all checks name playlist-tech/metronome",
+      "grounding": "pass: cited files/symbols found at fc5145a (comments.go 386/578/616/798/806/855-889, review_triage.go 27/98, reconcile.go 503/546, events.go 1622, review_decision.go 22, poll.go 639, review.go 274/290/324, settings.go 166, instance/config.go 197, cli.go 109/2483/2624, docs/configuration.md 41/519, docs/runners.md 789, SPEC.md 105, review_commands_poll_test.go 21/54/82); new test file and setting created by change; replay command passes on main",
+      "review": {
+        "task": "task-e0f715cb",
+        "verdict": "CHANGES_REQUESTED",
+        "blocking": [
+          "A2 passes without fix: assessFeedback drops comments not after ApprovedAt/TriageSince",
+          "APPROVED review bodies with text from user-type AI reviewer still count on in-review slice"
+        ],
+        "minor": [
+          "docs/runners.md sources list",
+          "latestVerdicts filters by sl.Approvers",
+          "live_reviews.go caller unmentioned"
+        ]
+      },
+      "result": "fail; all findings addressed in spec revision"
+    }
+  ],
   "spec_reopened": false,
   "builders": [],
   "pull_requests": []
