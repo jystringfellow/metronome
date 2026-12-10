@@ -2163,12 +2163,22 @@ func (d *decider) recordPRMerged(sliceID, by string, pr MergedPR, merge MergeDet
 		}
 	}
 	if finishesWithoutRelease && !releasePending {
+		finished := true
 		for _, sib := range d.s.itemSlices(it.ID) {
 			if sib.ID != sl.ID && ((sib.Status != SliceMerged && sib.Status != SliceDropped) || sib.ReleasePending) {
-				return nil
+				finished = false
 			}
 		}
-		d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
+		if finished {
+			d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
+			if it.HoldsRelease {
+				d.fillReleaseSlot(it.Workstream)
+			}
+			return nil
+		}
+	}
+	if !releasePending && !d.releaseRequired(it) && d.releaseSlotIdle(it, sl.ID) {
+		d.freeReleaseSlot(it)
 	}
 	return nil
 }

@@ -181,6 +181,28 @@ func (d *decider) holdReleaseSlot(it *Item) {
 	d.emit(EvReleaseSlotHeld, itemRef{ItemID: it.ID})
 }
 
+// releaseSlotIdle reports whether a slot an executing item took under the slice gate is no longer needed once skip is set aside.
+func (d *decider) releaseSlotIdle(it *Item, skip string) bool {
+	if !it.SliceReleaseSlot || !it.HoldsRelease || it.Status != ItemExecuting {
+		return false
+	}
+	required := d.releaseRequired(it)
+	for _, sib := range d.s.itemSlices(it.ID) {
+		if sib.ID == skip {
+			continue
+		}
+		if sib.ReleasePending || (required && sib.Status == SliceMerged) || (sib.Status == SliceApproved && d.mergeNeedsReleaseSlot(sib, it)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *decider) freeReleaseSlot(it *Item) {
+	d.emit(EvReleaseSlotFreed, itemRef{ItemID: it.ID})
+	d.fillReleaseSlot(it.Workstream)
+}
+
 func (d *decider) wantsReleaseSlot(it *Item) bool {
 	if it.Status != ItemExecuting || d.holdsReleaseSlot(it) {
 		return false
@@ -223,11 +245,11 @@ func (d *decider) finishSliceRelease(it *Item, sl *Slice) {
 	}
 	if finished {
 		d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
+		if it.HoldsRelease {
+			d.fillReleaseSlot(it.Workstream)
+		}
 	} else if it.HoldsRelease {
-		d.emit(EvReleaseSlotFreed, itemRef{ItemID: it.ID})
-	}
-	if it.HoldsRelease {
-		d.fillReleaseSlot(it.Workstream)
+		d.freeReleaseSlot(it)
 	}
 }
 

@@ -142,6 +142,11 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 				}
 			} else if !d.releaseRequired(it) && allMerged && len(d.s.pendingSliceReleases(it)) == 0 {
 				d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: dropped})
+				if it.HoldsRelease {
+					d.fillReleaseSlot(it.Workstream)
+				}
+			} else if d.releaseSlotIdle(it, sliceID) {
+				d.freeReleaseSlot(it)
 			}
 		}
 		return nil

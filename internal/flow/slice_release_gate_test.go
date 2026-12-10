@@ -582,6 +582,32 @@ func TestSliceGateSwitchedOffMidFlight(t *testing.T) {
 		}
 		identicalReplay(h, "I1.2")
 	})
+	t.Run("off between approval and merge", func(t *testing.T) {
+		h := gateHarness(t)
+		h.backlog(2)
+		h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", flow.DefaultWorkstream, flow.PartialLimits{Release: intp(1)}))
+		h.setSliceGate(true)
+		h.planGated("I1", 0, gateChain(true, false))
+		h.approveNext("I1.1", 11)
+		if !h.item("I1").HoldsRelease {
+			t.Fatal(h.item("I1"))
+		}
+		h.planGated("I2", 2, []flow.SliceSpec{{Title: "other", Repo: "acme/app", Approvers: []string{"rev"}}})
+		h.approveNext("I2.1", 21)
+		if h.item("I2").Status != flow.ItemAwaitingRelease {
+			t.Fatal(h.item("I2"))
+		}
+		h.setSliceGate(false)
+		h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+		h.wantWaits("I1.2")
+		if it := h.item("I1"); it.HoldsRelease || h.slice("I1.1").ReleasePending {
+			t.Fatal("slot stranded after the gate was switched off before the merge", it)
+		}
+		if it := h.item("I2"); it.Status != flow.ItemReleasing || !it.HoldsRelease || h.releaseUsage() != 1 {
+			t.Fatal("freed slot was not refilled", it, h.usage())
+		}
+		identicalReplay(h, "I1.2")
+	})
 	t.Run("off before the merge", func(t *testing.T) {
 		h := sliceGateHarness(t, 0, false, gateChain(true, false))
 		h.approveNext("I1.1", 11)
@@ -721,4 +747,20 @@ func TestSliceReleaseGateReplay(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSliceGateDroppedApprovedMarkedSliceFreesSlot(t *testing.T) {
+	h := sliceGateHarness(t, 0, true, []flow.SliceSpec{
+		{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}, Release: true},
+		{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}},
+	})
+	h.approveNext("I1.1", 11)
+	if !h.item("I1").HoldsRelease {
+		t.Fatal(h.item("I1"))
+	}
+	h.ok(h.eng.DropSlice(ctx(), "pat", "", "I1.1", "moved elsewhere"))
+	if it := h.item("I1"); it.HoldsRelease || it.Status != flow.ItemExecuting || h.releaseUsage() != 0 {
+		t.Fatal("dropping the approved marked slice stranded its slot", it)
+	}
+	identicalReplay(h, "I1.2")
 }
