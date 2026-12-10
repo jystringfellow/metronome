@@ -112,8 +112,6 @@ func TestServePostgresLegacyHolder(t *testing.T) {
 	})
 }
 
-// A pod started with --standby against a schema written before the skill
-// tables existed waits as a ready standby, then creates them when it takes over.
 func TestServePostgresStandbyBehindSchema(t *testing.T) {
 	dsn := pgtest.URL(t)
 	admin, err := pgx.Connect(t.Context(), dsn)

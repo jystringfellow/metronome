@@ -13,7 +13,6 @@ import (
 	"github.com/jystringfellow/metronome/internal/store/pgtest"
 )
 
-// olderLog writes a short event log through the engine, as an earlier release would have.
 func olderLog(t *testing.T) []flow.Event {
 	t.Helper()
 	db, err := OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "older.db"))
@@ -50,8 +49,6 @@ func insertEvents(t *testing.T, admin *pgx.Conn, events []flow.Event) {
 	}
 }
 
-// holdOlderWriter takes the writer lock and handoff marker the way a running
-// handoff-capable writer does, without touching the schema.
 func holdOlderWriter(t *testing.T, url string) func() {
 	t.Helper()
 	holder := adminConnection(t, url)
@@ -238,7 +235,6 @@ func TestPostgresStandbyBehindMigrationRace(t *testing.T) {
 	for len(loserWaiting) > 0 {
 		<-loserWaiting
 	}
-	// The loser keeps checking the migrated schema and stays a standby.
 	awaitWaiting(t, loserWaiting, loserDone, 2)
 	if err := winner.Close(); err != nil {
 		t.Fatal(err)
@@ -325,7 +321,6 @@ func TestPostgresStandbyRollingUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Rolling back after an additive migration: the earlier binary reads it unchanged.
 	rollback, err := openPostgresStandby(t.Context(), url, true, nil, nil, postgresMigrations)
 	if err != nil {
 		t.Fatalf("an earlier standby refused the additive v4 schema: %v", err)

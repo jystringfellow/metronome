@@ -17,7 +17,7 @@ var standbyAttempts atomic.Uint64
 // standbyChecked is a barrier for package-local protocol tests.
 var standbyChecked = func() {}
 
-func checkStandbyColumns(ctx context.Context, tx pgx.Tx, schema, table string, expected []string, prefix bool) error {
+func checkStandbyColumns(ctx context.Context, tx pgx.Tx, schema, table string, expected []string, allowAppendedColumns bool) error {
 	rows, err := tx.Query(ctx, `SELECT a.attname || ':' || pg_catalog.format_type(a.atttypid,a.atttypmod) || CASE WHEN a.attnotnull THEN '' ELSE ':nullable' END
 		FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
 		JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
@@ -38,7 +38,7 @@ func checkStandbyColumns(ctx context.Context, tx pgx.Tx, schema, table string, e
 	if err := rows.Err(); err != nil {
 		return postgresError("standby catalog check", err)
 	}
-	if prefix && len(columns) > len(expected) {
+	if allowAppendedColumns && len(columns) > len(expected) {
 		columns = columns[:len(expected)]
 	}
 	if !slices.Equal(columns, expected) {
@@ -64,8 +64,6 @@ func postgresLockHolder(ctx context.Context, tx pgx.Tx, key, marker int64) (int3
 	return pid, marked, postgresError("check writer holder", err)
 }
 
-// standbySchema is what a standby found. A behind schema is one this binary's
-// own migrations repair; the standby leaves it untouched until it holds the lock.
 type standbySchema struct {
 	empty        bool
 	seq          int64
@@ -126,9 +124,7 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string, migrations []po
 	} else if *version < postgresBaseVersion {
 		return standbySchema{}, fmt.Errorf("standby: incompatible schema version %d; start a writer without --standby to migrate it to v%d", *version, current)
 	}
-	// Only the layout at the stored version is checked. Columns that later
-	// migrations append (or a newer additive schema carries) may follow it.
-	prefix := *version != postgresBaseVersion
+	allowAppendedColumns := *version != postgresBaseVersion
 	if !eventsExist {
 		return standbySchema{}, errors.New("standby: missing events table")
 	}
@@ -139,14 +135,12 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string, migrations []po
 	if *version > postgresBaseVersion {
 		metadata = append(metadata, "min_reader:integer:nullable")
 	}
-	if err := checkStandbyColumns(ctx, tx, schema, "metronome_schema", metadata, prefix); err != nil {
+	if err := checkStandbyColumns(ctx, tx, schema, "metronome_schema", metadata, allowAppendedColumns); err != nil {
 		return standbySchema{}, err
 	}
-	if err := checkStandbyColumns(ctx, tx, schema, "events", []string{"seq:bigint", "id:text", "type:text", "at:text", "actor:text", "data:bytea", "auth:text"}, prefix); err != nil {
+	if err := checkStandbyColumns(ctx, tx, schema, "events", []string{"seq:bigint", "id:text", "type:text", "at:text", "actor:text", "data:bytea", "auth:text"}, allowAppendedColumns); err != nil {
 		return standbySchema{}, err
 	}
-	// A v3 schema written before the skill tables existed lacks both of them;
-	// a writer creates them at startup, so a standby creates them at takeover.
 	repairSkills := false
 	if *version == postgresBaseVersion {
 		blobs, err := postgresRelationExists(ctx, tx, schema, "skill_blobs")
@@ -181,7 +175,7 @@ func checkStandby(ctx context.Context, tx pgx.Tx, schema string, migrations []po
 		if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{schema, table}.Sanitize()+` IN ACCESS SHARE MODE`); err != nil {
 			return standbySchema{}, postgresError("standby auxiliary lock", err)
 		}
-		if err := checkStandbyColumns(ctx, tx, schema, table, columns, prefix); err != nil {
+		if err := checkStandbyColumns(ctx, tx, schema, table, columns, allowAppendedColumns); err != nil {
 			return standbySchema{}, err
 		}
 	}
@@ -309,8 +303,6 @@ func openPostgresStandby(ctx context.Context, url string, advertise bool, waitin
 		}
 		version = postgresSchemaVersion(migrations)
 	} else if found.behind(postgresSchemaVersion(migrations)) {
-		// The same steps a writer runs at startup, under the exclusive gate, so
-		// a racing standby's next check sees either the old schema or the result.
 		if found.repairSkills {
 			if _, err := tx.Exec(ctx, postgresSkillsSchemaDDL(schema)); err != nil {
 				return nil, postgresError("standby create skills", err)
