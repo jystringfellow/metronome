@@ -27,7 +27,11 @@ No answers were given (new request, no questions asked).
    `release.Validate()` before posting, as in `ef35458` `internal/cli/cli.go` ~2556), the engine's
    `SetReleaseSettings` (so the `POST /v1/workstreams/{name}/release` route and any other caller), and
    instance-file `release` objects / `workstream_defaults.release`, which all validate through it. The gate is
-   thus unreachable from every input path, which is the intent of "unreachable while inert".
+   thus unreachable from every input path, which is the intent of "unreachable while inert". Where validation
+   errors carry a setting path (`WorkstreamDefaults.CanonicalWith` in `internal/flow/settings.go`, and the
+   `workstream_defaults.release` / per-workstream `release` checks in `internal/instance/config.go`, which in
+   `ef35458` report under `release.claim_tiers`), the refusal of `slice_gate: true` is reported under
+   `release.slice_gate` and claim-tier errors stay under `release.claim_tiers`.
 2. The CLI refuses `--release-slice-gate true` before any request is sent (usage error exit 2, as other
    `workstream set` validation failures do), and nothing is posted.
 3. Because `true` cannot be set, the flow test for key independence uses an explicit `false` pin on
@@ -62,7 +66,8 @@ No answers were given (new request, no questions asked).
 8. `--release-claim-tiers` and `--release-slice-gate` may be given together (one POST with both keys), as in
    `ef35458`; combining either with other settings stays a usage error.
 9. The PR body carries the repo's required headings (Decisions, Open questions per AGENTS.md) and the exact
-   `## Security Impact` block from the ask, with `- [x] No security impact` ticked and the prose below the two
+   `## Security Impact` block (heading `## Security Impact`, then the lines `- [ ] No security impact` and
+   `- [ ] The security impact is documented below` in that order), with `- [x] No security impact` ticked and the prose below the two
    lines. No real backlog names, real private repo names, or Slack links; tests use `acme`/`example` names.
 
 ## Repository: playlist-tech/metronome
@@ -187,7 +192,8 @@ All run from the checkout root.
   and no slice has `Release`; plus a gate-off live-state `identicalReplay` of a merged marked slice.
 - A6 (R1–R6; metronome; level 1): `go test ./internal/instance -count=1` → PASS, including instance-file
   `release` with only `claim_tiers`, and (new case) `"release":{"slice_gate":true}` refused with the
-  not-yet-implemented error while `"slice_gate":false` is accepted.
+  not-yet-implemented error under the path `release.slice_gate` (for both `workstream_defaults.release` and a
+  per-workstream `release`) while `"slice_gate":false` is accepted.
 - A7 (R1–R6; metronome; level 1/2): `test -z "$(gofmt -l .)"`, `go build ./...`, `go vet ./...`,
   `go test ./internal/flow ./internal/api ./internal/github ./internal/instance -count=1` → all exit 0;
   `go test ./internal/cli -count=1` → passes except tests that fail identically on `main` `cb1e1e5` in the
@@ -204,8 +210,9 @@ All run from the checkout root.
   `code-generator/cg-3b2c3a31-metronome`, body contains `AB#1604044`, "part A", B1/B2/B3/C roles, and the
   exact Security Impact block (heading `## Security Impact`, two lines in order, one `[x]`, prose after);
   `pull_request_read get` on #493 → still head `ef35458`.
-- A11 (R1–R8; metronome; level 2): CI `ci` workflow on the PR (jobs `test` ubuntu/macos, `windows`,
-  `postgres`, `helm`, `browser`) → all green, or failures shown identical on `main`.
+- A11 (R1–R8; metronome; level 2): GitHub Actions on the PR — `ci.yml` (jobs `test` ubuntu/macos, `windows`,
+  `postgres`, `helm`, `browser`) and `cli-race-macos.yml` if it triggers — → all green, or failures shown
+  identical on `main`.
 
 ## Out of scope
 
