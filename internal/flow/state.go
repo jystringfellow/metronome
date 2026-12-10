@@ -142,6 +142,7 @@ type Item struct {
 	ClaimedBy           string      `json:"claimed_by,omitempty"`
 	HoldsPlan           bool        `json:"holds_plan"`
 	HoldsRelease        bool        `json:"holds_release"`
+	SliceReleaseSlot    bool        `json:"slice_release_slot,omitempty"`
 	Front               bool        `json:"front"`
 	Proposal            []SliceSpec `json:"proposal,omitempty"`
 	Approver            string      `json:"approver,omitempty"`
@@ -197,6 +198,7 @@ type SliceSpec struct {
 	After      []int    `json:"after,omitempty"`
 	SourceRef  string   `json:"source_ref,omitempty"`
 	PRs        []string `json:"prs,omitempty"`
+	Release    bool     `json:"release,omitempty"`
 }
 
 type PR struct {
@@ -295,6 +297,13 @@ type Slice struct {
 	Approvers           []string         `json:"approvers"`
 	After               []string         `json:"after,omitempty"`
 	WaitsOn             []string         `json:"waits_on,omitempty"`
+	Release             bool             `json:"release,omitempty"`
+	ReleasePending      bool             `json:"release_pending,omitempty"`
+	Released            bool             `json:"released,omitempty"`
+	ReleaseRunID        string           `json:"release_run,omitempty"`
+	ReleaseFailure      string           `json:"release_failure,omitempty"`
+	LastRelease         *ReleaseOutcome  `json:"last_release,omitempty"`
+	WaitsFor            []string         `json:"waits_for,omitempty"`
 	Status              SliceStatus      `json:"status"`
 	HoldsExecute        bool             `json:"holds_execute"`
 	HoldsReview         bool             `json:"holds_review"`
@@ -390,6 +399,7 @@ type Run struct {
 	RemoteStatus              []string                   `json:"-"`
 	ReleaseOutcome            *ReleaseOutcome            `json:"-"`
 	ReleaseFailure            string                     `json:"-"`
+	ReleaseSlice              string                     `json:"release_slice,omitempty"`
 	ClosedAt                  time.Time                  `json:"-"`
 
 	TokenHash    string       `json:"-"`
@@ -1146,7 +1156,7 @@ type Workstream struct {
 	defaults            *settingDefaults
 	stored              storedSettings
 	OwnPlanGate         *PlanGate                    `json:"-"`
-	OwnRelease          *ReleaseSettings             `json:"-"`
+	OwnRelease          PartialReleaseSettings       `json:"-"`
 	OwnMerge            PartialMergeSettings         `json:"-"`
 	OwnReview           PartialReviewSettings        `json:"-"`
 	OwnLimits           PartialLimits                `json:"-"`

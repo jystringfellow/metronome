@@ -103,6 +103,7 @@ Workstreams:
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
   workstream set NAME --groups NAME,...      set or clear workstream groups
   workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
+  workstream set NAME --release-slice-gate true|false  hold dependents of release-marked slices until their own release
   workstream set NAME --inherit FIELD,...  clear workstream overrides
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
@@ -2456,7 +2457,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay}
 	var landOlderFirst, landBeforeDependents *string
-	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
+	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, releaseSliceGate, planApproval, inherit, readyRequires *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
 	}
@@ -2467,6 +2468,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		landBeforeDependents = fs.String("land-before-dependents", "", "")
 		inherit = fs.String("inherit", "", "")
 		releaseTiers = fs.String("release-claim-tiers", "", "")
+		releaseSliceGate = fs.String("release-slice-gate", "", "")
 		planApproval = fs.String("plan-approval", "", "")
 		for name := range mergeValues {
 			mergeFlags[name] = fs.String(name, "", "")
@@ -2497,11 +2499,20 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet, groupsSet, releaseSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false, false
+		reposSet, groupsSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false
+		releaseFlags := 0
+		var release flow.PartialReleaseSettings
 		fs.Visit(func(f *flag.Flag) {
 			reposSet = reposSet || f.Name == "repos"
 			groupsSet = groupsSet || f.Name == "groups"
-			releaseSet = releaseSet || f.Name == "release-claim-tiers"
+			switch f.Name {
+			case "release-claim-tiers":
+				releaseFlags++
+				release.ClaimTiers = releaseTiers
+			case "release-slice-gate":
+				releaseFlags++
+				release.SliceGate = new(*releaseSliceGate == "true")
+			}
 			planGateSet = planGateSet || f.Name == "plan-approval"
 			inheritSet = inheritSet || f.Name == "inherit"
 			ownerOnClaimSet = ownerOnClaimSet || f.Name == "owner-on-claim"
@@ -2534,11 +2545,13 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			}
 			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/plan-gate", gate)
 		}
-		if releaseSet {
-			if fs.NFlag() != 1 {
-				return usagef("--release-claim-tiers cannot be combined with other settings")
+		if releaseFlags > 0 {
+			if fs.NFlag() != releaseFlags {
+				return usagef("--release-claim-tiers and --release-slice-gate cannot be combined with other settings")
 			}
-			release := flow.ReleaseSettings{ClaimTiers: *releaseTiers}
+			if release.SliceGate != nil && *releaseSliceGate != "true" && *releaseSliceGate != "false" {
+				return usagef("--release-slice-gate must be true or false")
+			}
 			if err := release.Validate(); err != nil {
 				return usagef("%s", err)
 			}

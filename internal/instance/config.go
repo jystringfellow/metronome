@@ -45,11 +45,11 @@ type Config struct {
 }
 
 type WorkstreamDefaults struct {
-	Review   *ReviewConfig              `json:"review"`
-	Merge    *flow.PartialMergeSettings `json:"merge"`
-	Release  *flow.ReleaseSettings      `json:"release"`
-	PlanGate *flow.PlanGate             `json:"plan_gate"`
-	Limits   flow.PartialLimits         `json:"limits"`
+	Review   *ReviewConfig                `json:"review"`
+	Merge    *flow.PartialMergeSettings   `json:"merge"`
+	Release  *flow.PartialReleaseSettings `json:"release"`
+	PlanGate *flow.PlanGate               `json:"plan_gate"`
+	Limits   flow.PartialLimits           `json:"limits"`
 }
 
 func (defaults *WorkstreamDefaults) UnmarshalJSON(data []byte) error {
@@ -66,7 +66,10 @@ func (defaults *WorkstreamDefaults) Flow() (flow.WorkstreamDefaults, error) {
 	if defaults == nil {
 		return flow.WorkstreamDefaults{}, nil
 	}
-	settings := flow.WorkstreamDefaults{Release: defaults.Release, PlanGate: defaults.PlanGate, Limits: defaults.Limits}
+	settings := flow.WorkstreamDefaults{PlanGate: defaults.PlanGate, Limits: defaults.Limits}
+	if defaults.Release != nil {
+		settings.Release = *defaults.Release
+	}
 	if defaults.Review != nil {
 		settings.Review = defaults.Review.PartialReviewSettings
 	}
@@ -84,7 +87,10 @@ func (defaults *WorkstreamDefaults) canonical() (*WorkstreamDefaults, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := &WorkstreamDefaults{Release: settings.Release, PlanGate: settings.PlanGate, Limits: settings.Limits}
+	result := &WorkstreamDefaults{PlanGate: settings.PlanGate, Limits: settings.Limits}
+	if defaults.Release != nil {
+		result.Release = &settings.Release
+	}
 	if defaults.Review != nil {
 		result.Review = &ReviewConfig{PartialReviewSettings: settings.Review}
 	}
@@ -95,25 +101,25 @@ func (defaults *WorkstreamDefaults) canonical() (*WorkstreamDefaults, error) {
 }
 
 type Workstream struct {
-	Collaborators []string                   `json:"collaborators"`
-	Owners        []string                   `json:"owners"`
-	Members       []string                   `json:"members"`
-	Release       *flow.ReleaseSettings      `json:"release"`
-	Repos         *[]string                  `json:"repos"`
-	Groups        *[]string                  `json:"groups"`
-	Merge         *flow.PartialMergeSettings `json:"merge"`
-	Review        *ReviewConfig              `json:"review"`
-	PlanGate      *flow.PlanGate             `json:"plan_gate"`
-	RunAs         *string                    `json:"run_as"`
-	OwnerOnClaim  *string                    `json:"owner_on_claim"`
-	Name          string                     `json:"name"`
-	Limits        flow.PartialLimits         `json:"limits"`
-	AdoptLabel    *string                    `json:"adopt_label"`
-	Intake        *Command                   `json:"intake"`
-	Manager       *Manager                   `json:"manager"`
-	Notify        *Notify                    `json:"notify,omitempty"`
-	Publish       []Publisher                `json:"publish"`
-	Dispatch      []Dispatcher               `json:"dispatch"`
+	Collaborators []string                     `json:"collaborators"`
+	Owners        []string                     `json:"owners"`
+	Members       []string                     `json:"members"`
+	Release       *flow.PartialReleaseSettings `json:"release"`
+	Repos         *[]string                    `json:"repos"`
+	Groups        *[]string                    `json:"groups"`
+	Merge         *flow.PartialMergeSettings   `json:"merge"`
+	Review        *ReviewConfig                `json:"review"`
+	PlanGate      *flow.PlanGate               `json:"plan_gate"`
+	RunAs         *string                      `json:"run_as"`
+	OwnerOnClaim  *string                      `json:"owner_on_claim"`
+	Name          string                       `json:"name"`
+	Limits        flow.PartialLimits           `json:"limits"`
+	AdoptLabel    *string                      `json:"adopt_label"`
+	Intake        *Command                     `json:"intake"`
+	Manager       *Manager                     `json:"manager"`
+	Notify        *Notify                      `json:"notify,omitempty"`
+	Publish       []Publisher                  `json:"publish"`
+	Dispatch      []Dispatcher                 `json:"dispatch"`
 }
 
 func (ws *Workstream) UnmarshalJSON(data []byte) error {
@@ -495,7 +501,10 @@ func (defaults *WorkstreamDefaults) check(issues *validation.Issues) {
 	}
 	checks := issues.Scope("workstream_defaults", "workstream_defaults")
 	if issues.All {
-		settings := flow.WorkstreamDefaults{Release: defaults.Release, PlanGate: defaults.PlanGate, Limits: defaults.Limits}
+		settings := flow.WorkstreamDefaults{PlanGate: defaults.PlanGate, Limits: defaults.Limits}
+		if defaults.Release != nil {
+			settings.Release = *defaults.Release
+		}
 		if defaults.Merge != nil {
 			settings.Merge = *defaults.Merge
 		}

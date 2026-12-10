@@ -703,7 +703,7 @@ func TestParseWorkstreamDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if *settings.Merge.OnConflict != "ignore" || !*settings.Merge.LandOlderFirst || *settings.Merge.HoldTimeout != "4h0m0s" || settings.Merge.OnBehind != nil || settings.Release.ClaimTiers != "none" ||
+		if *settings.Merge.OnConflict != "ignore" || !*settings.Merge.LandOlderFirst || *settings.Merge.HoldTimeout != "4h0m0s" || settings.Merge.OnBehind != nil || *settings.Release.ClaimTiers != "none" ||
 			*settings.PlanGate != (flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}) || *settings.Limits.Review != 0 {
 			t.Fatalf("unexpected defaults: %+v", settings)
 		}
@@ -1445,7 +1445,7 @@ func TestConfigCombinesOwnersReleaseAndManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := cfg.Workstreams[0]
-	if !reflect.DeepEqual(ws.Owners, []string{"pat"}) || ws.Release == nil || ws.Release.ClaimTiers != "all" ||
+	if !reflect.DeepEqual(ws.Owners, []string{"pat"}) || ws.Release == nil || *ws.Release.ClaimTiers != "all" ||
 		ws.Manager == nil || ws.Manager.Actor != "operator" || ws.Manager.Interval() != time.Hour {
 		t.Fatalf("unexpected workstream config: %+v", ws)
 	}
@@ -1535,7 +1535,7 @@ func TestReleaseSettingsConfig(t *testing.T) {
 			if err == nil {
 				t.Fatal("accepted unknown claim tier setting")
 			}
-		} else if err != nil || cfg.Workstreams[0].Release.ClaimTiers != value {
+		} else if err != nil || *cfg.Workstreams[0].Release.ClaimTiers != value {
 			t.Fatal(cfg, err)
 		}
 	}

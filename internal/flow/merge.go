@@ -494,13 +494,13 @@ func (d *decider) mergeReadinessBlocker(sl *Slice, it *Item, headSHA string) str
 	if len(dependents) > 0 && !d.landsBeforeDependents(it) {
 		return "no longer ready: waiting on a sibling that depends on this slice (" + strings.Join(dependents, ", ") + ")"
 	}
-	if it.Status == ItemAwaitingRelease || (it.Status == ItemReleasing && !it.HoldsRelease) {
+	if it.Status == ItemAwaitingRelease || (it.Status == ItemReleasing && !it.HoldsRelease) || (!it.HoldsRelease && d.mergeNeedsReleaseSlot(sl, it)) {
 		return "no longer ready: waiting for a release slot"
 	}
 	return ""
 }
 
-// WaitsBehind reports whether sib cannot be claimed until target merges, following unmerged waits_on links.
+// WaitsBehind reports whether sib cannot be claimed until target merges, following unmerged or release-pending waits_on links.
 func WaitsBehind(sib *Slice, target string, lookup func(string) *Slice) bool {
 	seen := map[string]bool{}
 	pending := slices.Clone(sib.WaitsOn)
@@ -514,7 +514,7 @@ func WaitsBehind(sib *Slice, target string, lookup func(string) *Slice) bool {
 			continue
 		}
 		seen[id] = true
-		if dep := lookup(id); dep != nil && dep.Status != SliceMerged && dep.Status != SliceDropped {
+		if dep := lookup(id); dep != nil && ((dep.Status != SliceMerged && dep.Status != SliceDropped) || dep.ReleasePending) {
 			pending = append(pending, dep.WaitsOn...)
 		}
 	}
@@ -531,9 +531,9 @@ func (d *decider) heldBehind(sl, sib *Slice, it *Item) bool {
 		d.landsBeforeDependents(it) && d.waitsBehind(sib, sl.ID)
 }
 
-// Release-gated items keep waiting for every slice: an early merge would bypass the Release slot.
+// Release-gated items keep waiting for every slice unless the slice gate makes an early merge take the Release slot first.
 func (d *decider) landsBeforeDependents(it *Item) bool {
-	return d.s.Workstreams[it.Workstream].MergeSettings().LandBeforeDependents && !d.releaseRequired(it)
+	return d.s.Workstreams[it.Workstream].MergeSettings().LandBeforeDependents && (!d.releaseRequired(it) || d.s.sliceGate(it.Workstream))
 }
 
 func (d *decider) closeItemMergeAsks(it *Item, answer string) {
@@ -544,7 +544,8 @@ func (d *decider) closeItemMergeAsks(it *Item, answer string) {
 }
 
 func (d *decider) withdrawApproval(sl *Slice, headSHA string, prior ...string) {
-	releasing := d.s.Items[sl.ItemID].Status == ItemReleasing
+	it := d.s.Items[sl.ItemID]
+	releasing := (it.Status == ItemReleasing || it.SliceReleaseSlot) && !d.s.keepsReleaseSlot(it)
 	d.closeItemMergeAsks(d.s.Items[sl.ItemID], "approval withdrawn")
 	sha := sl.PR.ApprovedSHA
 	if sha == "" {

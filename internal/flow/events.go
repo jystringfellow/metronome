@@ -97,6 +97,10 @@ const (
 	EvPRRouted                  = "pr_routed"
 	EvItemAwaitsRelease         = "item_awaits_release"
 	EvReleaseSlotTaken          = "release_slot_taken"
+	EvReleaseSlotHeld           = "release_slot_held"
+	EvReleaseSlotFreed          = "release_slot_freed"
+	EvSliceReleasePending       = "slice_release_pending"
+	EvSliceReleaseDone          = "slice_release_done"
 	EvPRMerged                  = "pr_merged"
 	EvItemDone                  = "item_done"
 	EvSliceDropped              = "slice_dropped"
@@ -909,6 +913,7 @@ func (s *State) apply(e Event) error {
 				ID:         id, ItemID: it.ID, Seq: i + 1, Title: spec.Title, Repo: spec.Repo,
 				Criteria: spec.Criteria, Approvers: spec.Approvers, Status: SliceQueued,
 				After: after, WaitsOn: slices.Clone(after), AfterItems: slices.Clone(spec.AfterItems),
+				Release: spec.Release,
 			}
 			s.restoreCriteriaGeneration(it, s.Slices[id], e)
 			it.Slices = append(it.Slices, id)
@@ -1116,6 +1121,9 @@ func (s *State) apply(e Event) error {
 			}
 		}
 		if f.Subject.Kind == SubjectSlice {
+			if sl := s.Slices[f.Subject.ID]; sl != nil && sl.ReleaseFailure == f.ID {
+				sl.ReleaseFailure = ""
+			}
 			if sl := s.Slices[f.Subject.ID]; sl != nil && sl.Status == SliceFlagged && len(s.openFlagsFor(f.Subject)) == 0 {
 				sl.Status, sl.StalledAt = SliceStalled, e.At
 				sl.Resume = ResumeAnswered
@@ -1184,6 +1192,16 @@ func (s *State) apply(e Event) error {
 		}
 		r := &Run{ID: p.RunID, ItemID: p.ItemID, RunnerID: p.RunnerID, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, StartedAt: e.At, LeaseUntil: p.LeaseUntil, TokenHash: p.TokenHash, Claimant: e.Actor, ClaimAuth: e.Auth, Dispatcher: p.Dispatcher, SkillPin: p.SkillPin, BundleHash: p.BundleHash}
 		s.Runs[p.RunID] = r
+		if e.Type == EvReleaseClaimed && p.SliceID != "" {
+			sl := s.Slices[p.SliceID]
+			if sl == nil {
+				return errUnknown("slice", p.SliceID)
+			}
+			r.Stage, r.ReleaseSlice = "release", sl.ID
+			r.CriteriaRevision = it.CriteriaRevision
+			sl.ReleaseRunID = r.ID
+			break
+		}
 		if e.Type == EvReleaseClaimed {
 			r.Stage = "release"
 			r.CriteriaRevision = it.CriteriaRevision
@@ -1282,6 +1300,20 @@ func (s *State) apply(e Event) error {
 		r.ClosedAt = e.At
 		if p.Note != "" {
 			r.LastNote = p.Note
+		}
+		if r.Stage == "release" && r.ReleaseSlice != "" {
+			sl := s.Slices[r.ReleaseSlice]
+			switch p.Reason {
+			case CloseReported, CloseReleased, CloseLeaseExpired, CloseFlagged, CloseSuperseded:
+				sl.ReleaseRunID = ""
+			default:
+				return fmt.Errorf("unknown release close reason %q", p.Reason)
+			}
+			if p.Reason != CloseReported {
+				r.ReleaseOutcome = &ReleaseOutcome{ReleaseReport: ReleaseReport{Outcome: "dropped"}, At: e.At}
+				sl.LastRelease = r.ReleaseOutcome
+			}
+			break
 		}
 		if r.Stage == "release" {
 			it := s.Items[r.ItemID]
@@ -1650,9 +1682,13 @@ func (s *State) apply(e Event) error {
 		sl.holdSavedReview = false
 		sl.Version++
 		it := s.Items[sl.ItemID]
+		keeps := s.keepsReleaseSlot(it)
 		if it.Status == ItemReleasing || it.Status == ItemAwaitingRelease {
-			it.Status, it.HoldsRelease = ItemExecuting, false
+			it.Status, it.HoldsRelease = ItemExecuting, keeps
+		} else if it.SliceReleaseSlot && !keeps {
+			it.HoldsRelease = false
 		}
+		it.SliceReleaseSlot = keeps
 		for _, sib := range s.itemSlices(it.ID) {
 			if sib.Status == SliceApproved || sib.Status == SliceMerged {
 				sib.HoldsReview = false
@@ -1871,6 +1907,34 @@ func (s *State) apply(e Event) error {
 			sl.HoldsReview = false
 			sl.holdSavedReview = false
 		}
+	case EvReleaseSlotHeld:
+		it, err := s.itemFor(e.Data)
+		if err != nil {
+			return err
+		}
+		it.HoldsRelease, it.SliceReleaseSlot = true, true
+	case EvReleaseSlotFreed:
+		it, err := s.itemFor(e.Data)
+		if err != nil {
+			return err
+		}
+		it.HoldsRelease, it.SliceReleaseSlot = false, false
+	case EvSliceReleasePending:
+		sl, err := s.sliceFor(e.Data)
+		if err != nil {
+			return err
+		}
+		sl.ReleasePending = true
+	case EvSliceReleaseDone:
+		var p sliceReleaseDone
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		sl := s.Slices[p.SliceID]
+		if sl == nil {
+			return errUnknown("slice", p.SliceID)
+		}
+		s.sliceReleased(sl)
 	case EvPRMerged:
 		var p prMerged
 		if err := json.Unmarshal(e.Data, &p); err != nil {
@@ -1898,10 +1962,8 @@ func (s *State) apply(e Event) error {
 			sl.PR = &pr
 			s.recordRegisteredPRMerge(prKey(pr.Repo, pr.Number), e.At, p.MergedAt)
 		}
-		for _, sibling := range s.itemSlices(sl.ItemID) {
-			if slices.Contains(sibling.WaitsOn, sl.ID) {
-				sibling.WaitsOn = without(sibling.WaitsOn, sl.ID)
-			}
+		if !sl.ReleasePending {
+			s.clearWaitsOn(sl)
 		}
 		if p.FreesReview {
 			sl.HoldsReview = false
@@ -1934,7 +1996,7 @@ func (s *State) apply(e Event) error {
 		if err != nil {
 			return err
 		}
-		it.Status, it.HoldsPlan, it.HoldsRelease = ItemDropped, false, false
+		it.Status, it.HoldsPlan, it.HoldsRelease, it.SliceReleaseSlot = ItemDropped, false, false, false
 		it.ReleaseSignoff, it.ReleaseFailure = "", ""
 		it.ReleaseVerified = false
 		it.PlanResume, it.PlanStalledAt = "", time.Time{}
@@ -1944,7 +2006,7 @@ func (s *State) apply(e Event) error {
 		if err != nil {
 			return err
 		}
-		it.Status, it.HoldsRelease = ItemDone, false
+		it.Status, it.HoldsRelease, it.SliceReleaseSlot = ItemDone, false, false
 		for _, sl := range s.itemSlices(it.ID) {
 			sl.HoldsReview, sl.HoldsExecute = false, false
 			sl.holdSavedReview = false
@@ -1958,7 +2020,7 @@ func (s *State) apply(e Event) error {
 		if err != nil {
 			return err
 		}
-		it.Status, it.HoldsRelease = ItemDone, false
+		it.Status, it.HoldsRelease, it.SliceReleaseSlot = ItemDone, false, false
 		it.ReleaseSignoff, it.ReleaseFailure = "", ""
 		it.ReleaseVerified = false
 	case EvWaitsNotified:

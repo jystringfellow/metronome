@@ -405,6 +405,7 @@ type planSlice struct {
 	Notes      string   `json:"notes,omitempty" jsonschema:"notes for the runner"`
 	After      []int    `json:"after,omitempty" jsonschema:"1-based positions of slices in this plan that merge first"`
 	AfterItems []string `json:"after_items,omitempty" jsonschema:"refs of items that must be done first"`
+	Release    bool     `json:"release,omitempty" jsonschema:"under release.slice_gate, hold dependents until this slice's own release succeeds"`
 }
 
 func (s *mcpSession) register(server *mcp.Server) {
@@ -479,6 +480,7 @@ type sliceWork struct {
 	Status       flow.SliceStatus `json:"status"`
 	WaitsOn      []string         `json:"waits_on"`
 	WaitsOnItems []string         `json:"waits_on_items"`
+	WaitsFor     []string         `json:"waits_for,omitempty"`
 	HoldAsks     []holdAskWork    `json:"hold_asks,omitempty"`
 	Rework       bool             `json:"rework"`
 	RunID        string           `json:"run_id,omitempty"`
@@ -620,7 +622,7 @@ func (s *mcpSession) listWork(ctx context.Context, _ *mcp.CallToolRequest, in li
 			continue
 		}
 		work := sliceWork{ID: sl.ID, ItemID: sl.ItemID, Title: sl.Title, Repo: sl.Repo, Status: sl.Status,
-			WaitsOn: append([]string{}, sl.WaitsOn...), WaitsOnItems: append([]string{}, sl.WaitsOnItems...), Rework: sl.Rework, RunID: sl.RunID, FeedbackRule: sl.FeedbackRule}
+			WaitsOn: append([]string{}, sl.WaitsOn...), WaitsOnItems: append([]string{}, sl.WaitsOnItems...), WaitsFor: sl.WaitsFor, Rework: sl.Rework, RunID: sl.RunID, FeedbackRule: sl.FeedbackRule}
 		for _, ask := range sl.HoldAsks {
 			work.HoldAsks = append(work.HoldAsks, holdAskWork{ID: ask.ID, Ask: ask.Ask, Owner: ask.Owner, Question: ask.Question})
 		}
@@ -788,7 +790,7 @@ func (s *mcpSession) proposePlan(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 	specs := make([]flow.SliceSpec, 0, len(in.Slices))
 	for _, sl := range in.Slices {
-		specs = append(specs, flow.SliceSpec{Replaces: sl.Replaces, Title: sl.Title, Repo: sl.Repo, Criteria: sl.Criteria, Approvers: sl.Approvers, Notes: sl.Notes, After: sl.After, AfterItems: sl.AfterItems})
+		specs = append(specs, flow.SliceSpec{Replaces: sl.Replaces, Title: sl.Title, Repo: sl.Repo, Criteria: sl.Criteria, Approvers: sl.Approvers, Notes: sl.Notes, After: sl.After, AfterItems: sl.AfterItems, Release: sl.Release})
 	}
 	var decisions []flow.PlanDecision
 	for _, decision := range in.Decisions {

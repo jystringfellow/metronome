@@ -22,6 +22,8 @@ const (
 
 var ReleaseChoices = []string{ReleaseChoiceRunAgain, ReleaseChoiceFixForward, ReleaseChoiceReleaseDone, ReleaseChoiceDrop}
 
+var SliceReleaseChoices = []string{ReleaseChoiceRunAgain, ReleaseChoiceReleaseDone, ReleaseChoiceDrop}
+
 const fixForwardTextLimit = 2000
 
 func releaseFailureQuestion(it *Item, reason string) string {
@@ -60,6 +62,16 @@ func (e *Engine) ResolveReleaseFailure(ctx context.Context, actor, requestID, fl
 	}
 	e.mu.Lock()
 	f := e.state.Flags[flagID]
+	if f != nil && f.Subject.Kind == SubjectSlice {
+		if sl := e.state.Slices[f.Subject.ID]; sl != nil && sl.ReleaseFailure == f.ID {
+			itemID, sliceID := sl.ItemID, sl.ID
+			e.mu.Unlock()
+			if choice == ReleaseChoiceFixForward {
+				return Result{}, fail(CodeConflict, "fix-forward does not apply to the failed release of slice %s: its item is still executing, so choose %s", sliceID, strings.Join(SliceReleaseChoices, ", "))
+			}
+			return e.sliceReleaseFailureChoice(ctx, actor, requestID, itemID, sliceID, flagID, choice, text)
+		}
+	}
 	if f == nil || f.Subject.Kind != SubjectItem {
 		e.mu.Unlock()
 		return Result{}, fail(CodeConflict, "flag %s is not a failed-release ask", flagID)
@@ -105,6 +117,76 @@ func (e *Engine) releaseFailureChoice(ctx context.Context, actor, requestID, ite
 			return err
 		}
 		return d.applyReleaseChoice(it, f, choice, text, "", nil)
+	})
+}
+
+func (e *Engine) sliceReleaseFailureChoice(ctx context.Context, actor, requestID, itemID, sliceID, flagID, choice, text string) (Result, error) {
+	ctx = e.requirePermission(ctx, "release-choice", Subject{Kind: SubjectItem, ID: itemID}, "")
+	eventTypes := map[string]string{ReleaseChoiceReleaseDone: EvSliceReleaseDone, ReleaseChoiceDrop: EvItemDropped}
+	check := commandCheck{
+		precheck: func(s *State, actor string) error {
+			if canChooseReleaseFailure(s, e.cfg, s.Items[itemID], actor) {
+				return nil
+			}
+			return fail(CodeForbidden, "failed-release choices require an item owner with an active workstream role, a distinct recorded approver or an instance operator")
+		},
+		matchRetry: func(events []Event, actor string) bool {
+			for _, event := range events {
+				if event.Actor == actor && event.Type == eventTypes[choice] && strings.Contains(string(event.Data), `"`+itemID+`"`) {
+					return true
+				}
+			}
+			return false
+		},
+	}
+	return e.executeChecked(ctx, actor, requestID, check, func(d *decider) error {
+		it, sl := d.s.Items[itemID], d.s.Slices[sliceID]
+		f := d.s.Flags[sl.ReleaseFailure]
+		if f == nil || f.Closed || f.ID != flagID || !sl.ReleasePending {
+			return fail(CodeConflict, "slice %s has no failed release waiting for a decision", sliceID)
+		}
+		if err := checkReleaseChoiceText(choice, text); err != nil {
+			return err
+		}
+		if choice == ReleaseChoiceDrop {
+			for _, sib := range d.s.itemSlices(it.ID) {
+				if autoMergeInFlight(sib) {
+					return fail(CodeConflict, "slice %s has auto-merge attempt %s in flight; wait for its result or recovery before dropping the item", sib.ID, sib.AutoMergeHold.AttemptID)
+				}
+			}
+		}
+		d.markClosed(f.ID)
+		d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: releaseChoiceAnswer(choice, text), Resolution: flagAnswered})
+		if choice == ReleaseChoiceReleaseDone {
+			d.emit(EvSliceReleaseDone, sliceReleaseDone{ItemID: it.ID, SliceID: sl.ID, By: d.actor, FlagID: f.ID})
+			d.finishSliceRelease(it, sl)
+			return nil
+		}
+		var dropping []string
+		for _, sib := range d.s.itemSlices(it.ID) {
+			if sib.Status == SliceDropped {
+				dropping = append(dropping, sib.ID)
+			}
+			if sib.Status == SliceMerged || sib.Status == SliceDropped {
+				continue
+			}
+			d.cancelAutoMergeHold(sib, "item dropped")
+			if sib.RunID != "" {
+				if run := d.s.Runs[sib.RunID]; run != nil && !run.Closed {
+					d.emit(EvRunClosed, runClosed{RunID: sib.RunID, Reason: CloseSliceDropped})
+				}
+			}
+			d.closeTriageAsk(sib, "item dropped")
+			d.closeOpenFlags(Subject{Kind: SubjectSlice, ID: sib.ID}, "", "item dropped")
+			d.emit(EvSliceDropped, sliceDropped{SliceID: sib.ID, Reason: "item dropped after a failed slice release", RetainedPR: sib.PR})
+			dropping = append(dropping, sib.ID)
+		}
+		d.closeOpenFlags(Subject{Kind: SubjectItem, ID: it.ID}, "", "item dropped")
+		d.emit(EvItemDropped, itemDone{ItemID: it.ID, DroppedSlices: dropping})
+		if it.HoldsRelease {
+			d.fillReleaseSlot(it.Workstream)
+		}
+		return nil
 	})
 }
 
@@ -217,7 +299,7 @@ func (s *State) applyReleaseFixForward(e Event) error {
 		s.restoreCriteriaGeneration(it, sl, e)
 		s.Slices[sl.ID] = sl
 	}
-	it.Status, it.HoldsRelease = ItemExecuting, false
+	it.Status, it.HoldsRelease, it.SliceReleaseSlot = ItemExecuting, false, false
 	it.ReleaseSignoff, it.ReleaseFailure, it.ReleaseVerified = "", "", false
 	it.FixForwards++
 	return nil

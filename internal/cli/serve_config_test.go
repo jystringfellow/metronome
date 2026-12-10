@@ -306,7 +306,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 		}
 		var inherited []string
 		for field := range want.Sources {
-			if slices.Contains([]string{"merge.auto_tiers", "merge.approvers", "merge.auto_merge_delay", "merge.land_before_dependents"}, field) {
+			if slices.Contains([]string{"merge.auto_tiers", "merge.approvers", "merge.auto_merge_delay", "merge.land_before_dependents", "release.slice_gate"}, field) {
 				want.Sources[field] = flow.SettingSourceBuiltIn
 				continue
 			}

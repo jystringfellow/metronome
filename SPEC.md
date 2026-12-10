@@ -986,11 +986,24 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   undropped slice whose unmerged `waits_on` links reach this slice) does not count against this slice's
   merge readiness, auto-merge structural eligibility, live approval verification or the poller's live
   sibling checks. Any other unapproved sibling still blocks. Items whose release is required keep
-  waiting for every slice so an early merge cannot skip the Release slot. When the only remaining
-  blockers are such siblings and the setting is off, or the item needs a release, readiness reports
+  waiting for every slice so an early merge cannot skip the Release slot, unless `release.slice_gate` is
+  on: then an early merge is ready only while the item holds its Release slot (readiness otherwise
+  reports `no longer ready: waiting for a release slot`), the item keeps that slot through its item-level
+  Release, and that Release still covers every merged PR, so no merged change escapes the Release limit
+  or sign-off. When the only remaining
+  blockers are such siblings and the setting is off, or the item needs a release without the slice gate, readiness reports
   `no longer ready: waiting on a sibling that depends on this slice (IDS)` and the board names them on
   the approved slice. The key is omitted from settings and policy JSON while `false`, so logs written
   with it off replay and serialize as before.
+  `release.slice_gate` defaults to `false` and is a setting key of its own, separate from
+  `release.claim_tiers`. On, a slice planned with `release: true` that merges is recorded as release
+  pending (the setting is read once, at that merge): its dependents keep it in `waits_on`, the item holds
+  its Release slot (counted once against `limits.release`), and a release claim produces a slice release
+  run whose brief lists only that slice's PR. A `released` report clears the dependents' waits; a
+  `failed` report raises the owner's decide ask on the slice with `run-again`, `release-done` and `drop`
+  (`fix-forward` does not apply at slice scope). The item neither finishes nor claims its item-level
+  Release while a slice release is outstanding. Off, the mark is recorded but inert, and the key and the
+  mark are omitted from JSON so earlier logs replay unchanged.
   `merge.hold_timeout` defaults to four hours and accepts positive whole-second Go durations up to
   seven days, stored in canonical form. Both fields independently resolve from workstream override to
   `workstream_defaults.merge` to built-in; explicit `false` overrides, and `--inherit` clears a pin.

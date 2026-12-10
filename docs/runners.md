@@ -30,7 +30,7 @@ returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, o
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
   `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
   `merge.land_before_dependents`
-- `release.claim_tiers` and `plan_gate.approval` (including the human approval tier)
+- `release.claim_tiers`, `release.slice_gate` and `plan_gate.approval` (including the human approval tier)
 - `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
 
 ## The loop
@@ -543,7 +543,8 @@ Workstreams choose these readiness policies with `workstream set`:
 - `--land-before-dependents on|off` (default `off`): an approved, green slice gets its merge ask, or its
   auto-merge hold on an opted-in tier, while the only unapproved siblings are ones whose `after` chain leads
   back to it. Each slice of an `after` chain then merges in dependency order. Siblings with no such
-  dependency still block, and items that need a Release slot still wait for every slice. With the setting
+  dependency still block, and items that need a Release slot still wait for every slice unless
+  `release.slice_gate` is on (see [slice releases](#slice-releases)). With the setting
   off, the board names the waiting siblings on the approved slice; merging it on GitHub frees them.
   Like the other merge flags it cannot be combined with non-merge settings, and
   `--inherit merge.land_before_dependents` clears the pin.
@@ -2472,6 +2473,47 @@ fallback describes the lack of an active claim or sign-off, not the dispatcher c
 unrelated or release-failure ask does not replace the line; failure details remain in `last_release`.
 The board's Release card shows this line, and the drawer lists `release-done` as the next step while
 a release run is open, even if an unrelated ask is also open.
+
+### Slice releases
+
+`metronome workstream set NAME --release-slice-gate true` (API: `{"slice_gate":true}` on
+`POST /v1/workstreams/{name}/release`) turns on the slice gate. It is off by default, and
+`--inherit release.slice_gate` clears the pin without touching `release.claim_tiers`. With the gate on, a
+slice planned with `"release": true` (see [slice fields](backlog.md#slice-fields)) waits for its own release
+after it merges: slices that list it in `after` keep it in `waits_on` until that release succeeds, so they
+start only once, for example, a package is published or a service is deployed and healthy. Unmarked slices
+release their dependents at merge as before. The gate is read when each marked slice merges and recorded
+with the merge, so turning it off afterwards does not strand that slice: its release can still be claimed,
+reported, finished by hand or dropped with its item. Slices that merge after the switch follow the new
+setting.
+
+A release claim (`metronome next --stage release`, automatic or with `--item`) takes a merged marked
+slice's release before its item's. The brief has the item release brief's `claim`, `item`, `prs` and
+`history` sections plus a `slice` section with the slice's `id`, `title`, `repo`, `criteria` and the
+`dependents` waiting on it; `claim.slice_id` names the slice and `prs` holds only that slice's PR, so a
+release runner reads it like an item release brief. `history` lists the slice's own earlier release
+attempts (`GET /v1/items/{id}/release-history?slice=I1.1`); they are not mixed into the item's release
+history. The run reports with the same `release report` outcomes. A `released` slice report raises no sign-off
+ask and clears its dependents' waits. While a slice release is unclaimed, open or failed, the item can
+neither finish nor claim its item-level Release, and `release-done ITEM` is refused naming the slice. An
+item that needs no item-level Release finishes when its last outstanding slice release succeeds; an item
+that does finishes through the usual item-level Release over every merged PR, with its sign-off.
+
+Limit accounting: an item counts at most once against `limits.release`. Under the gate it must hold its
+Release slot before a marked slice merges, and, for an item that needs Release, before any slice lands ahead
+of unapproved siblings through `merge.land_before_dependents`. Until a slot is free that slice's merge
+readiness reports `waiting for a release slot`; the slot is taken when the slice is approved, or later by a
+tick or a freed slot. Slice releases run under that one slot and take no other. An item that needs Release
+keeps the slot through to its item-level Release, even if a sibling's approval is later withdrawn. An item
+that does not frees it once none of its merged marked slices is still awaiting release.
+
+A failed slice release raises a decide ask on the slice for the item owner. Its dependents keep waiting
+while it is open. The choices are `run-again` (also a plain answer: the slice release becomes claimable
+again), `release-done` (the owner records the slice released by hand and its dependents' waits clear) and
+`drop` (drops the item, as for an item release). `fix-forward` does not apply at slice scope, because the
+item is still executing, and is refused with a 409. The same people may choose as for an item release
+failure, and run tokens are refused. `/v1/board` and MCP `list_work` show `waits_for: ["release of I1.1"]` on
+a dependent whose predecessor merged but is not yet released.
 
 ### Fixing forward from a failed release
 

@@ -540,6 +540,7 @@ type decider struct {
 	criteriaRevision    *int64
 	slackDecision       *SlackDecisionAudit
 	holdRelease         bool
+	heldReleaseSlots    map[string]bool
 	s                   *State
 	cfg                 Config
 	now                 time.Time
