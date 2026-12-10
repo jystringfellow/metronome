@@ -515,8 +515,10 @@ The React + MUI board at `/` ships inside the Go binary. Item links use `/items/
 board and item links redirect to the new URLs. With [board sign-in](docs/authentication.md#board-sign-in), people
 can create workstreams when permitted, manage collaborators as owners/operators, approve and send back plans,
 assign and unassign items, and answer asks as themselves. `whoami` and device completion expose
-`operator` and `can_create_workstream`; server role refusals keep open-mode sessions signed in. Mine shows items the
-signed-in actor owns or is assigned to. Without a board session, the board stays read-only and Mine uses local Me.
+`operator` and `can_create_workstream`; server role refusals keep open-mode sessions signed in. Mine includes
+workstreams the signed-in actor owns and workstreams containing items they own or are assigned to. Personal
+item cards and counts follow item ownership and assignment. Without a board session, the board stays
+read-only and Mine uses local Me.
 Go builds and tests do not need Node. To change the React board, use the Node version pinned in
 `ui/.nvmrc`, run `(cd ui && npm ci && npm run build)`, and include the generated `internal/api/board/`
 files with the source changes. Run `ui/check-bundle.sh` on a clean checkout to check that rebuilding

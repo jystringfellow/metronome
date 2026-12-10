@@ -673,14 +673,37 @@ func TestBoardPageSessionMine(t *testing.T) {
 			t.Fatalf("expected a shelved claimant-only fixture, got %+v", claimant)
 		}
 	})
+	ok(fixture.eng.CreateWorkstream(ctx, "pat", "", "catalog", flow.PartialLimits{}))
+	ok(fixture.eng.CreateWorkstream(ctx, "pat", "", "billing", flow.PartialLimits{}))
+	ok(fixture.eng.CreateWorkstream(ctx, "lee", "", "search", flow.PartialLimits{}))
+	ok(fixture.eng.CreateWorkstream(ctx, "lee", "", "reports", flow.PartialLimits{}))
+	ok(fixture.eng.IntakeBacklog(ctx, "operator", "", "billing", []flow.BacklogItem{
+		{Ref: "BILL-1", Title: "Update invoice fields", Owner: "lee"},
+	}))
+	ok(fixture.eng.IntakeBacklog(ctx, "operator", "", "search", []flow.BacklogItem{
+		{Ref: "SEARCH-1", Title: "Revise the search form", Owner: "pat"},
+	}))
+	ok(fixture.eng.IntakeBacklog(ctx, "operator", "", "reports", []flow.BacklogItem{
+		{Ref: "REPORT-1", Title: "Improve report exports", Owner: "lee"},
+	}))
 	page.open("/?filter=mine")
 	fixture.signIn()
-	checkMine := func(selector string) {
-		page.waitFor(`Array.from(document.querySelectorAll(` + strconv.Quote(selector) + `), node => node.dataset.card).sort().join(',') === 'I1,I2'`)
+	page.waitFor(`
+		Array.from(document.querySelectorAll('.overview-card'), node => node.dataset.workstream).sort().join(',') === 'billing,catalog,default,search' &&
+		Array.from(document.querySelectorAll('#workstreams .finder-link'), node => node.textContent).sort().join(',') === 'billing,catalog,default,search'
+	`)
+	for _, workstream := range []string{"billing", "catalog"} {
+		overview := strconv.Quote(`.overview-card[data-workstream="` + workstream + `"]`)
+		rail := strconv.Quote(`[data-key="ws:` + workstream + `"]`)
+		page.check(`document.querySelector(` + overview + `)?.textContent.includes(' · 0 mine') &&
+			document.querySelector(` + rail + `)?.nextElementSibling?.textContent === '0 mine'`)
 	}
-	checkMine(`.my-work [data-card]`)
+	checkMine := func(selector, want string) {
+		page.waitFor(`Array.from(document.querySelectorAll(` + strconv.Quote(selector) + `), node => node.dataset.card).sort().join(',') === ` + strconv.Quote(want))
+	}
+	checkMine(`.my-work [data-card]`, "I1,I2,I9")
 	boardSetView(page, "/?filter=mine&workstream=default")
-	checkMine(`#lanes [data-card][data-kind="item"]`)
+	checkMine(`#lanes [data-card][data-kind="item"]`, "I1,I2")
 }
 
 func TestBoardPageSessionApproveDecisions(t *testing.T) {

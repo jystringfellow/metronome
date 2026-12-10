@@ -332,8 +332,12 @@ export function App() {
   }
   const normalized = query.trim().toLowerCase();
   const matchesItem = (entry: Item) => `${entry.ref} ${entry.title}`.toLowerCase().includes(normalized);
-  const visibleStream = (stream?: StreamCount) => stream && (route.filter === 'all' ||
-    (route.filter === 'favorites' ? preferences.favorites.has(stream.ws.name) : stream.mineCount > 0));
+  const visibleStream = (stream?: StreamCount) => {
+    if (!stream) return false;
+    if (route.filter === 'favorites') return preferences.favorites.has(stream.ws.name);
+    return route.filter === 'all' || stream.mineCount > 0 ||
+      (actor !== undefined && stream.ws.owners?.includes(actor));
+  };
   const streams = [...counts.values()].filter(stream => visibleStream(stream) &&
     (stream.ws.name.toLowerCase().includes(normalized) || (stream.ws.groups ?? []).some(group => group.includes(normalized))));
   const hasGroups = !!board?.workstreams.some(ws => (ws.groups?.length ?? 0) > 0);

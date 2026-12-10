@@ -1990,8 +1990,9 @@ With `cli_token: id_token` a board session ends when its ID token expires, so a 
 a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
 sign in again silently while the issuer session lasts, so leave `board_auto_sign_in` off on shared
 devices.
-The board acts as the session actor. Me is read-only and Mine matches only the exact item owner or assigned
-runner; bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
+The board acts as the session actor. Me is read-only. Mine includes workstreams owned by the signed-in actor
+and workstreams with a matching personal item. Item cards and personal counts match the exact item owner
+or assigned runner. Bearer and anonymous modes keep the local Me filter and have no board writes. The item dialog
 confirms the displayed proposal revision and predicted tier; tier overrides stay in the CLI. Session expiry
 and revocation pause polling until the person signs in again, without requiring a page reload.
 
