@@ -85,6 +85,10 @@ Answers: none given (no question round was needed).
   same read-only token, no writes, no new secret, linked text redacted and capped like Details. No Slack
   links; no company, team, private repo or internal names (Keep it generic). Draft on creation; never set back
   to draft afterwards and never marked ready by the builder. Code owners review; the requester merges.
+- AS13 Cap counting (from round-2 review minors): pages skipped under AS6 count toward the 5-page limit (each
+  attempt costs requests); the `limit is 5 pages` note counts links beyond the first 5, and the `details reached
+  4000 runes` note counts those among the first 5 left unread by the length stop, so both notes can appear for one
+  item; a link from a row to itself is ignored silently, as `readAfter` does (`backlog.go:462`).
 - AS12 The state ask is stored sanitised (no requester contact or private names) because this repo is public.
 
 ## Repository: playlist-tech/metronome

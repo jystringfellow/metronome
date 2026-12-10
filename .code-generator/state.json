@@ -43,7 +43,7 @@
       "fixes": "AS4 redact-before-cap via ItemsOptions.Redact; exact notes for page/length caps and skips; A3 split into pages/body/length; A4 token-straddles-cut case; docs state ~10k request worst case",
       "traceability": "pass: R1-R8 covered by A1-A10, all name playlist-tech/metronome",
       "grounding": "pass: added names redactSecrets internal/cli/redact_env.go:100, redact closure notion_items.go:136, Items call :132, backlog.go:386 comment all found at main",
-      "review": "pending"
+      "review": "APPROVE (task-9c11d77c); 3 minor findings resolved as AS13"
     }
   ],
   "spec_reopened": false,
