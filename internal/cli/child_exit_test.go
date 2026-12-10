@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// DescribeChildExit decodes the wrapper's 128+N convention (commandExit) into the signal.
 func DescribeChildExit(code int) string {
 	if code <= 128 || code >= 128+65 {
 		return fmt.Sprintf("exit %d", code)
@@ -15,7 +14,6 @@ func DescribeChildExit(code int) string {
 	sig := syscall.Signal(code - 128)
 	text := fmt.Sprintf("exit %d: child killed by signal %d (%v)", code, int(sig), sig)
 	if sig == syscall.SIGSEGV {
-		// Children of a Go parent on darwin segfault at start with no output.
 		text += "; see https://github.com/golang/go/issues/78627"
 	}
 	return text
