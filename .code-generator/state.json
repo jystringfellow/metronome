@@ -13,7 +13,7 @@
       "codeowners": "none found in repo (no CODEOWNERS file)",
       "agents_md": "Keep it generic (no real org/repo names); Decisions and Open questions headings in PR body; no code comments by default",
       "touch_points": [
-        "internal/flow/release.go:22 type ReleaseSettings; :47 Engine.SetReleaseSettings(…, ReleaseSettings)",
+        "internal/flow/release.go:22 type ReleaseSettings; :47 Engine.SetReleaseSettings(\u2026, ReleaseSettings)",
         "internal/flow/settings.go:198 releaseFields (single scalar key release.claim_tiers over *ReleaseSettings); :300 WorkstreamSettingFields",
         "internal/flow/state.go:189 type SliceSpec; Workstream.OwnRelease *ReleaseSettings",
         "internal/flow/events.go ~909 plan approval creates slices from SliceSpec",
@@ -44,8 +44,15 @@
     "--release-claim-tiers and --release-slice-gate may be combined in one POST, as in ef35458.",
     "PR body has Decisions and Open questions headings and the exact Security Impact block with 'No security impact' ticked."
   ],
-  "spec_rounds": 0,
-  "spec_tests": [],
+  "spec_rounds": 1,
+  "spec_tests": [
+    {
+      "round": 1,
+      "traceability": "pass: R1-R9 each covered (R1:A1,A6,A7 R2:A2 R3:A2,A3,A6 R4:A1 R5:A4 R6:A5 R7:A8 R8:A8,A9 R9:A10); every A names a requirement and playlist-tech/metronome",
+      "grounding": "pass after fix: all touched files/symbols found on main (file:line in investigation); identicalReplay is in internal/flow/auto_merge_hold_test.go; sliceGateHarness/gateChain/runChainedPair/normalisedAfterProposal/recordPosts are created by the change (from ef35458); go 1.26 supports new(expr)",
+      "review": "pending"
+    }
+  ],
   "spec_reopened": false,
   "builders": [],
   "pull_requests": []

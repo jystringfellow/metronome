@@ -53,8 +53,12 @@ No answers were given (new request, no questions asked).
    assertions on `ReleasePending`/`Released` are removed; the assertion that no slice has `Release` set stays.
 7. The `ef35458` subtest "gate on and off rebuild the live state" needs the gate on and slice release claims
    (B1/B2); part A keeps only a gate-off variant: a marked chained pair, gate unset, merged first slice,
-   `identicalReplay` (helper from `ef35458` `slice_release_gate_test.go` / `slice_release_gate_export_test.go`,
-   reused only as far as part A needs it).
+   `identicalReplay` (existing helper on `main`, `internal/flow/auto_merge_hold_test.go`). The test helpers
+   `sliceGateHarness`, `gateChain`, `runChainedPair` and `normalisedAfterProposal` (flow) and `recordPosts`
+   (cli) do not exist on `main`; the change creates them by copying them from `ef35458`'s new test files,
+   trimmed to the gate-off cases part A needs (no `setSliceGate(true)`, no `claimGateRelease`).
+   `amendHarness`, `amendPatch`, `claimAmend` (`internal/flow/amend_test.go`) and `roundTripFunc`
+   (`internal/cli/run_test.go`) exist on `main`.
 8. `--release-claim-tiers` and `--release-slice-gate` may be given together (one POST with both keys), as in
    `ef35458`; combining either with other settings stays a usage error.
 9. The PR body carries the repo's required headings (Decisions, Open questions per AGENTS.md) and the exact
