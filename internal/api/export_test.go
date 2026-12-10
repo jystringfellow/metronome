@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -51,9 +50,8 @@ func FillBoardSessions(s *Service, unrelated string, identity oidc.Identity, exp
 		s.sessions = make(map[[32]byte]boardSession)
 	}
 	s.sessions[boardID(unrelated)] = boardSession{Identity: identity, Expires: expiry}
-	for filler := 0; len(s.sessions) < sessionLimit; filler++ {
-		filled := oidc.Identity{Actor: fmt.Sprintf("filler-%d", filler), Issuer: identity.Issuer, Subject: fmt.Sprintf("filler-%d-sub", filler)}
-		s.sessions[boardID(newBoardID())] = boardSession{Identity: filled, Expires: expiry.Add(time.Minute)}
+	for len(s.sessions) < sessionLimit {
+		s.sessions[boardID(newBoardID())] = boardSession{Identity: identity, Expires: expiry.Add(time.Minute)}
 	}
 }
 
