@@ -266,8 +266,14 @@ const (
 	ReadyRequiresNoOpenThreads    = "no_open_threads"
 )
 
+const (
+	PromoteDraftsOff         = "off"
+	PromoteDraftsChecksGreen = "checks_green"
+)
+
 type ReviewSettings struct {
 	ReadyRequires       string   `json:"ready_requires,omitempty"`
+	PromoteDrafts       string   `json:"promote_drafts"`
 	ChangesRequested    bool     `json:"changes_requested"`
 	Command             string   `json:"command"`
 	QuietSeconds        int      `json:"quiet_seconds"`
@@ -282,7 +288,7 @@ type ReviewSettings struct {
 }
 
 func DefaultReviewSettings() ReviewSettings {
-	return ReviewSettings{ReadyRequires: ReadyRequiresChecks, ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, HoldAskAfterSeconds: 1800, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
+	return ReviewSettings{ReadyRequires: ReadyRequiresChecks, PromoteDrafts: PromoteDraftsOff, ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, HoldAskAfterSeconds: 1800, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
 }
 
 func NormalizeBotLogin(login string) string {
@@ -317,6 +323,7 @@ func (footer *ReplyFooter) UnmarshalJSON(data []byte) error {
 
 type PartialReviewSettings struct {
 	ReadyRequires       *string      `json:"ready_requires,omitempty"`
+	PromoteDrafts       *string      `json:"promote_drafts,omitempty"`
 	ChangesRequested    *bool        `json:"changes_requested,omitempty"`
 	Command             *string      `json:"command,omitempty"`
 	QuietSeconds        *int         `json:"quiet_seconds,omitempty"`
@@ -399,6 +406,16 @@ func (p PartialReviewSettings) MergeWith(settings ReviewSettings, issues *valida
 			settings.ReadyRequires = *p.ReadyRequires
 		default:
 			if issues.Add(validation.Path(path, "ready_requires"), fail(CodeInvalid, "review ready_requires must be checks, complete_activity or no_open_threads")) {
+				return settings
+			}
+		}
+	}
+	if p.PromoteDrafts != nil {
+		switch *p.PromoteDrafts {
+		case PromoteDraftsOff, PromoteDraftsChecksGreen:
+			settings.PromoteDrafts = *p.PromoteDrafts
+		default:
+			if issues.Add(validation.Path(path, "promote_drafts"), fail(CodeInvalid, "review promote_drafts must be off or checks_green")) {
 				return settings
 			}
 		}

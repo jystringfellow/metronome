@@ -48,6 +48,10 @@ func (a *app) notionClient(database, env string) (notion.Client, error) {
 }
 
 func notionStatuses(value string) ([]string, error) {
+	return notionNames(value, "status lists must contain nonempty comma-separated names")
+}
+
+func notionNames(value, usage string) ([]string, error) {
 	if value == "" {
 		return nil, nil
 	}
@@ -55,7 +59,7 @@ func notionStatuses(value string) ([]string, error) {
 	for index := range list {
 		list[index] = strings.TrimSpace(list[index])
 		if list[index] == "" {
-			return nil, usagef("status lists must contain nonempty comma-separated names")
+			return nil, usagef("%s", usage)
 		}
 	}
 	return list, nil
@@ -90,6 +94,7 @@ func (a *app) notionItems(ctx context.Context, args []string) error {
 	fs.StringVar(&options.Title, "title-property", "Name", "")
 	fs.StringVar(&options.Intent, "intent-property", "", "")
 	fs.StringVar(&options.After, "after-property", "", "")
+	contextProperties := fs.String("context-properties", "", "")
 	fs.StringVar(&options.Criteria, "criteria-property", "", "")
 	fs.StringVar(&options.People, "owner-property", "", "")
 	fs.StringVar(&options.Rank, "rank-property", "", "")
@@ -107,6 +112,10 @@ func (a *app) notionItems(ctx context.Context, args []string) error {
 		return usagef("--ready-statuses is required")
 	}
 	options.Done, err = notionStatuses(*done)
+	if err != nil {
+		return err
+	}
+	options.Context, err = notionNames(*contextProperties, "--context-properties must contain nonempty comma-separated names")
 	if err != nil {
 		return err
 	}
@@ -128,12 +137,13 @@ func (a *app) notionItems(ctx context.Context, args []string) error {
 			options.Local[item.Ref] = item.Status
 		}
 	}
+	redact := func(text string) string { return redactSecrets(text, []string{client.Token}) }
+	options.Redact = redact
 	var notes bytes.Buffer
 	items, err := client.Items(ctx, options, &notes)
 	if err != nil {
 		return notionRedact(err, client.Token)
 	}
-	redact := func(text string) string { return redactSecrets(text, []string{client.Token}) }
 	for index := range items {
 		item := &items[index]
 		item.Ref, item.Title, item.Intent = redact(item.Ref), redact(item.Title), redact(item.Intent)

@@ -565,6 +565,9 @@ func (s *State) apply(e Event) error {
 		if p.Settings.ReadyRequires == "" {
 			p.Settings.ReadyRequires = ReadyRequiresChecks
 		}
+		if p.Settings.PromoteDrafts == "" {
+			p.Settings.PromoteDrafts = PromoteDraftsOff
+		}
 		if p.Settings.RequiredAIReviewers == nil {
 			p.Settings.RequiredAIReviewers = []string{}
 		}

@@ -26,7 +26,7 @@ Use `metronome workstream list --json` for the complete CLI settings view. Its `
 returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, or `built_in` for each of:
 
 - `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
-  `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`
+  `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`, `review.promote_drafts`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
   `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
   `merge.land_before_dependents`
@@ -862,6 +862,9 @@ strict merge settlement. Same-head approval recovery queues pending command rewo
 Missing review access, incomplete or wrong-head activity, and failed reads or capture leave the slice in
 `pr_open`; the poll reports
 `ready for review held: <reason>`. The operator `github ready-for-review` and `rework-fixed` still work without this hold.
+A draft PR never enters review while it is a draft. It stays in `pr_open` until a person marks it ready for review on
+GitHub, or until the poller marks it ready under `review.promote_drafts: checks_green` (see
+[Draft promotion](#draft-promotion)). Either way, review entry then goes through this same hold.
 
 The review-entry hold appears on the web and CLI boards and in `/v1/board` as `review_hold`. It keeps the
 slice in `pr_open` with its Execute slot. `threads` lists unanswered trusted threads;
@@ -929,8 +932,9 @@ On the slice's recorded, open PR, Metronome captures trusted commands during the
 rework, including while queued, running, submitted, or waiting for checks on the rework head. The held window
 starts at `ReadySince`, the recorded time checks are green on a non-draft PR; if checks were already green
 without that timestamp, the poller records it when first observing the PR ready. The window does not cover
-commands posted while a green PR was still a draft before it was first marked ready. Approval ends tracking;
-changing back to draft does not pause it. The held pass scans resolved threads too, so commands posted after
+commands posted while a green PR was still a draft before it was first marked ready, whether a person or
+[draft promotion](#draft-promotion) marked it ready. Approval ends tracking;
+changing back to draft does not pause it, and draft promotion never marks that PR ready again. The held pass scans resolved threads too, so commands posted after
 the floor are not lost if the thread is resolved before the poll. Ordinary capture skips resolved threads.
 After writing replies during the hold, the poller reads and captures again before entering review.
 
@@ -1023,6 +1027,38 @@ the number of such carried commands (at most 100). Counts describe the claim-tim
 
 Deploy the server before the poller: older servers reject the new overflow fields. Like page one, overflow
 is in the rework event on `/v1/events`; its text is not in the board or `/v1/runs/{id}/history`.
+
+### Draft promotion
+
+By default Metronome never moves a draft PR into review. With `review.promote_drafts: checks_green`
+(`workstream set NAME --promote-drafts checks_green`, or `promote_drafts` under `review` in instance config), the
+GitHub poller marks a slice's draft PR ready for review with GitHub's `markPullRequestReadyForReview` mutation.
+`off` is the default. The poller makes that call only when all of these hold in the same round:
+
+- the PR is the slice's recorded PR, open, and a draft;
+- the live head is the recorded head;
+- checks are recorded green for that head and the live check rollup is `success`;
+- the slice is not adopted;
+- the slice is `pr_open` with no run in flight;
+- there is no review-entry hold, merge ask, merge hold, auto-merge hold or auto-merge veto, no open triage ask,
+  no amend hold, and no open review ask;
+- the PR's timeline has no convert-to-draft event.
+
+Metronome never converts a PR to draft, so a convert-to-draft event means a person moved the PR back to draft
+after it was ready. That PR is never promoted again, whatever its checks. When the timeline cannot be read,
+promotion is held for that round and the poll reports `draft promotion held: timeline unavailable: <reason>`.
+
+Promotion records nothing by itself. On the next poll the PR is no longer a draft, and the usual
+`ready-for-review` path, with its review-entry hold, records it. Review asks, required AI reviews, merge
+readiness and auto-merge then continue unchanged.
+
+Each attempt is keyed `github:<slice>:<repo>#<n>:promote-draft:<head>:v<slice version>`. The poller makes at
+most one attempt per key per round and never repeats a key that succeeded. A failed mutation, such as a
+missing permission, a rate limit or a GraphQL error, adds the note `<slice>: draft promotion failed: <reason>`,
+not a poll error, and the same key is retried on a later round at the normal poll cadence.
+
+The mutation runs as Metronome's existing GitHub identity and needs pull-request write, which the poller
+already uses to edit PR bodies and to reply to and resolve review threads.
 
 ### How a runner should reply
 
@@ -1437,8 +1473,9 @@ Retries reuse the reply marker without duplicates; an authorised person can reso
 If the branch has only closed or merged PRs, no new one is created, unless every one of them ended before the
 run claimed the slice. Those are stale PRs from earlier work on a reused branch name: `--open-pr` logs that it is
 ignoring them and opens a new PR. A closed or merged PR from after the claim still stops the run. A new PR targets the repository's
-default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. Both
-flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
+default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. A draft PR
+enters review when a person marks it ready, or when [draft promotion](#draft-promotion) is on and its checks
+are green at the recorded head. Both flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
 Source text is length-limited and quoted. The host reads `review.pr_footer` at opening time and appends
 it verbatim, adding no attribution of its own. If the footer cannot be read or the PR cannot be opened,
 the wrapper exits 1 and names the branch and repository for manual recovery. The submit remains recorded.

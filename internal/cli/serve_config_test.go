@@ -255,7 +255,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 	stop()
 
 	writeServeConfig(t, config, `{`+declared+`,"workstream_defaults":{
-		"review":{"ready_requires":"complete_activity","changes_requested":false,"fix_command":"/example fix","quiet_period":"1m","hold_ask_after":"30m","trust":["acme"],
+		"review":{"ready_requires":"complete_activity","promote_drafts":"checks_green","changes_requested":false,"fix_command":"/example fix","quiet_period":"1m","hold_ask_after":"30m","trust":["acme"],
 			"trusted_bots":["example-bot"],"required_ai_reviewers":["acme-bot"],"fallback_approvers":["team"],
 			"reply_footer":"Example reply.","pr_footer":"Example PR."},
 		"merge":{"on_conflict":"ignore","on_behind":"ignore","on_red_after_approval":"rework","update_behind":"always","land_older_first":true,"hold_timeout":"300m"},
@@ -279,7 +279,7 @@ func TestServeRestartWithChangedDefaultsWritesNoEvents(t *testing.T) {
 	}
 	for index, ws := range after {
 		want := before[index]
-		want.Review = flow.ReviewSettings{ReadyRequires: flow.ReadyRequiresCompleteActivity, Command: "/example fix", QuietSeconds: 60, HoldAskAfterSeconds: 1800, Trust: "logins", Logins: []string{"acme"},
+		want.Review = flow.ReviewSettings{ReadyRequires: flow.ReadyRequiresCompleteActivity, PromoteDrafts: flow.PromoteDraftsChecksGreen, Command: "/example fix", QuietSeconds: 60, HoldAskAfterSeconds: 1800, Trust: "logins", Logins: []string{"acme"},
 			TrustedBots: []string{"example-bot"}, RequiredAIReviewers: []string{"acme-bot"}, FallbackApprovers: []string{"team"},
 			ReplyFooter: "Example reply.", PRFooter: "Example PR."}
 		beforeTimeout := "4h0m0s"

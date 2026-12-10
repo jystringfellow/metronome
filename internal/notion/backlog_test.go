@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
@@ -808,5 +809,299 @@ func TestItemsEmailOwners(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+type contextPage struct {
+	status, titleStatus, bodyStatus int
+	trash                           bool
+	title                           string
+	body                            []any
+}
+
+type contextFixture struct {
+	relations map[string]object
+	links     map[string][]string
+	rowBody   []any
+	pages     map[string]contextPage
+	requests  []string
+}
+
+func (f *contextFixture) client(t *testing.T) Client {
+	t.Helper()
+	properties := object{
+		"Status": object{"id": "status_id", "type": "select", "select": object{"options": []any{testOption("ready", "Ready"), testOption("done", "Done")}}},
+		"Name":   object{"id": "title", "type": "title"},
+	}
+	for name, prop := range f.relations {
+		properties[name] = prop
+	}
+	return testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+		path := r.URL.Path
+		switch {
+		case path == "/data_sources/"+testSource:
+			testJSON(w, object{"object": "data_source", "properties": properties})
+		case path == "/data_sources/"+testSource+"/query":
+			testJSON(w, queryList(testRow(testPage, "select", nil)))
+		case path == "/pages/"+testPage+"/properties/title":
+			testJSON(w, queryList(testProperty("title", object{"plain_text": "Row"})))
+		case path == "/blocks/"+testPage+"/children":
+			testJSON(w, queryList(f.rowBody...))
+		case strings.HasPrefix(path, "/pages/"+testPage+"/properties/"):
+			var values []any
+			for _, id := range f.links[strings.TrimPrefix(path, "/pages/"+testPage+"/properties/")] {
+				values = append(values, testProperty("relation", object{"id": id}))
+			}
+			testJSON(w, queryList(values...))
+		default:
+			parts := strings.Split(strings.Trim(path, "/"), "/")
+			linked, ok := f.pages[parts[1]]
+			if !ok {
+				t.Errorf("unexpected path: %s", r.URL)
+				w.WriteHeader(500)
+				return
+			}
+			status := linked.status
+			if len(parts) == 4 {
+				status = linked.titleStatus
+			} else if parts[0] == "blocks" {
+				status = linked.bodyStatus
+			}
+			if status != 0 {
+				w.WriteHeader(status)
+				return
+			}
+			switch {
+			case len(parts) == 2:
+				testJSON(w, object{"object": "page", "id": parts[1], "created_time": "2026-12-03T00:00:00Z", "in_trash": linked.trash,
+					"parent":     object{"type": "data_source_id", "data_source_id": testID(50)},
+					"properties": object{"Title": object{"id": "title", "type": "title"}, "Note": object{"id": "note_id", "type": "rich_text"}}})
+			case len(parts) == 4:
+				testJSON(w, queryList(testProperty("title", object{"plain_text": linked.title})))
+			default:
+				testJSON(w, queryList(linked.body...))
+			}
+		}
+	})
+}
+
+func (f *contextFixture) requested(prefix string) int {
+	count := 0
+	for _, request := range f.requests {
+		if strings.HasPrefix(request, prefix) {
+			count++
+		}
+	}
+	return count
+}
+
+func relationSchema(source string) object {
+	return object{"id": strings.ToLower(source) + "_id", "type": "relation", "relation": object{"data_source_id": testID(50)}}
+}
+
+func contextOptions(names ...string) ItemsOptions {
+	options := testItems()
+	options.Context = names
+	return options
+}
+
+func TestItemsContextRelation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rowBody []any
+		want    string
+	}{
+		{"empty row body", nil, "[Spec] Example spec\n\nLinked detail"},
+		{"row details first", []any{paragraph("Row detail")}, "Row detail\n\n[Spec] Example spec\n\nLinked detail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &contextFixture{
+				relations: map[string]object{"Spec": relationSchema("Spec")},
+				links:     map[string][]string{"spec_id": {testID(20)}},
+				rowBody:   tc.rowBody,
+				pages:     map[string]contextPage{testID(20): {title: "Example spec", body: []any{paragraph("Linked detail")}}},
+			}
+			var notes bytes.Buffer
+			items, err := fixture.client(t).Items(t.Context(), contextOptions("Spec"), &notes)
+			if err != nil || len(items) != 1 || items[0].Details != tc.want || items[0].Title != "Row" || notes.Len() != 0 {
+				t.Fatalf("%#v %q %v", items, notes.String(), err)
+			}
+		})
+	}
+	t.Run("labels, order and duplicates", func(t *testing.T) {
+		fixture := &contextFixture{
+			relations: map[string]object{"Spec": relationSchema("Spec"), "Docs": relationSchema("Docs")},
+			links:     map[string][]string{"spec_id": {testID(20), testPage, testID(20)}, "docs_id": {testID(21), testID(20)}},
+			pages: map[string]contextPage{
+				testID(20): {title: "Example\nspec", body: []any{paragraph("Linked detail")}},
+				testID(21): {title: " ", body: nil},
+			},
+		}
+		var notes bytes.Buffer
+		items, err := fixture.client(t).Items(t.Context(), contextOptions("Spec", "Docs"), &notes)
+		want := "[Spec] Example spec\n\nLinked detail\n\n[Docs] Untitled"
+		if err != nil || len(items) != 1 || items[0].Details != want || notes.Len() != 0 {
+			t.Fatalf("%#v %q %v", items, notes.String(), err)
+		}
+		if fixture.requested("GET /pages/"+testID(20)) != 2 || fixture.requested("GET /pages/"+testPage+"/properties/title") != 1 {
+			t.Fatal(fixture.requests)
+		}
+	})
+	t.Run("invalid relation item", func(t *testing.T) {
+		fixture := &contextFixture{relations: map[string]object{"Spec": relationSchema("Spec")}, links: map[string][]string{"spec_id": {"invalid"}}}
+		if items, err := fixture.client(t).Items(t.Context(), contextOptions("Spec"), io.Discard); err == nil || !strings.Contains(err.Error(), "invalid Notion relation item") || items != nil {
+			t.Fatal(items, err)
+		}
+	})
+}
+
+func TestItemsContextUnreadable(t *testing.T) {
+	fixture := &contextFixture{
+		relations: map[string]object{"Spec": relationSchema("Spec")},
+		links:     map[string][]string{"spec_id": {testID(20), testID(21), testID(22), testID(23), testID(24)}},
+		pages: map[string]contextPage{
+			testID(20): {status: 404},
+			testID(21): {status: 403},
+			testID(22): {trash: true, title: "Trashed"},
+			testID(23): {title: "Readable", body: []any{paragraph("Kept")}},
+			testID(24): {bodyStatus: 404, title: "No body access"},
+		},
+	}
+	var notes bytes.Buffer
+	items, err := fixture.client(t).Items(t.Context(), contextOptions("Spec"), &notes)
+	wantNotes := "notion:" + testPage + " context notion:" + testID(20) + " via \"Spec\" skipped: HTTP 404\n" +
+		"notion:" + testPage + " context notion:" + testID(21) + " via \"Spec\" skipped: HTTP 403\n" +
+		"notion:" + testPage + " context notion:" + testID(22) + " via \"Spec\" skipped: in trash\n" +
+		"notion:" + testPage + " context notion:" + testID(24) + " via \"Spec\" skipped: HTTP 404\n"
+	if err != nil || len(items) != 1 || items[0].Details != "[Spec] Readable\n\nKept" || notes.String() != wantNotes {
+		t.Fatalf("%#v %q %v", items, notes.String(), err)
+	}
+	for _, status := range []int{400, 500} {
+		t.Run(fmt.Sprintf("HTTP %d fails", status), func(t *testing.T) {
+			fixture := &contextFixture{
+				relations: map[string]object{"Spec": relationSchema("Spec")},
+				links:     map[string][]string{"spec_id": {testID(20)}},
+				pages:     map[string]contextPage{testID(20): {titleStatus: status}},
+			}
+			if items, err := fixture.client(t).Items(t.Context(), contextOptions("Spec"), io.Discard); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", status)) || items != nil {
+				t.Fatal(items, err)
+			}
+		})
+	}
+}
+
+func TestItemsContextCaps(t *testing.T) {
+	t.Run("pages", func(t *testing.T) {
+		fixture := &contextFixture{relations: map[string]object{"Spec": relationSchema("Spec"), "Docs": relationSchema("Docs")}, pages: map[string]contextPage{}}
+		fixture.links = map[string][]string{"spec_id": {testID(20), testID(21), testID(22)}, "docs_id": {testID(23), testID(24), testID(25), testID(26)}}
+		for number := 20; number <= 26; number++ {
+			fixture.pages[testID(number)] = contextPage{title: strconv.Itoa(number), body: []any{paragraph("short")}}
+		}
+		fixture.pages[testID(21)] = contextPage{status: 404}
+		var notes bytes.Buffer
+		items, err := fixture.client(t).Items(t.Context(), contextOptions("Spec", "Docs"), &notes)
+		wantNotes := "notion:" + testPage + " context notion:" + testID(21) + " via \"Spec\" skipped: HTTP 404\n" +
+			"notion:" + testPage + " context: 2 linked pages not read; limit is 5 pages\n"
+		want := "[Spec] 20\n\nshort\n\n[Spec] 22\n\nshort\n\n[Docs] 23\n\nshort\n\n[Docs] 24\n\nshort"
+		if err != nil || len(items) != 1 || items[0].Details != want || notes.String() != wantNotes {
+			t.Fatalf("%#v %q %v", items, notes.String(), err)
+		}
+		for number := 20; number <= 26; number++ {
+			if requested := fixture.requested("GET /pages/" + testID(number)); (number < 25) != (requested > 0) {
+				t.Fatal(number, fixture.requests)
+			}
+		}
+	})
+	t.Run("body", func(t *testing.T) {
+		fixture := &contextFixture{
+			relations: map[string]object{"Spec": relationSchema("Spec")},
+			links:     map[string][]string{"spec_id": {testID(20)}},
+			pages:     map[string]contextPage{testID(20): {title: "Long", body: []any{paragraph(strings.Repeat("word ", 600))}}},
+		}
+		items, err := fixture.client(t).Items(t.Context(), contextOptions("Spec"), io.Discard)
+		if err != nil || len(items) != 1 {
+			t.Fatal(items, err)
+		}
+		body, ok := strings.CutPrefix(items[0].Details, "[Spec] Long\n\n")
+		if !ok || !strings.HasSuffix(body, "word…") || utf8.RuneCountInString(body) > 1500 || utf8.RuneCountInString(body) < 1490 {
+			t.Fatalf("%q", items[0].Details)
+		}
+	})
+	t.Run("length", func(t *testing.T) {
+		fixture := &contextFixture{
+			relations: map[string]object{"Spec": relationSchema("Spec")},
+			links:     map[string][]string{"spec_id": {testID(20), testID(21), testID(22)}},
+			rowBody:   []any{paragraph(strings.Repeat("r", 3900))},
+			pages:     map[string]contextPage{},
+		}
+		for number := 20; number <= 22; number++ {
+			fixture.pages[testID(number)] = contextPage{title: "Page", body: []any{paragraph(strings.Repeat("b", 1000))}}
+		}
+		var notes bytes.Buffer
+		items, err := fixture.client(t).Items(t.Context(), contextOptions("Spec"), &notes)
+		want := strings.Repeat("r", 3900) + "\n\n[Spec] Page\n\n" + strings.Repeat("b", 1000)
+		wantNotes := "notion:" + testPage + " context: 2 linked pages not read; details reached 4000 runes\n"
+		if err != nil || len(items) != 1 || items[0].Details != want || notes.String() != wantNotes {
+			t.Fatalf("%#v %q %v", items, notes.String(), err)
+		}
+		if fixture.requested("GET /pages/"+testID(21)) != 0 || fixture.requested("GET /blocks/"+testID(22)) != 0 {
+			t.Fatal(fixture.requests)
+		}
+	})
+	t.Run("redact before cut", func(t *testing.T) {
+		fixture := &contextFixture{
+			relations: map[string]object{"Spec": relationSchema("Spec")},
+			links:     map[string][]string{"spec_id": {testID(20)}},
+			pages:     map[string]contextPage{testID(20): {title: "Title " + testToken, body: []any{paragraph(strings.Repeat("x", 1490) + testToken)}}},
+		}
+		for _, custom := range []bool{false, true} {
+			options := contextOptions("Spec")
+			mask := "[redacted]"
+			if custom {
+				mask = "[masked]"
+				options.Redact = func(text string) string { return strings.ReplaceAll(text, testToken, mask) }
+			}
+			items, err := fixture.client(t).Items(t.Context(), options, io.Discard)
+			want := "[Spec] Title " + mask + "\n\n" + strings.Repeat("x", 1490) + mask
+			if err != nil || len(items) != 1 || items[0].Details != want {
+				t.Fatalf("%#v %v", items, err)
+			}
+		}
+	})
+}
+
+func TestItemsContextRejectsInvalidProperty(t *testing.T) {
+	for _, tc := range []struct{ name, property string }{{"missing", "Spec"}, {"rich_text", "Note"}, {"empty", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &contextFixture{relations: map[string]object{"Note": {"id": "note_id", "type": "rich_text"}, "Docs": relationSchema("Docs")}}
+			items, err := fixture.client(t).Items(t.Context(), contextOptions("Docs", tc.property), io.Discard)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", tc.property)) || items != nil || fixture.requested("POST") != 0 {
+				t.Fatal(items, err, fixture.requests)
+			}
+		})
+	}
+}
+
+func TestItemsContextUnsetUnchanged(t *testing.T) {
+	run := func(relations map[string]object) ([]flow.BacklogItem, string, []string) {
+		fixture := &contextFixture{relations: relations, links: map[string][]string{"spec_id": {testID(20)}}, rowBody: []any{paragraph("Row detail")},
+			pages: map[string]contextPage{testID(20): {title: "Example spec", body: []any{paragraph("Linked detail")}}}}
+		var notes bytes.Buffer
+		items, err := fixture.client(t).Items(t.Context(), testItems(), &notes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items, notes.String(), fixture.requests
+	}
+	plainItems, plainNotes, plainRequests := run(nil)
+	items, notes, requests := run(map[string]object{"Spec": relationSchema("Spec")})
+	if !reflect.DeepEqual(items, plainItems) || notes != plainNotes || !reflect.DeepEqual(requests, plainRequests) || items[0].Details != "Row detail" {
+		t.Fatal(items, plainItems, requests, plainRequests)
+	}
+	for _, request := range requests {
+		if strings.Contains(request, testID(20)) || strings.Contains(request, "spec_id") {
+			t.Fatal(requests)
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -90,6 +91,58 @@ func TestReadyRequiresOverrideAndInheritance(t *testing.T) {
 	h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"review.ready_requires"}))
 	h.eng = h.reload()
 	check(flow.ReadyRequiresNoOpenThreads, flow.SettingSourceDefaults)
+}
+
+func TestPromoteDraftsSettingsDefaultOverrideAndInheritance(t *testing.T) {
+	if got := flow.DefaultReviewSettings().PromoteDrafts; got != flow.PromoteDraftsOff {
+		t.Fatalf("default promote_drafts = %q", got)
+	}
+	h := newHarness(t, nil)
+	check := func(want, source string) {
+		t.Helper()
+		view := workstreamView(h.eng, "default")
+		if view.Review.PromoteDrafts != want || view.Sources["review.promote_drafts"] != source {
+			t.Fatal(view)
+		}
+	}
+	check(flow.PromoteDraftsOff, flow.SettingSourceBuiltIn)
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{PromoteDrafts: new(flow.PromoteDraftsChecksGreen)}))
+	h.eng = h.reload()
+	check(flow.PromoteDraftsChecksGreen, flow.SettingSourceWorkstream)
+	for _, invalid := range []string{"bogus", "", "Checks_Green", "on"} {
+		_, err := h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{PromoteDrafts: &invalid})
+		if err == nil || !strings.Contains(err.Error(), "review promote_drafts must be off or checks_green") {
+			t.Fatalf("promote_drafts=%q: %v", invalid, err)
+		}
+	}
+	check(flow.PromoteDraftsChecksGreen, flow.SettingSourceWorkstream)
+	h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"review.promote_drafts"}))
+	h.eng = h.reload()
+	check(flow.PromoteDraftsOff, flow.SettingSourceBuiltIn)
+}
+
+func TestPromoteDraftsSettingsFromInstanceDefaults(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.WorkstreamDefaults.Review.PromoteDrafts = new(flow.PromoteDraftsChecksGreen)
+	})
+	view := workstreamView(h.eng, "default")
+	if view.Review.PromoteDrafts != flow.PromoteDraftsChecksGreen || view.Sources["review.promote_drafts"] != flow.SettingSourceDefaults {
+		t.Fatal(view)
+	}
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{PromoteDrafts: new(flow.PromoteDraftsOff)}))
+	view = workstreamView(h.reload(), "default")
+	if view.Review.PromoteDrafts != flow.PromoteDraftsOff || view.Sources["review.promote_drafts"] != flow.SettingSourceWorkstream {
+		t.Fatal(view)
+	}
+}
+
+func TestPromoteDraftsSettingsLegacyEventReplaysOff(t *testing.T) {
+	h := newHarness(t, nil)
+	appendHistoricalSettings(t, h, flow.EvWorkstreamReviewSet, map[string]any{"workstream": "default", "settings": json.RawMessage(`{"changes_requested":true,"command":"/legacy fix","quiet_seconds":600,"trust":"auto"}`)})
+	view := workstreamView(h.reload(), "default")
+	if view.Review.Command != "/legacy fix" || view.Review.PromoteDrafts != flow.PromoteDraftsOff {
+		t.Fatal(view)
+	}
 }
 
 func TestLegacyReviewSettingsDoNotOwnHoldAskAfter(t *testing.T) {

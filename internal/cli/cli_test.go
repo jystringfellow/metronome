@@ -1316,6 +1316,34 @@ func TestWorkstreamReadyRequiresFlag(t *testing.T) {
 	check(flow.ReadyRequiresChecks, flow.SettingSourceBuiltIn)
 }
 
+func TestWorkstreamSetPromoteDraftsFlag(t *testing.T) {
+	env := newEnv(t)
+	check := func(want, source string) {
+		t.Helper()
+		out := env.ok("pat", "workstream", "list", "--json")
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(out), &views); err != nil || len(views) != 1 ||
+			views[0].Review.PromoteDrafts != want || views[0].Sources["review.promote_drafts"] != source {
+			t.Fatalf("want promote_drafts %q from %q: %s (%v)", want, source, out, err)
+		}
+	}
+	check(flow.PromoteDraftsOff, flow.SettingSourceBuiltIn)
+	env.ok("operator", "workstream", "set", "default", "--promote-drafts", flow.PromoteDraftsChecksGreen)
+	check(flow.PromoteDraftsChecksGreen, flow.SettingSourceWorkstream)
+	if out, code := env.run("operator", "workstream", "set", "default", "--promote-drafts", "bogus"); code == 0 || !strings.Contains(out, "promote_drafts must be off or checks_green") {
+		t.Fatalf("invalid promote_drafts: code %d, output %q", code, out)
+	}
+	check(flow.PromoteDraftsChecksGreen, flow.SettingSourceWorkstream)
+	env.ok("operator", "workstream", "set", "default", "--inherit", "review.promote_drafts")
+	check(flow.PromoteDraftsOff, flow.SettingSourceBuiltIn)
+}
+
+func TestUsageListsPromoteDrafts(t *testing.T) {
+	if help := newEnv(t).ok("pat", "help"); !strings.Contains(help, "--promote-drafts off|checks_green") {
+		t.Fatal("usage does not list --promote-drafts")
+	}
+}
+
 func TestWorkstreamPRFooterFlag(t *testing.T) {
 	e := newEnv(t)
 	e.ok("operator", "workstream", "set", "default", "--pr-footer", "For example")
