@@ -783,9 +783,10 @@ integration cannot read (HTTP 403 or 404) or that is in the trash is skipped wit
 counts toward the 5-page limit. Any other failure, including invalid relation items and incomplete reads,
 fails intake as usual. Share the linked databases with the integration for their text to arrive.
 
-Each linked page costs about four extra requests (the page, its title and up to two block pages), so up to
-about 20 per row. At the worst case of 499 rows with 5 links each that is about 10,000 extra Notion requests
-per sync, which at Notion's average limit of about 3 requests per second, with the existing 429 retry, can
+Each named property costs one relation read per row, even when the row has no links, and each linked page
+costs about four more requests (the page, its title and up to two block pages), so up to about 20 per row
+plus the relation reads. At the worst case of 499 rows with 5 links each that is about 10,000 extra Notion
+requests per sync, which at Notion's average limit of about 3 requests per second, with the existing 429 retry, can
 take close to an hour. Without the setting no extra requests are made and output is unchanged.
 
 To guard against truncated reads, the query uses at most 99 open status options plus the empty
