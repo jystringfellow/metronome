@@ -30,12 +30,19 @@
   "assumptions": [
     "See spec.md Assumptions AS1-AS12"
   ],
-  "spec_rounds": 1,
+  "spec_rounds": 2,
   "spec_tests": [
     {
       "round": 1,
       "traceability": "pass: R1-R8 each have >=1 check; A1-A10 name a requirement and playlist-tech/metronome",
       "grounding": "pass: all named files/symbols/lines found at main cb1e1e5 (cmd/metronome, CapDetails, CleanDetails, readProperty, bodyText, readAfter, populate, validDetails, ci.yml jobs test/windows/postgres/helm/browser, docs sections); new tests/flags marked as created by the change",
+      "review": "CHANGES_REQUESTED (task-32a5f3c8): blocking - per-page 1500 cap ran before CLI redaction, token fragment could survive; minor - A3 missed 4000 stop rule, AS6 note text not exact, request cost undocumented"
+    },
+    {
+      "round": 2,
+      "fixes": "AS4 redact-before-cap via ItemsOptions.Redact; exact notes for page/length caps and skips; A3 split into pages/body/length; A4 token-straddles-cut case; docs state ~10k request worst case",
+      "traceability": "pass: R1-R8 covered by A1-A10, all name playlist-tech/metronome",
+      "grounding": "pass: added names redactSecrets internal/cli/redact_env.go:100, redact closure notion_items.go:136, Items call :132, backlog.go:386 comment all found at main",
       "review": "pending"
     }
   ],

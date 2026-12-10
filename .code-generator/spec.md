@@ -31,19 +31,29 @@ Answers: none given (no question round was needed).
 - AS3 Label format (exact, tests rely on it): each linked section is `[<Property>] <Title>` followed, when the
   linked body is nonempty, by `"\n\n"` and the body. `<Title>` is the linked page's title text, cleaned with
   `github.CleanDetails`, newlines collapsed to spaces, trimmed; empty becomes `Untitled`.
-- AS4 Caps:
+- AS4 Caps and redaction order:
   - at most **5** linked pages per item, counted across all named properties in the order given, then link
-    order, duplicates (same page via two properties, or repeated links) read once; pages beyond the cap are
-    not read and one note line per item says how many were skipped;
-  - each linked page's body is capped at **1500** runes (CapDetails-style: clean, cut on a break, end in `…`);
-  - the item's total `Details` keeps the existing **4000**-rune cap: `github.CapDetails` after redaction in
-    `internal/cli/notion_items.go:140` already applies it, matching `validDetails` in
-    `internal/flow/commands.go:820`; reading further linked pages stops once the cleaned Details already exceed
-    4000 runes.
-  - Rationale for the PR body: 4000 is Details' existing validated ceiling, so the planner contract is
-    unchanged; 1500 per page lets at least two pages arrive whole and stops one long page starving the rest;
-    5 pages bounds the extra requests per row (one page GET, a title property read and the existing block
-    reader's at most two full block pages each), keeping a 499-row sync's request count bounded.
+    order, duplicates (same page via two properties, or repeated links) read once;
+  - **redact before capping**, preserving the invariant at `internal/notion/backlog.go:386`: `ItemsOptions` gains
+    `Redact func(string) string`; the CLI sets it to its existing `redact` closure
+    (`internal/cli/notion_items.go:136`, `redactSecrets` from `internal/cli/redact_env.go:100`, which also masks URL
+    passwords). When nil, the notion package falls back to replacing `Client.Token` with `[redacted]`. Each linked
+    title and body is redacted *before* any per-page cut;
+  - each linked page's redacted body is then capped at **1500** runes (CapDetails-style: clean, cut on a break,
+    end in `…`);
+  - the item's total `Details` keeps the existing **4000**-rune cap: the CLI's redact-then-`github.CapDetails` at
+    `notion_items.go:140` still applies it, matching `validDetails` in `internal/flow/commands.go:820`. Before
+    reading each further linked page, if the cleaned Details already exceed 4000 runes, stop reading linked pages;
+  - notes, exact text, at most one per cause per item:
+    `notion:<row id> context: <n> linked pages not read; limit is 5 pages` and
+    `notion:<row id> context: <n> linked pages not read; details reached 4000 runes`;
+  - rationale for the PR body: 4000 is Details' existing validated ceiling, so the planner contract is unchanged;
+    1500 per page lets at least two pages arrive whole and stops one long page starving the rest; 5 pages bounds
+    the extra requests per row (one page GET, a title property read and the existing block reader's at most two
+    full block pages, so up to about 4 per link and 20 per row).
+  - cost, stated in the docs: at the worst case (499 rows x 5 links x ~4 requests) about 10,000 extra Notion
+    requests per sync, which at Notion's roughly 3 requests per second with the existing 429 retry can take close to
+    an hour; the setting is off by default.
 - AS5 Reading a linked page: `GET pages/<id>` (decoded into the existing `page` struct, which already has
   `Properties` with `ID`/`Type`), find the one `title`-typed property, read it with `readProperty`
   (`internal/notion/client.go:248`, which already takes any page id and property), and read the body with `bodyText` (`internal/notion/backlog.go:387`), using its details
@@ -51,8 +61,9 @@ Answers: none given (no question round was needed).
   sync as it does for `after`.
 - AS6 Unreadable: a `*StatusError` (`client.go:50`) with `Code` 403 or 404 from any request about a linked
   page, or a linked page with `in_trash: true`, is skipped with one line on `notes`:
-  `notion:<row id> context notion:<linked id> via "<Property>" skipped: <reason>` (reason e.g.
-  `Notion returned HTTP 404`, `in trash`). Every other error (incomplete pagination, invalid payloads,
+  `notion:<row id> context notion:<linked id> via "<Property>" skipped: HTTP <code>` for a 403/404, or
+  `notion:<row id> context notion:<linked id> via "<Property>" skipped: in trash` (exact text; not the
+  `StatusError.Error()` string). Every other error (incomplete pagination, invalid payloads,
   5xx, transport) still fails intake, keeping "incomplete is never clean". Notes already pass through
   `notionOutput` token redaction (`notion_items.go:153`).
 - AS7 Validation: each named property must exist in the row data source's schema and be of type `relation`
@@ -83,19 +94,19 @@ Go module, CI on **GitHub Actions** (`.github/workflows/ci.yml`: job `test` runs
 
 ### Change
 
-- `internal/notion/backlog.go`: add `Context []string` to `ItemsOptions`; in `Items` validate each name as a
+- `internal/notion/backlog.go`: add `Context []string` and `Redact func(string) string` to `ItemsOptions`; in `Items` validate each name as a
   relation (AS7) before the query; in `populate` (after the existing body/after reads) read and append linked
   sections (AS2-AS6). A small helper per linked page is fine.
 - `internal/notion/client.go`: only if needed to fetch a page (`GET pages/<id>`) through `request`.
 - `internal/cli/notion_items.go`: `--context-properties` flag parsed into `options.Context` with empty-entry
-  rejection.
+  rejection; set `options.Redact` to the existing token redactor (move the `redact` closure at `notion_items.go:136` above the `Items` call at :132).
 - `internal/cli/cli.go`: Notion help line (~260) shows `[--context-properties NAME,...]`.
 - `internal/instance/connectors.go`: `context_properties` in `notionOptions`; empty-entry check.
 - Tests: `internal/notion/backlog_test.go`, `internal/cli/notion_items_test.go`,
   `internal/instance/config_test.go` (`TestNotionConnectorSource`), optionally
   `internal/cli/notion_publish_test.go:227` help assertion. Synthetic fixtures only (ids via `testID`, neutral
   names like `Example`, `acme`), inline or new files under `internal/notion/testdata/2025-09-03/synthetic/`.
-- Docs: `docs/intake.md`, `docs/configuration.md`, `SPEC.md`.
+- Docs: `docs/intake.md` (including the request cost), `docs/configuration.md`, `SPEC.md`.
 
 Depends on: nothing. Single repository, so no cross-repository order.
 
@@ -108,14 +119,15 @@ Depends on: nothing. Single repository, so no cross-repository order.
   `Items` returns an error before querying rows and the CLI prints no backlog JSON.
 - R3 (playlist-tech/metronome) For every row, each linked page's title and body (existing block reader) is
   appended to `Details` as `[<Property>] <Title>\n\n<body>` after the row's own details.
-- R4 (playlist-tech/metronome) Caps hold: ≤5 linked pages per item with a note for the rest, ≤1500 runes per
-  linked body, total Details ≤4000 runes after redaction (CLI `CapDetails`), with the token redacted from
-  linked text.
+- R4 (playlist-tech/metronome) Caps hold: ≤5 linked pages per item, ≤1500 runes per linked body, reading stops
+  once Details exceed 4000 runes, total Details ≤4000 runes (CLI `CapDetails`), each with the exact AS4 note;
+  linked title and body are redacted (via `ItemsOptions.Redact`) before any per-page cut, so no token fragment
+  can survive a cut.
 - R5 (playlist-tech/metronome) A linked page answering 403/404, or in trash, is skipped with one note line and
   the sync succeeds; other errors still fail.
 - R6 (playlist-tech/metronome) With the setting unset, requests, items and notes are byte-identical to today.
 - R7 (playlist-tech/metronome) CLI help and `docs/intake.md`, `docs/configuration.md`, `SPEC.md` document the
-  setting, its validation, caps, label format and skip behaviour.
+  setting, its validation, caps, label format, skip behaviour and the worst-case extra request cost (AS4).
 - R8 (playlist-tech/metronome) A draft PR against `main` from `code-generator/cg-8b6f63af-metronome` meets
   AS10-AS11, with the caps' rationale in the body, and all CI jobs green.
 
@@ -129,13 +141,17 @@ Depends on: nothing. Single repository, so no cross-repository order.
 - A2 → R5, playlist-tech/metronome, level 1: `TestItemsContextUnreadable` (one link 404, one 403, one trashed,
   one readable): `go test ./internal/notion -run TestItemsContextUnreadable` passes; err is nil, the readable
   section is present, and `notes` contains exactly the three skip lines of AS6.
-- A3 → R4, playlist-tech/metronome, level 1: `TestItemsContextCaps` (7 links; one body > 1500 runes; bodies
-  totalling > 4000 runes): `go test ./internal/notion -run TestItemsContextCaps` passes; only 5 pages are
-  requested, a note reports 2 skipped, the long body ends in `…` at ≤1500 runes.
+- A3 → R4, playlist-tech/metronome, level 1: `TestItemsContextCaps` with subtests: (a) `pages`: 7 short links,
+  exactly 5 linked pages requested and note `... 2 linked pages not read; limit is 5 pages`; (b) `body`: one body
+  of 3000 runes, section body ends in `…` with ≤1500 runes; (c) `length`: row details of 3900 runes plus 3 links of
+  1000-rune bodies, only the first link is read and note `... 2 linked pages not read; details reached 4000 runes`.
+  `go test ./internal/notion -run TestItemsContextCaps` passes.
 - A4 → R4, playlist-tech/metronome, level 1: `TestNotionItemsCLIContextRedaction` in
-  `internal/cli/notion_items_test.go`: the token embedded in a linked title and body is absent from stdout and
-  stderr, and the printed `details` is ≤4000 runes ending in `…`; `go test ./internal/cli -run
-  TestNotionItemsCLIContextRedaction` passes.
+  `internal/cli/notion_items_test.go`: (a) the token in a linked title and body is absent from stdout and stderr;
+  (b) a linked body of 1490 unbroken non-space runes followed directly by the token (so the token straddles the
+  1500 cut) yields `details` containing neither the token nor any prefix of it of 8+ bytes; (c) printed `details`
+  is ≤4000 runes. `go test ./internal/cli -run TestNotionItemsCLIContextRedaction` passes. A notion-package test also
+  checks that `ItemsOptions.Redact` is applied before the per-page cap.
 - A5 → R2, playlist-tech/metronome, level 1: `TestItemsContextRejectsInvalidProperty` (name missing; name is
   `rich_text`): `go test ./internal/notion -run TestItemsContextRejectsInvalidProperty` passes; error mentions
   the property and no `/query` request is made.
