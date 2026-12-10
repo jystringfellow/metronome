@@ -2,12 +2,43 @@
   "request": "cg-8b6f63af",
   "status": "running",
   "ask": "Open a draft PR adding an optional, off-by-default Notion source setting that follows named relation properties to linked pages (any data source) and attaches their title and body text, labelled, capped and redacted, to the item's details. Task AB#1604021. Sanitised per AGENTS.md 'Keep it generic': private names and requester contact omitted.",
-  "investigation": {},
+  "investigation": {
+    "playlist-tech/metronome": {
+      "ci": "GitHub Actions .github/workflows/ci.yml jobs test(ubuntu,macos: gofmt, go vet, go test -race ./...), windows, postgres, helm, browser",
+      "codeowners": "none in tree",
+      "pr_template": "none in tree",
+      "build_test": "go build ./... ; go vet ./... ; go test ./internal/notion ./internal/cli ./internal/instance (CONTRIBUTING.md Before you push)",
+      "facts": [
+        "internal/notion/backlog.go:23 ItemsOptions",
+        "backlog.go:81 Items validates props, :104-113 after relation must be same data source",
+        "backlog.go:241 populate; :305 bodyText only without intent property",
+        "backlog.go:387 bodyText (200 blocks, intent 500, details 4000)",
+        "backlog.go:457 readAfter notes outside-result links",
+        "client.go:50 StatusError; :169 schema.property; :248 readProperty",
+        "internal/cli/notion_items.go:84 notionItems flags, :136-147 redact + github.CapDetails",
+        "internal/instance/connectors.go:480 notionOptions, :669-671 key->flag",
+        "internal/flow/commands.go:820 validDetails 4000 runes",
+        "internal/github/issuebody.go:157 CapIntent, :173 CleanDetails, :182 CapDetails",
+        "internal/cli/cli.go:260 Notion help",
+        "docs/intake.md:719 Built in: Notion; docs/configuration.md:1031; SPEC.md:862-871"
+      ],
+      "depends_on": []
+    }
+  },
   "questions": [],
   "answers": null,
-  "assumptions": [],
-  "spec_rounds": 0,
-  "spec_tests": [],
+  "assumptions": [
+    "See spec.md Assumptions AS1-AS12"
+  ],
+  "spec_rounds": 1,
+  "spec_tests": [
+    {
+      "round": 1,
+      "traceability": "pass: R1-R8 each have >=1 check; A1-A10 name a requirement and playlist-tech/metronome",
+      "grounding": "pass: all named files/symbols/lines found at main cb1e1e5 (cmd/metronome, CapDetails, CleanDetails, readProperty, bodyText, readAfter, populate, validDetails, ci.yml jobs test/windows/postgres/helm/browser, docs sections); new tests/flags marked as created by the change",
+      "review": "pending"
+    }
+  ],
   "spec_reopened": false,
   "builders": [],
   "pull_requests": []
