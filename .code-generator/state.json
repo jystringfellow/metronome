@@ -38,7 +38,7 @@
   "assumptions": [
     "See spec.md Assumptions AS1-AS14"
   ],
-  "spec_rounds": 2,
+  "spec_rounds": 3,
   "spec_tests": [
     {
       "round": 1,
@@ -50,6 +50,12 @@
       "round": 2,
       "traceability": "pass: R1-R13 covered (A1-A19)",
       "grounding": "pass: events.go:1652-1654, merge.go:546 withdrawApproval, commands.go:2154-2160 item_done, slice_drop.go:144, release.go:166 eligible, access_requests_replay_test.go:42, testdata/pre_access_request.jsonl",
+      "review": "CHANGES_REQUESTED task-4b998596: blocking review_decision.go PRApprovalWithdrawn over-fills slot; minor postgres job missing from A14; AS12 poller claim inaccurate"
+    },
+    {
+      "round": 3,
+      "traceability": "pass: R1-R13 covered (A1-A19)",
+      "grounding": "pass: review_decision.go:52 PRApprovalWithdrawn, 66-77; slice_drop.go:120; fix_forward.go:135,201; release.go:354; poll_auto_merge.go:317-326; ci.yml postgres job line 36",
       "review": "pending"
     }
   ],

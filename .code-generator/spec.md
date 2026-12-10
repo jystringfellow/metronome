@@ -88,8 +88,13 @@ Answers: none (no questions were asked).
   proposes a split along these seams, each safe behind the off switch: (1) setting + slice mark + docs,
   (2) gate engine + brief + tests, (3) `land_before_dependents` with Release + board/list_work wording.
 - AS12 Stay out of `internal/notion` (in-flight cg-8b6f63af). Prefer not touching `internal/github`
-  (in-flight cg-21e59d2a touches the poller and review settings); `internal/github/poll_auto_merge.go:317-326`
-  relies on the tracker refusing release-gated items, which stays true. If `docs/configuration.md` or
+  (in-flight cg-21e59d2a touches the poller and review settings). The poller's `heldBehind`
+  (`internal/github/poll_auto_merge.go:317-326`) calls the exported `flow.WaitsBehind` with board slice data
+  and `policy.LandBeforeDependents`; with the gate on the tracker admits early merges of release-gated items
+  that hold their slot, so the AS10 change to `WaitsBehind` must be computable from `flow.Slice` fields
+  exposed on the board (e.g. `Release` plus a released marker on the slice view) so the poller and tracker
+  agree; the tracker's `mergeReadinessBlocker` remains the authority and still refuses an early merge
+  without the slot. If the poller needs a change anyway, keep it minimal and rebase over cg-21e59d2a. If `docs/configuration.md` or
   `internal/cli/cli.go` collide with that work, rebase.
 - AS13 The UI board (`ui/src/Columns.tsx:126-128`) names what a waiting dependent waits for; if the builder
   changes the UI it runs `ui/check-bundle.sh` as CI does. A server-side text field consumed by the UI is
@@ -108,8 +113,15 @@ Answers: none (no questions were asked).
   calls `fillReleaseSlot`. With the gate on, once an item holds its slot because a slice merged early or a
   marked slice merged (AS5), a withdrawn approval on any sibling must not free that slot: the item keeps
   counting once against `limits.release` while it has any merged slice that took the slot under the gate.
-  The withdrawn sibling goes back through review as today. Without such a merged slice (gate off, or no
-  gate-taken slot), the existing withdrawal behaviour is unchanged.
+  The withdrawn sibling goes back through review as today. Both withdrawal paths are covered: the new-head
+  path `withdrawApproval` (`internal/flow/merge.go:546-560`) and the GitHub `REVIEW_REQUIRED` path in
+  `internal/flow/review_decision.go` (`Engine.PRApprovalWithdrawn`, review_decision.go:52; lines 66-77: `releasing := it.HoldsRelease`, emit
+  `EvApprovalWithdrawn`, then `fillReleaseSlot`). When the slot is retained, neither path may call
+  `fillReleaseSlot`/`fillReleaseSlots` as if a slot was freed, so `StageUsage(ws).Release` never exceeds
+  `limits.release`. The same invariant holds for the other callers of `fillReleaseSlot`
+  (`internal/flow/slice_drop.go:120`, `internal/flow/fix_forward.go:135,201`, `internal/flow/release.go:354`):
+  they refill only when a slot was actually freed. Without such a merged slice (gate off, or no gate-taken
+  slot), the existing withdrawal behaviour is unchanged.
 - AS16 Item completion and item-level Release with slice releases outstanding: with the gate on, an item
   neither finishes nor becomes claimable for item-level Release while any of its merged marked slices is
   not yet `released` or finished by hand (`release-done` at slice scope). Concretely: the `item_done`
@@ -139,7 +151,8 @@ Files the change touches (expected; the builder may add tests files):
 - `internal/flow/merge.go` — `landsBeforeDependents` (535-537), `WaitsBehind` (504-521),
   `mergeReadinessBlocker` (470-500), `withdrawApproval` (546-560, AS15).
 - `internal/flow/events.go` `EvApprovalWithdrawn` apply (1652-1654, AS15) and `EvItemDone` apply (1942-1951).
-- `internal/flow/slice_drop.go` — `item_done` emission (144, AS16).
+- `internal/flow/slice_drop.go` — `item_done` emission (144, AS16), slot refill (120, AS15).
+- `internal/flow/review_decision.go` — GitHub `REVIEW_REQUIRED` approval withdrawal (66-77, AS15).
 - `internal/flow/commands.go` — `item_done` at last merge (2154-2160, AS16), `approve` (2267-2296) / slot filling (2235-2252) for AS5.
 - `internal/flow/fix_forward.go` — slice-scoped failure question and choice handling (AS7).
 - `internal/api/server.go` — release brief for a slice release run (`releaseRunBrief`, ~1254-1275), routes
@@ -278,7 +291,7 @@ change unless they exist on main.
   `go build ./...`, `go vet ./...`, `go test ./internal/flow ./internal/api ./internal/github ./internal/instance ./internal/cli`.
   Expected: all exit 0, gofmt prints nothing.
 - A14 (R1–R10, R13, playlist-tech/metronome, level 2) CI mirror: the GitHub Actions `ci` workflow
-  (`.github/workflows/ci.yml`) jobs `test` (ubuntu, macos), `windows`, `helm` and `browser` are
+  (`.github/workflows/ci.yml`) jobs `test` (ubuntu, macos), `windows`, `postgres`, `helm` and `browser` are
   green on the PR head. Expected: all checks succeed.
 - A15 (R11, playlist-tech/metronome, level 1) `git diff origin/main -- docs/runners.md docs/configuration.md docs/backlog.md SPEC.md`
   shows the `release.slice_gate` setting, the `release` slice field row in the "Slice fields" table, slice
@@ -293,10 +306,12 @@ change unless they exist on main.
   bypass explanations, no Slack links. Expected: all true.
 
 - A18 (R13, playlist-tech/metronome, level 1) New test `TestSliceGateApprovalWithdrawnKeepsReleaseSlot` in
-  `internal/flow`: tier 2 item, gate on, `land_before_dependents` on, `limits.release` 1, chained slices 1 and
-  2; after slice 1 merges early (item holds the slot), slice 2 is approved then its approval is withdrawn by
-  a new head; the item still holds the slot, `StageUsage(ws).Release` is 1, and a second item awaiting
-  release does not take it. Command: `go test ./internal/flow -run TestSliceGateApprovalWithdrawnKeepsReleaseSlot -count=1`.
+  `internal/flow`: tier 2 item, gate on, `land_before_dependents` on, `limits.release` 1, a second item
+  awaiting release, chained slices 1 and 2; after slice 1 merges early (item holds the slot), slice 2 is
+  approved and then (a) its approval is withdrawn by a new head (`withdrawApproval` path) and, in a second
+  subtest, (b) withdrawn through the GitHub `REVIEW_REQUIRED` path in `internal/flow/review_decision.go`. In
+  both, the item still holds the slot, `StageUsage(ws).Release` is exactly 1, and the second item stays
+  awaiting release. Command: `go test ./internal/flow -run TestSliceGateApprovalWithdrawnKeepsReleaseSlot -count=1`.
   Expected: PASS.
 - A19 (R13, playlist-tech/metronome, level 1) New test `TestSliceGateMarkedFinalSliceDefersCompletion` in
   `internal/flow`: (a) tier 0 item (no item Release), gate on, single marked slice: after merge the item is
