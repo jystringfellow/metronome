@@ -2,12 +2,51 @@
   "request": "cg-8b5a0161",
   "status": "running",
   "ask": "Opt-in per-slice release gate (release.slice_gate, SliceSpec release:true) in playlist-tech/metronome; dependents clear on released not merge; land_before_dependents works with Release when gate on; draft PR with AB#1604044.",
-  "investigation": {},
+  "investigation": {
+    "playlist-tech/metronome": {
+      "default_branch": "main",
+      "base": "cb1e1e5",
+      "ci": "GitHub Actions .github/workflows/ci.yml (jobs test[ubuntu,macos], windows, postgres, helm, browser)",
+      "build": "Go 1.26; gofmt -l ., go build ./..., go vet ./..., go test ./internal/flow ./internal/api ./internal/github ./internal/instance (+touched pkgs)",
+      "codeowners": "none on main; no PR template; maintainers review (CONTRIBUTING.md s5)",
+      "size_limit": "none stated in AGENTS.md/CONTRIBUTING.md",
+      "facts": [
+        "releaseRequired internal/flow/release.go:59",
+        "ReleaseSettings release.go:22-24 (ClaimTiers only)",
+        "releaseFields settings.go:198-200 single scalar",
+        "EvPRMerged apply clears WaitsOn events.go:1900-1904",
+        "slice creation from proposal events.go:905-912",
+        "SliceSpec state.go:189-200",
+        "landsBeforeDependents merge.go:535-537 (false when releaseRequired)",
+        "mergeReadinessBlocker merge.go:470-500",
+        "WaitsBehind merge.go:504",
+        "approve/release slot commands.go:2267-2296, fillReleaseSlots 2235-2252",
+        "usage.Release counts HoldsRelease state.go:884",
+        "ClaimRelease release.go:157, ReportRelease release.go:270+, ReleaseChoices fix_forward.go:23",
+        "releaseRunBrief api/server.go:1255, ReleaseBrief api/brief.go:340",
+        "CLI --release-claim-tiers cli.go:105,2469-2541",
+        "list_work waits_on cli/mcp.go:480,623",
+        "board UI waits_on ui/src/Columns.tsx:126",
+        "poller heldBehind github/poll_auto_merge.go:317",
+        "amend wait rebuild amend.go:473-478",
+        "docs: runners.md Release work 2376, configuration.md release 702, land_before_dependents 608, backlog.md Slice fields 62-75, SPEC.md 936/983"
+      ]
+    }
+  },
   "questions": [],
   "answers": null,
-  "assumptions": [],
-  "spec_rounds": 0,
-  "spec_tests": [],
+  "assumptions": [
+    "See spec.md Assumptions AS1-AS14"
+  ],
+  "spec_rounds": 1,
+  "spec_tests": [
+    {
+      "round": 1,
+      "traceability": "pass: R1-R12 each covered (A1-A17)",
+      "grounding": "pass after fixes: ClaimSlice->Engine.Claim commands.go:1241; approve commands.go:2267; ReleaseHistoryOf release.go:370; CI jobs test/windows/postgres/helm/browser; SyncBacklog commands.go:118; propose_plan mcp.go:440; amend.go:473-478",
+      "review": "pending"
+    }
+  ],
   "spec_reopened": false,
   "builders": [],
   "pull_requests": []
