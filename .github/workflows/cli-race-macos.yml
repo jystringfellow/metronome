@@ -1,0 +1,43 @@
+name: cli-race-macos
+
+on:
+  pull_request:
+    paths:
+      - internal/cli/**
+      - go.mod
+      - go.sum
+      - .github/workflows/cli-race-macos.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-race-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cli-race-loop:
+    name: internal/cli -race x30 (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Run the internal/cli suite 30 consecutive times with -race
+        run: |
+          failed=0
+          for run in $(seq 1 30); do
+            echo "::group::internal/cli -race run ${run}/30"
+            if ! go test -race -count=1 ./internal/cli; then
+              failed=$((failed + 1))
+              echo "::error::internal/cli -race run ${run}/30 failed"
+            fi
+            echo "::endgroup::"
+          done
+          echo "${failed} of 30 internal/cli -race runs failed"
+          test "${failed}" -eq 0
