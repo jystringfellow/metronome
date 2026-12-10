@@ -75,7 +75,12 @@ The fix reads the current head's approvals directly from the GitHub snapshot (`S
   `res.mergeSettings[sl.Workstream]` (`internal/github/poll.go:140`). `requiredReviewReady` is computed exactly as
   the call site computes it for `partialApprovals` (`HumanReviewReadiness(...).Readiness == ReadinessReady`), never
   forced: a delegate approval that Metronome would not record while the required AI review is unsatisfied gives
-  no cover time. The `sl.AutoMergeVeto` rule inside `eligibleApproval` stays in force. Slice status alone never supplies a cover time. Approvals are not tied to the comment's login.
+  no cover time. The `sl.AutoMergeVeto` rule inside `eligibleApproval` stays in force.
+  At call sites with no `partialApprovals` to copy readiness from (`internal/github/review_triage.go:160`,
+  `internal/github/auto_merge_approval.go:67`, `internal/github/poll_auto_merge.go:278`), readiness is computed with
+  `HumanReviewReadiness` when the inputs are at hand, else treated as not ready (delegate approvals give no cover).
+  Review author types are filled in with `enrichReviewAuthors` (`internal/github/human_review.go`) before the cover
+  time is computed, so the cover sees the same `AuthorPerson`/`AuthorBot` as `partialApprovals`. Slice status alone never supplies a cover time. Approvals are not tied to the comment's login.
 - AS2 (unchanged): with the switch on and a cover time present, these are "covered" (no text matching):
   (a) a conversation comment (`activity.Conversation`) by a bot author (`Author.Bot` or `[bot]` suffix; the only
   bot comments `Counted` accepts are `trusted_bots`) or by a `required_ai_reviewers` login of any account type,

@@ -2,7 +2,7 @@
  "request": "cg-c359fb00",
  "status": "running",
  "started_at": "2026-12-10T23:29:27Z",
- "ask": "Build one draft PR on playlist-tech/metronome off main with AB#1604240, from spec of cg-1e148ae9 with CHANGE 1 (cover time from counted approver or required_ai_reviewers APPROVED latest verdict at head; new counted-approver test) and CHANGE 2 (Security Impact lines '- [ ] No security impact' / '- [ ] The security impact is documented below', heading exactly '## Security Impact', A7 updated).",
+ "ask": "Build one draft PR on playlist-tech/metronome off main with AB#1604240, from spec of cg-1e148ae9 with CHANGE 1 (cover time from counted approver or required_ai_reviewers APPROVED latest verdict at head; new counted-approver test) and CHANGE 2 (Security Impact lines '- [ ] No security impact' / '- [ ] The security impact is documented below', heading exactly '## Security Impact', A7 updated). The ask says: 'Tick exactly one and explain it.'",
  "based_on": "code-generator/cg-1e148ae9:.code-generator/spec.md",
  "investigation": {
   "playlist-tech/metronome": {
@@ -40,9 +40,10 @@
   "AS8: concurrent cg-01c283c1 conflicts are reported, not resolved by guessing",
   "AS9: public repo, no private names in PR/code/docs",
   "AS1 revised: counted approver = partialApprovals predicate (latestVerdicts with sl.Approvers + eligibleApproval allowed, call-site requiredReviewReady) OR required_ai_reviewers login via latestVerdicts(nil); guard no CHANGES_REQUESTED latest verdict at head",
-  "AS2(b) extended: a counted approver's own non-command APPROVED body at the head is covered (approval body is part of the approval); never-covered 'comments by people not in required_ai_reviewers' read as conversation comments"
+  "AS2(b) extended: a counted approver's own non-command APPROVED body at the head is covered (approval body is part of the approval); never-covered 'comments by people not in required_ai_reviewers' read as conversation comments",
+  "Readiness at triage-only call sites: HumanReviewReadiness when inputs exist, else not ready"
  ],
- "spec_rounds": 1,
+ "spec_rounds": 2,
  "spec_tests": [
   {
    "round": 1,
@@ -63,6 +64,23 @@
     "AS1 uses call-site requiredReviewReady; new A4(i) delegate-not-ready subtest",
     "AS2(b) also covers counted approver's APPROVED body at head; A2 pins non-empty body; never-covered list wording clarified to 'conversation comments by people'",
     "AS5 notes the ask says tick exactly one"
+   ]
+  },
+  {
+   "round": 2,
+   "traceability": "pass",
+   "grounding": "pass",
+   "review": {
+    "task": "task-e3180feb",
+    "verdict": "APPROVE",
+    "minor": [
+     "tick-one wording not in state ask (it is in the original ask; state ask updated)",
+     "enrichReviewAuthors ordering before cover",
+     "readiness at triage call sites"
+    ]
+   },
+   "post_approve_clarifications": [
+    "AS1: enrichReviewAuthors before cover; readiness at triage sites computed or treated not ready"
    ]
   }
  ],
