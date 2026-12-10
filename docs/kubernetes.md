@@ -424,8 +424,10 @@ For [redirect sign-in](authentication.md#redirect-sign-in), also set
 `config.auth.board_client_id` (and optionally `config.auth.board_auto_sign_in`), and register
 `<board_origin>/v1/session/callback` with the issuer. Route `GET /v1/session/callback` to Metronome
 with `Cookie` and the query string unchanged, and without a proxy sign-in redirect or an injected
-`Authorization` header, which the callback refuses. Pending redirect flows and sessions are per-replica
+`Authorization` header, which the callback refuses. Pending redirect flows are per-replica
 memory, so keep the chart's single replica or use sticky routing for `/v1/session/start` and the callback.
+The sessions a completed redirect installs live in the store and transfer across replicas and restarts until
+the token expires when `auth.board_durable_sessions` is on; with it off they are per-replica memory too.
 The callback's 20-per-minute limit is keyed like the start caps, so the same `X-Forwarded-For` and
 `config.auth.trusted_proxies` setup applies. Rehearse rollback by removing `config.auth.board_auto_sign_in`
 and `config.auth.board_client_id` with `config.auth.client_id` present and checking that device sign-in

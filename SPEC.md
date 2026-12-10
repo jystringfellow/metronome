@@ -1956,8 +1956,10 @@ A refusal after a match never reveals the issuer's `error_description`, the code
 flow redirects `303` quietly to its `return_to`, and an interactive flow gets the HTML page with an
 escaped link back to it. Refusals leave existing sessions intact.
 
-Redirect pending flows and sessions live in one replica's memory, so a multi-replica deployment needs
-one replica or sticky routing for both `/v1/session/start` and `/v1/session/callback`.
+Redirect pending flows live in one replica's memory, so a multi-replica deployment needs
+one replica or sticky routing for both `/v1/session/start` and `/v1/session/callback`. The sessions a
+completed redirect installs live in the store and transfer across replicas and restarts until the sign-in
+token expires when `auth.board_durable_sessions` is on; with it off they are replica-local too.
 
 Board UI in redirect mode. The board reads `/v1/auth/config` and treats the sign-in mode as unknown until
 a read returns `200`; concurrent reads share one request, a failed read is retried by the next caller
