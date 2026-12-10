@@ -1,6 +1,6 @@
 {
   "request": "cg-46ee418b",
-  "status": "running",
+  "status": "needs-human",
   "ask": "Opt-in per-slice release gate (release.slice_gate as its own setting key, SliceSpec release:true) in playlist-tech/metronome; dependents clear on released not merge; land_before_dependents works with Release when gate on; A11 compares only post-proposal events; draft PR with AB#1604044. Supersedes cg-8b5a0161.",
   "investigation": {
     "playlist-tech/metronome": {
@@ -65,8 +65,26 @@
       "task_id": "task-e7c7f6f0",
       "branch": "code-generator/cg-46ee418b-metronome",
       "deadline": "2026-12-10T22:49:01Z",
-      "dependsOn": ""
+      "dependsOn": "",
+      "result": "failed",
+      "action": "failed",
+      "pr": "https://github.com/playlist-tech/metronome/pull/493",
+      "levels_reached": [
+        1,
+        2
+      ]
     }
   ],
-  "pull_requests": []
+  "pull_requests": [
+    {
+      "repo": "playlist-tech/metronome",
+      "url": "https://github.com/playlist-tech/metronome/pull/493",
+      "state": "closed (unmerged, draft)",
+      "action": "failed",
+      "levels_reached": [
+        1,
+        2
+      ]
+    }
+  ]
 }
