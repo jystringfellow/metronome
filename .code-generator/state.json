@@ -1,0 +1,46 @@
+{
+  "request": "cg-1e148ae9",
+  "status": "running",
+  "started_at": "2026-12-10T23:14:19Z",
+  "ask": "Open one draft PR on playlist-tech/metronome off main (fc5145a or later) with AB#1604240 in the body: an AI reviewer's approving conversation summary on an approved head must not start a review-rework run; changes-requested summaries, threads and /metronome fix still do. Generic, behind an off-by-default switch, off path identical incl. events and replay. Tests through the public poller path. Exact two '## Security Impact' lines, one ticked; no Slack links; diff < 1000 lines; document new setting in docs/configuration.md; draft only.",
+  "investigation": {
+    "playlist-tech/metronome": {
+      "default_branch": "main",
+      "base_sha": "fc5145a0a773b67674bbbcf7158d40ebeeb208a5",
+      "language": "Go (go 1.26.1 local)",
+      "ci": "GitHub Actions .github/workflows/ci.yml (test ubuntu/macos: gofmt, go vet, go test -race ./...; windows; postgres; helm; browser)",
+      "local_checks": "CONTRIBUTING.md 'Before you push': gofmt -l ., go build ./..., go vet ./..., go test ./internal/flow ./internal/api ./internal/github ./internal/instance + touched packages",
+      "codeowners": "none in repo",
+      "pr_template": "none in repo; no 'Security Impact' string in repo",
+      "findings": [
+        "internal/github/comments.go:855-880 addComment counts every Counted conversation comment with text toward quiet count via consider() (662-666); only skip is APPROVED review bodies on SliceApproved (886-889)",
+        "internal/github/comments.go:395-396 bot comments count iff login in trusted_bots",
+        "internal/github/comments.go:578-603 reviewTriggerFloor anchor uses sl.PR.ApprovedAt, set only by EvPRApproved (internal/flow/events.go:1622)",
+        "partial approvals (REVIEW_REQUIRED) recorded via partialApprovals internal/github/reconcile.go:546 -> Engine.PRApprovalsRecorded internal/flow/review_decision.go:22 (pr_approvals_recorded); does not move anchor",
+        "internal/github/poll.go:639 records partial approvals only when decision.Verdict == nil, so approval recording lags a firing rework verdict",
+        "post-approval triage reuses collectReviewEntries: internal/github/review_triage.go:27 assessFeedback, call at :98",
+        "settings: flow.ReviewSettings internal/flow/review.go:274, PartialReviewSettings :324, reviewFields internal/flow/settings.go:166, instance reviewWire internal/instance/config.go:197, CLI flags internal/cli/cli.go:109/2483/2624",
+        "poll test harness: commandPoll internal/github/review_commands_poll_test.go:21,54,82",
+        "replay: go test -run 'Replay|Golden|Legacy' ./internal/flow passes on main (133 PASS lines)"
+      ],
+      "depends_on": []
+    }
+  },
+  "questions": [],
+  "answers": null,
+  "assumptions": [
+    "AS1 approved head = slice approved, or a latest APPROVED verdict at head from a required_ai_reviewers login with no CHANGES_REQUESTED latest verdict at head; not tied to the comment's login",
+    "AS2 covered summary = bot-authored conversation comment, not a fix command, CreatedAt <= newest qualifying approval SubmittedAt; no text matching",
+    "AS3 covered summaries are excluded from review entries like the existing APPROVED-body skip, which also stops post-approval triage from them",
+    "AS4 switch review.approval_covers_bot_summaries (bool, default false, omitempty), CLI --approval-covers-bot-summaries on|off",
+    "AS5 no PR template in repo; Security Impact lines: '- [ ] This change has security impact' / '- [x] This change has no security impact' with explanation",
+    "AS6 no CODEOWNERS in repo; PR requests no reviewers itself",
+    "AS7 no workstream settings are changed",
+    "Late approval recording (poll.go:639) is a symptom, not the cause; left unchanged because changing it alters recorded events with the switch off"
+  ],
+  "spec_rounds": 0,
+  "spec_tests": [],
+  "spec_reopened": false,
+  "builders": [],
+  "pull_requests": []
+}
