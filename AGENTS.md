@@ -16,6 +16,24 @@ do not add to it.
 - Keep the principles in SPEC.md section 1 intact: agents propose and the tracker decides, rules decide approvals,
   authored beats generated, and incomplete is never clean.
 
+## Code comments
+
+Write code that communicates its behavior through clear naming, structure, types, and tests. Do not add code
+comments by default.
+
+- Use a test to document surprising or non-obvious behavior whenever practical.
+- Add a code comment only when the code cannot reasonably make an essential constraint or behavior clear on its own.
+- Keep necessary comments brief, precise, and limited to the code they directly describe.
+- Comments must describe the code as it exists now.
+- Never use comments to discuss previous implementations, removed behavior, migrations from an older approach,
+  anticipated changes, or future states.
+- Do not add narrative comments that merely restate the code.
+- Do not add comments to explain a change made in the current task or PR.
+- Avoid TODO/FIXME comments; track future work outside the code instead.
+- Treat docstrings and documentation comments as code comments for these purposes, except where they are required for
+  a public API, generated documentation, or tooling.
+- Build constraints (`//go:build`) and compiler directives are not comments for this rule.
+
 ## Keep it generic
 
 This repository is public, and anything in it, including its history, PR descriptions and review comments, stays
