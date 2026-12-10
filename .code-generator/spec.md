@@ -70,12 +70,13 @@ No answers were given. No questions were asked.
   - Add `PromoteDrafts *string` to `PartialReviewSettings`.
   - Validate it in `MergeWith`. The error is "review promote_drafts must be off or checks_green".
 - `internal/flow/settings.go`: add `scalarSetting("review.promote_drafts", ...)` to `reviewFields`.
+- `internal/flow/rename_internal_test.go`: add `PartialReviewSettings.PromoteDrafts` and `ReviewSettings.PromoteDrafts` to the `renameFieldClassification` metadata class next to `ReadyRequires` (lines 449, 465), keeping those sorted lists sorted, so `TestRenameTypeInventory` passes.
 - `internal/flow/events.go`: when stored settings have an empty `PromoteDrafts`, normalize it to `off` (next to line 565).
 - `internal/instance/config.go`: add `PromoteDrafts *string` with tag `json:"promote_drafts"` to `reviewWire`, and pass it into `partial`.
 - `internal/cli/cli.go`:
   - Add the `--promote-drafts` flag next to `ready-requires` (lines 2484 and 2632).
   - Add a usage line next to line 111.
-  - Wire `Drafts` into the poller at line 2211.
+  - In `reviewPoller` (line 2202), wire `Drafts`. Pass the dedup tracker in as a long-lived parameter that its callers create once, like `droppedPRs *github.DroppedPRTracker`, so dedup holds across production poll rounds.
 - `internal/github/` (new file `draft_promotion.go`, called from `poll.go` after the ready-for-review action
   is split off, around lines 520-565):
   - The `DraftPromoter` interface.
@@ -118,7 +119,11 @@ Depends on nothing outside the repository. There is one repository, so there is 
   - `docs/runners.md`, `docs/configuration.md` and `SPEC.md` describe the opt-in promotion and its conditions.
   - The CLI usage text lists `--promote-drafts off|checks_green`.
   - The PR description states that promotion is one more GitHub write mutation through Metronome's existing GitHub
-    identity, with no new secret, and that this identity already has the pull-request write permission it uses to merge.
+    identity, with no new secret. `markPullRequestReadyForReview` needs pull-request write. The PR confirms that the
+    identity already holds the pull-request write the poller uses today: PR body edits (`BodyEditor`),
+    review-thread reply and resolve (`internal/github/comments.go` `ReplyToThread`/`ResolveThread`), and
+    merging PRs (`internal/github/merge_pr.go`). It does not claim that merge alone needs only pull-request write.
+  - Any "user confirms at review" line goes under the `## Security Impact` heading, never in it.
 - R8 (playlist-tech/metronome): the PR is opened as a draft with `AB#1604031` in the body. It has a section whose
   heading is exactly `## Security Impact`, with exactly one ticked box, "documented below". It contains no Slack
   links. It does not touch `internal/notion`, and nothing in it names a company or private system.
@@ -160,7 +165,10 @@ Depends on nothing outside the repository. There is one repository, so there is 
   - Postgres, Windows and macOS jobs are left to CI.
 - A10 — R7, playlist-tech/metronome, level 1. Run `grep -n "promote_drafts\|promote-drafts" docs/runners.md docs/configuration.md SPEC.md internal/cli/cli.go`.
   - Every file has at least one match.
-  - The PR body contains the identity and permission statement.
+  - Reading `git diff origin/main -- docs/runners.md` shows that the draft/ready passages near lines 855-866,
+    925-933 and 1440 were updated.
+  - It also shows a subsection that lists every R3 condition, the R4 never-re-promote rule, and the R6 failure-note behaviour.
+  - The PR body contains the identity and permission statement from R7.
 - A11 — R8, playlist-tech/metronome, level 1. Run `git diff --name-only origin/main...HEAD | grep -c '^internal/notion/'` and review the PR body.
   - The count is 0.
   - The PR is a draft and its body contains `AB#1604031`.
