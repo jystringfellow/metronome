@@ -1,5 +1,8 @@
 # Code request cg-1e148ae9 — spec
 
+Status: needs-human. Spec review rounds are exhausted (3 of 3, last verdict CHANGES_REQUESTED). The round 3
+findings are folded in below but have not been reviewed.
+
 ## Ask
 
 Open one draft PR on `playlist-tech/metronome` off `main` (`fc5145a` or later) with `AB#1604240` in the body.
@@ -43,7 +46,7 @@ not depend on when Metronome records the approval.
 
 ## Assumptions
 
-- AS1: the "qualifying head approval" is the newest review in `latestVerdicts(snap.Reviews, nil)`
+- AS1: the "qualifying head approval" is the newest AI approval: among `latestVerdicts(snap.Reviews, nil)`, the newest review
   (`internal/github/reconcile.go:503`; `nil` so `sl.Approvers` never hides the AI reviewer) with
   `State == ReviewApproved`, `CommitSHA == snap.HeadSHA`, and an author in `required_ai_reviewers` (compared with
   `flow.NormalizeBotLogin`), provided no latest verdict at the head is `ReviewChangesRequested`. Its `SubmittedAt`
@@ -51,13 +54,14 @@ not depend on when Metronome records the approval.
   the head covers nothing. Approvals are not tied to the comment's login.
 - AS2: with the switch on and a cover time present, these are "covered" (no text matching):
   (a) a conversation comment (`activity.Conversation`) by a bot author (`Author.Bot` or `[bot]` suffix; the only
-  bot comments `Counted` accepts are `trusted_bots`) with `CreatedAt` at or before the cover time;
+  bot comments `Counted` accepts are `trusted_bots`) or by a `required_ai_reviewers` login of any account type,
+  with `CreatedAt` at or before the cover time;
   (b) an `ReviewApproved` review body at the head (`ReviewBody.CommitSHA == snap.HeadSHA`) whose author is in
   `required_ai_reviewers`, on any slice status. Today such a body is skipped only on an `approved` slice
   (`internal/github/comments.go:886-889`); on an in-review slice a user-type AI reviewer login passes `Counted`
   under trust `auto` on a private repository (`comments.go:404-407`) and its non-empty body counts.
   Never covered: a body that is a fix command (`commandBody(..., settings.Command)` matched), comments after the
-  cover time, comments by people, thread comments, CHANGES_REQUESTED or COMMENTED review bodies.
+  cover time, comments by people not in `required_ai_reviewers`, thread comments, CHANGES_REQUESTED or COMMENTED review bodies.
   Consequence (follows from not pairing logins): any trusted bot's conversation comment at or before the AI
   approval is covered, including another trusted bot's. `docs/configuration.md` and `docs/runners.md` state this.
 - AS3: covered comments are excluded where they are collected, like the existing APPROVED-body skip: they do not
@@ -148,7 +152,11 @@ Single repository; no ordering.
 - A3 (R3, playlist-tech/metronome, level 1): same command — subtests with the switch on each still start rework:
   (a) CHANGES_REQUESTED review at head from `rev` (the harness slice's approver, `review_commands_poll_test.go:70`; `reviewTrigger` and `recordReviews` read change requests through `latestVerdicts(snap.Reviews, sl.Approvers)`) records `changes-requested`; (b) bot summary with no AI
   approval at head; (c) bot summary posted after the approval; (d) unresolved thread opened by the bot;
-  (e) `/metronome fix` conversation command (trigger `command`), each records `review-rework`. Expected: PASS.
+  (e) `/metronome fix` conversation command (trigger `command`), each records `review-rework`; (f) a person (`rev`)
+  approves after the AI approval and the cover still applies (no rework, A1 fixture); (g) the A1 case with the
+  summary posted by the user-type `reviewer` login instead of the bot starts no rework; (h) documented edge: a
+  second trusted bot's earlier conversation summary is covered by the AI approval unless that bot submits a
+  CHANGES_REQUESTED review, which does start rework. Expected: PASS.
 - A4 (R4, playlist-tech/metronome, level 1): same command — subtest with the switch off and the A1 fixture
   records `review-rework` with trigger `comments`, identical to `main`. Expected: PASS.
 - A5 (R4, playlist-tech/metronome, level 1): `go test -count=1 -run 'Replay|Golden|Legacy' ./internal/flow` and

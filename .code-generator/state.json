@@ -1,6 +1,6 @@
 {
   "request": "cg-1e148ae9",
-  "status": "running",
+  "status": "needs-human",
   "started_at": "2026-12-10T23:14:19Z",
   "ask": "Open one draft PR on playlist-tech/metronome off main (fc5145a or later) with AB#1604240 in the body: an AI reviewer's approving conversation summary on an approved head must not start a review-rework run; changes-requested summaries, threads and /metronome fix still do. Generic, behind an off-by-default switch, off path identical incl. events and replay. Tests through the public poller path. Exact two '## Security Impact' lines, one ticked; no Slack links; diff < 1000 lines; document new setting in docs/configuration.md; draft only.",
   "investigation": {
@@ -38,7 +38,7 @@
     "AS7 no workstream settings are changed",
     "Late approval recording (poll.go:639) is a symptom, not the cause; left unchanged because changing it alters recorded events with the switch off"
   ],
-  "spec_rounds": 2,
+  "spec_rounds": 3,
   "spec_tests": [
     {
       "round": 1,
@@ -76,6 +76,23 @@
         ]
       },
       "result": "fail; all findings addressed"
+    },
+    {
+      "round": 3,
+      "traceability": "pass",
+      "grounding": "pass",
+      "review": {
+        "task": "task-5bcf2c68",
+        "verdict": "CHANGES_REQUESTED",
+        "blocking": [
+          "conversation summaries from user-type required_ai_reviewers logins not covered (AS2(a)/R2)"
+        ],
+        "minor": [
+          "AS1 'newest' ambiguous: newest AI approval",
+          "second trusted bot's change-asking summary covered without an acceptance check"
+        ]
+      },
+      "result": "fail on last round; findings folded into spec unreviewed; no builder started"
     }
   ],
   "spec_reopened": false,
