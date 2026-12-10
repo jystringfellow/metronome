@@ -2764,7 +2764,7 @@ The instance file accepts `skill_sources: [{repo, path_prefix?, url?, token_env?
 identities and optional subtree prefixes at component boundaries. URL defaults to
 `https://github.com/<owner>/<repo>.git`; explicit HTTPS, credential-free HTTP and local file URLs
 are supported under §9.1's URL rules. Credentials require HTTPS. Entries have unique names,
-`kind: skill` (default), a full 40-hex commit, canonical SHA-256 digest, safe relative subtree and
+`kind: skill` (default) or `kind: plugin` (see below), a full 40-hex commit, canonical SHA-256 digest, safe relative subtree and
 `scripts: none` (default) or `sandboxed`. `skill_max_bytes` defaults to 25 MiB compressed and
 `skill_retention` to `720h`; explicit nonpositive values are refused.
 
@@ -2780,12 +2780,33 @@ Pins pre-staged with `skill add`/`update` (section 9.4) are exact verified tuple
 hydration needs no Git; other new pins depend on Git availability during deployment.
 Standby/takeover probe statuses retain their documented lifecycle meanings.
 
+**Plugins.** `kind: plugin` pins a plugin tree exactly as a skill is pinned: same sources, path
+rules, commit and digest, fetch, verified-tuple cache, archive, delivery, retention and provenance;
+the verified archive for a digest never depends on the kind. Any other `kind` value is refused at
+`skills.<index>.kind` by config check. Config check stays offline and does not read the tree.
+Hydration, on both fetch and cache hit (a stored blob is inspected again), additionally requires the
+manifest `.claude-plugin/plugin.json` to exist as a regular file and parse as a JSON object, and
+refuses the entry at `skills.<index>` otherwise. It then validates every path the manifest declares:
+the string, list or `source` values of `skills`, `commands`, `agents` and `outputStyles`; a string
+path, list or inline definition for `hooks`, `mcpServers` and `lspServers`; and each
+`${CLAUDE_PLUGIN_ROOT}/…` path inside inline definitions or referenced definition files. A path must
+be relative, and must stay inside the pinned tree at every step including through in-tree symlinks;
+absolute paths, backslashes, `..` climbing out of the tree and a root variable not followed by `/`
+are refused. Symlinks that leave the tree are already refused when the tree is built or read back.
+A plugin is executable when it declares non-empty `hooks`, `mcpServers` or `lspServers`, or ships
+`hooks/hooks.json`, `.mcp.json` or `.lsp.json`. An executable plugin registered `scripts: none`
+(default) is refused at `skills.<index>.scripts`; `scripts: sandboxed` binds only to a
+`sandboxed: true` dispatcher, as for a script-bearing skill. Script-bearing classification of the
+tree (§9.1) applies to plugins unchanged. A pinned plugin's `kind` appears in the `skill_pin` as
+`"kind":"plugin"`; skill pins omit it, so existing pins, registry events and `bundle_hash` values
+are unchanged and logs written before this field replay identically.
+
 Source credential variables join startup secret capture, private secret-file classification,
 child-environment stripping and diagnostic redaction. Startup initializes redaction from raw declared
 credential names and captured or mounted values before strict configuration decoding, including
 quoted/escaped forms in early errors. Fetch uses an explicit captured lookup and
-never restores credentials to the process environment. `METRONOME_SKILL_DIR`, `METRONOME_SKILL_REF`,
-`METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY` are reserved against credential/database use.
+never restores credentials to the process environment. `METRONOME_SKILL_DIR`, `METRONOME_SKILL_KIND`,
+`METRONOME_SKILL_REF`, `METRONOME_SKILL_ARCHIVE` and `METRONOME_SKILL_QUERY` are reserved against credential/database use.
 
 Dispatcher file/API/CLI settings accept `skill` and `sandboxed` (default false), including explicit
 clearing. A `scripts: sandboxed` skill requires a `sandboxed: true` dispatcher. This flag is an
@@ -2852,8 +2873,9 @@ symlinks work without relaxing the unpacker's rejection of symlinked destination
 Files and directories lose write bits, preserving executable bits; cleanup restores permissions
 without following symlinks. Source credentials stay server-side. A bound fresh run exports absolute
 `METRONOME_SKILL_DIR`, stable `METRONOME_SKILL_REF` and, for remote submission, absolute
-`METRONOME_SKILL_ARCHIVE`. A recovered remote task skips download/unpack even without a run token
-and exports only REF. Inherited delivery variables cannot override these values. Delivery failure
+`METRONOME_SKILL_ARCHIVE`. Every bound run also exports `METRONOME_SKILL_KIND`, `skill` or `plugin`;
+an unbound run exports no `METRONOME_SKILL_*` variable. A recovered remote task skips
+download/unpack even without a run token and exports only REF and KIND. Inherited delivery variables cannot override these values. Delivery failure
 starts no child and releases using the run's own grant and a sanitized fixed failure reason.
 During fresh standalone skill preparation, SIGINT and SIGTERM cancel delivery and clean temporary
 artifacts before attempting that release; release failure remains an error.
@@ -2870,7 +2892,7 @@ Structured pins always retain the full commit, digest, source URL, repository, s
 unimplemented. It is `sha256:<lowercase hex>` over compact UTF-8 JSON with fields in this exact order:
 `stage` (`plan`, `execute`, `release`), `workstream`, `target` (slice ID for execute, item ID otherwise),
 and optional `skill_pin`. The pin's field order is `name`, `repo`, `source_url`, `path`, `commit`,
-`digest`, optional `scripts`; JSON uses Go encoding/json escaping with no trailing newline.
+`digest`, optional `scripts`, optional `kind` (present only as `plugin`); JSON uses Go encoding/json escaping with no trailing newline.
 An absent pin omits `skill_pin`; empty scripts omit `scripts`. No run ID, token, lease, credential
 name/value, timestamps or untracked resolver context enters the hash. Reclaims with the same inputs
 have the same hash. Historical events without these additive fields are never backfilled.

@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jystringfellow/metronome/internal/skill"
 )
 
 func TestRunClosedTimestampAllStages(t *testing.T) {
@@ -83,5 +86,29 @@ func TestSkillCollectionReferencesAndLock(t *testing.T) {
 	e.mu.Unlock()
 	if !errors.Is(err, p.err) {
 		t.Fatal("collection error lost", err)
+	}
+}
+
+func TestSkillPinWithoutKindKeepsPreKindEncodingAndBundleHashOnlyPluginDiffers(t *testing.T) {
+	legacy := `{"name":"review","repo":"acme/skills","source_url":"https://github.com/acme/skills.git","path":"review","commit":"` + strings.Repeat("a", 40) + `","digest":"sha256:` + strings.Repeat("b", 64) + `","scripts":"none"}`
+	var pin SkillPin
+	if err := json.Unmarshal([]byte(legacy), &pin); err != nil {
+		t.Fatal(err)
+	}
+	if pin.Kind != "" {
+		t.Fatalf("pin written before kinds existed decoded kind %q, want empty", pin.Kind)
+	}
+	again, err := json.Marshal(pin)
+	if err != nil || string(again) != legacy {
+		t.Fatalf("pin written before kinds existed must re-encode identically: %s %v", again, err)
+	}
+	legacyHash := skill.Hash([]byte(`{"stage":"execute","workstream":"default","target":"I1","skill_pin":` + legacy + `}`))
+	if got := claimBundleHash("execute", "default", "I1", &pin); got != legacyHash {
+		t.Fatalf("skill pin must keep the claim bundle hash written before kinds existed: %s != %s", got, legacyHash)
+	}
+	plugin := pin
+	plugin.Kind = "plugin"
+	if claimBundleHash("execute", "default", "I1", &plugin) == legacyHash {
+		t.Fatal("plugin pin hashes like a skill pin: only a plugin pin may change the bundle hash")
 	}
 }
