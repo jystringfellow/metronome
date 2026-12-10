@@ -176,3 +176,44 @@ func TestBindDispatcherSkillDuplicateRequestReportsRecordedOutcome(t *testing.T)
 		t.Fatalf("duplicate bind reported %+v, original %+v", retry.Skill, bound.Skill)
 	}
 }
+
+func TestReferenceRegisteredSkillIsNotInheritedByName(t *testing.T) {
+	h := bindHarness(t)
+	h.ok(h.eng.CreateWorkstream(ctx(), "owner2", "", "other", flow.PartialLimits{}))
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner = "ship", "worker", "runner"
+	h.ok(h.eng.AddDispatcher(ctx(), "owner2", "", "other", spec))
+	first, second := referencePin("a"), referencePin("b")
+	h.ok(h.eng.BindDispatcherSkill(ctx(), "owner", "", "default", "build", flow.DispatcherPatch{}, first, ""))
+
+	name := "lint"
+	before := h.eng.LastSeq()
+	_, err := h.eng.SetDispatcher(ctx(), "owner2", "", "other", "ship", flow.DispatcherPatch{Skill: &name})
+	wantCode(t, err, flow.CodeConflict)
+	if err == nil || !strings.Contains(err.Error(), "acme/skills//lint@REF") {
+		t.Fatalf("refusal does not point at the reference form: %v", err)
+	}
+	spec.Name, spec.Skill = "deploy", "lint"
+	_, err = h.eng.AddDispatcher(ctx(), "owner2", "", "other", spec)
+	wantCode(t, err, flow.CodeConflict)
+	if h.eng.LastSeq() != before {
+		t.Fatal("a refused by-name bind wrote events")
+	}
+
+	h.ok(h.eng.BindDispatcherSkill(ctx(), "owner2", "", "other", "ship", flow.DispatcherPatch{}, first, first.Commit))
+	h.ok(h.eng.BindDispatcherSkill(ctx(), "owner", "", "default", "build", flow.DispatcherPatch{}, second, first.Commit))
+	ship := func() (pin flow.SkillPin) {
+		h.eng.View(func(s *flow.State) { pin = s.Workstreams["other"].Dispatchers["ship"].SkillPin })
+		return
+	}
+	h.ok(h.eng.SetDispatcher(ctx(), "owner2", "", "other", "ship", flow.DispatcherPatch{Skill: &name}))
+	concurrency := 2
+	h.ok(h.eng.SetDispatcher(ctx(), "owner2", "", "other", "ship", flow.DispatcherPatch{Concurrency: &concurrency}))
+	if got := ship(); got != first {
+		t.Fatalf("a by-name edit moved ship to another owner's commit %s", got.Commit)
+	}
+	h.ok(h.eng.BindDispatcherSkill(ctx(), "owner2", "", "other", "ship", flow.DispatcherPatch{}, second, second.Commit))
+	if got := ship(); got != second {
+		t.Fatalf("a reference re-bind did not move ship: %s", got.Commit)
+	}
+}

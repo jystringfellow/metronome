@@ -682,8 +682,11 @@ func (d *decider) resolveSkill(name string, sandboxed bool, current SkillPin) (S
 	byReference := ok && d.s.SkillsByReference[name]
 	if d.boundSkill != nil && d.boundSkill.Name == name {
 		pin, byReference = *d.boundSkill, true
-	} else if byReference && current.Name == name {
-		// A reference registration is shared across workstreams; only this dispatcher's own re-bind moves its pin.
+	} else if byReference {
+		// A by-name bind would hand this dispatcher a commit another owner chose; it may only keep its own pin.
+		if current.Name != name {
+			return SkillPin{}, fail(CodeConflict, "skill %q was registered by reference, not by an operator; bind it by reference to %s//%s@REF so this dispatcher resolves and reviews its own commit", name, pin.Repo, pin.Path)
+		}
 		pin = current
 	}
 	if byReference {

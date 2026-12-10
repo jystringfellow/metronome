@@ -2744,7 +2744,9 @@ see [upgrade and rollback precautions](github-app.md#scoped-dispatch-tokens).
 A dispatcher can bind a reviewed skill from the instance registry with `skill: NAME`.
 A workstream owner or instance operator can also bind a stored dispatcher by reference in one step,
 `metronome dispatcher set WORKSTREAM NAME --skill OWNER/REPO//PATH@REF`. This registers the pin at
-the ref's full commit if needed, subject to `skill_sources`, and asks before re-pinning a moved ref.
+the ref's full commit if needed, subject to `skill_sources`, and asks before re-pinning a moved ref
+or moving the dispatcher off the commit it holds. An entry registered this way binds other
+dispatchers only by reference, not by `skill: NAME`.
 Run tokens are refused, so a runner cannot rebind its own dispatcher; see
 [configuration](configuration.md#bind-a-stored-dispatcher-to-a-skill-by-reference).
 Claims for Plan, Execute and Release snapshot its immutable `skill_pin` and `bundle_hash` in the

@@ -234,16 +234,22 @@ or an instance operator, checked before any Git access. Run tokens and board ses
 `POST /v1/workstreams/{name}/dispatchers/{dispatcher}` accepts `skill_ref` and `skill_commit` (the
 commit the caller reviewed; required when the ref moved, and refused if the ref now resolves elsewhere),
 and `POST .../skill-preview` with `{"skill_ref": ...}` reports `status` (`new`, `registered` or
-`moved`), the name, the full commit and, for a moved ref, the old commit and diff without changing
-anything. The MCP `set_dispatcher` tool accepts `skill_ref` and shows the pin, and the diff for a
+`moved`), the name, the full commit and, for a moved ref, the old commit (the dispatcher's own commit
+when it is already bound to that skill) and diff without changing anything. The MCP `set_dispatcher` tool accepts `skill_ref` and shows the pin, and the diff for a
 moved ref, in its confirmation.
 
 Entries registered this way live in the event log, not the instance file. Startup reconciliation keeps
 them, and they appear in `skill list`. If the instance file later declares the same name, the file
 takes the entry over. After that, removing the name from the file removes the entry.
 A registry entry is shared by name across workstreams, but each dispatcher keeps the commit it was
-bound to: editing another setting such as `--concurrency` never moves it, and another workstream
-re-pinning the same name leaves it alone. Re-bind the dispatcher with `--skill` to move it.
+bound to: editing another setting such as `--concurrency`, or passing the registered name to `--skill`,
+never moves it, and another workstream re-pinning the same name leaves it alone. Re-bind the
+dispatcher with `--skill OWNER/REPO//PATH@REF` to move it; when that commit differs from the one the
+dispatcher holds, the preview reports `moved` with the dispatcher's own commit and diff, and the bind
+needs confirmation even if the registry is already at the new commit. Because an entry registered
+this way was chosen by a workstream owner rather than an operator, a dispatcher not already bound to
+it cannot take it by name (`--skill NAME`, `skill: NAME`); that is refused, and the dispatcher binds by
+reference so it resolves and reviews its own commit under `skill_sources`.
 With `--json`, the resolver line and a moved ref's diff go to stderr and stdout carries only the JSON
 result. `by_reference` registrations are forward-only; see
 [operations](operations.md) before rolling back.

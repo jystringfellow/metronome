@@ -56,9 +56,14 @@ func (s *server) planSkillRef(ctx context.Context, actor, ws, name, ref string, 
 		return preview, flow.SkillPin{}, err
 	}
 	exists, bound := false, ""
+	var own flow.SkillPin
 	s.eng.View(func(st *flow.State) {
 		if w := st.Workstreams[ws]; w != nil && w.Dispatchers[name] != nil {
-			exists, bound = true, w.Dispatchers[name].Skill
+			d := w.Dispatchers[name]
+			exists, bound, own = true, d.Skill, d.SkillPin
+			if d.Pending != nil {
+				bound, own = d.Pending.Spec.Skill, d.Pending.SkillPin
+			}
 		}
 	})
 	if !exists {
@@ -96,8 +101,27 @@ func (s *server) planSkillRef(ctx context.Context, actor, ws, name, ref string, 
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
+	// A dispatcher keeps its own commit when the shared entry moves, so compare against that commit too.
+	ownMoved := bound != "" && own.Repo == target.Repo && own.Path == target.Path && own.Commit != "" && own.Commit != target.Commit
+	diff := func(old string) error {
+		if !withDiff {
+			return nil
+		}
+		diff, err := admin.DiffSkill(ctx, SkillDiffRequest{Repo: target.Repo, Path: target.Path, OldCommit: old, Ref: target.Commit})
+		if err != nil {
+			return err
+		}
+		preview.Diff, preview.Truncated = diff.Diff, diff.Truncated
+		return nil
+	}
 	if i := slices.IndexFunc(candidates, func(pin flow.SkillPin) bool { return pin.Commit == target.Commit }); i >= 0 {
 		preview.Status, preview.Name = SkillRefRegistered, candidates[i].Name
+		if ownMoved {
+			preview.Status, preview.OldCommit = SkillRefMoved, own.Commit
+			if err := diff(own.Commit); err != nil {
+				return preview, flow.SkillPin{}, err
+			}
+		}
 		return preview, candidates[i], nil
 	}
 	if len(candidates) > 0 {
@@ -106,12 +130,11 @@ func (s *server) planSkillRef(ctx context.Context, actor, ws, name, ref string, 
 		if !byReference[existing.Name] {
 			return preview, flow.SkillPin{}, &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("skill %q is declared in the instance file at %s and %s now resolves to %s; re-pin it with skill update", existing.Name, existing.Commit, target.Ref, target.Commit)}
 		}
-		if withDiff {
-			diff, err := admin.DiffSkill(ctx, SkillDiffRequest{Repo: target.Repo, Path: target.Path, OldCommit: existing.Commit, Ref: target.Commit})
-			if err != nil {
-				return preview, flow.SkillPin{}, err
-			}
-			preview.Diff, preview.Truncated = diff.Diff, diff.Truncated
+		if ownMoved {
+			preview.OldCommit = own.Commit
+		}
+		if err := diff(preview.OldCommit); err != nil {
+			return preview, flow.SkillPin{}, err
 		}
 		return preview, existing, nil
 	}
@@ -140,7 +163,7 @@ func (s *server) bindSkillRef(ctx context.Context, actor, requestID, ws, name st
 		return flow.Result{}, &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("skill %q is pinned at %s and %s now resolves to %s; review the diff and confirm the new commit; nothing changed", plan.Name, plan.OldCommit, plan.Ref, plan.Commit)}
 	}
 	pin := existing
-	if plan.Status != SkillRefRegistered {
+	if existing.Commit != plan.Commit {
 		admin, err := s.dispatcherSkillAdmin()
 		if err != nil {
 			return flow.Result{}, err

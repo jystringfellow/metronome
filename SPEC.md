@@ -2951,8 +2951,11 @@ commit (section 9.4), and classifies the `(repository, path)` against the active
   component, and a different skill already holding that name is refused. Script-bearing trees
   register `scripts: sandboxed`, and the dispatcher's sandbox rule then applies.
 - registered at the resolved commit: bind only. No registry event is written, and an already bound
-  dispatcher writes nothing.
-- registered at another commit (a moved ref): the caller must have reviewed the subtree diff and
+  dispatcher writes nothing. If this dispatcher is bound to the same `(repository, path)` at another
+  commit, the bind is a move for it and is treated as a moved ref below, with the dispatcher's own
+  commit as the old commit, but writes only `workstream_dispatcher_set`.
+- registered at another commit (a moved ref): the caller must have reviewed the subtree diff from the
+  dispatcher's own commit (or the registry's, when the dispatcher is not bound to that skill) and
   confirmed the new commit. The CLI prompts or takes `--yes`. Declining changes nothing. Confirmation
   commits `workstream_dispatcher_set` and `skill_updated` in one batch. Entries declared in the instance
   file are refused here and re-pin through `skill update`.
@@ -2965,7 +2968,7 @@ unreferenced cache entry, which collection removes under section 9.2 retention. 
 combined with `skill_ref`. `POST .../skill-preview` reports `status` (`new`, `registered`, `moved`),
 name, full commit and, for a moved ref, the old commit and the diff, without writing. The MCP
 `set_dispatcher` tool accepts `skill_ref`, previews it into its confirmation and commits with the
-previewed commit. Catalog names resolve only in the CLI: with `--config FILE`, the CLI runs that file's
+previewed commit; its `Changed` line lists `skill` whenever the preview is not a plain `registered` bind. Catalog names resolve only in the CLI: with `--config FILE`, the CLI runs that file's
 `skill_resolver` and checks the result against the file's `skill_sources` before calling the server.
 
 Registry events written this way carry `by_reference: true`. Startup reconciliation keeps such entries
@@ -2974,8 +2977,13 @@ when the instance file omits them. A file declaration of the same name takes the
 entry is shared by name across workstreams, so the registry holds the latest pin while each dispatcher
 keeps the pin it was bound to. A stored dispatcher edit that keeps a reference-registered skill name
 (for example `--concurrency`) keeps that dispatcher's own pinned commit, subject to the current
-`skill_sources` and sandbox rule; only a re-bind of that dispatcher by its own owner or an operator
-moves it. Another workstream re-pinning the shared entry therefore leaves this dispatcher where it was.
+`skill_sources` and sandbox rule; only a re-bind of that dispatcher by reference, by its own owner or
+an operator, moves it. Naming the skill again in `skill` does not. Another workstream re-pinning the
+shared entry therefore leaves this dispatcher where it was. A reference-registered pin was chosen by a
+workstream owner, not an operator, so a dispatcher not already bound to that name cannot bind it by
+name (`skill`, stored or added); that is refused (`conflict`), and the dispatcher binds by reference,
+resolving its own commit under `skill_sources` and the moved-ref confirmation. An operator who wants the
+entry shared by name declares it in the instance file, which takes it over.
 With `--json`, the CLI writes the `skill_resolver` line and a moved ref's diff to stderr so stdout is
 only the JSON result. A repeated request ID returns the recorded outcome (`registered`, `updated` or
 `bound`), rebuilt from the recorded registry events. Older logs lack the field and replay unchanged.

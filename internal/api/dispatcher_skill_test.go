@@ -168,3 +168,55 @@ func TestDispatcherSkillRefAPIEnforcesRules(t *testing.T) {
 		t.Fatal("a refused request changed state")
 	}
 }
+
+func TestDispatcherSkillRefMovesADispatcherLeftBehindTheRegistry(t *testing.T) {
+	s := newSkillRefServer(t)
+	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner = "ship", "worker", "runner"
+	if _, err := s.eng.AddDispatcher(t.Context(), "owner", "", "default", spec); err != nil {
+		t.Fatal(err)
+	}
+	ref := `{"skill_ref":"acme/skills//review@main"}`
+	s.post("", "owner-login", ref, http.StatusOK)
+	s.admin.commit = second
+	req := httptest.NewRequest(http.MethodPost, "/v1/workstreams/default/dispatchers/ship", strings.NewReader(`{"skill_ref":"acme/skills//review@main","skill_commit":"`+second+`"}`))
+	req.Header.Set("Authorization", "Bearer owner-login")
+	res := httptest.NewRecorder()
+	s.svc.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("re-pin through ship: %d %s", res.Code, res.Body)
+	}
+	pins := func() (registry, build string) {
+		s.eng.View(func(st *flow.State) {
+			registry, build = st.Skills["review"].Commit, st.Workstreams["default"].Dispatchers["build"].SkillPin.Commit
+		})
+		return
+	}
+	if registry, build := pins(); registry != second || build != first {
+		t.Fatalf("setup: registry %s build %s", registry, build)
+	}
+
+	var preview api.DispatcherSkillPreview
+	if err := json.Unmarshal([]byte(s.post("/skill-preview", "owner-login", ref, http.StatusOK)), &preview); err != nil || preview.Status != api.SkillRefMoved || preview.Name != "review" || preview.OldCommit != first || preview.Commit != second || !strings.Contains(preview.Diff, "+new guidance") {
+		t.Fatalf("preview for a dispatcher behind the registry %+v %v", preview, err)
+	}
+	before := s.eng.LastSeq()
+	if body := s.post("", "owner-login", ref, http.StatusConflict); !strings.Contains(body, "review the diff and confirm the new commit") {
+		t.Fatal(body)
+	}
+	if registry, build := pins(); s.eng.LastSeq() != before || registry != second || build != first {
+		t.Fatal("an unconfirmed move changed state")
+	}
+	var result flow.Result
+	if err := json.Unmarshal([]byte(s.post("", "owner-login", `{"skill_ref":"acme/skills//review@main","skill_commit":"`+second+`"}`, http.StatusOK)), &result); err != nil || result.Skill == nil || result.Skill.Outcome != flow.SkillBindingBound {
+		t.Fatalf("confirmed move %+v %v", result.Skill, err)
+	}
+	if registry, build := pins(); registry != second || build != second {
+		t.Fatalf("confirmed move: registry %s build %s", registry, build)
+	}
+	preview = api.DispatcherSkillPreview{}
+	if err := json.Unmarshal([]byte(s.post("/skill-preview", "owner-login", ref, http.StatusOK)), &preview); err != nil || preview.Status != api.SkillRefRegistered || preview.OldCommit != "" {
+		t.Fatalf("preview once bound at the resolved commit %+v %v", preview, err)
+	}
+}

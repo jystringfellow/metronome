@@ -93,6 +93,9 @@ func TestMCPSetDispatcherBindsSkillByReference(t *testing.T) {
 	if !strings.Contains(message, "Skill: re-pins review from "+first+" to "+second) || !strings.Contains(message, "+new guidance") || !strings.Contains(text, "declined") {
 		t.Fatalf("moved ref confirmation:\n%s\nresult: %s", message, text)
 	}
+	if strings.Contains(message, "Changed: nothing") || !strings.Contains(message, "Changed: skill") {
+		t.Fatalf("re-pinning the bound name did not list skill as changed:\n%s", message)
+	}
 	if engine.LastSeq() != before {
 		t.Fatal("a declined re-pin changed state")
 	}
@@ -106,6 +109,10 @@ func TestMCPSetDispatcherBindsSkillByReference(t *testing.T) {
 	}
 	if registered, bound := pin(); registered.Commit != second || bound != second {
 		t.Fatal("a confirmed re-pin did not move the pin")
+	}
+	peer.ok("set_dispatcher", args, nil)
+	if !strings.Contains(message, "Changed: nothing") {
+		t.Fatalf("binding the already bound pin listed a change:\n%s", message)
 	}
 
 	before = engine.LastSeq()
