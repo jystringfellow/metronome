@@ -114,6 +114,7 @@ Workstreams:
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
   workstream set NAME --auto-tiers 0,1 --merge-approvers LOGIN,... --auto-merge-delay DURATION
   workstream set NAME --land-older-first on|off --hold-timeout DURATION
+  workstream set NAME --land-before-dependents on|off  raise a slice's merge ask before siblings that wait on it
   merge-hold release SLICE_ID  release the merge hold for the current PR head
   workstream archive|unarchive NAME [--json]  operator-only; archive drops Ready/shelved items and releases refs
         Idle keeps the queue. Archive retires it; --archived includes active and archived streams.
@@ -2454,7 +2455,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var autoTiers, mergeApprovers *string
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay}
-	var landOlderFirst *string
+	var landOlderFirst, landBeforeDependents *string
 	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
@@ -2463,6 +2464,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		autoTiers = fs.String("auto-tiers", "", "")
 		mergeApprovers = fs.String("merge-approvers", "", "")
 		landOlderFirst = fs.String("land-older-first", "", "")
+		landBeforeDependents = fs.String("land-before-dependents", "", "")
 		inherit = fs.String("inherit", "", "")
 		releaseTiers = fs.String("release-claim-tiers", "", "")
 		planApproval = fs.String("plan-approval", "", "")
@@ -2593,6 +2595,12 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 				settingErr = usagef("land-older-first must be on or off")
 			}
 			merge.LandOlderFirst = &value
+		} else if f.Name == "land-before-dependents" {
+			value := *landBeforeDependents == "on"
+			if *landBeforeDependents != "on" && *landBeforeDependents != "off" {
+				settingErr = usagef("land-before-dependents must be on or off")
+			}
+			merge.LandBeforeDependents = &value
 		} else if f.Name == "adopt-label" {
 			labelSet = true
 		} else if f.Name == "run-as" {
