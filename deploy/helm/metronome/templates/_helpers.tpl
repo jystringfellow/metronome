@@ -112,6 +112,18 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if not (has .Values.database.type (list "postgres" "sqlite")) -}}
 {{- fail "database.type must be postgres or sqlite" -}}
 {{- end -}}
+{{- $replicas := .Values.standby.replicas | default 1 -}}
+{{- if or (not (has (kindOf $replicas) (list "int" "int64" "float64"))) (ne (float64 $replicas) (floor (float64 $replicas))) (lt (float64 $replicas) 1.0) -}}
+{{- fail "standby.replicas must be an integer of at least 1" -}}
+{{- end -}}
+{{- if gt (float64 $replicas) 1.0 -}}
+{{- if not .Values.standby.enabled -}}
+{{- fail "standby.replicas above 1 requires standby.enabled=true: only one replica can hold the writer lock, and the others must wait as standbys" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.standby.podDisruptionBudget.enabled (le (float64 $replicas) 1.0) -}}
+{{- fail "standby.podDisruptionBudget.enabled requires standby.replicas of at least 2: with one replica minAvailable 1 would block every node drain" -}}
+{{- end -}}
 {{- if .Values.standby.enabled -}}
 {{- if ne .Values.database.type "postgres" -}}
 {{- fail "standby.enabled requires database.type=postgres" -}}

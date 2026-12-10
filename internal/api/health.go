@@ -39,6 +39,12 @@ type Service struct {
 	hold      time.Duration
 	wake      chan struct{}
 	inflight  sync.WaitGroup
+
+	writerMu      sync.Mutex
+	writer        string
+	writerChanged chan struct{}
+	forwardOnce   sync.Once
+	forwardRT     *http.Transport
 }
 
 type teamNotifyScope struct {
@@ -210,20 +216,17 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			code = http.StatusOK
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, code, map[string]string{"status": state})
+		body := map[string]string{"status": state}
+		if writer, _ := s.writerSnapshot(); writer != "" && state == "standby" {
+			body["writer"] = writer
+		}
+		writeJSON(w, code, body)
 		return
 	}
 	if !probe && r.Context().Value(localRequest{}) != true && wake != nil {
 		s.admission.Unlock()
-		timer := time.NewTimer(hold)
-		defer timer.Stop()
-		select {
-		case <-r.Context().Done():
+		if !s.holdOrForward(w, r, hold, wake) {
 			return
-		case <-timer.C:
-			writeStarting(w)
-			return
-		case <-wake:
 		}
 		s.admission.Lock()
 		state = s.state
@@ -316,5 +319,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func writeStarting(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "1")
+	w.Header().Set(unavailableHeader, "starting")
 	writeError(w, &flow.Error{Code: "unavailable", Message: "metronome is starting"})
 }

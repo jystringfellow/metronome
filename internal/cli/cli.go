@@ -44,6 +44,7 @@ Service:
   serve [--addr 127.0.0.1:7340] [--db metronome.db | --db-env NAME] [--tick 30s] [--config FILE]  board at /, probes at /healthz and /readyz
                          a postgres:// URL selects PostgreSQL
         [--standby] [--standby-hold 25s] [--drain-delay 3s]
+        [--advertise-url http://HOST:PORT]
         [--secret-file NAME ...] [--secret-files-only]
         Read declared NAME values once at startup from paths in NAME_FILE (1 byte to 1 MiB); restart to rotate.
         --secret-files-only refuses nonempty direct env values by known or configured credential name or
@@ -677,6 +678,15 @@ func (a *app) serve(parent context.Context) (result error) {
 	if *startup.standbyHold < 0 || *startup.drainDelay < 0 {
 		return usagef("standby hold and drain delay must be nonnegative")
 	}
+	advertise := *startup.advertiseURL
+	if advertise != "" {
+		if !postgres {
+			return usagef("--advertise-url requires PostgreSQL")
+		}
+		if err := store.ValidateAdvertiseURL(advertise); err != nil {
+			return usagef("--advertise-url: %v", err)
+		}
+	}
 	slackToken, slackAppToken, connectorSecrets := prepared.slackToken, prepared.slackAppToken, prepared.connectorSecrets
 	health := supervise.NewHealth(a.now, a.healthRedactor(connectorSecrets))
 	notionTokens := prepared.notionTokens
@@ -692,13 +702,17 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	ctx, cancelRun := context.WithCancel(runParent)
 	defer cancelRun()
+	dbCtx := sigCtx
+	if advertise != "" {
+		dbCtx = store.WithAdvertiseURL(dbCtx, advertise)
+	}
 	var st eventStore
 	var description string
 	var writer *store.Postgres
 	var stopWatch func()
 	if !standby {
 		if postgres {
-			writer, err = servePostgresWriter(sigCtx, db, *startup.drainDelay > 0)
+			writer, err = servePostgresWriter(dbCtx, db, *startup.drainDelay > 0)
 			if err == nil {
 				st, description = writer, writer.Description()
 				reportMigrations(a.out, writer.AppliedMigrations())
@@ -766,7 +780,10 @@ func (a *app) serve(parent context.Context) (result error) {
 		defer func() { cancelRun(); <-shutdownDone }()
 	}
 	if standby {
-		writer, err = serveOpenStandby(sigCtx, db, *startup.drainDelay > 0, func() { svc.SetStatus("standby") }, func() { svc.SetStatus("taking_over") })
+		dbCtx = store.WithStandbyObserver(dbCtx, svc.SetWriterURL, func(err error) {
+			fmt.Fprintf(a.errOut, "metronome: standby: %v; retrying\n", err)
+		})
+		writer, err = serveOpenStandby(dbCtx, db, *startup.drainDelay > 0, func() { svc.SetStatus("standby") }, func() { svc.SetStatus("taking_over") })
 		if err != nil {
 			if sigCtx.Err() != nil {
 				return nil

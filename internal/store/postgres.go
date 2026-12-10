@@ -88,6 +88,9 @@ func openPostgresWriter(ctx context.Context, url string, marker bool, migrations
 		return nil, err
 	}
 	s.migrations = migrations
+	if err := s.advertiseFrom(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.connect(ctx, true); err != nil {
 		return nil, err
 	}

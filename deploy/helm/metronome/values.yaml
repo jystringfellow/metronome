@@ -23,6 +23,17 @@ database:
 # PostgreSQL only; upgrade to a handoff-capable image before enabling.
 standby:
   enabled: false
+  # Replicas of the Deployment. 1 is the single replica of today. 2 runs one
+  # writer and one permanent warm standby: requests that reach the standby are
+  # forwarded to the writer (the pods advertise their pod IP through the
+  # downward API). Above 1 requires enabled: true. Board sessions are in
+  # memory until durable sessions land, so a failover signs people out.
+  replicas: 1
+  # Keeps one replica available through voluntary evictions such as node
+  # drains. Requires replicas of at least 2.
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
   hold: 25s
   # Availability delay consumes the request hold. Raise hold with this setting:
   # hold must exceed minReadySeconds + 18s, with extra room for measured startup.
