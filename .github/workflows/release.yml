@@ -129,7 +129,9 @@ jobs:
               exit 0
             fi
             echo "::warning::cosign sign attempt ${attempt} of 5 failed"
-            sleep $((attempt * 30))
+            if [ "${attempt}" -lt 5 ]; then
+              sleep $((attempt * 30))
+            fi
           done
           echo "::error::cosign sign failed after 5 attempts"
           exit 1
