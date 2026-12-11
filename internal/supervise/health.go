@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -36,6 +37,7 @@ type LoopStatus struct {
 	Failures      int       `json:"failures"`
 	LastError     string    `json:"last_error,omitempty"`
 	Summary       string    `json:"summary,omitempty"`
+	Notes         []string  `json:"notes,omitempty"`
 	StoppedAt     time.Time `json:"stopped_at,omitzero"`
 	NextRunAt     time.Time `json:"next_run_at,omitzero"`
 
@@ -210,6 +212,7 @@ func (h *Health) SnapshotWithVersion() (uint64, Report) {
 	loops := append(make([]LoopStatus, 0, len(h.loops)), h.loops...)
 	for index := range loops {
 		loops[index].Gaps = slices.Clone(loops[index].Gaps)
+		loops[index].Notes = slices.Clone(loops[index].Notes)
 		if len(loops[index].Gaps) == 0 {
 			loops[index].Gaps = nil
 		}
@@ -286,6 +289,8 @@ type Reporter struct {
 	now        func() time.Time
 	mu         sync.Mutex
 	summary    string
+	notes      []string
+	notesSet   bool
 	failed     bool
 }
 
@@ -356,7 +361,42 @@ func (r *Reporter) Summarize(text string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(r.notes) > 0 {
+		text = strings.TrimSuffix(summaryNotes(r.notes)+"; "+text, "; ")
+	}
 	r.summary = r.sanitize(text)
+}
+
+// summaryNoteBudget keeps the summary's notes prefix short enough that the round's own summary survives the 300-rune cap.
+const summaryNoteBudget = 150
+
+func summaryNotes(notes []string) string {
+	suffix := ""
+	if len(notes) > 1 {
+		suffix = fmt.Sprintf(" (+%d more in notes)", len(notes)-1)
+	}
+	first := []rune(notes[0])
+	if room := summaryNoteBudget - utf8.RuneCountInString(suffix); len(first) > room {
+		first = append(first[:room-1], '…')
+	}
+	return string(first) + suffix
+}
+
+func (r *Reporter) SetNotes(notes []string) {
+	if r == nil || r.health == nil {
+		return
+	}
+	var sanitized []string
+	for _, note := range notes {
+		if note = r.sanitize(note); note != "" {
+			sanitized = append(sanitized, note)
+		}
+	}
+	r.mu.Lock()
+	r.notes = sanitized
+	r.notesSet = true
+	r.mu.Unlock()
+	r.update(func(s *LoopStatus) { s.Notes = slices.Clone(sanitized) })
 }
 
 func (r *Reporter) SlackAskCounts(status SlackAskStatus) {
@@ -499,6 +539,9 @@ func (r *Reporter) finish(now time.Time, delay time.Duration, err error) (stoppe
 	message := r.errorText(err)
 	r.update(func(s *LoopStatus) {
 		s.Running = false
+		if !r.notesSet {
+			s.Notes = nil
+		}
 		stopped = s.State == "stopped"
 		if r.ctx.Err() != nil || stopped {
 			return

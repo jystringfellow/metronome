@@ -1450,6 +1450,39 @@ func TestWorkstreamLandBeforeDependentsFlag(t *testing.T) {
 	}
 }
 
+func TestWorkstreamClassicProtectionFlag(t *testing.T) {
+	e := newEnv(t)
+	check := func(value, source string) {
+		t.Helper()
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(e.ok("pat", "workstream", "list", "--json")), &views); err != nil || len(views) != 1 {
+			t.Fatal(views, err)
+		}
+		if views[0].Merge.ClassicProtection != value || views[0].Sources["merge.classic_protection"] != source {
+			t.Fatal(views[0])
+		}
+	}
+	check("", "built_in")
+	e.ok("operator", "workstream", "set", "default", "--classic-protection", "evaluate")
+	check("evaluate", "workstream")
+	e.ok("operator", "workstream", "set", "default", "--classic-protection", "refuse")
+	check("", "workstream")
+	e.ok("operator", "workstream", "set", "default", "--inherit", "merge.classic_protection")
+	check("", "built_in")
+	for _, args := range [][]string{{"--classic-protection", "other"}, {"--classic-protection", ""}, {"--classic-protection", "evaluate", "--execute", "1"},
+		{"--inherit", "merge.classic_protection", "--classic-protection", "evaluate"}} {
+		if output, code := e.run("operator", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+			t.Fatal(output)
+		} else if args[1] == "other" && !strings.Contains(output, "classic-protection must be refuse or evaluate") {
+			t.Fatal(output)
+		}
+	}
+	if output, _ := e.run("operator", "help"); !strings.Contains(output, "--classic-protection refuse|evaluate") {
+		t.Fatal(output)
+	}
+	check("", "built_in")
+}
+
 func TestBoardLabels(t *testing.T) {
 	e := newEnv(t)
 	items := []flow.BacklogItem{
@@ -2060,5 +2093,40 @@ func TestTriageInTextAndServedBrief(t *testing.T) {
 	history := e.resumedBrief("triage", "resume:    review comments need a reasoned reply or a fix\n", "rework:    review comments need a reasoned reply or a fix\n", "Why is this safe?")
 	if history["review_trigger"] != "triage" || history["rework_reason"] != flow.ResumeReviewTriage || history["review_comments_notice"] != api.TriageCommentsNotice {
 		t.Fatal(history)
+	}
+}
+
+func TestWorkstreamApprovalChecksFlag(t *testing.T) {
+	e := newEnv(t)
+	check := func(want []string) {
+		t.Helper()
+		out := e.ok("pat", "workstream", "list", "--json")
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(out), &views); err != nil || len(views) != 1 || !reflect.DeepEqual(views[0].Review.ApprovalChecks, want) {
+			t.Fatal(out, err)
+		}
+	}
+	e.ok("operator", "workstream", "set", "default", "--approval-checks", "Approval count,Required review")
+	check([]string{"Approval count", "Required review"})
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "approval-checks:Approval count/Required review") {
+		t.Fatal(out)
+	}
+	for _, args := range [][]string{{"--approval-checks", "Approval count,Approval count"}, {"--approval-checks", "Approval count,"}, {"--approval-checks", strings.Repeat("x", 256)}, {"--approval-checks", "Approval count", "--run-as", "example"}} {
+		if out, code := e.run("operator", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+			t.Fatal(args, out)
+		}
+	}
+	check([]string{"Approval count", "Required review"})
+	e.ok("operator", "workstream", "set", "default", "--approval-checks", "")
+	check(nil)
+	e.ok("operator", "workstream", "set", "default", "--approval-checks", "Approval count")
+	check([]string{"Approval count"})
+	e.ok("operator", "workstream", "set", "default", "--inherit", "review.approval_checks")
+	check(nil)
+	if out := e.ok("pat", "workstream", "list"); strings.Contains(out, "approval-checks:") {
+		t.Fatal(out)
+	}
+	if out := e.ok("pat", "help"); !strings.Contains(out, "--approval-checks") {
+		t.Fatal(out)
 	}
 }

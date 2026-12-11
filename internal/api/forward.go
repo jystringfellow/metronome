@@ -233,8 +233,8 @@ func (s *Service) holdOrForward(w http.ResponseWriter, r *http.Request, hold tim
 
 // forward proxies r to target. It reports false when nothing was written and
 // the request should be held and retried. Until the writer's response headers
-// arrive, the attempt is abandoned when this process wakes, another writer is
-// advertised, the attempt times out or the hold expires.
+// arrive, the attempt is abandoned when this process becomes the writer,
+// another writer is advertised, the attempt times out or the hold expires.
 func (s *Service) forward(w http.ResponseWriter, r *http.Request, target *url.URL, body []byte, replayable bool, wake, changed <-chan struct{}, deadline time.Time) bool {
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
@@ -248,19 +248,27 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, target *url.UR
 		expiry := time.NewTimer(time.Until(deadline))
 		defer expiry.Stop()
 		var cause error
-		select {
-		case <-stop:
-			return
-		case <-ctx.Done():
-			return
-		case <-wake:
-			cause = errWriterSwitched
-		case <-changed:
-			cause = errWriterSwitched
-		case <-attempt.C:
-			cause = errAttemptTimeout
-		case <-expiry.C:
-			cause = errHoldExpired
+		for cause == nil {
+			select {
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			case <-wake:
+				// Only this process becoming the writer switches writers. A process
+				// that stops, drains or is fenced leaves a forward to a healthy
+				// writer to finish within its hold.
+				if s.becameWriter() {
+					cause = errWriterSwitched
+				}
+				wake = nil
+			case <-changed:
+				cause = errWriterSwitched
+			case <-attempt.C:
+				cause = errAttemptTimeout
+			case <-expiry.C:
+				cause = errHoldExpired
+			}
 		}
 		mu.Lock()
 		defer mu.Unlock()

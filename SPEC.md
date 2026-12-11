@@ -108,6 +108,7 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /review calls the repo's approver through the reviewer contract. /fix runs on changes_needed and repairs CI, conflicts, and review feedback, 3 passes max. /rank sorts findings by severity.
 - Context: diff and approved plan, reviewer contract inputs, team standards and past review patterns.
 - Approving summaries: with the off-by-default workstream switch `review.approval_covers_bot_summaries`, an approval at the current head by a required AI reviewer or a recorded approver, with no change request at that head, keeps earlier trusted bot summaries and approval bodies from starting rework; fix commands, review threads and change requests still do.
+- Review status: on each PR whose slice is in review, approved or queued for rework, the poller keeps one viewer-marked conversation comment, edited in place, that lists the feedback it is acting on and the feedback it is not acting on with the reason its own decision applied. It is written only from a complete activity read at the recorded head, never repeats comment text, never counts as feedback, adds no flow event, and a failed write is a poll note reported once without holding rework. See [the review status comment](docs/runners.md#the-review-status-comment).
 - Exit gate: the verdict is approve, or a human approves per tier, and the PR has merged. An evidence link is attached to the item. Merging is the last step of Review: when every PR of an item is approved, the item takes a Release slot and its PRs merge. If no Release slot is free, the last approved PR keeps its Review slot until one frees, so a full Release stage backs up into Review and the wait is counted.
 
 ### 2.6 Release
@@ -436,8 +437,9 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   `ado publish --slice-type` enables the same child writes as described below.
 - ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
   omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
-  clear them. The `az` process classifies explicit HTTP diagnostics from a bounded 64 KiB stderr prefix
-  and returns sanitized status without exposing failed stdout, stderr or credentials. Conflicting
+  clear them. The `az` process classifies explicit HTTP diagnostics from a bounded 64 KiB stderr tail
+  and returns sanitized status or kind; with neither, it adds az's redacted 300-character error line, never
+  failed stdout, logged bodies or credentials. Conflicting
   statuses remain unclassified, and recognized pre-HTTP failures (missing az, network, login) are classified
   apart from HTTP statuses; live HTTP behavior remains **Unverified**. Child-only State lookup requires a typed map and
   uses it as a full replacement and falls back from `merged` to `done` only when `merged` is absent.
@@ -589,7 +591,15 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
   Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
   from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
-  bounded 64 KiB stderr prefix and returns status only, never diagnostic text or failed stdout.
+  bounded 64 KiB stderr tail. In az's `--debug` log only the logged HTTP status lines (urllib3's request
+  line and `Response status:`) or az's final `ERROR:` line are read, never logged request or response
+  bodies. A failure with an HTTP status or a classified pre-HTTP kind returns status or kind only, never
+  diagnostic text or failed stdout. A failure with neither also returns az's own final error or exception
+  line, at most 300 characters with control characters removed; before it is returned, the
+  `AZURE_DEVOPS_EXT_PAT` value, URL userinfo, `Authorization`/`Basic`/`Bearer` values, `pat`/`token`/
+  `password`/`secret`/`sig` parameter values and runs of 32+ letters and digits are replaced with `***`.
+  That line can still carry other text az or the server put in it, such as an org URL, a field name or a
+  work item field value.
   Failures before any HTTP response are classified apart from HTTP 4xx/5xx, from the same bounded stderr
   and only when it names no HTTP status: a missing az binary (`az_unavailable`), a network, proxy or DNS
   failure (`az_network`), and a login or token error (`az_login_required`). Login errors cover no login,
@@ -977,6 +987,12 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   latest known all-check failure time so switching modes doesn't mistake an unchanged failure for a new one.
   Moving into review and recording approval both require green checks on the current snapshot head, even
   when that head was previously recorded green.
+  A workstream's `review.approval_checks` names approval-gate checks that the poller leaves out of the head's
+  check state, so a head whose other checks are green records green checks and moves into review while those
+  gates are pending. A head that reports only listed checks records green checks the same way. Merge readiness
+  still counts them: a listed check that GitHub requires (or any listed check
+  when none is required) must be green before a merge ask, auto-merge or `merge_pr` merges, and live merge reads
+  never leave them out.
 - `merge.land_older_first` defaults to `false`. When enabled, eligible `conflicts_with_base` rework
   leads its workstream's execute queue, ahead of other rework and new work even when they hold slots
   or were returned to the front. Order these reworks by first PR observation (known before unknown),
@@ -1307,6 +1323,11 @@ The triage and standing-approval rules below extend these conventions to held an
   restoring a pre-event backup and loses later writes.
   Slice views, the board and `list_work` carry `feedback_rule` (`any_time` or `time_floor`) for a slice with a
   recorded PR.
+- When the poller records trusted feedback as picked up (a fix command, a triage or rework request, or a
+  triage ask when `review.quiet_period` is `0`), it adds one best-effort "eyes" reaction to each picked-up
+  comment: the opening comment of a thread, the command comment, or the carried conversation comment or
+  review body. Ignored comments and comments still in the quiet period get none. The reaction is not a board
+  event; a refused reaction is reported once as a poll note, is not retried, and never blocks rework.
 - Merge readiness uses the same feedback: an approved slice with an unresolved trusted thread or an unhandled
   trusted fix command is neither merged nor auto-merged. It goes to triage, or to an owner ask when
   `review.quiet_period` is `0`; it is never held without a loop acting on it.
@@ -3147,7 +3168,13 @@ entry of kind `publish` (`github_owner` and `github_permissions` allowed, as for
 publisher names only such a command, with declared params, `every` (default 5m), `batch` (1 to 1000,
 default 100) and an optional `github_owner` that may only repeat the command's. The token owner and
 permissions always come from the registered command; serve re-checks a stored owner against the current
-command and disables a stored publisher whose owner no longer matches.
+command and disables a stored publisher whose owner no longer matches. A command whose `github_owner`
+is `repo` (discovery mode only) gives its child one token per repository owner in the round and withholds,
+without advancing past, the first transition from an owner where the App is not installed and every
+transition after it
+([per-repository owner mode](docs/github-app.md#per-repository-owner-mode)). Each round probes at most
+three repositories per owner for an installation, and only an explicit `github_owner: repo` selects the
+mode; a repository owner inferred for a paired publisher is always a literal owner.
 The CLI (`metronome publisher add|set|remove|pause|resume|list`), `/v1/workstreams/{name}/publishers`
 routes and MCP `list_publishers`, `add_publisher`, `set_publisher`, `remove_publisher`,
 `pause_publisher` and `resume_publisher` (write tools need `--write` and form confirmation) share one
@@ -3255,7 +3282,9 @@ any required GitHub App source. Missing evidence blocks the merge even when GitH
 The confirmed base and allowed method must still match. This is stricter than poller readiness heuristics
 and does not change the tracker merge-ask gate. These merges use the
 person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
-Merge queues, classic branch protection, and unreadable or unsupported branch rules are refused.
+Merge queues, classic branch protection (unless `merge.classic_protection` is `evaluate`), and unreadable
+or unsupported branch rules are refused. With `evaluate`, classic protection is read with the merging
+identity, which needs repository admin access, and is refused unless every rule can be proven.
 A merge does not update the tracker directly; its usual GitHub observation records the result.
 
 With verified sign-in, `--write` also exposes read-only `list_proposals`, `get_proposal` and `list_rules`, plus

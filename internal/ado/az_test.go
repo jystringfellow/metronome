@@ -133,7 +133,7 @@ func TestAZArgumentsAndCleanup(t *testing.T) {
 	const org = "https://dev.azure.com/example"
 	const project = "acme"
 	base := []string{"devops", "invoke", "--org", org, "--area", "wit", "--resource"}
-	suffix := []string{"--api-version", "7.1", "--detect", "false", "--output", "json"}
+	suffix := []string{"--api-version", "7.1", "--detect", "false", "--output", "json", "--debug"}
 	for _, mode := range []string{"wiql", "batch", "failed"} {
 		t.Run(mode, func(t *testing.T) {
 			var file string
@@ -198,7 +198,7 @@ func TestAZSavedQueryPostsItsWIQL(t *testing.T) {
 	const org = "https://dev.azure.com/example"
 	const guid = "12345678-1234-1234-1234-123456789abc"
 	const wiql = "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project"
-	suffix := []string{"--api-version", "7.1", "--detect", "false", "--output", "json"}
+	suffix := []string{"--api-version", "7.1", "--detect", "false", "--output", "json", "--debug"}
 	var calls [][]string
 	az := AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
 		calls = append(calls, args)

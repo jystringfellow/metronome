@@ -466,6 +466,7 @@ export function App() {
               <Typography variant="body2" color="text.secondary">
                 Plan gate: {planGateText(selected.plan_gate)} · {full.items.filter(entry => entry.status === 'done').length} done · {full.items.filter(entry => entry.status === 'dropped').length} dropped items · {full.slices.filter(slice => slice.status === 'merged').length} merged slices · {full.slices.filter(slice => slice.status === 'dropped').length} dropped slices not shown
               </Typography>
+              <ApprovalChecks workstream={selected} />
               <LastActivity event={snapshot?.events.activity.get(selected.name)} lookup={lookup!} />
             </Stack>}
           </Stack>
@@ -580,6 +581,7 @@ function OverviewCard({ entry, selection, preferences, identity, activity, looku
     </Stack>
     <Capacity stream={ws} />
     <Typography variant="body2" color="text.secondary">Plan gate: {planGateText(ws.plan_gate)}</Typography>
+    <ApprovalChecks workstream={ws} />
     <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
       {ws.usage.ready} ready · {runs} running · {asks} {asks === 1 ? 'ask' : 'asks'}{identity ? ` · ${mineCount} mine` : ''}
     </Typography>
@@ -587,6 +589,13 @@ function OverviewCard({ entry, selection, preferences, identity, activity, looku
       <LastActivity event={activity} lookup={lookup} />
     </Box>
   </Paper>;
+}
+
+function ApprovalChecks({ workstream }: { workstream: Workstream }) {
+  const checks = workstream.review?.approval_checks ?? [];
+  return checks.length > 0 && <Typography variant="body2" color="text.secondary" data-approval-checks={workstream.name}>
+    Approval checks (left out of green checks, still needed to merge): {checks.join(', ')}
+  </Typography>;
 }
 
 function LastActivity({ event, lookup }: { event?: BoardEvent; lookup: Lookup }) {

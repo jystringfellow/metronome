@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/instance"
 	"github.com/jystringfellow/metronome/internal/supervise"
@@ -176,7 +177,7 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			}
 			for _, entry := range ws.Publishers {
 				if !entry.Paused {
-					desired["stored publisher "+name+"/"+entry.Name] = desiredLoop{ws: name, spec: entry.SourceSpec, stored: entry, revision: entry.Revision}
+					desired[api.StoredPublisherLoopName(name, entry.Name)] = desiredLoop{ws: name, spec: entry.SourceSpec, stored: entry, revision: entry.Revision}
 				}
 			}
 		}

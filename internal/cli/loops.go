@@ -447,7 +447,7 @@ func (a *app) listLoops(ctx context.Context, path, kind string, asJSON bool) err
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.Name, v.Command, loopParamsText(v.Params), v.Every)
 		}
 	} else if kind == "publisher" {
-		var views []flow.StoredPublisher
+		var views []api.PublisherView
 		if err := a.client.Get(ctx, path, &views); err != nil {
 			return err
 		}
@@ -458,6 +458,15 @@ func (a *app) listLoops(ctx context.Context, path, kind string, asJSON bool) err
 		for _, v := range views {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%t\n", v.Name, v.Command, loopParamsText(v.Params), v.Every, v.Batch, dash(v.GitHubOwner), v.Paused)
 		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		for _, v := range views {
+			for _, note := range v.Notes {
+				fmt.Fprintf(a.out, "%s: %s\n", v.Name, a.redact(note))
+			}
+		}
+		return nil
 	} else {
 		var views []api.DispatcherView
 		if err := a.client.Get(ctx, path, &views); err != nil {

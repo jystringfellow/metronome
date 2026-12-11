@@ -37,11 +37,15 @@ type MergeSettings struct {
 	HoldTimeout        string   `json:"hold_timeout"`
 	// Omitted while off so events and policy snapshots stay byte-identical to logs written before it existed.
 	LandBeforeDependents bool `json:"land_before_dependents,omitempty"`
+	// "refuse" is stored empty and omitted for the same byte-identical replay.
+	ClassicProtection string `json:"classic_protection,omitempty"`
 }
 
 func DefaultMergeSettings() MergeSettings {
 	return MergeSettings{AutoTiers: []int{}, Approvers: []string{}, AutoMergeDelay: "10m0s", OnConflict: "rework", OnBehind: "update", OnRedAfterApproval: "rerun_then_rework", UpdateBehind: "approved", HoldTimeout: defaultMergeHoldTimeout.String()}
 }
+
+func (s MergeSettings) EvaluatesClassicProtection() bool { return s.ClassicProtection == "evaluate" }
 
 func (s MergeSettings) HoldTimeoutDuration() time.Duration {
 	if s.HoldTimeout == "" {
@@ -95,6 +99,7 @@ type PartialMergeSettings struct {
 	LandOlderFirst       *bool     `json:"land_older_first,omitempty"`
 	HoldTimeout          *string   `json:"hold_timeout,omitempty"`
 	LandBeforeDependents *bool     `json:"land_before_dependents,omitempty"`
+	ClassicProtection    *string   `json:"classic_protection,omitempty"`
 }
 
 func (p PartialMergeSettings) Merge(settings MergeSettings) (MergeSettings, error) {
@@ -153,6 +158,18 @@ func (p PartialMergeSettings) MergeWith(settings MergeSettings, issues *validati
 	}
 	if p.LandBeforeDependents != nil {
 		settings.LandBeforeDependents = *p.LandBeforeDependents
+	}
+	if p.ClassicProtection != nil {
+		switch *p.ClassicProtection {
+		case "", "refuse":
+			settings.ClassicProtection = ""
+		case "evaluate":
+			settings.ClassicProtection = "evaluate"
+		default:
+			if issues.Add(validation.Path(path, "classic_protection"), fail(CodeInvalid, "invalid classic_protection")) {
+				return settings
+			}
+		}
 	}
 	if p.HoldTimeout != nil {
 		duration, err := time.ParseDuration(*p.HoldTimeout)

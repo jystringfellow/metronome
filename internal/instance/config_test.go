@@ -2206,3 +2206,23 @@ func TestReviewApprovalCoversBotSummaries(t *testing.T) {
 		}
 	})
 }
+
+func TestApprovalChecksConfig(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"approval_checks":["Approval count","Required review"]}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := cfg.Workstreams[0].Review
+	if review == nil || review.ApprovalChecks == nil || !slices.Equal(*review.ApprovalChecks, []string{"Approval count", "Required review"}) {
+		t.Fatal(review)
+	}
+	defaults, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{"review":{"approval_checks":["Approval count"]}},"workstreams":[{"name":"example"}]}`))
+	if err != nil || defaults.WorkstreamDefaults.Review == nil || !slices.Equal(*defaults.WorkstreamDefaults.Review.ApprovalChecks, []string{"Approval count"}) {
+		t.Fatal(defaults, err)
+	}
+	for _, invalid := range []string{`[""]`, `["Approval count","Approval count"]`, `[" Approval count"]`, `["` + strings.Repeat("x", 256) + `"]`, `"Approval count"`} {
+		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"approval_checks":` + invalid + `}}]}`)); err == nil || !strings.Contains(strings.ReplaceAll(err.Error(), "_", " "), "approval check") {
+			t.Fatalf("accepted %s: %v", invalid, err)
+		}
+	}
+}

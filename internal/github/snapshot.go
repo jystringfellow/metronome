@@ -58,6 +58,8 @@ type Snapshot struct {
 	NonRequiredPending []string
 	RerunScope         RerunScope
 	RerunBaseline      time.Time
+	ApprovalChecks     []string
+	ApprovalWaiting    []string
 
 	Mergeable             string
 	MergeState            string

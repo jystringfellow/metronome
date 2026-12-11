@@ -16,9 +16,9 @@ const mergeFixtureHead = "c93d9229bbee5cda699d19a474b5eaaef95f77d3"
 func TestMergePRLiveGate(t *testing.T) {
 	const appRule = `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Build","integration_id":123}]}}]]`
 	for _, test := range []struct {
-		name, fixture, from, to, method, refusal, rules string
-		readError, noNamedApprovers, fallback           bool
-		afterPreview, appSource                         bool
+		name, fixture, from, to, method, refusal, rules, classic string
+		readError, noNamedApprovers, fallback                    bool
+		afterPreview, appSource                                  bool
 	}{
 		{name: "ready despite optional failure", method: "merge"},
 		{name: "required context present", rules: `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Build"}]}}]]`, method: "merge"},
@@ -37,6 +37,7 @@ func TestMergePRLiveGate(t *testing.T) {
 		{name: "head changed", fixture: "pr_view", from: mergeFixtureHead, to: strings.Repeat("1", 40), refusal: "differs"},
 		{name: "failed checks", fixture: "graphql_required_checks", from: `"SUCCESS"`, to: `"FAILURE"`, refusal: "checks failed"},
 		{name: "pending checks", fixture: "graphql_required_checks", from: `"status": "COMPLETED", "conclusion": "SUCCESS"`, to: `"status": "IN_PROGRESS", "conclusion": null`, refusal: "not green"},
+		{name: "pending approval gate", fixture: "graphql_required_checks", from: `{"__typename": "CheckRun", "name": "Build"`, to: `{"__typename": "StatusContext", "context": "Approval count", "state": "PENDING", "createdAt": "2026-12-01T17:06:52Z", "isRequired": true}, {"__typename": "CheckRun", "name": "Build"`, refusal: "not green"},
 		{name: "no review at head", fixture: "review_activity", from: `{"oid": "` + mergeFixtureHead, to: `{"oid": "` + strings.Repeat("1", 40), refusal: "no approving review"},
 		{name: "unknown mergeability", fixture: "pr_view", from: `"MERGEABLE"`, to: `"UNKNOWN"`, refusal: "MERGEABLE and CLEAN"},
 		{name: "unstable", fixture: "pr_view", from: `"CLEAN"`, to: `"UNSTABLE"`, refusal: "MERGEABLE and CLEAN"},
@@ -56,6 +57,7 @@ func TestMergePRLiveGate(t *testing.T) {
 		{name: "missing approval count", rules: `[[{"type":"pull_request","parameters":{"allowed_merge_methods":["merge"]}}]]`, refusal: "required review rules are incomplete"},
 		{name: "queue", fixture: "rules_branches", from: "[[]]", to: `[[{"type":"creation"}],[{"type":"merge_queue"}]]`, refusal: "merge queue"},
 		{name: "classic protection", fixture: "branches", from: "false", to: "true", refusal: "classic branch protection"},
+		{name: "classic protection refuse", classic: "refuse", fixture: "branches", from: "false", to: "true", refusal: "classic branch protection is enabled; use GitHub"},
 		{name: "missing classic protection", fixture: "branches", from: `"enabled":false`, to: `"other":false`, refusal: "unknown merge queue status"},
 		{name: "unreadable classic protection", fixture: "branches", readError: true, refusal: "unknown merge queue status"},
 		{name: "method intersection", rules: `[[{"type":"pull_request","parameters":{"required_approving_review_count":1,"allowed_merge_methods":["merge","squash"]}},{"type":"pull_request","parameters":{"required_approving_review_count":1,"allowed_merge_methods":["squash","rebase"]}}]]`, method: "squash"},
@@ -118,7 +120,7 @@ func TestMergePRLiveGate(t *testing.T) {
 				}
 				return data, nil
 			}}
-			target := MergeTarget{Host: "github.com", Repo: "acme/app", Number: 7, Head: mergeFixtureHead, Approvers: []string{"rev"}}
+			target := MergeTarget{Host: "github.com", Repo: "acme/app", Number: 7, Head: mergeFixtureHead, Approvers: []string{"rev"}, ClassicProtection: test.classic}
 			if test.name == "AI review missing" {
 				target.RequiredAI = []string{"review-bot"}
 			}
@@ -146,6 +148,139 @@ func TestMergePRLiveGate(t *testing.T) {
 			want := []string{"api", "--hostname", "github.com", "-X", "PUT", "repos/acme/app/pulls/7/merge", "-f", "sha=" + target.Head, "-f", "merge_method=" + test.method}
 			if err != nil || !out.Merged || out.SHA != "ca8061f07b5114e99b114023e6bf6e0b97a5ad06" || len(mutation) != 1 || !slices.Equal(mutation[0], want) {
 				t.Fatalf("merge = %+v, %v, mutations = %q", out, err, mutation)
+			}
+		})
+	}
+}
+
+func TestMergeClassicProtection(t *testing.T) {
+	const reviews = `"required_approving_review_count": 1,`
+	const contexts = `"contexts": ["Build"],`
+	const unresolved = `"reviewThreads": { "totalCount": 1, "nodes": [{"id":"example","isResolved":false,"comments":{"totalCount":0,"nodes":[]}}] }`
+	ruleset := func(rules string) string { return "[[" + rules + "]]" }
+	for _, test := range []struct {
+		name, from, to, body, readError, rules, fixture, fixtureFrom, fixtureTo, method, refusal string
+		appSource, unprotected, retryable                                                        bool
+	}{
+		{name: "approvals met", method: "merge"},
+		{name: "strict with clean head", method: "merge"},
+		{name: "stale dismissal and conversation resolution", method: "merge"},
+		{name: "neutral fields accepted", from: `"allow_fork_syncing": {"enabled": false}`, to: `"allow_fork_syncing": {"enabled": true}, "allow_force_pushes": {"enabled": true}`, method: "merge"},
+		{name: "checks from an app source", from: `"app_id": null`, to: `"app_id": 123`, appSource: true, method: "merge"},
+		{name: "checks from any source", from: `"app_id": null`, to: `"app_id": -1`, method: "merge"},
+		{name: "legacy contexts only", body: `{"required_status_checks": {"strict": false, "contexts": ["Build"]}}`, method: "merge"},
+		{name: "linear history picks squash", from: `"required_linear_history": {"enabled": false}`, to: `"required_linear_history": {"enabled": true}`, method: "squash"},
+		{name: "protection disabled is never read", unprotected: true, method: "merge"},
+		{name: "code owners", from: `"require_code_owner_reviews": false`, to: `"require_code_owner_reviews": true`, refusal: "classic branch protection requires code owner review; use GitHub"},
+		{name: "last push approval", from: `"require_last_push_approval": false`, to: `"require_last_push_approval": true`, refusal: "classic branch protection requires last push approval; use GitHub"},
+		{name: "signatures", from: `/required_signatures", "enabled": false`, to: `/required_signatures", "enabled": true`, refusal: "classic branch protection requires signed commits; use GitHub"},
+		{name: "lock branch", from: `"lock_branch": {"enabled": false}`, to: `"lock_branch": {"enabled": true}`, refusal: "classic branch protection requires a locked branch; use GitHub"},
+		{name: "restrictions", from: `"lock_branch"`, to: `"restrictions": {"users": [], "teams": [], "apps": []}, "lock_branch"`, refusal: "classic branch protection requires push restrictions; use GitHub"},
+		{name: "unknown top-level field", from: `"lock_branch"`, to: `"future_rule": {"enabled": false}, "lock_branch"`, refusal: "classic branch protection has unrecognised field future_rule; use GitHub"},
+		{name: "unknown nested field", from: reviews, to: reviews + ` "require_future_review": false,`, refusal: "classic branch protection has unrecognised field required_pull_request_reviews.require_future_review; use GitHub"},
+		{name: "unknown check field", from: `"app_id": null`, to: `"app_id": null, "future": 1`, refusal: "unrecognised field required_status_checks.checks.future"},
+		{name: "too few approvals", from: reviews, to: `"required_approving_review_count": 2,`, refusal: "not enough current-head approvals"},
+		{name: "missing check", from: contexts, to: `"contexts": ["Build", "Security"],`, refusal: `required check "Security"`},
+		{name: "unresolved thread", fixture: "review_activity", fixtureFrom: `"reviewThreads": { "totalCount": 0, "nodes": [] }`, fixtureTo: unresolved, refusal: "unresolved"},
+		{name: "strict with behind head", fixture: "pr_view", fixtureFrom: `"CLEAN"`, fixtureTo: `"BEHIND"`, refusal: "MERGEABLE and CLEAN"},
+		{name: "403", readError: "gh: Must have admin rights to Repository. (HTTP 403)", refusal: classicProtectionRefusal},
+		{name: "404", readError: "gh: Branch not protected (HTTP 404)", refusal: classicProtectionRefusal},
+		{name: "malformed body", body: `{"required_status_checks": [`, refusal: classicProtectionRefusal},
+		{name: "missing approval count", from: reviews, to: "", refusal: classicProtectionRefusal},
+		{name: "status checks without contexts or checks", body: `{"required_status_checks": {"strict": true}}`, refusal: classicProtectionRefusal},
+		{name: "blank context", body: `{"required_status_checks": {"contexts": [" "]}}`, refusal: classicProtectionRefusal},
+		{name: "invalid app id", from: `"app_id": null`, to: `"app_id": -2`, refusal: classicProtectionRefusal},
+		{name: "rate-limit 403", readError: "gh: API rate limit exceeded (HTTP 403)", refusal: "cannot read classic branch protection", retryable: true},
+		{name: "500", readError: "gh: server error (HTTP 500)", refusal: "cannot read classic branch protection", retryable: true},
+		{name: "ruleset approvals above classic", rules: ruleset(`{"type":"pull_request","parameters":{"required_approving_review_count":2}}`), refusal: "not enough current-head approvals"},
+		{name: "classic approvals above ruleset", rules: ruleset(`{"type":"pull_request","parameters":{"required_approving_review_count":1}}`), from: reviews, to: `"required_approving_review_count": 2,`, refusal: "not enough current-head approvals"},
+		{name: "ruleset and classic checks green", rules: ruleset(`{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Build"}]}}`), method: "merge"},
+		{name: "ruleset check missing", rules: ruleset(`{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Security"}]}}`), refusal: `required check "Security"`},
+		{name: "classic check missing beside ruleset check", rules: ruleset(`{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Build"}]}}`), from: contexts, to: `"contexts": ["Security"],`, refusal: `required check "Security"`},
+		{name: "ruleset merge queue", rules: ruleset(`{"type":"merge_queue"}`), refusal: "merge queue"},
+		{name: "ruleset unsupported rule", rules: ruleset(`{"type":"example_new_rule"}`), refusal: "unsupported base branch rule"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var mutation [][]string
+			protectionReads := 0
+			gh := GH{Run: func(_ context.Context, args ...string) ([]byte, error) {
+				var fixture string
+				switch {
+				case args[0] == "pr":
+					fixture = "pr_view"
+				case slices.Contains(args, "query="+requiredChecksQuery), slices.Contains(args, "query="+mergeChecksQuery):
+					fixture = "graphql_required_checks"
+				case slices.Contains(args, "query="+activityQuery):
+					fixture = "review_activity"
+				case slices.Contains(args, "graphql"):
+					fixture = "graphql_merge_flags"
+				case slices.Contains(args, "repos/acme/app/rules/branches/trunk"):
+					if test.rules != "" {
+						return []byte(test.rules), nil
+					}
+					fixture = "rules_branches"
+				case slices.Contains(args, "repos/acme/app/branches/trunk"):
+					if test.unprotected {
+						return []byte(`{"protection":{"enabled":false}}`), nil
+					}
+					return []byte(`{"protection":{"enabled":true}}`), nil
+				case slices.Equal(args, []string{"api", "--hostname", "github.com", "repos/acme/app/branches/trunk/protection"}):
+					protectionReads++
+					if test.unprotected {
+						t.Fatal("read protection while it is disabled")
+					}
+					if test.readError != "" {
+						return nil, errors.New(test.readError)
+					}
+					if test.body != "" {
+						return []byte(test.body), nil
+					}
+					fixture = "branch_protection"
+				case slices.Contains(args, "PUT"):
+					mutation = append(mutation, slices.Clone(args))
+					fixture = "merge_put"
+				default:
+					t.Fatalf("unexpected gh args %q", args)
+				}
+				data, err := os.ReadFile(filepath.Join("testdata", "merge", fixture+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := string(data)
+				switch fixture {
+				case "branch_protection":
+					if test.from != "" {
+						if !strings.Contains(body, test.from) {
+							t.Fatalf("fixture lacks %q", test.from)
+						}
+						body = strings.Replace(body, test.from, test.to, 1)
+					}
+				case "graphql_required_checks":
+					if test.appSource {
+						body = strings.Replace(body, `"checkSuite": {`, `"checkSuite": {"app": {"databaseId": 123}, `, 1)
+					}
+				}
+				if fixture == test.fixture {
+					body = strings.ReplaceAll(body, test.fixtureFrom, test.fixtureTo)
+				}
+				return []byte(body), nil
+			}}
+			target := MergeTarget{Host: "github.com", Repo: "acme/app", Number: 7, Head: mergeFixtureHead, Approvers: []string{"rev"}, ClassicProtection: "evaluate"}
+			preview, err := gh.MergePreview(t.Context(), target)
+			if test.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), test.refusal) || errors.Is(err, ErrMergeRefused) == test.retryable || len(mutation) != 0 {
+					t.Fatalf("refusal: %v, mutations: %q, want %q", err, mutation, test.refusal)
+				}
+				return
+			}
+			if err != nil || preview.Method != test.method {
+				t.Fatalf("preview = %+v, %v", preview, err)
+			}
+			if out, err := gh.MergePR(t.Context(), target, preview); err != nil || !out.Merged || len(mutation) != 1 || !slices.Contains(mutation[0], "merge_method="+test.method) {
+				t.Fatalf("merge = %+v, %v, mutations = %q", out, err, mutation)
+			}
+			if test.unprotected != (protectionReads == 0) {
+				t.Fatalf("protection reads = %d", protectionReads)
 			}
 		})
 	}

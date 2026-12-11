@@ -702,6 +702,16 @@ type fakeReviews struct {
 	activityErr, permissionErr                  error
 	commentErr, resolutionErr                   error
 	threadBodies, conversationBodies            []string
+	reactionCalls                               map[string]int
+	reactionErr                                 error
+}
+
+func (source *fakeReviews) ReactToComment(_ context.Context, _ string, id string) error {
+	if source.reactionCalls == nil {
+		source.reactionCalls = map[string]int{}
+	}
+	source.reactionCalls[id]++
+	return source.reactionErr
 }
 
 func settledReviews(snap *github.Snapshot) *fakeReviews {

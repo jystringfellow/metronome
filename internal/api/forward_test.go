@@ -534,6 +534,8 @@ func TestStandbyForwardsClientAddress(t *testing.T) {
 // the writer is healthy: the excess is streamed to the writer unbuffered.
 func TestStandbyServesBurstBeyondHeldBodyLimit(t *testing.T) {
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseHandlers := func() { releaseOnce.Do(func() { close(release) }) }
 	var arrived atomic.Int32
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -548,6 +550,9 @@ func TestStandbyServesBurstBeyondHeldBodyLimit(t *testing.T) {
 	standby.SetStatus("standby")
 	front := httptest.NewServer(standby)
 	defer front.Close()
+	// Deferred last so it runs first: closing the servers waits for handlers
+	// blocked on release, so a failure must free them before it unwinds.
+	defer releaseHandlers()
 	standby.SetWriterURL(backend.URL)
 
 	const requests = 4
@@ -570,7 +575,7 @@ func TestStandbyServesBurstBeyondHeldBodyLimit(t *testing.T) {
 	if got := arrived.Load(); got != requests {
 		t.Fatalf("%d of %d concurrent writes reached the writer", got, requests)
 	}
-	close(release)
+	releaseHandlers()
 	for range requests {
 		if r := <-results; r.code != 200 || !strings.HasPrefix(r.body, "echo:") {
 			t.Fatalf("burst request: %d %q", r.code, r.body)
@@ -620,5 +625,70 @@ func TestStandbySlowBodyAnswersRetryable(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "1" {
 		t.Fatalf("stalled body: %d retry-after %q", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+}
+
+// A standby that stops, drains or is fenced does not switch writers, so a
+// forward already sent to a healthy writer finishes instead of being cancelled.
+func TestStandbyStopLetsInFlightForwardsFinish(t *testing.T) {
+	for _, status := range []string{"draining", "stopped", "fenced"} {
+		t.Run(status, func(t *testing.T) {
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			releaseHandlers := func() { releaseOnce.Do(func() { close(release) }) }
+			var arrived atomic.Int32
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				arrived.Add(1)
+				<-release
+				io.WriteString(w, "echo:"+string(body))
+			}))
+			defer backend.Close()
+			standby := api.NewService()
+			standby.StartStandby(5 * time.Second)
+			standby.SetStatus("standby")
+			front := httptest.NewServer(standby)
+			defer front.Close()
+			defer releaseHandlers()
+			standby.SetWriterURL(backend.URL)
+
+			type result struct {
+				code int
+				body string
+			}
+			results := make(chan result, 2)
+			go func() {
+				code, body, _ := post(t, front.URL+"/v1/workstreams", `{"name":"unkeyed"}`)
+				results <- result{code, body}
+			}()
+			go func() {
+				code, body, _ := postWith(t, front.URL+"/v1/workstreams", `{"name":"keyed"}`, "Idempotency-Key", "k-"+status)
+				results <- result{code, body}
+			}()
+			deadline := time.Now().Add(5 * time.Second)
+			for arrived.Load() < 2 && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := arrived.Load(); got != 2 {
+				t.Fatalf("%d of 2 forwards reached the writer", got)
+			}
+			standby.SetStatus(status)
+			select {
+			case r := <-results:
+				t.Fatalf("forward ended when the standby became %s: %d %q", status, r.code, r.body)
+			case <-time.After(300 * time.Millisecond):
+			}
+			releaseHandlers()
+			for range 2 {
+				select {
+				case r := <-results:
+					if r.code != 200 || !strings.HasPrefix(r.body, "echo:") {
+						t.Fatalf("forward after the standby became %s: %d %q", status, r.code, r.body)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("forward did not finish after the standby became %s", status)
+				}
+			}
+		})
 	}
 }

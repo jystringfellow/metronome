@@ -41,7 +41,7 @@ signal drain. See [operations](operations.md) for shutdown budgets and rollout p
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "hold_ask_after": "30m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
-        "land_older_first": false, "hold_timeout": "4h", "land_before_dependents": false},
+        "land_older_first": false, "hold_timeout": "4h", "land_before_dependents": false, "classic_protection": "refuse"},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -455,7 +455,8 @@ for chart checks and image upgrades.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake`, `dispatch` or `publish`), and `command` (argv). Optional `actor` defaults to the instance actor;
   `github_owner` and `github_permissions` apply only to intake and publish, and behave for a stored
-  publisher as they do for a `publish` entry in the file; a stored publisher cannot choose another owner. In GitHub App discovery mode, a stored
+  publisher as they do for a `publish` entry in the file, including `github_owner: repo`; a stored publisher
+  cannot choose another owner. In GitHub App discovery mode, a stored
   registered intake command needs an explicit or inferred owner to receive a token. Limit mode uses the
   configured installation even when no owner is named. A `publish` command is what a
   [stored publisher](intake.md#stored-publishers) names; a stored publisher can name nothing else.
@@ -645,6 +646,19 @@ for chart checks and image upgrades.
   ends with "Not held for auto-merge: REASON." describing the state when the ask was raised. Changing aliases closes
   open review asks. Set it with `workstream set NAME --ai-reviewer-aliases "acme-reviewer=reviewer-bot,other;b=c"`
   (empty clears) or `--inherit review.ai_reviewer_aliases`.
+  `approval_checks` (empty by default) names status contexts and check runs that are approval gates rather than
+  CI. For example, a repository whose ruleset requires the commit statuses `Approval count` and `Required review`,
+  which stay pending until a person approves the PR, sets `"approval_checks": ["Approval count", "Required review"]`.
+  Names match a status context or check-run name exactly, including case. The poller leaves listed checks out when
+  it decides whether the head's checks are green, so the slice records green checks and moves to review once the
+  other checks pass, or at once when the head reports only listed checks. A failing check that is not listed still makes the head red. Merge decisions still count the
+  listed checks: the merge ask, auto-merge and `merge_pr` wait while one is not green, and the merge ask names them
+  in its reason. Each name must be non-empty, at most 255 bytes, without surrounding whitespace or control
+  characters, and listed once, with at most 20 names. Set it with
+  `workstream set NAME --approval-checks "Approval count,Required review"` (names cannot contain commas there;
+  `""` clears) or restore inheritance with `workstream set NAME --inherit review.approval_checks`. `workstream list`
+  shows it as `approval-checks:Approval count/Required review`, and the web board shows it on the workstream's
+  overview card and header. See [approval-gate checks](review.md#approval-gate-checks).
   `approval_covers_bot_summaries` (default `false`) stops an approving summary from starting rework. When it is
   `true` and no latest review at the current head requests changes, the newest approval at that head by a
   `required_ai_reviewers` login or by an approver Metronome records sets a cover time. A trusted bot's or required
@@ -746,6 +760,25 @@ for chart checks and image upgrades.
   this slice`, and the board names the waiting siblings on the approved slice. It inherits like the other
   keys; clear a pin with `--inherit merge.land_before_dependents`. The key is omitted from settings JSON
   and recorded policy while it is `false`.
+  `classic_protection` is `refuse` (default) or `evaluate`; any other value fails with
+  `invalid classic_protection`. It decides what the manual `merge_pr` tool and automatic merges do when the
+  base branch has classic branch protection (`protection.enabled` on `repos/R/branches/B`). With `refuse`,
+  they refuse with `classic branch protection is enabled; use GitHub` and never read the protection rules.
+  With `evaluate`, they read `repos/R/branches/B/protection` and merge only when Metronome can prove every
+  rule: required approvals (the larger of the rulesets' and the classic count), required status checks and
+  their app sources, stale-review dismissal and conversation resolution (only current-head approvals count
+  and unresolved threads refuse anyway), `strict` (GitHub must report `CLEAN`, so a head behind its base is
+  refused) and linear history (merge commits are skipped; squash, then rebase). Code owner reviews, last
+  push approval, signed commits, a locked branch, push restrictions and any field Metronome does not
+  recognise refuse with a message naming the rule. Ruleset checks are unchanged. Reading the protection
+  needs repository admin access (the Administration read permission for a GitHub App) for each merging
+  identity: the person's cached `gh` login for `merge_pr`, and the poller's integration identity for
+  automatic merges. Without it GitHub answers 403 and the merge is refused as if the setting were `refuse`.
+  It inherits like the other keys; clear a pin with `--inherit merge.classic_protection`. `refuse` is stored
+  as an empty value, so the key is omitted from resolved settings JSON, events and recorded policy while it
+  is `refuse`; a pinned `refuse` appears as `"classic_protection": ""` in a workstream's own settings and in
+  canonical `workstream_defaults`. For example, `"merge": {"classic_protection": "evaluate"}` or
+  `metronome workstream set NAME --classic-protection evaluate`.
   `auto_tiers` is a sorted unique list of integer tiers 0..3, default `[]`; tier 3 requires explicit opt-in too.
   `approvers` is a list of GitHub logins, default `[]`, trimmed, lowercased, stripped of terminal `[bot]`,
   sorted and deduplicated. Validation is offline syntax-only using the same login syntax as review
@@ -852,6 +885,12 @@ for chart checks and image upgrades.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
+  `github_owner: repo` instead gives the child one token per repository owner in the round, through
+  `GH_TOKEN_<OWNER>` variables listed by `METRONOME_GITHUB_OWNERS`; it requires discovery mode and is refused
+  when `METRONOME_GITHUB_APP_INSTALLATION_ID` is set. Each owner's repositories are covered only once the App is
+  installed in that organisation with the permissions the command needs; repositories of an owner without an
+  installation are reported in loop health and their work is not served (see
+  [per-repository owner mode](github-app.md#per-repository-owner-mode)).
   `github_permissions` accepts `read`, `write`, or an empty string (the same as omitting it) and defaults to
   read-only. Use `write` to pass the full installation grant.
 - `manager`: optional single backlog manager, with `every`, `command`, `actor`, `github_owner` and `github_permissions` as for
@@ -901,7 +940,7 @@ for chart checks and image upgrades.
 
 Supply credentials such as `GH_TOKEN` through the environment of `serve` using the operator's secret store.
 Alternatively configure a [GitHub App](github-app.md): intake, manager and publish commands receive refreshed installation
-tokens through `GH_TOKEN`. `github_permissions` is not a dispatch, notify or connector setting. GitHub
+tokens through `GH_TOKEN`, or one `GH_TOKEN_<OWNER>` per repository owner with `github_owner: repo`. `github_permissions` is not a dispatch, notify or connector setting. GitHub
 connectors use read-only tokens for intake and full tokens for their built-in publisher. Dispatch runner
 commands do not receive App private key settings. They receive scoped tokens only with
 `github_token` (see [Dispatch GitHub tokens](#dispatch-github-tokens)); the host uses the installation for `open_pr`.
@@ -1066,7 +1105,7 @@ connector actor counts as a configured intake actor for applying source owner ch
   can fall back to the authenticated login. Optional operator-bound `claim_login` identifies the
   comment author and is required when an App-backed source selects either comment mode; use the
   App's actual `SLUG[bot]` login, not its assignee. `github_owner` optionally selects an App
-  installation owner. Without it, paired comment publishers infer the owner from their scoped
+  installation owner; the per-repository value `repo` is not accepted for connectors. Without it, paired comment publishers infer the owner from their scoped
   repository, even when a selected project has another owner; label publishers retain project inference.
 - `ado`: bind the organization URL (`org`), the claim `instance`, an `assignee` and the allowed
   `projects`. `process` defaults to `scrum`; `agile`, `basic` and `cmmi` also work. `wiql` optionally
@@ -1139,6 +1178,33 @@ its acceptance criteria on the item and no authored slice, instead of one author
 then split it; see [planning intake](intake.md#built-in-github-issues). `plan` accepts exactly `true` or
 `false` (default `false`); any other value is refused when the source is added or changed. Without `plan`, or
 with `plan=false`, the intake command is unchanged. `plan` is accepted only on GitHub sources.
+
+### Azure CLI commands
+
+The connector shells out to `az` and authenticates with `AZURE_DEVOPS_EXT_PAT` or `az devops login`. Every
+call is `az devops invoke --org ORG --area wit --resource RESOURCE --route-parameters project=P ...
+--api-version 7.1 --detect false --output json --debug`, with a JSON body passed through `--in-file`:
+
+| Purpose | Resource | Method | Request reached |
+| --- | --- | --- | --- |
+| Create a work item | `workitems` with `type=$TYPE` | POST | `{project}/_apis/wit/workItems/$TYPE` |
+| Update a work item | `workitems` with `id=N type=/../N` | PATCH, JSON Patch with a leading `test /rev` | `{project}/_apis/wit/workItems/N` |
+| Read one work item with relations | `workitems` with `id=N type=/../N`, `$expand=relations` | GET | `{project}/_apis/wit/workItems/N?$expand=relations` |
+| Batch read | `workitemsbatch` | POST | `{project}/_apis/wit/workitemsbatch` |
+| Query | `wiql` | POST | `{project}/_apis/wit/wiql` |
+| Work item type states | `workitemtypes` with `type=T` | GET | `{project}/_apis/wit/workitemtypes/T` |
+
+`az devops invoke` resolves the resource `workitems` to the create location, whose route needs `{type}`;
+sending only `id=N` makes az crash with `KeyError: 'type'` before any request. The connector therefore also
+passes `type=/../N`, which collapses the create route's `$type` segment so the request lands on the by-id
+route. `--debug` is required so az logs the HTTP status line: without it a failed request and a crash
+before any request both end in a bare `ERROR:` line. Debug output is read only to classify the failure;
+an az failure with no HTTP status is reported with az's own error text instead of the stale-revision
+wording. A revision mismatch (HTTP 409 or 412) is still reported as a conflict and retried, and an invalid
+State is still dropped with the `invalid State ... left alone` note.
+
+The tested versions are pinned in `internal/ado/az.go` as `AzureCLIVersion` (`2.93.0`) and
+`AzureDevOpsExtensionVersion` (`1.0.12`); tests and CI read them from there.
 
 ### Azure slice children
 
@@ -1312,10 +1378,19 @@ records unacknowledged while preserving checkpointed child progress.
 Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
 Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
 from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
-bounded 64 KiB stderr prefix and returns status only, never diagnostic text or failed stdout.
+bounded 64 KiB stderr tail. In az's `--debug` log only the logged HTTP status lines (urllib3's request
+line and `Response status:`) or az's final `ERROR:` line are read, never logged request or response
+bodies. A failure with an HTTP status or a classified pre-HTTP kind returns status or kind only, never
+diagnostic text or failed stdout. A failure with neither also returns az's own final error or exception
+line, at most 300 characters with control characters removed; before it is returned, the
+`AZURE_DEVOPS_EXT_PAT` value, URL userinfo, `Authorization`/`Basic`/`Bearer` values, `pat`/`token`/
+`password`/`secret`/`sig` parameter values and runs of 32+ letters and digits are replaced with `***`.
+That line can still carry other text az or the server put in it, such as an org URL, a field name or a
+work item field value.
 Conflicting statuses, bare process errors, startup errors and arbitrary login text remain unclassified.
 An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
-Synthetic fixtures supply HTTP statuses; live az HTTP-status reporting, POST and WIQL behavior
+Synthetic fixtures supply most HTTP statuses. Update PATCH and single-item GET, including HTTP status
+reporting, run against the real pinned az in `internal/ado/az_real_test.go`; live POST and WIQL behavior
 remain **Unverified**.
 
 Item-level `done`/`dropped` prunes the item's Slices, Pending, Ambiguous, issues, attributable overflow,

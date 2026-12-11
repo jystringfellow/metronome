@@ -58,6 +58,15 @@ type DispatcherView struct {
 	Paused bool `json:"paused"`
 }
 
+type PublisherView struct {
+	flow.StoredPublisher
+	Notes []string `json:"notes,omitempty"`
+}
+
+func StoredPublisherLoopName(workstream, name string) string {
+	return "stored publisher " + workstream + "/" + name
+}
+
 type SourceView struct {
 	flow.StoredSource
 	StateMap      map[string]string            `json:"state_map,omitzero"`
@@ -306,12 +315,20 @@ func (s *server) registerManagement(mux *routeMux) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("loop"))
 		}))
 	}
-	registerLoopRoutes(mux, "publishers", managementRead(eng, func(ws *flow.Workstream) []flow.StoredPublisher {
-		views := make([]flow.StoredPublisher, 0, len(ws.Publishers))
+	registerLoopRoutes(mux, "publishers", managementRead(eng, func(ws *flow.Workstream) []PublisherView {
+		notes := map[string][]string{}
+		if s.health != nil {
+			for _, loop := range s.health.Snapshot().Loops {
+				if loop.Origin == "stored" && loop.Kind == "publish" && loop.Workstream == ws.Name && loop.Name == StoredPublisherLoopName(ws.Name, loop.Target) {
+					notes[loop.Target] = loop.Notes
+				}
+			}
+		}
+		views := make([]PublisherView, 0, len(ws.Publishers))
 		for _, name := range slices.Sorted(maps.Keys(ws.Publishers)) {
 			view := *ws.Publishers[name]
 			view.Params = maps.Clone(view.Params)
-			views = append(views, view)
+			views = append(views, PublisherView{StoredPublisher: view, Notes: notes[name]})
 		}
 		return views
 	}), eng.AddPublisher, eng.SetPublisher, eng.RemovePublisher, flow.DefaultPublisherSpec)

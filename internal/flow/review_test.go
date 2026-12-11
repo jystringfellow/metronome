@@ -976,3 +976,52 @@ func TestReviewCommandCarryAndClearing(t *testing.T) {
 		})
 	}
 }
+
+func TestApprovalChecksSettings(t *testing.T) {
+	tooMany := make([]string, flow.MaxApprovalChecks+1)
+	for index := range tooMany {
+		tooMany[index] = fmt.Sprintf("gate %d", index)
+	}
+	for _, test := range []struct {
+		name         string
+		values, want []string
+	}{
+		{"exact names in order", []string{"Required review", "Approval count"}, []string{"Required review", "Approval count"}},
+		{"case is significant", []string{"Approval count", "approval count"}, []string{"Approval count", "approval count"}},
+		{"longest name", []string{strings.Repeat("x", flow.MaxApprovalCheckLength)}, []string{strings.Repeat("x", flow.MaxApprovalCheckLength)}},
+		{"empty name", []string{""}, nil},
+		{"blank name", []string{"   "}, nil},
+		{"surrounding whitespace", []string{" Approval count"}, nil},
+		{"control character", []string{"Approval\tcount"}, nil},
+		{"duplicate", []string{"Approval count", "Approval count"}, nil},
+		{"name too long", []string{strings.Repeat("x", flow.MaxApprovalCheckLength+1)}, nil},
+		{"too many", tooMany, nil},
+		{"clear", []string{}, []string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			settings := flow.DefaultReviewSettings()
+			settings.ApprovalChecks = []string{"previous"}
+			got, err := (flow.PartialReviewSettings{ApprovalChecks: &test.values}).Merge(settings)
+			if test.want == nil {
+				wantCode(t, err, flow.CodeInvalid)
+			} else if err != nil || !reflect.DeepEqual(got.ApprovalChecks, test.want) {
+				t.Fatal(got.ApprovalChecks, err)
+			}
+		})
+	}
+	if checks := flow.DefaultReviewSettings().ApprovalChecks; len(checks) != 0 {
+		t.Fatal(checks)
+	}
+}
+
+func TestApprovalChecksSettingReplays(t *testing.T) {
+	h := newHarness(t, nil)
+	checks := []string{"Approval count", "Required review"}
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{ApprovalChecks: &checks}))
+	h.eng = h.reload()
+	h.eng.View(func(state *flow.State) {
+		if got := state.Workstreams["default"].ReviewSettings().ApprovalChecks; !slices.Equal(got, checks) {
+			t.Fatal(got)
+		}
+	})
+}

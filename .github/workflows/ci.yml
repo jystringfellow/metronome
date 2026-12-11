@@ -23,6 +23,41 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
 
+  azure-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      # The versions are pinned once, in internal/ado/az.go; this job installs exactly those.
+      - name: Read the pinned Azure CLI versions from internal/ado/az.go
+        run: |
+          cli=$(sed -nE 's/^[[:space:]]*AzureCLIVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' internal/ado/az.go)
+          ext=$(sed -nE 's/^[[:space:]]*AzureDevOpsExtensionVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' internal/ado/az.go)
+          test -n "$cli" && test -n "$ext"
+          echo "AZURE_CLI_VERSION=$cli" >> "$GITHUB_ENV"
+          echo "AZURE_DEVOPS_EXTENSION_VERSION=$ext" >> "$GITHUB_ENV"
+      - name: Install the pinned Azure CLI and azure-devops extension
+        run: |
+          python3 -m venv "$RUNNER_TEMP/az"
+          "$RUNNER_TEMP/az/bin/pip" install "azure-cli==${AZURE_CLI_VERSION}"
+          echo "$RUNNER_TEMP/az/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/az/bin/az" extension add --name azure-devops --version "${AZURE_DEVOPS_EXTENSION_VERSION}" --yes
+      - name: Run the Azure DevOps tests against the real az
+        env:
+          METRONOME_REQUIRE_AZ: "1"
+        run: |
+          az version
+          set -o pipefail
+          go test -race -count=1 -v ./internal/ado/... 2>&1 | tee test.log
+          if grep -q -- '--- SKIP: TestRealAZ' test.log; then
+            echo "real-az tests were skipped" >&2
+            exit 1
+          fi
+
   windows:
     runs-on: windows-latest
     steps:
