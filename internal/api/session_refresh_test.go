@@ -1,15 +1,50 @@
 package api_test
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jystringfellow/metronome/internal/api"
+	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
 )
+
+// holdRefresh makes the token endpoint hold every refresh_token grant it receives until the test calls
+// release or the caller abandons the request. entered closes when the first refresh reaches the issuer and
+// abandoned closes when a held request's connection is cancelled, which is what a cancelled refresh
+// context does to the in-flight call. Other grants pass through to the fixture's handler.
+func (f *boardFixture) holdRefresh() (entered, abandoned <-chan struct{}, release func()) {
+	f.t.Helper()
+	enter, abandon, free := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var enterOnce, abandonOnce, freeOnce sync.Once
+	release = func() { freeOnce.Do(func() { close(free) }) }
+	f.t.Cleanup(release)
+	hook := func(r *http.Request) {
+		if r.URL.Path != "/token" {
+			return
+		}
+		// Reading the body to its end lets the server notice when the client goes away.
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if form, err := url.ParseQuery(string(body)); err != nil || form.Get("grant_type") != "refresh_token" {
+			return
+		}
+		enterOnce.Do(func() { close(enter) })
+		select {
+		case <-r.Context().Done():
+			abandonOnce.Do(func() { close(abandon) })
+		case <-free:
+		}
+	}
+	f.issuerHook.Store(&hook)
+	return enter, abandon, release
+}
 
 func (f *boardFixture) refreshingSession(t *testing.T, issuerToken func(url.Values) map[string]any) *http.Cookie {
 	t.Helper()
@@ -122,25 +157,171 @@ func TestDurableBoardSessionRefreshAfterSignOutCannotRestore(t *testing.T) {
 
 func TestDurableBoardSessionCancelRefreshes(t *testing.T) {
 	f := newBoardFixture(t, false)
-	entered := make(chan struct{})
-	cookie := f.refreshingSession(t, func(url.Values) map[string]any {
-		close(entered)
-		time.Sleep(200 * time.Millisecond)
-		return map[string]any{"error": "server_error"}
-	})
+	f.refresh = "refresh-1"
+	svc := f.useDurable(f.options, f.storage, durableKey, 24*time.Hour)
+	cookie := f.signIn("operator", "operator-sub", time.Hour)
+	f.issuer.Token = func(url.Values) map[string]any { return map[string]any{"error": "server_error"} }
+	// The issuer holds the refresh until the test releases it, so only a cancelled refresh context can end the call.
+	entered, abandoned, release := f.holdRefresh()
+	calls := f.tokens.Load()
 	f.offset.Add(int64(59 * time.Minute))
-	svc := f.backend.Load()
 	done := make(chan boardResponse, 1)
 	go func() {
 		done <- f.request(boardRequest{method: http.MethodGet, path: "/v1/whoami", cookies: []*http.Cookie{cookie}})
 	}()
-	<-entered
+	awaitBoard(t, entered, "refresh to reach the issuer")
+	select {
+	case <-abandoned:
+		t.Fatal("refresh was abandoned before it was cancelled")
+	default:
+	}
 	svc.CancelRefreshes()
 	svc.CancelRefreshes()
-	svc.WaitRefreshes()
-	if response := <-done; response.status != 200 {
+	awaitBoard(t, abandoned, "the issuer call to be abandoned")
+	joined := make(chan struct{})
+	go func() { svc.WaitRefreshes(); close(joined) }()
+	awaitBoard(t, joined, "WaitRefreshes while the issuer still holds the refresh")
+	// The token is not yet expired, so the caller keeps its session and the row survives the cancelled refresh.
+	if response := awaitBoard(t, done, "the request"); response.status != 200 {
 		t.Fatalf("cancelled refresh before token expiry: %d", response.status)
 	}
+	if _, found := storedSession(t, f.storage, cookie); !found {
+		t.Fatal("cancelling the refresh deleted the session")
+	}
+	// Admission is closed: later requests are served from the stored session and never reach the issuer again.
+	after := f.tokens.Load()
+	f.assertSession(cookie, "operator")
+	if f.tokens.Load() != after || after != calls+1 {
+		t.Fatalf("token endpoint calls: %d after cancel, %d after the next request, %d before the refresh", after, f.tokens.Load(), calls)
+	}
+	release()
+	svc.WaitRefreshes()
+}
+
+// refreshInFlight signs in a refreshable session and holds its refresh at the issuer until release is called.
+func (f *boardFixture) refreshInFlight(t *testing.T) (cookie *http.Cookie, release func(), done <-chan boardResponse) {
+	t.Helper()
+	f.refresh = "refresh-1"
+	f.useDurable(f.options, f.storage, durableKey, 24*time.Hour)
+	cookie = f.signIn("operator", "operator-sub", time.Hour)
+	f.issuer.Token = func(form url.Values) map[string]any {
+		if form.Get("grant_type") == "refresh_token" {
+			return map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour), "refresh_token": "refresh-2"}
+		}
+		return *f.result.Load()
+	}
+	entered, _, release := f.holdRefresh()
+	f.offset.Add(int64(59 * time.Minute))
+	response := make(chan boardResponse, 1)
+	go func() {
+		response <- f.request(boardRequest{method: http.MethodGet, path: "/v1/whoami", cookies: []*http.Cookie{cookie}})
+	}()
+	awaitBoard(t, entered, "refresh to reach the issuer")
+	return cookie, release, response
+}
+
+func TestDurableBoardSessionRefreshAfterEvictionCannotRestore(t *testing.T) {
+	f := newBoardFixture(t, false)
+	cookie, release, done := f.refreshInFlight(t)
+	// Sixteen newer sign-ins for the actor push the older, earlier-expiring session out of the per-actor cap.
+	for range 16 {
+		f.signIn("operator", "operator-sub", time.Hour)
+	}
+	if _, found := storedSession(t, f.storage, cookie); found {
+		t.Fatal("the per-actor cap did not evict the session being refreshed")
+	}
+	release()
+	awaitBoard(t, done, "the request").check(t, 401, "-"+sessionCookie)
+	if _, found := storedSession(t, f.storage, cookie); found {
+		t.Fatal("a refresh finishing after eviction restored the session")
+	}
+}
+
+func TestDurableBoardSessionRefreshAfterExpiryCannotRestore(t *testing.T) {
+	f := newBoardFixture(t, false)
+	cookie, release, done := f.refreshInFlight(t)
+	// The session reaches its fixed expiry and is swept while the refresh is still at the issuer.
+	f.offset.Add(int64(24 * time.Hour))
+	if err := f.storage.DeleteExpiredBoardSessions(t.Context(), f.now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := storedSession(t, f.storage, cookie); found {
+		t.Fatal("the expiry sweep kept the session being refreshed")
+	}
+	release()
+	awaitBoard(t, done, "the request").check(t, 401, "-"+sessionCookie)
+	if _, found := storedSession(t, f.storage, cookie); found {
+		t.Fatal("a refresh finishing after expiry restored the session")
+	}
+}
+
+func TestDurableBoardSessionRefreshAfterNewerRefreshCannotOverwrite(t *testing.T) {
+	f := newBoardFixture(t, false)
+	cookie, release, done := f.refreshInFlight(t)
+	// Another refresh lands first and moves the row to the next generation.
+	newer, _ := storedSession(t, f.storage, cookie)
+	original := newer.Generation
+	if applied, err := f.storage.UpdateBoardSession(t.Context(), newer, original); err != nil || !applied {
+		t.Fatalf("newer refresh: applied %t, %v", applied, err)
+	}
+	release()
+	awaitBoard(t, done, "the request").check(t, 401, "-"+sessionCookie)
+	row, found := storedSession(t, f.storage, cookie)
+	if !found || row.Generation != original+1 || !bytes.Equal(row.Envelope, newer.Envelope) {
+		t.Fatalf("the older refresh overwrote or removed the newer row: found %t, generation %d, want %d", found, row.Generation, original+1)
+	}
+}
+
+// TestDurableBoardSessionBindingMismatchDispatchesNoRefresh proves that a session sealed under another
+// issuer, sign-in mode or client ID is refused before any refresh is dispatched, even when its token is due.
+func TestDurableBoardSessionBindingMismatchDispatchesNoRefresh(t *testing.T) {
+	spy := func(t *testing.T, f *boardFixture) (*oidc.IDTokenVerifier, *atomic.Int64) {
+		upstream, requests := oidctest.New(t), new(atomic.Int64)
+		upstream.Hook = func(*http.Request) { requests.Add(1) }
+		return &oidc.IDTokenVerifier{Keys: &oidc.KeySet{Issuer: upstream.URL, Now: f.now}, ClientID: "board"}, requests
+	}
+	device := map[string]func(*api.AuthOptions){
+		"issuer":    func(o *api.AuthOptions) { o.Config.Issuer = "https://issuer.example.com" },
+		"mode":      func(o *api.AuthOptions) { o.BoardClientID = "board"; o.Config.Scopes = []string{"openid"} },
+		"device ID": func(o *api.AuthOptions) { o.Config.ClientID = "other-board" },
+	}
+	for name, change := range device {
+		t.Run("device/"+name, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			f.refresh = "refresh-1"
+			f.useDurable(f.options, f.storage, durableKey, 24*time.Hour)
+			cookie := f.signIn("operator", "operator-sub", time.Hour)
+			f.offset.Add(int64(59 * time.Minute))
+			before := f.tokens.Load()
+			verifier, touched := spy(t, f)
+			changed := f.options
+			changed.BoardIDVerifier = verifier
+			change(&changed)
+			f.useDurable(changed, f.storage, durableKey, 24*time.Hour)
+			assertSignedOut(t, f, f.storage, cookie)
+			if f.tokens.Load() != before {
+				t.Fatalf("a refresh was dispatched for a mismatched session: %d token endpoint calls", f.tokens.Load()-before)
+			}
+			if touched.Load() != 0 {
+				t.Fatalf("the board ID verifier was used for a mismatched session: %d requests", touched.Load())
+			}
+		})
+	}
+	t.Run("redirect/client ID", func(t *testing.T) {
+		f := newRedirectFixture(t, redirectOptions{})
+		f.refresh = "refresh-1"
+		f.useDurable(f.options, f.storage, durableKey, 24*time.Hour)
+		cookie, _ := f.redirectSignIn("operator")
+		f.offset.Add(int64(3*time.Hour - time.Minute))
+		before := f.tokens.Load()
+		changed := f.options
+		changed.BoardClientID = "other-board-web"
+		f.useDurable(changed, f.storage, durableKey, 24*time.Hour)
+		assertSignedOut(t, f, f.storage, cookie)
+		if f.tokens.Load() != before {
+			t.Fatalf("a refresh was dispatched for a mismatched session: %d token endpoint calls", f.tokens.Load()-before)
+		}
+	})
 }
 
 // TestDurableBoardSessionRefreshContract runs the refresh contract for every combination of sign-in mode
