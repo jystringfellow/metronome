@@ -226,36 +226,37 @@ func comparePRCursor(left, right PRCursor) int {
 }
 
 type TeamCandidate struct {
-	ReadyRequires string                    `json:"ready_requires,omitempty"`
-	ID            string                    `json:"id"`
-	PR            string                    `json:"pr"`
-	Repo          string                    `json:"repo"`
-	Number        int                       `json:"number"`
-	FirstSeenAt   time.Time                 `json:"first_seen_at"`
-	Workstream    string                    `json:"workstream"`
-	ItemID        string                    `json:"item_id"`
-	Ref           string                    `json:"ref"`
-	ItemTitle     string                    `json:"item_title"`
-	ItemOwner     string                    `json:"item_owner,omitempty"`
-	SourceOwner   string                    `json:"source_owner,omitempty"`
-	SliceID       string                    `json:"slice_id"`
-	SliceTitle    string                    `json:"slice_title"`
-	ApprovedSHA   string                    `json:"approved_sha,omitempty"`
-	ApprovedAt    time.Time                 `json:"approved_at,omitzero"`
-	InReviewSHA   string                    `json:"in_review_sha,omitempty"`
-	InReviewAt    time.Time                 `json:"in_review_at,omitzero"`
-	MergeAsk      *TeamMergeAsk             `json:"merge_ask,omitempty"`
-	Current       bool                      `json:"current,omitempty"`
-	SliceMerged   bool                      `json:"slice_merged,omitempty"`
-	ItemDropped   bool                      `json:"item_dropped,omitempty"`
-	Ended         *TeamCandidateEnd         `json:"ended,omitempty"`
-	Acks          []TeamStageAck            `json:"acks,omitempty"`
-	LegacyReady   bool                      `json:"legacy_ready,omitempty"`
-	Routed        *PRRouted                 `json:"pr_routed,omitempty"`
-	TeamAcks      map[string][]TeamStageAck `json:"team_acks,omitempty"`
-	LegacyTeam    string                    `json:"legacy_team,omitempty"`
-	Thread        string                    `json:"thread,omitempty"`
-	TeamThreads   map[string]string         `json:"team_threads,omitempty"`
+	ReadyRequires  string                    `json:"ready_requires,omitempty"`
+	ApprovalChecks []string                  `json:"approval_checks,omitempty"`
+	ID             string                    `json:"id"`
+	PR             string                    `json:"pr"`
+	Repo           string                    `json:"repo"`
+	Number         int                       `json:"number"`
+	FirstSeenAt    time.Time                 `json:"first_seen_at"`
+	Workstream     string                    `json:"workstream"`
+	ItemID         string                    `json:"item_id"`
+	Ref            string                    `json:"ref"`
+	ItemTitle      string                    `json:"item_title"`
+	ItemOwner      string                    `json:"item_owner,omitempty"`
+	SourceOwner    string                    `json:"source_owner,omitempty"`
+	SliceID        string                    `json:"slice_id"`
+	SliceTitle     string                    `json:"slice_title"`
+	ApprovedSHA    string                    `json:"approved_sha,omitempty"`
+	ApprovedAt     time.Time                 `json:"approved_at,omitzero"`
+	InReviewSHA    string                    `json:"in_review_sha,omitempty"`
+	InReviewAt     time.Time                 `json:"in_review_at,omitzero"`
+	MergeAsk       *TeamMergeAsk             `json:"merge_ask,omitempty"`
+	Current        bool                      `json:"current,omitempty"`
+	SliceMerged    bool                      `json:"slice_merged,omitempty"`
+	ItemDropped    bool                      `json:"item_dropped,omitempty"`
+	Ended          *TeamCandidateEnd         `json:"ended,omitempty"`
+	Acks           []TeamStageAck            `json:"acks,omitempty"`
+	LegacyReady    bool                      `json:"legacy_ready,omitempty"`
+	Routed         *PRRouted                 `json:"pr_routed,omitempty"`
+	TeamAcks       map[string][]TeamStageAck `json:"team_acks,omitempty"`
+	LegacyTeam     string                    `json:"legacy_team,omitempty"`
+	Thread         string                    `json:"thread,omitempty"`
+	TeamThreads    map[string]string         `json:"team_threads,omitempty"`
 }
 
 type TeamMergeAsk struct {
@@ -700,9 +701,11 @@ func (s *State) teamNotifyCandidates(routes map[string]TeamRoute, after *PRCurso
 		candidate.ID, candidate.PR, candidate.Repo, candidate.Number = TeamNoticeID(key), key, pr.Repo, pr.Number
 		candidate.FirstSeenAt, candidate.Workstream, candidate.ItemID = pr.FirstSeenAt, pr.Workstream, pr.ItemID
 		if ws := s.Workstreams[pr.Workstream]; ws != nil {
-			if policy := ws.ReviewSettings().ReadyRequires; policy != ReadyRequiresChecks {
+			settings := ws.ReviewSettings()
+			if policy := settings.ReadyRequires; policy != ReadyRequiresChecks {
 				candidate.ReadyRequires = policy
 			}
+			candidate.ApprovalChecks = settings.ApprovalChecks
 		}
 		candidate.SliceID, candidate.SliceTitle = pr.SliceID, pr.SliceTitle
 		if item := s.Items[pr.ItemID]; item != nil {

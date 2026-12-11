@@ -360,7 +360,7 @@ func TestTeamNotifyInReviewRequiredChecks(t *testing.T) {
 				candidate := flow.TeamCandidate{Current: true, InReviewSHA: pr.HeadSHA, InReviewAt: f.now, FirstSeenAt: f.now}
 				reader := newTeamReviewReader(t.Context(), f.app)
 				// Exercise both nil-evidence entry points and then snapshot sharing.
-				observed := reader.requiredChecks(t.Context(), pr.Snapshot)
+				observed := reader.requiredChecks(t.Context(), pr.Snapshot, nil)
 				want := outcome == "required green optional red"
 				if (observed.HeadChecks == github.ChecksSuccess) != want {
 					t.Fatal(observed)
@@ -377,7 +377,7 @@ func TestTeamNotifyInReviewRequiredChecks(t *testing.T) {
 					t.Fatalf("cache reads=%d", checks.calls-before)
 				}
 				reader = reader.forSnapshot()
-				reader.requiredChecks(t.Context(), pr.Snapshot)
+				reader.requiredChecks(t.Context(), pr.Snapshot, nil)
 				if outcome != "no reader" && checks.calls != before+2 {
 					t.Fatal("snapshot cache did not refresh")
 				}
@@ -911,4 +911,64 @@ func TestTeamNotifyInReviewPathsExplicitUnroutable(t *testing.T) {
 	f.report("", pathEntry("acme/app#1", pathTeam("example")))
 	f.round(f.loop(), nil, "acme/app#1|example|in_review")
 	f.assertInReviewReceipts(flow.TeamStageAck{Stage: "in_review", Head: pr.HeadSHA})
+}
+
+// Required checks are green but the "Approval count" gate is pending, so the
+// full rollup stays pending. The read reports green only when that gate is listed.
+type approvalGateChecks struct {
+	github.Source
+	*teamPRReads
+	seen [][]string
+}
+
+func (s *approvalGateChecks) RequiredChecks(_ context.Context, pr *github.Snapshot) error {
+	s.seen = append(s.seen, slices.Clone(pr.ApprovalChecks))
+	pr.HeadChecks, pr.ApprovalWaiting = github.ChecksPending, nil
+	if slices.Contains(pr.ApprovalChecks, "Approval count") {
+		pr.HeadChecks, pr.ApprovalWaiting = github.ChecksSuccess, []string{"Approval count"}
+	}
+	return nil
+}
+
+func TestTeamNotifyApprovalChecksReleaseReviewNotices(t *testing.T) {
+	for _, want := range []string{"in_review", "review_ready"} {
+		for _, configured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/approval_checks=%v", want, configured), func(t *testing.T) {
+				f := newTeamNotifyFixture(t, 5)
+				pr := f.add("acme/app", 1, false, github.ChecksSuccess)
+				pr.Mergeable = "MERGEABLE"
+				f.admitInReview(pr)
+				review := flow.PartialReviewSettings{}
+				if configured {
+					review.ApprovalChecks = new([]string{"Approval count", "Required review"})
+				}
+				f.cfg.TeamNotify.Stages = []string{"in_review"}
+				if want == "review_ready" {
+					review.RequiredAIReviewers = new([]string{"ai"})
+					pr.ChecksGreenAt = f.now
+					reviews := f.app.reviews.(*teamReviewSource)
+					reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "review", Author: github.Author{Login: "ai[bot]", Bot: true}, CreatedAt: f.now}, State: github.ReviewCommented, CommitSHA: pr.HeadSHA}}
+					f.cfg.TeamNotify.Stages = []string{"in_review", "review_ready"}
+				}
+				if _, err := f.engine.SetReviewSettings(t.Context(), "operator", "", "default", review); err != nil {
+					t.Fatal(err)
+				}
+				pr.HeadChecks, pr.MergeState = github.ChecksPending, "BLOCKED"
+				checks := &approvalGateChecks{teamPRReads: f.source}
+				f.app.prs = checks
+				if !configured {
+					f.round(f.loop(), nil)
+					f.assertInReviewReceipts()
+					return
+				}
+				f.stage(f.loop(), "acme/app#1", want)
+				if len(checks.seen) == 0 || !slices.ContainsFunc(checks.seen, func(seen []string) bool { return slices.Equal(seen, []string{"Approval count", "Required review"}) }) {
+					t.Fatalf("required-check reads did not carry the workstream's approval checks: %v", checks.seen)
+				}
+				if pr.HeadChecks != github.ChecksPending {
+					t.Fatal("notifier mutated the full rollup")
+				}
+			})
+		}
+	}
 }

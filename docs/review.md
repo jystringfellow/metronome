@@ -44,6 +44,9 @@ When the poller decides whether the head is green, it leaves listed checks out:
 - If the required-check read is unavailable, the poller falls back to the full rollup for that round, as it
   always does. Listed checks then count, and a pending gate keeps the head pending until a later round reads
   the required checks.
+- Team notices read the head's checks the same way. A team's `in_review` and `review_ready` notices go out
+  while listed checks are pending, so they reach the person whose approval clears the gates. `checks_green`
+  and `merge_ready` still wait for the full rollup.
 
 ### When a merge waits
 
