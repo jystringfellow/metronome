@@ -197,7 +197,8 @@ body, or a conversation comment. Reacting needs Pull requests: write for review 
 write for conversation comments, so an installation that already has the Review comments and replies permissions needs
 nothing more. The exact permission GitHub checks for the GraphQL mutation, and its behaviour when the App's reaction
 already exists (for example after the poller restarts), are **Unverified**. A refused reaction is reported once as a
-poll note and does not block rework. Comments by untrusted authors, by the claiming run, and comments covered by an
+poll note and does not block rework; each poll round caps reactions at 20 calls and 30 seconds, and skips the
+rest. Comments by untrusted authors, by the claiming run, and comments covered by an
 approval never get a reaction.
 
 Do not grant ruleset bypass to enable automated merges. The poller uses its integration identity;

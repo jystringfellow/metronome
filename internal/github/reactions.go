@@ -13,6 +13,29 @@ import (
 
 const reactionTimeout = 15 * time.Second
 
+// Reactions are a best-effort side effect, so one poll round spends at most this much wall time and this many calls on them.
+var (
+	reactionRoundBudget = 30 * time.Second
+	reactionRoundLimit  = 20
+)
+
+type reactionRound struct {
+	deadline time.Time
+	sent     int
+	skipped  map[string]bool
+}
+
+func (r *reactionRound) timeout() (time.Duration, bool) {
+	if r.deadline.IsZero() {
+		r.deadline = time.Now().Add(reactionRoundBudget)
+	}
+	remaining := time.Until(r.deadline)
+	if r.sent >= reactionRoundLimit || remaining <= 0 {
+		return 0, false
+	}
+	return min(remaining, reactionTimeout), true
+}
+
 type CommentReactor interface {
 	ReactToComment(ctx context.Context, repo, subjectID string) error
 }
@@ -53,6 +76,12 @@ func (l *reactionLedger) first(subjectID string) bool {
 	}
 	l.attempted[subjectID] = true
 	return true
+}
+
+func (l *reactionLedger) tried(subjectID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.attempted[subjectID]
 }
 
 func (l *reactionLedger) firstReport(key string) bool {
@@ -128,11 +157,19 @@ func (p Poller) acknowledge(ctx context.Context, snap *Snapshot, activity *Activ
 	if !ok || p.ReviewCache == nil || snap == nil {
 		return
 	}
-	for _, id := range reactionSubjects(activity, entries, commandIDs) {
+	round := &res.reactions
+	subjects := reactionSubjects(activity, entries, commandIDs)
+	for i, id := range subjects {
+		timeout, ok := round.timeout()
+		if !ok {
+			p.skipReactions(snap.Repo, subjects[i:], res)
+			return
+		}
 		if !p.ReviewCache.reactions.first(id) {
 			continue
 		}
-		reactCtx, cancel := context.WithTimeout(ctx, reactionTimeout)
+		round.sent++
+		reactCtx, cancel := context.WithTimeout(ctx, timeout)
 		err := reactor.ReactToComment(reactCtx, snap.Repo, id)
 		cancel()
 		if err == nil {
@@ -142,6 +179,23 @@ func (p Poller) acknowledge(ctx context.Context, snap *Snapshot, activity *Activ
 		if p.ReviewCache.reactions.firstReport(snap.Repo + "\x00" + detail) {
 			res.Notes = append(res.Notes, fmt.Sprintf("%s: could not add the eyes reaction to picked-up feedback (not retried): %s", snap.Repo, strings.TrimSpace(detail)))
 		}
+	}
+}
+
+func (p Poller) skipReactions(repo string, ids []string, res *PollResult) {
+	if res.reactions.skipped[repo] {
+		return
+	}
+	for _, id := range ids {
+		if p.ReviewCache.reactions.tried(id) {
+			continue
+		}
+		if res.reactions.skipped == nil {
+			res.reactions.skipped = map[string]bool{}
+		}
+		res.reactions.skipped[repo] = true
+		res.Notes = append(res.Notes, fmt.Sprintf("%s: skipped the eyes reaction on picked-up feedback beyond this round's reaction budget (%d calls or %s; not retried)", repo, reactionRoundLimit, reactionRoundBudget))
+		return
 	}
 }
 

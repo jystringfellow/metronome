@@ -29,7 +29,7 @@ returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, o
   `review.trusted_bots`, `review.required_ai_reviewers`, `review.ai_reviewer_aliases`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`, `review.promote_drafts`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
   `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
-  `merge.land_before_dependents`, `merge.classic_protection`
+  `merge.land_before_dependents`
 - `release.claim_tiers`, `release.slice_gate` and `plan_gate.approval` (including the human approval tier)
 - `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
 
@@ -547,10 +547,6 @@ Workstreams choose these readiness policies with `workstream set`:
   off, the board names the waiting siblings on the approved slice; merging it on GitHub frees them.
   Like the other merge flags it cannot be combined with non-merge settings, and
   `--inherit merge.land_before_dependents` clears the pin.
-- `--classic-protection refuse|evaluate` (default `refuse`): with `evaluate`, a base branch with classic
-  branch protection is evaluated rule by rule instead of always refused (see the `merge_pr` tool below).
-  Reading the protection needs repository admin access for the merging identity.
-  `--inherit merge.classic_protection` clears the pin.
 
 For example, `metronome workstream set NAME --land-older-first on --hold-timeout 90m` uses the same settings as
 `POST /v1/workstreams/{name}/merge` with `{"land_older_first":true,"hold_timeout":"90m"}`. Both settings
@@ -820,7 +816,10 @@ picked up. Comments by untrusted authors, comments written by the claiming run, 
 (see `review.approval_covers_bot_summaries` above) never get one. The poller process remembers each comment it has
 tried to react to, so repeated rounds add exactly one reaction. The reaction is best effort and is not a board event:
 the log and replay are unchanged. If GitHub refuses or fails it, rework proceeds, the poll reports one note naming the
-repository and the error, and the poller does not retry that comment. The App needs write access to pull requests and
+repository and the error, and the poller does not retry that comment. So reactions never stall a poll round, one
+round spends at most 30 seconds and 20 reaction calls on them (each call still times out after 15 seconds); feedback
+picked up after that budget is spent gets no reaction, the poll reports one note per repository, and that feedback
+is not retried, so it may never get one. The App needs write access to pull requests and
 issues to react; see [GitHub App permissions](github-app.md).
 
 "Trusted" is one rule, `review.trust` for people and `review.trusted_bots` for bots, applied identically to
@@ -1732,13 +1731,7 @@ and all configured required AI reviewers done on that head. At preview and again
 it reads the active base-branch rules and requires green evidence for every required status check,
 including the specified GitHub App when a rule names one. A missing check blocks the merge even if
 GitHub still reports `CLEAN`. The tool refuses merge queues, classic branch protection, and rules it
-cannot read or evaluate. When the workstream's `merge.classic_protection` is `evaluate`, it instead reads
-`repos/R/branches/B/protection` with the person's cached `gh` login, which needs repository admin access
-(Administration read). It adds the classic approval count (the larger of it and the rulesets' wins) and
-required checks, honours `strict` through the `CLEAN` gate, accepts stale-review dismissal and conversation
-resolution, and skips merge commits under linear history. It still refuses code owner reviews, last push
-approval, signed commits, a locked branch, push restrictions, unrecognised fields, and protection it cannot
-read (403 or 404) or decode; a rate limit or server error is retried. From the repository's and branch rules' common
+cannot read or evaluate. From the repository's and branch rules' common
 methods it prefers merge, then squash, then rebase. If the response is lost, check the PR before trying
 again. The usual GitHub poll records successful merges and closes their asks.
 

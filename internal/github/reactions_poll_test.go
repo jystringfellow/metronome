@@ -3,6 +3,7 @@ package github_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -155,5 +156,64 @@ func TestGHReactToCommentSendsEyesMutation(t *testing.T) {
 				t.Fatal(got)
 			}
 		})
+	}
+}
+
+func (test *commandPoll) triageThreads(n int) {
+	test.clock = test.clock.Add(time.Minute)
+	test.reviews.activity.Threads = nil
+	for i := range n {
+		id := fmt.Sprintf("C%d", i)
+		c := github.Comment{ID: id, Author: github.Author{Login: "rev", Person: true}, Body: "Please explain case " + id, URL: "https://example.com/" + id, CreatedAt: test.clock}
+		test.reviews.activity.Threads = append(test.reviews.activity.Threads, github.Thread{ID: "T" + id, Comments: []github.Comment{c}})
+	}
+}
+
+func hasNote(result github.PollResult, text string) bool {
+	return strings.Contains(strings.Join(result.Notes, "\n"), text)
+}
+
+func TestPollHangingReactionsDoNotStallTheRound(t *testing.T) {
+	github.SetReactionRoundBudget(t, 200*time.Millisecond, 20)
+	test := newCommandPoll(t, true)
+	test.approveTriage()
+	test.reviews.reactionHangs = true
+	test.triageThreads(30)
+	test.poll()
+	test.clock = test.clock.Add(10 * time.Minute)
+	start := time.Now()
+	result := test.poll("review-rework")
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("poll round took %s with hanging reactions", elapsed)
+	}
+	if len(test.reviews.reactionCalls) != 1 || !hasNote(result, "skipped the eyes reaction") || !hasNote(result, "could not add the eyes reaction") {
+		t.Fatal(test.reviews.reactionCalls, result.Notes)
+	}
+	if got := len(result.Recorded[0].Request.Comments); got != 30 {
+		t.Fatalf("rework carried %d comments, want 30", got)
+	}
+	result = test.poll()
+	if len(test.reviews.reactionCalls) != 1 || hasNote(result, "eyes reaction") {
+		t.Fatal(test.reviews.reactionCalls, result.Notes)
+	}
+}
+
+func TestPollReactionsBeyondRoundLimitAreSkipped(t *testing.T) {
+	github.SetReactionRoundBudget(t, time.Minute, 3)
+	test := newCommandPoll(t, true)
+	test.approveTriage()
+	test.triageThreads(5)
+	test.poll()
+	test.clock = test.clock.Add(10 * time.Minute)
+	seq := test.engine.LastSeq()
+	result := test.poll("review-rework")
+	test.wantReactions(map[string]int{"C0": 1, "C1": 1, "C2": 1})
+	if !hasNote(result, "skipped the eyes reaction") || test.engine.LastSeq() != seq+1 {
+		t.Fatal(result.Notes, test.engine.EventsAfter(seq, 10))
+	}
+	result = test.poll()
+	test.wantReactions(map[string]int{"C0": 1, "C1": 1, "C2": 1})
+	if hasNote(result, "eyes reaction") {
+		t.Fatal(result.Notes)
 	}
 }

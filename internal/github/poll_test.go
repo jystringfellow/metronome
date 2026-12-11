@@ -704,13 +704,18 @@ type fakeReviews struct {
 	threadBodies, conversationBodies            []string
 	reactionCalls                               map[string]int
 	reactionErr                                 error
+	reactionHangs                               bool
 }
 
-func (source *fakeReviews) ReactToComment(_ context.Context, _ string, id string) error {
+func (source *fakeReviews) ReactToComment(ctx context.Context, _ string, id string) error {
 	if source.reactionCalls == nil {
 		source.reactionCalls = map[string]int{}
 	}
 	source.reactionCalls[id]++
+	if source.reactionHangs {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	return source.reactionErr
 }
 

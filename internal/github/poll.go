@@ -134,6 +134,7 @@ type roundBoard struct {
 
 type PollResult struct {
 	round                     roundBoard
+	reactions                 reactionRound
 	MergeHolds                int
 	MergeOrdering             bool
 	mergeObservations         map[string]mergeObservation
