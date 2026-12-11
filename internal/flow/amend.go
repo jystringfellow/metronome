@@ -474,7 +474,7 @@ func (s *State) applyAmendPatch(it *Item, e Event) {
 		for _, after := range spec.After {
 			target := it.Slices[after-1]
 			slice.After = append(slice.After, target)
-			if sibling := s.Slices[target]; sibling == nil || sibling.Status != SliceMerged {
+			if sibling := s.Slices[target]; sibling == nil || sibling.Status != SliceMerged || sibling.ReleasePending {
 				slice.WaitsOn = append(slice.WaitsOn, target)
 			}
 		}

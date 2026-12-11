@@ -64,7 +64,7 @@ func (e *Engine) PRApprovalWithdrawn(ctx context.Context, actor, requestID, slic
 			return fail(CodeInvalid, "approval withdrawal requires REVIEW_REQUIRED")
 		}
 		it := d.s.Items[sl.ItemID]
-		releasing := it.HoldsRelease
+		releasing := it.HoldsRelease && !d.s.keepsReleaseSlot(it, sl.ID)
 		d.closeTriageAsk(sl, "GitHub requires further review")
 		d.closeItemMergeAsks(it, "GitHub requires further review")
 		d.emit(EvApprovalWithdrawn, approvalWithdrawn{SliceID: sl.ID, WithdrawnSHA: sl.PR.ApprovedSHA, HeadSHA: head, ClearApproved: true})

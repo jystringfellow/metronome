@@ -142,6 +142,7 @@ type Item struct {
 	ClaimedBy           string      `json:"claimed_by,omitempty"`
 	HoldsPlan           bool        `json:"holds_plan"`
 	HoldsRelease        bool        `json:"holds_release"`
+	SliceReleaseSlot    bool        `json:"slice_release_slot,omitempty"`
 	Front               bool        `json:"front"`
 	Proposal            []SliceSpec `json:"proposal,omitempty"`
 	Approver            string      `json:"approver,omitempty"`
@@ -297,6 +298,8 @@ type Slice struct {
 	After               []string         `json:"after,omitempty"`
 	WaitsOn             []string         `json:"waits_on,omitempty"`
 	Release             bool             `json:"release,omitempty"`
+	ReleasePending      bool             `json:"release_pending,omitempty"`
+	WaitsFor            []string         `json:"waits_for,omitempty"`
 	Status              SliceStatus      `json:"status"`
 	HoldsExecute        bool             `json:"holds_execute"`
 	HoldsReview         bool             `json:"holds_review"`

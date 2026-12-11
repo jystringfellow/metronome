@@ -124,7 +124,7 @@ export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; l
     </Typography>}
     {slice.amend_hold && <Typography variant="body2" color="text.secondary">Held for a plan amend</Typography>}
     {!!slice.waits_on?.length && <Typography variant="body2" color="text.secondary">
-      waits on {slice.waits_on.map(id => `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}
+      waits on {slice.waits_on.map(id => slice.waits_for?.includes(`release of ${id}`) ? `release of ${id}` : `${id} (${lookup.slices.get(id)?.status ?? 'unknown'})`).join(', ')}
       {slice.waits_on.some(id => lookup.slices.get(id)?.status === 'dropped') && '; a person must decide how to change the plan.'}
     </Typography>}
     {!!slice.hold_asks?.length && <Typography variant="body2" color="text.secondary">
