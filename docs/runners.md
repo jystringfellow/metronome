@@ -2542,9 +2542,26 @@ a release run is open, even if an unrelated ask is also open.
 With the gate on, a slice planned with `"release": true` is recorded release pending
 (`slice_release_pending`) when it merges, just before its `pr_merged`. Slices that list it in `after` keep it
 in `waits_on`, so they cannot be claimed. Unmarked slices release their dependents at merge as before. While
-any slice of an item is release pending the item does not finish, an item-level release claim is refused
-naming the slice, `release-done ITEM` is refused the same way, and the item's `release_wait` has kind `slice`
-and says `Waiting on the release of slice I1.1`.
+any slice of an item is release pending the item does not finish, `release-done ITEM` is refused naming the
+slice, and the item's `release_wait` has kind `slice` and says `Waiting on the release of slice I1.1`.
+
+A release claim, automatic or with `--item ITEM`, takes a pending slice release of an item that holds its
+Release slot before the item-level release, and records `release_claimed` with `slice_id`. With `--item`, when
+no pending slice release of the item can be claimed (it already has a run, or the slice or item waits on an
+ask), the claim is refused with `item I1 waits on the release of slice I1.1` and the reason. The slice release
+brief has the item release brief's `claim`, `item`, `prs` and `history`, plus `slice` with its `id`,
+`title`, `repo`, `criteria` and the `dependents` that wait on it. `claim.slice_id` names the slice, `prs`
+holds only that slice's PR, and `history` lists only that slice's earlier attempts, which
+`GET /v1/items/{id}/release-history?slice=ID` returns (404 for a slice not on the item); the item's own
+release history leaves them out. Text output reads `run R2 claimed slice I1.1 of item I1 for release`.
+
+The run reports with `release report` as usual, and `release_reported` carries `slice_id`. `released` marks
+the slice `released`, clears it from its dependents' `waits_on` so they can be claimed, and, once no slice
+release of the item is outstanding, finishes an item that needs no item-level Release or frees its Release
+slot. `failed` records the outcome in the slice's `last_release` and release history, raises no ask, and
+leaves the slice release pending: its dependents keep waiting and the slice release can be claimed again.
+Flagging a slice release run raises the ask on the slice, and an open ask on the slice blocks claiming its
+release. A run that closes without a report records a `dropped` outcome on the slice.
 
 Limit accounting: an item counts at most once against `limits.release`. Under the gate it takes its single
 Release slot (`release_slot_held`) before a marked slice merges: approving the marked slice takes it when one
@@ -2556,7 +2573,11 @@ of its slices has merged. A slot nothing needs any more, for example after the a
 dropped, is freed (`release_slot_freed`) and handed on.
 
 `/v1/board` and MCP `list_work` show `waits_for: ["release of I1.1"]` on a dependent whose predecessor merged
-and is release pending, and the board's slice line reads `waits on release of I1.1`.
+and is release pending, and the board's slice line reads `waits on release of I1.1`. The board's Release
+column lists an executing item with a pending slice release; an executing item that only holds the slot for an
+approved marked slice stays out of it. Its next step shows an open slice release run as the wait, otherwise
+`metronome next --stage release --runner R --item ID` naming the slice, and never `release-done`. MCP
+`finish_release` refuses such an item naming the slice.
 
 ### Fixing forward from a failed release
 

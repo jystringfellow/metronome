@@ -1110,7 +1110,14 @@ func (s *server) history(w http.ResponseWriter, r *http.Request) {
 func (s *server) releaseHistory(w http.ResponseWriter, r *http.Request) {
 	var history *flow.ReleaseHistory
 	s.eng.View(func(st *flow.State) {
-		if snapshot, ok := st.ReleaseHistoryOf(r.PathValue("id")); ok {
+		snapshot, ok := st.ReleaseHistoryOf(r.PathValue("id"))
+		if slice := r.URL.Query().Get("slice"); slice != "" {
+			if sl := st.Slices[slice]; sl == nil || sl.ItemID != r.PathValue("id") {
+				return
+			}
+			snapshot, ok = st.SliceReleaseHistoryOf(slice)
+		}
+		if ok {
 			history = &snapshot
 		}
 	})
@@ -1257,7 +1264,7 @@ func releaseRunBrief(st *flow.State, run *flow.Run) (*Brief, error) {
 		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "item " + run.ItemID + " missing from board"}
 	}
 	it := st.ItemView(run.ItemID)
-	claim := flow.ReleaseClaim{SkillPin: run.SkillPin, BundleHash: run.BundleHash, Stage: "release", RunID: run.ID, ItemID: run.ItemID, Workstream: it.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil.UTC()}
+	claim := flow.ReleaseClaim{SkillPin: run.SkillPin, BundleHash: run.BundleHash, Stage: "release", RunID: run.ID, ItemID: run.ItemID, SliceID: run.ReleaseSlice, Workstream: it.Workstream, RunAs: run.RunAs, AssignedTo: run.AssignedTo, AssignedBy: run.AssignedBy, LeaseUntil: run.LeaseUntil.UTC()}
 	if claim.Workstream == "" {
 		claim.Workstream = flow.DefaultWorkstream
 	}
@@ -1268,6 +1275,9 @@ func releaseRunBrief(st *flow.State, run *flow.Run) (*Brief, error) {
 		}
 	}
 	history, _ := st.ReleaseHistoryOf(it.ID)
+	if run.ReleaseSlice != "" {
+		history, _ = st.SliceReleaseHistoryOf(run.ReleaseSlice)
+	}
 	p, err := ReleaseContext(claim, []flow.Item{it}, slices, history)
 	if err != nil {
 		return nil, &flow.Error{Code: flow.CodeNotFound, Message: err.Error()}

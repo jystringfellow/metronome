@@ -43,7 +43,8 @@ export function lookupBoard(board: Board, events: EventState) {
     leaseSeconds: board.lease_seconds ?? 0,
     openRuns: new Map(board.runs.map(run => [run.slice_id, run])),
     openPlans: new Map((board.plan_runs ?? []).map(run => [run.item_id, run])),
-    openReleases: new Map((board.release_runs ?? []).map(run => [run.item_id, run])),
+    openReleases: new Map((board.release_runs ?? []).filter(run => !run.release_slice).map(run => [run.item_id, run])),
+    openSliceReleases: new Map((board.release_runs ?? []).filter(run => run.release_slice).map(run => [run.release_slice, run])),
   };
 }
 
@@ -77,7 +78,7 @@ export function mineItems(lookup: Lookup, identity: string) {
     const slices = lookup.itemSlices.get(item.id) ?? [];
     return [item.owner, item.assignment?.runner, item.claimed_by, item.approver,
       lookup.openPlans.get(item.id)?.runner_id, lookup.openReleases.get(item.id)?.runner_id].some(matches) ||
-      slices.some(slice => matches(lookup.openRuns.get(slice.id)?.runner_id) || slice.approvers?.some(matches)) ||
+      slices.some(slice => matches(lookup.openRuns.get(slice.id)?.runner_id) || matches(lookup.openSliceReleases.get(slice.id)?.runner_id) || slice.approvers?.some(matches)) ||
       lookup.itemFlags.get(item.id)?.some(flag => matches(flag.owner));
   }).map(item => item.id));
 }

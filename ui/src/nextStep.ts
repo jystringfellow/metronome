@@ -47,6 +47,13 @@ function nextStepAction(item: Item, slices: Slice[], flags: Ask[], lookup: Looku
   const workstream = lookup.workstreams.get(item.workstream);
   const planRun = lookup.openPlans.get(item.id);
   const answerable = flags.find(flag => flag.id !== item.auto_approval?.notice_id && canAnswerAsk(flag));
+  const pending = ['executing', 'releasing'].includes(item.status) ? slices.find(slice => slice.release_pending) : undefined;
+  if (pending) {
+    const run = lookup.openSliceReleases.get(pending.id);
+    if (run) return ['', `Release run ${run.id} of slice ${pending.id} is claimed by ${run.runner_id}.`];
+    if (answerable) return [`metronome answer ${shellArg(answerable.id)} "ANSWER"`, `Waiting for ${answerable.owner} to answer ${answerable.id}.`];
+    return [`metronome next --stage release --runner ${runner} --item ${id}`, `Claim the release of slice ${pending.id}; its dependents wait on it.`];
+  }
   if (item.holds_release && slices.length > 0 && slices.every(slice => slice.status === 'merged')) {
     const manual = `metronome release-done ${id}`;
     const wait = item.release_wait;

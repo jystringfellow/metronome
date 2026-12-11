@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -202,6 +203,47 @@ func (d *decider) freeReleaseSlot(it *Item) {
 	d.fillReleaseSlot(it.Workstream)
 }
 
+func (s *State) sliceReleased(sl *Slice) {
+	sl.ReleasePending, sl.Released = false, true
+	s.clearWaitsOn(sl)
+}
+
+func (d *decider) finishSliceRelease(it *Item, sl *Slice) {
+	for _, other := range d.s.pendingSliceReleases(it) {
+		if other.ID != sl.ID {
+			return
+		}
+	}
+	if it.Status != ItemExecuting || d.releaseRequired(it) {
+		return
+	}
+	finished := true
+	for _, sib := range d.s.itemSlices(it.ID) {
+		if sib.Status != SliceMerged && sib.Status != SliceDropped {
+			finished = false
+			if sib.Status == SliceApproved && d.mergeNeedsReleaseSlot(sib, it) {
+				return
+			}
+		}
+	}
+	if finished {
+		d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: d.s.droppedSlices(it, "")})
+		if it.HoldsRelease {
+			d.fillReleaseSlot(it.Workstream)
+		}
+	} else if it.HoldsRelease {
+		d.freeReleaseSlot(it)
+	}
+}
+
+func errorMessage(err error) string {
+	var flowErr *Error
+	if errors.As(err, &flowErr) {
+		return flowErr.Message
+	}
+	return err.Error()
+}
+
 func (d *decider) wantsReleaseSlot(it *Item) bool {
 	if it.Status != ItemExecuting || d.holdsReleaseSlot(it) {
 		return false
@@ -350,30 +392,82 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 			}
 			return nil
 		}
+		sliceEligible := func(it *Item, sl *Slice) error {
+			if req.Workstream != "" && it.Workstream != req.Workstream {
+				return fail(CodeConflict, "item %s is in workstream %s", it.ID, it.Workstream)
+			}
+			if !it.HoldsRelease {
+				return fail(CodeConflict, "item %s does not hold a release slot", it.ID)
+			}
+			if sl.ReleaseRunID != "" {
+				return fail(CodeConflict, "slice %s has release run %s", sl.ID, sl.ReleaseRunID)
+			}
+			for _, flag := range d.s.openFlagsFor(Subject{Kind: SubjectSlice, ID: sl.ID}) {
+				if flag.Ask.Valid() {
+					return fail(CodeConflict, "slice %s waits on ask %s", sl.ID, flag.ID)
+				}
+			}
+			for _, flag := range d.s.openFlagsFor(Subject{Kind: SubjectItem, ID: it.ID}) {
+				return fail(CodeConflict, "item %s waits on ask %s", it.ID, flag.ID)
+			}
+			if message := assignmentBlock(it, req.Runner, req.Assigned); message != "" {
+				return fail(CodeConflict, "%s", message)
+			}
+			return nil
+		}
+		pendingTarget := func(it *Item) (*Slice, error) {
+			if it.Status != ItemExecuting && it.Status != ItemReleasing {
+				return nil, nil
+			}
+			var first error
+			for _, sl := range d.s.pendingSliceReleases(it) {
+				err := sliceEligible(it, sl)
+				if err == nil {
+					return sl, nil
+				}
+				if first == nil {
+					first = fail(CodeConflict, "item %s waits on the release of slice %s: %s", it.ID, sl.ID, errorMessage(err))
+				}
+			}
+			return nil, first
+		}
 		var it *Item
+		var target *Slice
 		if req.Item != "" {
 			it = d.s.Items[req.Item]
 			if it == nil {
 				return errUnknown("item", req.Item)
 			}
-			if err := eligible(it); err != nil {
+			sl, err := pendingTarget(it)
+			if err != nil {
 				return err
 			}
+			if target = sl; target == nil {
+				if err := eligible(it); err != nil {
+					return err
+				}
+			}
 		} else {
-			var candidates []*Item
-			for _, candidate := range d.s.Items {
-				if !d.mayContribute(ctx, candidate.Workstream) {
+			type candidate struct {
+				it *Item
+				sl *Slice
+			}
+			var candidates []candidate
+			for _, item := range d.s.Items {
+				if !d.mayContribute(ctx, item.Workstream) {
 					continue
 				}
-				if eligible(candidate) == nil {
-					candidates = append(candidates, candidate)
+				if sl, _ := pendingTarget(item); sl != nil {
+					candidates = append(candidates, candidate{item, sl})
+				} else if eligible(item) == nil {
+					candidates = append(candidates, candidate{it: item})
 				}
 			}
 			if len(candidates) == 0 {
 				return fail(CodeNoWork, "no eligible release items")
 			}
 			sort.Slice(candidates, func(i, j int) bool {
-				a, b := candidates[i], candidates[j]
+				a, b := candidates[i].it, candidates[j].it
 				if aBand, bBand := releaseClaimBand(a), releaseClaimBand(b); aBand != bBand {
 					return aBand < bBand
 				}
@@ -382,13 +476,18 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 				}
 				return a.ID < b.ID
 			})
-			it = candidates[0]
+			it, target = candidates[0].it, candidates[0].sl
 		}
 		pin, err := e.claimSkill(ctx)
 		if err != nil {
 			return err
 		}
 		runID := d.nextRunID()
+		if target != nil {
+			runAs, assignedTo, assignedBy := d.s.claimIdentity(it)
+			d.emit(EvReleaseClaimed, itemClaimed{SkillPin: pin, BundleHash: claimBundleHash("release", it.Workstream, target.ID, pin), Dispatcher: DispatcherFrom(ctx), TokenHash: d.issueRunToken(runID), RunAs: runAs, AssignedTo: assignedTo, AssignedBy: assignedBy, Workstream: it.Workstream, RunID: runID, ItemID: it.ID, SliceID: target.ID, RunnerID: req.Runner, LeaseUntil: d.now.Add(d.cfg.Lease)})
+			return nil
+		}
 		if f := d.s.Flags[it.ReleaseFailure]; f != nil && !f.Closed {
 			d.emit(EvFlagResolved, flagResolved{FlagID: f.ID, Answer: "superseded by release claim " + runID, Resolution: flagClosedWithoutAnswer})
 		}
@@ -431,10 +530,11 @@ func (p ReleaseReport) Validate() error {
 }
 
 type releaseReported struct {
-	RunID  string `json:"run_id"`
-	ItemID string `json:"item_id"`
-	FlagID string `json:"flag_id,omitempty"`
-	Source string `json:"source,omitempty"`
+	RunID   string `json:"run_id"`
+	ItemID  string `json:"item_id"`
+	SliceID string `json:"slice_id,omitempty"`
+	FlagID  string `json:"flag_id,omitempty"`
+	Source  string `json:"source,omitempty"`
 	ReleaseReport
 }
 
@@ -465,6 +565,9 @@ func (e *Engine) ReportReleaseWithConfirmation(ctx context.Context, actor, reque
 		}
 		if r.Stage != "release" {
 			return fail(CodeConflict, "run %s is not a release run", r.ID)
+		}
+		if r.ReleaseSlice != "" {
+			return d.reportSliceRelease(ctx, r, report, remoteTerminated)
 		}
 		it := d.s.Items[r.ItemID]
 		if it == nil || it.ReleaseRunID != r.ID {
@@ -508,6 +611,31 @@ func (e *Engine) ReportReleaseWithConfirmation(ctx context.Context, actor, reque
 	})
 }
 
+func (d *decider) reportSliceRelease(ctx context.Context, r *Run, report ReleaseReport, remoteTerminated bool) error {
+	it, sl := d.s.Items[r.ItemID], d.s.Slices[r.ReleaseSlice]
+	if it == nil || sl == nil || sl.ReleaseRunID != r.ID {
+		return fail(CodeConflict, "release run %s no longer holds slice %s", r.ID, r.ReleaseSlice)
+	}
+	if err := report.Validate(); err != nil {
+		return err
+	}
+	if report.Outcome == "failed" {
+		report.Summary = ""
+	} else {
+		report.Reason = ""
+	}
+	source := proposalClaimant
+	if d.runGrant.RunID == r.ID {
+		source = proposalRun
+	}
+	d.emit(EvReleaseReported, releaseReported{RunID: r.ID, ItemID: it.ID, SliceID: sl.ID, Source: source, ReleaseReport: report})
+	d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseReported, RemoteTerminated: confirmedDispatcherTermination(ctx, r, remoteTerminated, true)})
+	if report.Outcome == "released" {
+		d.finishSliceRelease(it, sl)
+	}
+	return nil
+}
+
 func (d *decider) finishRelease(it *Item, runID, signoff string, expected *ReleaseWaitRef) {
 	d.emit(EvReleaseDone, releaseDone{ItemID: it.ID, By: d.actor, RunID: runID, Signoff: signoff, ExpectedWait: expected, DroppedSlices: d.s.droppedSlices(it, "")})
 	d.fillReleaseSlot(it.Workstream)
@@ -527,13 +655,24 @@ type ReleaseHistory struct {
 }
 
 func (s *State) ReleaseHistoryOf(itemID string) (ReleaseHistory, bool) {
-	h := ReleaseHistory{Attempts: []ReleaseAttempt{}}
 	it := s.Items[itemID]
 	if it == nil {
-		return h, false
+		return ReleaseHistory{Attempts: []ReleaseAttempt{}}, false
 	}
+	return s.releaseHistory(func(run *Run) bool { return run.ItemID == it.ID && run.ReleaseSlice == "" }), true
+}
+
+func (s *State) SliceReleaseHistoryOf(sliceID string) (ReleaseHistory, bool) {
+	if s.Slices[sliceID] == nil {
+		return ReleaseHistory{Attempts: []ReleaseAttempt{}}, false
+	}
+	return s.releaseHistory(func(run *Run) bool { return run.ReleaseSlice == sliceID }), true
+}
+
+func (s *State) releaseHistory(match func(*Run) bool) ReleaseHistory {
+	h := ReleaseHistory{Attempts: []ReleaseAttempt{}}
 	for _, run := range s.Runs {
-		if run.Stage != "release" || run.ItemID != it.ID || !run.Closed {
+		if run.Stage != "release" || !run.Closed || !match(run) {
 			continue
 		}
 		attempt := ReleaseAttempt{RunID: run.ID, Runner: run.RunnerID, ClaimedAt: run.StartedAt, ClosedAt: run.ClosedAt}
@@ -552,7 +691,7 @@ func (s *State) ReleaseHistoryOf(itemID string) (ReleaseHistory, bool) {
 		}
 		return a.RunID < b.RunID
 	})
-	return h, true
+	return h
 }
 
 func (s *State) applyReleaseReported(e Event) error {
@@ -568,6 +707,17 @@ func (s *State) applyReleaseReported(e Event) error {
 		return errUnknown("run", p.RunID)
 	}
 	run.ReleaseOutcome = &ReleaseOutcome{ReleaseReport: p.ReleaseReport, At: e.At}
+	if p.SliceID != "" {
+		sl := s.Slices[p.SliceID]
+		if sl == nil {
+			return errUnknown("slice", p.SliceID)
+		}
+		sl.LastRelease = run.ReleaseOutcome
+		if p.Outcome == "released" {
+			s.sliceReleased(sl)
+		}
+		return nil
+	}
 	it.LastRelease, it.LastReleaseRun = run.ReleaseOutcome, run.ID
 	it.ReleaseStalls = 0
 	if p.Outcome == "failed" {

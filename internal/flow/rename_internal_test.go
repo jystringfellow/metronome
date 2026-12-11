@@ -311,7 +311,7 @@ func renameFieldClassification() map[string]string {
 			Event.Auth{struct} Flag.DroppedPR{struct} Flag.Subject{struct} Handoff.Previous{value}{struct}
 			Item.Amend{struct} Item.ApprovalOverrides[]{struct} Item.Assignment{struct}
 			Item.AutoApproval{struct} Item.CriteriaMetadata{struct} Item.Decisions[]{struct}
-			Item.Dependencies[]{struct} Item.LastRelease{struct} Item.PRObserved[]{struct}
+			Item.Dependencies[]{struct} Item.LastRelease{struct} Slice.LastRelease{struct} Item.PRObserved[]{struct}
 			Item.PlannedSlices[]{struct} Item.ProposalDecisions[]{struct} Item.Proposal[]{struct} Item.importOffered[]{struct}
 			Item.ReleaseWait{struct} Item.RetiredCriteria{value}{struct} Item.Takeover{struct}
 			Item.withdrawnDecisions[]{struct} PRRouted.Unroutable{struct} PendingCriteriaSync.CriteriaChange{struct}
@@ -473,7 +473,7 @@ func renameFieldClassification() map[string]string {
 			RulePair.Trigger RuleProvenance.Owner RuleProvenance.RuleID Run.AssignedBy
 			Run.AssignedTo Run.Claimant Run.ClosedReason Run.ID
 			Run.ItemID Run.ReleaseFailure Run.RemoteStatus[] Run.RemoteTask Run.RemoteURL
-			Run.RunAs Run.RunnerID Run.SliceID Run.Stage
+			Run.RunAs Run.RunnerID Run.ReleaseSlice Run.SliceID Run.Stage
 			Run.TokenHash SlackAskCoordinates.Channel SlackAskCoordinates.TS SlackAskCoordinates.Team
 			SlackPreference.Every SlackPreference.Mode SlackReceipt.Channel SlackReceipt.Recipient
 			SlackReceipt.TS SlackReceipt.Team Slice.After[] Slice.Approvers[]
@@ -483,7 +483,7 @@ func renameFieldClassification() map[string]string {
 			Slice.PermissionReworkBases[] Slice.Resume Slice.ReviewAskHead Slice.ReviewHandled[] Slice.CarriedCommands[]
 			Slice.ReviewReplies[] Slice.ReviewRequestIDs[] Slice.ReviewTrigger Slice.ReworkBy
 			Slice.ReworkEvent Slice.ReworkReason Slice.RunID Slice.Status Slice.SubmittedHead
-			Slice.WaitsFor[] Slice.WaitsOn[] Slice.Workstream SliceHistory.Branch SliceHistory.ChangesRequestedBy
+			Slice.ReleaseRunID Slice.WaitsFor[] Slice.WaitsOn[] Slice.Workstream SliceHistory.Branch SliceHistory.ChangesRequestedBy
 			SliceHistory.FailedHead SliceHistory.PreviousRun SliceHistory.Reason SliceHistory.ReviewTrigger
 			SliceHistory.ReworkBy SliceHistory.ReworkReason SliceSpec.Approvers[] SourceSpec.Command
 			SourceSpec.Every SourceSpec.Name SourceSpec.Params{key} State.Flags{key} DispatcherSettings.LinkTemplate

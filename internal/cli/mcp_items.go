@@ -116,9 +116,17 @@ type finishReleasePin struct {
 }
 
 func prepareFinishRelease(ctx context.Context, client api.Client, _ string, input itemInput) (confirmation[finishReleasePin], error) {
-	_, item, err := itemForConfirmation(ctx, client, input.ItemID)
+	board, item, err := itemForConfirmation(ctx, client, input.ItemID)
 	if err != nil {
 		return confirmation[finishReleasePin]{}, err
+	}
+	for _, sl := range board.Slices {
+		if sl.ItemID == item.ID && sl.ReleasePending {
+			return confirmation[finishReleasePin]{}, &flow.Error{Code: flow.CodeConflict, Message: fmt.Sprintf("item %s waits on the release of slice %s", item.ID, sl.ID)}
+		}
+	}
+	if item.ReleaseWait != nil && item.ReleaseWait.Kind == "slice" {
+		return confirmation[finishReleasePin]{}, &flow.Error{Code: flow.CodeConflict, Message: item.ReleaseWait.Text}
 	}
 	if item.Status != flow.ItemReleasing {
 		return confirmation[finishReleasePin]{}, planStatusError(item, flow.ItemReleasing)
