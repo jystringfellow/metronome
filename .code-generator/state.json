@@ -1,13 +1,61 @@
 {
   "request": "cg-df604dac",
   "status": "running",
-  "ask": "Opt-in multi-login alias support for required_ai_reviewers in playlist-tech/metronome (see spec.md).",
-  "investigation": {},
+  "ask": "Opt-in multi-login alias support for review.required_ai_reviewers in playlist-tech/metronome off main at f3269ae; fallback-reason visibility on manual merge asks; ask-to-hold upgrade proof; one draft PR with AB#1604241 and Security Impact section. Generic to the engine (see spec.md).",
+  "investigation": {
+    "playlist-tech/metronome": {
+      "base": "main at f3269ae (merge of #496)",
+      "build_test": "Go 1.26 (go.mod); CONTRIBUTING.md 'Before you push': gofmt -l, go build ./..., go vet ./..., go test ./internal/flow ./internal/api ./internal/github ./internal/instance",
+      "ci": "GitHub Actions .github/workflows/ci.yml: test (ubuntu/macos gofmt, vet, go test -race ./...), windows, postgres, helm, browser",
+      "codeowners": "none found; no PR template",
+      "trace": [
+        "internal/flow/merge.go:381 mergeReadiness -> liveApprovals (auto_merge.go:100) -> VerifyApproval (internal/github/auto_merge_approval.go:17)",
+        "auto_merge_approval.go:89-96 RequireSettled + RequiredAIReviewers -> HumanReviewReadiness; denial drops reason",
+        "internal/github/human_review.go:372-377 every listed login must review the head (confirmed)",
+        "merge.go:422-446 denial -> plain AskMerge with fixed text, no reason (confirmed)",
+        "internal/flow/review.go:299 CanApprove only excludes exact listed logins (alias counted as approver, confirmed)"
+      ],
+      "read_sites": [
+        "human_review.go:54,170,266,364,372",
+        "reconcile.go:536,594,648-670",
+        "comments.go:501,853",
+        "merge_pr.go:39,202",
+        "poll_auto_merge.go:80,302",
+        "auto_merge_approval.go:89",
+        "flow/owner_driver.go:37",
+        "flow/review.go:285,299,311,336,484",
+        "flow/settings.go:176",
+        "instance/config.go:207",
+        "cli/cli.go:2465,2739",
+        "cli/mcp_merge.go:82",
+        "cli/team_notify.go:662",
+        "flow/human_review.go:59,113"
+      ],
+      "ask_to_hold": "poll.go:1051-1063 reconsiders open MergeAsk per poll with backoff (poll.go:73,1200-1211); test TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible auto_merge_poll_test.go:512",
+      "replay_fixtures": "internal/flow/testdata/*.golden.json, *.jsonl",
+      "dependencies": "single repository; no cross-repo order"
+    }
+  },
   "questions": [],
   "answers": null,
-  "assumptions": [],
-  "spec_rounds": 0,
-  "spec_tests": [],
+  "assumptions": [
+    "Setting shape: review.ai_reviewer_aliases object {required_login:[alias logins]}, omitempty, default off",
+    "Configured via instance config, SetReviewSettings, and workstream set --ai-reviewer-aliases 'r=a,b;r2=c'; --inherit review.ai_reviewer_aliases",
+    "Alias key not in effective required_ai_reviewers has no effect (documented); no cross-field validation",
+    "Fallback reason on merge-ask text gated by non-empty ai_reviewer_aliases (the same opt-in)",
+    "Human-review raise IDs and ai: trigger display keep listed logins only",
+    "Test names/neutral logins acme-reviewer / reviewer-bot; no private names anywhere (AGENTS.md)",
+    "If ask-to-hold upgrade works for a late required AI review, a test suffices"
+  ],
+  "spec_rounds": 1,
+  "spec_tests": [
+    {
+      "round": 1,
+      "traceability": "pass: R1-R10 each have >=1 acceptance check; all checks name a requirement and playlist-tech/metronome",
+      "grounding": "pass: all named files/symbols found at f3269ae (see investigation); new symbols marked as created",
+      "review": "pending"
+    }
+  ],
   "spec_reopened": false,
   "builders": [],
   "pull_requests": []
