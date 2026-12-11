@@ -15,7 +15,7 @@ func criteriaRevisionMarker(slice string, revision int64) string {
 	return fmt.Sprintf("%s %s %d -->", criteriaMarker, slice, revision)
 }
 func escapeMarkers(text string) string {
-	return strings.NewReplacer(replyMarker, "&lt;!-- metronome:reply", criteriaMarker, "&lt;!-- metronome:criteria-revision").Replace(text)
+	return strings.NewReplacer(replyMarker, "&lt;!-- metronome:reply", criteriaMarker, "&lt;!-- metronome:criteria-revision", statusMarker, "&lt;!-- metronome:review-status -->").Replace(text)
 }
 func hasCriteriaMarker(body, marker string) bool {
 	return strings.HasSuffix(body, "\n\n"+marker) && strings.Count(body, criteriaMarker) == 1

@@ -10,7 +10,8 @@ metronome intake --workstream example --every 10m -- ./backlog-from-source.sh
 
 With [GitHub App discovery](github-app.md), intake and publish each give their child one owner's token.
 The owner is inferred from the child's `--repo` or `--project`, or explicitly selected with the parent's
-`--github-owner OWNER` flag. Split commands that need multiple owners.
+`--github-owner OWNER` flag. Split commands that need multiple owners, or set `github_owner: repo` for one
+token per repository owner (see [per-repository owner mode](github-app.md#per-repository-owner-mode)).
 
 Intake children receive read-only App tokens by default, including organisation Projects read access
 (`organization_projects`) when the installation has that grant. To use the full grant, set

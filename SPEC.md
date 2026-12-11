@@ -108,6 +108,7 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /review calls the repo's approver through the reviewer contract. /fix runs on changes_needed and repairs CI, conflicts, and review feedback, 3 passes max. /rank sorts findings by severity.
 - Context: diff and approved plan, reviewer contract inputs, team standards and past review patterns.
 - Approving summaries: with the off-by-default workstream switch `review.approval_covers_bot_summaries`, an approval at the current head by a required AI reviewer or a recorded approver, with no change request at that head, keeps earlier trusted bot summaries and approval bodies from starting rework; fix commands, review threads and change requests still do.
+- Review status: on each PR whose slice is in review, approved or queued for rework, the poller keeps one viewer-marked conversation comment, edited in place, that lists the feedback it is acting on and the feedback it is not acting on with the reason its own decision applied. It is written only from a complete activity read at the recorded head, never repeats comment text, never counts as feedback, adds no flow event, and a failed write is a poll note reported once without holding rework. See [the review status comment](docs/runners.md#the-review-status-comment).
 - Exit gate: the verdict is approve, or a human approves per tier, and the PR has merged. An evidence link is attached to the item. Merging is the last step of Review: when every PR of an item is approved, the item takes a Release slot and its PRs merge. If no Release slot is free, the last approved PR keeps its Review slot until one frees, so a full Release stage backs up into Review and the wait is counted.
 
 ### 2.6 Release
@@ -1191,6 +1192,7 @@ for replanning, not active answers on the board or in MCP; this history retires 
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
 - Human rejects the PR: returns to Execute with findings in the handoff notes. It keeps its Review reservation and reclaims an Execute slot ahead of new pulls. Decided by the approver.
 - A trusted reviewer's fix command seen during a review-entry hold, in review or during rework is recorded and carried into a later rework brief (Default).
+- A recorded, uncarried fix command on a `pr_open` slice whose checks are pending, missing, not recorded or failing starts a `command` rework without waiting for green checks; automatic triage of other comments still waits for green checks (Default).
 - UAT fails: returns to Execute for a defect, or to Plan if the intent was wrong. Frees its Release slot. Decided by the UAT owner.
 - Rollout or monitor breach: rolls back through the expedite lane, becomes a backlog item, and holds its Release slot until rolled back. Decided by on-call.
 - Lease expires: the run is closed and the slice becomes stalled, keeping its Execute slot and Review reservation until another runner claims it or the stall timeout parks it. Automatic.
@@ -3151,7 +3153,13 @@ entry of kind `publish` (`github_owner` and `github_permissions` allowed, as for
 publisher names only such a command, with declared params, `every` (default 5m), `batch` (1 to 1000,
 default 100) and an optional `github_owner` that may only repeat the command's. The token owner and
 permissions always come from the registered command; serve re-checks a stored owner against the current
-command and disables a stored publisher whose owner no longer matches.
+command and disables a stored publisher whose owner no longer matches. A command whose `github_owner`
+is `repo` (discovery mode only) gives its child one token per repository owner in the round and withholds,
+without advancing past, the first transition from an owner where the App is not installed and every
+transition after it
+([per-repository owner mode](docs/github-app.md#per-repository-owner-mode)). Each round probes at most
+three repositories per owner for an installation, and only an explicit `github_owner: repo` selects the
+mode; a repository owner inferred for a paired publisher is always a literal owner.
 The CLI (`metronome publisher add|set|remove|pause|resume|list`), `/v1/workstreams/{name}/publishers`
 routes and MCP `list_publishers`, `add_publisher`, `set_publisher`, `remove_publisher`,
 `pause_publisher` and `resume_publisher` (write tools need `--write` and form confirmation) share one

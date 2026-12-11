@@ -455,7 +455,8 @@ for chart checks and image upgrades.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake`, `dispatch` or `publish`), and `command` (argv). Optional `actor` defaults to the instance actor;
   `github_owner` and `github_permissions` apply only to intake and publish, and behave for a stored
-  publisher as they do for a `publish` entry in the file; a stored publisher cannot choose another owner. In GitHub App discovery mode, a stored
+  publisher as they do for a `publish` entry in the file, including `github_owner: repo`; a stored publisher
+  cannot choose another owner. In GitHub App discovery mode, a stored
   registered intake command needs an explicit or inferred owner to receive a token. Limit mode uses the
   configured installation even when no owner is named. A `publish` command is what a
   [stored publisher](intake.md#stored-publishers) names; a stored publisher can name nothing else.
@@ -852,6 +853,12 @@ for chart checks and image upgrades.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
+  `github_owner: repo` instead gives the child one token per repository owner in the round, through
+  `GH_TOKEN_<OWNER>` variables listed by `METRONOME_GITHUB_OWNERS`; it requires discovery mode and is refused
+  when `METRONOME_GITHUB_APP_INSTALLATION_ID` is set. Each owner's repositories are covered only once the App is
+  installed in that organisation with the permissions the command needs; repositories of an owner without an
+  installation are reported in loop health and their work is not served (see
+  [per-repository owner mode](github-app.md#per-repository-owner-mode)).
   `github_permissions` accepts `read`, `write`, or an empty string (the same as omitting it) and defaults to
   read-only. Use `write` to pass the full installation grant.
 - `manager`: optional single backlog manager, with `every`, `command`, `actor`, `github_owner` and `github_permissions` as for
@@ -901,7 +908,7 @@ for chart checks and image upgrades.
 
 Supply credentials such as `GH_TOKEN` through the environment of `serve` using the operator's secret store.
 Alternatively configure a [GitHub App](github-app.md): intake, manager and publish commands receive refreshed installation
-tokens through `GH_TOKEN`. `github_permissions` is not a dispatch, notify or connector setting. GitHub
+tokens through `GH_TOKEN`, or one `GH_TOKEN_<OWNER>` per repository owner with `github_owner: repo`. `github_permissions` is not a dispatch, notify or connector setting. GitHub
 connectors use read-only tokens for intake and full tokens for their built-in publisher. Dispatch runner
 commands do not receive App private key settings. They receive scoped tokens only with
 `github_token` (see [Dispatch GitHub tokens](#dispatch-github-tokens)); the host uses the installation for `open_pr`.
@@ -1066,7 +1073,7 @@ connector actor counts as a configured intake actor for applying source owner ch
   can fall back to the authenticated login. Optional operator-bound `claim_login` identifies the
   comment author and is required when an App-backed source selects either comment mode; use the
   App's actual `SLUG[bot]` login, not its assignee. `github_owner` optionally selects an App
-  installation owner. Without it, paired comment publishers infer the owner from their scoped
+  installation owner; the per-repository value `repo` is not accepted for connectors. Without it, paired comment publishers infer the owner from their scoped
   repository, even when a selected project has another owner; label publishers retain project inference.
 - `ado`: bind the organization URL (`org`), the claim `instance`, an `assignee` and the allowed
   `projects`. `process` defaults to `scrum`; `agile`, `basic` and `cmmi` also work. `wiql` optionally
