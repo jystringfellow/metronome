@@ -1,6 +1,6 @@
 {
  "request": "cg-c359fb00",
- "status": "running",
+ "status": "done",
  "started_at": "2026-12-10T23:29:27Z",
  "ask": "Build one draft PR on playlist-tech/metronome off main with AB#1604240, from spec of cg-1e148ae9 with CHANGE 1 (cover time from counted approver or required_ai_reviewers APPROVED latest verdict at head; new counted-approver test) and CHANGE 2 (Security Impact lines '- [ ] No security impact' / '- [ ] The security impact is documented below', heading exactly '## Security Impact', A7 updated). The ask says: 'Tick exactly one and explain it.'",
  "based_on": "code-generator/cg-1e148ae9:.code-generator/spec.md",
@@ -91,8 +91,25 @@
    "task": "task-c7140f5b",
    "branch": "code-generator/cg-c359fb00-metronome",
    "dependsOn": "",
-   "deadline": "2026-12-11T04:36:37Z"
+   "deadline": "2026-12-11T04:36:37Z",
+   "result": "mergeable",
+   "levels_reached": [
+    1,
+    2
+   ],
+   "finished": "2026-12-11T02:5xZ"
   }
  ],
- "pull_requests": []
+ "pull_requests": [
+  {
+   "repo": "playlist-tech/metronome",
+   "url": "https://github.com/playlist-tech/metronome/pull/496",
+   "action": "mergeable",
+   "levels_reached": [
+    1,
+    2
+   ],
+   "state": "merged 2026-12-11T02:41:57Z by requester"
+  }
+ ]
 }
