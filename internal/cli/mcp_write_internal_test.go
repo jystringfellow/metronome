@@ -254,3 +254,15 @@ func TestMCPAnswerTriageBeforeConfirmation(t *testing.T) {
 		})
 	}
 }
+
+func TestSameMergeTargetComparesClassicProtection(t *testing.T) {
+	pinned := github.MergeTarget{Host: "github.com", Repo: "acme/app", Number: 7, Head: strings.Repeat("a", 40), ClassicProtection: "evaluate"}
+	current := pinned
+	if !sameMergeTarget(current, pinned) {
+		t.Fatal("identical targets differ")
+	}
+	current.ClassicProtection = ""
+	if sameMergeTarget(current, pinned) {
+		t.Fatal("a classic protection change kept the pinned target")
+	}
+}

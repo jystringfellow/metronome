@@ -35,6 +35,7 @@ case "$*" in
   'api graphql '*reviewThreads*) fixture=review_activity ;;
   'api graphql '*) fixture=graphql_merge_flags ;;
   *'/rules/branches/'*) fixture=rules_branches ;;
+  *'/branches/'*'/protection') fixture=branch_protection ;;
   *'/branches/'*) fixture=branches ;;
   *' -X PUT '*) fixture=merge_put ;;
   *) printf 'unexpected gh args\n' >&2; exit 1 ;;
@@ -44,7 +45,7 @@ cat "$GH_FIXTURE_DIR/$fixture.json"
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(gh), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, fixture := range []string{"pr_view", "graphql_required_checks", "graphql_merge_flags", "rules_branches", "branches", "merge_put", "review_activity"} {
+	for _, fixture := range []string{"pr_view", "graphql_required_checks", "graphql_merge_flags", "rules_branches", "branches", "branch_protection", "merge_put", "review_activity"} {
 		data, err := os.ReadFile(filepath.Join("..", "github", "testdata", "merge", fixture+".json"))
 		if err != nil {
 			t.Fatal(err)
@@ -385,6 +386,58 @@ func TestMergeHoldBoardAndReleaseCLI(t *testing.T) {
 	board := scenario.env.ok("operator", "board", "--json")
 	if strings.Contains(board, `"merge_hold"`) || strings.Contains(board, "MergeHoldBypassHead") {
 		t.Fatal(board)
+	}
+}
+
+func TestMCPMergeClassicProtection(t *testing.T) {
+	for _, test := range []struct {
+		name, setting, switchTo, refusal string
+		reads, merges, unprotected       bool
+	}{
+		{name: "evaluate merges", setting: "evaluate", reads: true, merges: true},
+		{name: "refuse never reads protection", setting: "refuse", refusal: "classic branch protection is enabled; use GitHub"},
+		{name: "built-in refuse never reads protection", refusal: "classic branch protection is enabled; use GitHub"},
+		{name: "switch to refuse before confirm", setting: "evaluate", switchTo: "refuse", reads: true, refusal: "cannot apply the confirmed action: merge refused: classic branch protection is enabled"},
+		{name: "switch to evaluate before confirm", setting: "refuse", switchTo: "evaluate", unprotected: true, refusal: "the confirmed details changed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			scenario := writeFixture(t, "merge_pr")
+			if test.setting != "" {
+				scenario.env.ok("operator", "workstream", "set", "default", "--classic-protection", test.setting)
+			}
+			if !test.unprotected {
+				if err := scenario.fake.replace("branches", "false", "true"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			confirmed := false
+			peer := startMCPWith(t, scenario.env.deps(), mcpClientOptions{elicit: func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				confirmed = true
+				if test.switchTo != "" {
+					scenario.env.ok("operator", "workstream", "set", "default", "--classic-protection", test.switchTo)
+				}
+				return acceptMCP(ctx, req)
+			}}, mcpArgs("pat", "--write")...)
+			out, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "merge_pr", Arguments: scenario.args})
+			text, _ := json.Marshal(out)
+			switch {
+			case test.switchTo != "":
+				assertToolError(t, out, err, "conflict", 409)
+				if !confirmed || !strings.Contains(string(text), test.refusal) {
+					t.Fatal(string(text))
+				}
+			case test.refusal != "":
+				if err != nil || !out.IsError || !strings.Contains(string(text), test.refusal) {
+					t.Fatal(string(text), err)
+				}
+			case err != nil || out.IsError:
+				t.Fatal(string(text), err)
+			}
+			log := scenario.fake.log(t)
+			if strings.Contains(log, "/protection>") != test.reads || strings.Contains(log, "<-X>|<PUT>") != test.merges {
+				t.Fatal(log)
+			}
+		})
 	}
 }
 
