@@ -21,11 +21,10 @@ func TestAIReviewerAliasInstanceConfig(t *testing.T) {
 		`{"ai_reviewer_aliases":{"acme-reviewer":["reviewer-bot"],"second-reviewer":["reviewer-bot"]}}`,
 		`{"ai_reviewer_aliases":{"acme-reviewer":["second-reviewer"],"second-reviewer":["reviewer-bot"]}}`,
 	} {
-		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":` + invalid + `}]}`)); err == nil {
-			t.Fatalf("accepted %s", invalid)
-		}
-		if _, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{"review":` + invalid + `}}`)); err == nil {
-			t.Fatalf("accepted defaults %s", invalid)
+		for _, doc := range []string{`{"version":1,"workstreams":[{"name":"example","review":` + invalid + `}]}`, `{"version":1,"workstream_defaults":{"review":` + invalid + `}}`} {
+			if _, err := Parse(strings.NewReader(doc)); err == nil {
+				t.Fatalf("accepted %s", doc)
+			}
 		}
 	}
 }

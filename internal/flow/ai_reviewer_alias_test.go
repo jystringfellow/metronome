@@ -104,14 +104,7 @@ func TestAIReviewerAliasChangeClosesReviewAsk(t *testing.T) {
 	askID := h.inbox("pat")[0].ID
 	result := h.ok(h.eng.SetReviewSettings(ctx(), "operator", "set-aliases", "default", aliasPartial(map[string][]string{"ai": {"reviewer-bot"}})))
 	wantEventTypes(t, result, flow.EvWorkstreamReviewSet, flow.EvFlagResolved)
-	var closed struct {
-		ID     string `json:"flag_id"`
-		Answer string `json:"answer"`
-	}
-	if err := json.Unmarshal(result.Events[1].Data, &closed); err != nil || closed.ID != askID || closed.Answer != "review settings changed" {
-		t.Fatalf("unexpected review ask resolution: %+v (%v)", closed, err)
-	}
-	if inbox := h.inbox("pat"); len(inbox) != 0 {
-		t.Fatalf("expected review ask to close, got %v", inbox)
+	if data := string(result.Events[1].Data); !strings.Contains(data, `"flag_id":"`+askID+`"`) || !strings.Contains(data, `"answer":"review settings changed"`) || len(h.inbox("pat")) != 0 {
+		t.Fatalf("review ask not closed: %s %v", data, h.inbox("pat"))
 	}
 }

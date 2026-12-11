@@ -1,7 +1,6 @@
 package cli_test
 
 import (
-	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,13 +12,8 @@ func TestWorkstreamAIReviewerAliasesFlag(t *testing.T) {
 	e := newEnv(t)
 	check := func(want map[string][]string, source string) {
 		t.Helper()
-		out := e.ok("pat", "workstream", "list", "--json")
-		var views []flow.WorkstreamView
-		if err := json.Unmarshal([]byte(out), &views); err != nil || len(views) != 1 {
-			t.Fatal(out, err)
-		}
-		if !reflect.DeepEqual(views[0].Review.AIReviewerAliases, want) || views[0].Sources["review.ai_reviewer_aliases"] != source {
-			t.Fatalf("want %v from %q: %s", want, source, out)
+		if view := e.board().Workstreams[0]; !reflect.DeepEqual(view.Review.AIReviewerAliases, want) || view.Sources["review.ai_reviewer_aliases"] != source {
+			t.Fatalf("want %v from %q: %+v", want, source, view)
 		}
 	}
 	check(nil, flow.SettingSourceBuiltIn)
