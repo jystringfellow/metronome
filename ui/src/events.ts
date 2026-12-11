@@ -166,9 +166,8 @@ type PeopleRole = 'owner' | 'collaborator';
 const addedRole: Record<string, PeopleRole> = { workstream_owner_added: 'owner', workstream_collaborator_added: 'collaborator' };
 const removedRole: Record<string, PeopleRole> = { workstream_owner_removed: 'owner', workstream_collaborator_removed: 'collaborator' };
 
-// A role change is two steps (add the new role, remove the old), so the feed carried two lines, one of them the
-// misleading "recorded workstream owner removed". Collapse the adjacent pair, by the same actor on the same person,
-// into one "changed NAME from X to Y"; hide marks the removal to drop, text keys the combined line by the add event.
+// A role change is two events (add the new role, remove the old); collapse an adjacent pair by the same actor on the
+// same person into one "changed NAME from X to Y". hide marks the removal to drop; text keys the line by the add.
 export function roleChangeFeed(events: BoardEvent[]): { hide: Set<string>; text: Map<string, string> } {
   const hide = new Set<string>();
   const text = new Map<string, string>();
@@ -190,8 +189,7 @@ export function roleChangeFeed(events: BoardEvent[]): { hide: Set<string>; text:
 
 export type AddedBy = { by: string; at: string };
 
-// Who added a person to a workstream and when, read from the earliest add event the feed still carries; undefined
-// where the events do not cover them (rolled off the window, or seeded rather than added individually).
+// The earliest add event for the person in the workstream, or undefined when the feed does not cover them.
 export function addedBy(events: BoardEvent[], workstream: string, actor: string): AddedBy | undefined {
   for (const event of events) {
     if (!addedRole[event.type]) continue;

@@ -961,8 +961,8 @@ func TestBoardPagePeopleAddedBy(t *testing.T) {
 	page.check(`!` + personRow("zzz") + `.querySelector('[data-added-by]')`)
 }
 
-// TestBoardPagePeopleRoleChangeFeed checks a role change reads as one line naming the person and both roles, the old
-// "recorded workstream owner removed" wording is gone, and a plain removal still reads as a removal.
+// TestBoardPagePeopleRoleChangeFeed checks a role change reads as one line naming the person and both roles, without
+// the raw "recorded workstream owner" event type, and that a plain removal still reads as a removal.
 func TestBoardPagePeopleRoleChangeFeed(t *testing.T) {
 	boardBrowserPath(t)
 	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })

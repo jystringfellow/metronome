@@ -105,8 +105,7 @@ export function boardTheme() {
       } } },
       MuiButton: {
         defaultProps: { variant: 'outlined', size: 'small' },
-        // Contained buttons keep the palette's auto-computed contrastText so a filled primary or error action
-        // stays legible; forcing --text here put near-background text on the light accent fill (~1.5:1 in dark mode).
+        // Only non-contained buttons take --text; a contained fill needs the palette's contrastText to stay legible.
         styleOverrides: { root: ({ ownerState }) => ({
           textTransform: 'none',
           fontWeight: 600,
