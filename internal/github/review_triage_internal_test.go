@@ -50,7 +50,7 @@ func TestPartialReviewFeedbackRequiresCompleteCommentEvidence(t *testing.T) {
 				permissionErr = errors.New("permission unavailable")
 			}
 			gaps := append([]Gap(nil), activity.Gaps...)
-			f, _ := assessFeedback(sl, settings, "pat", snap, read, start.Add(2*time.Minute), func(string) (bool, error) { return false, permissionErr })
+			f, _ := assessFeedback(sl, settings, "pat", snap, read, start.Add(2*time.Minute), func(string) (bool, error) { return false, permissionErr }, approvalCover{})
 			pending := scenario == "reviews only" || scenario == "snapshot reviews"
 			if f.Known || f.pending() != pending {
 				t.Fatalf("partial review evidence: known=%t pending=%t want pending=%t", f.Known, f.pending(), pending)
@@ -95,7 +95,7 @@ func TestPartialReviewFixCommandsRemainDefinite(t *testing.T) {
 				gaps := append([]Gap(nil), activity.Gaps...)
 				settings := flow.DefaultReviewSettings()
 				settings.Trust = "approvers"
-				f, err := assessFeedback(sl, settings, "pat", snap, read, start.Add(3*time.Minute), func(string) (bool, error) { return false, nil })
+				f, err := assessFeedback(sl, settings, "pat", snap, read, start.Add(3*time.Minute), func(string) (bool, error) { return false, nil }, approvalCover{})
 				if err != nil || f.Known || f.Command == nil || f.Command.Request.Trigger != "command" {
 					t.Fatalf("partial reviews must retain a definite command: %+v, %v", f, err)
 				}

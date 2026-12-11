@@ -245,7 +245,7 @@ func TestOverlappingDelegateKeepsReviewGates(t *testing.T) {
 	snap.Reviews = []Review{body.verdict()}
 	sl := flow.Slice{ID: "I1.1", PR: &flow.PR{Repo: "acme/app", Number: 7, HeadSHA: "abc"}}
 	action, _, _, err := reviewVerdict(sl, settings, merge, snap, read.Activity, time.Unix(200, 0),
-		func(string) (bool, error) { t.Fatal("trusted bot required permission lookup"); return false, nil }, item)
+		func(string) (bool, error) { t.Fatal("trusted bot required permission lookup"); return false, nil }, approvalCover{}, item)
 	if err != nil || action == nil || action.Event != "changes-requested" || action.Request.By != "team[bot]" {
 		t.Fatal(action, err)
 	}

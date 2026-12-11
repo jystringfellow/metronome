@@ -543,6 +543,14 @@ func eligibleApproval(sl flow.Slice, r Review, canApprove func(string) bool, pol
 	return
 }
 
+func countedApproval(sl flow.Slice, snap *Snapshot, r Review, policy approvalPolicy) bool {
+	if r.State != ReviewApproved || r.CommitSHA != snap.HeadSHA {
+		return false
+	}
+	_, allowed, _ := eligibleApproval(sl, r, policy.review.CanApprove, policy)
+	return allowed
+}
+
 func partialApprovals(sl flow.Slice, snap *Snapshot, policy approvalPolicy) *Action {
 	if sl.Status != flow.SliceInReview || sl.PR == nil || snap.ReviewsIncomplete || snap.ReviewDecisionUnknown ||
 		(snap.ReviewDecision != "REVIEW_REQUIRED" && snap.ReviewDecision != "CHANGES_REQUESTED") {
@@ -550,10 +558,7 @@ func partialApprovals(sl flow.Slice, snap *Snapshot, policy approvalPolicy) *Act
 	}
 	var approvals []string
 	for _, r := range latestVerdicts(snap.Reviews, sl.Approvers) {
-		if r.State != ReviewApproved || r.CommitSHA != snap.HeadSHA {
-			continue
-		}
-		if _, allowed, _ := eligibleApproval(sl, r, policy.review.CanApprove, policy); allowed {
+		if countedApproval(sl, snap, r, policy) {
 			approvals = append(approvals, strings.ToLower(r.Author))
 		}
 	}
@@ -565,4 +570,80 @@ func partialApprovals(sl flow.Slice, snap *Snapshot, policy approvalPolicy) *Act
 	decision := snap.ReviewDecision
 	return &Action{Event: "review-approvals", RequestID: fmt.Sprintf("github:%s:%s#%d:approvals:%s:v%d", sl.ID, snap.Repo, snap.Number, snap.HeadSHA, sl.Version),
 		Request: api.GitHubRequest{SliceID: sl.ID, Repo: snap.Repo, Number: snap.Number, HeadSHA: snap.HeadSHA, Approvals: approvals, ReviewDecision: &decision}}
+}
+
+type approvalCover struct {
+	at        time.Time
+	approvers map[string]bool
+}
+
+func coverFor(sl flow.Slice, snap *Snapshot, activity *Activity, policy approvalPolicy) approvalCover {
+	if !policy.review.ApprovalCoversBotSummaries || snap == nil {
+		return approvalCover{}
+	}
+	enriched := *snap
+	enrichReviewAuthors(&enriched, activity)
+	cover := approvalCover{approvers: map[string]bool{}}
+	for _, r := range latestVerdicts(enriched.Reviews, nil) {
+		if r.CommitSHA != enriched.HeadSHA {
+			continue
+		}
+		if r.State == ReviewChangesRequested {
+			return approvalCover{}
+		}
+		if r.State == ReviewApproved && requiredAIReviewer(policy.review, r.Author) && r.SubmittedAt.After(cover.at) {
+			cover.at = r.SubmittedAt
+		}
+	}
+	for _, r := range latestVerdicts(enriched.Reviews, sl.Approvers) {
+		if !countedApproval(sl, &enriched, r, policy) {
+			continue
+		}
+		cover.approvers[flow.NormalizeBotLogin(r.Author)] = true
+		if r.SubmittedAt.After(cover.at) {
+			cover.at = r.SubmittedAt
+		}
+	}
+	if cover.at.IsZero() {
+		return approvalCover{}
+	}
+	return cover
+}
+
+func feedbackCover(sl flow.Slice, snap *Snapshot, read *ActivityRead, item flow.Item, merge flow.MergeSettings, review flow.ReviewSettings, canWrite func(string) (bool, error)) approvalCover {
+	if !review.ApprovalCoversBotSummaries || snap == nil {
+		return approvalCover{}
+	}
+	var activity *Activity
+	ready := false
+	if read != nil {
+		activity = read.Activity
+		ready = HumanReviewReadiness(review, merge, snap, read).Readiness == ReadinessReady
+	}
+	return coverFor(sl, snap, activity, approvalPolicy{item: item, merge: merge, review: review, canWrite: canWrite, requiredReviewReady: ready})
+}
+
+func requiredAIReviewer(settings flow.ReviewSettings, login string) bool {
+	login = flow.NormalizeBotLogin(login)
+	return slices.ContainsFunc(settings.RequiredAIReviewers, func(reviewer string) bool { return flow.NormalizeBotLogin(reviewer) == login })
+}
+
+func (c approvalCover) coversConversation(comment Comment, settings flow.ReviewSettings) bool {
+	if c.at.IsZero() || comment.CreatedAt.After(c.at) {
+		return false
+	}
+	if matched, _ := commandBody(comment.Body, settings.Command); matched {
+		return false
+	}
+	return comment.Author.Bot || strings.HasSuffix(strings.ToLower(comment.Author.Login), "[bot]") || requiredAIReviewer(settings, comment.Author.Login)
+}
+
+func (c approvalCover) coversApprovedBody(review ReviewBody, settings flow.ReviewSettings, head string) bool {
+	if c.at.IsZero() || review.State != ReviewApproved || review.CommitSHA != head {
+		return false
+	}
+	if matched, _ := commandBody(review.Body, settings.Command); matched {
+		return false
+	}
+	return requiredAIReviewer(settings, review.Author.Login) || c.approvers[flow.NormalizeBotLogin(review.Author.Login)]
 }

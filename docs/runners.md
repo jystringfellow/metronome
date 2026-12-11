@@ -25,7 +25,7 @@ combine `--inherit` with other settings flags. Clearing an already inherited fie
 Use `metronome workstream list --json` for the complete CLI settings view. Its `sources` object, also
 returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, or `built_in` for each of:
 
-- `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
+- `review.changes_requested`, `review.approval_covers_bot_summaries`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
   `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`, `review.promote_drafts`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
   `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
@@ -801,7 +801,9 @@ Thread state and command IDs decide what counts, not when a comment was posted. 
 - Plain conversation comments and review bodies without the fix command never trigger rework on their own
   (they still count toward the quiet period only when new since the last head or rework). Untrusted authors are
   ignored everywhere. Comments written by the claiming run follow the same self-comment window as the rest of review
-  triage.
+  triage. With `review.approval_covers_bot_summaries` on, an approval at the current head by a required AI reviewer
+  or a recorded approver, with no change request at that head, covers every earlier conversation comment from a
+  trusted bot or required AI reviewer and those approvers' approval bodies; fix commands and threads still count.
 
 "Trusted" is one rule, `review.trust` for people and `review.trusted_bots` for bots, applied identically to
 threads, fix commands and the merge gate below, so they cannot disagree.

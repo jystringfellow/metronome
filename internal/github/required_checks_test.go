@@ -138,7 +138,7 @@ func TestReconcileNeedsCurrentGreenOnRecordedHead(t *testing.T) {
 			}
 			settings := flow.DefaultReviewSettings()
 			activity := &Activity{HeadSHA: "aaa"}
-			if verdict, _, _, err := reviewVerdict(sl, settings, flow.MergeSettings{}, snap, activity, time.Time{}, nil); verdict != nil || err != nil {
+			if verdict, _, _, err := reviewVerdict(sl, settings, flow.MergeSettings{}, snap, activity, time.Time{}, nil, approvalCover{}); verdict != nil || err != nil {
 				t.Fatal(verdict, err)
 			}
 			snap.HeadChecks = ChecksSuccess
@@ -149,7 +149,7 @@ func TestReconcileNeedsCurrentGreenOnRecordedHead(t *testing.T) {
 			if actions, _ := Reconcile(sl, snap); !slices.Equal(events(actions), want) {
 				t.Fatal(actions)
 			}
-			if verdict, _, _, err := reviewVerdict(sl, settings, flow.MergeSettings{}, snap, activity, time.Time{}, nil); verdict == nil || verdict.Event != "approved" || err != nil {
+			if verdict, _, _, err := reviewVerdict(sl, settings, flow.MergeSettings{}, snap, activity, time.Time{}, nil, approvalCover{}); verdict == nil || verdict.Event != "approved" || err != nil {
 				t.Fatal(verdict, err)
 			}
 		})

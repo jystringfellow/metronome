@@ -89,17 +89,18 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 			sl.ReviewCommands = append(slices.Clone(sl.ReviewCommands), commands...)
 		}
 	}
+	var item flow.Item
+	if len(items) > 0 {
+		item = items[0]
+	}
+	policy := approvalPolicy{item: item, merge: merge, review: settings, canWrite: canWrite,
+		requiredReviewReady: HumanReviewReadiness(settings, merge, snap, observed).Readiness == ReadinessReady}
 	if err == nil && complete.Readiness == ReadinessReady && !snap.ReviewsIncomplete {
-		var item flow.Item
-		if len(items) > 0 {
-			item = items[0]
-		}
 		enrichReviewAuthors(snap, read.Activity)
-		result.Approvals = partialApprovals(sl, snap, approvalPolicy{item: item, merge: merge, review: settings, canWrite: canWrite,
-			requiredReviewReady: HumanReviewReadiness(settings, merge, snap, observed).Readiness == ReadinessReady})
+		result.Approvals = partialApprovals(sl, snap, policy)
 	}
 	if err == nil {
-		result.Verdict, result.Notes, result.Skipped, err = reviewVerdict(sl, settings, merge, snap, read.Activity, now, canWrite, items...)
+		result.Verdict, result.Notes, result.Skipped, err = reviewVerdict(sl, settings, merge, snap, read.Activity, now, canWrite, coverFor(sl, snap, read.Activity, policy), items...)
 	}
 	if err != nil {
 		result.Err = err
@@ -115,12 +116,12 @@ func EvaluateHumanReview(sl flow.Slice, settings flow.ReviewSettings, merge flow
 	return result
 }
 
-func reviewVerdict(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, activity *Activity, now time.Time, canWrite func(string) (bool, error), items ...flow.Item) (*Action, []string, []SkippedCommand, error) {
+func reviewVerdict(sl flow.Slice, settings flow.ReviewSettings, merge flow.MergeSettings, snap *Snapshot, activity *Activity, now time.Time, canWrite func(string) (bool, error), cover approvalCover, items ...flow.Item) (*Action, []string, []SkippedCommand, error) {
 	owner := ""
 	if len(items) > 0 {
 		owner = items[0].Owner
 	}
-	action, notes, skipped, err := reviewTrigger(sl, settings, activity, snap, now, canWrite, owner)
+	action, notes, skipped, err := reviewTrigger(sl, settings, activity, snap, now, canWrite, owner, cover)
 	if action != nil || err != nil {
 		return action, notes, skipped, err
 	}
