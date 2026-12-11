@@ -1,0 +1,59 @@
+{
+  "skills": {
+    "tools": {
+      "name": "tools",
+      "repo": "acme/skills",
+      "source_url": "https://github.com/acme/skills.git",
+      "path": "tools",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "scripts": "none"
+    }
+  },
+  "workstreams": {
+    "default": {
+      "owners": [
+        "owner"
+      ],
+      "dispatchers": {
+        "build": {
+          "skill_pin": {
+            "name": "review",
+            "repo": "acme/skills",
+            "source_url": "https://github.com/acme/skills.git",
+            "path": "review",
+            "commit": "cccccccccccccccccccccccccccccccccccccccc",
+            "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "scripts": "none"
+          },
+          "name": "build",
+          "command": "worker",
+          "params": {},
+          "every": "5m",
+          "skill": "review",
+          "sandboxed": false,
+          "runner": "runner",
+          "stage": "execute",
+          "assigned": false,
+          "concurrency": 1,
+          "remote": false,
+          "poll": "",
+          "idle": "30s",
+          "max_idle": "5m",
+          "max_failures": 3,
+          "open_pr": false,
+          "pr_base": "",
+          "draft": false,
+          "revision": 5,
+          "config_revision": 5
+        }
+      },
+      "name": "default"
+    }
+  },
+  "items": {},
+  "slices": {},
+  "runs": {},
+  "flags": {},
+  "handoffs": {}
+}
