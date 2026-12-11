@@ -29,7 +29,7 @@ returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, o
   `review.trusted_bots`, `review.required_ai_reviewers`, `review.ai_reviewer_aliases`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`, `review.promote_drafts`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
   `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
-  `merge.land_before_dependents`
+  `merge.land_before_dependents`, `merge.classic_protection`
 - `release.claim_tiers`, `release.slice_gate` and `plan_gate.approval` (including the human approval tier)
 - `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
 
@@ -547,6 +547,10 @@ Workstreams choose these readiness policies with `workstream set`:
   off, the board names the waiting siblings on the approved slice; merging it on GitHub frees them.
   Like the other merge flags it cannot be combined with non-merge settings, and
   `--inherit merge.land_before_dependents` clears the pin.
+- `--classic-protection refuse|evaluate` (default `refuse`): with `evaluate`, a base branch with classic
+  branch protection is evaluated rule by rule instead of always refused (see the `merge_pr` tool below).
+  Reading the protection needs repository admin access for the merging identity.
+  `--inherit merge.classic_protection` clears the pin.
 
 For example, `metronome workstream set NAME --land-older-first on --hold-timeout 90m` uses the same settings as
 `POST /v1/workstreams/{name}/merge` with `{"land_older_first":true,"hold_timeout":"90m"}`. Both settings
@@ -809,6 +813,18 @@ Thread state and command IDs decide what counts, not when a comment was posted. 
   or a recorded approver, with no change request at that head, covers every earlier conversation comment from a
   trusted bot or required AI reviewer and those approvers' approval bodies; fix commands and threads still count.
 
+**Eyes reaction.** When the poller records feedback as picked up, it adds one GitHub "eyes" reaction from the App
+so a PR observer can see Metronome has noticed it. That happens when it records a `/metronome fix` command (on its
+own comment, in a thread or at the top level), a triage or rework request (on the opening comment of each
+unresolved trusted thread, and on each trusted conversation comment or review body the request carries), or
+a triage ask when `quiet_period` is `0`. A comment still inside the quiet period gets no reaction until it is
+picked up. Comments by untrusted authors, comments written by the claiming run, and comments covered by an approval
+(see `review.approval_covers_bot_summaries` above) never get one. The poller process remembers each comment it has
+tried to react to, so repeated rounds add exactly one reaction. The reaction is best effort and is not a board event:
+the log and replay are unchanged. If GitHub refuses or fails it, rework proceeds, the poll reports one note naming the
+repository and the error, and the poller does not retry that comment. The App needs write access to pull requests and
+issues to react; see [GitHub App permissions](github-app.md).
+
 "Trusted" is one rule, `review.trust` for people and `review.trusted_bots` for bots, applied identically to
 threads, fix commands and the merge gate below, so they cannot disagree.
 
@@ -838,6 +854,52 @@ verified GitHub identity link. An unanswered thread with a live trusted fix comm
 fix command in that thread does not hold review entry: the rework can answer it. Top-level coverage uses
 the strictly older latest-comment rule described above. Required AI reviewer status alone does not
 make a bot trusted.
+
+### The review status comment
+
+The GitHub poller keeps one comment on each pull request whose slice is in review, approved or queued for rework.
+It lists the feedback Metronome is acting on and the feedback it is aware of but not acting on, with the reason.
+The comment starts `Metronome review status · head <sha>` and ends with the hidden marker
+`<!-- metronome:review-status -->`. The poller finds it by that marker on a comment written by its own GitHub
+identity and edits it in place; it never posts a second one. If several exist, it edits the oldest and clears the
+rest. A copy of the marker in anyone else's comment is ignored, and markers quoted in runner replies are escaped.
+
+The poller creates the comment only when there is something to explain. When nothing is left, it edits the
+existing comment to `Metronome review status: nothing to explain.` rather than deleting it, and it edits only when
+the text changes. It writes only after a complete activity read at the slice's recorded head in a round that
+already read activity, so it adds no GitHub reads. While the slice is running, submitted or waiting for checks,
+the comment is left as it was.
+
+Each line shows a short label and a link to the comment it describes: `thread on <path>` (marked `(outdated)`
+when GitHub reports it outdated), `comment from <login>`, `review from <login>`, or the fix command and its
+author. It never repeats the comment's text. Resolved threads, comments Metronome has already replied to and the
+poller's own comments are not listed.
+
+| Line | Section | When | What makes Metronome act on it |
+|------|---------|------|--------------------------------|
+| `queued for rework` | Acting on | The queued rework's brief includes the comment. | Nothing more; a runner picks the rework up. |
+| `the queued rework carries it` / `starts a rework` | Acting on | A trusted fix command not yet carried by a run. | Nothing more. |
+| `waiting for the quiet period, which ends at HH:MM UTC` | Not acting on | Trusted feedback counted toward `review.quiet_period`. The time is the newest counted comment plus the quiet period. | Rework (or triage on an approved slice) starts at that time unless newer feedback resets it. Post the fix command to start at once. |
+| `covered by an approval at this head (<sha>)` | Not acting on | With `review.approval_covers_bot_summaries`, a trusted bot or required AI reviewer summary, or an approver's approval body, covered by an approval at the current head. | Post the fix command, open a review thread, or request changes. |
+| `author is not a trusted reviewer on this workstream` | Not acting on | The author fails `review.trust`, or is a bot not named in `review.trusted_bots`. | A trusted reviewer posts the fix command or opens a thread, or an operator changes the trust settings. |
+| `comment by a run on this slice: a run's own notes never start rework` | Not acting on | Written by a run's GitHub identity during that run's window. | A person replies in its thread or posts the fix command. |
+| ``needs a `/metronome fix` command to start rework`` | Not acting on | A plain trusted comment that does not count toward the quiet period: posted before the current head or last rework, or `review.quiet_period` is `0`. | Put the fix command on the first line of a reply in its thread or of a new comment. If `review.command` is empty, the line says plain comments do not start rework on this workstream. |
+| `already carried into rework by run <id>` | Not acting on | A fix command a run already carried. | Post a new fix command. |
+| `already acted on; the same command does not start rework twice` | Not acting on | A fix command already handled, already acted on through Request changes, or deduplicated by its ID. | Post a new fix command. |
+
+The lines come from the poller's decision in the same round. They use the same trust, self-comment, approval
+cover, quiet-period and command deduplication rules as rework, so a comment moves to its new section, or drops
+off, on the next round after it becomes trusted, covered, resolved, outdated, handled or queued. A request-changes
+review starts rework directly and has no line. The comment is hidden from rework like the poller's replies:
+it never counts as feedback, toward the quiet period or as an answer to an unanswered thread, and it is not a
+runner note. It adds no board events, so replaying an existing log gives the same state.
+
+Writing the comment is best effort. It needs the same pull request write access the poller already uses for
+replies, and it runs after the slice's rework, review and merge-readiness decisions for the round are recorded, so a failure cannot
+delay or block them. The first failure for a pull request adds the poll note
+`<slice>: review status comment not written on <repo>#<n>: <reason>` and appends
+`review status comment not written on <repo>#<n>` to the poll loop's health summary. Later failures for that pull
+request stay quiet until a write succeeds.
 
 ### Top-level command coverage and brief priority
 
@@ -1672,7 +1734,13 @@ and all configured required AI reviewers done on that head. At preview and again
 it reads the active base-branch rules and requires green evidence for every required status check,
 including the specified GitHub App when a rule names one. A missing check blocks the merge even if
 GitHub still reports `CLEAN`. The tool refuses merge queues, classic branch protection, and rules it
-cannot read or evaluate. From the repository's and branch rules' common
+cannot read or evaluate. When the workstream's `merge.classic_protection` is `evaluate`, it instead reads
+`repos/R/branches/B/protection` with the person's cached `gh` login, which needs repository admin access
+(Administration read). It adds the classic approval count (the larger of it and the rulesets' wins) and
+required checks, honours `strict` through the `CLEAN` gate, accepts stale-review dismissal and conversation
+resolution, and skips merge commits under linear history. It still refuses code owner reviews, last push
+approval, signed commits, a locked branch, push restrictions, unrecognised fields, and protection it cannot
+read (403 or 404) or decode; a rate limit or server error is retried. From the repository's and branch rules' common
 methods it prefers merge, then squash, then rebase. If the response is lost, check the PR before trying
 again. The usual GitHub poll records successful merges and closes their asks.
 

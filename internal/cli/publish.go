@@ -319,13 +319,6 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 			return nil, false, err
 		}
 	}
-	var input bytes.Buffer
-	enc := json.NewEncoder(&input)
-	for _, transition := range batch.Transitions {
-		if err := enc.Encode(transition); err != nil {
-			return nil, false, err
-		}
-	}
 	cmd := loopCommand(ctx, args, options.provider)
 	redact := func(value string) string {
 		if options.bearer != "" {
@@ -341,20 +334,57 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 			notices = append(notices, line)
 		}
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = &input, stdout, stderr
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	kind := githubKind(permissions)
 	if permissions == "" && a.builtinPublisher(args, options) {
 		kind = githubapp.Full
 	}
 	// Comment publishers scoped by the stored pair call only its repository API,
 	// even when intake ranks work using a project owned by someone else.
+	// Only a configured owner selects per-repository mode; an owner inferred from the
+	// stored pair is always a literal owner, even one named "repo".
+	repoMode := githubapp.IsRepoOwner(owner)
 	if options.provider == "github" && owner == "" && options.repo != "" &&
 		(len(commandOwners(args)) == 0 || slices.Contains(args, "--claim=comment")) {
 		owner, _, _ = strings.Cut(options.repo, "/")
 	}
-	cmd.Env, err = a.providerChildEnv(ctx, owner, kind, args, options.provider, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file, "METRONOME_PUBLISHER_REPO="+options.repo)
+	var targets []string
+	if repoMode {
+		for _, transition := range batch.Transitions {
+			targets = append(targets, transitionRepos(transition)...)
+		}
+	}
+	var missing []string
+	extra := []string{"METRONOME_WORKSTREAM=" + batch.Workstream, "METRONOME_PUBLISHER=" + batch.Publisher, "METRONOME_PUBLISHER_STATE=" + file, "METRONOME_PUBLISHER_REPO=" + options.repo}
+	if repoMode {
+		cmd.Env, missing, err = a.ownerChildEnv(ctx, owner, kind, args, options.provider, targets, extra...)
+	} else {
+		cmd.Env, err = a.providerChildEnv(ctx, owner, kind, args, options.provider, extra...)
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
+	}
+	notes := notInstalledNotes(targets, missing)
+	if repoMode {
+		a.reportOwnerNotes(ctx, owner, notes)
+	}
+	held := -1
+	var input bytes.Buffer
+	enc := json.NewEncoder(&input)
+	offered := 0
+	for index, transition := range batch.Transitions {
+		if slices.ContainsFunc(transitionRepos(transition), func(repo string) bool { return ownerMissing(repo, missing) }) {
+			held = index
+			break
+		}
+		if err := enc.Encode(transition); err != nil {
+			return nil, false, err
+		}
+		offered++
+	}
+	cmd.Stdin = &input
+	if held >= 0 && offered == 0 {
+		return nil, false, heldTransitionsError(notes, len(batch.Transitions), batch.Cursor)
 	}
 	cmd.Env = append(cmd.Env, options.env...)
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
@@ -395,6 +425,11 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	}
 	if runErr == nil && err == nil && len(batch.Transitions) > 0 {
 		req.Seq = batch.Transitions[len(batch.Transitions)-1].Seq
+		if held == 0 {
+			req.Seq = batch.Cursor
+		} else if held > 0 {
+			req.Seq = batch.Transitions[held-1].Seq
+		}
 	}
 	committed := false
 	if req.Seq != req.After || req.State != nil {
@@ -421,10 +456,30 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	if err != nil {
 		return notices, committed, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}
+	if held >= 0 {
+		return notices, committed, heldTransitionsError(notes, len(batch.Transitions)-offered, req.Seq)
+	}
 	if len(batch.Transitions) != 0 {
 		fmt.Fprintf(a.out, "published %d transition(s) through seq %d\n", len(batch.Transitions), req.Seq)
 	}
 	return notices, committed, nil
+}
+
+var githubItemRef = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]+)#[1-9][0-9]*$`)
+
+func transitionRepos(transition flow.Transition) []string {
+	var repos []string
+	if match := githubItemRef.FindStringSubmatch(transition.Ref); match != nil {
+		repos = append(repos, match[1])
+	}
+	if transition.PR != nil && transition.PR.Repo != "" && !slices.ContainsFunc(repos, func(repo string) bool { return strings.EqualFold(repo, transition.PR.Repo) }) {
+		repos = append(repos, transition.PR.Repo)
+	}
+	return repos
+}
+
+func heldTransitionsError(notes []string, held int, cursor int64) error {
+	return fmt.Errorf("%s; %d transition(s) stay pending; cursor at %d", strings.Join(notes, "; "), held, cursor)
 }
 
 func stopClaimPublisher(ctx context.Context, cursor int64) error {

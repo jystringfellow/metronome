@@ -41,7 +41,7 @@ signal drain. See [operations](operations.md) for shutdown budgets and rollout p
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "hold_ask_after": "30m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
-        "land_older_first": false, "hold_timeout": "4h", "land_before_dependents": false},
+        "land_older_first": false, "hold_timeout": "4h", "land_before_dependents": false, "classic_protection": "refuse"},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -455,7 +455,8 @@ for chart checks and image upgrades.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake`, `dispatch` or `publish`), and `command` (argv). Optional `actor` defaults to the instance actor;
   `github_owner` and `github_permissions` apply only to intake and publish, and behave for a stored
-  publisher as they do for a `publish` entry in the file; a stored publisher cannot choose another owner. In GitHub App discovery mode, a stored
+  publisher as they do for a `publish` entry in the file, including `github_owner: repo`; a stored publisher
+  cannot choose another owner. In GitHub App discovery mode, a stored
   registered intake command needs an explicit or inferred owner to receive a token. Limit mode uses the
   configured installation even when no owner is named. A `publish` command is what a
   [stored publisher](intake.md#stored-publishers) names; a stored publisher can name nothing else.
@@ -759,6 +760,25 @@ for chart checks and image upgrades.
   this slice`, and the board names the waiting siblings on the approved slice. It inherits like the other
   keys; clear a pin with `--inherit merge.land_before_dependents`. The key is omitted from settings JSON
   and recorded policy while it is `false`.
+  `classic_protection` is `refuse` (default) or `evaluate`; any other value fails with
+  `invalid classic_protection`. It decides what the manual `merge_pr` tool and automatic merges do when the
+  base branch has classic branch protection (`protection.enabled` on `repos/R/branches/B`). With `refuse`,
+  they refuse with `classic branch protection is enabled; use GitHub` and never read the protection rules.
+  With `evaluate`, they read `repos/R/branches/B/protection` and merge only when Metronome can prove every
+  rule: required approvals (the larger of the rulesets' and the classic count), required status checks and
+  their app sources, stale-review dismissal and conversation resolution (only current-head approvals count
+  and unresolved threads refuse anyway), `strict` (GitHub must report `CLEAN`, so a head behind its base is
+  refused) and linear history (merge commits are skipped; squash, then rebase). Code owner reviews, last
+  push approval, signed commits, a locked branch, push restrictions and any field Metronome does not
+  recognise refuse with a message naming the rule. Ruleset checks are unchanged. Reading the protection
+  needs repository admin access (the Administration read permission for a GitHub App) for each merging
+  identity: the person's cached `gh` login for `merge_pr`, and the poller's integration identity for
+  automatic merges. Without it GitHub answers 403 and the merge is refused as if the setting were `refuse`.
+  It inherits like the other keys; clear a pin with `--inherit merge.classic_protection`. `refuse` is stored
+  as an empty value, so the key is omitted from resolved settings JSON, events and recorded policy while it
+  is `refuse`; a pinned `refuse` appears as `"classic_protection": ""` in a workstream's own settings and in
+  canonical `workstream_defaults`. For example, `"merge": {"classic_protection": "evaluate"}` or
+  `metronome workstream set NAME --classic-protection evaluate`.
   `auto_tiers` is a sorted unique list of integer tiers 0..3, default `[]`; tier 3 requires explicit opt-in too.
   `approvers` is a list of GitHub logins, default `[]`, trimmed, lowercased, stripped of terminal `[bot]`,
   sorted and deduplicated. Validation is offline syntax-only using the same login syntax as review
@@ -865,6 +885,12 @@ for chart checks and image upgrades.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
+  `github_owner: repo` instead gives the child one token per repository owner in the round, through
+  `GH_TOKEN_<OWNER>` variables listed by `METRONOME_GITHUB_OWNERS`; it requires discovery mode and is refused
+  when `METRONOME_GITHUB_APP_INSTALLATION_ID` is set. Each owner's repositories are covered only once the App is
+  installed in that organisation with the permissions the command needs; repositories of an owner without an
+  installation are reported in loop health and their work is not served (see
+  [per-repository owner mode](github-app.md#per-repository-owner-mode)).
   `github_permissions` accepts `read`, `write`, or an empty string (the same as omitting it) and defaults to
   read-only. Use `write` to pass the full installation grant.
 - `manager`: optional single backlog manager, with `every`, `command`, `actor`, `github_owner` and `github_permissions` as for
@@ -914,7 +940,7 @@ for chart checks and image upgrades.
 
 Supply credentials such as `GH_TOKEN` through the environment of `serve` using the operator's secret store.
 Alternatively configure a [GitHub App](github-app.md): intake, manager and publish commands receive refreshed installation
-tokens through `GH_TOKEN`. `github_permissions` is not a dispatch, notify or connector setting. GitHub
+tokens through `GH_TOKEN`, or one `GH_TOKEN_<OWNER>` per repository owner with `github_owner: repo`. `github_permissions` is not a dispatch, notify or connector setting. GitHub
 connectors use read-only tokens for intake and full tokens for their built-in publisher. Dispatch runner
 commands do not receive App private key settings. They receive scoped tokens only with
 `github_token` (see [Dispatch GitHub tokens](#dispatch-github-tokens)); the host uses the installation for `open_pr`.
@@ -1079,7 +1105,7 @@ connector actor counts as a configured intake actor for applying source owner ch
   can fall back to the authenticated login. Optional operator-bound `claim_login` identifies the
   comment author and is required when an App-backed source selects either comment mode; use the
   App's actual `SLUG[bot]` login, not its assignee. `github_owner` optionally selects an App
-  installation owner. Without it, paired comment publishers infer the owner from their scoped
+  installation owner; the per-repository value `repo` is not accepted for connectors. Without it, paired comment publishers infer the owner from their scoped
   repository, even when a selected project has another owner; label publishers retain project inference.
 - `ado`: bind the organization URL (`org`), the claim `instance`, an `assignee` and the allowed
   `projects`. `process` defaults to `scrum`; `agile`, `basic` and `cmmi` also work. `wiql` optionally

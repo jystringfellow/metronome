@@ -107,10 +107,13 @@ func (a *app) managerOnce(ctx context.Context, ws, owner, permissions string, ar
 
 	var stdout bytes.Buffer
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Env, err = a.childEnv(ctx, owner, githubKind(permissions), args, "METRONOME_WORKSTREAM="+ws, "METRONOME_CONTEXT="+file.Name())
+	targets := append(commandTargets(args), snapshot.Repos...)
+	env, missing, err := a.ownerChildEnv(ctx, owner, githubKind(permissions), args, "", targets, "METRONOME_WORKSTREAM="+ws, "METRONOME_CONTEXT="+file.Name())
 	if err != nil {
 		return err
 	}
+	a.reportOwnerNotes(ctx, owner, notInstalledNotes(targets, missing))
+	cmd.Env = env
 	if a.auth != nil && a.auth.source != nil {
 		// In App mode childEnv strips ambient tokens, even when no owner resolves.
 		for _, entry := range cmd.Env {

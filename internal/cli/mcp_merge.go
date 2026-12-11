@@ -79,7 +79,7 @@ func mergeTarget(ctx context.Context, client api.Client, actor string, input mer
 					slices.Sort(delegates)
 				}
 			}
-			return flag, github.MergeTarget{Delegates: delegates, Host: host, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, Approvers: slice.Approvers, RequiredAI: ws.Review.RequiredAIReviewers, RequiredAIAliases: ws.Review.AIReviewerAliases}, nil
+			return flag, github.MergeTarget{Delegates: delegates, Host: host, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA, Approvers: slice.Approvers, RequiredAI: ws.Review.RequiredAIReviewers, RequiredAIAliases: ws.Review.AIReviewerAliases, ClassicProtection: ws.Merge.ClassicProtection}, nil
 		}
 	}
 	return flag, github.MergeTarget{}, &flow.Error{Code: flow.CodeConflict, Message: "workstream review policy is unavailable"}
@@ -126,7 +126,7 @@ func (s *mcpSession) commitMerge(ctx context.Context, client api.Client, actor s
 }
 
 func sameMergeTarget(a, b github.MergeTarget) bool {
-	return a.Host == b.Host && a.Repo == b.Repo && a.Number == b.Number && a.Head == b.Head &&
+	return a.Host == b.Host && a.Repo == b.Repo && a.Number == b.Number && a.Head == b.Head && a.ClassicProtection == b.ClassicProtection &&
 		slices.Equal(a.Delegates, b.Delegates) && slices.Equal(a.Approvers, b.Approvers) && slices.Equal(a.RequiredAI, b.RequiredAI) &&
 		flow.AIReviewerAliasesEqual(a.RequiredAIAliases, b.RequiredAIAliases)
 }

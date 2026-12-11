@@ -162,6 +162,16 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 	if startup.screenErr != nil {
 		return prepared, startup.screenErr
 	}
+	if a.auth != nil && a.auth.source != nil && !a.auth.source.Discovering() {
+		limitIssues := issues
+		if !issues.All {
+			limitIssues = &validation.Issues{}
+		}
+		cfg.CheckInstallationLimit(limitIssues)
+		if err := limitIssues.First(); err != nil && !issues.All {
+			return prepared, usagef("config %s: %v", *configPath, err)
+		}
+	}
 	prepared.boardSessionKey = a.loadBoardSessionKey(startup, cfg.Auth, issues)
 	if !issues.All && issues.Stopped() {
 		return prepared, usagef("%v", issues.First())

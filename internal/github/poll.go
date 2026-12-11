@@ -31,6 +31,7 @@ type Poller struct {
 	Merges                MergeSource
 	Reviews               ReviewSource
 	Skipped               *SkippedCommands
+	ReviewStatus          bool
 	Now                   func() time.Time
 	PollID                func() string
 	Client                *api.Client
@@ -43,6 +44,8 @@ type ReviewCache struct {
 	approved         sync.Map
 	reconsiderations sync.Map
 	snapshots        sync.Map
+	reactions        reactionLedger
+	statusFailures   sync.Map
 }
 
 type mergeReconsideration struct {
@@ -145,6 +148,7 @@ type PollResult struct {
 	Notes                     []string
 	Errors                    []string
 	Coverage                  []Coverage
+	ReviewStatusFailures      []string
 	missing                   map[string]bool
 	settings                  map[string]flow.ReviewSettings
 	items                     map[string]flow.Item
@@ -641,7 +645,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 					p.recordActions(ctx, []Action{*decision.Approvals}, res)
 				}
 				if decision.Verdict != nil {
-					p.recordActions(ctx, []Action{*decision.Verdict}, res)
+					p.recordActionsAcknowledged(ctx, []Action{*decision.Verdict}, snap, &read, res)
 				} else if decision.AskEligible && len(target.AskIDs) == 0 {
 					p.raiseHumanReview(ctx, sl, snap, review, res)
 				}
@@ -661,7 +665,7 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 				}
 			}
 			res.Notes = append(res.Notes, verdictNotes...)
-			p.recordActions(ctx, verdicts, res)
+			p.recordActionsAcknowledged(ctx, verdicts, snap, &read, res)
 		}
 	}
 	if snap != nil && snap.State != PROpen && !merged {
@@ -684,6 +688,9 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	reconciled = ok && !merged && !replacement
 	if !deferred && !merged && (sl.MergeAsk != nil || sl.AutoMergeHold != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
 		p.recordMergeReadiness(ctx, sl.ID, snap, review, &read, false, res)
+	}
+	if ok && !merged {
+		p.syncReviewStatus(ctx, sl.ID, snap, &read, res)
 	}
 }
 
@@ -911,6 +918,8 @@ func (p Poller) captureCommands(ctx context.Context, sl flow.Slice, snap *Snapsh
 		}
 		return sl
 	}
+	recorded := len(res.Recorded)
+	defer func() { p.acknowledgeRecorded(ctx, snap, read, res, recorded) }()
 	for _, cmd := range commands {
 		req := base
 		req.Command = &cmd

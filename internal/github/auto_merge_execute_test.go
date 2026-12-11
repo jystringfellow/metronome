@@ -275,6 +275,27 @@ func TestPollExecutesFencedAutoMerge(t *testing.T) {
 		})
 	}
 }
+func TestPollAutoMergeCarriesClassicProtection(t *testing.T) {
+	for _, setting := range []string{"evaluate", "refuse", ""} {
+		t.Run("setting "+setting, func(t *testing.T) {
+			f := newExecutionFixture(t, 2, false, false, 1)
+			if setting != "" {
+				result, err := f.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{ClassicProtection: new(setting)})
+				must(t, result, err)
+			}
+			if res := f.poll(); len(res.Errors) != 0 {
+				t.Fatal(res.Errors, res.Notes)
+			}
+			want := ""
+			if setting == "evaluate" {
+				want = "evaluate"
+			}
+			if f.merger.puts != 1 || f.merger.target.ClassicProtection != want {
+				t.Fatalf("puts = %d, target = %+v", f.merger.puts, f.merger.target)
+			}
+		})
+	}
+}
 func TestPollLiveGatesBeforeAndAfterAttempt(t *testing.T) {
 	for _, stage := range []string{"hold", "after start"} {
 		for _, gate := range []string{"head", "closed", "draft", "checks", "mergeability", "changes requested", "dismissed", "wrong author", "unknown author", "read only", "permission error", "unresolved", "activity gap", "activity truncated", "activity error", "required AI", "100 reviews", "preview refusal", "preview transient", "sibling review", "sibling checks", "review required", "decision changes requested", "decision missing", "decision unknown", "activity decision mismatch", "activity decision missing", "sibling decision", "policy"} {
