@@ -29,6 +29,15 @@ var (
 	// database before it fails, so a supervisor can restart or replace it
 	// instead of it reporting ready while it cannot take over.
 	standbyGiveUpAfter = 2 * time.Minute
+	// standbyAttemptTimeout bounds each connect and each cheap poll of the lock
+	// table and recorded version. A connection that a network fault silently
+	// black-holes never errors on its own, so without it the standby would keep
+	// reporting ready for as long as the kernel retransmits, up to about 15
+	// minutes. An attempt that exceeds it is treated as a lost connection and
+	// reconnected after the retry backoff. The gate wait and full compatibility
+	// check are not bounded by it: a writer may hold the gate through a long
+	// migration, and the full check scans every event.
+	standbyAttemptTimeout = 30 * time.Second
 )
 
 // fatalStandbyError marks a standby failure that waiting cannot clear, such as
@@ -392,7 +401,9 @@ func sleepStandby(ctx context.Context, d time.Duration) error {
 // lock table and the recorded schema version, so a standby that waits for
 // hours never scans events or takes the gate that appends need exclusively; a
 // version change (a newer writer migrated) reruns the full check. A lost
-// connection is retried with backoff for up to standbyGiveUpAfter, and the last
+// connection is retried with backoff for up to standbyGiveUpAfter, and so is a
+// connect or cheap poll that outlasts standbyAttemptTimeout; the gate wait and
+// full check run without that deadline. The last
 // advertised writer stays reported meanwhile, since losing this standby's own
 // connection says nothing about the writer; errors that
 // cannot clear (an incompatible schema, a writer that does not support
@@ -444,7 +455,9 @@ func (s *Postgres) standbyWait(ctx context.Context, advertise bool, waiting, acq
 	}
 	for {
 		if conn == nil {
-			c, sc, dialed, err := standbyConnect(ctx, s, advertise)
+			attempt, cancelAttempt := context.WithTimeout(ctx, standbyAttemptTimeout)
+			c, sc, dialed, err := standbyConnect(attempt, s, advertise)
+			cancelAttempt()
 			if err != nil {
 				connected = connected || dialed
 				if err = transient(err); err != nil {
@@ -511,26 +524,9 @@ func postgresRecordedVersion(ctx context.Context, conn *pgx.Conn, schema string)
 
 func (s *Postgres) standbyStep(ctx context.Context, conn *pgx.Conn, schema string, main, marker, gate int64, migrations []postgresMigration, progress *standbyProgress) (bool, string, error) {
 	if progress.checked {
-		pid, marked, name, err := postgresLockHolderName(ctx, conn, main, marker)
-		if err != nil {
-			return false, "", err
-		}
-		if pid != 0 {
-			if !marked {
-				return false, "", fatalStandby("standby: writer does not support handoff")
-			}
-			version, err := postgresRecordedVersion(ctx, conn, schema)
-			if err != nil {
-				return false, "", err
-			}
-			if version == progress.version {
-				if version != 0 {
-					if progress.seq, err = checkNewEventTypes(ctx, conn, schema, progress.seq); err != nil {
-						return false, "", err
-					}
-				}
-				return false, advertisedURL(name), nil
-			}
+		waiting, url, err := standbyPoll(ctx, conn, schema, main, marker, progress)
+		if err != nil || waiting {
+			return false, url, err
 		}
 	}
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock_shared($1)`, gate); err != nil {
@@ -544,7 +540,31 @@ func (s *Postgres) standbyStep(ctx context.Context, conn *pgx.Conn, schema strin
 		return false, "", postgresError("release standby gate", err)
 	}
 	*progress = standbyProgress{checked: true, version: found.version, seq: found.seq}
-	return locked, advertisedURL(name), nil
+	return locked, advertisedURLFor(name, optionsFrom(ctx).global), nil
+}
+
+// standbyPoll is the cheap check while a writer holds the lock, bounded by
+// standbyAttemptTimeout. waiting is false when the full check must run.
+func standbyPoll(ctx context.Context, conn *pgx.Conn, schema string, main, marker int64, progress *standbyProgress) (waiting bool, url string, err error) {
+	attempt, cancel := context.WithTimeout(ctx, standbyAttemptTimeout)
+	defer cancel()
+	pid, marked, name, err := postgresLockHolderName(attempt, conn, main, marker)
+	if err != nil || pid == 0 {
+		return false, "", err
+	}
+	if !marked {
+		return false, "", fatalStandby("standby: writer does not support handoff")
+	}
+	version, err := postgresRecordedVersion(attempt, conn, schema)
+	if err != nil || version != progress.version {
+		return false, "", err
+	}
+	if version != 0 {
+		if progress.seq, err = checkNewEventTypes(attempt, conn, schema, progress.seq); err != nil {
+			return false, "", err
+		}
+	}
+	return true, advertisedURLFor(name, optionsFrom(ctx).global), nil
 }
 
 func standbyAttempt(ctx context.Context, conn *pgx.Conn, schema string, main, marker int64, migrations []postgresMigration) (bool, string, standbySchema, error) {

@@ -45,7 +45,7 @@ Service:
   serve [--addr 127.0.0.1:7340] [--db metronome.db | --db-env NAME] [--tick 30s] [--config FILE]  board at /, probes at /healthz and /readyz
                          a postgres:// URL selects PostgreSQL
         [--standby] [--standby-hold 25s] [--drain-delay 3s]
-        [--advertise-url http://HOST:PORT]
+        [--advertise-url http://HOST:PORT] [--advertise-allow-global [--advertise-allow-global-cidr CIDR,...]]
         [--secret-file NAME ...] [--secret-files-only]
         Read declared NAME values once at startup from paths in NAME_FILE (1 byte to 1 MiB); restart to rotate.
         --secret-files-only refuses nonempty direct env values by known or configured credential name or
@@ -692,12 +692,27 @@ func (a *app) serve(parent context.Context) (result error) {
 	if *startup.standbyHold < 0 || *startup.drainDelay < 0 {
 		return usagef("standby hold and drain delay must be nonnegative")
 	}
+	var globalCIDRs []netip.Prefix
+	for _, raw := range startup.advertiseGlobalCIDRs {
+		prefix, err := store.ParseAdvertiseCIDR(raw)
+		if err != nil {
+			return usagef("--advertise-allow-global-cidr: %v", err)
+		}
+		globalCIDRs = append(globalCIDRs, prefix)
+	}
+	if len(startup.advertiseGlobalCIDRs) != 0 && !*startup.advertiseGlobal {
+		return usagef("--advertise-allow-global-cidr requires --advertise-allow-global")
+	}
 	advertise := bracketAdvertiseHost(*startup.advertiseURL)
 	if advertise != "" {
 		if !postgres {
 			return usagef("--advertise-url requires PostgreSQL")
 		}
-		if err := store.ValidateAdvertiseURL(advertise); err != nil {
+		validate := store.ValidateAdvertiseURL
+		if *startup.advertiseGlobal {
+			validate = func(raw string) error { return store.ValidateAdvertiseURLGlobalCIDRs(raw, globalCIDRs) }
+		}
+		if err := validate(advertise); err != nil {
 			return usagef("--advertise-url: %v", err)
 		}
 	}
@@ -719,6 +734,9 @@ func (a *app) serve(parent context.Context) (result error) {
 	dbCtx := sigCtx
 	if advertise != "" {
 		dbCtx = store.WithAdvertiseURL(dbCtx, advertise)
+	}
+	if *startup.advertiseGlobal {
+		dbCtx = store.WithGlobalAdvertiseCIDRs(dbCtx, globalCIDRs)
 	}
 	var st eventStore
 	var description string
