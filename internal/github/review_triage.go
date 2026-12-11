@@ -252,7 +252,7 @@ func (p Poller) commandRework(ctx context.Context, sl flow.Slice, snap *Snapshot
 	}
 	gen := sl.ReviewHoldGen
 	f.Command.Request.ReviewHoldGen = &gen
-	p.recordActions(ctx, []Action{*f.Command}, res)
+	p.recordActionsAcknowledged(ctx, []Action{*f.Command}, snap, read, res)
 }
 
 func pendingRecordedCommand(sl flow.Slice, id string) bool {
