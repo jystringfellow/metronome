@@ -76,14 +76,14 @@ func TestHydrateSkillsFreshAndCachedScripts(t *testing.T) {
 	cfg.SkillSources[0].URL = (&url.URL{Scheme: "file", Path: dir}).String()
 	cfg.Skills[0].Commit = sha
 	st := store.NewMemory()
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err == nil || !strings.Contains(err.Error(), "skills.0.scripts") {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err == nil || !strings.Contains(err.Error(), "skills.0.scripts") {
 		t.Fatal("fresh script tree:", err)
 	}
 	if _, err := st.GetSkillBlob(t.Context(), b.Digest); !errors.Is(err, store.ErrSkillNotFound) {
 		t.Fatal("refused tree was stored")
 	}
 	cfg.Skills[0].Scripts = "sandboxed"
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err != nil {
 		t.Fatal(err)
 	}
 	old := fetchSkill
@@ -92,7 +92,7 @@ func TestHydrateSkillsFreshAndCachedScripts(t *testing.T) {
 		t.Error("cache hit fetched git")
 		return skill.Blob{}, errors.New("git unavailable")
 	}
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(dir, filepath.Join(t.TempDir(), "removed-source")); err != nil {
@@ -120,7 +120,7 @@ func TestHydrateSkillsFreshAndCachedScripts(t *testing.T) {
 		t.Fatal("stored delivery after source removal", err)
 	}
 	cfg.Skills[0].Scripts = "none"
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err == nil || !strings.Contains(err.Error(), "skills.0.scripts") {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err == nil || !strings.Contains(err.Error(), "skills.0.scripts") {
 		t.Fatal("cached script tree:", err)
 	}
 }
@@ -138,33 +138,33 @@ func TestHydrateExactTupleAndFailures(t *testing.T) {
 		}
 		return b, nil
 	}
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil || calls != 1 {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err != nil || calls != 1 {
 		t.Fatal("exact cache miss", calls, err)
 	}
 	for _, change := range []func(){func() { cfg.Skills[0].Commit = strings.Repeat("b", 40) }, func() { cfg.Skills[0].Path = "other" }, func() { cfg.SkillSources[0].URL = "https://example.com/acme/skills.git" }} {
 		change()
 		before := calls
-		if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil || calls != before+1 {
+		if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err != nil || calls != before+1 {
 			t.Fatal("tuple not verified", calls, err)
 		}
 	}
 	cfg.Skills[0].Digest = "sha256:" + strings.Repeat("c", 64)
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err == nil || !strings.Contains(err.Error(), "skills.0.digest") {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err == nil || !strings.Contains(err.Error(), "skills.0.digest") {
 		t.Fatal(err)
 	}
 	fetchSkill = func(context.Context, skill.FetchOptions) (skill.Blob, error) {
 		return skill.Blob{}, errors.New("fetch failed")
 	}
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err == nil || !strings.Contains(err.Error(), "skills.0") {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err == nil || !strings.Contains(err.Error(), "skills.0") {
 		t.Fatal(err)
 	}
 	fetchSkill = func(ctx context.Context, _ skill.FetchOptions) (skill.Blob, error) { return skill.Blob{}, ctx.Err() }
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := hydrateSkills(cancelled, cfg, st, os.Getenv); !errors.Is(err, context.Canceled) {
+	if _, err := hydrateSkills(cancelled, cfg, st, os.Getenv, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -581,12 +581,12 @@ func TestSkillHydrationStorageFailures(t *testing.T) {
 	t.Cleanup(func() { fetchSkill = old })
 	calls := 0
 	fetchSkill = func(context.Context, skill.FetchOptions) (skill.Blob, error) { calls++; return b, nil }
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, failure := range []error{store.ErrSkillNotFound, skill.ErrVerification} {
 		before := calls
-		if _, err := hydrateSkills(t.Context(), cfg, hydrationStoreFailure{SkillStorage: st, blobErr: failure}, os.Getenv); err != nil || calls != before+1 {
+		if _, err := hydrateSkills(t.Context(), cfg, hydrationStoreFailure{SkillStorage: st, blobErr: failure}, os.Getenv, nil); err != nil || calls != before+1 {
 			t.Fatal("bad blob treated as verified", err, calls)
 		}
 	}
@@ -596,7 +596,7 @@ func TestSkillHydrationStorageFailures(t *testing.T) {
 		{SkillStorage: st, blobErr: storageErr},
 		{SkillStorage: st, pinErr: store.ErrSkillNotFound, putErr: storageErr},
 	} {
-		if _, err := hydrateSkills(t.Context(), cfg, wrapped, os.Getenv); !errors.Is(err, storageErr) || !strings.Contains(err.Error(), "skills.0") {
+		if _, err := hydrateSkills(t.Context(), cfg, wrapped, os.Getenv, nil); !errors.Is(err, storageErr) || !strings.Contains(err.Error(), "skills.0") {
 			t.Fatal("storage error lost", err)
 		}
 	}
@@ -615,7 +615,7 @@ func TestSkillHydrationReverifiesTamperedCache(t *testing.T) {
 	t.Cleanup(func() { fetchSkill = old })
 	calls := 0
 	fetchSkill = func(context.Context, skill.FetchOptions) (skill.Blob, error) { calls++; return b, nil }
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := sql.Open("sqlite", path)
@@ -626,7 +626,7 @@ func TestSkillHydrationReverifiesTamperedCache(t *testing.T) {
 	if _, err := raw.ExecContext(t.Context(), `UPDATE skill_blobs SET archive=? WHERE digest=?`, []byte("tampered"), b.Digest); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil || calls != 2 {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err != nil || calls != 2 {
 		t.Fatal("tampered cache was accepted", err, calls)
 	}
 	if _, err := st.GetSkillBlob(t.Context(), b.Digest); err != nil {
@@ -838,7 +838,7 @@ func TestHydratePlugins(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				pins, err := hydrateSkills(t.Context(), cfg, st, os.Getenv)
+				pins, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil)
 				if (fetched == 0) != cached {
 					t.Fatalf("fetched %d times, cached=%v", fetched, cached)
 				}
@@ -870,7 +870,7 @@ func TestHydrateSkillKindDoesNotInspectManifest(t *testing.T) {
 	old := fetchSkill
 	t.Cleanup(func() { fetchSkill = old })
 	fetchSkill = func(context.Context, skill.FetchOptions) (skill.Blob, error) { return b, nil }
-	if _, err := hydrateSkills(t.Context(), cfg, store.NewMemory(), os.Getenv); err != nil {
+	if _, err := hydrateSkills(t.Context(), cfg, store.NewMemory(), os.Getenv, nil); err != nil {
 		t.Fatal("skill kind validated a plugin manifest:", err)
 	}
 }

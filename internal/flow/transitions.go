@@ -491,6 +491,9 @@ func (e *Engine) AdvancePublisher(ctx context.Context, actor, workstream, name s
 		if !workstreamName.MatchString(name) {
 			return fail(CodeInvalid, "invalid publisher name")
 		}
+		if err := d.s.checkPublisherRevision(ctx, workstream, name); err != nil {
+			return err
+		}
 		return d.advancePublisher(workstream, name, "", after, seq, state)
 	})
 }

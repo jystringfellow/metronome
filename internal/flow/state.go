@@ -1161,6 +1161,7 @@ type Workstream struct {
 	RuntimeMembers      []string                     `json:"-"`
 	Sources             map[string]*StoredSource     `json:"sources,omitempty"`
 	Dispatchers         map[string]*StoredDispatcher `json:"dispatchers,omitempty"`
+	Publishers          map[string]*StoredPublisher  `json:"publishers,omitempty"`
 	Paused              map[string]bool              `json:"-"`
 	Repos               []string                     `json:"repos,omitempty"`
 	Groups              []string                     `json:"groups,omitempty"`

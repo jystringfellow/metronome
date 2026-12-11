@@ -52,6 +52,9 @@ empty `ignored` preserves the old JSON shape.
 Before a producer emits `details`, upgrade both the server and every `metronome intake` binary that
 reads its output. Older versions of both reject unknown fields.
 
+The same holds for `criteria_withheld`, which `metronome ado items` emits for an item with more than 50
+acceptance criteria.
+
 Set `owner_defaulted` when filling `owner` from a fallback rather than a source assignment. A reader
 paired with a publisher must not report the publisher's own assignment as the source owner.
 
@@ -575,10 +578,10 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | `owner` | `System.AssignedTo.uniqueName`, then `displayName`, unless it is this instance's publisher assignment. Bare email-shaped values have ASCII letters lowercased; non-email identities pass through. Taken items keep this normalized assignee as owner, even if it equals `--assignee`. When unassigned, use `--owner` unchanged with `owner_defaulted: true`. |
 | rank | `Microsoft.VSTS.Common.BacklogPriority`, falling back to `Microsoft.VSTS.Common.StackRank`. |
 | `predicted_tier`, `labels` | Semicolon-separated `System.Tags`: `tier:N` (0–3) sets tier, other distinct tags are labels. |
-| `slices` | One slice if a repository is named by `Repo: OWNER/NAME` in Description or Acceptance Criteria, or inferred from `prs`; otherwise no pre-planned slices. |
+| `slices` | One slice if a repository is named by `Repo: OWNER/NAME` in Description or Acceptance Criteria, or inferred from `prs`; otherwise no pre-planned slices. The slice takes the item's title and a copy of the item's `criteria` (an empty list when there are none). |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria, plus GitHub PR Hyperlinks and resolved Development-panel GitHub PR ArtifactLinks on taken items. |
 | `after` | Refs of predecessors in the query result, finished or not, in link order without duplicates. |
-| `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, or its paragraphs if it has no list items. |
+| `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, in order, or its paragraphs if it has no list items. Set on the item whether or not it has a pre-planned slice; omitted when the field is empty. With more than 50, the item carries none with `criteria_withheld: true` and a note names it; the read still succeeds, any pre-planned slice keeps all of them, and intake keeps an existing item's stored criteria rather than clearing them. Later intake refreshes them like other source criteria, and an owner revision takes precedence. |
 | `claimed_by` | Foreign `metronome:claimed:INSTANCE` tags (sorted, comma-separated); otherwise assignee or `state STATE` for non-ready, unfinished `System.State`, unless the item is taken or this instance's tag is present. PR holds can still apply. |
 
 PR lines are excluded from intent and criteria. On taken items, intake attempts to resolve GitHub PR
@@ -879,6 +882,58 @@ Along with the caller's environment, the command receives:
   valid changed state even when the command fails or is interrupted, without advancing the cursor in that case.
   Saving state has a separate five-second timeout so an interrupted round can finish recording its progress. The file is removed
   after the round. Never put credentials in it: state is stored in the event log.
+
+### Stored publishers
+
+A publisher declared in the instance file needs a configuration change and a restart. An owner or
+operator can instead run a publisher the operator registered once, without restarting `serve --config`:
+
+```json
+"commands": [{"name": "chat", "kind": "publish", "command": ["./publish-to-chat.sh"],
+  "params": [{"name": "channel", "pattern": "[a-z-]+"}]}]
+```
+
+```sh
+metronome publisher add WORKSTREAM NAME --command REGISTERED [--every DURATION] [--batch N] [--github-owner OWNER] [--param KEY=VALUE ...]
+metronome publisher set WORKSTREAM NAME [--command REGISTERED] [--every DURATION] [--batch N] [--github-owner OWNER] [--param KEY=VALUE ... | --no-params]
+metronome publisher pause|resume|remove WORKSTREAM NAME
+metronome publisher list WORKSTREAM [--json]
+```
+
+The same operations are `GET` and `POST /v1/workstreams/{name}/publishers`,
+`POST /v1/workstreams/{name}/publishers/{publisher}` (set, changing only the fields given),
+`POST .../publishers/{publisher}/remove`, `.../pause` and `.../resume`, and the MCP tools
+`list_publishers`, `add_publisher`, `set_publisher`, `remove_publisher`, `pause_publisher` and
+`resume_publisher` (see [MCP](runners.md#managing-publishers-from-mcp)). Each surface gives the same result.
+
+- **Registered commands only.** `--command` names a `commands` entry of kind `publish`. A raw command line,
+  an unregistered name, or an intake or dispatch command is refused and nothing changes. Parameters must be
+  declared by the command and reach it as `METRONOME_PARAM_<NAME>`, as for stored sources.
+- **Authority.** Workstream owners and instance operators can add, set, remove, pause and resume;
+  collaborators, other people and run tokens are refused, as for `workstream set` and stored dispatchers.
+  Anyone who can read the workstream can list its stored publishers; run tokens cannot.
+- **Names.** A stored publisher shares its workstream's loop namespace: a name used by a file-declared
+  publisher or dispatcher, or by a stored source, dispatcher or publisher, is refused. File-declared
+  publishers are not managed at runtime and run exactly as before. If a later file change declares a
+  publisher with the same name, the file loop runs and the stored one shows as stopped in loop health.
+- **Position in the stream.** A new stored publisher starts at the beginning of the workstream's
+  transition stream, as a new file publisher does, even if a publisher of the same name ran before.
+  Pause stops its loop until resume; resume continues from where it stopped. `set` restarts the loop with
+  the new definition and keeps its cursor and state. A round in flight when the publisher is paused,
+  changed or removed cannot advance its cursor, so those transitions are offered again.
+- **Defaults.** `--every` defaults to `5m` and `--batch` to 100 (1 to 1000).
+- **GitHub credentials.** The registered command's `github_owner` and `github_permissions` choose the GitHub
+  App token exactly as a file publisher's do, so which installation a stored publisher can reach stays under
+  operator control. A stored publisher's `--github-owner` may only repeat the owner the operator set on the
+  command; any other value, or any value when the command sets none, is refused. If an operator later
+  changes or removes the command's `github_owner`, a stored publisher naming the old owner does not start
+  after restart and shows as stopped in loop health until an owner or operator sets it again. Tokens and other
+  credentials are never written to publisher state, events, errors, loop health, logs or the list output.
+
+`workstream_publisher_set`, `workstream_publisher_removed`, `workstream_publisher_paused` and
+`workstream_publisher_resumed` are new, forward-only events: replaying a log written before them gives the
+same state as before, and an older binary cannot replay a log that contains them. Archiving a workstream
+requires removing its stored publishers first.
 
 ## Transition contract
 

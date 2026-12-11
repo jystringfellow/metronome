@@ -150,6 +150,10 @@ Workstreams:
         A CATALOG-NAME runs skill_resolver from FILE. With --json, the resolver line and diff go to stderr.
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
   dispatcher pause|resume|status WORKSTREAM NAME [--json]
+  publisher add|set WORKSTREAM NAME [--command REG] [--every D] [--batch N] [--github-owner OWNER] [--param KEY=VALUE ... | --no-params]
+  publisher list WORKSTREAM [--json] | publisher remove|pause|resume WORKSTREAM NAME
+        owner or operator; names only a command registered with kind publish. A new stored publisher
+        starts at the beginning of the stream; set, pause and resume keep its position.
   skill list [--json]           print the server's registered skills
   skill add NAME OWNER/REPO//PATH@REF --config FILE [--scripts none|sandboxed] [--print]
         operator-only; the server resolves REF to a full commit, fetches and stores the tree, then the
@@ -596,7 +600,7 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.repo(ctx, args)
 	case "workstream":
 		return a.workstream(ctx, args)
-	case "source", "dispatcher":
+	case "source", "dispatcher", "publisher":
 		return a.manageLoop(ctx, cmd, args)
 	case "skill":
 		return a.skillCommand(ctx, args)
@@ -783,6 +787,10 @@ func (a *app) serve(parent context.Context) (result error) {
 		st, description = writer, writer.Description()
 		reportMigrations(a.out, writer.AppliedMigrations())
 	}
+	durableSessions, err := attachBoardSessions(ctx, svc, st, cfg.Auth, prepared.boardSessionKey)
+	if err != nil {
+		return err
+	}
 	var fenced <-chan struct{}
 	if writer != nil {
 		fenced = writer.Fenced()
@@ -891,11 +899,11 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	var skillPins map[string]flow.SkillPin
 	if storage, ok := st.(store.SkillStorage); ok {
-		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv)
+		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv, a.skillTokenMinter())
 		if err != nil {
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
-		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv})
+		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv, mint: a.skillTokenMinter()})
 	} else if len(cfg.Skills) > 0 {
 		return fmt.Errorf("skills: store does not support skills")
 	}
@@ -986,6 +994,11 @@ func (a *app) serve(parent context.Context) (result error) {
 					fmt.Fprintf(a.errOut, "tick: %v\n", err)
 				} else if result.HousekeepingError != nil {
 					fmt.Fprintf(a.errOut, "skill blob GC: %s\n", a.redact(result.HousekeepingError.Error()))
+				}
+				if durableSessions != nil {
+					if err := durableSessions.DeleteExpiredBoardSessions(ctx, a.now()); err != nil && ctx.Err() == nil {
+						fmt.Fprintf(a.errOut, "board sessions: %s\n", a.redact(err.Error()))
+					}
 				}
 			}
 		}

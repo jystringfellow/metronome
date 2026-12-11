@@ -9,7 +9,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 
 Database environment names cannot use reserved process/runtime variables. In particular,
 `METRONOME_PUBLISH_ROUND`, `METRONOME_PUBLISHER_ADOPTED_AWAY`, `METRONOME_PUBLISHER_CONFIG` and
-`METRONOME_BOARD_URL` are reserved, as are `METRONOME_GITHUB_TOKEN` and names starting with
+`METRONOME_BOARD_URL`, `METRONOME_BOARD_SESSION_KEY` and `METRONOME_BOARD_SESSION_KEY_FILE` are reserved,
+as are `METRONOME_GITHUB_TOKEN` and names starting with
 `METRONOME_GITHUB_TOKEN_`, including case variants. Custom names such as `METRONOME_DB` remain valid.
 
 For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--drain-delay 3s`.
@@ -168,6 +169,41 @@ are always refused. `list` is a read.
 younger than `skill_retention`. Deploying the reviewed file within that window therefore hydrates
 the new pin from the database without contacting Git; see [operations](operations.md#skill-hydration-and-retention).
 
+### Owner-scoped sources
+
+An organisation with many repositories can allowlist an owner instead of listing each repository:
+
+```json
+{
+  "skill_resolver": {"command": ["./resolve-skill.sh"]},
+  "skill_sources": [
+    {"repo": "acme", "resolver_trusted": true, "github_app": true},
+    {"repo": "example", "resolver_trusted": true, "token_env": "EXAMPLE_READ"},
+    {"repo": "acme/private-skills", "token_env": "EXAMPLE_PRIVATE_READ"}
+  ]
+}
+```
+
+An entry whose `repo` has no slash names an owner. `resolver_trusted: true` is required on it and needs
+a configured `skill_resolver`. The resolver, and any pin, may then name any repository under that owner
+and no repository under another owner; such a repository is refused before anything is fetched and the
+error names the owner. Each owner entry names exactly one read credential: `token_env` (a static read
+token, HTTPS only) or `github_app: true`, which uses the instance's GitHub App
+(`METRONOME_GITHUB_APP_*`). With the app, every fetch mints a short-lived installation token for that
+owner with `contents: read` only, limited to the one repository. An owner with no installation of the
+app is refused, naming the owner, at startup hydration and at `skill add`. A fetch never uses another
+owner's credential or an ambient token. `path_prefix` applies to every repository under the owner and an
+optional `url` is an HTTPS base host for `token_env` entries. A `github_app` owner entry fetches from the
+App's own host, derived from `METRONOME_GITHUB_API_URL` (github.com, or the GitHub Enterprise host),
+so the installation token goes only to the host that minted it; `url` is refused alongside
+`github_app` because that host comes from the App. Pins and their `source_url` keep the
+`https://github.com/<owner>/<repo>.git` form either way, so replay is unaffected. An exact `owner/repo` entry keeps its own settings and wins over
+an owner entry; `resolver_trusted` and `github_app` are refused on exact entries. Pins are unchanged:
+every pin is a full commit and content digest, and the resolver cannot choose a credential, a host or a
+path outside the pinned tree. `config check` validates owner entries, `resolver_trusted`, `token_env`
+names and `github_app` without contacting the resolver or any host; with `github_app` it also requires
+the app settings to be present in the environment.
+
 ### Skill resolver hook
 
 ```json
@@ -304,8 +340,8 @@ collisions), owner seeding, stored-loop clashes or target drift, or live provide
 ## Serve credentials
 
 Give `serve` a repeatable `--secret-file NAME` and set `NAME_FILE` to the mounted file's path, leaving
-`NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, and
-non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
+`NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, the
+board session key `METRONOME_BOARD_SESSION_KEY`, and non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
 process settings such as `PATH` are not valid declarations. Files are read once, without trimming;
 unreadable, empty, over-1-MiB or NUL-containing files fail startup. Setting `NAME` directly, even to an
 empty value, is also an error. Restart after rotation. If a directly supplied credential requires a
@@ -315,11 +351,12 @@ direct values keeps the per-file limit instead.
 For PostgreSQL use `--db-env METRONOME_DB --secret-file METRONOME_DB` with `METRONOME_DB_FILE` set.
 For stored HTTP and Notion connectors keep the base `token_envs` or `token_env` names in configuration,
 not the path variables. A generated path may not also be a connector credential name. The file-delivered
-DB and App key are not sent to children; a declared connector token goes only to matching connector children.
+DB, App key and board session key are not sent to children, and neither `METRONOME_BOARD_SESSION_KEY`
+nor `METRONOME_BOARD_SESSION_KEY_FILE` is passed to any child; a declared connector token goes only to matching connector children.
 
 Add `--secret-files-only` to refuse nonempty direct environment values under known credential names,
 the selected `--db-env` name, configured connector names or names that look secret. It accepts the
-declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
+declared path variables and the native GitHub App and board session key paths, not arbitrary secret-looking `_FILE` names.
 Slack's required `METRONOME_SLACK_BOT_TOKEN` and optional `METRONOME_SLACK_APP_TOKEN` are supplied directly
 in the environment, not through `--secret-file`. Do not use `config.slack` with `--secret-files-only`.
 The guard checks the original environment before any handoff. It does not find every credential under a
@@ -416,10 +453,12 @@ for chart checks and image upgrades.
   registered intake command actors and operators. With authentication off, actors are self-asserted;
   use [OIDC](authentication.md) to verify their identities.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
-  (`intake` or `dispatch`), and `command` (argv). Optional `actor` defaults to the instance actor;
-  `github_owner` and `github_permissions` apply only to intake. In GitHub App discovery mode, a stored
+  (`intake`, `dispatch` or `publish`), and `command` (argv). Optional `actor` defaults to the instance actor;
+  `github_owner` and `github_permissions` apply only to intake and publish, and behave for a stored
+  publisher as they do for a `publish` entry in the file; a stored publisher cannot choose another owner. In GitHub App discovery mode, a stored
   registered intake command needs an explicit or inferred owner to receive a token. Limit mode uses the
-  configured installation even when no owner is named.
+  configured installation even when no owner is named. A `publish` command is what a
+  [stored publisher](intake.md#stored-publishers) names; a stored publisher can name nothing else.
   Optional `params` entries have a lowercase `name`, a Go regex
   `pattern` matched against the entire value, and `required` (default false). Values must be UTF-8,
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
@@ -481,12 +520,19 @@ for chart checks and image upgrades.
   `board_client_id` and makes the board try one silent `prompt=none` sign-in when a tab opens it signed
   out; each tab stops trying after one attempt, a sign-out, an expiry or a revocation. Board Sign out
   leaves the issuer session alive, so a new tab can sign in again silently: do not enable it on shared
-  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows and sessions live on one replica,
-  so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
+  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows live on one replica, and so do
+  sessions unless `board_durable_sessions` is on, so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
   (keeping `client_id`), or also remove `board_origin` if there is no `client_id`. See
   [redirect sign-in](authentication.md#redirect-sign-in). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
-  Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
-  in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
+  Proxy identity headers are not credentials. Without `board_durable_sessions`, board sessions live on one
+  replica and users must sign in again after a restart. `board_durable_sessions` (instance-file only,
+  default `false`) requires `board_origin` and keeps board sessions, encrypted, in the event store's
+  database so they survive restarts and PostgreSQL standby takeovers; it requires a 32-byte base64 key in
+  `METRONOME_BOARD_SESSION_KEY`, `METRONOME_BOARD_SESSION_KEY_FILE` or
+  `--secret-file METRONOME_BOARD_SESSION_KEY`. `board_session_max_lifetime` (instance-file only, default
+  `24h`) bounds each durable session from sign-in, accepts whole-second durations from `1m` through
+  `720h`, and requires `board_durable_sessions: true`. See
+  [durable sessions](authentication.md#durable-sessions). `require_email_verified` (default `false`, instance-file only) rejects tokens
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).
 - `board_url`: optional external URL to the board, including its path. Use HTTPS (HTTP only on loopback),
   with no query, fragment or user info. This is distinct from `auth.board_origin`, which enables sessions.
@@ -907,8 +953,8 @@ secret, the line is omitted, not masked. The diagnostic is at most 160 runes, in
 prefix and truncation ellipsis. If lease loss stops polling first, no remote diagnostic is shown. If the
 tracker read fails, loop health keeps the ordinary failure message. Command stderr does not reach the event log.
 
-Owners manage [stored sources](intake.md#stored-intake-sources) and [stored dispatchers](runners.md#dispatch)
-without restarting. Health includes `origin` (`config` or `stored`) and the revision for a stored loop.
+Owners manage [stored sources](intake.md#stored-intake-sources), [stored dispatchers](runners.md#dispatch)
+and [stored publishers](intake.md#stored-publishers) without restarting. Health includes `origin` (`config` or `stored`) and the revision for a stored loop.
 Names of configured publishers and dispatchers are reserved within their workstream. If a later file
 change introduces a clash, that file loop runs on restart and the stored loop shows as stopped. For a
 pair, a clash with its single source name disables both intake and publishing; the file publisher keeps
@@ -967,6 +1013,14 @@ The tracker allows only replays of the dispatcher's matching open claims with li
 or prevent adoption, and loop health reports the open run count even at capacity. A dispatcher is
 `drained` only while paused and when no attributed runs of any revision are open with a live lease.
 Older binaries cannot replay pause and resume events; restore a pre-upgrade backup before rollback.
+
+`metronome publisher add|set|remove|pause|resume WS NAME` manages a workstream's stored publishers
+through the CLI, `POST /v1/workstreams/{name}/publishers[/{publisher}[/remove|/pause|/resume]]` and the
+MCP publisher tools, with the same results on each. Only workstream owners and instance operators can
+write, never run tokens. A stored publisher names a registered `publish` command; a name that matches a
+file-declared publisher or dispatcher in the same workstream is refused, and file publishers keep running
+and keep their cursors exactly as before. Pausing stops the stored publisher's loop; resuming and changing
+it keep its position in the stream. See [stored publishers](intake.md#stored-publishers).
 
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
 the database. Hosted remote execute, planning, and release runs whose submit output includes the JSON

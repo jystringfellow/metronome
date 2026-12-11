@@ -170,16 +170,8 @@ func readDispatcher(ctx context.Context, client api.Client, ws, name string) (*a
 	if !flow.ValidWorkstreamName(ws) || !flow.ValidWorkstreamName(name) {
 		return nil, &flow.Error{Code: flow.CodeInvalid, Message: "invalid workstream or dispatcher name"}
 	}
-	var streams []flow.WorkstreamView
-	if err := client.Get(ctx, "/v1/workstreams?archived=true", &streams); err != nil {
+	if err := activeWorkstream(ctx, client, ws); err != nil {
 		return nil, err
-	}
-	index := slices.IndexFunc(streams, func(stream flow.WorkstreamView) bool { return stream.Name == ws })
-	if index < 0 {
-		return nil, &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"}
-	}
-	if streams[index].Archived {
-		return nil, &flow.Error{Code: flow.CodeConflict, Message: "workstream is archived"}
 	}
 	var views []api.DispatcherView
 	if err := client.Get(ctx, workstreamPath(ws)+"/dispatchers", &views); err != nil {
@@ -192,6 +184,21 @@ func readDispatcher(ctx context.Context, client api.Client, ws, name string) (*a
 		}
 	}
 	return nil, nil
+}
+
+func activeWorkstream(ctx context.Context, client api.Client, ws string) error {
+	var streams []flow.WorkstreamView
+	if err := client.Get(ctx, "/v1/workstreams?archived=true", &streams); err != nil {
+		return err
+	}
+	index := slices.IndexFunc(streams, func(stream flow.WorkstreamView) bool { return stream.Name == ws })
+	if index < 0 {
+		return &flow.Error{Code: flow.CodeNotFound, Message: "unknown workstream"}
+	}
+	if streams[index].Archived {
+		return &flow.Error{Code: flow.CodeConflict, Message: "workstream is archived"}
+	}
+	return nil
 }
 
 func prepareAddDispatcher(ctx context.Context, client api.Client, _ string, input addDispatcherInput) (confirmation[dispatcherPin], error) {

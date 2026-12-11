@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"net/http"
@@ -251,5 +252,101 @@ func TestBoardSessionFlatCollaboratorProjectionCost(t *testing.T) {
 	}
 	if len(s.sessions) != sessionLimit {
 		t.Fatal("capacity refusal removed sessions")
+	}
+}
+
+func TestBoardSessionGlobalCapTieBreak(t *testing.T) {
+	lowest := func(s *Service, match func(boardSession) bool) [32]byte {
+		var key [32]byte
+		found := false
+		for current, session := range s.sessions {
+			if match(session) && (!found || bytes.Compare(current[:], key[:]) < 0) {
+				key, found = current, true
+			}
+		}
+		return key
+	}
+	for _, tc := range []struct {
+		name, arrival string
+		fill          func(i int) string
+		evicted       func(boardSession) bool
+	}{
+		{"oldest", "owner", func(int) string { return "collaborator" }, func(boardSession) bool { return true }},
+		{"unroled", "reader", func(i int) string {
+			if i%2 == 0 {
+				return "collaborator"
+			}
+			return fmt.Sprintf("reader-%d", i)
+		}, func(session boardSession) bool { return session.Actor != "collaborator" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, now := sessionStorageEngine(t)
+			req := httptest.NewRequest("POST", "/v1/session/poll", nil)
+			for range 4 {
+				s := NewService(AuthOptions{Now: func() time.Time { return now }})
+				s.sessions = make(map[[32]byte]boardSession)
+				for i := 0; i < sessionLimit; i++ {
+					s.sessions[boardID(fmt.Sprint(i))] = boardSession{Identity: oidc.Identity{Actor: tc.fill(i)}, Expires: now.Add(time.Hour)}
+				}
+				overall := lowest(s, func(boardSession) bool { return true })
+				want := lowest(s, tc.evicted)
+				if tc.name == "unroled" && s.sessions[overall].Actor != "collaborator" {
+					s.sessions[overall] = boardSession{Identity: oidc.Identity{Actor: "collaborator"}, Expires: now.Add(time.Hour)}
+					want = lowest(s, tc.evicted)
+				}
+				before := maps.Clone(s.sessions)
+				if _, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: tc.arrival}, Expires: now.Add(time.Hour)}, eng); !ok {
+					t.Fatal("arrival refused")
+				}
+				for key := range before {
+					if _, kept := s.sessions[key]; !kept && key != want {
+						t.Fatalf("evicted %x, want lowest key hash %x", key, want)
+					}
+				}
+				if _, kept := s.sessions[want]; kept {
+					t.Fatal("lowest key hash survived the global cap")
+				}
+			}
+		})
+	}
+}
+
+func TestBoardSessionGlobalCapTieBreaksByLowestKeyHash(t *testing.T) {
+	eng, now := sessionStorageEngine(t)
+	for _, filler := range []string{"reader", "operator"} {
+		t.Run(filler, func(t *testing.T) {
+			s := NewService(AuthOptions{Now: func() time.Time { return now }})
+			s.sessions = make(map[[32]byte]boardSession)
+			for i := 0; i < sessionLimit; i++ {
+				actor := filler
+				if filler == "reader" {
+					actor = fmt.Sprintf("reader-%d", i)
+				}
+				s.sessions[boardID(fmt.Sprint(i))] = boardSession{Identity: oidc.Identity{Actor: actor}, Expires: now.Add(time.Hour)}
+			}
+			var lowest [32]byte
+			first := true
+			for key := range s.sessions {
+				if first || bytes.Compare(key[:], lowest[:]) < 0 {
+					lowest, first = key, false
+				}
+			}
+			before := maps.Clone(s.sessions)
+			req := httptest.NewRequest("POST", "/v1/session/poll", nil)
+			if _, ok := s.installBoardSession(req, nil, boardSession{Identity: oidc.Identity{Actor: "owner"}, Expires: now.Add(time.Hour)}, eng); !ok {
+				t.Fatal("role holder refused")
+			}
+			if _, exists := s.sessions[lowest]; exists {
+				t.Fatal("equal-expiry global cap kept the lowest key hash")
+			}
+			for key := range before {
+				if _, kept := s.sessions[key]; !kept && key != lowest {
+					t.Fatalf("global cap evicted %x besides the lowest key hash %x", key, lowest)
+				}
+			}
+			if len(s.sessions) != sessionLimit {
+				t.Fatalf("session count %d", len(s.sessions))
+			}
+		})
 	}
 }

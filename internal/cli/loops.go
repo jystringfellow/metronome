@@ -205,6 +205,15 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		if kind == "dispatcher" {
 			return a.dispatcherStatusCommand(ctx, action, fs, args)
 		}
+		if kind == "publisher" && action != "status" {
+			if err := parse(fs, args, 2); err != nil {
+				return err
+			}
+			if !flow.ValidWorkstreamName(fs.Arg(0)) || !flow.ValidWorkstreamName(fs.Arg(1)) {
+				return usagef("invalid workstream or publisher name")
+			}
+			return a.post(ctx, workstreamPath(fs.Arg(0))+"/publishers/"+escapePathSegment(fs.Arg(1))+"/"+action, struct{}{})
+		}
 		return usagef("usage: %s add|set|list|remove WORKSTREAM [NAME]", kind)
 	case "add", "set":
 	default:
@@ -233,6 +242,12 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		return nil
 	})
 	dispatchPatch := func() flow.DispatcherPatch { return flow.DispatcherPatch{} }
+	publishPatch := func() flow.PublisherPatch { return flow.PublisherPatch{} }
+	if kind == "publisher" {
+		batch := loopFlag(fs, fs.Int, "batch")
+		githubOwner := loopFlag(fs, fs.String, "github-owner")
+		publishPatch = func() flow.PublisherPatch { return flow.PublisherPatch{Batch: batch(), GitHubOwner: githubOwner()} }
+	}
 	if kind == "dispatcher" {
 		skill := loopFlag(fs, fs.String, "skill")
 		sandboxed := loopFlag(fs, fs.Bool, "sandboxed")
@@ -272,6 +287,20 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 	patch.Command, patch.Every = command(), every()
 	if *noParams || len(params) != 0 {
 		patch.Params = &params
+	}
+	if kind == "publisher" {
+		publisher := publishPatch()
+		publisher.SourcePatch = patch.SourcePatch
+		if action == "set" {
+			return a.post(ctx, path+"/"+escapePathSegment(name), publisher)
+		}
+		if publisher.Command == nil || *publisher.Command == "" {
+			return usagef("--command must name an operator-registered command")
+		}
+		spec := flow.DefaultPublisherSpec()
+		spec.Name = name
+		publisher.Apply(&spec)
+		return a.post(ctx, path, spec)
 	}
 	if action == "set" {
 		path += "/" + escapePathSegment(name)
@@ -416,6 +445,18 @@ func (a *app) listLoops(ctx context.Context, path, kind string, asJSON bool) err
 		fmt.Fprintln(tw, "NAME\tCOMMAND\tPARAMS\tEVERY")
 		for _, v := range views {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.Name, v.Command, loopParamsText(v.Params), v.Every)
+		}
+	} else if kind == "publisher" {
+		var views []flow.StoredPublisher
+		if err := a.client.Get(ctx, path, &views); err != nil {
+			return err
+		}
+		if asJSON {
+			return writeJSON(a.out, views)
+		}
+		fmt.Fprintln(tw, "NAME\tCOMMAND\tPARAMS\tEVERY\tBATCH\tGITHUB OWNER\tPAUSED")
+		for _, v := range views {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%t\n", v.Name, v.Command, loopParamsText(v.Params), v.Every, v.Batch, dash(v.GitHubOwner), v.Paused)
 		}
 	} else {
 		var views []api.DispatcherView

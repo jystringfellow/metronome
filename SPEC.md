@@ -1833,8 +1833,9 @@ owner across workstreams under the existing command rules. Sessions can also rea
 only the addressee can confirm or decline a pending proposal from the board. Plan approval requires the
 displayed proposal revision. Event-writing
 requests bind their idempotency key to the signed-in actor, issuer, subject, command and arguments;
-CLI and run-token replay keep their old rules. Until the later opt-in durable-session integration, sessions expire with the verified token, live in one
-replica's memory and do not survive restart. Signing out does not revoke the issuer's token.
+CLI and run-token replay keep their old rules. Sessions expire with the verified token. By default they live in one replica's memory and do not survive restart;
+with `auth.board_durable_sessions` they live in the store and survive restart and writer handover until the token
+expires, while pending device and redirect sign-in flows stay replica-local. Signing out does not revoke the issuer's token.
 `auth.board_sign_in` is exactly `anyone` (default) or `roles`; a nonempty setting requires
 `board_origin` and unknown values fail startup/config check. Direct API construction fails closed to
 `roles` for unknown nonempty values. `anyone` admits all verified actors passing issuer, audience,
@@ -1849,7 +1850,7 @@ controls using POST `/v1/workstreams/{name}/collaborators/add|remove`. Active co
 ordinary asks on their stream; release sign-off retains the item-owner requirement. Collaborator added,
 removed and seeded events render in activity. Idempotency fingerprints include the workstream name.
 
-Each mapped actor holds at most four live sessions, replacing its soonest-expiring session on arrival.
+Each mapped actor holds at most 16 live sessions, replacing its soonest-expiring session (lowest key hash on a tie) on arrival.
 The replica cap is 1024. Expired sessions are cleared first, then unroled sessions are evicted before
 operators, active owners or active collaborators. Unroled arrivals receive 429 when all slots are held
 by role holders; role holders may evict the soonest-expiring role-holder session as a last resort.
@@ -1960,8 +1961,10 @@ A refusal after a match never reveals the issuer's `error_description`, the code
 flow redirects `303` quietly to its `return_to`, and an interactive flow gets the HTML page with an
 escaped link back to it. Refusals leave existing sessions intact.
 
-Redirect pending flows and sessions live in one replica's memory, so a multi-replica deployment needs
-one replica or sticky routing for both `/v1/session/start` and `/v1/session/callback`.
+Redirect pending flows live in one replica's memory, so a multi-replica deployment needs
+one replica or sticky routing for both `/v1/session/start` and `/v1/session/callback`. The sessions a
+completed redirect installs live in the store and transfer across replicas and restarts until the sign-in
+token expires when `auth.board_durable_sessions` is on; with it off they are replica-local too.
 
 Board UI in redirect mode. The board reads `/v1/auth/config` and treats the sign-in mode as unknown until
 a read returns `200`; concurrent reads share one request, a failed read is retried by the next caller
@@ -2016,6 +2019,39 @@ Duplicate loss notifications do not cancel a pending check. Device mode and disa
 unaffected. This is neither durable sessions nor global/issuer logout. A blocked silent navigation leaves
 the page paused until reload; a failed start (non-`200`, malformed body or invalid URL) and a failed quiet
 callback leave Sign in available.
+
+Durable board sessions. Instance-file-only `auth.board_durable_sessions` (default `false`, requires
+`board_origin`) keeps board sessions in the event store's `board_sessions` table instead of process memory.
+`auth.board_session_max_lifetime` (default `24h`; whole seconds, `1m`–`720h`; requires
+`board_durable_sessions: true`) bounds a session from sign-in, and a session expires at the earlier of that
+bound and the token's expiry. There is no `auth.board_scopes`. `serve` and `config check` refuse durable
+sessions without a valid 32-byte standard-base64 key from exactly one of `METRONOME_BOARD_SESSION_KEY`,
+`METRONOME_BOARD_SESSION_KEY_FILE` or `--secret-file METRONOME_BOARD_SESSION_KEY` (which skips the native
+`_FILE` loader); `--secret-files-only` refuses only the direct variable. Raw key values, read file contents
+and the file path are registered for redaction before the key is validated. Both names are reserved
+`--db-env` names, captured for the exec handoff and stripped from every child environment.
+Rows are keyed by the SHA-256 of the session ID and hold the actor, expiry, generation and an envelope:
+version byte `1`, a fresh 12-byte random nonce and AES-256-GCM ciphertext whose additional data is the
+length-prefixed version, key hash, actor, expiry (UTC nanoseconds) and generation. The v1 plaintext holds
+issuer, subject, mode (`device` or `redirect`), the active mode's client ID (`board_client_id` for
+redirect, `client_id` for device), token expiry and lifetime, and empty refresh fields. Every read compares
+the sealed issuer, mode and active-mode client ID with the current configuration. A mismatch, an expired
+row, an unknown version or an envelope that fails to open (for example after key rotation) deletes the
+row, clears the cookie and returns `401`. With durable sessions off the in-memory session keeps only actor,
+issuer, subject and expiry, and no refresh token is stored in either mode.
+Both device poll and redirect callback refuse a token with `!now.Before(token expiry)` before computing the
+session expiry, so a token inside the verifier's 60-second skew never installs a session. A token that
+reaches its expiry between that check and the durable store's install gets the same refusal (`401` and a
+consumed pending flow for a device poll, the expired callback page for a redirect), not `503`. Each actor keeps
+at most 16 sessions and a replica or store at most 1,024, with or without durable sessions; eviction removes
+the soonest expiry first, then the lowest key hash. A store error while reading a session, on sign-out or
+on install returns `503` without clearing or setting the session cookie. `serve` attaches the store, key
+and lifetime after it acquires the store (or the PostgreSQL writer lock, including standby takeover) and
+before readiness, and deletes expired rows on each tick; with durable sessions off it clears the table at
+the same point. The board treats a `503` from a session check as transient, a `503` on the first
+`whoami` retries on the next poll, and a `503` from a device poll keeps polling until the code expires. A restored database backup revives its sessions until they expire or
+the key is rotated. Until the board keeps refresh tokens, a durable session that survives a restart or
+handover still ends at its sign-in token's expiry.
 
 With `cli_token: id_token` a board session ends when its ID token expires, so a short-lived ID token means
 a short board session. Board Sign out ends only the Metronome session, not the issuer's: a new tab can
@@ -2928,6 +2964,35 @@ An absent pin omits `skill_pin`; empty scripts omit `scripts`. No run ID, token,
 name/value, timestamps or untracked resolver context enters the hash. Reclaims with the same inputs
 have the same hash. Historical events without these additive fields are never backfilled.
 
+### 9.3a Owner-scoped skill sources
+
+A `skill_sources` entry whose `repo` is a bare owner (`acme`) rather than `owner/repo` is an owner
+entry. It must set `resolver_trusted: true`, which `config check` refuses unless a `skill_resolver`
+is configured, and it names exactly one read credential: `token_env` (a static read token) or
+`github_app: true` (the instance's GitHub App). Naming both, or neither, is refused. An owner entry
+allowlists every repository under that owner, compared case-insensitively, and nothing under any other
+owner; `path_prefix` applies to all of them and `url`, if present, is an HTTPS base replacing
+`https://github.com`. A `github_app` owner entry instead fetches from the App's own web host, derived
+from `METRONOME_GITHUB_API_URL` (`https://github.com` for `api.github.com`, otherwise the GitHub
+Enterprise host that issued the token), so the installation token only ever goes to the host that
+minted it. `url` is refused alongside `github_app`, naming the owner, because that host is derived
+from the App and is not operator-chosen. Resolver output, `skill add` input and `skills` pins are all checked against the
+entries, and a repository under an unlisted owner is refused before any fetch with an error naming the
+owner. An exact `owner/repo` entry always wins over an owner entry for the same repository, and exact
+entries cannot set `resolver_trusted` or `github_app`.
+
+With `github_app`, each fetch for the owner mints an installation token scoped to the one repository
+being read with `contents: read` only, through the same scoped minting dispatch commands use. An owner
+with no installation of the app is refused, naming the owner, at startup hydration and at `skill add`
+before anything is fetched. A fetch uses only the credential of the repository's own owner, never
+another owner's and never an ambient `GH_TOKEN`; installation tokens are never written to logs,
+errors, events or pins. Pins stay exact: the resolver chooses among repositories but cannot choose a
+credential, a host or a path outside the pinned tree, and every pin is a full commit with a content
+digest. A pin's `source_url` and the verified-pin cache key stay the config-derived
+`https://github.com/<owner>/<repo>.git` for `github_app` owner entries; the App's host affects only
+the Git transport URL of a fetch, so changing App hosts neither rewrites pins nor alters replay. No
+events or stored state change shape, so earlier logs replay identically.
+
 ### 9.4 Skill CLI, resolver hook and board provenance (I155.4)
 
 `metronome skill add|update|verify|list` call the server; only the server contacts Git, using the
@@ -3067,6 +3132,24 @@ and pending update) and paused state; drift returns 409. During a pending drain,
 pending definition shown in the confirmation. Clients without form elicitation are refused with the equivalent CLI
 command. Set posts every field of the confirmed result. The re-read and POST are not atomic; the API
 rechecks owner or operator authority and refuses run tokens. See [runners](docs/runners.md#managing-dispatchers-from-mcp).
+
+Stored publishers are the runtime counterpart of file publishers. The instance file registers a `commands`
+entry of kind `publish` (`github_owner` and `github_permissions` allowed, as for intake); a stored
+publisher names only such a command, with declared params, `every` (default 5m), `batch` (1 to 1000,
+default 100) and an optional `github_owner` that may only repeat the command's. The token owner and
+permissions always come from the registered command; serve re-checks a stored owner against the current
+command and disables a stored publisher whose owner no longer matches.
+The CLI (`metronome publisher add|set|remove|pause|resume|list`), `/v1/workstreams/{name}/publishers`
+routes and MCP `list_publishers`, `add_publisher`, `set_publisher`, `remove_publisher`,
+`pause_publisher` and `resume_publisher` (write tools need `--write` and form confirmation) share one
+engine path: owners and operators only, never run tokens. Names share the workstream's loop namespace:
+a file-declared publisher or dispatcher name, or any stored loop name, is refused; file publishers are
+not managed at runtime. The cursor key is the file publisher's (`workstream/name`). A new stored
+publisher clears any earlier cursor for its name and starts at the beginning of the stream; set, pause
+and resume keep the cursor and state. Paused publishers do not run, and an in-process advance is fenced to
+the current unpaused revision. Events `workstream_publisher_set`, `workstream_publisher_removed`,
+`workstream_publisher_paused` and `workstream_publisher_resumed` are forward-only; logs without them
+replay unchanged. See [stored publishers](docs/intake.md#stored-publishers).
 
 Connector operations: next_work (maps to claim), get_bundle (get_context), report (heartbeat, sent automatically on an interval), ask_human (flag), submit_work (submit), drop_work (release), my_inbox (items flagged for this engineer).
 
@@ -3298,8 +3381,9 @@ The 30s default grace is unchanged; SIGKILL at expiry releases the session but m
 responses. Increase grace for admitted-write bounds and cleanup. A standby-off chart rollback is a
 Recreate interruption; an image-only rollback to a binary rejecting standby flags stalls while the
 incumbent serves. Compatible historical rollback still needs stored-format and persisted-read/write
-evidence. Session storage is available as described below; until its later opt-in integration,
-board sessions remain replica-local, as do pending device/redirect flows. The executable
+evidence. With `auth.board_durable_sessions` on, board sessions live in the store's `board_sessions`
+table and transfer with the writer lock; with it off they remain replica-local. Pending device/redirect
+flows are always replica-local. The executable
 staging procedure and routing/latency limits are in [Kubernetes](docs/kubernetes.md#standby-rollouts-postgresql-only).
 
 Keys are FNV-1a hashes of `metronome:<schema>` (main), `metronome-handoff-v1:<schema>` (shared session
@@ -3352,7 +3436,8 @@ watchdog before explicit main unlock (which must return true), then shared marke
 session close. A 2s watchdog
 detects idle session loss; if safe reconnect cannot recover exclusive ownership and the same log,
 fencing preempts drain, cancels loops and exits nonzero with an error wrapping `store.ErrFenced`.
-Board sign-in sessions and pending device flows are replica-local and do not transfer.
+Pending device and redirect sign-in flows are replica-local and do not transfer. Board sessions are
+replica-local too unless `auth.board_durable_sessions` is on, when the new writer honours them.
 
 ## 13. Build order and how to work
 
@@ -3378,7 +3463,7 @@ An instance operator may archive a named workstream with `POST /v1/workstreams/{
 and unarchive it with `POST /v1/workstreams/{name}/unarchive` (empty JSON objects). Owners alone,
 run tokens and board-session writes are refused with 403. The implicit `default` cannot be archived.
 Archive conflicts while there is open work (Plan, Execute including Review, awaiting or active Release),
-an open ask, a pending action proposal, any stored source or dispatcher (including paused ones), or an
+an open ask, a pending action proposal, any stored source, dispatcher or publisher (including paused ones), or an
 instance-file declaration. All blockers are reported together; refusal records nothing.
 
 One atomic `workstream_archived` event drops Ready and shelved items, returning sorted `dropped_items`,
@@ -3517,6 +3602,8 @@ chooses existing rows by `(expires_at ASC, key_hash ASC)` using unsigned byte or
 first and global second. Expired inputs and collisions with retained hashes fail without changes.
 Callers must use fresh hashes for sign-in. Memory copies envelopes on input/output.
 Get returns the stored row without interpreting expiry; the later integration handles expired reads.
+List returns every row with expiry after the supplied now, ordered by `(expires_at, key_hash)`, with hash,
+actor, expiry and generation but no envelope; `serve` reads it to apply the role-holder capacity policy before install.
 Conditional update preserves the installed actor, rewrites expiry and envelope only for an existing
 hash at the expected generation, and increments that generation. Stale or absent rows return
 applied=false without error and cannot be resurrected after delete, replacement, eviction or clear.

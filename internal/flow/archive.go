@@ -74,6 +74,9 @@ func (e *Engine) changeArchive(ctx context.Context, actor, requestID, name strin
 			if len(ws.Dispatchers) > 0 {
 				blockers = append(blockers, "stored dispatchers")
 			}
+			if len(ws.Publishers) > 0 {
+				blockers = append(blockers, "stored publishers")
+			}
 			for _, it := range d.s.Items {
 				if it.Workstream != name {
 					continue

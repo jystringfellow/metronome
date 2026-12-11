@@ -20,6 +20,7 @@ type BoardSession struct {
 
 type BoardSessionStore interface {
 	GetBoardSession(context.Context, [sha256.Size]byte) (BoardSession, bool, error)
+	ListBoardSessions(context.Context, time.Time) ([]BoardSession, error)
 	InstallBoardSession(context.Context, BoardSession, [][sha256.Size]byte, time.Time) error
 	UpdateBoardSession(context.Context, BoardSession, int64) (bool, error)
 	DeleteBoardSession(context.Context, [sha256.Size]byte) error
@@ -31,12 +32,12 @@ const boardSessionActorLimit = 16
 const boardSessionLimit = 1024
 
 var (
-	_                    BoardSessionStore = (*Memory)(nil)
-	_                    BoardSessionStore = (*SQLite)(nil)
-	_                    BoardSessionStore = (*Postgres)(nil)
-	errSessionExpired                      = errors.New("cannot install expired board session")
-	errSessionCollision                    = errors.New("board session hash already exists")
-	errSessionGeneration                   = errors.New("invalid board session generation")
+	_                      BoardSessionStore = (*Memory)(nil)
+	_                      BoardSessionStore = (*SQLite)(nil)
+	_                      BoardSessionStore = (*Postgres)(nil)
+	ErrBoardSessionExpired                   = errors.New("cannot install expired board session")
+	errSessionCollision                      = errors.New("board session hash already exists")
+	errSessionGeneration                     = errors.New("invalid board session generation")
 )
 
 func copyBoardSession(s BoardSession) BoardSession {
@@ -62,6 +63,31 @@ func (m *Memory) GetBoardSession(ctx context.Context, hash [sha256.Size]byte) (B
 	return copyBoardSession(s), ok, nil
 }
 
+func (m *Memory) ListBoardSessions(ctx context.Context, now time.Time) ([]BoardSession, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var rows []BoardSession
+	for _, row := range m.sessions {
+		if row.Expires.After(now) {
+			rows = append(rows, BoardSession{KeyHash: row.KeyHash, Actor: row.Actor, Expires: row.Expires.UTC(), Generation: row.Generation})
+		}
+	}
+	sortBoardSessions(rows)
+	return rows, nil
+}
+
+func sortBoardSessions(rows []BoardSession) {
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Expires.Equal(rows[j].Expires) {
+			return bytes.Compare(rows[i].KeyHash[:], rows[j].KeyHash[:]) < 0
+		}
+		return rows[i].Expires.Before(rows[j].Expires)
+	})
+}
+
 func (m *Memory) InstallBoardSession(ctx context.Context, s BoardSession, replacements [][sha256.Size]byte, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -69,7 +95,7 @@ func (m *Memory) InstallBoardSession(ctx context.Context, s BoardSession, replac
 		return err
 	}
 	if !s.Expires.After(now) {
-		return errSessionExpired
+		return ErrBoardSessionExpired
 	}
 	next := make(map[[sha256.Size]byte]BoardSession, len(m.sessions)+1)
 	for h, row := range m.sessions {
@@ -87,12 +113,7 @@ func (m *Memory) InstallBoardSession(ctx context.Context, s BoardSession, replac
 	for _, row := range next {
 		ordered = append(ordered, row)
 	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].Expires.Equal(ordered[j].Expires) {
-			return bytes.Compare(ordered[i].KeyHash[:], ordered[j].KeyHash[:]) < 0
-		}
-		return ordered[i].Expires.Before(ordered[j].Expires)
-	})
+	sortBoardSessions(ordered)
 	actorCount := 0
 	for _, row := range ordered {
 		if row.Actor == s.Actor {

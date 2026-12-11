@@ -24,6 +24,7 @@ missing. See the [intake command contract](intake.md#command-contract) for valid
 | `intent` | string | No | `""` | Why the work is needed. |
 | `details` | string | No | `""` | Longer source description, at most 4000 runes. Intake rejects control characters other than newline and tab, and mirrors details on Ready items. |
 | `criteria` | array of strings | No | empty | Item acceptance criteria (at most 50 nonempty entries). Intake updates these on Ready items. |
+| `criteria_withheld` | boolean | No | `false` | True when the source has acceptance criteria it cannot carry, such as more than 50. Requires empty `criteria`. Intake keeps the stored criteria on an existing item instead of clearing them; a new item starts with none. |
 | `labels` | array of strings | No | empty | Short tags from the source. |
 | `owner` | string | Yes | — | Identity responsible for the item and its plan approval; the source can name a team. Intake updates an open item when the source reports a different owner and the caller is the instance actor, a configured intake loop actor, a registered intake command actor or an operator. |
 | `owner_defaulted` | boolean | No | `false` | True when `owner` is a fallback rather than a source assignment. Intake uses it for new items but does not use it to change an existing owner. A fallback on a new item still allows a driver transfer. |

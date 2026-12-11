@@ -41,9 +41,9 @@ func (a *app) dispatcherSkillRef(ctx context.Context, w io.Writer, value, config
 	if !ok || err != nil {
 		return "", fmt.Errorf("skill_resolver output %q is not owner/repo//path@ref", resolved)
 	}
-	source, ok := cfg.SkillSource(repo)
-	if !ok {
-		return "", fmt.Errorf("skill source %q is not allowlisted in skill_sources", repo)
+	source, err := cfg.AllowedSkillSource(repo)
+	if err != nil {
+		return "", err
 	}
 	if !source.SkillPathAllowed(path) {
 		return "", fmt.Errorf("skill path %q is outside the source's path_prefix", path)
