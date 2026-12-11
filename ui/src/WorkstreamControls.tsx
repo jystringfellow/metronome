@@ -1,7 +1,7 @@
 import { Autocomplete, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Stack, TextField, Typography } from '@mui/material';
 import { useEffect, useId, useState } from 'react';
 import { readAccess, readPeopleSuggestions, type AccessRequest, type AccessRequests, type Workstream } from './api';
-import { ActionBusy, ActionForm, ActionScope, useActionScope, type Action, type ActionStep, type BoardActions } from './BoardActions';
+import { ActionBusy, ActionForm, ActionScope, sameAction, useActionScope, useRetry, type Action, type ActionStep, type BoardActions } from './BoardActions';
 import { useToast } from './Toast';
 
 const canManage = (workstream: Workstream, actions?: BoardActions) =>
@@ -132,9 +132,10 @@ function ActionButton({ action, label, accessibleName, autoFocus, variant, color
   action: Action; label: string; accessibleName?: string; autoFocus?: boolean; variant?: 'text' | 'outlined' | 'contained'; color?: 'error' | 'primary';
 }) {
   const scope = useActionScope();
+  const retry = useRetry(action);
   if (!scope) return null;
-  return <Button data-action={action.name} disabled={scope.busy} aria-label={accessibleName} autoFocus={autoFocus} variant={variant} color={color}
-    onClick={() => scope.submit(action)}>{label}</Button>;
+  return <Button data-action={action.name} disabled={scope.busy} aria-label={accessibleName && (retry ? `Retry: ${accessibleName}` : accessibleName)} autoFocus={autoFocus}
+    variant={variant} color={color} onClick={() => scope.submit(action, retry?.id)}>{retry ? `Retry: ${label}` : label}</Button>;
 }
 
 export function PeopleSummary({ workstream, actions, revision }: { workstream: Workstream; actions?: BoardActions; revision?: number }) {
@@ -221,13 +222,15 @@ function AddPerson({ workstream }: { workstream: Workstream }) {
     const timer = window.setTimeout(() => readPeopleSuggestions(workstream.name, query, controller.signal).then(setOptions, () => {}), 150);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [workstream.name, query]);
+  const action: Action = {
+    name: 'add-person', path: `${workstreamPath(workstream)}/${role === 'owner' ? 'owners' : 'collaborators'}/add`, body: JSON.stringify({ actor: query }),
+    success: `Added ${query} as ${article(role)}.`, onSaved: () => { setValue(''); setPicked(null); },
+  };
+  const retry = useRetry(action);
   if (!scope) return null;
   const add = () => {
     if (!query || scope.busy) return;
-    scope.submit({
-      name: 'add-person', path: `${workstreamPath(workstream)}/${role === 'owner' ? 'owners' : 'collaborators'}/add`, body: JSON.stringify({ actor: query }),
-      success: `Added ${query} as ${article(role)}.`, onSaved: () => { setValue(''); setPicked(null); },
-    });
+    scope.submit(action, retry?.id);
   };
   return <Box component="form" data-add-person onSubmit={event => { event.preventDefault(); add(); }}>
     <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap" mt={2}>
@@ -239,7 +242,7 @@ function AddPerson({ workstream }: { workstream: Workstream }) {
         <option value="collaborator">Collaborator</option>
         <option value="owner">Owner</option>
       </TextField>
-      <Button type="submit" variant="contained" data-action="add-person" disabled={!query} aria-disabled={scope.busy || undefined} aria-label={`Add person as ${role}`}>Add</Button>
+      <Button type="submit" variant="contained" data-action="add-person" disabled={!query} aria-disabled={scope.busy || undefined} aria-label={`${retry ? 'Retry: ' : ''}Add person as ${role}`}>{retry ? 'Retry: Add' : 'Add'}</Button>
     </Stack>
   </Box>;
 }
@@ -252,12 +255,14 @@ function PersonRow({ person, workstream, you, manage, lastOwner }: { person: Per
   const base = workstreamPath(workstream);
   const body = JSON.stringify({ actor: person.actor });
   const roles = roleNames(person);
+  const roleRetry = scope?.status.retry?.name === `role:${person.actor}` ? scope.status.retry : undefined;
   const changeRole = (role: Role) => {
     if (!scope || scope.busy || role === (person.owner ? 'owner' : 'collaborator')) return;
     const steps: ActionStep[] = role === 'owner'
       ? [{ path: `${base}/owners/add`, body }, ...(person.collaborator ? [{ path: `${base}/collaborators/remove`, body }] : [])]
       : [...(person.collaborator ? [] : [{ path: `${base}/collaborators/add`, body, undo: { path: `${base}/collaborators/remove`, body } }]), { path: `${base}/owners/remove`, body }];
-    scope.submit({ name: `role:${person.actor}`, path: steps[0].path, body: steps[0].body, steps, success: `${person.actor} is now ${article(role)}.` });
+    const action: Action = { name: `role:${person.actor}`, path: steps[0].path, body: steps[0].body, steps, success: `${person.actor} is now ${article(role)}.` };
+    scope.submit(action, roleRetry && sameAction(roleRetry, action) ? roleRetry.id : undefined);
   };
   const removeSteps: ActionStep[] = [
     ...(person.collaborator ? [{ path: `${base}/collaborators/remove`, body, undo: { path: `${base}/collaborators/add`, body } }] : []),
@@ -280,6 +285,7 @@ function PersonRow({ person, workstream, you, manage, lastOwner }: { person: Per
       <option value="owner">Owner</option>
       <option value="collaborator">Collaborator</option>
     </TextField> : <Typography variant="body2" data-role-text>{roles.join(', ')}{person.inactive && ` (inactive: ${person.inactive})`}</Typography>}
+    {editable && roleRetry && <ActionButton action={roleRetry} label="Change role" accessibleName={`Change role for ${person.actor}`} variant="outlined" />}
     {editable && !lastOwner && (removing ?
       <Stack role="group" aria-label={`Confirm removing ${person.actor}`} data-confirm-remove={person.actor} direction="row" alignItems="center" gap={1} flexWrap="wrap" sx={{ width: '100%' }}>
         <Typography variant="body2">Remove {person.actor} from this workstream?</Typography>

@@ -208,7 +208,9 @@ remove collaborators in the selected workstream through `/v1/workstreams/{name}/
 with `{"actor":"sam"}`, and add and remove owners through `/v1/workstreams/{name}/owners/add|remove` with the
 same body and the same owner-or-operator check. A board session cannot remove a workstream's last owner:
 `/owners/remove` from a board session returns 409 `cannot remove the last owner; make someone else an owner
-first`. Bearer and CLI callers keep the existing owner rules, which allow it. Active collaborators can answer ordinary asks there; release sign-off retains
+first`, and `/owners/add` from a board session refuses a service actor, any workstream's `run_as` or an
+unsafe identity with the same 400 message a collaborator add returns. Bearer and CLI callers keep the
+existing owner rules, which allow both. Active collaborators can answer ordinary asks there; release sign-off retains
 its item-owner check. `/v1/whoami` and device completion report `operator` and `can_create_workstream`.
 Idempotency keys bind the workstream target too. UI controls are advisory; current engine checks apply.
 
@@ -222,15 +224,18 @@ signed-in person "(you)". Owners and operators can:
 - add a person as a collaborator or an owner. The field suggests known people as you type and also
   accepts a full address;
 - switch a person between Owner and Collaborator with the row's role selector. Promoting sends
-  `/owners/add` then `/collaborators/remove`; demoting sends `/collaborators/add` then `/owners/remove`,
-  and undoes the first request if the second is refused;
+  `/owners/add` then `/collaborators/remove` and is not undone if the second request is refused;
+  demoting sends `/collaborators/add` then `/owners/remove`, and if the second is refused undoes the
+  first only when it granted the collaborator role;
 - remove a person with **Remove…** and a confirm step;
 - approve a pending request with the role to grant, or decline it with an optional reason.
 
 The last owner's role selector and remove control are disabled, and the dialog says why. The dialog tells
 owners that instance operators can also manage the workstream, but does not list operators, and role
 changes never change operator membership, which comes only from the instance configuration. Successful
-changes show a short confirmation; refusals show the server's reason in the dialog. Archived workstreams
+changes show a short confirmation; refusals show the server's reason in the dialog. When a change's
+result cannot be confirmed because of a network error, the control offers a retry that resends the same
+request ID. Archived workstreams
 show the list without edit controls.
 
 People suggestions come from `GET /v1/workstreams/{name}/people/suggestions?q=TEXT`, which returns

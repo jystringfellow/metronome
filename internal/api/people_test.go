@@ -133,6 +133,53 @@ func TestBoardSessionRoleChanges(t *testing.T) {
 	})
 }
 
+func TestBoardSessionOwnerAddIdentityRules(t *testing.T) {
+	f, ok := newPeopleFixture(t, func(cfg *flow.Config) {
+		cfg.ServiceActors = map[string]bool{"intake": true}
+		cfg.SafeIdentity = func(actor string) bool { return !strings.Contains(actor, "opaque-example") }
+	})
+	ok(f.eng.CreateWorkstream(t.Context(), "operator", "", "other", flow.PartialLimits{}))
+	ok(f.eng.SetRunAs(t.Context(), "operator", "", "other", "runner-bot"))
+	pat := f.signIn("pat", "pat-sub", time.Hour)
+	post := func(path, actor string) boardResponse {
+		t.Helper()
+		request := f.marked("/v1/workstreams/default/"+path, pat)
+		request.body = `{"actor":"` + actor + `"}`
+		return f.request(request)
+	}
+	for actor, refusal := range map[string]string{
+		"intake":           "cannot add collaborator: reserved service identity",
+		"runner-bot":       "cannot add collaborator: used as a workstream run_as identity",
+		"opaque-example-1": "invalid collaborator identity",
+	} {
+		t.Run(actor, func(t *testing.T) {
+			before := f.eng.LastSeq()
+			collaborator := post("collaborators/add", actor)
+			owner := post("owners/add", actor)
+			for path, response := range map[string]boardResponse{"collaborators/add": collaborator, "owners/add": owner} {
+				if response.status != http.StatusBadRequest || !strings.Contains(string(response.data), refusal) {
+					t.Fatalf("POST %s %s: status %d, want 400 with %q: %s", path, actor, response.status, refusal, response.data)
+				}
+			}
+			if events := f.eng.EventsAfter(before, 0); len(events) != 0 {
+				t.Fatalf("refused adds emitted %+v", events)
+			}
+			if owners, _ := f.people("default"); slices.Contains(owners, actor) {
+				t.Fatalf("board added %s as an owner: %v", actor, owners)
+			}
+		})
+	}
+
+	t.Run("bearer owner add keeps its rules", func(t *testing.T) {
+		bearer := "Bearer " + f.token("operator", "operator-sub", time.Hour)
+		response := f.request(boardRequest{method: http.MethodPost, path: "/v1/workstreams/default/owners/add", authorization: bearer, body: `{"actor":"intake"}`})
+		response.check(t, 200)
+		if owners, _ := f.people("default"); !slices.Contains(owners, "intake") {
+			t.Fatalf("bearer owner add changed behaviour: %v", owners)
+		}
+	})
+}
+
 func TestPeopleSuggestions(t *testing.T) {
 	f, ok := newPeopleFixture(t, func(cfg *flow.Config) {
 		cfg.ServiceActors = map[string]bool{"service": true}

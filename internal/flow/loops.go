@@ -544,6 +544,10 @@ func (e *Engine) AddOwner(ctx context.Context, actor, requestID, ws, owner strin
 	return e.changeOwner(ctx, actor, requestID, ws, owner, true, false)
 }
 
+func (e *Engine) AddOwnerCheckingMember(ctx context.Context, actor, requestID, ws, owner string) (Result, error) {
+	return e.changeOwner(ctx, actor, requestID, ws, owner, true, true)
+}
+
 func (e *Engine) RemoveOwner(ctx context.Context, actor, requestID, ws, owner string) (Result, error) {
 	return e.changeOwner(ctx, actor, requestID, ws, owner, false, false)
 }
@@ -554,12 +558,17 @@ func (e *Engine) RemoveOwnerKeepingOne(ctx context.Context, actor, requestID, ws
 
 const LastOwnerRefusal = "cannot remove the last owner; make someone else an owner first"
 
-func (e *Engine) changeOwner(ctx context.Context, actor, requestID, ws, owner string, add, keepOne bool) (Result, error) {
+func (e *Engine) changeOwner(ctx context.Context, actor, requestID, ws, owner string, add, boardRules bool) (Result, error) {
 	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
 		if !ValidActor(owner) {
 			return fail(CodeInvalid, "invalid owner actor")
 		}
-		if keepOne && !add && slices.Equal(state.Owners, []string{owner}) {
+		if boardRules && add && !slices.Contains(state.Owners, owner) {
+			if err := e.checkCollaboratorChange(owner, EvCollaboratorAdded); err != nil {
+				return err
+			}
+		}
+		if boardRules && !add && slices.Equal(state.Owners, []string{owner}) {
 			return fail(CodeConflict, LastOwnerRefusal)
 		}
 		if slices.Contains(state.Owners, owner) != add {

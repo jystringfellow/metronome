@@ -15,6 +15,14 @@ const ActionContext = createContext<ActionState | null>(null);
 
 export const useActionScope = () => useContext(ActionContext);
 
+export const sameAction = (a: Action, b: Action) =>
+  a.name === b.name && a.path === b.path && a.body === b.body && JSON.stringify(a.steps) === JSON.stringify(b.steps);
+
+export function useRetry(action?: Action) {
+  const retry = useContext(ActionContext)?.status.retry;
+  return retry && action && sameAction(retry, action) ? retry : undefined;
+}
+
 export function ActionScope({ actions, children, workstream, statusAtEnd, scope, toast }: {
   actions?: BoardActions; children: ReactNode; workstream?: boolean; statusAtEnd?: boolean; scope?: string; toast?: (text: string) => void;
 }) {
@@ -38,6 +46,7 @@ export function ActionScope({ actions, children, workstream, statusAtEnd, scope,
     try {
       const steps = action.steps ?? [{ path: action.path, body: action.body }];
       const done: ActionStep[] = [];
+      const mutated: ActionStep[] = [];
       let changed = false;
       const notes: string[] = [];
       let response: Response | undefined;
@@ -47,7 +56,10 @@ export function ActionScope({ actions, children, workstream, statusAtEnd, scope,
         if (!response.ok) break;
         const result = await response.json();
         if (controller.signal.aborted) return;
-        changed ||= !!result.events?.length;
+        if (result.events?.length) {
+          changed = true;
+          mutated.push(step);
+        }
         notes.push(...(result.notes ?? []));
         done.push(step);
         response = undefined;
@@ -63,7 +75,7 @@ export function ActionScope({ actions, children, workstream, statusAtEnd, scope,
         action.onSaved?.();
         return;
       }
-      for (const step of done.reverse()) {
+      for (const step of mutated.reverse()) {
         if (step.undo) await postAction(step.undo.path, step.undo.body, requestID(), controller.signal).catch(() => undefined);
       }
       if (done.length) actions.refresh();
@@ -113,7 +125,7 @@ export function ActionForm({ name, path, label, field, args, onSaved, optional, 
     onSaved: () => { if (clearOnSave) setValue(''); onSaved?.(text); },
   };
   const retry = actions.status.retry;
-  const matchingRetry = retry && retry.name === name && retry.path === path && retry.body === action.body ? retry : undefined;
+  const matchingRetry = retry && sameAction(retry, action) ? retry : undefined;
   return <Box component="form" onSubmit={event => {
     event.preventDefault();
     if (!field || text || optional) actions.submit(action, matchingRetry?.id);

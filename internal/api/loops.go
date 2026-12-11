@@ -209,6 +209,9 @@ func (s *server) registerManagement(mux *routeMux) {
 		return OwnersResponse{Owners: append([]string{}, ws.Owners...)}
 	}))
 	mux.HandleFunc("POST "+owners+"/add", managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
+		if _, board := r.Context().Value(boardSessionKey{}).(boardSession); board {
+			return eng.AddOwnerCheckingMember(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
+		}
 		return eng.AddOwner(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
 	}))
 	mux.HandleFunc("POST "+owners+"/remove", managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {

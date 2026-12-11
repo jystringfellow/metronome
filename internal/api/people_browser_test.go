@@ -334,6 +334,121 @@ func TestBoardPagePeopleLastOwner(t *testing.T) {
 	})
 }
 
+func TestBoardPagePeopleUndoOnlyWhatChanged(t *testing.T) {
+	boardBrowserPath(t)
+	var stale atomic.Bool
+	var fixture *boardSessionBrowser
+	fixture = newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") },
+		func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/workstreams/default/collaborators/add" && stale.Load() {
+					if _, err := fixture.eng.AddCollaborator(r.Context(), "operator", "", "default", "pat"); err != nil {
+						t.Errorf("add pat as a collaborator elsewhere: %v", err)
+					}
+				}
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/workstreams/default/owners/remove" && stale.CompareAndSwap(true, false) {
+					if _, err := fixture.eng.RemoveOwner(r.Context(), "operator", "", "default", "sam"); err != nil {
+						t.Errorf("remove the other owner: %v", err)
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	boardRequireResult(t)(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "sam"))
+	page.waitFor(personRole("sam", "Owner") + ` && ` + personRole("pat", "Owner") + ` && !` + roleSelect("pat") + `.disabled`)
+	page.allowErrors(browserErrorEntry{"/v1/workstreams/default/owners/remove", 409})
+	stale.Store(true)
+	before := fixture.eng.LastSeq()
+	chooseOption(page, `[data-role-select="pat"]`, "collaborator")
+	page.waitFor(peopleStatus + `?.includes(` + strconv.Quote(flow.LastOwnerRefusal) + `)`)
+	got := []string{}
+	for _, event := range fixture.eng.EventsAfter(before, 0) {
+		got = append(got, event.Type+":"+event.Actor)
+	}
+	if want := []string{flow.EvCollaboratorAdded + ":operator", flow.EvOwnerRemoved + ":operator"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	fixture.eng.View(func(st *flow.State) {
+		if owners := st.Workstreams["default"].Owners; len(owners) != 1 || owners[0] != "pat" || !st.IsActiveCollaborator(fixture.eng.Config(), "default", "pat") {
+			t.Fatalf("undo removed a role the action did not grant: owners %v", owners)
+		}
+	})
+}
+
+func TestBoardPagePeopleRetryReplaysRequest(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	ok := boardRequireResult(t)
+	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "kim"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	const lost = `'Could not confirm the action. Retry to check its result.'`
+	loseResponses := func(path string) {
+		t.Helper()
+		page.eval(`(() => { const original = window.fetch; let lost = 3; window.fetch = function (input, init) {
+			const response = original.apply(this, arguments);
+			if (init?.method !== 'POST' || !String(input).endsWith(` + strconv.Quote(path) + `) || lost <= 0) return response;
+			lost--;
+			return response.then(() => { throw new TypeError('Failed to fetch'); });
+		}; return true; })()`)
+	}
+	replayed := func(path, actor string) {
+		t.Helper()
+		var posts []browserPost
+		for _, post := range fixture.requests.apiPosts() {
+			if post.Path == path && strings.Contains(post.Body, `"`+actor+`"`) {
+				posts = append(posts, post)
+			}
+		}
+		if len(posts) != 4 {
+			t.Fatalf("%s posts for %s = %d, want 3 lost attempts and 1 retry: %v", path, actor, len(posts), posts)
+		}
+		for _, post := range posts {
+			if post.Key != posts[0].Key || post.Body != posts[0].Body || post.Status != http.StatusOK {
+				t.Fatalf("retry did not replay the original request: %v", posts)
+			}
+		}
+	}
+	events := func(before int64, want ...string) {
+		t.Helper()
+		got := []string{}
+		for _, event := range fixture.eng.EventsAfter(before, 0) {
+			got = append(got, event.Type)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("events %v, want %v", got, want)
+		}
+	}
+
+	loseResponses("/v1/workstreams/default/owners/add")
+	before := fixture.eng.LastSeq()
+	chooseOption(page, `[data-role-select="sam"]`, "owner")
+	page.waitFor(peopleStatus + ` === ` + lost + ` && ` + actionButton("role:sam") + `?.textContent === 'Retry: Change role' &&
+		` + actionButton("role:sam") + `.getAttribute('aria-label') === 'Retry: Change role for sam' && !` + actionButton("role:sam") + `.disabled`)
+	page.click(actionSelector("role:sam"))
+	page.waitFor(personRole("sam", "Owner") + ` && ` + toastText + ` === 'sam is now an owner.' && !` + actionButton("role:sam"))
+	events(before, flow.EvOwnerAdded, flow.EvCollaboratorRemoved)
+	replayed("/v1/workstreams/default/owners/add", "sam")
+
+	loseResponses("/v1/workstreams/default/collaborators/remove")
+	before = fixture.eng.LastSeq()
+	removePerson(page, "kim")
+	page.waitFor(peopleStatus + ` === ` + lost + ` && ` + actionButton("remove-person") + `?.textContent === 'Retry: Remove' && !` + actionButton("remove-person") + `.disabled`)
+	page.click(actionSelector("remove-person"))
+	page.waitFor(`!` + personRow("kim") + ` && ` + toastText + ` === 'Removed kim.'`)
+	events(before, flow.EvCollaboratorRemoved)
+	replayed("/v1/workstreams/default/collaborators/remove", "kim")
+}
+
 func TestBoardPagePeopleReadOnly(t *testing.T) {
 	boardBrowserPath(t)
 	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
