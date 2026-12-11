@@ -956,21 +956,79 @@ func TestBoardPagePeopleButtonContrast(t *testing.T) {
 	page.check(containedContrast(remove) + ` >= 4.5`)
 }
 
-// TestBoardPagePeopleAddedBy shows "added by NAME on DATE" where the events record who brought someone in, and
-// nothing for a person the feed does not cover (here a collaborator injected into the board without an event).
+// hideEvents drops matching events from /v1/events, as if they had aged out of the board's loaded window.
+func hideEvents(hide func(event map[string]any) bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/events" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			r = r.Clone(r.Context())
+			r.Header.Del("Accept-Encoding")
+			r.Header.Del("If-None-Match")
+			recorded := httptest.NewRecorder()
+			next.ServeHTTP(recorded, r)
+			body := recorded.Body.Bytes()
+			var events []map[string]any
+			if recorded.Code == http.StatusOK && json.Unmarshal(body, &events) == nil {
+				kept := []map[string]any{}
+				for _, event := range events {
+					if !hide(event) {
+						kept = append(kept, event)
+					}
+				}
+				body, _ = json.Marshal(kept)
+			}
+			for key, values := range recorded.Header() {
+				if key != "Content-Length" && key != "Etag" {
+					w.Header()[key] = values
+				}
+			}
+			w.WriteHeader(recorded.Code)
+			_, _ = w.Write(body)
+		})
+	}
+}
+
+func addedByText(actor string) string {
+	return personRow(actor) + `?.querySelector('[data-added-by]')?.textContent`
+}
+
+// TestBoardPagePeopleAddedBy shows "added by NAME on DATE" for the add that established each person's current
+// membership, and nothing where the events do not record that add: a collaborator injected into the board without an
+// event, and a person whose original add is outside the loaded events but who was promoted inside them. A promotion
+// does not replace the original adder, and a removal clears the credit so a re-add names whoever re-added them.
 func TestBoardPagePeopleAddedBy(t *testing.T) {
 	boardBrowserPath(t)
-	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") }, injectCollaborator("default", "zzz"))
-	boardRequireResult(t)(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+	outsideWindow := func(event map[string]any) bool {
+		data, _ := event["data"].(map[string]any)
+		return event["type"] == flow.EvCollaboratorAdded && data["actor"] == "kim"
+	}
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") },
+		injectCollaborator("default", "zzz"), hideEvents(outsideWindow))
+	ctx := t.Context()
+	ok := boardRequireResult(t)
+	ok(fixture.eng.AddCollaborator(ctx, "operator", "", "default", "sam"))
+	ok(fixture.eng.AddOwner(ctx, "pat", "", "default", "sam"))
+	ok(fixture.eng.RemoveCollaborator(ctx, "pat", "", "default", "sam"))
+	ok(fixture.eng.AddCollaborator(ctx, "operator", "", "default", "kim"))
+	ok(fixture.eng.AddOwner(ctx, "pat", "", "default", "kim"))
+	ok(fixture.eng.RemoveCollaborator(ctx, "pat", "", "default", "kim"))
+	ok(fixture.eng.AddCollaborator(ctx, "operator", "", "default", "ray"))
+	ok(fixture.eng.RemoveCollaborator(ctx, "operator", "", "default", "ray"))
+	ok(fixture.eng.AddCollaborator(ctx, "pat", "", "default", "ray"))
 	page := fixture.page
 	page.open("/?workstream=default")
 	fixture.signIn()
 	page.waitFor(managesPeople)
 	openPeople(page)
-	page.waitFor(personRole("sam", "Collaborator") + ` && ` + personRow("zzz"))
-	page.check(personRow("sam") + `.querySelector('[data-added-by]')?.textContent.startsWith('added by operator on ')`)
-	page.check(personRow("pat") + `.querySelector('[data-added-by]')?.textContent.startsWith('added by operator on ')`)
-	page.check(`!` + personRow("zzz") + `.querySelector('[data-added-by]')`)
+	page.waitFor(personRole("sam", "Owner") + ` && ` + personRole("kim", "Owner") + ` && ` + personRole("ray", "Collaborator") + ` && ` + personRow("zzz"))
+	page.check(addedByText("pat") + `?.startsWith('added by operator on ')`)
+	page.check(addedByText("sam") + `?.startsWith('added by operator on ')`)
+	page.check(addedByText("ray") + ` === 'added by pat on ' + new Date().toLocaleDateString()`)
+	page.check(addedByText("kim") + ` === undefined`)
+	page.check(addedByText("zzz") + ` === undefined`)
 }
 
 // TestBoardPagePeopleRoleChangeFeed checks a role change reads as one line naming the person and both roles, without
@@ -1018,12 +1076,26 @@ func TestBoardPagePeopleRoleChangeFocus(t *testing.T) {
 	page.check(personRow("amy") + `.compareDocumentPosition(` + personRow("pat") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
 }
 
+func slowBoard(slow *atomic.Bool, delay time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/board" && slow.Load() {
+				time.Sleep(delay)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // TestBoardPagePeopleRoleChangeFocusDemotion demotes an owner whose row drops below another owner's into the
 // collaborator group and checks focus follows the person's role selector to its new position after the rows
-// re-sort, with the toast's aria-live region announcing the new role.
+// re-sort, with the toast's aria-live region announcing the new role. The board refresh is slowed so the re-sort,
+// which moves the focused row and so blurs it, lands well after the action has reported success.
 func TestBoardPagePeopleRoleChangeFocusDemotion(t *testing.T) {
 	boardBrowserPath(t)
-	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	var slow atomic.Bool
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") },
+		slowBoard(&slow, 1500*time.Millisecond))
 	boardRequireResult(t)(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "amy"))
 	page := fixture.page
 	page.open("/?workstream=default")
@@ -1033,10 +1105,12 @@ func TestBoardPagePeopleRoleChangeFocusDemotion(t *testing.T) {
 	// Owners sort alphabetically, so amy starts above pat; both are owners, so neither selector is the last-owner lock.
 	page.waitFor(personRole("amy", "Owner") + ` && ` + personRole("pat", "Owner") + ` && !` + roleSelect("amy") + `.disabled`)
 	page.check(personRow("amy") + `.compareDocumentPosition(` + personRow("pat") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
+	slow.Store(true)
 	chooseOption(page, `[data-role-select="amy"]`, "collaborator")
-	page.waitFor(personRole("amy", "Collaborator") + ` && ` + toastText + ` === 'amy is now a collaborator.'`)
+	page.waitFor(toastText + ` === 'amy is now a collaborator.' && ` + personRole("amy", "Owner"))
+	page.waitFor(personRole("amy", "Collaborator"))
 	page.waitFor(`document.querySelector('[data-toast]')?.getAttribute('aria-live') === 'polite'`)
-	page.waitFor(`document.activeElement === ` + roleSelect("amy"))
+	page.waitFor(`document.activeElement === ` + roleSelect("amy") + ` && ` + roleSelect("amy") + `.value === 'collaborator'`)
 	// The demoted row has moved below pat, the remaining owner, and focus landed on amy's selector there.
 	page.check(personRow("pat") + `.compareDocumentPosition(` + personRow("amy") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
 }

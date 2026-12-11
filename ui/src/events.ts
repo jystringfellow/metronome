@@ -189,15 +189,30 @@ export function roleChangeFeed(events: BoardEvent[]): { hide: Set<string>; text:
 
 export type AddedBy = { by: string; at: string };
 
-// The earliest add event for the person in the workstream, or undefined when the feed does not cover them.
-export function addedBy(events: BoardEvent[], workstream: string, actor: string): AddedBy | undefined {
+const otherRole = (role: PeopleRole): PeopleRole => role === 'owner' ? 'collaborator' : 'owner';
+
+// The add that brought the person into the workstream for their current membership, or undefined when the events do
+// not record it. A role first seen being removed, or held now with no event for it, was held from before the window.
+export function addedBy(events: BoardEvent[], workstream: string, person: { actor: string; owner?: boolean; collaborator?: boolean }): AddedBy | undefined {
+  const held: Partial<Record<PeopleRole, boolean>> = {};
+  let added: AddedBy | undefined;
   for (const event of events) {
-    if (!addedRole[event.type]) continue;
-    if (event.data?.workstream !== workstream || event.data?.actor !== actor) continue;
-    if (!event.actor) continue;
-    return { by: event.actor, at: event.at };
+    if (event.data?.workstream !== workstream || event.data?.actor !== person.actor) continue;
+    const gained = addedRole[event.type];
+    const lost = removedRole[event.type];
+    if (gained) {
+      if (held[gained]) continue;
+      held[gained] = true;
+      if (held[otherRole(gained)]) continue;
+      added = event.actor ? { by: event.actor, at: event.at } : undefined;
+    } else if (lost) {
+      const unseen = held[lost] === undefined;
+      held[lost] = false;
+      if (unseen || !held[otherRole(lost)]) added = undefined;
+    }
   }
-  return undefined;
+  if (!!person.owner !== !!held.owner || !!person.collaborator !== !!held.collaborator) return undefined;
+  return added;
 }
 
 export async function readEvents(board: Board, previous: EventState, eventPage: (after: number, limit: number) => Promise<BoardEvent[]>): Promise<EventState> {

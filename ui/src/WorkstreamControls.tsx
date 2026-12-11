@@ -215,7 +215,7 @@ function PeopleDialog({ workstream, actions, revision, events, open, onClose }: 
         <Typography id={list} component="h3" variant="subtitle2" sx={{ mt: manage ? 2 : 0, pb: 0.5 }}>People ({rows.length})</Typography>
         {rows.length ? <Stack component="ul" aria-labelledby={list} spacing={0} sx={{ listStyle: 'none', m: 0, p: 0 }}>
           {rows.map(person => <PersonRow key={person.actor} person={person} workstream={workstream} you={person.actor === actions?.actor}
-            manage={manage} lastOwner={person.owner && lastOwner} operator={!!actions?.operator} added={addedBy(events, workstream.name, person.actor)} />)}
+            manage={manage} lastOwner={person.owner && lastOwner} operator={!!actions?.operator} added={addedBy(events, workstream.name, person)} />)}
         </Stack> : <Typography variant="body2" color="text.secondary">No owners or collaborators</Typography>}
         {pending.length > 0 && <Box component="section" aria-label="Access requests" data-access={workstream.name} sx={{ mt: 2 }}>
           <Typography variant="subtitle2" component="h3">Access requests ({pending.length})</Typography>
