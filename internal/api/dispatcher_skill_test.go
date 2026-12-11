@@ -287,3 +287,76 @@ func TestDispatcherSkillRefRetryReplaysAfterTheRefMoves(t *testing.T) {
 		}
 	})
 }
+
+func TestDispatcherSkillRefRebindAtOwnCommitKeepsTheSharedEntry(t *testing.T) {
+	s := newSkillRefServer(t)
+	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner = "ship", "worker", "runner"
+	if _, err := s.eng.AddDispatcher(t.Context(), "owner", "", "default", spec); err != nil {
+		t.Fatal(err)
+	}
+	ref := `{"skill_ref":"acme/skills//review@main"}`
+	s.post("", "owner-login", ref, http.StatusOK)
+	s.admin.commit = second
+	req := httptest.NewRequest(http.MethodPost, "/v1/workstreams/default/dispatchers/ship", strings.NewReader(`{"skill_ref":"acme/skills//review@main","skill_commit":"`+second+`"}`))
+	req.Header.Set("Authorization", "Bearer owner-login")
+	res := httptest.NewRecorder()
+	s.svc.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("re-pin through ship: %d %s", res.Code, res.Body)
+	}
+	pins := func() (registry, build string) {
+		s.eng.View(func(st *flow.State) {
+			registry, build = st.Skills["review"].Commit, st.Workstreams["default"].Dispatchers["build"].SkillPin.Commit
+		})
+		return
+	}
+	if registry, build := pins(); registry != second || build != first {
+		t.Fatalf("setup: registry %s build %s", registry, build)
+	}
+
+	s.admin.commit = first
+	var preview api.DispatcherSkillPreview
+	if err := json.Unmarshal([]byte(s.post("/skill-preview", "owner-login", ref, http.StatusOK)), &preview); err != nil || preview.Status != api.SkillRefRegistered || preview.Name != "review" || preview.OldCommit != "" || preview.Diff != "" {
+		t.Fatalf("preview at the dispatcher's own commit %+v %v", preview, err)
+	}
+	for _, body := range []string{ref, `{"skill_ref":"acme/skills//review@main","skill_commit":"` + first + `"}`, `{"skill_ref":"acme/skills//review@main","concurrency":2}`} {
+		var result flow.Result
+		if err := json.Unmarshal([]byte(s.post("", "owner-login", body, http.StatusOK)), &result); err != nil || result.Skill == nil || result.Skill.Outcome != flow.SkillBindingBound || result.Skill.Pin.Commit != first {
+			t.Fatalf("rebind at own commit %s: %+v %v", body, result.Skill, err)
+		}
+		if registry, build := pins(); registry != second || build != first {
+			t.Fatalf("rebind at own commit %s: registry %s build %s", body, registry, build)
+		}
+	}
+	s.eng.View(func(st *flow.State) {
+		if got := st.Workstreams["default"].Dispatchers["build"].Concurrency; got != 2 {
+			t.Fatalf("concurrency %d", got)
+		}
+	})
+}
+
+func TestDispatcherSkillRefRejectsARequestIDUsedForAnotherCommand(t *testing.T) {
+	s := newSkillRefServer(t)
+	ref := `{"skill_ref":"acme/skills//review@main"}`
+	s.postKey("bind-1", ref, http.StatusOK)
+	if result := s.postKey("tune-1", `{"concurrency":2}`, http.StatusOK); result.Duplicate {
+		t.Fatalf("tune %+v", result)
+	}
+	before := s.eng.LastSeq()
+	req := httptest.NewRequest(http.MethodPost, "/v1/workstreams/default/dispatchers/build", strings.NewReader(ref))
+	req.Header.Set("Authorization", "Bearer owner-login")
+	req.Header.Set(api.HeaderRequestID, "tune-1")
+	res := httptest.NewRecorder()
+	s.svc.ServeHTTP(res, req)
+	if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "request ID tune-1 was used for a different command") {
+		t.Fatalf("reused tune key with skill_ref: %d %s", res.Code, res.Body)
+	}
+	if s.eng.LastSeq() != before {
+		t.Fatal("a rejected retry changed state")
+	}
+	if result := s.postKey("bind-1", ref, http.StatusOK); !result.Duplicate || result.Skill == nil || result.Skill.Outcome != flow.SkillBindingRegistered {
+		t.Fatalf("retry of the original bind %+v", result.Skill)
+	}
+}

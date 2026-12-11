@@ -124,6 +124,10 @@ func (s *server) planSkillRef(ctx context.Context, actor, ws, name, ref string, 
 		}
 		return preview, candidates[i], nil
 	}
+	if bound != "" && own.Name == bound && own.Repo == target.Repo && own.Path == target.Path && own.Commit == target.Commit && byReference[bound] {
+		preview.Status, preview.Name = SkillRefRegistered, bound
+		return preview, own, nil
+	}
 	if len(candidates) > 0 {
 		existing := candidates[0]
 		preview.Status, preview.Name, preview.OldCommit = SkillRefMoved, existing.Name, existing.Commit

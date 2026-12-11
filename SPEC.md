@@ -3009,7 +3009,8 @@ keeps the pin it was bound to. A stored dispatcher edit that keeps a reference-r
 (for example `--concurrency`) keeps that dispatcher's own pinned commit, subject to the current
 `skill_sources` and sandbox rule; only a re-bind of that dispatcher by reference, by its own owner or
 an operator, moves it. Naming the skill again in `skill` does not. Another workstream re-pinning the
-shared entry therefore leaves this dispatcher where it was. A reference-registered pin was chosen by a
+shared entry therefore leaves this dispatcher where it was. Re-binding a dispatcher by reference at the commit it
+already holds is a plain `registered` bind and leaves the shared entry where it is. A reference-registered pin was chosen by a
 workstream owner, not an operator, so a dispatcher not already bound to that name cannot bind it by
 name (`skill`, stored or added); that is refused (`conflict`), and the dispatcher binds by reference,
 resolving its own commit under `skill_sources` and the moved-ref confirmation. An operator who wants the
@@ -3017,6 +3018,9 @@ entry shared by name declares it in the instance file, which takes it over.
 With `--json`, the CLI writes the `skill_resolver` line and a moved ref's diff to stderr so stdout is
 only the JSON result. A repeated request ID returns the recorded outcome (`registered`, `updated` or
 `bound`), rebuilt from the recorded registry events. Older logs lack the field and replay unchanged.
+Dispatcher events a by-reference bind writes carry
+`bound_by_reference: true`; a request ID first used for another dispatcher command, such as a
+`--concurrency` edit, is refused as used for a different command (`conflict`).
 The `by_reference` field is forward-only. Older builds ignore it and replay such entries as
 file-declared, so their startup reconciliation removes every reference-registered skill the instance
 file omits (`skill_removed`), and rolling forward again replays that removal. Rolling back below this

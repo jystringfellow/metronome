@@ -314,12 +314,19 @@ func (e *Engine) BindDispatcherSkill(ctx context.Context, actor, requestID, ws, 
 		if old == nil {
 			return errUnknown("dispatcher", name)
 		}
+		own := old.SkillPin
+		if old.Pending != nil {
+			own = old.Pending.SkillPin
+		}
 		current, registered := d.s.Skills[pin.Name]
-		if registered && current.Commit != previous || !registered && previous != "" {
+		// Rebinding at the commit this dispatcher already holds must not move the shared entry another workstream re-pinned.
+		keepOwn := registered && pin == own && current != pin && d.s.SkillsByReference[pin.Name]
+		if !keepOwn && (registered && current.Commit != previous || !registered && previous != "") {
 			return fail(CodeConflict, "skill %q changed in the registry while binding; review it again", pin.Name)
 		}
 		var change *skillChange
 		switch {
+		case keepOwn:
 		case !registered:
 			binding.Outcome = SkillBindingRegistered
 			change = &skillChange{Name: pin.Name, Pin: pin, NewCommit: pin.Commit, NewDigest: pin.Digest, ByReference: true}
@@ -369,7 +376,7 @@ func boundSkillPinFrom(events []Event, ws, name string) (SkillPin, bool) {
 		switch ev.Type {
 		case EvDispatcherSet, EvDispatcherTuned:
 			var p dispatcherSet
-			if json.Unmarshal(ev.Data, &p) != nil || p.Workstream != ws || p.Name != name {
+			if json.Unmarshal(ev.Data, &p) != nil || p.Workstream != ws || p.Name != name || !p.BoundByReference {
 				continue
 			}
 			pin = p.SkillPin
@@ -378,7 +385,7 @@ func boundSkillPinFrom(events []Event, ws, name string) (SkillPin, bool) {
 			}
 		case EvDispatcherUpdatePending:
 			var p dispatcherUpdatePending
-			if json.Unmarshal(ev.Data, &p) != nil || p.Workstream != ws || p.Name != name {
+			if json.Unmarshal(ev.Data, &p) != nil || p.Workstream != ws || p.Name != name || !p.BoundByReference {
 				continue
 			}
 			pin = p.SkillPin

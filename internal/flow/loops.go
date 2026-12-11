@@ -239,9 +239,10 @@ type dispatcherCancelRecorded struct {
 }
 
 type dispatcherUpdatePending struct {
-	Change     *DispatcherChange `json:"change,omitempty"`
-	Workstream string            `json:"workstream"`
-	Name       string            `json:"name"`
+	Change           *DispatcherChange `json:"change,omitempty"`
+	Workstream       string            `json:"workstream"`
+	Name             string            `json:"name"`
+	BoundByReference bool              `json:"bound_by_reference,omitempty"`
 	PendingDispatcherUpdate
 }
 
@@ -277,6 +278,8 @@ type dispatcherSet struct {
 	Pending    *PendingDispatcherUpdate `json:"pending,omitempty"`
 	Change     *DispatcherChange        `json:"change,omitempty"`
 	Workstream string                   `json:"workstream"`
+	// BoundByReference marks a write made by a skill-ref bind, so a reused request ID can tell it from another dispatcher command.
+	BoundByReference bool `json:"bound_by_reference,omitempty"`
 	DispatcherSpec
 }
 
@@ -733,8 +736,9 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 	}
 	change := &DispatcherChange{Workstream: ws, Name: spec.Name, Outcome: "applied", AffectedRuns: []string{}, CancelledRuns: []string{}, PendingRuns: []string{}}
 	d.dispatcherChange = change
+	byRef := d.boundSkill != nil
 	if old == nil {
-		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, BoundByReference: byRef, DispatcherSpec: spec, Change: change})
 		return nil
 	}
 	openRuns := []string{}
@@ -779,14 +783,14 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		} else {
 			change.Outcome = "applied_in_place"
 		}
-		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: old.SkillPin, Workstream: ws, DispatcherSpec: active, Pending: pending, Change: change})
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: old.SkillPin, Workstream: ws, BoundByReference: byRef, DispatcherSpec: active, Pending: pending, Change: change})
 	} else if old.SkillPin == pin && sameDispatcherExecution(old.DispatcherSpec, spec) {
 		change.Outcome = "applied_in_place"
 		change.AffectedRuns = openRuns
 		if old.Pending != nil {
 			change.AffectedRuns = slices.Clone(old.Pending.AffectedRuns)
 		}
-		d.emit(EvDispatcherTuned, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
+		d.emit(EvDispatcherTuned, dispatcherSet{SkillPin: pin, Workstream: ws, BoundByReference: byRef, DispatcherSpec: spec, Change: change})
 	} else if old.Remote && len(openRuns) != 0 {
 		change.AffectedRuns = openRuns
 		change.Outcome = "pending"
@@ -804,10 +808,10 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		if old.Pending != nil {
 			cancellations = slices.Clone(old.Pending.Cancellations)
 		}
-		d.emit(EvDispatcherUpdatePending, dispatcherUpdatePending{Change: change, Workstream: ws, Name: spec.Name, PendingDispatcherUpdate: PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(change.AffectedRuns), Cancellations: cancellations}})
+		d.emit(EvDispatcherUpdatePending, dispatcherUpdatePending{Change: change, Workstream: ws, Name: spec.Name, BoundByReference: byRef, PendingDispatcherUpdate: PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(change.AffectedRuns), Cancellations: cancellations}})
 	} else {
 		change.AffectedRuns = openRuns
-		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, BoundByReference: byRef, DispatcherSpec: spec, Change: change})
 		d.releaseDispatcherRuns(ws, spec.Name, old.Revision, "dispatcher definition changed")
 	}
 	return nil
