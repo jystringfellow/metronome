@@ -2225,6 +2225,9 @@ func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID str
 				return fail(CodeConflict, "the release wait for %s changed", itemID)
 			}
 		}
+		if pending := d.s.pendingSliceReleases(it); len(pending) > 0 && (it.Status == ItemExecuting || it.Status == ItemReleasing) {
+			return fail(CodeConflict, "item %s waits on the release of slice %s", it.ID, pending[0].ID)
+		}
 		if (it.Status == ItemExecuting || it.Status == ItemDone) && !it.needsRelease() {
 			return fail(CodeConflict, "item %s is at tier %d, so it has no release: it is done when its last slice merges (it is %s)", it.ID, it.ConfirmedTier, it.Status)
 		}
@@ -2235,9 +2238,6 @@ func (e *Engine) ReleaseDoneIf(ctx context.Context, actor, requestID, itemID str
 			if sl.Status != SliceMerged && sl.Status != SliceDropped {
 				return fail(CodeConflict, "slice %s of item %s has not merged", sl.ID, it.ID)
 			}
-		}
-		if pending := d.s.pendingSliceReleases(it); len(pending) > 0 {
-			return fail(CodeConflict, "item %s waits on the release of slice %s", it.ID, pending[0].ID)
 		}
 		if it.ReleaseRunID != "" {
 			d.emit(EvRunClosed, runClosed{RunID: it.ReleaseRunID, Reason: CloseSuperseded})

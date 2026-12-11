@@ -116,14 +116,15 @@ func (s *State) pendingSliceReleases(it *Item) []*Slice {
 	return pending
 }
 
-// keepsReleaseSlot reports whether a slot taken under the slice gate must survive an approval withdrawal.
-func (s *State) keepsReleaseSlot(it *Item) bool {
+// keepsReleaseSlot reports whether a slot taken under the slice gate must survive withdrawing the approval of slice withdrawn.
+func (s *State) keepsReleaseSlot(it *Item, withdrawn string) bool {
 	if !it.SliceReleaseSlot {
 		return false
 	}
 	required := s.releaseRequired(it)
+	gate := s.sliceGate(it.Workstream)
 	for _, sl := range s.itemSlices(it.ID) {
-		if sl.ReleasePending || (required && sl.Status == SliceMerged) {
+		if sl.ReleasePending || (required && sl.Status == SliceMerged) || (gate && sl.Release && sl.Status == SliceApproved && sl.ID != withdrawn) {
 			return true
 		}
 	}
@@ -325,11 +326,11 @@ func (e *Engine) ClaimRelease(ctx context.Context, actor, requestID string, req 
 			if req.Workstream != "" && it.Workstream != req.Workstream {
 				return fail(CodeConflict, "item %s is in workstream %s", it.ID, it.Workstream)
 			}
+			if pending := d.s.pendingSliceReleases(it); len(pending) > 0 && (it.Status == ItemExecuting || it.Status == ItemReleasing) {
+				return fail(CodeConflict, "item %s waits on the release of slice %s", it.ID, pending[0].ID)
+			}
 			if it.Status != ItemReleasing || !it.HoldsRelease {
 				return fail(CodeConflict, "item %s is %s and does not hold a release slot", it.ID, it.Status)
-			}
-			if pending := d.s.pendingSliceReleases(it); len(pending) > 0 {
-				return fail(CodeConflict, "item %s waits on the release of slice %s", it.ID, pending[0].ID)
 			}
 			for _, sl := range d.s.itemSlices(it.ID) {
 				if sl.Status != SliceMerged && sl.Status != SliceDropped {

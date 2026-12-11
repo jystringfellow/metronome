@@ -217,7 +217,7 @@ func (s *State) applyReleaseFixForward(e Event) error {
 		s.restoreCriteriaGeneration(it, sl, e)
 		s.Slices[sl.ID] = sl
 	}
-	it.Status, it.HoldsRelease = ItemExecuting, false
+	it.Status, it.HoldsRelease, it.SliceReleaseSlot = ItemExecuting, false, false
 	it.ReleaseSignoff, it.ReleaseFailure, it.ReleaseVerified = "", "", false
 	it.FixForwards++
 	return nil

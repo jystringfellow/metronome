@@ -1657,7 +1657,7 @@ func (s *State) apply(e Event) error {
 		sl.holdSavedReview = false
 		sl.Version++
 		it := s.Items[sl.ItemID]
-		keeps := s.keepsReleaseSlot(it)
+		keeps := s.keepsReleaseSlot(it, sl.ID)
 		if it.Status == ItemReleasing || it.Status == ItemAwaitingRelease {
 			it.Status, it.HoldsRelease = ItemExecuting, keeps
 		} else if it.SliceReleaseSlot && !keeps {

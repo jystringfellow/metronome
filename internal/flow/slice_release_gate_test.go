@@ -448,6 +448,7 @@ func TestSliceGateMarkedFinalSliceDefersCompletion(t *testing.T) {
 		if it := h.item("I1"); it.Status != flow.ItemExecuting || !it.HoldsRelease || !h.slice("I1.1").ReleasePending || h.releaseUsage() != 1 {
 			t.Fatal(it, h.usage())
 		}
+		h.wantItemReleaseRefused("I1", "I1.1")
 		identicalReplay(h, "I1.1")
 	})
 	t.Run("item release", func(t *testing.T) {
@@ -590,4 +591,35 @@ func TestSliceGateOffUnchangedRecordsNoGateEvents(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSliceGateSiblingWithdrawalKeepsApprovedMarkedSliceSlot(t *testing.T) {
+	setup := func(t *testing.T) *harness {
+		h := gatedHarness(t, 0, []flow.SliceSpec{
+			{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}, Release: true},
+			{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}},
+		})
+		h.approveNext("I1.1", 11)
+		h.approveNext("I1.2", 12)
+		if !h.item("I1").HoldsRelease || h.releaseUsage() != 1 {
+			t.Fatal(h.item("I1"), h.usage())
+		}
+		return h
+	}
+	t.Run("unmarked sibling", func(t *testing.T) {
+		h := setup(t)
+		h.ok(h.eng.PROpened(ctx(), "github", "", "I1.2", "acme/app", 12, "head-I1.2-new"))
+		if it := h.item("I1"); !it.HoldsRelease || h.releaseUsage() != 1 || h.slice("I1.1").Status != flow.SliceApproved {
+			t.Fatal("withdrawing an unmarked sibling freed the marked slice's slot", it, h.usage())
+		}
+		identicalReplay(h, "I1.1")
+	})
+	t.Run("the marked slice", func(t *testing.T) {
+		h := setup(t)
+		h.ok(h.eng.PROpened(ctx(), "github", "", "I1.1", "acme/app", 11, "head-I1.1-new"))
+		if it := h.item("I1"); it.HoldsRelease || h.releaseUsage() != 0 {
+			t.Fatal("withdrawing the marked slice kept its slot", it, h.usage())
+		}
+		identicalReplay(h, "I1.1")
+	})
 }

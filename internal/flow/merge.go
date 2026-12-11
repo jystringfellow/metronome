@@ -545,7 +545,7 @@ func (d *decider) closeItemMergeAsks(it *Item, answer string) {
 
 func (d *decider) withdrawApproval(sl *Slice, headSHA string, prior ...string) {
 	it := d.s.Items[sl.ItemID]
-	releasing := (it.Status == ItemReleasing || it.SliceReleaseSlot) && !d.s.keepsReleaseSlot(it)
+	releasing := (it.Status == ItemReleasing || it.SliceReleaseSlot) && !d.s.keepsReleaseSlot(it, sl.ID)
 	d.closeItemMergeAsks(d.s.Items[sl.ItemID], "approval withdrawn")
 	sha := sl.PR.ApprovedSHA
 	if sha == "" {
