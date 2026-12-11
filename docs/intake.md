@@ -1190,7 +1190,7 @@ round to protect the item.
 The publisher batch-reads work items with relations, then applies a JSON Patch for each transition that needs writes:
 
 ```sh
-az devops invoke --org ORG --area wit --resource workitems --route-parameters project=P id=N --http-method PATCH --in-file TMP --media-type application/json-patch+json --api-version 7.1 --detect false --output json --debug
+az devops invoke --org ORG --area wit --resource workitems --route-parameters project=P id=N type=/../N --http-method PATCH --in-file TMP --media-type application/json-patch+json --api-version 7.1 --detect false --output json --debug
 ```
 
 Each patch begins with a `test /rev` operation to reject intervening edits. When a PATCH response omits

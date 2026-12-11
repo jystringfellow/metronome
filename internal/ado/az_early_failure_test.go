@@ -37,10 +37,48 @@ func TestPatchReportsAZErrorWithoutClaimingWhenUnclassified(t *testing.T) {
 	}
 }
 
-func TestPatchSaysBeforeSendingOnlyForPreHTTPFailures(t *testing.T) {
-	for kind, stderr := range map[string]string{
-		azLoginRequired: "DEBUG: cli.knack.cli: Command arguments\nERROR: TF400813: The user is not authorized\n",
-		azNetwork:       "DEBUG: cli.knack.cli: Command arguments\nERROR: HTTPSConnectionPool: Max retries exceeded with url: /_apis (Caused by NameResolutionError)\n",
+func TestPatchSaysBeforeSendingOnlyForPreRequestFailures(t *testing.T) {
+	stderr := "DEBUG: cli.knack.cli: Command arguments\nERROR: TF400813: The user is not authorized\n"
+	az := AZ{Run: func(context.Context, ...string) ([]byte, error) {
+		status, kind := classifyAZFailure([]byte(stderr))
+		return nil, newAZFailureDetail(1, status, kind, []byte(stderr))
+	}}
+	_, err := az.patch(t.Context(), PublishOptions{Org: "https://dev.azure.com/example", Project: "acme"}, WorkItem{ID: 101, Rev: 3}, []patchOp{{"add", "/fields/System.State", "Done"}}, "")
+	var exit *azExitError
+	if !errors.As(err, &exit) || exit.Kind != azLoginRequired || !strings.Contains(err.Error(), "before sending the update to Azure DevOps") || strings.Contains(err.Error(), "may have changed") {
+		t.Fatal(err)
+	}
+	az = AZ{Run: func(context.Context, ...string) ([]byte, error) { return nil, newAZFailure(-1, 0, azUnavailable) }}
+	_, err = az.patch(t.Context(), PublishOptions{Org: "https://dev.azure.com/example", Project: "acme"}, WorkItem{ID: 101, Rev: 3}, []patchOp{{"add", "/fields/System.State", "Done"}}, "")
+	if err == nil || !strings.Contains(err.Error(), "before sending the update to Azure DevOps") {
+		t.Fatal(err)
+	}
+}
+
+func TestPatchDoesNotClaimBeforeSendingForNetworkFailures(t *testing.T) {
+	// A reset connection can follow a PATCH Azure DevOps already applied.
+	for _, line := range []string{
+		"ERROR: HTTPSConnectionPool: Max retries exceeded with url: /_apis (Caused by NameResolutionError)",
+		"ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))",
+	} {
+		stderr := "DEBUG: cli.knack.cli: Command arguments\n" + line + "\n"
+		az := AZ{Run: func(context.Context, ...string) ([]byte, error) {
+			status, kind := classifyAZFailure([]byte(stderr))
+			return nil, newAZFailureDetail(1, status, kind, []byte(stderr))
+		}}
+		_, err := az.patch(t.Context(), PublishOptions{Org: "https://dev.azure.com/example", Project: "acme"}, WorkItem{ID: 101, Rev: 3}, []patchOp{{"add", "/fields/System.State", "Done"}}, "")
+		var exit *azExitError
+		if !errors.As(err, &exit) || exit.Kind != azNetwork || !strings.Contains(err.Error(), "az failed without reporting an HTTP status") ||
+			strings.Contains(err.Error(), "before sending") || strings.Contains(err.Error(), "may have changed") || strings.Contains(err.Error(), "may not be valid") {
+			t.Fatal(line, err)
+		}
+	}
+}
+
+func TestPatchUsesNeutralWordingWhenStatuslessFailureHasNoDetail(t *testing.T) {
+	for name, stderr := range map[string]string{
+		"killed mid-run": "DEBUG: cli.knack.cli: Command arguments\n",
+		"bare ERROR":     "DEBUG: cli.knack.cli: Command arguments\nERROR:\n",
 	} {
 		az := AZ{Run: func(context.Context, ...string) ([]byte, error) {
 			status, kind := classifyAZFailure([]byte(stderr))
@@ -48,14 +86,11 @@ func TestPatchSaysBeforeSendingOnlyForPreHTTPFailures(t *testing.T) {
 		}}
 		_, err := az.patch(t.Context(), PublishOptions{Org: "https://dev.azure.com/example", Project: "acme"}, WorkItem{ID: 101, Rev: 3}, []patchOp{{"add", "/fields/System.State", "Done"}}, "")
 		var exit *azExitError
-		if !errors.As(err, &exit) || exit.Kind != kind || !strings.Contains(err.Error(), "before sending the update to Azure DevOps") || strings.Contains(err.Error(), "may have changed") {
-			t.Fatal(kind, err)
+		if !errors.As(err, &exit) || exit.StatusCode != 0 || exit.Kind != "" || exit.Detail != "" ||
+			!strings.Contains(err.Error(), "az failed without reporting an HTTP status") || strings.Contains(err.Error(), "may have changed") ||
+			strings.Contains(err.Error(), "may not be valid") || conflictStatus(err) {
+			t.Fatalf("%s: %#v %v", name, exit, err)
 		}
-	}
-	az := AZ{Run: func(context.Context, ...string) ([]byte, error) { return nil, newAZFailure(-1, 0, azUnavailable) }}
-	_, err := az.patch(t.Context(), PublishOptions{Org: "https://dev.azure.com/example", Project: "acme"}, WorkItem{ID: 101, Rev: 3}, []patchOp{{"add", "/fields/System.State", "Done"}}, "")
-	if err == nil || !strings.Contains(err.Error(), "before sending the update to Azure DevOps") {
-		t.Fatal(err)
 	}
 }
 
