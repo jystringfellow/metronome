@@ -787,6 +787,10 @@ func (a *app) serve(parent context.Context) (result error) {
 		st, description = writer, writer.Description()
 		reportMigrations(a.out, writer.AppliedMigrations())
 	}
+	durableSessions, err := attachBoardSessions(ctx, svc, st, cfg.Auth, prepared.boardSessionKey)
+	if err != nil {
+		return err
+	}
 	var fenced <-chan struct{}
 	if writer != nil {
 		fenced = writer.Fenced()
@@ -990,6 +994,11 @@ func (a *app) serve(parent context.Context) (result error) {
 					fmt.Fprintf(a.errOut, "tick: %v\n", err)
 				} else if result.HousekeepingError != nil {
 					fmt.Fprintf(a.errOut, "skill blob GC: %s\n", a.redact(result.HousekeepingError.Error()))
+				}
+				if durableSessions != nil {
+					if err := durableSessions.DeleteExpiredBoardSessions(ctx, a.now()); err != nil && ctx.Err() == nil {
+						fmt.Fprintf(a.errOut, "board sessions: %s\n", a.redact(err.Error()))
+					}
 				}
 			}
 		}

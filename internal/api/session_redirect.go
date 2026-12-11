@@ -30,17 +30,18 @@ const (
 	callbackClientLimit  = 4096
 	callbackExchangeTime = 10 * time.Second
 
-	callbackStarting    = "Metronome is starting. Try signing in again in a moment."
-	callbackMethod      = "Sign-in callbacks must use GET."
-	callbackHeader      = "Sign-in callbacks cannot include Authorization."
-	callbackRateLimited = "Too many sign-in attempts. Wait a minute and try again."
-	callbackNotDone     = "Sign-in was not completed."
-	callbackInvalid     = "The sign-in response was not valid."
-	callbackRefused     = "This sign-in could not be accepted."
-	callbackIneligible  = "This sign-in is not an operator or workstream owner."
-	callbackExpired     = "This sign-in has already expired. Try again."
-	callbackUnavailable = "The identity provider is unavailable. Try again later."
-	callbackIssuerError = "The identity provider could not complete sign-in."
+	callbackStarting     = "Metronome is starting. Try signing in again in a moment."
+	callbackMethod       = "Sign-in callbacks must use GET."
+	callbackHeader       = "Sign-in callbacks cannot include Authorization."
+	callbackRateLimited  = "Too many sign-in attempts. Wait a minute and try again."
+	callbackNotDone      = "Sign-in was not completed."
+	callbackInvalid      = "The sign-in response was not valid."
+	callbackRefused      = "This sign-in could not be accepted."
+	callbackIneligible   = "This sign-in is not an operator or workstream owner."
+	callbackExpired      = "This sign-in has already expired. Try again."
+	callbackUnavailable  = "The identity provider is unavailable. Try again later."
+	callbackIssuerError  = "The identity provider could not complete sign-in."
+	callbackSessionsDown = "Board sessions are unavailable. Try signing in again in a moment."
 )
 
 // redirectFlow is the state of one authorization code sign-in between start and callback.
@@ -423,7 +424,8 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request, eng *flow.Eng
 		}
 		session = boardSession{Identity: identity, Expires: expires.UTC()}
 	}
-	if !s.boardNow().Before(session.Expires) {
+	tokenExpires := session.Expires
+	if !s.boardNow().Before(tokenExpires) {
 		refuse(http.StatusForbidden, callbackExpired)
 		return
 	}
@@ -431,9 +433,17 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request, eng *flow.Eng
 		refuse(http.StatusForbidden, callbackIneligible)
 		return
 	}
-	id, installed := s.installBoardSession(r, redirect.replace, session, eng)
-	if !installed {
+	id, _, err := s.installSession(r, redirect.replace, session.Identity, tokenExpires, "redirect", eng)
+	if errors.Is(err, errSessionCapacity) {
 		refuse(http.StatusTooManyRequests, "Board session capacity is reserved for workstream role holders. Try again later.")
+		return
+	}
+	if errors.Is(err, errSessionExpired) {
+		refuse(http.StatusForbidden, callbackExpired)
+		return
+	}
+	if err != nil {
+		writeCallbackPage(w, http.StatusServiceUnavailable, callbackSessionsDown, returnTo)
 		return
 	}
 	s.boardCookie(w, false, id)

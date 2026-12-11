@@ -315,6 +315,8 @@ export function useBoard() {
       const epoch = generation;
       try {
         const response = await get('/v1/whoami');
+        const sessionsTemporarilyUnreadable = response.status === 503;
+        if (sessionsTemporarilyUnreadable) return;
         const who = response.ok ? await response.json() : undefined;
         if (epoch === generation) {
           if (who?.session !== true) requireSignIn('revoked', response.status === 401);
@@ -347,6 +349,7 @@ export function useBoard() {
           try {
             const response = await get('/v1/whoami');
             if (stale()) return;
+            if (response.status === 503) first = true;
             whoamiUnauthorized = response.status === 401;
             if (response.ok) {
               const who = await response.json();

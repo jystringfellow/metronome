@@ -9,7 +9,8 @@ instances use `metronome serve --db-env METRONOME_DB --config instance.json` wit
 
 Database environment names cannot use reserved process/runtime variables. In particular,
 `METRONOME_PUBLISH_ROUND`, `METRONOME_PUBLISHER_ADOPTED_AWAY`, `METRONOME_PUBLISHER_CONFIG` and
-`METRONOME_BOARD_URL` are reserved, as are `METRONOME_GITHUB_TOKEN` and names starting with
+`METRONOME_BOARD_URL`, `METRONOME_BOARD_SESSION_KEY` and `METRONOME_BOARD_SESSION_KEY_FILE` are reserved,
+as are `METRONOME_GITHUB_TOKEN` and names starting with
 `METRONOME_GITHUB_TOKEN_`, including case variants. Custom names such as `METRONOME_DB` remain valid.
 
 For PostgreSQL handoff use `--standby`, optionally `--standby-hold 25s` and `--drain-delay 3s`.
@@ -339,8 +340,8 @@ collisions), owner seeding, stored-loop clashes or target drift, or live provide
 ## Serve credentials
 
 Give `serve` a repeatable `--secret-file NAME` and set `NAME_FILE` to the mounted file's path, leaving
-`NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, and
-non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
+`NAME` unset. This works for the GitHub CLI tokens, `METRONOME_DB`, the GitHub App private key, the
+board session key `METRONOME_BOARD_SESSION_KEY`, and non-reserved uppercase identifier names such as `EXAMPLE_BEARER`. Names ending in `_FILE` and reserved
 process settings such as `PATH` are not valid declarations. Files are read once, without trimming;
 unreadable, empty, over-1-MiB or NUL-containing files fail startup. Setting `NAME` directly, even to an
 empty value, is also an error. Restart after rotation. If a directly supplied credential requires a
@@ -350,11 +351,12 @@ direct values keeps the per-file limit instead.
 For PostgreSQL use `--db-env METRONOME_DB --secret-file METRONOME_DB` with `METRONOME_DB_FILE` set.
 For stored HTTP and Notion connectors keep the base `token_envs` or `token_env` names in configuration,
 not the path variables. A generated path may not also be a connector credential name. The file-delivered
-DB and App key are not sent to children; a declared connector token goes only to matching connector children.
+DB, App key and board session key are not sent to children, and neither `METRONOME_BOARD_SESSION_KEY`
+nor `METRONOME_BOARD_SESSION_KEY_FILE` is passed to any child; a declared connector token goes only to matching connector children.
 
 Add `--secret-files-only` to refuse nonempty direct environment values under known credential names,
 the selected `--db-env` name, configured connector names or names that look secret. It accepts the
-declared path variables and the native GitHub App key path, not arbitrary secret-looking `_FILE` names.
+declared path variables and the native GitHub App and board session key paths, not arbitrary secret-looking `_FILE` names.
 Slack's required `METRONOME_SLACK_BOT_TOKEN` and optional `METRONOME_SLACK_APP_TOKEN` are supplied directly
 in the environment, not through `--secret-file`. Do not use `config.slack` with `--secret-files-only`.
 The guard checks the original environment before any handoff. It does not find every credential under a
@@ -518,12 +520,19 @@ for chart checks and image upgrades.
   `board_client_id` and makes the board try one silent `prompt=none` sign-in when a tab opens it signed
   out; each tab stops trying after one attempt, a sign-out, an expiry or a revocation. Board Sign out
   leaves the issuer session alive, so a new tab can sign in again silently: do not enable it on shared
-  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows and sessions live on one replica,
-  so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
+  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows live on one replica, and so do
+  sessions unless `board_durable_sessions` is on, so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
   (keeping `client_id`), or also remove `board_origin` if there is no `client_id`. See
   [redirect sign-in](authentication.md#redirect-sign-in). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
-  Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
-  in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
+  Proxy identity headers are not credentials. Without `board_durable_sessions`, board sessions live on one
+  replica and users must sign in again after a restart. `board_durable_sessions` (instance-file only,
+  default `false`) requires `board_origin` and keeps board sessions, encrypted, in the event store's
+  database so they survive restarts and PostgreSQL standby takeovers; it requires a 32-byte base64 key in
+  `METRONOME_BOARD_SESSION_KEY`, `METRONOME_BOARD_SESSION_KEY_FILE` or
+  `--secret-file METRONOME_BOARD_SESSION_KEY`. `board_session_max_lifetime` (instance-file only, default
+  `24h`) bounds each durable session from sign-in, accepts whole-second durations from `1m` through
+  `720h`, and requires `board_durable_sessions: true`. See
+  [durable sessions](authentication.md#durable-sessions). `require_email_verified` (default `false`, instance-file only) rejects tokens
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).
 - `board_url`: optional external URL to the board, including its path. Use HTTPS (HTTP only on loopback),
   with no query, fragment or user info. This is distinct from `auth.board_origin`, which enables sessions.

@@ -34,6 +34,14 @@ func TestDispatchTokenReservedDBEnv(t *testing.T) {
 	}
 }
 
+func TestBoardSessionKeyReservedDBEnv(t *testing.T) {
+	for _, name := range []string{"METRONOME_BOARD_SESSION_KEY", "METRONOME_BOARD_SESSION_KEY_FILE"} {
+		if ValidDBEnv(name) || ValidDBEnv(strings.ToLower(name)) {
+			t.Fatalf("board session key environment is not reserved: %s", name)
+		}
+	}
+}
+
 func TestForksConfig(t *testing.T) {
 	for _, example := range []struct {
 		body  string
@@ -259,6 +267,50 @@ func TestBoardSignInTimeoutConfig(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBoardDurableSessionsConfig(t *testing.T) {
+	for _, test := range []struct {
+		fields  string
+		origin  bool
+		durable bool
+		want    time.Duration
+		invalid string
+	}{
+		{"", true, false, 0, ""},
+		{`,"board_durable_sessions":false`, true, false, 0, ""},
+		{`,"board_durable_sessions":true`, true, true, 24 * time.Hour, ""},
+		{`,"board_durable_sessions":true,"board_session_max_lifetime":"1m"`, true, true, time.Minute, ""},
+		{`,"board_durable_sessions":true,"board_session_max_lifetime":"720h"`, true, true, 720 * time.Hour, ""},
+		{`,"board_durable_sessions":true,"board_session_max_lifetime":"8h30m"`, true, true, 8*time.Hour + 30*time.Minute, ""},
+		{`,"board_durable_sessions":true`, false, true, 0, "board_durable_sessions requires board_origin"},
+		{`,"board_session_max_lifetime":"1h"`, true, false, 0, "board_session_max_lifetime requires board_durable_sessions: true"},
+		{`,"board_durable_sessions":false,"board_session_max_lifetime":"1h"`, true, false, 0, "board_session_max_lifetime requires board_durable_sessions: true"},
+	} {
+		t.Run(test.fields, func(t *testing.T) {
+			cfg, err := loadBoardAuth(t, test.origin, test.fields)
+			if test.invalid != "" {
+				if err == nil || !strings.Contains(err.Error(), test.invalid) {
+					t.Fatalf("expected %q, got %v", test.invalid, err)
+				}
+				return
+			}
+			if err != nil || cfg.Auth.BoardDurableSessions != test.durable || cfg.Auth.BoardSessionLifetime() != test.want {
+				t.Fatalf("expected durable=%t lifetime %v, got %+v, %v", test.durable, test.want, cfg.Auth, err)
+			}
+		})
+	}
+	for _, value := range []string{`"59s"`, `"721h"`, `"1h0.5s"`, `"-1h"`, `"invalid"`, `""`, `null`, `3600`} {
+		t.Run(value, func(t *testing.T) {
+			_, err := loadBoardAuth(t, true, `,"board_durable_sessions":true,"board_session_max_lifetime":`+value)
+			if err == nil || !strings.Contains(err.Error(), "board_session_max_lifetime must be a whole-second duration from 1m to 720h") {
+				t.Fatalf("expected lifetime validation, got %v", err)
+			}
+		})
+	}
+	if _, err := loadBoardAuth(t, true, `,"board_scopes":["openid"]`); err == nil {
+		t.Fatal("accepted an auth.board_scopes field")
 	}
 }
 

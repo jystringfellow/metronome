@@ -376,8 +376,12 @@ restore a compatible pre-upgrade backup with all writers stopped for that rollba
 
 This version upgrades PostgreSQL schemas from empty v0, v1 or v2 to v3 under the writer lock,
 preserving events and adding `board_sessions`, `skill_blobs` and `skill_verified_pins`. A v1
-upgrade also adds optional authenticated attribution to events. This slice supplies session storage; board sessions still use process
-memory until the later opt-in durable-session integration.
+upgrade also adds optional authenticated attribution to events. Board sessions stay in process memory
+unless the instance file sets `auth.board_durable_sessions: true`. With it on, each session is a row in
+`board_sessions` sealed with AES-256-GCM under the board session key, and it survives a restart and a
+standby takeover until its sign-in token expires or `auth.board_session_max_lifetime` passes. With it
+off, `serve` deletes any stored rows at startup. See
+[durable sessions](authentication.md#durable-sessions) for the key, rotation and rollback.
 
 Back up before upgrading. **Stop all v2 writers**, then start a v3 writer **without `--standby`**
 to migrate. Start v3 standbys only after migration: a v3 standby never migrates v2 (or v1).
@@ -566,8 +570,8 @@ stopped. Same-binary rehearsals do not replace staged version rollback and relea
 Use your database provider's backups and point-in-time restore, or PostgreSQL's `pg_dump` and `pg_restore`.
 Stop the instance and its writers before restoring and verify `/readyz` afterwards. The `metronome backup`
 command is for SQLite only. Whole-database backups include skills and stored board sessions;
-restoring a backup revives sessions until expiry or encryption-key rotation once durable sessions
-are enabled. Treat backups as session credentials as well as event and skill data.
+while durable sessions are on, restoring a backup revives the sessions it holds until they expire or the
+board session key is rotated. Treat backups as session credentials as well as event and skill data.
 
 ## Moving from SQLite
 
@@ -582,8 +586,8 @@ metronome serve --db-env METRONOME_DB
 Migration preserves the event sequence, timestamps and payloads and verifies the copied events and replayed
 state. It also copies and verifies both optional skill tables, including when retrying a matching
 prefix or full event log. It excludes `board_sessions`; existing destination sessions survive and
-source sessions remain unchanged. Users must sign in again on the destination when durable sessions
-are integrated. Keep the original SQLite file as a backup.
+source sessions remain unchanged. With durable sessions on, users must sign in again on the
+destination. Keep the original SQLite file as a backup.
 Check `/readyz` and ensure `last_seq` equals the sequence reported by the migration before resuming the loops.
 
 ## Probes

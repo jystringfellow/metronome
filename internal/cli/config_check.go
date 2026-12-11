@@ -145,7 +145,7 @@ func (a *app) configDiagnosticRedactor(startup *serveStartup) func(string) strin
 	for _, name := range []string{appKeyEnv, appKeyEnv + "_FILE"} {
 		add(a.auth.getenv(name))
 	}
-	for _, name := range []string{appKeyEnv, appKeyEnv + "_FILE", processenv.SlackBotToken, processenv.SlackAppToken} {
+	for _, name := range []string{appKeyEnv, appKeyEnv + "_FILE", boardSessionKeyEnv, boardSessionKeyEnv + "_FILE", processenv.SlackBotToken, processenv.SlackAppToken} {
 		add(a.serveGetenv(name))
 	}
 	for _, value := range startup.diagnosticSecrets {
