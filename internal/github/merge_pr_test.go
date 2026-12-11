@@ -37,6 +37,7 @@ func TestMergePRLiveGate(t *testing.T) {
 		{name: "head changed", fixture: "pr_view", from: mergeFixtureHead, to: strings.Repeat("1", 40), refusal: "differs"},
 		{name: "failed checks", fixture: "graphql_required_checks", from: `"SUCCESS"`, to: `"FAILURE"`, refusal: "checks failed"},
 		{name: "pending checks", fixture: "graphql_required_checks", from: `"status": "COMPLETED", "conclusion": "SUCCESS"`, to: `"status": "IN_PROGRESS", "conclusion": null`, refusal: "not green"},
+		{name: "pending approval gate", fixture: "graphql_required_checks", from: `{"__typename": "CheckRun", "name": "Build"`, to: `{"__typename": "StatusContext", "context": "Approval count", "state": "PENDING", "createdAt": "2026-12-01T17:06:52Z", "isRequired": true}, {"__typename": "CheckRun", "name": "Build"`, refusal: "not green"},
 		{name: "no review at head", fixture: "review_activity", from: `{"oid": "` + mergeFixtureHead, to: `{"oid": "` + strings.Repeat("1", 40), refusal: "no approving review"},
 		{name: "unknown mergeability", fixture: "pr_view", from: `"MERGEABLE"`, to: `"UNKNOWN"`, refusal: "MERGEABLE and CLEAN"},
 		{name: "unstable", fixture: "pr_view", from: `"CLEAN"`, to: `"UNSTABLE"`, refusal: "MERGEABLE and CLEAN"},

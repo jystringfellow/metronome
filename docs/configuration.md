@@ -645,6 +645,19 @@ for chart checks and image upgrades.
   ends with "Not held for auto-merge: REASON." describing the state when the ask was raised. Changing aliases closes
   open review asks. Set it with `workstream set NAME --ai-reviewer-aliases "acme-reviewer=reviewer-bot,other;b=c"`
   (empty clears) or `--inherit review.ai_reviewer_aliases`.
+  `approval_checks` (empty by default) names status contexts and check runs that are approval gates rather than
+  CI. For example, a repository whose ruleset requires the commit statuses `Approval count` and `Required review`,
+  which stay pending until a person approves the PR, sets `"approval_checks": ["Approval count", "Required review"]`.
+  Names match a status context or check-run name exactly, including case. The poller leaves listed checks out when
+  it decides whether the head's checks are green, so the slice records green checks and moves to review once the
+  other checks pass. A failing check that is not listed still makes the head red. Merge decisions still count the
+  listed checks: the merge ask, auto-merge and `merge_pr` wait while one is not green, and the merge ask names them
+  in its reason. Each name must be non-empty, at most 255 bytes, without surrounding whitespace or control
+  characters, and listed once, with at most 20 names. Set it with
+  `workstream set NAME --approval-checks "Approval count,Required review"` (names cannot contain commas there;
+  `""` clears) or restore inheritance with `workstream set NAME --inherit review.approval_checks`. `workstream list`
+  shows it as `approval-checks:Approval count/Required review`, and the web board shows it on the workstream's
+  overview card and header. See [approval-gate checks](review.md#approval-gate-checks).
   `approval_covers_bot_summaries` (default `false`) stops an approving summary from starting rework. When it is
   `true` and no latest review at the current head requests changes, the newest approval at that head by a
   `required_ai_reviewers` login or by an approver Metronome records sets a cover time. A trusted bot's or required

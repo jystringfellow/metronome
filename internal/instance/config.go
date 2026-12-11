@@ -206,6 +206,7 @@ type reviewWire struct {
 	TrustedBots         *[]string         `json:"trusted_bots"`
 	RequiredAIReviewers *[]string         `json:"required_ai_reviewers"`
 	FallbackApprovers   *[]string         `json:"fallback_approvers"`
+	ApprovalChecks      *[]string         `json:"approval_checks"`
 	ReplyFooter         *flow.ReplyFooter `json:"reply_footer"`
 	PRFooter            *flow.ReplyFooter `json:"pr_footer"`
 
@@ -225,7 +226,7 @@ func (config *ReviewConfig) UnmarshalJSON(data []byte) error {
 		PromoteDrafts:    wire.PromoteDrafts,
 		ChangesRequested: wire.ChangesRequested, ApprovalCoversBotSummaries: wire.ApprovalCovers, Command: wire.Command, TrustedBots: wire.TrustedBots,
 		RequiredAIReviewers: wire.RequiredAIReviewers, AIReviewerAliases: wire.AIReviewerAliases, FallbackApprovers: wire.FallbackApprovers,
-		ReplyFooter: wire.ReplyFooter, PRFooter: wire.PRFooter,
+		ReplyFooter: wire.ReplyFooter, PRFooter: wire.PRFooter, ApprovalChecks: wire.ApprovalChecks,
 	}
 	if wire.Quiet != nil {
 		duration, err := time.ParseDuration(*wire.Quiet)

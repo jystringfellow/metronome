@@ -2062,3 +2062,38 @@ func TestTriageInTextAndServedBrief(t *testing.T) {
 		t.Fatal(history)
 	}
 }
+
+func TestWorkstreamApprovalChecksFlag(t *testing.T) {
+	e := newEnv(t)
+	check := func(want []string) {
+		t.Helper()
+		out := e.ok("pat", "workstream", "list", "--json")
+		var views []flow.WorkstreamView
+		if err := json.Unmarshal([]byte(out), &views); err != nil || len(views) != 1 || !reflect.DeepEqual(views[0].Review.ApprovalChecks, want) {
+			t.Fatal(out, err)
+		}
+	}
+	e.ok("operator", "workstream", "set", "default", "--approval-checks", "Approval count,Required review")
+	check([]string{"Approval count", "Required review"})
+	if out := e.ok("pat", "workstream", "list"); !strings.Contains(out, "approval-checks:Approval count/Required review") {
+		t.Fatal(out)
+	}
+	for _, args := range [][]string{{"--approval-checks", "Approval count,Approval count"}, {"--approval-checks", "Approval count,"}, {"--approval-checks", strings.Repeat("x", 256)}, {"--approval-checks", "Approval count", "--run-as", "example"}} {
+		if out, code := e.run("operator", append([]string{"workstream", "set", "default"}, args...)...); code == 0 {
+			t.Fatal(args, out)
+		}
+	}
+	check([]string{"Approval count", "Required review"})
+	e.ok("operator", "workstream", "set", "default", "--approval-checks", "")
+	check(nil)
+	e.ok("operator", "workstream", "set", "default", "--approval-checks", "Approval count")
+	check([]string{"Approval count"})
+	e.ok("operator", "workstream", "set", "default", "--inherit", "review.approval_checks")
+	check(nil)
+	if out := e.ok("pat", "workstream", "list"); strings.Contains(out, "approval-checks:") {
+		t.Fatal(out)
+	}
+	if out := e.ok("pat", "help"); !strings.Contains(out, "--approval-checks") {
+		t.Fatal(out)
+	}
+}

@@ -132,8 +132,31 @@ func (g GH) readRequiredChecks(ctx context.Context, host string, snap *Snapshot,
 	return parseRequiredChecks(data, snap.HeadSHA)
 }
 
+func (snap *Snapshot) setAsideApprovalChecks(latest map[[4]string]checkObs) []string {
+	if len(snap.ApprovalChecks) == 0 {
+		return nil
+	}
+	anyRequired := false
+	for _, check := range latest {
+		anyRequired = anyRequired || check.required
+	}
+	var waiting []string
+	for key, check := range latest {
+		if !slices.Contains(snap.ApprovalChecks, check.label()) {
+			continue
+		}
+		delete(latest, key)
+		if (check.required || !anyRequired) && check.result() != ChecksSuccess {
+			waiting = append(waiting, check.label())
+		}
+	}
+	slices.Sort(waiting)
+	return slices.Compact(waiting)
+}
+
 func (snap *Snapshot) applyRequiredChecks(obs []checkObs) {
 	latest := latestChecks(obs)
+	waiting := snap.setAsideApprovalChecks(latest)
 	state, failedAt, unrerunnable, _ := foldChecks(latest, nil)
 	baseline := snap.rerunBaseline()
 	if failedAt.After(baseline) {
@@ -165,6 +188,7 @@ func (snap *Snapshot) applyRequiredChecks(obs []checkObs) {
 	snap.HeadChecks, snap.FailedAt, snap.Unrerunnable = state, failedAt, unrerunnable
 	snap.ChecksRead, snap.AnyRequired, snap.RerunScope, snap.RerunBaseline = true, anyRequired, scope, baseline
 	snap.NonRequiredFailing, snap.NonRequiredPending = slices.Compact(failing), slices.Compact(pending)
+	snap.ApprovalWaiting = waiting
 }
 
 type requiredCheckNode struct {

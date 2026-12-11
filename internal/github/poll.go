@@ -476,7 +476,12 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	if deferred && !replacement && sl.PR != nil && snap != nil && !matchesMergePR(sl, snap) {
 		return
 	}
+	review, exists := res.settings[sl.Workstream]
+	if !exists {
+		review = flow.DefaultReviewSettings()
+	}
 	if reader, ok := p.Source.(RequiredCheckReader); ok && snap != nil && snap.State == PROpen {
+		snap.ApprovalChecks = review.ApprovalChecks
 		if err := reader.RequiredChecks(ctx, snap); err != nil {
 			ref := FormatPRRef(snap.Repo, snap.Number)
 			if !slices.Contains(res.RequiredChecksUnavailable, ref) {
@@ -489,10 +494,6 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		}
 	}
 	settings := res.mergeSettings[sl.Workstream].Normalized()
-	review, exists := res.settings[sl.Workstream]
-	if !exists {
-		review = flow.DefaultReviewSettings()
-	}
 	if snap != nil {
 		copy := *snap
 		snap = &copy
