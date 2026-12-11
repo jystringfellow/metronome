@@ -22,7 +22,7 @@ func TestBracketAdvertiseHost(t *testing.T) {
 		}
 	}
 	// The chart passes http://$(POD_IP):7340; an IPv6 pod IP must still be accepted.
-	for _, podIP := range []string{"fd00:10:244::5", "fd12:3456:789a:1::1f", "10.244.1.7"} {
+	for _, podIP := range []string{"fd00:10:244::5", "fd12:3456:789a:1::1f", "fd12:3456:789a:bcde:f012:3456:789a:bcde", "10.244.1.7"} {
 		raw := "http://" + podIP + ":7340"
 		if err := store.ValidateAdvertiseURL(bracketAdvertiseHost(raw)); err != nil {
 			t.Errorf("pod IP %s: %q rejected: %v", podIP, bracketAdvertiseHost(raw), err)

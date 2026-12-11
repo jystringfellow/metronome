@@ -120,8 +120,17 @@ and PostgreSQL. Each pod passes `--advertise-url http://$POD_IP:7340` (the pod I
 so the Service can reach either pod: the standby is Ready (`/readyz` is `200 standby`) and forwards every
 request to the writer, returning the writer's status and body. If the writer pod is evicted or its connection
 drops, the standby takes the writer lock, holds requests for up to `standby.hold` meanwhile, and answers `503`
-with `Retry-After: 1` if the hold expires. On an IPv6 pod `serve` brackets the bare address, so the writer
-publishes `http://[<pod-ip>]:7340`.
+with `Retry-After: 1` if the hold expires. Only bodies with a `Content-Length` of at most 1 MiB, up to 32 at a
+time, are buffered and replayed; larger, unsized or excess bodies are streamed once. A write the writer may have
+received before it went away is replayed only if it carries `Idempotency-Key`; otherwise the client gets `502`
+`bad_gateway` (the write may have been applied). See
+[Permanent standby](operations.md#permanent-standby-and-finding-the-writer).
+
+On an IPv6 pod `serve` brackets the bare address, so the writer publishes `http://[<pod-ip>]:7340`. Pod IPs must
+be private: `serve` refuses an advertise URL whose host is not a loopback, private (10/8, 172.16/12, 192.168/16,
+IPv6 `fc00::/7`) or shared (`100.64.0.0/10`) address, because advertisements are not authenticated and the
+standby forwards credentials to them. On clusters whose pod IPs are public, such as global unicast IPv6 pod
+networks, keep `standby.replicas: 1`; a second replica would exit with a usage error at startup.
 
 Because the standby forwards to the writer's pod IP, any NetworkPolicy that restricts port 7340 must still allow
 ingress on port 7340 from the other Metronome pods, selected by the chart's pod labels
@@ -178,8 +187,10 @@ durable sessions land (#451). To tell which pod is the writer, call `/readyz` on
 
 ## Standby rollouts (PostgreSQL only)
 
-Standby is opt-in: the chart keeps one desired replica, with one surge candidate and exactly one
-writer. It requires PostgreSQL through a direct or session-preserving connection; transaction
+Standby is opt-in: with the default `standby.replicas: 1` the chart keeps one desired replica, with one
+surge candidate and exactly one writer. With `standby.replicas: 2` it keeps two desired replicas (one writer,
+one permanent standby) plus one surge candidate, so a rollout replaces the pods one at a time and the
+verification below expects two replacement pods. It requires PostgreSQL through a direct or session-preserving connection; transaction
 pooling cannot preserve writer and marker locks. SQLite is refused. `authProxy.enabled=true` is
 also refused: the Service targets the proxy container, whose shutdown this protocol does not drain.
 
@@ -214,9 +225,9 @@ seeding after A is removed is an outage, even after `kubectl rollout status` suc
 `maxUnavailable: 0` protects against candidate failures before B reports Kubernetes Ready; it
 does not preserve A after B becomes available.
 
-After the second upgrade, identify B explicitly. Once rollout completes, require exactly one
-non-terminating pod owned by the Deployment's current ReplicaSet (adjust namespace/release names
-as needed):
+After the second upgrade, identify B explicitly. Once rollout completes, require exactly
+`standby.replicas` non-terminating pods owned by the Deployment's current ReplicaSet, and select the
+one that is the writer (adjust namespace/release names, and `REPLICAS`, as needed):
 
 ```sh
 set -eu
@@ -226,15 +237,21 @@ RS=$(kubectl get replicasets -l app.kubernetes.io/instance=metronome -o json | \
     any(.metadata.ownerReferences[]?; .kind == "Deployment" and .name == "metronome") and
     .metadata.annotations["deployment.kubernetes.io/revision"] == $revision
   )] | if length == 1 then .[0].metadata.name else error("expected current ReplicaSet") end')
-B=$(kubectl get pods -l app.kubernetes.io/instance=metronome -o json | \
-  jq -er --arg rs "$RS" '[.items[] | select(.metadata.deletionTimestamp == null and
+REPLICAS=1   # set to standby.replicas
+PODS=$(kubectl get pods -l app.kubernetes.io/instance=metronome -o json | \
+  jq -er --arg rs "$RS" --argjson replicas "$REPLICAS" '[.items[] | select(.metadata.deletionTimestamp == null and
     any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .name == $rs)
-  )] | if length == 1 then .[0].metadata.name else error("expected one replacement pod") end')
+  ) | .metadata.name] | if length == $replicas then .[] else error("expected \($replicas) replacement pods") end')
+echo "$PODS"
+B=$(echo "$PODS" | head -n 1)
 test -n "$B" && kubectl port-forward "pod/$B" 7340:7340
 ```
 
 Keep that port-forward in the foreground. In another terminal, run this bounded check against B,
-requiring the JSON field `status` to equal `ready`, rather than only HTTP 200:
+requiring the JSON field `status` to equal `ready`, rather than only HTTP 200. With two replicas only
+one pod becomes the writer: if B stays `standby`, the check times out; stop the port-forward and
+run the check against the other pod in `PODS`, which must reach `ready`, and confirm B's `/readyz`
+`writer` field names that pod's IP.
 
 ```sh
 set -e

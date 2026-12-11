@@ -438,6 +438,13 @@ func TestStandbyReplaysAfterBrokenConnection(t *testing.T) {
 					t.Fatalf("unkeyed write after broken connection: %d, %d attempts, retry-after %q", code, attempts.Load(), header.Get("Retry-After"))
 				}
 			})
+			t.Run("write keyed only by X-Idempotency-Key is not replayed", func(t *testing.T) {
+				backend, attempts := breakingWriter(t, 2, reset)
+				code, _, _ := postWith(t, standbyFor(t, backend.URL)+"/v1/workstreams", `{"name":"y"}`, "X-Idempotency-Key", "k4")
+				if code != 502 || attempts.Load() != 1 {
+					t.Fatalf("X-Idempotency-Key write after broken connection: %d, %d attempts", code, attempts.Load())
+				}
+			})
 			t.Run("read is replayed", func(t *testing.T) {
 				backend, attempts := breakingWriter(t, 2, reset)
 				code, _, _ := get(t, standbyFor(t, backend.URL), "/v1/workstreams")
@@ -450,9 +457,12 @@ func TestStandbyReplaysAfterBrokenConnection(t *testing.T) {
 }
 
 func TestStandbyCapsHeldBodies(t *testing.T) {
-	var hits atomic.Int32
+	var hits, excessHits atomic.Int32
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), "excess") {
+			excessHits.Add(1)
+		}
 		w.Header().Set("Retry-After", "1")
 		w.Header().Set("X-Metronome-Unavailable", "starting")
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -474,14 +484,14 @@ func TestStandbyCapsHeldBodies(t *testing.T) {
 	for hits.Load() == 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
-	before := hits.Load()
 	start := time.Now()
 	code, _, header := post(t, front.URL+"/v1/workstreams", `{"name":"excess"}`)
 	if code != 503 || header.Get("Retry-After") != "1" || time.Since(start) > 500*time.Millisecond {
 		t.Fatalf("excess held request: %d retry-after %q after %s", code, header.Get("Retry-After"), time.Since(start))
 	}
-	if after := hits.Load(); after > before+1 {
-		t.Fatalf("excess request reached the writer: %d -> %d hits", before, after)
+	// Past the cap a body is streamed once and not replayed; the held request's own retries are not counted.
+	if got := excessHits.Load(); got > 1 {
+		t.Fatalf("excess request reached the writer %d times, want at most once", got)
 	}
 	if code := <-first; code != 503 {
 		t.Fatalf("held request: %d", code)

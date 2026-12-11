@@ -392,7 +392,9 @@ func sleepStandby(ctx context.Context, d time.Duration) error {
 // lock table and the recorded schema version, so a standby that waits for
 // hours never scans events or takes the gate that appends need exclusively; a
 // version change (a newer writer migrated) reruns the full check. A lost
-// connection is retried with backoff for up to standbyGiveUpAfter; errors that
+// connection is retried with backoff for up to standbyGiveUpAfter, and the last
+// advertised writer stays reported meanwhile, since losing this standby's own
+// connection says nothing about the writer; errors that
 // cannot clear (an incompatible schema, a writer that does not support
 // handoff) end the wait at once.
 func (s *Postgres) standbyWait(ctx context.Context, advertise bool, waiting, acquired func(), migrations []postgresMigration) (*pgx.Conn, string, error) {
@@ -431,7 +433,6 @@ func (s *Postgres) standbyWait(ctx context.Context, advertise bool, waiting, acq
 			_ = closePostgres(conn)
 			conn = nil
 		}
-		report("")
 		if options.retry != nil {
 			options.retry(err)
 		}
@@ -488,6 +489,7 @@ func (s *Postgres) standbyWait(ctx context.Context, advertise bool, waiting, acq
 type standbyProgress struct {
 	checked bool
 	version int // 0 when there was no version table
+	seq     int64
 }
 
 // postgresRecordedVersion reads the highest recorded schema version without
@@ -522,6 +524,11 @@ func (s *Postgres) standbyStep(ctx context.Context, conn *pgx.Conn, schema strin
 				return false, "", err
 			}
 			if version == progress.version {
+				if version != 0 {
+					if progress.seq, err = checkNewEventTypes(ctx, conn, schema, progress.seq); err != nil {
+						return false, "", err
+					}
+				}
 				return false, advertisedURL(name), nil
 			}
 		}
@@ -529,39 +536,68 @@ func (s *Postgres) standbyStep(ctx context.Context, conn *pgx.Conn, schema strin
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock_shared($1)`, gate); err != nil {
 		return false, "", postgresError("standby gate", err)
 	}
-	locked, name, version, err := standbyAttempt(ctx, conn, schema, main, marker, migrations)
+	locked, name, found, err := standbyAttempt(ctx, conn, schema, main, marker, migrations)
 	if err != nil {
 		return false, "", err
 	}
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock_shared($1)`, gate); err != nil {
 		return false, "", postgresError("release standby gate", err)
 	}
-	*progress = standbyProgress{checked: true, version: version}
+	*progress = standbyProgress{checked: true, version: found.version, seq: found.seq}
 	return locked, advertisedURL(name), nil
 }
 
-func standbyAttempt(ctx context.Context, conn *pgx.Conn, schema string, main, marker int64, migrations []postgresMigration) (bool, string, int, error) {
+func standbyAttempt(ctx context.Context, conn *pgx.Conn, schema string, main, marker int64, migrations []postgresMigration) (bool, string, standbySchema, error) {
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return false, "", 0, postgresError("standby check", err)
+		return false, "", standbySchema{}, postgresError("standby check", err)
 	}
 	defer rollbackPostgres(tx)
 	found, err := checkStandby(ctx, tx, schema, migrations)
 	if err != nil {
-		return false, "", 0, err
+		return false, "", standbySchema{}, err
 	}
 	standbyChecked()
 	pid, marked, name, err := postgresLockHolderName(ctx, tx, main, marker)
 	if err != nil {
-		return false, "", 0, err
+		return false, "", standbySchema{}, err
 	}
 	if pid != 0 && !marked {
-		return false, "", 0, fatalStandby("standby: writer does not support handoff")
+		return false, "", standbySchema{}, fatalStandby("standby: writer does not support handoff")
 	}
 	var locked bool
 	standbyAttempts.Add(1)
 	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, main).Scan(&locked); err != nil {
-		return false, "", 0, postgresError("standby writer lock", err)
+		return false, "", standbySchema{}, postgresError("standby writer lock", err)
 	}
-	return locked, name, found.version, postgresError("standby check commit", tx.Commit(ctx))
+	return locked, name, found, postgresError("standby check commit", tx.Commit(ctx))
+}
+
+// checkNewEventTypes reads the types of events appended after seq, an index
+// range on the primary key that takes no gate, and returns the new high-water
+// sequence. A type this build cannot replay ends the wait, as the full check
+// would on takeover, so an older standby does not stay ready behind a newer
+// writer it could never succeed.
+func checkNewEventTypes(ctx context.Context, conn *pgx.Conn, schema string, seq int64) (int64, error) {
+	rows, err := conn.Query(ctx, `SELECT type, MAX(seq) FROM `+pgx.Identifier{schema, "events"}.Sanitize()+` WHERE seq > $1 GROUP BY type`, seq)
+	if err != nil {
+		return 0, postgresError("standby new event types", err)
+	}
+	defer rows.Close()
+	high := seq
+	for rows.Next() {
+		var eventType string
+		var last int64
+		if err := rows.Scan(&eventType, &last); err != nil {
+			return 0, postgresError("standby new event type", err)
+		}
+		if !flow.KnownEventType(eventType) {
+			return 0, fatalStandby("standby: unknown stored event type")
+		}
+		high = max(high, last)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, postgresError("standby new event types", err)
+	}
+	return high, nil
 }

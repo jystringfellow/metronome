@@ -170,25 +170,80 @@ func TestPostgresStandbyCheapWait(t *testing.T) {
 	t.Logf("%d standby polls, one full check; median append alone %s, with standby %s", total, alone, with)
 }
 
-func TestPostgresStandbyReconnects(t *testing.T) {
+func TestPostgresStandbyRefusesNewEventTypeWhileWaiting(t *testing.T) {
 	requirePostgres(t)
-	oldMin, oldMax := standbyRetryMin, standbyRetryMax
-	standbyRetryMin, standbyRetryMax = 20*time.Millisecond, 100*time.Millisecond
-	defer func() { standbyRetryMin, standbyRetryMax = oldMin, oldMax }()
+	oldFast, oldSlow := standbyPollFast, standbyPollSlow
+	standbyPollFast, standbyPollSlow = 10*time.Millisecond, 10*time.Millisecond
+	defer func() { standbyPollFast, standbyPollSlow = oldFast, oldSlow }()
 	dsn := pgtest.URL(t)
 	writer, err := OpenPostgresWriter(t.Context(), dsn, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer writer.Close()
+	if _, err := writer.Append(t.Context(), []flow.Event{knownEvent("known")}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var polls atomic.Int64
+	done := make(chan error, 1)
+	checks := standbyFullChecks.Load()
+	go func() {
+		s, err := OpenPostgresStandby(ctx, dsn, true, func() { polls.Add(1) }, nil)
+		if s != nil {
+			s.Close()
+		}
+		done <- err
+	}()
+	waitFor(t, "standby polling", func() bool { return polls.Load() >= 3 })
+	if _, err := writer.Append(t.Context(), []flow.Event{knownEvent("known-2")}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "standby polling past a known append", func() bool { return polls.Load() >= 6 })
+	select {
+	case err := <-done:
+		t.Fatalf("standby ended after a known event type: %v", err)
+	default:
+	}
+	// A newer writer appends a forward-only type without a schema version change.
+	if _, err := writer.Append(t.Context(), []flow.Event{sampleEvent("from-newer-writer")}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "unknown stored event type") {
+			t.Fatalf("standby behind a newer writer: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("standby kept waiting behind a writer that appended a type it cannot replay")
+	}
+	if got := standbyFullChecks.Load() - checks; got != 1 {
+		t.Fatalf("standby ran the full events check %d times, want once", got)
+	}
+}
+
+func TestPostgresStandbyReconnects(t *testing.T) {
+	requirePostgres(t)
+	oldMin, oldMax := standbyRetryMin, standbyRetryMax
+	standbyRetryMin, standbyRetryMax = 20*time.Millisecond, 100*time.Millisecond
+	defer func() { standbyRetryMin, standbyRetryMax = oldMin, oldMax }()
+	dsn := pgtest.URL(t)
+	const writerURL = "http://10.1.2.3:7340"
+	writer, err := OpenPostgresWriter(WithAdvertiseURL(t.Context(), writerURL), dsn, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
 	admin := adminConnection(t, dsn)
 	const standbyName = "http://10.9.9.9:7340"
+	observed := &observedWriter{}
 	var mu sync.Mutex
 	var retries []error
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	ctx = WithAdvertiseURL(ctx, standbyName)
-	ctx = WithStandbyObserver(ctx, nil, func(err error) { mu.Lock(); retries = append(retries, err); mu.Unlock() })
+	ctx = WithStandbyObserver(ctx, observed.set, func(err error) { mu.Lock(); retries = append(retries, err); mu.Unlock() })
 	type result struct {
 		s   *Postgres
 		err error
@@ -216,6 +271,13 @@ func TestPostgresStandbyReconnects(t *testing.T) {
 	case r := <-done:
 		t.Fatalf("standby exited after losing its connection: %v", r.err)
 	case <-time.After(200 * time.Millisecond):
+	}
+	// Losing its own connection says nothing about the writer, so forwards to it are not abandoned.
+	observed.mu.Lock()
+	seen := slices.Clone(observed.seen)
+	observed.mu.Unlock()
+	if !slices.Equal(seen, []string{writerURL}) {
+		t.Fatalf("writer reported through the standby's reconnect: %q", seen)
 	}
 	// It reconnected and keeps waiting: the writer's release lets it take over.
 	if err := writer.Release(); err != nil {
@@ -271,6 +333,20 @@ func TestAdvertisedNameKeepsOperatorTag(t *testing.T) {
 	}
 	if got := advertisedName(writer, "mtr-writer=http://10.0.0.9:1"); got != "mtr-writer=http://10.0.0.5:7340" {
 		t.Fatalf("stale advertisement kept: %q", got)
+	}
+	// A full-width IPv6 pod IP does not fit after advertisePrefix, so it is published under the compact prefix.
+	const wide = "http://[fd12:3456:789a:bcde:f012:3456:789a:bcde]:7340"
+	if err := ValidateAdvertiseURL(wide); err != nil {
+		t.Fatalf("full-width IPv6 advertise URL rejected: %v", err)
+	}
+	if got := advertisedName(wide, "billing-api"); !strings.HasPrefix(got, "mtr-w="+wide+" ") || len(got) > maxApplicationName || advertisedURL(got) != wide {
+		t.Fatalf("full-width IPv6 advertisement %q", got)
+	}
+	if got := advertisedName("https://[fd12:3456:789a:bcde:f012:3456:789a:bcde]:65535", ""); len(got) > maxApplicationName || advertisedURL(got) == "" {
+		t.Fatalf("longest IPv6 advertisement %q", got)
+	}
+	if got := advertisedName(writer, "mtr-w=http://10.0.0.9:1"); got != "mtr-writer=http://10.0.0.5:7340" {
+		t.Fatalf("stale compact advertisement kept: %q", got)
 	}
 	s, err := newPostgres("postgres://u@127.0.0.1:1/db?application_name=billing-api", false)
 	if err != nil {

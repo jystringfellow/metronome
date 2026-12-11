@@ -3278,8 +3278,8 @@ SQLite and ordinary PostgreSQL opens retain their existing single-writer startup
 
 The Helm chart keeps Recreate and unchanged probes by default. Opt-in `standby.enabled` requires
 PostgreSQL without the auth-proxy sidecar (its Service target is not drained), an integer termination
-grace of at least 20s, and positive integer `standby.minReadySeconds` (default 5). It keeps one desired
-replica with RollingUpdate maxSurge 1/maxUnavailable 0 and passes `--standby --standby-hold` (25s).
+grace of at least 20s, and positive integer `standby.minReadySeconds` (default 5). It keeps `standby.replicas`
+desired replicas (default one) with RollingUpdate maxSurge 1/maxUnavailable 0 and passes `--standby --standby-hold` (25s).
 The chart requires `standby.hold` to be a Go duration string of at least 1s within Go's duration
 range, strictly exceeding `standby.minReadySeconds + 18` seconds (3s drain + 15s release allowance).
 This minimum budget needs extra measured startup/replay, controller and admitted-write headroom.
@@ -3335,20 +3335,40 @@ holds the writer lock and appends; every other replica is a standby and never ap
 
 Each process that holds or waits for the lock publishes where it serves HTTP. The writer stores its
 `--advertise-url` under the lock (the chart passes `http://$(POD_IP):7340`; `serve` brackets a bare IPv6 host,
-so an IPv6 pod IP publishes `http://[addr]:7340`), and a waiting standby reads it.
+so an IPv6 pod IP publishes `http://[addr]:7340`), and a waiting standby reads it. The address is carried in
+the lock connection's `application_name` as `mtr-writer=<url>`, or `mtr-w=<url>` when the longer prefix would
+pass PostgreSQL's 63-byte limit (a full-width IPv6 pod IP), so an advertise URL may be up to 57 characters.
+Advertisements are not authenticated, so `serve` refuses an advertise URL, and a standby ignores an
+advertisement, whose host is not a loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7) or shared
+(100.64/10) IP address or a `.svc`/`.cluster.local` name. Pods whose IPs are public (for example global unicast
+IPv6 pod networks) cannot run more than one replica.
 A standby forwards each board, API, CLI and MCP request to that writer unchanged and returns the writer's
 status and body. A forwarded request carries `X-Metronome-Forwarded`, and a standby never forwards a request
 that already carries it, so two standbys that disagree about the writer cannot loop a request. The standby does
 not authenticate on the writer's behalf; the writer authenticates the forwarded request as it does a direct one.
 When the writer stops, a request that the writer answers `503` with `X-Metronome-Unavailable`, or that cannot
-reach it, is held for up to `--standby-hold` and replayed (bodies up to 1 MiB) against the next writer, or against
-this process once it takes over. If the hold expires the answer is `503` with `Retry-After: 1`. A `SIGTERM`
-or a dropped connection on the writer starts the takeover. Without an advertised writer (for example a writer
+reach it, is held for up to `--standby-hold` and replayed against the next writer, or against this process once
+it takes over. If the hold expires the answer is `503` with `Retry-After: 1`. A `SIGTERM` or a dropped connection
+on the writer starts the takeover. To replay a request the standby buffers its body: a body with a
+`Content-Length` of at most 1 MiB, while fewer than 32 other bodies are buffered. A body without
+`Content-Length`, over 1 MiB, or past that buffer limit is streamed to the writer once and is not replayed; a body
+the client does not finish sending within 10s gets `503` with `Retry-After: 1`. Once any of a request may have
+reached the writer, a failure without a response leaves its outcome unknown. Only `GET`, `HEAD`, `OPTIONS` and
+`TRACE` requests and requests carrying `Idempotency-Key` (which the writer deduplicates) are then replayed; any
+other request gets `502` `bad_gateway` ("it may have been applied") with no `Retry-After`, and the client must
+check before retrying. A writer's `503` with `X-Metronome-Unavailable`, or a failed dial, proves nothing was
+applied, so a buffered request is then held and replayed whatever its method; a streamed one is answered `503`
+with `Retry-After: 1` instead. Without an advertised writer (for example a writer
 started without `--advertise-url`) a standby holds requests as before.
 
-While waiting, a standby runs the full schema and event-type check once per connection, then only reads the
-lock table, so a long wait adds no per-attempt `SELECT DISTINCT type FROM events` and no gate contention with
-appends. A standby that loses its database connection reconnects with backoff (0.5s to 10s) and keeps waiting;
+While waiting, a standby runs the full schema and event-type check once per connection, then reads only the
+lock table, the recorded schema version and the types of events appended since the last sequence it saw (a
+primary-key range without the gate), so a long wait adds no per-attempt `SELECT DISTINCT type FROM events` and no
+gate contention with appends. A schema version change reruns the full check. A newly appended type this build
+cannot replay (a forward-only type from a newer writer) ends the wait at once rather than when the writer goes
+away, so an older standby does not stay ready behind a writer it could never succeed. The full check still runs
+again before takeover. A standby that loses its database connection reconnects with backoff (0.5s to 10s) and
+keeps waiting, and keeps forwarding to the writer it last saw meanwhile;
 only errors that waiting cannot clear (an incompatible schema, a SQL error other than a connection or server
 availability class) end it. Readiness is unchanged: a waiting standby reports `200 standby`, and `draining` and
 `fenced` remain `503`.

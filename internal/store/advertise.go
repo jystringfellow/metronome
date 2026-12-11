@@ -14,8 +14,14 @@ import (
 // the advertisement lives and dies with the lock and needs no schema change.
 const advertisePrefix = "mtr-writer="
 
+// compactAdvertisePrefix marks the same address when advertisePrefix would
+// push it past maxApplicationName, such as a full-width bracketed IPv6 host.
+const compactAdvertisePrefix = "mtr-w="
+
 // maxApplicationName is PostgreSQL's NAMEDATALEN-1: longer names are truncated.
 const maxApplicationName = 63
+
+const maxAdvertiseURL = maxApplicationName - len(compactAdvertisePrefix)
 
 type storeOptions struct {
 	advertise string
@@ -76,10 +82,10 @@ func ValidateAdvertiseURL(raw string) error {
 		return errors.New("advertise URL must look like http://HOST:PORT")
 	}
 	if !clusterHost(parsed.Hostname()) {
-		return errors.New("advertise URL host must be a private IP address or an in-cluster .svc/.cluster.local name")
+		return errors.New("advertise URL host must be a loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7) or shared (100.64/10) IP address, or an in-cluster .svc/.cluster.local name; pods with public IP addresses cannot run a standby")
 	}
-	if len(advertisePrefix)+len(strings.TrimSuffix(raw, "/")) > maxApplicationName {
-		return fmt.Errorf("advertise URL must be at most %d characters", maxApplicationName-len(advertisePrefix))
+	if len(strings.TrimSuffix(raw, "/")) > maxAdvertiseURL {
+		return fmt.Errorf("advertise URL must be at most %d characters", maxAdvertiseURL)
 	}
 	return nil
 }
@@ -89,7 +95,10 @@ func ValidateAdvertiseURL(raw string) error {
 // whole name fits PostgreSQL's limit; the URL itself never contains a space.
 func advertisedName(raw, operator string) string {
 	name := advertisePrefix + strings.TrimSuffix(raw, "/")
-	if operator == "" || strings.HasPrefix(operator, advertisePrefix) {
+	if len(name) > maxApplicationName {
+		name = compactAdvertisePrefix + strings.TrimSuffix(raw, "/")
+	}
+	if operator == "" || strings.HasPrefix(operator, advertisePrefix) || strings.HasPrefix(operator, compactAdvertisePrefix) {
 		return name
 	}
 	if room := maxApplicationName - len(name) - 1; room > 0 {
@@ -103,7 +112,9 @@ func advertisedName(raw, operator string) string {
 func advertisedURL(name string) string {
 	raw, ok := strings.CutPrefix(name, advertisePrefix)
 	if !ok {
-		return ""
+		if raw, ok = strings.CutPrefix(name, compactAdvertisePrefix); !ok {
+			return ""
+		}
 	}
 	raw, _, _ = strings.Cut(raw, " ")
 	if ValidateAdvertiseURL(raw) != nil {
