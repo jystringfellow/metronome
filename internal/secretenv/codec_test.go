@@ -18,11 +18,12 @@ func TestNames(t *testing.T) {
 		{"kind":"notion","token_env":"EXAMPLE_NOTION"}
 	]}`)
 	want := []string{"EXAMPLE_FEED", "EXAMPLE_NOTION", "GH_ENTERPRISE_TOKEN", "GH_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITHUB_TOKEN",
-		"METRONOME_GITHUB_APP_ID", "METRONOME_GITHUB_APP_INSTALLATION_ID", "METRONOME_GITHUB_APP_PRIVATE_KEY", "METRONOME_GITHUB_APP_PRIVATE_KEY_FILE", "METRONOME_SLACK_APP_TOKEN", "METRONOME_SLACK_BOT_TOKEN"}
+		"METRONOME_BOARD_SESSION_KEY", "METRONOME_BOARD_SESSION_KEY_FILE", "METRONOME_GITHUB_APP_ID", "METRONOME_GITHUB_APP_INSTALLATION_ID", "METRONOME_GITHUB_APP_PRIVATE_KEY", "METRONOME_GITHUB_APP_PRIVATE_KEY_FILE", "METRONOME_SLACK_APP_TOKEN", "METRONOME_SLACK_BOT_TOKEN"}
 	if got := Names("PATH", config); !slices.Equal(got, want) {
 		t.Fatalf("reserved DB name or connector name included, or unexpected name order: %q", got)
 	}
-	for _, name := range []string{"METRONOME_GITHUB_TOKEN", "METRONOME_GITHUB_TOKEN_ERROR", "METRONOME_GITHUB_TOKEN_EXAMPLE", "metronome_github_token_example"} {
+	for _, name := range []string{"METRONOME_GITHUB_TOKEN", "METRONOME_GITHUB_TOKEN_ERROR", "METRONOME_GITHUB_TOKEN_EXAMPLE", "metronome_github_token_example",
+		"METRONOME_BOARD_SESSION_KEY", "METRONOME_BOARD_SESSION_KEY_FILE"} {
 		if got := Names(name, config); !slices.Equal(got, want) {
 			t.Fatalf("reserved DB name included: %s", name)
 		}

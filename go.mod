@@ -1,6 +1,6 @@
 module github.com/jystringfellow/metronome
 
-go 1.26.0
+go 1.26.12
 
 ignore ./ui
 

@@ -341,6 +341,7 @@ func renameFieldClassification() map[string]string {
 			State.personSettings{value}{struct} State.prRegistry{value}{struct} State.rulePending{value}{struct}
 			State.rules{value}{struct} State.seen{value}{struct} State.slackAskOwners{value}[]{struct}
 			State.slackDigests{value}{struct} StoredDispatcher.Pending{struct} PendingDispatcherUpdate.Spec{struct} PendingDispatcherUpdate.SkillPin{struct} PendingDispatcherUpdate.Cancellations[]{struct} Flag.UnconfirmedRemote{struct} UnconfirmedRemoteHold.Dispatcher{struct} StoredDispatcher.DispatcherSpec{struct} StoredSource.SourceSpec{struct}
+			Workstream.Publishers{value}{struct} StoredPublisher.PublisherSpec{struct} PublisherSpec.SourceSpec{struct}
 			Workstream.Dispatchers{value}{struct} Workstream.OwnLimits{struct} Workstream.OwnMerge{struct}
 			Workstream.OwnPlanGate{struct} Workstream.OwnRelease{struct} Workstream.OwnReview{struct}
 			Workstream.Sources{value}{struct} Workstream.defaults{struct} Workstream.stored{struct}
@@ -494,6 +495,7 @@ func renameFieldClassification() map[string]string {
 			State.waitWorkstream{key} State.waitWorkstream{value} Subject.ID Subject.Kind
 			Takeover.Assignee Takeover.State Workstream.AdoptLabel Workstream.Collaborators[]
 			Workstream.Dispatchers{key} Workstream.Groups[] Workstream.Name Workstream.OwnerOnClaim
+			Workstream.Publishers{key} PublisherSpec.GitHubOwner
 			Workstream.Owners[] Workstream.Paused{key} Workstream.RunAs Workstream.RuntimeMembers[]
 			Workstream.Sources{key} keptApproval.By keptApproval.Head keptApproval.Kind
 			ruleIndex.eventType ruleIndex.ws slackAskOwner.action slackAskOwner.person

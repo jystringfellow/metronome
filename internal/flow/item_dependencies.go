@@ -529,6 +529,9 @@ func (d *decider) refillItems(ws, source string, items []BacklogItem, ready, lim
 				continue
 			}
 			if it := d.s.itemByRef(bi.Ref); it != nil {
+				if bi.CriteriaWithheld {
+					bi.Criteria = slices.Clone(it.Criteria)
+				}
 				d.emit(EvItemRestored, itemUpdated{Criteria: bi.Criteria, ItemID: it.ID, Rank: index + 1, Title: bi.Title, Intent: bi.Intent, Details: bi.Details, Labels: bi.Labels, PRs: bi.PRs, PRsComplete: bi.PRsComplete, After: bi.After, Started: bi.Started, Takeover: bi.Takeover})
 				d.noteBacklogDifferences(it, bi)
 			} else {

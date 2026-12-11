@@ -69,7 +69,9 @@ owners. Add, list, set and remove one source and dispatcher using the CLI and AP
 Confirm the imported refs, dispatched runs and board health match each revision, and that unauthorized
 actors and run tokens cannot change definitions. Rehearse on the storage backend used in production.
 
-Logs containing new owner, source or dispatcher events cannot be replayed by an older binary.
+Logs containing new owner, source, dispatcher or publisher events cannot be replayed by an older binary.
+The stored publisher events (`workstream_publisher_set`, `workstream_publisher_removed`,
+`workstream_publisher_paused` and `workstream_publisher_resumed`) are forward-only like the others.
 Rehearse rollback by taking a backup before the upgrade, making management writes after upgrading,
 and confirming the old binary rejects a disposable copy of the newer log. Stop the new service and
 restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.
@@ -318,6 +320,15 @@ for the complete schema and dispatcher `skill`/`sandboxed` settings. `sandboxed:
 operator statement, not sandbox provisioning. Skill-bound dispatchers currently refuse claims until
 delivery is implemented.
 
+An owner entry in `skill_sources` (`{"repo": "acme", "resolver_trusted": true, ...}`) lets the resolver
+return any repository under that owner, read with that owner's `token_env` or, with `github_app: true`,
+with a per-fetch installation token limited to `contents: read` on the one repository, fetched from
+the App's own host (GitHub Enterprise Apps fetch from their GHE host, never github.com). Operators must
+install the GitHub App on each such owner: an owner without an installation is refused, naming the
+owner, at hydration and at `skill add`, before anything is fetched. Pins remain exact full commits with
+digests, so cached trees hydrate without contacting the owner. See
+[configuration](configuration.md#owner-scoped-sources).
+
 Offline `config check` validates only configuration and referenced credential presence. At active
 startup, before admitting traffic or starting loops, serve hydrates the entire configured registry.
 New or unverified `(source URL, path, commit, digest)` tuples require Git access using only the
@@ -365,8 +376,12 @@ restore a compatible pre-upgrade backup with all writers stopped for that rollba
 
 This version upgrades PostgreSQL schemas from empty v0, v1 or v2 to v3 under the writer lock,
 preserving events and adding `board_sessions`, `skill_blobs` and `skill_verified_pins`. A v1
-upgrade also adds optional authenticated attribution to events. This slice supplies session storage; board sessions still use process
-memory until the later opt-in durable-session integration.
+upgrade also adds optional authenticated attribution to events. Board sessions stay in process memory
+unless the instance file sets `auth.board_durable_sessions: true`. With it on, each session is a row in
+`board_sessions` sealed with AES-256-GCM under the board session key, and it survives a restart and a
+standby takeover until its sign-in token expires or `auth.board_session_max_lifetime` passes. With it
+off, `serve` deletes any stored rows at startup. See
+[durable sessions](authentication.md#durable-sessions) for the key, rotation and rollback.
 
 Back up before upgrading. **Stop all v2 writers**, then start a v3 writer **without `--standby`**
 to migrate. Start v3 standbys only after migration: a v3 standby never migrates v2 (or v1).
@@ -555,8 +570,8 @@ stopped. Same-binary rehearsals do not replace staged version rollback and relea
 Use your database provider's backups and point-in-time restore, or PostgreSQL's `pg_dump` and `pg_restore`.
 Stop the instance and its writers before restoring and verify `/readyz` afterwards. The `metronome backup`
 command is for SQLite only. Whole-database backups include skills and stored board sessions;
-restoring a backup revives sessions until expiry or encryption-key rotation once durable sessions
-are enabled. Treat backups as session credentials as well as event and skill data.
+while durable sessions are on, restoring a backup revives the sessions it holds until they expire or the
+board session key is rotated. Treat backups as session credentials as well as event and skill data.
 
 ## Moving from SQLite
 
@@ -571,8 +586,8 @@ metronome serve --db-env METRONOME_DB
 Migration preserves the event sequence, timestamps and payloads and verifies the copied events and replayed
 state. It also copies and verifies both optional skill tables, including when retrying a matching
 prefix or full event log. It excludes `board_sessions`; existing destination sessions survive and
-source sessions remain unchanged. Users must sign in again on the destination when durable sessions
-are integrated. Keep the original SQLite file as a backup.
+source sessions remain unchanged. With durable sessions on, users must sign in again on the
+destination. Keep the original SQLite file as a backup.
 Check `/readyz` and ensure `last_seq` equals the sequence reported by the migration before resuming the loops.
 
 ## Probes

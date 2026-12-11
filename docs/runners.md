@@ -1942,6 +1942,26 @@ assistant can help an owner set up the plan, execute and release dispatchers of 
 - The tracker enforces the same authority as the CLI: only workstream owners and instance operators
   can write, and run tokens can neither read nor write dispatchers.
 
+### Managing publishers from MCP
+
+The same MCP server manages a workstream's [stored publishers](intake.md#stored-publishers).
+
+- `list_publishers` (`workstream`) is read-only and available on every session. It returns the same JSON
+  as `publisher list WS --json`: name, registered command, params, `every`, `batch`, `github_owner`,
+  revision and `paused`.
+- `add_publisher`, `set_publisher`, `remove_publisher`, `pause_publisher` and `resume_publisher` exist only
+  under `metronome mcp --write`. Add and set take `workstream`, `name`, `command`, `params`, `every`,
+  `batch` and `github_owner`; set changes only the fields given and `params: {}` clears them. `command`
+  names a command the operator registered for publish; a raw command line is refused. `every` must be a
+  positive whole-second Go duration.
+- Each write shows the full resulting publisher (for set, also the changed fields; for remove, pause and
+  resume, the current definition, revision and paused state) and asks the person to confirm through MCP
+  form elicitation. If the definition changes before the person confirms, the write is refused with
+  `conflict`. Decline or cancel writes nothing, and a client without form elicitation is refused with the
+  equivalent `metronome publisher` command.
+- Only workstream owners and instance operators can write, and run tokens can neither read nor write
+  publishers.
+
 ### Remote task links
 
 Workstream owners and instance operators can set or clear a stored dispatcher's template; non-owners

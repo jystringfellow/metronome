@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -22,7 +23,7 @@ const (
 	pendingLimit     = 64
 	pendingPerClient = 4
 	sessionLimit     = 1024
-	sessionsPerActor = 4
+	sessionsPerActor = 16
 )
 
 type boardSessionKey struct{}
@@ -43,6 +44,7 @@ type pendingFlow struct {
 	stop     chan struct{}
 	poke     chan struct{}
 	done     bool
+	claimed  bool
 	session  boardSession
 	redirect *redirectFlow
 }
@@ -156,6 +158,7 @@ type boardSessions struct {
 	pending   map[[sha256.Size]byte]*pendingFlow
 	sessions  map[[sha256.Size]byte]boardSession
 	callbacks map[netip.Addr]callbackWindow
+	durable   *durableBoardSessions
 }
 
 func newBoardID() string {
@@ -282,22 +285,21 @@ func (s *Service) authenticateBoard(w http.ResponseWriter, r *http.Request, eng 
 		return nil
 	}
 	key := boardID(cookie.Value)
-	s.mu.Lock()
-	session, ok := s.sessions[key]
-	if ok && !s.boardNow().Before(session.Expires) {
-		delete(s.sessions, key)
-		ok = false
-	}
-	s.mu.Unlock()
-	if !ok {
+	session, found := s.lookupBoardSession(r.Context(), key)
+	switch found {
+	case sessionUnavailable:
+		boardSessionsUnavailable(w)
+		return nil
+	case sessionMissing:
 		s.boardCookie(w, false, "")
 		signInRequired(w)
 		return nil
 	}
 	if !s.boardEligible(eng, session.Actor) {
-		s.mu.Lock()
-		delete(s.sessions, key)
-		s.mu.Unlock()
+		if s.forgetBoardSession(r.Context(), key) != nil {
+			boardSessionsUnavailable(w)
+			return nil
+		}
 		s.boardCookie(w, false, "")
 		writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "sign-in is no longer an operator or workstream owner"})
 		return nil
@@ -357,9 +359,10 @@ func (s *Service) sessionRoute(w http.ResponseWriter, r *http.Request, eng *flow
 			return
 		case "/v1/session/sign-out":
 			if cookie, err := r.Cookie(s.boardCookieName(false)); err == nil {
-				s.mu.Lock()
-				delete(s.sessions, boardID(cookie.Value))
-				s.mu.Unlock()
+				if s.forgetBoardSession(r.Context(), boardID(cookie.Value)) != nil {
+					boardSessionsUnavailable(w)
+					return
+				}
 			}
 			s.boardCookie(w, false, "")
 			writeJSON(w, http.StatusOK, map[string]bool{"signed_out": true})
@@ -584,9 +587,10 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 	pending := s.pending[key]
 	now := s.boardNow()
 	var session boardSession
+	var claimed *pendingFlow
 	if pending != nil {
 		expired := !now.Before(pending.due())
-		if !expired && !pending.done {
+		if !expired && (!pending.done || pending.claimed) {
 			oldDue := pending.due()
 			pending.lastSeen = now
 			pending.rearmOnChange(oldDue)
@@ -594,28 +598,110 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 			writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
 			return
 		}
-		s.removePending(key, pending)
-		if !expired {
+		if expired {
+			s.removePending(key, pending)
+		} else {
 			session = pending.session
+			pending.claimed = true
+			claimed = pending
 		}
 	}
 	s.mu.Unlock()
-	s.boardCookie(w, true, "")
-	if !now.Before(session.Expires) {
+	consume := func() {
+		s.mu.Lock()
+		if claimed != nil {
+			s.removePending(key, claimed)
+		}
+		s.mu.Unlock()
+		s.boardCookie(w, true, "")
+	}
+	tokenExpires := session.Expires
+	if !now.Before(tokenExpires) {
+		consume()
 		signInRequired(w)
 		return
 	}
 	if !s.boardEligible(eng, session.Actor) {
+		consume()
 		writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "sign-in is not an operator or workstream owner"})
 		return
 	}
-	id, installed := s.installBoardSession(r, nil, session, eng)
-	if !installed {
+	id, installed, err := s.installSession(r, nil, session.Identity, tokenExpires, "device", eng)
+	if errors.Is(err, errSessionCapacity) {
+		consume()
 		writeJSON(w, http.StatusTooManyRequests, flow.Error{Code: "rate_limited", Message: "board session capacity reserved for workstream role holders"})
 		return
 	}
+	if errors.Is(err, errSessionExpired) {
+		consume()
+		signInRequired(w)
+		return
+	}
+	if err != nil {
+		s.mu.Lock()
+		claimed.claimed = false
+		s.mu.Unlock()
+		boardSessionsUnavailable(w)
+		return
+	}
+	consume()
 	s.boardCookie(w, false, id)
-	writeJSON(w, http.StatusOK, buildIdentity(eng, session.Identity, true, &session.Expires, s.auth.Config.InstanceID))
+	writeJSON(w, http.StatusOK, buildIdentity(eng, installed.Identity, true, &installed.Expires, s.auth.Config.InstanceID))
+}
+
+type sessionSlot struct {
+	key     [sha256.Size]byte
+	actor   string
+	expires time.Time
+}
+
+func soonerSlot(slot sessionSlot, key [sha256.Size]byte, expires time.Time) bool {
+	return expires.IsZero() || slot.expires.Before(expires) || slot.expires.Equal(expires) && bytes.Compare(slot.key[:], key[:]) < 0
+}
+
+func admitSession(slots []sessionSlot, remove map[[sha256.Size]byte]bool, actor string, actors map[string]bool) bool {
+	var actorKey, unroledKey, oldestKey [sha256.Size]byte
+	var actorExpiry, unroledExpiry, oldestExpiry time.Time
+	count, actorCount := 0, 0
+	hasUnroled := false
+	for _, current := range slots {
+		if !actors[current.actor] {
+			hasUnroled = true
+		}
+		if remove[current.key] {
+			continue
+		}
+		count++
+		if soonerSlot(current, oldestKey, oldestExpiry) {
+			oldestKey, oldestExpiry = current.key, current.expires
+		}
+		if !actors[current.actor] && soonerSlot(current, unroledKey, unroledExpiry) {
+			unroledKey, unroledExpiry = current.key, current.expires
+		}
+		if current.actor == actor {
+			actorCount++
+			if soonerSlot(current, actorKey, actorExpiry) {
+				actorKey, actorExpiry = current.key, current.expires
+			}
+		}
+	}
+	if len(slots) >= sessionLimit && !actors[actor] && !hasUnroled {
+		return false
+	}
+	if actorCount >= sessionsPerActor {
+		remove[actorKey] = true
+		count--
+	}
+	if count >= sessionLimit {
+		if !unroledExpiry.IsZero() {
+			remove[unroledKey] = true
+		} else if actors[actor] {
+			remove[oldestKey] = true
+		} else {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]byte, session boardSession, eng *flow.Engine) (string, bool) {
@@ -649,46 +735,12 @@ func (s *Service) installBoardSession(r *http.Request, replace [][sha256.Size]by
 			delete(s.sessions, key)
 		}
 	}
-	var actorKey, unroledKey, oldestKey [sha256.Size]byte
-	var actorExpiry, unroledExpiry, oldestExpiry time.Time
-	count, actorCount := 0, 0
-	hasUnroled := false
+	slots := make([]sessionSlot, 0, len(s.sessions))
 	for key, current := range s.sessions {
-		if !actors[current.Actor] {
-			hasUnroled = true
-		}
-		if remove[key] {
-			continue
-		}
-		count++
-		if oldestExpiry.IsZero() || current.Expires.Before(oldestExpiry) {
-			oldestKey, oldestExpiry = key, current.Expires
-		}
-		if !actors[current.Actor] && (unroledExpiry.IsZero() || current.Expires.Before(unroledExpiry)) {
-			unroledKey, unroledExpiry = key, current.Expires
-		}
-		if current.Actor == session.Actor {
-			actorCount++
-			if actorExpiry.IsZero() || current.Expires.Before(actorExpiry) {
-				actorKey, actorExpiry = key, current.Expires
-			}
-		}
+		slots = append(slots, sessionSlot{key: key, actor: current.Actor, expires: current.Expires})
 	}
-	if len(s.sessions) >= sessionLimit && !actors[session.Actor] && !hasUnroled {
+	if !admitSession(slots, remove, session.Actor, actors) {
 		return "", false
-	}
-	if actorCount >= sessionsPerActor {
-		remove[actorKey] = true
-		count--
-	}
-	if count >= sessionLimit {
-		if !unroledExpiry.IsZero() {
-			remove[unroledKey] = true
-		} else if actors[session.Actor] {
-			remove[oldestKey] = true
-		} else {
-			return "", false
-		}
 	}
 	for key := range remove {
 		delete(s.sessions, key)
