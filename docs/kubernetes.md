@@ -200,12 +200,16 @@ the previous image digest and configuration for rollback. Clear a stale digest w
 (a digest takes precedence). Set `terminationGracePeriodSeconds` to at least 20 in this first step
 (30 below), even though standby is off. Kubernetes uses the terminating pod A's own grace period;
 setting the floor only on candidate B in step 2 does not protect the first handoff.
+On a two-replica install (`standby.replicas: 2` in `values.yaml`), also set `standby.replicas=1` in this
+step, because the chart refuses `standby.replicas` above 1 with standby off; for the same reason set
+`standby.podDisruptionBudget.enabled=false`, which the chart refuses with one replica. Both are harmless on a
+single-replica install. The second step returns to the replica count and budget in `values.yaml`.
 With your chosen compatible tag in `STANDBY_VERSION`, run:
 
 ```sh
 helm upgrade metronome deploy/helm/metronome -f values.yaml \
   --set-string image.tag="$STANDBY_VERSION" --set-string image.digest= \
-  --set standby.enabled=false,terminationGracePeriodSeconds=30
+  --set standby.enabled=false,standby.replicas=1,standby.podDisruptionBudget.enabled=false,terminationGracePeriodSeconds=30
 kubectl rollout status deployment/metronome
 kubectl exec deployment/metronome -c metronome -- metronome --server http://127.0.0.1:7340 version
 ```
@@ -395,7 +399,10 @@ At grace expiry Kubernetes can SIGKILL the pod. Session loss releases ownership 
 durable events, but in-flight requests/responses can fail. This fallback is not seamless shutdown
 evidence. Do not add a preStop sleep in place of the server's sequenced drain and release.
 
-Rolling back to a standby-off chart revision uses Recreate and interrupts service. An image-only
+Rolling back to a standby-off chart revision uses Recreate and interrupts service. To turn standby off
+with `helm upgrade` on a two-replica install, set `standby.enabled=false,standby.replicas=1,standby.podDisruptionBudget.enabled=false`
+in the same step, as in the first enablement step: the chart refuses `standby.replicas` above 1 with standby
+off, and the budget with one replica. An image-only
 rollback below the standby-capable version while retaining standby flags exits on unknown flags
 and crash-loops; with `maxUnavailable: 0`, the incumbent writer keeps serving while the rollout
 stalls. A compatible standby rollback still requires schema/event compatibility and a persisted
@@ -485,8 +492,9 @@ redirect for API calls. Metronome authenticates API requests itself; probes stay
 session and proxy identity headers are not Metronome credentials.
 
 To enable [board sign-in](authentication.md#board-sign-in), set `auth.board_origin` to the public
-HTTPS origin, not the internal service address. The chart runs one replica: a pod restart drops
-board sessions, so users must sign in again. When `authProxy.enabled` and `config.auth.board_origin`
+HTTPS origin, not the internal service address. Board sessions live in the memory of the pod that
+signed the user in, so a pod restart or a standby takeover signs board users out and they must sign in
+again until durable sessions land (#451). When `authProxy.enabled` and `config.auth.board_origin`
 are set, the chart defaults `config.auth.trusted_proxies` to `["127.0.0.1/32", "::1/128"]` unless
 you supply a list. An explicit `[]` opts out. Add ingress CIDRs only if those actual infrastructure
 hops appear in the sanitized `X-Forwarded-For` chain and can be trusted to preserve it; see the
@@ -503,7 +511,9 @@ For [redirect sign-in](authentication.md#redirect-sign-in), also set
 `<board_origin>/v1/session/callback` with the issuer. Route `GET /v1/session/callback` to Metronome
 with `Cookie` and the query string unchanged, and without a proxy sign-in redirect or an injected
 `Authorization` header, which the callback refuses. Pending redirect flows and sessions are per-replica
-memory, so keep the chart's single replica or use sticky routing for `/v1/session/start` and the callback.
+memory. With the default single replica, a restart requires signing in again. With a forwarding standby
+(`standby.replicas: 2`), the standby forwards `/v1/session/start` and the callback to the writer, so both
+reach the same process; a writer takeover still requires signing in again until durable sessions land (#451).
 The callback's 20-per-minute limit is keyed like the start caps, so the same `X-Forwarded-For` and
 `config.auth.trusted_proxies` setup applies. Rehearse rollback by removing `config.auth.board_auto_sign_in`
 and `config.auth.board_client_id` with `config.auth.client_id` present and checking that device sign-in

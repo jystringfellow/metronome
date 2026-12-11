@@ -312,9 +312,11 @@ ends at the earlier expiry. Setting `board_client_id` also makes the API refuse 
 names the board client, so a board ID token can never be used against the API; check that the issuer's
 API access tokens do not include the board client in `aud` before enabling it.
 
-Pending flows and sessions live in one replica's memory: run one replica, or route `/v1/session/start`
-and `/v1/session/callback` for a browser to the same replica. Forward `Cookie` unchanged on the
-callback and keep its query string intact.
+Pending flows and sessions live in one replica's memory. With the default single replica, a restart
+requires another sign-in. A forwarding standby (Kubernetes `standby.replicas: 2`) forwards
+`/v1/session/start` and `/v1/session/callback` to the writer, so a browser reaches the same process; a
+writer takeover still requires another sign-in until durable sessions land (#451). Forward `Cookie`
+unchanged on the callback and keep its query string intact.
 
 On the board, Sign in then takes the browser to the issuer in the same tab and brings it back to the page
 and query it started from, signed in. The button stays disabled as "Signing in…" while the browser leaves,
