@@ -122,8 +122,9 @@ const workstreamPath = (workstream: Workstream) => `/v1/workstreams/${encodeURIC
 const addPersonField = '[data-add-person] input[name="actor"]';
 // The board refresh after an action re-sorts and re-renders the rows asynchronously, so focus must follow the
 // element the selector names once that settles, not a node captured before the move. Re-query each frame until the
-// target holds focus across two consecutive frames (the re-render has landed) or the window ends. Only reclaim focus
-// from nothing (body/null), so a deliberate move such as a closing dialog restoring focus to its trigger still wins.
+// target holds focus across two consecutive frames (the re-render has landed) or the window ends. Don't reclaim once
+// focus has left the people dialog (a close restoring focus to its trigger must win); body, the dialog's focus
+// sentinel, or the removed submit control all read as "nobody holds it yet", so those still refocus the target.
 const refocus = (selector: string) => {
   let held = 0;
   let frames = 0;
@@ -134,7 +135,9 @@ const refocus = (selector: string) => {
       if (++held >= 2) return;
     } else {
       held = 0;
-      if (target && (!active || active === document.body)) target.focus();
+      const dialog = document.querySelector('[data-dialog="people"]');
+      const leftDialog = !!active && active !== document.body && !!dialog && !dialog.contains(active);
+      if (target && !leftDialog) target.focus();
     }
     if (++frames < 20) requestAnimationFrame(settle);
   };
