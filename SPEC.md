@@ -437,8 +437,9 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   `ado publish --slice-type` enables the same child writes as described below.
 - ADO client helpers retain hierarchy parents, children and original relation positions. PATCH responses
   omitting relations retain cached links, PR counts and dependency/hierarchy data; explicit empty relations
-  clear them. The `az` process classifies explicit HTTP diagnostics from a bounded 64 KiB stderr prefix
-  and returns sanitized status without exposing failed stdout, stderr or credentials. Conflicting
+  clear them. The `az` process classifies explicit HTTP diagnostics from a bounded 64 KiB stderr tail
+  and returns sanitized status or kind; with neither, it adds az's redacted 300-character error line, never
+  failed stdout, logged bodies or credentials. Conflicting
   statuses remain unclassified, and recognized pre-HTTP failures (missing az, network, login) are classified
   apart from HTTP statuses; live HTTP behavior remains **Unverified**. Child-only State lookup requires a typed map and
   uses it as a full replacement and falls back from `merged` to `done` only when `merged` is absent.
@@ -590,7 +591,15 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
   Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
   from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
-  bounded 64 KiB stderr prefix and returns status only, never diagnostic text or failed stdout.
+  bounded 64 KiB stderr tail. In az's `--debug` log only the logged HTTP status lines (urllib3's request
+  line and `Response status:`) or az's final `ERROR:` line are read, never logged request or response
+  bodies. A failure with an HTTP status or a classified pre-HTTP kind returns status or kind only, never
+  diagnostic text or failed stdout. A failure with neither also returns az's own final error or exception
+  line, at most 300 characters with control characters removed; before it is returned, the
+  `AZURE_DEVOPS_EXT_PAT` value, URL userinfo, `Authorization`/`Basic`/`Bearer` values, `pat`/`token`/
+  `password`/`secret`/`sig` parameter values and runs of 32+ letters and digits are replaced with `***`.
+  That line can still carry other text az or the server put in it, such as an org URL, a field name or a
+  work item field value.
   Failures before any HTTP response are classified apart from HTTP 4xx/5xx, from the same bounded stderr
   and only when it names no HTTP status: a missing az binary (`az_unavailable`), a network, proxy or DNS
   failure (`az_network`), and a login or token error (`az_login_required`). Login errors cover no login,

@@ -762,9 +762,16 @@ and destructively discards active mirroring; automatic departure housekeeping no
 Never-POSTed creates and pending PATCHes stay queued through ordinary outages without exhausting.
 Persistent opaque POST errors use the lookup-only fence; more than 100 unresolved operations can
 saturate the queue and hold the cursor. Fixing a rule alone does not authorize uncertain reposts.
-The `az` process classifies explicit HTTP status from a bounded 64 KiB stderr prefix, returning only
-sanitized status. Failed stdout and stderr text are never exposed. Startup failures, arbitrary login
-text and conflicting statuses remain unclassified. Live POST/WIQL behavior remains **Unverified**.
+The `az` process classifies explicit HTTP diagnostics from a bounded 64 KiB stderr tail, reading only
+the HTTP status lines in az's `--debug` log (urllib3's request line and `Response status:`) or az's
+final `ERROR:` line, never logged request or response bodies. A failure with an HTTP status or a
+classified pre-HTTP kind returns status or kind only, never diagnostic text or failed stdout. A failure
+with neither also returns az's own final error or exception line, at most 300 characters with control
+characters removed, after replacing the `AZURE_DEVOPS_EXT_PAT` value, URL userinfo,
+`Authorization`/`Basic`/`Bearer` values, `pat`/`token`/`password`/`secret`/`sig` parameter values and
+runs of 32+ letters and digits with `***`. That line can still carry an org URL, a field name or a work
+item field value. Startup failures, arbitrary login text and conflicting statuses remain unclassified.
+Live POST/WIQL behavior remains **Unverified**.
 
 For non-destructive recovery, drain `queue_full` after fixing access; for `state_budget`, prune multiple
 items through AdoptedAway housekeeping before replay. The irreducible active-state ceiling is 240 KiB.

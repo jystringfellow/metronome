@@ -560,14 +560,15 @@ extension for `az` and sign in via `az login` or `az devops login`; credentials 
 The command uses these read-only requests (the POST bodies are in private temporary files):
 
 ```sh
-az devops invoke --org ORG --area wit --resource wiql --route-parameters project=P --http-method POST --in-file TMP --api-version 7.1 --detect false --output json
-az devops invoke --org ORG --area wit --resource queries --route-parameters project=P query=GUID --query-parameters $expand=wiql --http-method GET --api-version 7.1 --detect false --output json
-az devops invoke --org ORG --area wit --resource workitemsbatch --route-parameters project=P --http-method POST --in-file TMP --api-version 7.1 --detect false --output json
+az devops invoke --org ORG --area wit --resource wiql --route-parameters project=P --http-method POST --in-file TMP --api-version 7.1 --detect false --output json --debug
+az devops invoke --org ORG --area wit --resource queries --route-parameters project=P query=GUID --query-parameters $expand=wiql --http-method GET --api-version 7.1 --detect false --output json --debug
+az devops invoke --org ORG --area wit --resource workitemsbatch --route-parameters project=P --http-method POST --in-file TMP --api-version 7.1 --detect false --output json --debug
 ```
 
 The first body is `{"query":"<WIQL text>"}`. A saved query is read first with the `queries` request, and its WIQL is then
 sent in that body. The batch body is
 `{"ids":[1,2],"$expand":"relations","errorPolicy":"fail"}`. Details are read in batches of at most 200 IDs.
+`--debug` makes az log the HTTP status line; its stderr is read only from a 64 KiB tail to classify failures.
 Ranked items come first, lowest rank first, with ties broken by ID; unranked items come last.
 
 | Backlog field | Work item mapping |
@@ -716,7 +717,9 @@ predecessor link.
 Failed reads, link queries, missing or duplicate IDs, invalid fields, missing owners, conflicting tier
 or repo markers fail without printing backlog JSON. A complete empty flat result prints `{"items":[]}`.
 The source is read-only and does not contact the Metronome service; use `ado publish` to publish claims.
-Failures report the operation and exit status without including az output. The required az invoke
+Failures report the operation and exit status, plus the HTTP status or failure kind when az logged one.
+A failure with neither adds az's own error line, bounded and redacted as described under opt-in slice
+children below; failed stdout and logged bodies are never included. The required az invoke
 resource names and response shapes remain fixture-tested; the optional Development-panel lookup is based
 on the owner-supplied live recording cited above.
 
@@ -1188,7 +1191,7 @@ round to protect the item.
 The publisher batch-reads work items with relations, then applies a JSON Patch for each transition that needs writes:
 
 ```sh
-az devops invoke --org ORG --area wit --resource workitems --route-parameters project=P id=N --http-method PATCH --in-file TMP --media-type application/json-patch+json --api-version 7.1 --detect false --output json
+az devops invoke --org ORG --area wit --resource workitems --route-parameters project=P id=N type=/../N --http-method PATCH --in-file TMP --media-type application/json-patch+json --api-version 7.1 --detect false --output json --debug
 ```
 
 Each patch begins with a `test /rev` operation to reject intervening edits. When a PATCH response omits
@@ -1428,7 +1431,14 @@ records unacknowledged while preserving checkpointed child progress.
 Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
 Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
 from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
-bounded 64 KiB stderr prefix and returns status only, never diagnostic text or failed stdout.
+bounded 64 KiB stderr tail, reading only the HTTP status lines in az's `--debug` log (urllib3's request
+line and `Response status:`) or az's final `ERROR:` line, never logged request or response bodies. A
+failure with an HTTP status or a classified pre-HTTP kind returns status or kind only, never diagnostic
+text or failed stdout. A failure with neither also returns az's own final error or exception line, at most
+300 characters with control characters removed, after replacing the `AZURE_DEVOPS_EXT_PAT` value, URL
+userinfo, `Authorization`/`Basic`/`Bearer` values, `pat`/`token`/`password`/`secret`/`sig` parameter
+values and runs of 32+ letters and digits with `***`. That line can still carry an org URL, a field name
+or a work item field value.
 Failures before any HTTP response are classified apart from HTTP 4xx/5xx, from the same bounded stderr
 and only when it names no HTTP status: a missing az binary (`az_unavailable`), a network, proxy or DNS
 failure (`az_network`), and a login or token error (`az_login_required`). Login errors cover no login,

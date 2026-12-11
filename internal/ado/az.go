@@ -1,6 +1,7 @@
 package ado
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,8 +15,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/processenv"
+)
+
+// The az versions the connector's az invocations are tested against. This is the one place they are pinned;
+// tests and the CI job that runs against a real az read them from here.
+const (
+	AzureCLIVersion             = "2.93.0"
+	AzureDevOpsExtensionVersion = "1.0.12"
 )
 
 type AZ struct {
@@ -72,7 +81,7 @@ func runAZ(ctx context.Context, args ...string) ([]byte, error) {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && ctx.Err() == nil {
 			status, kind := classifyAZFailure(stderr.data)
-			return nil, newAZFailure(exit.ExitCode(), status, kind)
+			return nil, newAZFailureDetail(exit.ExitCode(), status, kind, stderr.data)
 		}
 		if errors.Is(err, exec.ErrNotFound) && ctx.Err() == nil {
 			return nil, newAZFailure(-1, 0, azUnavailable)
@@ -86,15 +95,83 @@ const maxAZStderr = 64 * 1024
 
 type azStderr struct{ data []byte }
 
+// Write keeps the most recent maxAZStderr bytes: with --debug az logs the whole work item location
+// listing before the request, so the HTTP status line and the final error sit at the end.
 func (b *azStderr) Write(p []byte) (int, error) {
 	n := len(p)
-	b.data = append(b.data, p[:min(len(p), maxAZStderr-len(b.data))]...)
+	b.data = append(b.data, p...)
+	if len(b.data) > maxAZStderr {
+		b.data = append([]byte(nil), b.data[len(b.data)-maxAZStderr:]...)
+	}
 	return n, nil
 }
 
 var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+([45][0-9]{2}|bad request|unauthorized|forbidden|not found|proxy authentication required|conflict|precondition failed|preconditionfailed|toomanyrequests|too many requests)\b|\b([45][0-9]{2})\s*\((?:bad request|unauthorized|forbidden|not found|proxy authentication required|conflict|precondition failed|preconditionfailed|too many requests|internal server error|service unavailable)\)|\(([45][0-9]{2})\)\s*(?:bad request|unauthorized|forbidden|not found|conflict|precondition failed|preconditionfailed|too many requests)\b`)
 
+// azStatusLine matches the lines az --debug logs for an HTTP response: urllib3's request line with its
+// status, and the "Response status:" line msrest and az's own HTTP logging write. Logged request and
+// response bodies go on lines of their own, so they never start with either shape.
+var azStatusLine = regexp.MustCompile(`(?im)^DEBUG: (?:urllib3\.connectionpool\s*:\s*\S+ "[A-Z]+ [^"]* HTTP/[0-9.]+" ([1-5][0-9]{2})(?:\s|$)|[A-Za-z0-9_.]+\s*:\s*Response status:\s*([1-5][0-9]{2}|bad request|unauthorized|forbidden|not found|proxy authentication required|conflict|precondition failed|preconditionfailed|toomanyrequests|too many requests)\s*$)`)
+
+var azDebugLog = regexp.MustCompile(`(?m)^DEBUG: `)
+
+func azStatusCode(group string) int {
+	code, _ := strconv.Atoi(group)
+	switch strings.ToLower(group) {
+	case "bad request":
+		code = 400
+	case "unauthorized":
+		code = 401
+	case "forbidden":
+		code = 403
+	case "conflict":
+		code = 409
+	case "precondition failed", "preconditionfailed":
+		code = 412
+	case "not found":
+		code = 404
+	case "proxy authentication required":
+		code = 407
+	case "toomanyrequests", "too many requests":
+		code = 429
+	}
+	return code
+}
+
+// classifyAZStatus reads the HTTP status from az's stderr. In a --debug log, which also carries request and
+// response bodies, only the logged status lines count, falling back to az's final ERROR line.
 func classifyAZStatus(data []byte) int {
+	if !azDebugLog.Match(data) {
+		return classifyAZText(data)
+	}
+	status := 0
+	for _, groups := range azStatusLine.FindAllSubmatch(data, -1) {
+		group := groups[1]
+		if len(group) == 0 {
+			group = groups[2]
+		}
+		code := azStatusCode(string(group))
+		if code < 400 {
+			continue
+		}
+		if status != 0 && status != code {
+			return 0
+		}
+		status = code
+	}
+	if status != 0 {
+		return status
+	}
+	if i := bytes.LastIndex(data, []byte("\nERROR:")); i >= 0 {
+		data = data[i+1:]
+	} else if !bytes.HasPrefix(data, []byte("ERROR:")) {
+		return 0
+	}
+	line, _, _ := bytes.Cut(data, []byte("\n"))
+	return classifyAZText(line)
+}
+
+func classifyAZText(data []byte) int {
 	status := 0
 	for _, indexes := range azHTTPStatus.FindAllSubmatchIndex(data, -1) {
 		if strings.HasSuffix(strings.ToLower(string(data[:indexes[0]])), "exit ") {
@@ -108,25 +185,7 @@ func classifyAZStatus(data []byte) int {
 			if len(group) == 0 {
 				continue
 			}
-			code, _ := strconv.Atoi(string(group))
-			switch strings.ToLower(string(group)) {
-			case "bad request":
-				code = 400
-			case "unauthorized":
-				code = 401
-			case "forbidden":
-				code = 403
-			case "conflict":
-				code = 409
-			case "precondition failed", "preconditionfailed":
-				code = 412
-			case "not found":
-				code = 404
-			case "proxy authentication required":
-				code = 407
-			case "toomanyrequests", "too many requests":
-				code = 429
-			}
+			code := azStatusCode(string(group))
 			if status != 0 && status != code {
 				return 0
 			}
@@ -149,6 +208,7 @@ func classifyAZFailure(data []byte) (int, string) {
 	if status := classifyAZStatus(data); status != 0 {
 		return status, ""
 	}
+	data = azFinalError(data)
 	if azLoginFailure.Match(data) {
 		return 0, azLoginRequired
 	}
@@ -158,11 +218,93 @@ func classifyAZFailure(data []byte) (int, string) {
 	return 0, ""
 }
 
+// azFinalError narrows a --debug log to what az reported as its error. The debug log also carries
+// tracebacks of exceptions az handled itself (for example the failed az login probe made before the PAT
+// is used), which must not be read as the reason the command failed.
+func azFinalError(data []byte) []byte {
+	if !bytes.Contains(data, []byte("DEBUG: cli.")) {
+		return data
+	}
+	if i := bytes.LastIndex(data, []byte("\nERROR:")); i >= 0 {
+		return data[i+1:]
+	}
+	return nil
+}
+
 type azExitError struct {
 	message    string
 	ExitCode   int
 	StatusCode int
 	Kind       string
+	// Detail is az's own error line when it failed without an HTTP status.
+	Detail string
+}
+
+var azErrorLine = regexp.MustCompile(`^(?:ERROR:\s*.+|[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):.*)$`)
+
+// azDetailSecrets redact credentials az's error line can echo: URL userinfo, authorization schemes,
+// credential-named parameters and long token-like runs (ADO PATs are 52+ characters).
+var azDetailSecrets = []struct {
+	pattern *regexp.Regexp
+	replace string
+}{
+	{regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s@]+@`), "${1}***@"},
+	{regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:(?:basic|bearer)\s+)?|(?:basic|bearer)\s+)\S+`), "${1}***"},
+	{regexp.MustCompile(`(?i)\b(pat|token|password|passwd|pwd|secret|sig|access_token)(\s*[:=]\s*)[^\s&'"]+`), "${1}${2}***"},
+}
+
+var azTokenRun = regexp.MustCompile(`[A-Za-z0-9]{32,}`)
+
+func azErrorDetail(data []byte) string {
+	// az reports its error as a run of ERROR lines, each possibly followed by a traceback; tracebacks
+	// logged before the first one are exceptions az handled itself, such as the failed az login probe.
+	if bytes.Contains(data, []byte("DEBUG: cli.")) && !bytes.HasPrefix(data, []byte("ERROR:")) {
+		i := bytes.Index(data, []byte("\nERROR:"))
+		if i < 0 {
+			return ""
+		}
+		data = data[i+1:]
+	}
+	var detail, last string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if !azErrorLine.MatchString(line) {
+			continue
+		}
+		if strings.HasPrefix(line, "ERROR:") {
+			if detail == "" {
+				detail = line
+			}
+			continue
+		}
+		last = line
+	}
+	// az prints a generic line before a Python traceback; the exception that ends it says what failed.
+	if last != "" && (detail == "" || strings.Contains(detail, "unexpected error")) {
+		detail = last
+	}
+	if pat := os.Getenv("AZURE_DEVOPS_EXT_PAT"); pat != "" {
+		detail = strings.ReplaceAll(detail, pat, "***")
+	}
+	for _, secret := range azDetailSecrets {
+		detail = secret.pattern.ReplaceAllString(detail, secret.replace)
+	}
+	detail = azTokenRun.ReplaceAllStringFunc(detail, func(run string) string {
+		if strings.ContainsAny(run, "0123456789") && strings.IndexFunc(run, unicode.IsLetter) >= 0 {
+			return "***"
+		}
+		return run
+	})
+	detail = strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return -1
+		}
+		return r
+	}, detail)
+	if len(detail) > 300 {
+		detail = strings.ToValidUTF8(detail[:300], "") + "..."
+	}
+	return detail
 }
 
 func newAZExit(exitCode, statusCode int) *azExitError {
@@ -184,7 +326,21 @@ func newAZFailure(exitCode, statusCode int, kind string) *azExitError {
 	return &azExitError{message: message, ExitCode: exitCode, Kind: kind}
 }
 
+func newAZFailureDetail(exitCode, statusCode int, kind string, stderr []byte) *azExitError {
+	failure := newAZFailure(exitCode, statusCode, kind)
+	if statusCode == 0 && kind == "" {
+		failure.Detail = azErrorDetail(stderr)
+	}
+	return failure
+}
+
 func (err *azExitError) Error() string { return err.message }
+
+// workItemRoute selects the work item location. az resolves the resource name "workitems" to the create
+// location, whose route needs {type}, so the id is routed through a type segment that collapses to the id.
+func workItemRoute(id int) []string {
+	return []string{"id=" + strconv.Itoa(id), "type=/../" + strconv.Itoa(id)}
+}
 
 func (az AZ) invoke(ctx context.Context, org, project, resource string, route, query []string, method, mediaType string, body any) ([]byte, error) {
 	args := []string{"devops", "invoke", "--org", org, "--area", "wit", "--resource", resource, "--route-parameters", "project=" + project}
@@ -213,7 +369,9 @@ func (az AZ) invoke(ctx context.Context, org, project, resource string, route, q
 	if mediaType != "" {
 		args = append(args, "--media-type", mediaType)
 	}
-	args = append(args, "--api-version", "7.1", "--detect", "false", "--output", "json")
+	// --debug is what makes az log the HTTP status line; without it an HTTP failure and a failure before
+	// any request both end in a bare "ERROR: <message>". classifyAZFailure reads the status from that log.
+	args = append(args, "--api-version", "7.1", "--detect", "false", "--output", "json", "--debug")
 	run := az.Run
 	if run == nil {
 		run = runAZ
@@ -224,7 +382,9 @@ func (az AZ) invoke(ctx context.Context, org, project, resource string, route, q
 		var classified *azExitError
 		var exit *exec.ExitError
 		if errors.As(err, &classified) {
+			detail := classified.Detail
 			classified = newAZFailure(classified.ExitCode, classified.StatusCode, classified.Kind)
+			classified.Detail = detail
 		} else if errors.As(err, &exit) {
 			status, kind := classifyAZFailure(exit.Stderr[:min(len(exit.Stderr), maxAZStderr)])
 			classified = newAZFailure(exit.ExitCode(), status, kind)
@@ -233,6 +393,9 @@ func (az AZ) invoke(ctx context.Context, org, project, resource string, route, q
 		}
 		if classified != nil {
 			status = classified.Error()
+			if classified.Detail != "" {
+				status += ": " + classified.Detail
+			}
 		}
 		message := fmt.Sprintf("az devops invoke wit/%s %s: %s; check az devops login or AZURE_DEVOPS_EXT_PAT", resource, method, status)
 		if classified != nil && ctx.Err() == nil {
