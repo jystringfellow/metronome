@@ -208,6 +208,16 @@ Depends on: nothing outside this repository.
   the exact `## Security Impact` heading with both lines and one ticked, no `slack.com` link, and no private names.
   Expected: true.
 
+## Builder notes (round-3 review, non-blocking)
+
+- At use time, the alias helper ignores an alias login that is itself listed in the effective `required_ai_reviewers`.
+  For example, with required [a,b] and aliases {a:[b]}, a review by b counts only as b. The docs say so.
+- `internal/github/merge_pr.go` manual-merge preview counts person approvals without `CanApprove`. Listed logins
+  behave the same today. Leave it as is and note it under Open questions in the PR, unless excluding alias logins there is trivial.
+- Registering `review.ai_reviewer_aliases` adds a key to workstream `Sources` maps (API and `workstream list --json`)
+  even when the option is off. That additive key is accepted under R9. The map equality must treat nil and empty as
+  equal, so replaying old events does not mark the field as workstream-owned.
+
 ## Out of scope
 
 - Configuring aliases for any workstream or deployment (the requester's step).

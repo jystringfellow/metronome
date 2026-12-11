@@ -67,7 +67,7 @@
       "round": 3,
       "traceability": "pass: R1-R10 covered by A1-A11",
       "grounding": "pass: sameMergeTarget at internal/cli/mcp_merge.go:128; mcp_merge_test.go exists",
-      "review": "pending"
+      "review": "APPROVE (task-01bd905c); 3 minor findings folded into spec 'Builder notes'"
     }
   ],
   "spec_reopened": false,
