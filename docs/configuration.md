@@ -561,6 +561,14 @@ for chart checks and image upgrades.
   `trusted_bots` for that. Reviews from either list do not approve a slice unless the identity also qualifies as a
   `merge.approvers` delegate on a plan-confirmed `merge.auto_tiers` tier. The empty default turns the
   human-review readiness signal off. See [human review readiness](runners.md#human-review-readiness).
+  `approval_covers_bot_summaries` (default `false`) stops an approving summary from starting rework. When it is
+  `true` and no latest review at the current head requests changes, the newest approval at that head by a
+  `required_ai_reviewers` login or by an approver Metronome records sets a cover time. A trusted bot's or required
+  AI reviewer's conversation comment posted at or before that time, and the approval body of either kind of login,
+  no longer count toward the quiet period or post-approval triage. Comment and review logins are not paired, so an
+  earlier summary from any trusted bot is covered too. Fix commands, review threads, change requests and comments
+  after the cover time still start rework. Set it with `workstream set NAME --approval-covers-bot-summaries on|off`
+  or restore inheritance with `workstream set NAME --inherit review.approval_covers_bot_summaries`.
   `ready_requires` governs non-terminal [team notices](team-notify.md) for this workstream. `checks`
   (default) adds no activity requirement; `complete_activity` requires a complete read of current-head
   review activity; `no_open_threads` also requires no trusted unanswered threads or applicable pending
