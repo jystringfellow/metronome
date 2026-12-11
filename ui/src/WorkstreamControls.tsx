@@ -120,7 +120,26 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 const article = (role: Role) => role === 'owner' ? 'an owner' : 'a collaborator';
 const workstreamPath = (workstream: Workstream) => `/v1/workstreams/${encodeURIComponent(workstream.name)}`;
 const addPersonField = '[data-add-person] input[name="actor"]';
-const refocus = (selector: string) => requestAnimationFrame(() => document.querySelector<HTMLElement>(selector)?.focus());
+// The board refresh after an action re-sorts and re-renders the rows asynchronously, so focus must follow the
+// element the selector names once that settles, not a node captured before the move. Re-query each frame until the
+// target holds focus across two consecutive frames (the re-render has landed) or the window ends. Only reclaim focus
+// from nothing (body/null), so a deliberate move such as a closing dialog restoring focus to its trigger still wins.
+const refocus = (selector: string) => {
+  let held = 0;
+  let frames = 0;
+  const settle = () => {
+    const target = document.querySelector<HTMLElement>(selector);
+    const active = document.activeElement;
+    if (target && target === active) {
+      if (++held >= 2) return;
+    } else {
+      held = 0;
+      if (target && (!active || active === document.body)) target.focus();
+    }
+    if (++frames < 20) requestAnimationFrame(settle);
+  };
+  requestAnimationFrame(settle);
+};
 
 function Avatar({ actor }: { actor: string }) {
   return <Box component="span" aria-hidden="true" sx={{

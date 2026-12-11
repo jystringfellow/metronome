@@ -922,26 +922,38 @@ func injectCollaborator(workstream, collaborator string) func(http.Handler) http
 	}
 }
 
-// TestBoardPagePeopleButtonContrast measures the enabled contained primary button's own colours and asserts the
-// theme keeps text against fill at least at the WCAG AA 4.5:1 minimum in both light and dark mode.
+// TestBoardPagePeopleButtonContrast measures the contained primary Add button and the contained error Remove-confirm
+// button's own fill and text colours and asserts the theme keeps each at least at the WCAG AA 4.5:1 minimum in both
+// light and dark mode. The error button is covered because MUI's default red fails the ratio in dark.
 func TestBoardPagePeopleButtonContrast(t *testing.T) {
 	boardBrowserPath(t)
 	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	boardRequireResult(t)(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
 	page := fixture.page
 	page.media("light")
 	page.open("/?workstream=default")
 	fixture.signIn()
 	page.waitFor(managesPeople)
 	openPeople(page)
+	const add = `[data-action="add-person"]`
+	const remove = `[data-action="remove-person"]`
+	// Open sam's remove confirmation first, so its contained error button is on screen before the Add field's
+	// autocomplete popup can overlap the click target.
+	page.waitFor(personRole("sam", "Collaborator"))
+	page.click(`[data-remove="sam"]`)
+	page.waitFor(`document.activeElement?.dataset.action === 'remove-person'`)
 	page.focus(`[data-add-person] input[name="actor"]`)
 	page.typeText("sam")
-	const add = `[data-action="add-person"]`
 	page.waitFor(actionButton("add-person") + ` && !` + actionButton("add-person") + `.disabled`)
 	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(add) + `)).backgroundColor === 'rgb(106, 58, 153)'`)
 	page.check(containedContrast(add) + ` >= 4.5`)
+	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(remove) + `)).backgroundColor === 'rgb(148, 38, 59)'`)
+	page.check(containedContrast(remove) + ` >= 4.5`)
 	page.media("dark")
 	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(add) + `)).backgroundColor === 'rgb(217, 191, 255)'`)
 	page.check(containedContrast(add) + ` >= 4.5`)
+	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(remove) + `)).backgroundColor === 'rgb(255, 182, 193)'`)
+	page.check(containedContrast(remove) + ` >= 4.5`)
 }
 
 // TestBoardPagePeopleAddedBy shows "added by NAME on DATE" where the events record who brought someone in, and
@@ -1004,6 +1016,29 @@ func TestBoardPagePeopleRoleChangeFocus(t *testing.T) {
 	page.waitFor(`document.querySelector('[data-toast]')?.getAttribute('aria-live') === 'polite'`)
 	page.waitFor(`document.activeElement === ` + roleSelect("amy"))
 	page.check(personRow("amy") + `.compareDocumentPosition(` + personRow("pat") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
+}
+
+// TestBoardPagePeopleRoleChangeFocusDemotion demotes an owner whose row drops below another owner's into the
+// collaborator group and checks focus follows the person's role selector to its new position after the rows
+// re-sort, with the toast's aria-live region announcing the new role.
+func TestBoardPagePeopleRoleChangeFocusDemotion(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	boardRequireResult(t)(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "amy"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	// Owners sort alphabetically, so amy starts above pat; both are owners, so neither selector is the last-owner lock.
+	page.waitFor(personRole("amy", "Owner") + ` && ` + personRole("pat", "Owner") + ` && !` + roleSelect("amy") + `.disabled`)
+	page.check(personRow("amy") + `.compareDocumentPosition(` + personRow("pat") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
+	chooseOption(page, `[data-role-select="amy"]`, "collaborator")
+	page.waitFor(personRole("amy", "Collaborator") + ` && ` + toastText + ` === 'amy is now a collaborator.'`)
+	page.waitFor(`document.querySelector('[data-toast]')?.getAttribute('aria-live') === 'polite'`)
+	page.waitFor(`document.activeElement === ` + roleSelect("amy"))
+	// The demoted row has moved below pat, the remaining owner, and focus landed on amy's selector there.
+	page.check(personRow("pat") + `.compareDocumentPosition(` + personRow("amy") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
 }
 
 // TestBoardPagePeopleSelfChange checks that demoting or removing yourself asks for a confirmation naming the loss of

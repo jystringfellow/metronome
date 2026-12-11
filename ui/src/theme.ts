@@ -81,6 +81,9 @@ export function boardTheme() {
       text: { primary: text, secondary: color('muted') },
       divider: border,
       primary: { main: color('accent-text') },
+      // MUI's default error red keeps white text at ~3.7:1 for a contained button in dark mode; the danger token is
+      // dark in light mode and light in dark mode, so MUI's auto contrastText clears WCAG AA 4.5:1 in both.
+      error: { main: color('danger') },
     },
     shape: { borderRadius: radius },
     typography: {
