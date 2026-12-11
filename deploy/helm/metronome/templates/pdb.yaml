@@ -1,0 +1,14 @@
+{{- include "metronome.validate" . -}}
+{{- if .Values.standby.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "metronome.fullname" . }}
+  labels:
+    {{- include "metronome.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.standby.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "metronome.selectorLabels" . | nindent 6 }}
+{{- end }}

@@ -3,6 +3,9 @@
 {{- if and .Values.authProxy.enabled (get $auth "board_origin") (not (hasKey $auth "trusted_proxies")) -}}
 {{- $_ := set $auth "trusted_proxies" (list "127.0.0.1/32" "::1/128") -}}
 {{- end -}}
+{{- if and (gt (int .Values.standby.replicas) 1) (get $auth "board_origin") .Values.standby.podNetworks -}}
+{{- $_ := set $auth "trusted_proxies" (concat (get $auth "trusted_proxies" | default list) .Values.standby.podNetworks | uniq) -}}
+{{- end -}}
 {{- if .Values.branding.existingConfigMap -}}
 {{- $brand := $config.branding | default dict -}}
 {{- range $field, $key := .Values.branding.files -}}

@@ -408,6 +408,109 @@ envFromSecrets: [example-secrets]
 		mustRender(t, "-f", postgres, "--set", "standby.enabled=false,standby.hold=null,standby.minReadySeconds=-1,terminationGracePeriodSeconds=19")
 	})
 
+	t.Run("standby replicas", func(t *testing.T) {
+		replicas := func(document string) int {
+			var deployment struct{ Spec struct{ Replicas int } }
+			if err := yaml.Unmarshal([]byte(document), &deployment); err != nil {
+				t.Fatal(err)
+			}
+			return deployment.Spec.Replicas
+		}
+		single := mustRender(t, "-f", postgres, "--set", "standby.enabled=true")
+		if replicas(single["Deployment"]) != 1 || single["PodDisruptionBudget"] != "" {
+			t.Fatalf("default standby must keep one replica and no budget:\n%s", single["Deployment"])
+		}
+		chartOmits(t, single["Deployment"], "--advertise-url", "POD_IP")
+		pair := mustRender(t, "-f", postgres, "--set", "standby.enabled=true,standby.replicas=2,standby.podDisruptionBudget.enabled=true")
+		if replicas(pair["Deployment"]) != 2 {
+			t.Fatalf("expected two replicas:\n%s", pair["Deployment"])
+		}
+		chartContains(t, pair["Deployment"], "--advertise-url", "http://$(POD_IP):7340", "fieldPath: status.podIP", "--standby")
+		chartContains(t, pair["PodDisruptionBudget"], "kind: PodDisruptionBudget", "minAvailable: 1")
+		noBudget := mustRender(t, "-f", postgres, "--set", "standby.enabled=true,standby.replicas=2")
+		if noBudget["PodDisruptionBudget"] != "" {
+			t.Fatal("the budget must be optional")
+		}
+		refuse(t, "standby.replicas above 1 requires standby.enabled=true", "-f", postgres, "--set", "standby.replicas=2")
+		refuse(t, "standby.podDisruptionBudget.enabled requires standby.replicas of at least 2", "-f", postgres, "--set", "standby.enabled=true,standby.podDisruptionBudget.enabled=true")
+		for _, value := range []string{"0", "-1", "1.5", "true", `"2"`} {
+			refuse(t, "standby.replicas must be an integer of at least 1", "-f", postgres, "--set", "standby.enabled=true", "-f", chartValues(t, "standby: {replicas: "+value+"}"))
+		}
+	})
+	t.Run("standby off rollback on two replicas", func(t *testing.T) {
+		data, err := os.ReadFile("../../docs/kubernetes.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var standbyOff string
+		for _, line := range strings.Split(string(data), "\n") {
+			if set, found := strings.CutPrefix(strings.TrimSpace(line), "--set standby.enabled=false,"); found {
+				standbyOff = "standby.enabled=false," + set
+				break
+			}
+		}
+		if standbyOff == "" {
+			t.Fatal("docs/kubernetes.md has no documented --set standby.enabled=false command")
+		}
+		installed := chartValues(t, "standby: {enabled: true, replicas: 2, podDisruptionBudget: {enabled: true}}")
+		off := mustRender(t, "-f", postgres, "-f", installed, "--set", standbyOff)
+		var deployment struct {
+			Spec struct {
+				Replicas int
+				Strategy struct{ Type string }
+			}
+		}
+		if err := yaml.Unmarshal([]byte(off["Deployment"]), &deployment); err != nil {
+			t.Fatal(err)
+		}
+		if deployment.Spec.Replicas != 1 || deployment.Spec.Strategy.Type != "Recreate" || off["PodDisruptionBudget"] != "" {
+			t.Fatalf("documented standby-off command must render Recreate, one replica and no budget:\n%s", off["Deployment"])
+		}
+		chartOmits(t, off["Deployment"], "--standby")
+		refuse(t, "standby.replicas above 1 requires standby.enabled=true", "-f", postgres, "-f", installed, "--set", "standby.enabled=false")
+	})
+	t.Run("standby trusted pod networks", func(t *testing.T) {
+		const auth = `issuer: https://issuer.example.com, audience: metronome, actor_claim: email, client_id: board, board_origin: "https://metronome.example.com"`
+		board := chartValues(t, "config: {auth: {"+auth+"}}")
+		proxies := func(t *testing.T, args ...string) []string {
+			t.Helper()
+			documents := mustRender(t, append([]string{"-f", postgres}, args...)...)
+			cfg, err := instance.Parse(strings.NewReader(chartConfig(t, documents["ConfigMap"])))
+			if err != nil || cfg.Auth == nil {
+				t.Fatalf("rendered config does not load: %v", err)
+			}
+			var got []string
+			for _, prefix := range cfg.Auth.TrustedProxyPrefixes() {
+				got = append(got, prefix.String())
+			}
+			return got
+		}
+		pod := []string{"10.244.0.0/16", "fd00:10:244::/48"}
+		podValues := chartValues(t, `standby: {podNetworks: ["10.244.0.0/16", "fd00:10:244::/48"]}`)
+		refuse(t, "standby.podNetworks must be set", "-f", postgres, "-f", board, "--set", "standby.enabled=true,standby.replicas=2")
+		if got := proxies(t, "-f", board, "-f", podValues, "--set", "standby.enabled=true,standby.replicas=2"); !slices.Equal(got, pod) {
+			t.Fatalf("forwarding pods must trust the pod networks, got %v", got)
+		}
+		explicit := chartValues(t, "config: {auth: {"+auth+`, trusted_proxies: ["192.0.2.25/32", "10.244.0.0/16"]}}`)
+		if got := proxies(t, "-f", explicit, "-f", podValues, "--set", "standby.enabled=true,standby.replicas=2"); !slices.Equal(got, append([]string{"192.0.2.25/32"}, pod...)) {
+			t.Fatalf("explicit list must be kept and extended without duplicates, got %v", got)
+		}
+		narrowed := chartValues(t, `standby: {podNetworks: ["10.244.0.0/16"]}`)
+		if got := proxies(t, "-f", board, "-f", narrowed, "--set", "standby.enabled=true,standby.replicas=2"); !slices.Equal(got, []string{"10.244.0.0/16"}) {
+			t.Fatalf("narrowed pod networks, got %v", got)
+		}
+		optOut := chartValues(t, `standby: {podNetworks: []}`)
+		for _, args := range [][]string{
+			{"-f", board, "--set", "standby.enabled=true"},
+			{"-f", board},
+			{"-f", board, "-f", optOut, "--set", "standby.enabled=true,standby.replicas=2"},
+		} {
+			if got := proxies(t, args...); len(got) != 0 {
+				t.Fatalf("%v must not trust pod networks, got %v", args, got)
+			}
+		}
+		chartOmits(t, chartConfig(t, mustRender(t, "-f", postgres, "--set", "standby.enabled=true,standby.replicas=2")["ConfigMap"]), "trusted_proxies")
+	})
 	t.Run("standby hold", func(t *testing.T) {
 		for _, value := range []string{"25", "0", "true", "null", `""`, `"25"`, `"bogus"`, `"1d"`, `"-25s"`, `"25s garbage"`, `"1e2s"`, `"999999999999999999999h"`, `"9223372036854775808ns"`, `"9223372036854775807ns1ns"`, `"0s"`, `".999999999s"`} {
 			t.Run("invalid/"+value, func(t *testing.T) {

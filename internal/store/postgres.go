@@ -88,6 +88,9 @@ func openPostgresWriter(ctx context.Context, url string, marker bool, migrations
 		return nil, err
 	}
 	s.migrations = migrations
+	if err := s.advertiseFrom(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.connect(ctx, true); err != nil {
 		return nil, err
 	}
@@ -118,6 +121,13 @@ func (s *Postgres) Description() string {
 	return fmt.Sprintf("PostgreSQL database %q on %q:%d", s.config.Database, s.config.Host, s.config.Port)
 }
 
+type sqlStateError struct {
+	message string
+	code    string
+}
+
+func (e *sqlStateError) Error() string { return e.message }
+
 func postgresError(operation string, err error) error {
 	if err == nil {
 		return nil
@@ -127,7 +137,7 @@ func postgresError(operation string, err error) error {
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		return fmt.Errorf("PostgreSQL %s failed (SQLSTATE %s)", operation, pgErr.Code)
+		return &sqlStateError{message: fmt.Sprintf("PostgreSQL %s failed (SQLSTATE %s)", operation, pgErr.Code), code: pgErr.Code}
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return fmt.Errorf("PostgreSQL %s failed: connection refused", operation)

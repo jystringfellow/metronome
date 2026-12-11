@@ -590,6 +590,21 @@ source sessions remain unchanged. With durable sessions on, users must sign in a
 destination. Keep the original SQLite file as a backup.
 Check `/readyz` and ensure `last_seq` equals the sequence reported by the migration before resuming the loops.
 
+## Permanent standby and finding the writer
+
+With two replicas (`standby.replicas: 2`), one process is the writer and the other waits as a permanent
+standby. The standby forwards board, API, CLI and MCP requests to the writer, so a client may use either pod.
+To find the writer, call `/readyz` on each pod. The writer reports `ready`. A standby reports `standby` with
+a `writer` field holding the address it forwards to. A standby takes over when the writer receives `SIGTERM` or
+loses its database connection; requests wait up to `--standby-hold` and then get `503` with `Retry-After: 1`.
+Only requests the standby could buffer (a `Content-Length` body of at most 1 MiB, while fewer than 32 others are
+buffered) are held and replayed. If the writer goes away after it may have received a write, the standby replays
+it only when it carries `Idempotency-Key`; otherwise the client gets `502` `bad_gateway` saying the write may
+have been applied, and should check before retrying. Send `Idempotency-Key` on writes that should survive a
+takeover. A standby that loses its own database connection reconnects and keeps waiting, still forwarding to the
+writer it last saw. Without `auth.board_durable_sessions`,
+a takeover signs board users out. See [Kubernetes](kubernetes.md#two-replicas-with-a-permanent-standby).
+
 ## Probes
 
 For a hosted instance, use `metronome serve --config instance.json` with a database on persistent storage

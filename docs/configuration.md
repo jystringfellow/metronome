@@ -520,12 +520,15 @@ for chart checks and image upgrades.
   `board_client_id` and makes the board try one silent `prompt=none` sign-in when a tab opens it signed
   out; each tab stops trying after one attempt, a sign-out, an expiry or a revocation. Board Sign out
   leaves the issuer session alive, so a new tab can sign in again silently: do not enable it on shared
-  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows live on one replica, and so do
-  sessions unless `board_durable_sessions` is on, so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
+  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows live
+  in one replica's memory, and so do sessions unless `board_durable_sessions` is on. A forwarding standby
+  (Kubernetes `standby.replicas: 2`) forwards `/v1/session/start` and the callback to the writer, so a
+  browser reaches the same process. To roll back, remove `board_auto_sign_in` and `board_client_id`
   (keeping `client_id`), or also remove `board_origin` if there is no `client_id`. See
   [redirect sign-in](authentication.md#redirect-sign-in). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
-  Proxy identity headers are not credentials. Without `board_durable_sessions`, board sessions live on one
-  replica and users must sign in again after a restart. `board_durable_sessions` (instance-file only,
+  Proxy identity headers are not credentials. Without `board_durable_sessions`, board sessions live in the
+  memory of the pod that signed the user in, so a pod restart or a standby takeover signs board users out
+  and they must sign in again. `board_durable_sessions` (instance-file only,
   default `false`) requires `board_origin` and keeps board sessions, encrypted, in the event store's
   database so they survive restarts and PostgreSQL standby takeovers; it requires a 32-byte base64 key in
   `METRONOME_BOARD_SESSION_KEY`, `METRONOME_BOARD_SESSION_KEY_FILE` or

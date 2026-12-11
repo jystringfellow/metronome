@@ -321,9 +321,10 @@ names the board client, so a board ID token can never be used against the API; c
 API access tokens do not include the board client in `aud` before enabling it.
 
 Pending flows live in one replica's memory, and so do sessions unless [durable sessions](#durable-sessions)
-are on: run one replica, or route `/v1/session/start` and `/v1/session/callback` for a browser to the same
-replica. Forward `Cookie` unchanged on the
-callback and keep its query string intact.
+are on. A forwarding standby (Kubernetes `standby.replicas: 2`) forwards `/v1/session/start` and
+`/v1/session/callback` to the writer, so a browser reaches the same process and no sticky routing is needed.
+Without durable sessions, a restart or writer takeover requires another sign-in. Forward `Cookie`
+unchanged on the callback and keep its query string intact.
 
 On the board, Sign in then takes the browser to the issuer in the same tab and brings it back to the page
 and query it started from, signed in. The button stays disabled as "Signing in…" while the browser leaves,

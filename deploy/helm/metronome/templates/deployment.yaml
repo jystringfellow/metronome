@@ -7,7 +7,7 @@ metadata:
   labels:
     {{- include "metronome.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ int .Values.standby.replicas }}
   {{- if .Values.standby.enabled }}
   minReadySeconds: {{ .Values.standby.minReadySeconds }}
   strategy:
@@ -67,11 +67,21 @@ spec:
             - --standby
             - --standby-hold
             - {{ .Values.standby.hold | quote }}
+            {{- if gt (int .Values.standby.replicas) 1 }}
+            - --advertise-url
+            - http://$(POD_IP):7340
+            {{- end }}
             {{- end }}
           ports:
             - name: http
               containerPort: 7340
           env:
+            {{- if gt (int .Values.standby.replicas) 1 }}
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            {{- end }}
             - name: METRONOME_ACTOR
               value: {{ .Values.actor | quote }}
             {{- if and (eq .Values.database.type "postgres") (not $secretFiles) }}

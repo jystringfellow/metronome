@@ -23,6 +23,29 @@ database:
 # PostgreSQL only; upgrade to a handoff-capable image before enabling.
 standby:
   enabled: false
+  # Replicas of the Deployment. 1 is the single replica of today. 2 runs one
+  # writer and one permanent warm standby: requests that reach the standby are
+  # forwarded to the writer (the pods advertise their pod IP through the
+  # downward API). Above 1 requires enabled: true. Board sessions are in
+  # memory until durable sessions land, so a failover signs people out.
+  # Above 1 also requires private pod IPs (10/8, 172.16/12, 192.168/16,
+  # 100.64/10 or IPv6 fc00::/7): a pod with a public IP, such as a global
+  # unicast IPv6 address, refuses to start.
+  replicas: 1
+  # With replicas above 1 and config.auth.board_origin set, these networks are
+  # appended to config.auth.trusted_proxies so the writer honours the
+  # X-Forwarded-For a standby adds when it forwards, and keys sign-in rate
+  # limiting on the real client rather than the standby pod. Any peer in a
+  # listed network can then choose its own rate-limit key, so there is no
+  # default: set it to the cluster's pod CIDRs (for example [10.244.0.0/16]),
+  # or [] to trust none and key rate limiting on the standby pod. The chart
+  # refuses to render with replicas above 1 and board_origin until you choose.
+  podNetworks: null
+  # Keeps one replica available through voluntary evictions such as node
+  # drains. Requires replicas of at least 2.
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
   hold: 25s
   # Availability delay consumes the request hold. Raise hold with this setting:
   # hold must exceed minReadySeconds + 18s, with extra room for measured startup.

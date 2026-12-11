@@ -112,10 +112,85 @@ From another terminal, request `http://localhost:7340/readyz` and open `http://l
 the board. Startup and liveness probes use `/healthz`; readiness uses `/readyz` to check store health after replay, or to admit bounded waiting traffic
 in standby mode. Probes directly address Metronome, not an authenticating proxy.
 
+## Two replicas with a permanent standby
+
+Set `standby.enabled=true` and `standby.replicas=2` to run one writer and one permanent warm standby. The
+default `standby.replicas: 1` renders the single replica of today. Values above 1 need `standby.enabled=true`
+and PostgreSQL. Each pod passes `--advertise-url http://$POD_IP:7340` (the pod IP comes from the downward API),
+so the Service can reach either pod: the standby is Ready (`/readyz` is `200 standby`) and forwards every
+request to the writer, returning the writer's status and body. If the writer pod is evicted or its connection
+drops, the standby takes the writer lock, holds requests for up to `standby.hold` meanwhile, and answers `503`
+with `Retry-After: 1` if the hold expires. Only bodies with a `Content-Length` of at most 1 MiB, up to 32 at a
+time, are buffered and replayed; larger, unsized or excess bodies are streamed once. A write the writer may have
+received before it went away is replayed only if it carries `Idempotency-Key`; otherwise the client gets `502`
+`bad_gateway` (the write may have been applied). See
+[Permanent standby](operations.md#permanent-standby-and-finding-the-writer).
+
+On an IPv6 pod `serve` brackets the bare address, so the writer publishes `http://[<pod-ip>]:7340`. Pod IPs must
+be private: `serve` refuses an advertise URL whose host is not a loopback, private (10/8, 172.16/12, 192.168/16,
+IPv6 `fc00::/7`) or shared (`100.64.0.0/10`) address, because advertisements are not authenticated and the
+standby forwards credentials to them. On clusters whose pod IPs are public, such as global unicast IPv6 pod
+networks, keep `standby.replicas: 1`; a second replica would exit with a usage error at startup.
+
+Because the standby forwards to the writer's pod IP, any NetworkPolicy that restricts port 7340 must still allow
+ingress on port 7340 from the other Metronome pods, selected by the chart's pod labels
+`app.kubernetes.io/name` and `app.kubernetes.io/instance`. For example, for release `metronome`:
+
+```
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: metronome-pod-to-pod
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: metronome
+      app.kubernetes.io/instance: metronome
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: metronome
+              app.kubernetes.io/instance: metronome
+      ports:
+        - port: 7340
+          protocol: TCP
+```
+
+NetworkPolicies are additive: keep the policies that admit the ingress or proxy path and kubelet probes
+alongside this one.
+
+With board sign-in (`config.auth.board_origin`) and `standby.replicas` above 1, the chart appends
+`standby.podNetworks` to `config.auth.trusted_proxies` (after the explicit list, if any). The writer then sees
+the standby pod as a trusted peer and honours the `X-Forwarded-For` hop the standby appends, so sign-in rate
+limiting keys on the real client rather than on the standby pod. There is no default, because any pod in a
+trusted network can supply `X-Forwarded-For` for rate-limit keying: set `standby.podNetworks` to the cluster's
+pod CIDRs (for example `["10.244.0.0/16"]`), or to `[]` to trust none, in which case the writer keys rate limiting
+on the standby pod. The chart refuses to render with `standby.replicas` above 1 and `board_origin` set until
+`standby.podNetworks` is a list. One replica renders no change.
+
+```
+standby:
+  enabled: true
+  replicas: 2
+  podDisruptionBudget:
+    enabled: true   # minAvailable: 1; requires replicas of at least 2
+```
+
+`standby.podDisruptionBudget.enabled` adds a PodDisruptionBudget with `minAvailable: 1`, so a node drain never
+evicts both pods. The chart refuses it with one replica, where it would block every drain.
+
+Without `auth.board_durable_sessions`, board sessions live in the memory of the pod that signed the user in, so
+a takeover signs board users out; with it on, the new writer honours them. To tell which pod is the writer, call `/readyz` on each pod: the writer answers
+`{"status":"ready"}` and the standby answers `{"status":"standby","writer":"http://<pod-ip>:7340"}`.
+
 ## Standby rollouts (PostgreSQL only)
 
-Standby is opt-in: the chart keeps one desired replica, with one surge candidate and exactly one
-writer. It requires PostgreSQL through a direct or session-preserving connection; transaction
+Standby is opt-in: with the default `standby.replicas: 1` the chart keeps one desired replica, with one
+surge candidate and exactly one writer. With `standby.replicas: 2` it keeps two desired replicas (one writer,
+one permanent standby) plus one surge candidate, so a rollout replaces the pods one at a time and the
+verification below expects two replacement pods. It requires PostgreSQL through a direct or session-preserving connection; transaction
 pooling cannot preserve writer and marker locks. SQLite is refused. `authProxy.enabled=true` is
 also refused: the Service targets the proxy container, whose shutdown this protocol does not drain.
 
@@ -125,12 +200,16 @@ the previous image digest and configuration for rollback. Clear a stale digest w
 (a digest takes precedence). Set `terminationGracePeriodSeconds` to at least 20 in this first step
 (30 below), even though standby is off. Kubernetes uses the terminating pod A's own grace period;
 setting the floor only on candidate B in step 2 does not protect the first handoff.
+On a two-replica install (`standby.replicas: 2` in `values.yaml`), also set `standby.replicas=1` in this
+step, because the chart refuses `standby.replicas` above 1 with standby off; for the same reason set
+`standby.podDisruptionBudget.enabled=false`, which the chart refuses with one replica. Both are harmless on a
+single-replica install. The second step returns to the replica count and budget in `values.yaml`.
 With your chosen compatible tag in `STANDBY_VERSION`, run:
 
 ```sh
 helm upgrade metronome deploy/helm/metronome -f values.yaml \
   --set-string image.tag="$STANDBY_VERSION" --set-string image.digest= \
-  --set standby.enabled=false,terminationGracePeriodSeconds=30
+  --set standby.enabled=false,standby.replicas=1,standby.podDisruptionBudget.enabled=false,terminationGracePeriodSeconds=30
 kubectl rollout status deployment/metronome
 kubectl exec deployment/metronome -c metronome -- metronome --server http://127.0.0.1:7340 version
 ```
@@ -150,9 +229,9 @@ seeding after A is removed is an outage, even after `kubectl rollout status` suc
 `maxUnavailable: 0` protects against candidate failures before B reports Kubernetes Ready; it
 does not preserve A after B becomes available.
 
-After the second upgrade, identify B explicitly. Once rollout completes, require exactly one
-non-terminating pod owned by the Deployment's current ReplicaSet (adjust namespace/release names
-as needed):
+After the second upgrade, identify B explicitly. Once rollout completes, require exactly
+`standby.replicas` non-terminating pods owned by the Deployment's current ReplicaSet, and select the
+one that is the writer (adjust namespace/release names, and `REPLICAS`, as needed):
 
 ```sh
 set -eu
@@ -162,15 +241,21 @@ RS=$(kubectl get replicasets -l app.kubernetes.io/instance=metronome -o json | \
     any(.metadata.ownerReferences[]?; .kind == "Deployment" and .name == "metronome") and
     .metadata.annotations["deployment.kubernetes.io/revision"] == $revision
   )] | if length == 1 then .[0].metadata.name else error("expected current ReplicaSet") end')
-B=$(kubectl get pods -l app.kubernetes.io/instance=metronome -o json | \
-  jq -er --arg rs "$RS" '[.items[] | select(.metadata.deletionTimestamp == null and
+REPLICAS=1   # set to standby.replicas
+PODS=$(kubectl get pods -l app.kubernetes.io/instance=metronome -o json | \
+  jq -er --arg rs "$RS" --argjson replicas "$REPLICAS" '[.items[] | select(.metadata.deletionTimestamp == null and
     any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .name == $rs)
-  )] | if length == 1 then .[0].metadata.name else error("expected one replacement pod") end')
+  ) | .metadata.name] | if length == $replicas then .[] else error("expected \($replicas) replacement pods") end')
+echo "$PODS"
+B=$(echo "$PODS" | head -n 1)
 test -n "$B" && kubectl port-forward "pod/$B" 7340:7340
 ```
 
 Keep that port-forward in the foreground. In another terminal, run this bounded check against B,
-requiring the JSON field `status` to equal `ready`, rather than only HTTP 200:
+requiring the JSON field `status` to equal `ready`, rather than only HTTP 200. With two replicas only
+one pod becomes the writer: if B stays `standby`, the check times out; stop the port-forward and
+run the check against the other pod in `PODS`, which must reach `ready`, and confirm B's `/readyz`
+`writer` field names that pod's IP.
 
 ```sh
 set -e
@@ -314,7 +399,10 @@ At grace expiry Kubernetes can SIGKILL the pod. Session loss releases ownership 
 durable events, but in-flight requests/responses can fail. This fallback is not seamless shutdown
 evidence. Do not add a preStop sleep in place of the server's sequenced drain and release.
 
-Rolling back to a standby-off chart revision uses Recreate and interrupts service. An image-only
+Rolling back to a standby-off chart revision uses Recreate and interrupts service. To turn standby off
+with `helm upgrade` on a two-replica install, set `standby.enabled=false,standby.replicas=1,standby.podDisruptionBudget.enabled=false`
+in the same step, as in the first enablement step: the chart refuses `standby.replicas` above 1 with standby
+off, and the budget with one replica. An image-only
 rollback below the standby-capable version while retaining standby flags exits on unknown flags
 and crash-loops; with `maxUnavailable: 0`, the incumbent writer keeps serving while the rollout
 stalls. A compatible standby rollback still requires schema/event compatibility and a persisted
@@ -406,9 +494,10 @@ redirect for API calls. Metronome authenticates API requests itself; probes stay
 session and proxy identity headers are not Metronome credentials.
 
 To enable [board sign-in](authentication.md#board-sign-in), set `auth.board_origin` to the public
-HTTPS origin, not the internal service address. The chart runs one replica: a pod restart drops
-board sessions, so users must sign in again, unless `auth.board_durable_sessions` is on, in which case sessions
-survive the restart until the token expires. When `authProxy.enabled` and `config.auth.board_origin`
+HTTPS origin, not the internal service address. Without `auth.board_durable_sessions`, board sessions
+live in the memory of the pod that signed the user in, so a pod restart or a standby takeover signs board
+users out and they must sign in again. With `auth.board_durable_sessions` on, sessions survive the restart
+or takeover until the token expires. When `authProxy.enabled` and `config.auth.board_origin`
 are set, the chart defaults `config.auth.trusted_proxies` to `["127.0.0.1/32", "::1/128"]` unless
 you supply a list. An explicit `[]` opts out. Add ingress CIDRs only if those actual infrastructure
 hops appear in the sanitized `X-Forwarded-For` chain and can be trusted to preserve it; see the
@@ -425,9 +514,10 @@ For [redirect sign-in](authentication.md#redirect-sign-in), also set
 `<board_origin>/v1/session/callback` with the issuer. Route `GET /v1/session/callback` to Metronome
 with `Cookie` and the query string unchanged, and without a proxy sign-in redirect or an injected
 `Authorization` header, which the callback refuses. Pending redirect flows are per-replica
-memory, so keep the chart's single replica or use sticky routing for `/v1/session/start` and the callback.
-The sessions a completed redirect installs live in the store and transfer across replicas and restarts until
-the token expires when `auth.board_durable_sessions` is on; with it off they are per-replica memory too.
+memory. With a forwarding standby (`standby.replicas: 2`), the standby forwards `/v1/session/start` and the
+callback to the writer, so both reach the same process and no sticky routing is needed. The sessions a
+completed redirect installs live in the store and transfer across replicas, restarts and takeovers until the
+token expires when `auth.board_durable_sessions` is on; with it off they are per-replica memory too.
 The callback's 20-per-minute limit is keyed like the start caps, so the same `X-Forwarded-For` and
 `config.auth.trusted_proxies` setup applies. Rehearse rollback by removing `config.auth.board_auto_sign_in`
 and `config.auth.board_client_id` with `config.auth.client_id` present and checking that device sign-in
@@ -481,7 +571,11 @@ Service must authenticate; the proxy does not provide per-action authorization. 
 authenticating ingress controller protects the whole application instead, explicitly set
 `ingress.allowWithoutProxy: true`. The chart otherwise refuses ingress without a proxy. Do not use a
 public LoadBalancer or NodePort Service without authentication. Apply network controls to restrict
-direct in-cluster access to the pod's port 7340; a proxy is not a network policy.
+direct in-cluster access to the pod's port 7340; a proxy is not a network policy. With
+`standby.replicas` above 1, such a NetworkPolicy must still allow ingress on port 7340 from the other
+Metronome pods (selected by the chart's `app.kubernetes.io/name` and `app.kubernetes.io/instance` pod
+labels), because the standby forwards every request to the writer's pod IP; see the pod-to-pod example in
+[Two replicas with a permanent standby](#two-replicas-with-a-permanent-standby).
 For private diagnostics with the proxy enabled, forward the Deployment's port 7340 locally rather
 than the Service port. Only trusted operators should have permission to do this.
 
