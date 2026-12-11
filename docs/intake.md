@@ -575,10 +575,10 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | `owner` | `System.AssignedTo.uniqueName`, then `displayName`, unless it is this instance's publisher assignment. Bare email-shaped values have ASCII letters lowercased; non-email identities pass through. Taken items keep this normalized assignee as owner, even if it equals `--assignee`. When unassigned, use `--owner` unchanged with `owner_defaulted: true`. |
 | rank | `Microsoft.VSTS.Common.BacklogPriority`, falling back to `Microsoft.VSTS.Common.StackRank`. |
 | `predicted_tier`, `labels` | Semicolon-separated `System.Tags`: `tier:N` (0–3) sets tier, other distinct tags are labels. |
-| `slices` | One slice if a repository is named by `Repo: OWNER/NAME` in Description or Acceptance Criteria, or inferred from `prs`; otherwise no pre-planned slices. |
+| `slices` | One slice if a repository is named by `Repo: OWNER/NAME` in Description or Acceptance Criteria, or inferred from `prs`; otherwise no pre-planned slices. The slice takes the item's title and a copy of the item's `criteria` (an empty list when there are none). |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria, plus GitHub PR Hyperlinks and resolved Development-panel GitHub PR ArtifactLinks on taken items. |
 | `after` | Refs of predecessors in the query result, finished or not, in link order without duplicates. |
-| `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, or its paragraphs if it has no list items. |
+| `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, in order, or its paragraphs if it has no list items. Set on the item whether or not it has a pre-planned slice; omitted when the field is empty. More than 50 criteria fails the read, naming the item. Later intake refreshes them like other source criteria, and an owner revision takes precedence. |
 | `claimed_by` | Foreign `metronome:claimed:INSTANCE` tags (sorted, comma-separated); otherwise assignee or `state STATE` for non-ready, unfinished `System.State`, unless the item is taken or this instance's tag is present. PR holds can still apply. |
 
 PR lines are excluded from intent and criteria. On taken items, intake attempts to resolve GitHub PR

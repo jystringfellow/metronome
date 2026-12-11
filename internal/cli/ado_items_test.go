@@ -285,3 +285,29 @@ func TestADOItemsIgnoredJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestADOItemsCarryItemCriteria(t *testing.T) {
+	az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[7] == "queries" {
+			return []byte(adoSavedQuery), nil
+		}
+		if args[7] == "wiql" {
+			return []byte(`{"queryResultType":"workItem","workItems":[{"id":12},{"id":13}]}`), nil
+		}
+		return []byte(`{"count":2,"value":[{"id":12,"fields":{"System.Title":"Export","System.State":"New","Microsoft.VSTS.Common.AcceptanceCriteria":"<ul><li>CSV</li><li>JSON</li></ul>","Microsoft.VSTS.Common.BacklogPriority":1}},{"id":13,"fields":{"System.Title":"Import","System.State":"New","Microsoft.VSTS.Common.AcceptanceCriteria":"<p>Repo: acme/app</p><p>Reads CSV</p>","Microsoft.VSTS.Common.BacklogPriority":2}}]}`), nil
+	}}
+	var out, notes bytes.Buffer
+	if code := cli.RunWithDeps(t.Context(), adoArgs(), &out, &notes, cli.Deps{Boards: az}); code != 0 {
+		t.Fatal(code, out.String(), notes.String())
+	}
+	var req api.BacklogRequest
+	if err := json.Unmarshal(out.Bytes(), &req); err != nil || len(req.Items) != 2 {
+		t.Fatal(out.String(), err)
+	}
+	if first := req.Items[0]; first.Ref != "AB#12" || !slices.Equal(first.Criteria, []string{"CSV", "JSON"}) || len(first.Slices) != 0 {
+		t.Fatal(first)
+	}
+	if second := req.Items[1]; second.Ref != "AB#13" || !slices.Equal(second.Criteria, []string{"Reads CSV"}) || len(second.Slices) != 1 || !slices.Equal(second.Slices[0].Criteria, second.Criteria) {
+		t.Fatal(second)
+	}
+}
