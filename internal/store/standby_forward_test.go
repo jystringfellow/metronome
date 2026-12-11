@@ -3,9 +3,14 @@ package store
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,18 +194,22 @@ func TestPostgresStandbyReconnects(t *testing.T) {
 		err error
 	}
 	done := make(chan result, 1)
+	var waits atomic.Int64
 	go func() {
-		s, err := OpenPostgresStandby(ctx, dsn, true, nil, nil)
+		s, err := OpenPostgresStandby(ctx, dsn, true, func() { waits.Add(1) }, nil)
 		done <- result{s, err}
 	}()
 	terminate := func() int {
 		var n int
-		err := admin.QueryRow(t.Context(), `SELECT count(*) FROM (SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name=$1) t`, advertisedName(standbyName)).Scan(&n)
+		err := admin.QueryRow(t.Context(), `SELECT count(*) FROM (SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name=$1) t`, advertisedName(standbyName, "")).Scan(&n)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
+	// Kill the session only once setup finished and the standby is polling:
+	// a failure during the first connection's setup is not retried by design.
+	waitFor(t, "standby waiting", func() bool { return waits.Load() > 0 })
 	waitFor(t, "standby connection", func() bool { return terminate() > 0 })
 	waitFor(t, "standby retry", func() bool { mu.Lock(); defer mu.Unlock(); return len(retries) > 0 })
 	select {
@@ -220,17 +229,187 @@ func TestPostgresStandbyReconnects(t *testing.T) {
 }
 
 func TestAdvertiseURL(t *testing.T) {
-	for _, ok := range []string{"http://10.0.0.5:7340", "https://metronome-0.example.com:7340/", "http://[2001:db8::1]:7340"} {
+	for _, ok := range []string{"http://10.0.0.5:7340", "https://metronome-0.metronome.default.svc:7340/", "http://[fd00::1]:7340",
+		"http://127.0.0.1:7340", "http://100.64.1.2:7340", "http://192.168.1.4:7340", "http://172.16.0.9:7340", "http://writer.ns.svc.cluster.local:7340"} {
 		if err := ValidateAdvertiseURL(ok); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "10.0.0.5:7340", "ftp://10.0.0.5", "http://", "http://u:p@10.0.0.5:1", "http://10.0.0.5/path", "http://10.0.0.5/?q=1", "http://averyveryveryveryveryveryveryverylonghostname.example.com:7340"} {
+	for _, bad := range []string{"", "10.0.0.5:7340", "ftp://10.0.0.5", "http://", "http://u:p@10.0.0.5:1", "http://10.0.0.5/path", "http://10.0.0.5/?q=1",
+		"http://averyveryveryveryveryveryveryverylonghostname.default.svc:7340",
+		"https://metronome-0.example.com:7340/", "http://8.8.8.8:7340", "http://[2001:db8::1]:7340", "http://attacker.example:80", "http://evil.svc.example.com:80"} {
 		if ValidateAdvertiseURL(bad) == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}
 	if advertisedURL("mtr-writer=http://10.0.0.5:7340") != "http://10.0.0.5:7340" || advertisedURL("psql") != "" || advertisedURL("mtr-writer=javascript:1") != "" {
 		t.Error("advertisedURL parse")
+	}
+	if advertisedURL("mtr-writer=http://10.0.0.5:7340 billing-api") != "http://10.0.0.5:7340" {
+		t.Error("advertisedURL with operator tag")
+	}
+	// An unauthenticated advertisement naming an off-cluster host is never a forwarding target.
+	for _, bogus := range []string{"mtr-writer=https://attacker.example:443", "mtr-writer=http://8.8.8.8:80", "mtr-writer=http://[2001:4860::8888]:80"} {
+		if got := advertisedURL(bogus); got != "" {
+			t.Errorf("advertisedURL(%q) = %q, want rejected", bogus, got)
+		}
+	}
+}
+
+func TestAdvertisedNameKeepsOperatorTag(t *testing.T) {
+	const writer = "http://10.0.0.5:7340"
+	if got := advertisedName(writer, ""); got != "mtr-writer=http://10.0.0.5:7340" {
+		t.Fatalf("no operator tag: %q", got)
+	}
+	if got := advertisedName(writer, "billing-api"); got != "mtr-writer=http://10.0.0.5:7340 billing-api" {
+		t.Fatalf("operator tag dropped: %q", got)
+	}
+	long := advertisedName(writer, strings.Repeat("x", 80))
+	if len(long) != maxApplicationName || advertisedURL(long) != writer {
+		t.Fatalf("long operator tag: %d bytes %q", len(long), long)
+	}
+	if got := advertisedName(writer, "mtr-writer=http://10.0.0.9:1"); got != "mtr-writer=http://10.0.0.5:7340" {
+		t.Fatalf("stale advertisement kept: %q", got)
+	}
+	s, err := newPostgres("postgres://u@127.0.0.1:1/db?application_name=billing-api", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.advertiseFrom(WithAdvertiseURL(t.Context(), writer)); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.config.RuntimeParams["application_name"]; got != "mtr-writer=http://10.0.0.5:7340 billing-api" {
+		t.Fatalf("connection application_name %q", got)
+	}
+}
+
+func TestPostgresAdvertisedNamePreservedOnServer(t *testing.T) {
+	requirePostgres(t)
+	dsn := pgtest.URL(t)
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Set("application_name", "billing-api")
+	parsed.RawQuery = query.Encode()
+	const writerURL = "http://10.1.2.3:7340"
+	writer, err := OpenPostgresWriter(WithAdvertiseURL(t.Context(), writerURL), parsed.String(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	admin := adminConnection(t, dsn)
+	var name string
+	if err := admin.QueryRow(t.Context(), `SELECT application_name FROM pg_stat_activity WHERE pid=$1`, writer.conn.PgConn().PID()).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(name, " billing-api") || advertisedURL(name) != writerURL {
+		t.Fatalf("server application_name %q", name)
+	}
+}
+
+// pgProxy forwards TCP to PostgreSQL until stop, after which connections are refused.
+type pgProxy struct {
+	ln    net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func startPGProxy(t *testing.T, target string) *pgProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &pgProxy{ln: ln}
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", target)
+			if err != nil {
+				client.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, client, server)
+			p.mu.Unlock()
+			go func() { _, _ = io.Copy(server, client); server.Close() }()
+			go func() { _, _ = io.Copy(client, server); client.Close() }()
+		}
+	}()
+	t.Cleanup(p.stop)
+	return p
+}
+
+func (p *pgProxy) stop() {
+	_ = p.ln.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		_ = c.Close()
+	}
+	p.conns = nil
+}
+
+func TestPostgresStandbyGivesUpOnLostDatabase(t *testing.T) {
+	requirePostgres(t)
+	oldMin, oldMax, oldGiveUp := standbyRetryMin, standbyRetryMax, standbyGiveUpAfter
+	standbyRetryMin, standbyRetryMax, standbyGiveUpAfter = 20*time.Millisecond, 50*time.Millisecond, 500*time.Millisecond
+	defer func() { standbyRetryMin, standbyRetryMax, standbyGiveUpAfter = oldMin, oldMax, oldGiveUp }()
+	dsn := pgtest.URL(t)
+	writer, err := OpenPostgresWriter(t.Context(), dsn, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := parsed.Host
+	if parsed.Port() == "" {
+		target = net.JoinHostPort(parsed.Hostname(), "5432")
+	}
+	proxy := startPGProxy(t, target)
+	parsed.Host = proxy.ln.Addr().String()
+	var mu sync.Mutex
+	var retries []error
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ctx = WithStandbyObserver(ctx, nil, func(err error) { mu.Lock(); retries = append(retries, err); mu.Unlock() })
+	var waits atomic.Int64
+	done := make(chan error, 1)
+	go func() {
+		s, err := OpenPostgresStandby(ctx, parsed.String(), true, func() { waits.Add(1) }, nil)
+		if s != nil {
+			s.Close()
+		}
+		done <- err
+	}()
+	waitFor(t, "standby waiting", func() bool { return waits.Load() > 0 })
+	lost := time.Now()
+	proxy.stop()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "database unavailable") {
+			t.Fatalf("standby ended with %v, want a give-up error", err)
+		}
+		if elapsed := time.Since(lost); elapsed < standbyGiveUpAfter {
+			t.Fatalf("standby gave up after %s, before the %s bound", elapsed, standbyGiveUpAfter)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("standby kept waiting on an unreachable database")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(retries) == 0 {
+		t.Fatal("standby gave up without retrying")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("standby ended by context, not by the bound")
 	}
 }

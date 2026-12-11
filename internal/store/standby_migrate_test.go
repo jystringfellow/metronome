@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -331,5 +332,36 @@ func TestPostgresStandbyRollingUpgrade(t *testing.T) {
 	}
 	if got, err := rollback.Load(t.Context()); err != nil || len(got) != len(events) {
 		t.Fatalf("rollback events: %d, %v", len(got), err)
+	}
+}
+
+// A newer writer that applies a migration this standby cannot read while the
+// standby waits must end the wait, not leave it reporting a healthy standby.
+func TestPostgresStandbyNoticesNewerSchemaWhileWaiting(t *testing.T) {
+	url := pgtest.URL(t)
+	admin := adminConnection(t, url)
+	buildFrozenShape(t, admin, "v3.sql")
+	insertEvents(t, admin, olderLog(t))
+	release := holdOlderWriter(t, url)
+	defer release()
+	checks := standbyFullChecks.Load()
+	waiting, done := startStandby(t.Context(), url, postgresMigrations)
+	awaitWaiting(t, waiting, done, 3)
+	if got := standbyFullChecks.Load() - checks; got != 1 {
+		t.Fatalf("waiting standby ran %d full checks before the migration, want 1", got)
+	}
+	if _, err := admin.Exec(t.Context(), `ALTER TABLE metronome_schema ADD COLUMN IF NOT EXISTS min_reader integer; INSERT INTO metronome_schema(version, min_reader) VALUES (4, 4)`); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.s != nil {
+			r.s.Close()
+		}
+		if r.err == nil || !strings.Contains(r.err.Error(), "needs a metronome that supports at least v4") {
+			t.Fatalf("standby ended with %v, want an incompatible-schema error", r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("standby kept waiting behind a schema it cannot read")
 	}
 }

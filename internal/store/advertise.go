@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -48,12 +49,32 @@ func WithStandbyObserver(ctx context.Context, writer func(string), retry func(er
 	return context.WithValue(ctx, storeOptionsKey{}, options)
 }
 
-// ValidateAdvertiseURL accepts scheme://host[:port] and nothing else.
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+// clusterHost reports whether host is an address a standby may forward
+// credentials to: a loopback, private, link-local or shared (CGNAT) IP
+// literal, or an in-cluster service name. Advertisements are not
+// authenticated, so public addresses and arbitrary DNS names are refused.
+func clusterHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || sharedAddressSpace.Contains(ip)
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return host == "localhost" || strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".cluster.local")
+}
+
+// ValidateAdvertiseURL accepts scheme://host[:port] and nothing else, where
+// host is a private IP literal or an in-cluster (.svc, .cluster.local) name.
 func ValidateAdvertiseURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Hostname() == "" ||
-		parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
+		parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" ||
+		strings.ContainsAny(raw, " \t") {
 		return errors.New("advertise URL must look like http://HOST:PORT")
+	}
+	if !clusterHost(parsed.Hostname()) {
+		return errors.New("advertise URL host must be a private IP address or an in-cluster .svc/.cluster.local name")
 	}
 	if len(advertisePrefix)+len(strings.TrimSuffix(raw, "/")) > maxApplicationName {
 		return fmt.Errorf("advertise URL must be at most %d characters", maxApplicationName-len(advertisePrefix))
@@ -61,11 +82,29 @@ func ValidateAdvertiseURL(raw string) error {
 	return nil
 }
 
-func advertisedName(raw string) string { return advertisePrefix + strings.TrimSuffix(raw, "/") }
+// advertisedName builds the application_name for a writer that advertises raw.
+// A non-empty operator application_name is kept after a space, truncated so the
+// whole name fits PostgreSQL's limit; the URL itself never contains a space.
+func advertisedName(raw, operator string) string {
+	name := advertisePrefix + strings.TrimSuffix(raw, "/")
+	if operator == "" || strings.HasPrefix(operator, advertisePrefix) {
+		return name
+	}
+	if room := maxApplicationName - len(name) - 1; room > 0 {
+		name += " " + strings.ToValidUTF8(operator[:min(room, len(operator))], "")
+	}
+	return name
+}
 
+// advertisedURL extracts a writer address from a lock holder's
+// application_name, or "" when it does not carry an acceptable one.
 func advertisedURL(name string) string {
 	raw, ok := strings.CutPrefix(name, advertisePrefix)
-	if !ok || ValidateAdvertiseURL(raw) != nil {
+	if !ok {
+		return ""
+	}
+	raw, _, _ = strings.Cut(raw, " ")
+	if ValidateAdvertiseURL(raw) != nil {
 		return ""
 	}
 	return raw
@@ -82,6 +121,6 @@ func (s *Postgres) advertiseFrom(ctx context.Context) error {
 	if s.config.RuntimeParams == nil {
 		s.config.RuntimeParams = map[string]string{}
 	}
-	s.config.RuntimeParams["application_name"] = advertisedName(raw)
+	s.config.RuntimeParams["application_name"] = advertisedName(raw, s.config.RuntimeParams["application_name"])
 	return nil
 }
