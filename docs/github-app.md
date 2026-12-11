@@ -121,10 +121,21 @@ configured publisher. Paired-source GitHub intake remains read-only.
 | Branch updates (Unverified) | Contents: read/write (documented); Workflows: write when the base changes workflow files | None |
 | Check reruns (Unverified) | Actions: read/write | None |
 | Review comments and replies (Unverified) | Pull requests: read/write; Issues: write; Metadata: read (collaborator permissions) | None |
+| Eyes reaction on picked-up feedback (Unverified) | Pull requests: write (review comments, review bodies); Issues: write (conversation comments) | None |
 | Issues intake | Issues, Pull requests, Metadata: read | Projects: read if using `--project` |
 | Project publisher | Issues: read/write; Metadata: read | Projects: read/write; Members: read where needed for assignees |
 | Follow-up filing | Contents: read; Issues: read/write; Metadata: read | Projects: read/write |
 | Flake filing | Actions: read; Issues: read/write; Metadata: read | Projects: read/write if using --project |
+
+The poller adds an "eyes" reaction to feedback it picks up for triage or rework (see
+[what counts as trusted feedback](runners.md#what-counts-as-trusted-feedback-and-when-it-is-picked-up)). It uses
+the GraphQL `addReaction` mutation with `content: EYES` on the comment's node ID: an inline review comment, a review
+body, or a conversation comment. Reacting needs Pull requests: write for review comments and review bodies, and Issues:
+write for conversation comments, so an installation that already has the Review comments and replies permissions needs
+nothing more. The exact permission GitHub checks for the GraphQL mutation, and its behaviour when the App's reaction
+already exists (for example after the poller restarts), are **Unverified**. A refused reaction is reported once as a
+poll note and does not block rework. Comments by untrusted authors, by the claiming run, and comments covered by an
+approval never get a reaction.
 
 Do not grant ruleset bypass to enable automated merges. The poller uses its integration identity;
 GitHub must enforce branch rules and the SHA precondition. Live installation merge permission requirements
