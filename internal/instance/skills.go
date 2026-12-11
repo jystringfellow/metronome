@@ -141,6 +141,12 @@ func (cfg Config) AllowedSkillSource(repo string) (SkillSource, error) {
 	}
 	return SkillSource{}, fmt.Errorf("skill source %q is not allowlisted in skill_sources: owner %q is not listed", repo, SkillOwner(repo))
 }
+
+func (cfg Config) SkillSourceAllowed(repo, path string) bool {
+	source, ok := cfg.SkillSource(repo)
+	return ok && source.SkillPathAllowed(path)
+}
+
 func (cfg Config) ResolveSkill(name string, sandboxed bool) (flow.SkillPin, error) {
 	if name == "" {
 		return flow.SkillPin{}, nil

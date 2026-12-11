@@ -239,9 +239,10 @@ type dispatcherCancelRecorded struct {
 }
 
 type dispatcherUpdatePending struct {
-	Change     *DispatcherChange `json:"change,omitempty"`
-	Workstream string            `json:"workstream"`
-	Name       string            `json:"name"`
+	Change           *DispatcherChange `json:"change,omitempty"`
+	Workstream       string            `json:"workstream"`
+	Name             string            `json:"name"`
+	BoundByReference bool              `json:"bound_by_reference,omitempty"`
 	PendingDispatcherUpdate
 }
 
@@ -277,6 +278,8 @@ type dispatcherSet struct {
 	Pending    *PendingDispatcherUpdate `json:"pending,omitempty"`
 	Change     *DispatcherChange        `json:"change,omitempty"`
 	Workstream string                   `json:"workstream"`
+	// BoundByReference marks a write made by a skill-ref bind, so a reused request ID can tell it from another dispatcher command.
+	BoundByReference bool `json:"bound_by_reference,omitempty"`
 	DispatcherSpec
 }
 
@@ -673,6 +676,41 @@ func (e *Engine) SetDispatcher(ctx context.Context, actor, requestID, ws, name s
 	})
 }
 
+type SkillSourcePolicy interface {
+	SkillSourceAllowed(repo, path string) bool
+}
+
+func (d *decider) resolveSkill(name string, sandboxed bool, current SkillPin) (SkillPin, error) {
+	pin, ok := d.s.Skills[name]
+	byReference := ok && d.s.SkillsByReference[name]
+	if d.boundSkill != nil && d.boundSkill.Name == name {
+		pin, byReference = *d.boundSkill, true
+	} else if byReference {
+		// A by-name bind would hand this dispatcher a commit another owner chose; it may only keep its own pin.
+		if current.Name != name {
+			return SkillPin{}, fail(CodeConflict, "skill %q was registered by reference, not by an operator; bind it by reference to %s//%s@REF so this dispatcher resolves and reviews its own commit", name, pin.Repo, pin.Path)
+		}
+		pin = current
+	}
+	if byReference {
+		if pin.Scripts == "sandboxed" && !sandboxed {
+			return SkillPin{}, fail(CodeInvalid, "sandboxed skill requires sandboxed: true")
+		}
+		if policy, ok := d.cfg.Skills.(SkillSourcePolicy); ok && !policy.SkillSourceAllowed(pin.Repo, pin.Path) {
+			return SkillPin{}, fail(CodeInvalid, "skill source %q is not allowlisted in skill_sources", pin.Repo)
+		}
+		return pin, nil
+	}
+	if d.cfg.Skills == nil {
+		return SkillPin{}, fail(CodeInvalid, "unknown skill")
+	}
+	pin, err := d.cfg.Skills.ResolveSkill(name, sandboxed)
+	if err != nil {
+		return SkillPin{}, fail(CodeInvalid, "%s", err)
+	}
+	return pin, nil
+}
+
 func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDispatcher) error {
 	if spec.LinkTemplate != "" && (len(spec.LinkTemplate) > 2048 || !safeLinkValue(d.cfg, spec.LinkTemplate)) {
 		return fail(CodeInvalid, "invalid link template")
@@ -683,21 +721,24 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 	if err := d.validateLoop(ws, "dispatch", &spec.SourceSpec); err != nil {
 		return err
 	}
-	pin := SkillPin{}
-	if spec.Skill != "" {
-		if d.cfg.Skills == nil {
-			return fail(CodeInvalid, "unknown skill")
+	pin, current := SkillPin{}, SkillPin{}
+	if old != nil {
+		current = old.SkillPin
+		if old.Pending != nil {
+			current = old.Pending.SkillPin
 		}
+	}
+	if spec.Skill != "" {
 		var err error
-		pin, err = d.cfg.Skills.ResolveSkill(spec.Skill, spec.Sandboxed)
-		if err != nil {
-			return fail(CodeInvalid, "%s", err)
+		if pin, err = d.resolveSkill(spec.Skill, spec.Sandboxed, current); err != nil {
+			return err
 		}
 	}
 	change := &DispatcherChange{Workstream: ws, Name: spec.Name, Outcome: "applied", AffectedRuns: []string{}, CancelledRuns: []string{}, PendingRuns: []string{}}
 	d.dispatcherChange = change
+	byRef := d.boundSkill != nil
 	if old == nil {
-		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, BoundByReference: byRef, DispatcherSpec: spec, Change: change})
 		return nil
 	}
 	openRuns := []string{}
@@ -742,14 +783,14 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		} else {
 			change.Outcome = "applied_in_place"
 		}
-		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: old.SkillPin, Workstream: ws, DispatcherSpec: active, Pending: pending, Change: change})
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: old.SkillPin, Workstream: ws, BoundByReference: byRef, DispatcherSpec: active, Pending: pending, Change: change})
 	} else if old.SkillPin == pin && sameDispatcherExecution(old.DispatcherSpec, spec) {
 		change.Outcome = "applied_in_place"
 		change.AffectedRuns = openRuns
 		if old.Pending != nil {
 			change.AffectedRuns = slices.Clone(old.Pending.AffectedRuns)
 		}
-		d.emit(EvDispatcherTuned, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
+		d.emit(EvDispatcherTuned, dispatcherSet{SkillPin: pin, Workstream: ws, BoundByReference: byRef, DispatcherSpec: spec, Change: change})
 	} else if old.Remote && len(openRuns) != 0 {
 		change.AffectedRuns = openRuns
 		change.Outcome = "pending"
@@ -767,10 +808,10 @@ func (d *decider) saveDispatcher(ws string, spec DispatcherSpec, old *StoredDisp
 		if old.Pending != nil {
 			cancellations = slices.Clone(old.Pending.Cancellations)
 		}
-		d.emit(EvDispatcherUpdatePending, dispatcherUpdatePending{Change: change, Workstream: ws, Name: spec.Name, PendingDispatcherUpdate: PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(change.AffectedRuns), Cancellations: cancellations}})
+		d.emit(EvDispatcherUpdatePending, dispatcherUpdatePending{Change: change, Workstream: ws, Name: spec.Name, BoundByReference: byRef, PendingDispatcherUpdate: PendingDispatcherUpdate{SkillPin: pin, Spec: spec, AffectedRuns: slices.Clone(change.AffectedRuns), Cancellations: cancellations}})
 	} else {
 		change.AffectedRuns = openRuns
-		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, DispatcherSpec: spec, Change: change})
+		d.emit(EvDispatcherSet, dispatcherSet{SkillPin: pin, Workstream: ws, BoundByReference: byRef, DispatcherSpec: spec, Change: change})
 		d.releaseDispatcherRuns(ws, spec.Name, old.Revision, "dispatcher definition changed")
 	}
 	return nil
