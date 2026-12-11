@@ -437,6 +437,38 @@ envFromSecrets: [example-secrets]
 			refuse(t, "standby.replicas must be an integer of at least 1", "-f", postgres, "--set", "standby.enabled=true", "-f", chartValues(t, "standby: {replicas: "+value+"}"))
 		}
 	})
+	t.Run("standby off rollback on two replicas", func(t *testing.T) {
+		data, err := os.ReadFile("../../docs/kubernetes.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var standbyOff string
+		for _, line := range strings.Split(string(data), "\n") {
+			if set, found := strings.CutPrefix(strings.TrimSpace(line), "--set standby.enabled=false,"); found {
+				standbyOff = "standby.enabled=false," + set
+				break
+			}
+		}
+		if standbyOff == "" {
+			t.Fatal("docs/kubernetes.md has no documented --set standby.enabled=false command")
+		}
+		installed := chartValues(t, "standby: {enabled: true, replicas: 2, podDisruptionBudget: {enabled: true}}")
+		off := mustRender(t, "-f", postgres, "-f", installed, "--set", standbyOff)
+		var deployment struct {
+			Spec struct {
+				Replicas int
+				Strategy struct{ Type string }
+			}
+		}
+		if err := yaml.Unmarshal([]byte(off["Deployment"]), &deployment); err != nil {
+			t.Fatal(err)
+		}
+		if deployment.Spec.Replicas != 1 || deployment.Spec.Strategy.Type != "Recreate" || off["PodDisruptionBudget"] != "" {
+			t.Fatalf("documented standby-off command must render Recreate, one replica and no budget:\n%s", off["Deployment"])
+		}
+		chartOmits(t, off["Deployment"], "--standby")
+		refuse(t, "standby.replicas above 1 requires standby.enabled=true", "-f", postgres, "-f", installed, "--set", "standby.enabled=false")
+	})
 	t.Run("standby trusted pod networks", func(t *testing.T) {
 		const auth = `issuer: https://issuer.example.com, audience: metronome, actor_claim: email, client_id: board, board_origin: "https://metronome.example.com"`
 		board := chartValues(t, "config: {auth: {"+auth+"}}")
