@@ -237,6 +237,9 @@ func (wait ReleaseWait) Ref() ReleaseWaitRef {
 }
 
 func (s *State) releaseWait(it *Item) *ReleaseWait {
+	if pending := s.pendingSliceReleases(it); len(pending) > 0 && it.Status == ItemExecuting {
+		return &ReleaseWait{Kind: "slice", Text: "Waiting on the release of slice " + pending[0].ID}
+	}
 	if !it.HoldsRelease || it.Status != ItemReleasing {
 		return nil
 	}

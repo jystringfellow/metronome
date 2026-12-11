@@ -730,3 +730,14 @@ func TestSliceGateWithdrawalKeepsSlotWhileASiblingNeedsIt(t *testing.T) {
 		}
 	}
 }
+
+func TestSliceGateExecutingItemWaitsOnPendingSliceRelease(t *testing.T) {
+	h := gatedHarness(t, 0, gateChain(true, false))
+	h.approveNext("I1.1", 11)
+	h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+	want := &flow.ReleaseWait{Kind: "slice", Text: "Waiting on the release of slice I1.1"}
+	if it, got := h.item("I1"), h.releaseWait("I1"); it.Status != flow.ItemExecuting || it.ReleaseRunID != "" || !reflect.DeepEqual(got, want) {
+		t.Fatal(it.Status, got)
+	}
+	identicalReplay(h, "I1.1")
+}
