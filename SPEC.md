@@ -987,6 +987,12 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   latest known all-check failure time so switching modes doesn't mistake an unchanged failure for a new one.
   Moving into review and recording approval both require green checks on the current snapshot head, even
   when that head was previously recorded green.
+  A workstream's `review.approval_checks` names approval-gate checks that the poller leaves out of the head's
+  check state, so a head whose other checks are green records green checks and moves into review while those
+  gates are pending. A head that reports only listed checks records green checks the same way. Merge readiness
+  still counts them: a listed check that GitHub requires (or any listed check
+  when none is required) must be green before a merge ask, auto-merge or `merge_pr` merges, and live merge reads
+  never leave them out.
 - `merge.land_older_first` defaults to `false`. When enabled, eligible `conflicts_with_base` rework
   leads its workstream's execute queue, ahead of other rework and new work even when they hold slots
   or were returned to the front. Order these reworks by first PR observation (known before unknown),

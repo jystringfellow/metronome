@@ -591,6 +591,8 @@ merge or cause a rerun or rework. If none are required, or the read is unavailab
 rerun can target all failed Actions runs. An unavailable read adds a poll note and a health notice without
 itself failing the round. Merge confirmation uses the same check state and fallback. A slice enters review
 or records approval only if checks are green on the current snapshot head, even if it was previously green.
+A workstream's `review.approval_checks` leaves named approval-gate checks out of the head's check state while still
+requiring them green to merge; see [approval-gate checks](review.md#approval-gate-checks).
 
 Drafts are skipped by these policies, and unknown mergeability is retried next round. Red checks after approval
 are handled before reading the base for a branch update. The poller records a rerun attempt at most once per

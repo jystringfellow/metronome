@@ -113,6 +113,7 @@ Workstreams:
   workstream set NAME --hold-ask-after 30m|0
   workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
   workstream set NAME --ai-reviewer-aliases "REVIEWER=LOGIN,...;..."  count extra logins as a required AI reviewer
+  workstream set NAME --approval-checks "CONTEXT,..."  leave approval-gate checks out of green checks; merges still need them
   workstream set NAME --ready-requires checks|complete_activity|no_open_threads
   workstream set NAME --promote-drafts off|checks_green  mark a slice's draft PR ready for review on green checks
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
@@ -2526,6 +2527,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var changes, coverSummaries, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, releaseSliceGate, planApproval, inherit, readyRequires, promoteDrafts *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
+		"approval-checks": &settings.ApprovalChecks,
 	}
 	if sub == "set" {
 		autoTiers = fs.String("auto-tiers", "", "")
@@ -2813,6 +2815,9 @@ func reviewSettingsText(settings flow.ReviewSettings) string {
 	}
 	if len(settings.FallbackApprovers) > 0 {
 		triggers = append(triggers, "fallback:"+strings.Join(settings.FallbackApprovers, "/"))
+	}
+	if len(settings.ApprovalChecks) > 0 {
+		triggers = append(triggers, "approval-checks:"+strings.Join(settings.ApprovalChecks, "/"))
 	}
 	triggers = append(triggers, "hold-ask-after:"+(time.Duration(settings.HoldAskAfterSeconds)*time.Second).String())
 	if settings.ApprovalCoversBotSummaries {
