@@ -2866,7 +2866,7 @@ func TestBoardPageBackdropScrim(t *testing.T) {
 	svc.Health(health)
 	svc.Ready(eng, storage)
 	page := openBoardBrowser(t, svc)
-	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized})
+	page.allowOptionalErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized})
 	page.media("light")
 	page.open("/?workstream=example")
 
