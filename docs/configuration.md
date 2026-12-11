@@ -168,6 +168,41 @@ are always refused. `list` is a read.
 younger than `skill_retention`. Deploying the reviewed file within that window therefore hydrates
 the new pin from the database without contacting Git; see [operations](operations.md#skill-hydration-and-retention).
 
+### Owner-scoped sources
+
+An organisation with many repositories can allowlist an owner instead of listing each repository:
+
+```json
+{
+  "skill_resolver": {"command": ["./resolve-skill.sh"]},
+  "skill_sources": [
+    {"repo": "acme", "resolver_trusted": true, "github_app": true},
+    {"repo": "example", "resolver_trusted": true, "token_env": "EXAMPLE_READ"},
+    {"repo": "acme/private-skills", "token_env": "EXAMPLE_PRIVATE_READ"}
+  ]
+}
+```
+
+An entry whose `repo` has no slash names an owner. `resolver_trusted: true` is required on it and needs
+a configured `skill_resolver`. The resolver, and any pin, may then name any repository under that owner
+and no repository under another owner; such a repository is refused before anything is fetched and the
+error names the owner. Each owner entry names exactly one read credential: `token_env` (a static read
+token, HTTPS only) or `github_app: true`, which uses the instance's GitHub App
+(`METRONOME_GITHUB_APP_*`). With the app, every fetch mints a short-lived installation token for that
+owner with `contents: read` only, limited to the one repository. An owner with no installation of the
+app is refused, naming the owner, at startup hydration and at `skill add`. A fetch never uses another
+owner's credential or an ambient token. `path_prefix` applies to every repository under the owner and an
+optional `url` is an HTTPS base host for `token_env` entries. A `github_app` owner entry fetches from the
+App's own host, derived from `METRONOME_GITHUB_API_URL` (github.com, or the GitHub Enterprise host),
+so the installation token goes only to the host that minted it; `url` is refused alongside
+`github_app` because that host comes from the App. Pins and their `source_url` keep the
+`https://github.com/<owner>/<repo>.git` form either way, so replay is unaffected. An exact `owner/repo` entry keeps its own settings and wins over
+an owner entry; `resolver_trusted` and `github_app` are refused on exact entries. Pins are unchanged:
+every pin is a full commit and content digest, and the resolver cannot choose a credential, a host or a
+path outside the pinned tree. `config check` validates owner entries, `resolver_trusted`, `token_env`
+names and `github_app` without contacting the resolver or any host; with `github_app` it also requires
+the app settings to be present in the environment.
+
 ### Skill resolver hook
 
 ```json

@@ -2928,6 +2928,35 @@ An absent pin omits `skill_pin`; empty scripts omit `scripts`. No run ID, token,
 name/value, timestamps or untracked resolver context enters the hash. Reclaims with the same inputs
 have the same hash. Historical events without these additive fields are never backfilled.
 
+### 9.3a Owner-scoped skill sources
+
+A `skill_sources` entry whose `repo` is a bare owner (`acme`) rather than `owner/repo` is an owner
+entry. It must set `resolver_trusted: true`, which `config check` refuses unless a `skill_resolver`
+is configured, and it names exactly one read credential: `token_env` (a static read token) or
+`github_app: true` (the instance's GitHub App). Naming both, or neither, is refused. An owner entry
+allowlists every repository under that owner, compared case-insensitively, and nothing under any other
+owner; `path_prefix` applies to all of them and `url`, if present, is an HTTPS base replacing
+`https://github.com`. A `github_app` owner entry instead fetches from the App's own web host, derived
+from `METRONOME_GITHUB_API_URL` (`https://github.com` for `api.github.com`, otherwise the GitHub
+Enterprise host that issued the token), so the installation token only ever goes to the host that
+minted it. `url` is refused alongside `github_app`, naming the owner, because that host is derived
+from the App and is not operator-chosen. Resolver output, `skill add` input and `skills` pins are all checked against the
+entries, and a repository under an unlisted owner is refused before any fetch with an error naming the
+owner. An exact `owner/repo` entry always wins over an owner entry for the same repository, and exact
+entries cannot set `resolver_trusted` or `github_app`.
+
+With `github_app`, each fetch for the owner mints an installation token scoped to the one repository
+being read with `contents: read` only, through the same scoped minting dispatch commands use. An owner
+with no installation of the app is refused, naming the owner, at startup hydration and at `skill add`
+before anything is fetched. A fetch uses only the credential of the repository's own owner, never
+another owner's and never an ambient `GH_TOKEN`; installation tokens are never written to logs,
+errors, events or pins. Pins stay exact: the resolver chooses among repositories but cannot choose a
+credential, a host or a path outside the pinned tree, and every pin is a full commit with a content
+digest. A pin's `source_url` and the verified-pin cache key stay the config-derived
+`https://github.com/<owner>/<repo>.git` for `github_app` owner entries; the App's host affects only
+the Git transport URL of a fetch, so changing App hosts neither rewrites pins nor alters replay. No
+events or stored state change shape, so earlier logs replay identically.
+
 ### 9.4 Skill CLI, resolver hook and board provenance (I155.4)
 
 `metronome skill add|update|verify|list` call the server; only the server contacts Git, using the

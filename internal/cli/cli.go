@@ -891,11 +891,11 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	var skillPins map[string]flow.SkillPin
 	if storage, ok := st.(store.SkillStorage); ok {
-		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv)
+		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv, a.skillTokenMinter())
 		if err != nil {
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
-		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv})
+		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv, mint: a.skillTokenMinter()})
 	} else if len(cfg.Skills) > 0 {
 		return fmt.Errorf("skills: store does not support skills")
 	}

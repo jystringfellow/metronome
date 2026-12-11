@@ -318,6 +318,15 @@ for the complete schema and dispatcher `skill`/`sandboxed` settings. `sandboxed:
 operator statement, not sandbox provisioning. Skill-bound dispatchers currently refuse claims until
 delivery is implemented.
 
+An owner entry in `skill_sources` (`{"repo": "acme", "resolver_trusted": true, ...}`) lets the resolver
+return any repository under that owner, read with that owner's `token_env` or, with `github_app: true`,
+with a per-fetch installation token limited to `contents: read` on the one repository, fetched from
+the App's own host (GitHub Enterprise Apps fetch from their GHE host, never github.com). Operators must
+install the GitHub App on each such owner: an owner without an installation is refused, naming the
+owner, at hydration and at `skill add`, before anything is fetched. Pins remain exact full commits with
+digests, so cached trees hydrate without contacting the owner. See
+[configuration](configuration.md#owner-scoped-sources).
+
 Offline `config check` validates only configuration and referenced credential presence. At active
 startup, before admitting traffic or starting loops, serve hydrates the entire configured registry.
 New or unverified `(source URL, path, commit, digest)` tuples require Git access using only the
