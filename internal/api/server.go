@@ -526,7 +526,7 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	mux.HandleFunc("POST /v1/workstreams/{name}/plan-gate", command(func(r *http.Request, c call, req flow.PlanGate) (flow.Result, error) {
 		return eng.SetPlanGate(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
 	}))
-	mux.HandleFunc("POST /v1/workstreams/{name}/release", command(func(r *http.Request, c call, req flow.ReleaseSettings) (flow.Result, error) {
+	mux.HandleFunc("POST /v1/workstreams/{name}/release", command(func(r *http.Request, c call, req flow.PartialReleaseSettings) (flow.Result, error) {
 		return eng.SetReleaseSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/review", command(func(r *http.Request, c call, req flow.PartialReviewSettings) (flow.Result, error) {

@@ -69,7 +69,16 @@ type SkillListResponse struct {
 	Skills []flow.SkillPin `json:"skills"`
 }
 
+type SkillRefResolution struct {
+	Repo      string `json:"repo"`
+	Path      string `json:"path"`
+	Ref       string `json:"ref"`
+	SourceURL string `json:"source_url"`
+	Commit    string `json:"commit"`
+}
+
 type SkillAdmin interface {
+	ResolveSkillRef(context.Context, string) (SkillRefResolution, error)
 	PinSkill(context.Context, SkillPinRequest) (SkillPinResponse, error)
 	DiffSkill(context.Context, SkillDiffRequest) (SkillDiffResponse, error)
 	VerifySkills(context.Context, []flow.SkillReference) (SkillVerifyResponse, error)

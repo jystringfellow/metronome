@@ -421,6 +421,14 @@ func (s *State) apply(e Event) error {
 		} else {
 			s.Skills[p.Name] = p.Pin
 		}
+		if e.Type != EvSkillRemoved && p.ByReference {
+			if s.SkillsByReference == nil {
+				s.SkillsByReference = map[string]bool{}
+			}
+			s.SkillsByReference[p.Name] = true
+		} else {
+			delete(s.SkillsByReference, p.Name)
+		}
 	case EvCriteriaRevised, EvCriteriaPRSynced:
 		return s.applyCriteria(e)
 	case EvTriageAskRecorded, EvTriageAskCleared:
@@ -564,6 +572,9 @@ func (s *State) apply(e Event) error {
 		}
 		if p.Settings.ReadyRequires == "" {
 			p.Settings.ReadyRequires = ReadyRequiresChecks
+		}
+		if p.Settings.PromoteDrafts == "" {
+			p.Settings.PromoteDrafts = PromoteDraftsOff
 		}
 		if p.Settings.RequiredAIReviewers == nil {
 			p.Settings.RequiredAIReviewers = []string{}
@@ -909,6 +920,7 @@ func (s *State) apply(e Event) error {
 				ID:         id, ItemID: it.ID, Seq: i + 1, Title: spec.Title, Repo: spec.Repo,
 				Criteria: spec.Criteria, Approvers: spec.Approvers, Status: SliceQueued,
 				After: after, WaitsOn: slices.Clone(after), AfterItems: slices.Clone(spec.AfterItems),
+				Release: spec.Release,
 			}
 			s.restoreCriteriaGeneration(it, s.Slices[id], e)
 			it.Slices = append(it.Slices, id)

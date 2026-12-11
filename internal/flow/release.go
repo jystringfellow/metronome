@@ -21,15 +21,42 @@ const (
 
 type ReleaseSettings struct {
 	ClaimTiers string `json:"claim_tiers"`
+	SliceGate  bool   `json:"slice_gate,omitempty"`
 }
 
 func (p ReleaseSettings) Validate() error {
-	switch p.ClaimTiers {
+	return validateClaimTiers(p.ClaimTiers)
+}
+
+func validateClaimTiers(tiers string) error {
+	switch tiers {
 	case "2_and_3", "all", "none":
 		return nil
 	default:
 		return fail(CodeInvalid, "release claim_tiers must be 2_and_3, all or none")
 	}
+}
+
+type PartialReleaseSettings struct {
+	ClaimTiers *string `json:"claim_tiers,omitempty"`
+	SliceGate  *bool   `json:"slice_gate,omitempty"`
+}
+
+func (p PartialReleaseSettings) Validate() error {
+	_, err := p.Check()
+	return err
+}
+
+func (p PartialReleaseSettings) Check() (string, error) {
+	if p.ClaimTiers != nil {
+		if err := validateClaimTiers(*p.ClaimTiers); err != nil {
+			return "release.claim_tiers", err
+		}
+	}
+	if p.SliceGate != nil && *p.SliceGate {
+		return "release.slice_gate", fail(CodeInvalid, "release slice_gate cannot be true: the slice release gate is not yet implemented; a later change enables it")
+	}
+	return "", nil
 }
 
 var defaultReleaseSettings = ReleaseSettings{ClaimTiers: "2_and_3"}
@@ -44,12 +71,14 @@ type releaseSettingsSet struct {
 	Settings   ReleaseSettings `json:"settings"`
 }
 
-func (e *Engine) SetReleaseSettings(ctx context.Context, actor, requestID, workstream string, settings ReleaseSettings) (Result, error) {
+func (e *Engine) SetReleaseSettings(ctx context.Context, actor, requestID, workstream string, partial PartialReleaseSettings) (Result, error) {
 	return e.manage(ctx, actor, requestID, workstream, func(d *decider, ws *Workstream) error {
-		if err := settings.Validate(); err != nil {
+		if err := partial.Validate(); err != nil {
 			return err
 		}
-		if own, changed := settingsUpdate(releaseFields, ws.OwnRelease, &settings, ws.ReleaseSettings(), settings); changed {
+		before := ws.ReleaseSettings()
+		settings := resolveSettings(releaseFields, before, partial)
+		if own, changed := settingsUpdate(releaseFields, ws.OwnRelease, partial, before, settings); changed {
 			d.emit(EvWorkstreamReleaseSet, releaseSettingsSet{Workstream: workstream, Settings: settings, Own: own})
 		}
 		return nil

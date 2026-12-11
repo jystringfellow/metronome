@@ -192,7 +192,7 @@ func TestPollSameHeadRecoveryReviewRequired(t *testing.T) {
 					ReviewBodies: []github.ReviewBody{{Comment: github.Comment{ID: "kept-review", Author: github.Author{Login: "rev", Person: true}}, State: github.ReviewApproved, CommitSHA: "head-a"}},
 				}}, write: true}
 				poll := newCommandPollWithStoreAndVerifier(t, true, flow.PartialReviewSettings{}, store.NewMemory(), github.LiveReviews{Source: live})
-				r, err := poll.engine.SetReleaseSettings(t.Context(), "operator", "", "default", flow.ReleaseSettings{ClaimTiers: "all"})
+				r, err := poll.engine.SetReleaseSettings(t.Context(), "operator", "", "default", flow.PartialReleaseSettings{ClaimTiers: new("all")})
 				must(t, r, err)
 				if kind == "delegate" {
 					r, err := poll.engine.SetMergeSettings(t.Context(), "operator", "", "default", flow.PartialMergeSettings{AutoTiers: new([]int{1}), Approvers: new([]string{"rev"})})

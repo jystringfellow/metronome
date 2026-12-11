@@ -478,7 +478,7 @@ func (p *LoopRegistry) checkConnector(c *Connector, status AppStatus, issues *va
 
 func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (ResolvedSource, error) {
 	notionOptions := []string{"done_statuses", "status_property", "title_property", "intent_property", "criteria_property",
-		"owner_property", "rank_property", "labels_property", "after_property"}
+		"owner_property", "rank_property", "labels_property", "after_property", "context_properties"}
 	var allowed []string
 	switch c.Kind {
 	case "github":
@@ -654,7 +654,7 @@ func (p *LoopRegistry) connectorSource(c Connector, params map[string]string) (R
 		if params["ready_statuses"] == "" {
 			return ResolvedSource{}, fmt.Errorf("ready_statuses is required")
 		}
-		for _, key := range []string{"ready_statuses", "done_statuses"} {
+		for _, key := range []string{"ready_statuses", "done_statuses", "context_properties"} {
 			for _, status := range strings.Split(params[key], ",") {
 				if params[key] != "" && strings.TrimSpace(status) == "" {
 					return ResolvedSource{}, fmt.Errorf("%s cannot contain empty entries", key)

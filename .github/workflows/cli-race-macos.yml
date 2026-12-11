@@ -1,13 +1,15 @@
 name: cli-race-macos
 
 on:
-  pull_request:
-    paths:
-      - internal/cli/**
-      - go.mod
-      - go.sum
-      - .github/workflows/cli-race-macos.yml
+  schedule:
+    - cron: "17 6 * * *"
   workflow_dispatch:
+    inputs:
+      runs:
+        description: "Number of consecutive -race runs of internal/cli (positive integer)"
+        required: false
+        type: string
+        default: "30"
 
 permissions:
   contents: read
@@ -28,16 +30,25 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-      - name: Run the internal/cli suite 30 consecutive times with -race
+      - name: Run the internal/cli suite consecutively with -race
+        env:
+          RUNS_INPUT: ${{ inputs.runs }}
         run: |
+          runs="${RUNS_INPUT:-30}"
+          case "${runs}" in
+            ''|*[!0-9]*|0|0[0-9]*)
+              echo "::error::runs must be a positive integer, got '${runs}'"
+              exit 1
+              ;;
+          esac
           failed=0
-          for run in $(seq 1 30); do
-            echo "::group::internal/cli -race run ${run}/30"
+          for run in $(seq 1 "${runs}"); do
+            echo "::group::internal/cli -race run ${run}/${runs}"
             if ! go test -race -count=1 ./internal/cli; then
               failed=$((failed + 1))
-              echo "::error::internal/cli -race run ${run}/30 failed"
+              echo "::error::internal/cli -race run ${run}/${runs} failed"
             fi
             echo "::endgroup::"
           done
-          echo "${failed} of 30 internal/cli -race runs failed"
+          echo "${failed} of ${runs} internal/cli -race runs failed"
           test "${failed}" -eq 0

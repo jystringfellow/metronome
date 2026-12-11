@@ -169,6 +169,41 @@ are always refused. `list` is a read.
 younger than `skill_retention`. Deploying the reviewed file within that window therefore hydrates
 the new pin from the database without contacting Git; see [operations](operations.md#skill-hydration-and-retention).
 
+### Owner-scoped sources
+
+An organisation with many repositories can allowlist an owner instead of listing each repository:
+
+```json
+{
+  "skill_resolver": {"command": ["./resolve-skill.sh"]},
+  "skill_sources": [
+    {"repo": "acme", "resolver_trusted": true, "github_app": true},
+    {"repo": "example", "resolver_trusted": true, "token_env": "EXAMPLE_READ"},
+    {"repo": "acme/private-skills", "token_env": "EXAMPLE_PRIVATE_READ"}
+  ]
+}
+```
+
+An entry whose `repo` has no slash names an owner. `resolver_trusted: true` is required on it and needs
+a configured `skill_resolver`. The resolver, and any pin, may then name any repository under that owner
+and no repository under another owner; such a repository is refused before anything is fetched and the
+error names the owner. Each owner entry names exactly one read credential: `token_env` (a static read
+token, HTTPS only) or `github_app: true`, which uses the instance's GitHub App
+(`METRONOME_GITHUB_APP_*`). With the app, every fetch mints a short-lived installation token for that
+owner with `contents: read` only, limited to the one repository. An owner with no installation of the
+app is refused, naming the owner, at startup hydration and at `skill add`. A fetch never uses another
+owner's credential or an ambient token. `path_prefix` applies to every repository under the owner and an
+optional `url` is an HTTPS base host for `token_env` entries. A `github_app` owner entry fetches from the
+App's own host, derived from `METRONOME_GITHUB_API_URL` (github.com, or the GitHub Enterprise host),
+so the installation token goes only to the host that minted it; `url` is refused alongside
+`github_app` because that host comes from the App. Pins and their `source_url` keep the
+`https://github.com/<owner>/<repo>.git` form either way, so replay is unaffected. An exact `owner/repo` entry keeps its own settings and wins over
+an owner entry; `resolver_trusted` and `github_app` are refused on exact entries. Pins are unchanged:
+every pin is a full commit and content digest, and the resolver cannot choose a credential, a host or a
+path outside the pinned tree. `config check` validates owner entries, `resolver_trusted`, `token_env`
+names and `github_app` without contacting the resolver or any host; with `github_app` it also requires
+the app settings to be present in the environment.
+
 ### Skill resolver hook
 
 ```json
@@ -181,7 +216,8 @@ name in `METRONOME_SKILL_QUERY`, no standard input and a 30-second timeout. It m
 `OWNER/REPO//PATH@REF` line (at most 4 KiB). The output is checked like any other input: a source
 that is not in `skill_sources`, or a path outside its `path_prefix`, is refused before the server is
 called, and the server checks its own allowlist again. The hook runs on the operator's machine
-without Metronome, GitHub or source credentials. Only `skill add` runs it: claims, startup hydration,
+without Metronome, GitHub or source credentials. Only `skill add` and `dispatcher set --skill
+CATALOG-NAME --config FILE` run it: claims, startup hydration,
 dispatchers and runners never invoke it, and always use the stored pinned tree. `command` must be a
 nonempty argument list whose first element is not blank; `config check` validates it offline.
 
@@ -197,6 +233,62 @@ Changing skill, sandboxed or the resolved pin is an execution change: remote dis
 runs drain through a pending update, retaining the active pin until promotion. Pending records its
 validated desired pin, and promotion uses it even if the registry changes. Both pins remain retained
 by skill collection during the drain. Scheduling-only tuning preserves the active pin and revision.
+
+### Bind a stored dispatcher to a skill by reference
+
+A stored dispatcher can be bound to a skill in one step, without editing the registry first:
+
+```sh
+metronome dispatcher set default build --skill acme/skills//review@main
+metronome dispatcher set default build --skill catalog-review --config instance.json
+```
+
+The server checks the reference against `skill_sources` and its `path_prefix`, resolves the ref to
+its full 40-character commit and looks the `(repository, path)` up in the running registry:
+
+- **Not registered:** it fetches and verifies the tree, stores the archive and verified tuple like
+  `skill add`, then records the registry entry and the dispatcher binding in one batch. The entry is
+  named after the last path component (`review` above); a different skill already holding that name is
+  refused. A script-bearing tree registers `scripts: sandboxed` and binds only a `sandboxed: true`
+  dispatcher. The command prints the pin: name, source, full commit, digest and scripts policy.
+- **Registered at the same commit:** it only binds the dispatcher. The registry is unchanged and the
+  command says so; if the dispatcher was already bound to that pin, nothing at all is written.
+- **Registered at a different commit (the ref moved):** it prints the subtree diff, as `skill update`
+  does, and re-pins only after you confirm at the prompt, or with `--yes`. Declining, or running
+  without a terminal and without `--yes`, changes nothing. An entry declared in the instance file is
+  never re-pinned this way; re-pin it with `skill update`.
+
+A source that is not allowlisted, a path outside the prefix, a ref that cannot be found, or a skill the
+dispatcher's sandbox setting cannot use is refused with a message, and neither the registry nor the
+dispatcher changes. A value that is not `OWNER/REPO//PATH@REF` and is not a registered name is a
+catalog name: with `--config FILE`, the CLI runs that file's `skill_resolver` and checks its output
+against the file's `skill_sources` before calling the server, so nothing is fetched for a refused
+source. Without `--config` it is refused.
+
+The authority is the same as `skill add` plus `dispatcher set`: a workstream owner of that workstream
+or an instance operator, checked before any Git access. Run tokens and board sessions are refused.
+`POST /v1/workstreams/{name}/dispatchers/{dispatcher}` accepts `skill_ref` and `skill_commit` (the
+commit the caller reviewed; required when the ref moved, and refused if the ref now resolves elsewhere),
+and `POST .../skill-preview` with `{"skill_ref": ...}` reports `status` (`new`, `registered` or
+`moved`), the name, the full commit and, for a moved ref, the old commit (the dispatcher's own commit
+when it is already bound to that skill) and diff without changing anything. The MCP `set_dispatcher` tool accepts `skill_ref` and shows the pin, and the diff for a
+moved ref, in its confirmation.
+
+Entries registered this way live in the event log, not the instance file. Startup reconciliation keeps
+them, and they appear in `skill list`. If the instance file later declares the same name, the file
+takes the entry over. After that, removing the name from the file removes the entry.
+A registry entry is shared by name across workstreams, but each dispatcher keeps the commit it was
+bound to: editing another setting such as `--concurrency`, or passing the registered name to `--skill`,
+never moves it, and another workstream re-pinning the same name leaves it alone. Re-bind the
+dispatcher with `--skill OWNER/REPO//PATH@REF` to move it; when that commit differs from the one the
+dispatcher holds, the preview reports `moved` with the dispatcher's own commit and diff, and the bind
+needs confirmation even if the registry is already at the new commit. Because an entry registered
+this way was chosen by a workstream owner rather than an operator, a dispatcher not already bound to
+it cannot take it by name (`--skill NAME`, `skill: NAME`); that is refused, and the dispatcher binds by
+reference so it resolves and reviews its own commit under `skill_sources`.
+With `--json`, the resolver line and a moved ref's diff go to stderr and stdout carries only the JSON
+result. `by_reference` registrations are forward-only; see
+[operations](operations.md) before rolling back.
 
 Selected Plan, Execute and Release claims verify the bound archive in the database before
 allocating a run or token. Missing or changed bytes refuse the claim and record a deduplicated
@@ -539,12 +631,28 @@ for chart checks and image upgrades.
   `trusted_bots` for that. Reviews from either list do not approve a slice unless the identity also qualifies as a
   `merge.approvers` delegate on a plan-confirmed `merge.auto_tiers` tier. The empty default turns the
   human-review readiness signal off. See [human review readiness](runners.md#human-review-readiness).
+  `approval_covers_bot_summaries` (default `false`) stops an approving summary from starting rework. When it is
+  `true` and no latest review at the current head requests changes, the newest approval at that head by a
+  `required_ai_reviewers` login or by an approver Metronome records sets a cover time. A trusted bot's or required
+  AI reviewer's conversation comment posted at or before that time, and the approval body of either kind of login,
+  no longer count toward the quiet period or post-approval triage. Comment and review logins are not paired, so an
+  earlier summary from any trusted bot is covered too. Fix commands, review threads, change requests and comments
+  after the cover time still start rework. Set it with `workstream set NAME --approval-covers-bot-summaries on|off`
+  or restore inheritance with `workstream set NAME --inherit review.approval_covers_bot_summaries`.
   `ready_requires` governs non-terminal [team notices](team-notify.md) for this workstream. `checks`
   (default) adds no activity requirement; `complete_activity` requires a complete read of current-head
   review activity; `no_open_threads` also requires no trusted unanswered threads or applicable pending
   replies under the review admission rules. The setting applies in both delivery modes and never holds
   terminal notices. Set it with `workstream set NAME --ready-requires VALUE` or restore inheritance with
   `workstream set NAME --inherit review.ready_requires`.
+  `promote_drafts` lets the GitHub poller mark a slice's draft PR ready for review. `off` (default) never
+  moves a draft into review; `checks_green` marks the slice's recorded, open draft PR ready once checks are
+  green at the recorded head, the slice is `pr_open` with no run in flight and no review, merge or auto-merge
+  hold, ask or veto, and the PR's timeline has no convert-to-draft event. A PR a person moved back to draft is
+  never promoted again. A failed attempt is a poll note, retried on a later round. Promotion uses the existing
+  GitHub identity and needs pull-request write. See [draft promotion](runners.md#draft-promotion). Set it with
+  `workstream set NAME --promote-drafts VALUE` or restore inheritance with
+  `workstream set NAME --inherit review.promote_drafts`.
   `hold_ask_after` is the legacy delayed reply-ask duration (`"30m"` by default; whole seconds up to
   seven days). Held-thread triage below supersedes that poller path. A per-workstream `"0"`
   explicitly disables it even when `workstream_defaults` enables it. Use `workstream set NAME
@@ -711,7 +819,15 @@ for chart checks and image upgrades.
 - `release`: optional settings for release claims. `"claim_tiers": "2_and_3"` is the default;
   `"claim_tiers": "all"` also sends tier 0 and 1 items through Release, and `"claim_tiers": "none"`
   finishes every tier at its last merge. The setting is evaluated at final PR approval and does not
-  reroute items already in Release. Omitting `release` leaves the existing setting unmanaged.
+  reroute items already in Release. `slice_gate` (default `false`) is reserved for a per-slice release gate
+  for slices planned with `"release": true`; that gate is not yet implemented, so `"slice_gate": true` is
+  refused for now, and a later change enables it. `claim_tiers` and `slice_gate` are separate settings
+  (`release.claim_tiers`, `release.slice_gate`): either key may be given alone, each inherits on its own, and
+  `slice_gate` is omitted from settings JSON and recorded policy while it is `false`. Omitting `release`
+  leaves the existing settings unmanaged. Recording `release.slice_gate` is forward-only: once it is set to
+  `false`, inherited, or pinned as `"slice_gate": false` in the instance file, the `workstream_release_set`
+  event names it, and older binaries fail replay with `invalid owned setting`. Rolling back the image alone
+  then fails; restore the pre-upgrade backup before starting the older binary.
 - `plan_gate`: optional plan approval policy, for example `{"approval":"human_from_tier","human_from_tier":2}`.
   `approval` can also be `always` or `never`; omit `human_from_tier` for those modes. With
   `human_from_tier` approval, the tier must be 1–3. Omitting `plan_gate` leaves the existing override alone.
@@ -1040,7 +1156,8 @@ current profile's mapping only while both targets still match the stored pair.
 For Notion, owners select an allowed `database`, supply comma-separated `ready_statuses`, and set
 at least one of `owner` (a fallback owner) and `owner_property`. Optional parameters are `done_statuses`,
 `status_property`, `title_property`, `intent_property`, `criteria_property`, `rank_property`,
-`labels_property`, and `after_property`. `links_property` is allowed only with publishing enabled.
+`labels_property`, `after_property`, and `context_properties` (comma-separated relation names, passed as
+`--context-properties`; empty entries are rejected). `links_property` is allowed only with publishing enabled.
 See [Notion intake and publishing](intake.md#built-in-notion) for what each property does.
 
 Owners select a profile with `source add ... --command NAME`; they cannot override the executable,

@@ -209,11 +209,18 @@ with `{"actor":"sam"}`. Active collaborators can answer ordinary asks there; rel
 its item-owner check. `/v1/whoami` and device completion report `operator` and `can_create_workstream`.
 Idempotency keys bind the workstream target too. UI controls are advisory; current engine checks apply.
 
-A signed-in person with no role on the selected workstream sees **Request collaborator access** with an
-optional message, then the request's state (pending, approved, declined with the reason, or withdrawn)
-and **Withdraw request** while it is pending. Owners and operators see pending requests with **Approve**
-and **Decline** (optional reason). The shared board view lists who has asked and how many requests are
-pending, never their text. See [Collaborator access requests](#collaborator-access-requests).
+On the board, people allowed to create a workstream see **New workstream** in the rail, which opens a
+dialog for the name. The selected workstream's **People** section, under its header, lists owners,
+collaborators and members once each with their role. Owners and operators add a collaborator with the
+field below that table and remove one with the row's **Remove…** control and a confirm step; owner rows
+have no remove control, and archived workstreams show the table without edit controls.
+
+A signed-in person with no role on the selected workstream sees **Request access** in the workstream
+header with an optional message, then **Request pending** with **Withdraw**, then the decided outcome
+(declined with the reason, or withdrawn) with **Request access** again. Owners and operators see pending
+requests under the People table with **Approve** and **Decline…**, which asks to confirm and takes an
+optional reason. The shared board view lists who has asked and how many requests are pending, never
+their text. See [Collaborator access requests](#collaborator-access-requests).
 
 The instance-file `auth.board_sign_in: anyone|roles` is admission policy. The existing public
 `/v1/auth/config` field `board_sign_in: device|redirect` describes the browser flow, not admission.

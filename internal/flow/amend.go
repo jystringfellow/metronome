@@ -204,7 +204,7 @@ func (s *State) amendBaseline(it *Item) []BaselineSlice {
 	baseline := make([]BaselineSlice, 0, len(it.Slices))
 	for index, id := range it.Slices {
 		slice := s.Slices[id]
-		spec := SliceSpec{Title: slice.Title, Repo: slice.Repo, Notes: slice.Notes, Criteria: slices.Clone(slice.Criteria), Approvers: slices.Clone(slice.Approvers), AfterItems: slices.Clone(slice.AfterItems), SourceRef: slice.SourceRef, PRs: slices.Clone(slice.SourcePRs)}
+		spec := SliceSpec{Title: slice.Title, Repo: slice.Repo, Notes: slice.Notes, Criteria: slices.Clone(slice.Criteria), Approvers: slices.Clone(slice.Approvers), AfterItems: slices.Clone(slice.AfterItems), SourceRef: slice.SourceRef, PRs: slices.Clone(slice.SourcePRs), Release: slice.Release}
 		for _, after := range slice.After {
 			spec.After = append(spec.After, positions[after])
 		}
@@ -469,7 +469,7 @@ func (s *State) applyAmendPatch(it *Item, e Event) {
 		if spec.Replaces != 0 && !slices.Equal(slice.Criteria, spec.Criteria) {
 			slice.CriteriaMetadata.record(CriteriaChange{Target: Subject{Kind: SubjectSlice, ID: id}, PreviousCriteria: slices.Clone(slice.Criteria), Criteria: slices.Clone(spec.Criteria), PreviousRevision: slice.CriteriaRevision, Revision: slice.CriteriaRevision + 1, Origin: EvAmendApproved, Actor: e.Actor, EventID: e.ID, At: e.At})
 		}
-		slice.Criteria, slice.Approvers, slice.AfterItems = spec.Criteria, spec.Approvers, spec.AfterItems
+		slice.Criteria, slice.Approvers, slice.AfterItems, slice.Release = spec.Criteria, spec.Approvers, spec.AfterItems, spec.Release
 		slice.AmendHold, slice.After, slice.WaitsOn = false, nil, nil
 		for _, after := range spec.After {
 			target := it.Slices[after-1]

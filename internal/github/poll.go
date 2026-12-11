@@ -23,6 +23,8 @@ type Poller struct {
 	MergeHost             string
 	DroppedPRClosedWindow time.Duration
 	DroppedPRs            *DroppedPRTracker
+	Drafts                DraftPromoter
+	DraftPromotions       *DraftPromotionTracker
 	ReviewCache           *ReviewCache
 	BodyEditor            PRBodyEditor
 	MergeFiles            MergeChangedFilesSource
@@ -592,6 +594,9 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 		if !refresh() {
 			return
 		}
+		if held == nil {
+			p.promoteDraft(ctx, sl, snap, review, target.AskIDs, res)
+		}
 		if held == nil && len(actions) == 0 && !snap.Draft && snap.HeadChecks == ChecksNone && matchesReviewHoldPR(sl, snap) && sl.PR.ChecksRecorded && sl.PR.ChecksGreen {
 			p.observeReviewHold(ctx, sl, snap, review, &read, res)
 		}
@@ -981,7 +986,8 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 				}
 				p.readActivity(ctx, snap, read, readFull)
 				settled, err := ReviewSettled(review, sl, board.ItemOwner(sl.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
-				f, feedbackErr := assessFeedback(sl, review, board.ItemOwner(sl.ItemID), snap, read, p.now(), p.canWrite(ctx, snap.Repo, res))
+				cover := feedbackCover(sl, snap, read, item, policy, review, p.canWrite(ctx, snap.Repo, res))
+				f, feedbackErr := assessFeedback(sl, review, board.ItemOwner(sl.ItemID), snap, read, p.now(), p.canWrite(ctx, snap.Repo, res), cover)
 				if feedbackErr != nil {
 					err = feedbackErr
 				}

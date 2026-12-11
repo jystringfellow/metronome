@@ -109,6 +109,25 @@ func TestPrePlannedBacklogRequiresApproval(t *testing.T) {
 	}
 }
 
+func TestBacklogReleaseMarkIsASliceChange(t *testing.T) {
+	marked := plannedBacklogItem()
+	marked.Slices[0].Release = true
+	t.Run("re-sync", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.intake(plannedBacklogItem())
+		wantNote(t, h.intake(marked), "the source changed value, tier or slices")
+	})
+	t.Run("expected plan", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.ok(h.eng.SyncBacklog(ctx(), "pat", "", "", []flow.BacklogItem{plannedBacklogItem()}))
+		item := h.item("I1")
+		pre := flow.PlanPreconditions{ExpectedStatus: &item.Status}
+		_, err := h.eng.StartPlanExpected(ctx(), "pat", "", "", "I1", pre, &flow.PlanStartAuthored{Propose: true, Slices: marked.Slices})
+		wantCode(t, err, flow.CodeConflict)
+		h.ok(h.eng.StartPlanExpected(ctx(), "pat", "", "", "I1", pre, &flow.PlanStartAuthored{Propose: true, Slices: plannedBacklogItem().Slices}))
+	})
+}
+
 func TestBacklogRejectsInvalidSlicesAtomically(t *testing.T) {
 	for _, test := range []struct {
 		name    string

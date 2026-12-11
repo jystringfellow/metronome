@@ -418,3 +418,23 @@ func TestSkillDispatcherTuningAndLocalPinRefresh(t *testing.T) {
 		t.Fatal(changed)
 	}
 }
+
+func TestOwnerEntriesDoNotChangeReplayedSkillBindings(t *testing.T) {
+	policy := skillPolicy("sandboxed")
+	h := newHarness(t, func(c *flow.Config) { c.Loops = loopTestPolicy{}; c.Skills = policy })
+	spec := flow.DefaultDispatcherSpec()
+	spec.Name, spec.Command, spec.Runner, spec.Skill, spec.Sandboxed = "build", "worker", "runner", "review", true
+	h.ok(h.eng.AddDispatcher(ctx(), "operator", "", "default", spec))
+	var before flow.SkillPin
+	h.eng.View(func(s *flow.State) { before = s.Workstreams["default"].Dispatchers["build"].SkillPin })
+	withOwners := skillPolicy("sandboxed")
+	withOwners.SkillResolver = &instance.SkillResolver{Command: []string{"resolver"}}
+	withOwners.SkillSources = append([]instance.SkillSource{{Repo: "acme", ResolverTrusted: true, GitHubApp: true}}, withOwners.SkillSources...)
+	h.cfg.Skills = withOwners
+	h.eng = h.reload()
+	h.eng.View(func(s *flow.State) {
+		if after := s.Workstreams["default"].Dispatchers["build"].SkillPin; after != before || after.SourceURL != "https://github.com/acme/skills.git" {
+			t.Fatalf("replay changed the binding: %+v then %+v", before, after)
+		}
+	})
+}

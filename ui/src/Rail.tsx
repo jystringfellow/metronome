@@ -1,5 +1,5 @@
 import { Accordion, AccordionDetails, AccordionSummary, Box, Button, Chip, Drawer, IconButton, Link, Stack, TextField, Typography } from '@mui/material';
-import { createContext, useContext, useEffect, useState, type ComponentProps, type MouseEvent } from 'react';
+import { createContext, useContext, useEffect, useState, type ComponentProps, type MouseEvent, type ReactNode } from 'react';
 import type { Board, Item, Workstream } from './api';
 import { active, groupStreams } from './derive';
 import { FinderHealth, workstreamLoops } from './Health';
@@ -37,10 +37,10 @@ export function EmptyFinder({ filter, identity, query, focusMe, surface }: {
     filter === 'mine' ? 'No matching work for your identity.' : 'No workstreams'}</Typography>;
 }
 
-export function Rail({ board, selection, explicitWorkstream, streams, matches, labelsFrom, preferences, query, setQuery, narrow, shown, close, opened, focusMe, actor }: {
+export function Rail({ board, selection, explicitWorkstream, streams, matches, labelsFrom, preferences, query, setQuery, narrow, shown, close, opened, focusMe, actor, newWorkstream }: {
   board: Board; selection: Selection; streams: StreamCount[]; matches: Item[]; labelsFrom: Item[]; preferences: Preferences;
   query: string; setQuery: (value: string) => void; narrow: boolean; shown: boolean; close: () => void; opened: () => void; focusMe: () => void;
-  explicitWorkstream?: string; actor?: string;
+  explicitWorkstream?: string; actor?: string; newWorkstream?: ReactNode;
 }) {
   const [identity, setIdentity] = useState(preferences.identity);
   useEffect(() => setIdentity(preferences.identity), [preferences.identity]);
@@ -127,6 +127,7 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
           selection={{ ...selection, workstream: explicitWorkstream, filter, item: undefined }}
           aria-current={(selection.filter ?? 'all') === filter ? 'page' : undefined}>{filter[0].toUpperCase() + filter.slice(1)}</BoardLink>)}
       </Stack>
+      {newWorkstream}
       <Stack spacing={1} id="workstreams" aria-label="Workstreams">
         {hasGroups && <BoardLink data-key="group:" className="group-link" underline="none"
           selection={{ ...selection, workstream: undefined, group: undefined, item: undefined }}

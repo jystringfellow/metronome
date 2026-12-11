@@ -128,11 +128,24 @@ Older binaries ignore the optional `dispatcher` on claims and `note` on run clos
 after either event has been written, restore a pre-upgrade backup before starting the older binary.
 Resuming or removing a dispatcher does not remove its earlier pause events from the log.
 
+Skill registry events written by `dispatcher set --skill OWNER/REPO//PATH@REF` carry
+`by_reference: true`, which is also forward-only. An older binary ignores the field, so its startup
+reconciliation removes every reference-registered skill the instance file does not declare and records
+`skill_removed`; rolling forward again replays that removal. To roll back across this boundary, restore
+a pre-upgrade backup before starting the older binary, or after rolling forward re-register each removed
+skill with `skill add` or by binding it again with `dispatcher set --skill`. Bound dispatchers keep
+their pins, but editing one is refused as an unknown skill until its name is registered again.
+
 `workstream_groups_set` is also forward-only: an older binary fails replay with an "unknown event type"
 error once any workstream has groups set or cleared. To roll back across that event boundary, stop the
 upgraded service and restore a pre-upgrade backup before starting the older binary. Workstream groups are
 returned on `GET /v1/workstreams` and `GET /v1/board`, so when `anonymous_reads` is enabled, group names
 and memberships are visible to unauthenticated readers alongside workstream names.
+
+A `workstream_release_set` event that owns `release.slice_gate` is also forward-only: an older binary
+fails replay with an "invalid owned setting" error once any instance sets that setting to `false`,
+inherits it, or pins it in the instance file. To roll back across that event boundary, stop the upgraded
+service and restore a pre-upgrade backup before starting the older binary.
 
 Dropping a slice records `slice_dropped` and, when no non-dropped slices remain, `item_dropped`.
 An active slice lease is closed first in the same transaction. These events are forward-only: an
@@ -304,6 +317,15 @@ digest pins with `scripts: none` (default) or `sandboxed`. `skill_max_bytes` def
 for the complete schema and dispatcher `skill`/`sandboxed` settings. `sandboxed: true` is an unverified
 operator statement, not sandbox provisioning. Skill-bound dispatchers currently refuse claims until
 delivery is implemented.
+
+An owner entry in `skill_sources` (`{"repo": "acme", "resolver_trusted": true, ...}`) lets the resolver
+return any repository under that owner, read with that owner's `token_env` or, with `github_app: true`,
+with a per-fetch installation token limited to `contents: read` on the one repository, fetched from
+the App's own host (GitHub Enterprise Apps fetch from their GHE host, never github.com). Operators must
+install the GitHub App on each such owner: an owner without an installation is refused, naming the
+owner, at hydration and at `skill add`, before anything is fetched. Pins remain exact full commits with
+digests, so cached trees hydrate without contacting the owner. See
+[configuration](configuration.md#owner-scoped-sources).
 
 Offline `config check` validates only configuration and referenced credential presence. At active
 startup, before admitting traffic or starting loops, serve hydrates the entire configured registry.

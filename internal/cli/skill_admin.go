@@ -22,25 +22,50 @@ type skillAdmin struct {
 	cfg     instance.Config
 	storage store.SkillStorage
 	getenv  func(string) string
+	mint    skillTokenMinter
 }
 
 func skillInvalid(format string, args ...any) error {
 	return &flow.Error{Code: flow.CodeInvalid, Message: fmt.Sprintf(format, args...)}
 }
 
-func (s *skillAdmin) source(repo, path string) (skill.FetchOptions, error) {
-	source, ok := s.cfg.SkillSource(repo)
-	if !ok {
-		return skill.FetchOptions{}, skillInvalid("skill source %q is not allowlisted in skill_sources", repo)
+func (s *skillAdmin) source(ctx context.Context, repo, path string) (skill.FetchOptions, string, error) {
+	source, err := s.cfg.AllowedSkillSource(repo)
+	if err != nil {
+		return skill.FetchOptions{}, "", skillInvalid("%v", err)
 	}
 	if path == "" || !source.SkillPathAllowed(path) {
-		return skill.FetchOptions{}, skillInvalid("skill path %q is invalid or outside the source's path_prefix", path)
+		return skill.FetchOptions{}, "", skillInvalid("skill path %q is invalid or outside the source's path_prefix", path)
 	}
-	return skill.FetchOptions{URL: source.SourceURL(), Path: path, TokenEnv: source.TokenEnv, Getenv: s.getenv, Limits: s.cfg.SkillLimits()}, nil
+	opts, err := skillFetchOptions(ctx, s.cfg, source, s.getenv, s.mint)
+	if err != nil {
+		return skill.FetchOptions{}, "", skillInvalid("%v", err)
+	}
+	opts.Path = path
+	return opts, source.SourceURL(), nil
+}
+
+func (s *skillAdmin) ResolveSkillRef(ctx context.Context, ref string) (api.SkillRefResolution, error) {
+	repo, path, name, ok, err := instance.ParseSkillRef(ref)
+	if err != nil {
+		return api.SkillRefResolution{}, skillInvalid("%v", err)
+	}
+	if !ok {
+		return api.SkillRefResolution{}, skillInvalid("skill reference must be owner/repo//path@ref; the CLI resolves catalog names through skill_resolver")
+	}
+	opts, sourceURL, err := s.source(ctx, repo, path)
+	if err != nil {
+		return api.SkillRefResolution{}, err
+	}
+	commit, err := skill.ResolveRef(ctx, opts, name)
+	if err != nil {
+		return api.SkillRefResolution{}, &flow.Error{Code: flow.CodeConflict, Message: "skill ref " + name + " was not found in " + repo + ": " + err.Error()}
+	}
+	return api.SkillRefResolution{Repo: repo, Path: path, Ref: name, SourceURL: sourceURL, Commit: commit}, nil
 }
 
 func (s *skillAdmin) PinSkill(ctx context.Context, req api.SkillPinRequest) (api.SkillPinResponse, error) {
-	opts, err := s.source(req.Repo, req.Path)
+	opts, sourceURL, err := s.source(ctx, req.Repo, req.Path)
 	if err != nil {
 		return api.SkillPinResponse{}, err
 	}
@@ -65,10 +90,10 @@ func (s *skillAdmin) PinSkill(ctx context.Context, req api.SkillPinRequest) (api
 	if err = s.storage.PutSkillBlob(ctx, store.BlobRecord(blob)); err != nil {
 		return api.SkillPinResponse{}, err
 	}
-	if err = s.storage.PutSkillVerifiedPin(ctx, store.SkillVerifiedPin{SourceURL: opts.URL, Path: opts.Path, CommitSHA: commit, Digest: blob.Digest}); err != nil {
+	if err = s.storage.PutSkillVerifiedPin(ctx, store.SkillVerifiedPin{SourceURL: sourceURL, Path: opts.Path, CommitSHA: commit, Digest: blob.Digest}); err != nil {
 		return api.SkillPinResponse{}, err
 	}
-	res := api.SkillPinResponse{Repo: req.Repo, Path: req.Path, Ref: req.Ref, SourceURL: opts.URL, Commit: commit, Digest: blob.Digest, Size: blob.Size, ScriptBearing: blob.ScriptBearing, Files: []api.SkillFile{}}
+	res := api.SkillPinResponse{Repo: req.Repo, Path: req.Path, Ref: req.Ref, SourceURL: sourceURL, Commit: commit, Digest: blob.Digest, Size: blob.Size, ScriptBearing: blob.ScriptBearing, Files: []api.SkillFile{}}
 	for _, file := range blob.Files {
 		res.Files = append(res.Files, api.SkillFile{Path: file, Script: slices.Contains(blob.Scripts, file)})
 	}
@@ -79,7 +104,7 @@ func (s *skillAdmin) PinSkill(ctx context.Context, req api.SkillPinRequest) (api
 }
 
 func (s *skillAdmin) DiffSkill(ctx context.Context, req api.SkillDiffRequest) (api.SkillDiffResponse, error) {
-	opts, err := s.source(req.Repo, req.Path)
+	opts, _, err := s.source(ctx, req.Repo, req.Path)
 	if err != nil {
 		return api.SkillDiffResponse{}, err
 	}

@@ -143,6 +143,12 @@ func (a *app) validateBeforeDB(startup *serveStartup, issues *validation.Issues)
 			status = instance.AppUnavailable
 		} else if a.auth.source != nil {
 			status = instance.AppActive
+		} else {
+			for i, source := range cfg.SkillSources {
+				if source.GitHubApp {
+					issues.Add(validation.Path("skill_sources", i)+".github_app", fmt.Errorf("requires the instance GitHub App to be configured"))
+				}
+			}
 		}
 	} else if err := a.loadGitHubApp(); err != nil {
 		return prepared, err

@@ -266,23 +266,30 @@ const (
 	ReadyRequiresNoOpenThreads    = "no_open_threads"
 )
 
+const (
+	PromoteDraftsOff         = "off"
+	PromoteDraftsChecksGreen = "checks_green"
+)
+
 type ReviewSettings struct {
-	ReadyRequires       string   `json:"ready_requires,omitempty"`
-	ChangesRequested    bool     `json:"changes_requested"`
-	Command             string   `json:"command"`
-	QuietSeconds        int      `json:"quiet_seconds"`
-	HoldAskAfterSeconds int      `json:"hold_ask_after_seconds"`
-	Trust               string   `json:"trust"`
-	Logins              []string `json:"logins,omitempty"`
-	TrustedBots         []string `json:"trusted_bots"`
-	RequiredAIReviewers []string `json:"required_ai_reviewers"`
-	FallbackApprovers   []string `json:"fallback_approvers"`
-	ReplyFooter         string   `json:"reply_footer"`
-	PRFooter            string   `json:"pr_footer"`
+	ReadyRequires              string   `json:"ready_requires,omitempty"`
+	PromoteDrafts              string   `json:"promote_drafts"`
+	ChangesRequested           bool     `json:"changes_requested"`
+	ApprovalCoversBotSummaries bool     `json:"approval_covers_bot_summaries,omitempty"`
+	Command                    string   `json:"command"`
+	QuietSeconds               int      `json:"quiet_seconds"`
+	HoldAskAfterSeconds        int      `json:"hold_ask_after_seconds"`
+	Trust                      string   `json:"trust"`
+	Logins                     []string `json:"logins,omitempty"`
+	TrustedBots                []string `json:"trusted_bots"`
+	RequiredAIReviewers        []string `json:"required_ai_reviewers"`
+	FallbackApprovers          []string `json:"fallback_approvers"`
+	ReplyFooter                string   `json:"reply_footer"`
+	PRFooter                   string   `json:"pr_footer"`
 }
 
 func DefaultReviewSettings() ReviewSettings {
-	return ReviewSettings{ReadyRequires: ReadyRequiresChecks, ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, HoldAskAfterSeconds: 1800, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
+	return ReviewSettings{ReadyRequires: ReadyRequiresChecks, PromoteDrafts: PromoteDraftsOff, ChangesRequested: true, Command: "/metronome fix", QuietSeconds: 600, HoldAskAfterSeconds: 1800, Trust: "auto", TrustedBots: []string{}, RequiredAIReviewers: []string{}, FallbackApprovers: []string{}}
 }
 
 func NormalizeBotLogin(login string) string {
@@ -316,18 +323,20 @@ func (footer *ReplyFooter) UnmarshalJSON(data []byte) error {
 }
 
 type PartialReviewSettings struct {
-	ReadyRequires       *string      `json:"ready_requires,omitempty"`
-	ChangesRequested    *bool        `json:"changes_requested,omitempty"`
-	Command             *string      `json:"command,omitempty"`
-	QuietSeconds        *int         `json:"quiet_seconds,omitempty"`
-	HoldAskAfterSeconds *int         `json:"hold_ask_after_seconds,omitempty"`
-	Trust               *string      `json:"trust,omitempty"`
-	Logins              *[]string    `json:"logins,omitempty"`
-	TrustedBots         *[]string    `json:"trusted_bots,omitempty"`
-	RequiredAIReviewers *[]string    `json:"required_ai_reviewers,omitempty"`
-	FallbackApprovers   *[]string    `json:"fallback_approvers,omitempty"`
-	ReplyFooter         *ReplyFooter `json:"reply_footer,omitempty"`
-	PRFooter            *ReplyFooter `json:"pr_footer,omitempty"`
+	ReadyRequires              *string      `json:"ready_requires,omitempty"`
+	PromoteDrafts              *string      `json:"promote_drafts,omitempty"`
+	ChangesRequested           *bool        `json:"changes_requested,omitempty"`
+	ApprovalCoversBotSummaries *bool        `json:"approval_covers_bot_summaries,omitempty"`
+	Command                    *string      `json:"command,omitempty"`
+	QuietSeconds               *int         `json:"quiet_seconds,omitempty"`
+	HoldAskAfterSeconds        *int         `json:"hold_ask_after_seconds,omitempty"`
+	Trust                      *string      `json:"trust,omitempty"`
+	Logins                     *[]string    `json:"logins,omitempty"`
+	TrustedBots                *[]string    `json:"trusted_bots,omitempty"`
+	RequiredAIReviewers        *[]string    `json:"required_ai_reviewers,omitempty"`
+	FallbackApprovers          *[]string    `json:"fallback_approvers,omitempty"`
+	ReplyFooter                *ReplyFooter `json:"reply_footer,omitempty"`
+	PRFooter                   *ReplyFooter `json:"pr_footer,omitempty"`
 }
 
 func validFooter(footer string) bool {
@@ -403,8 +412,21 @@ func (p PartialReviewSettings) MergeWith(settings ReviewSettings, issues *valida
 			}
 		}
 	}
+	if p.PromoteDrafts != nil {
+		switch *p.PromoteDrafts {
+		case PromoteDraftsOff, PromoteDraftsChecksGreen:
+			settings.PromoteDrafts = *p.PromoteDrafts
+		default:
+			if issues.Add(validation.Path(path, "promote_drafts"), fail(CodeInvalid, "review promote_drafts must be off or checks_green")) {
+				return settings
+			}
+		}
+	}
 	if p.ChangesRequested != nil {
 		settings.ChangesRequested = *p.ChangesRequested
+	}
+	if p.ApprovalCoversBotSummaries != nil {
+		settings.ApprovalCoversBotSummaries = *p.ApprovalCoversBotSummaries
 	}
 	if p.Command != nil {
 		settings.Command = *p.Command

@@ -405,6 +405,7 @@ type planSlice struct {
 	Notes      string   `json:"notes,omitempty" jsonschema:"notes for the runner"`
 	After      []int    `json:"after,omitempty" jsonschema:"1-based positions of slices in this plan that merge first"`
 	AfterItems []string `json:"after_items,omitempty" jsonschema:"refs of items that must be done first"`
+	Release    bool     `json:"release,omitempty" jsonschema:"marks a slice whose release later slices need; recorded only for now"`
 }
 
 func (s *mcpSession) register(server *mcp.Server) {
@@ -788,7 +789,7 @@ func (s *mcpSession) proposePlan(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 	specs := make([]flow.SliceSpec, 0, len(in.Slices))
 	for _, sl := range in.Slices {
-		specs = append(specs, flow.SliceSpec{Replaces: sl.Replaces, Title: sl.Title, Repo: sl.Repo, Criteria: sl.Criteria, Approvers: sl.Approvers, Notes: sl.Notes, After: sl.After, AfterItems: sl.AfterItems})
+		specs = append(specs, flow.SliceSpec{Replaces: sl.Replaces, Title: sl.Title, Repo: sl.Repo, Criteria: sl.Criteria, Approvers: sl.Approvers, Notes: sl.Notes, After: sl.After, AfterItems: sl.AfterItems, Release: sl.Release})
 	}
 	var decisions []flow.PlanDecision
 	for _, decision := range in.Decisions {

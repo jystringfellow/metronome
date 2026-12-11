@@ -7,6 +7,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/github"
+	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/skill"
 	"github.com/jystringfellow/metronome/internal/validation"
 )
@@ -21,6 +22,9 @@ type SkillSource struct {
 	PathPrefix string `json:"path_prefix,omitempty"`
 	URL        string `json:"url,omitempty"`
 	TokenEnv   string `json:"token_env,omitempty"`
+
+	ResolverTrusted bool `json:"resolver_trusted,omitempty"`
+	GitHubApp       bool `json:"github_app,omitempty"`
 }
 type SkillEntry struct {
 	Name    string `json:"name"`
@@ -62,11 +66,39 @@ func (s SkillSource) SkillPathAllowed(path string) bool {
 	return safeSkillPath(path) && (s.PathPrefix == "" || s.PathPrefix == "." || path == s.PathPrefix || strings.HasPrefix(path, s.PathPrefix+"/"))
 }
 
+const defaultSkillHost = "https://github.com"
+
+func (s SkillSource) OwnerOnly() bool {
+	return !strings.Contains(s.Repo, "/")
+}
+
 func (s SkillSource) SourceURL() string {
+	if s.OwnerOnly() {
+		return strings.TrimRight(cmpDefault(s.URL, defaultSkillHost), "/") + "/" + s.Repo
+	}
 	if s.URL != "" {
 		return s.URL
 	}
-	return "https://github.com/" + s.Repo + ".git"
+	return defaultSkillHost + "/" + s.Repo + ".git"
+}
+
+func cmpDefault(value, fallback string) string {
+	if value != "" {
+		return value
+	}
+	return fallback
+}
+
+func (s SkillSource) forRepo(repo string) SkillSource {
+	s.Repo = repo
+	s.URL = strings.TrimRight(cmpDefault(s.URL, defaultSkillHost), "/") + "/" + repo + ".git"
+	s.ResolverTrusted = false
+	return s
+}
+
+func SkillOwner(repo string) string {
+	owner, _, _ := strings.Cut(repo, "/")
+	return owner
 }
 func (cfg Config) SkillLimits() skill.Limits {
 	if cfg.SkillMaxBytes == nil {
@@ -87,12 +119,34 @@ func safeSkillPath(p string) bool {
 
 func (cfg Config) SkillSource(repo string) (SkillSource, bool) {
 	for _, s := range cfg.SkillSources {
-		if s.Repo == repo {
+		if !s.OwnerOnly() && strings.EqualFold(s.Repo, repo) {
 			return s, true
+		}
+	}
+	if !github.ValidRepo(repo) {
+		return SkillSource{}, false
+	}
+	owner := SkillOwner(repo)
+	for _, s := range cfg.SkillSources {
+		if s.OwnerOnly() && s.ResolverTrusted && strings.EqualFold(s.Repo, owner) {
+			return s.forRepo(repo), true
 		}
 	}
 	return SkillSource{}, false
 }
+
+func (cfg Config) AllowedSkillSource(repo string) (SkillSource, error) {
+	if source, ok := cfg.SkillSource(repo); ok {
+		return source, nil
+	}
+	return SkillSource{}, fmt.Errorf("skill source %q is not allowlisted in skill_sources: owner %q is not listed", repo, SkillOwner(repo))
+}
+
+func (cfg Config) SkillSourceAllowed(repo, path string) bool {
+	source, ok := cfg.SkillSource(repo)
+	return ok && source.SkillPathAllowed(path)
+}
+
 func (cfg Config) ResolveSkill(name string, sandboxed bool) (flow.SkillPin, error) {
 	if name == "" {
 		return flow.SkillPin{}, nil
@@ -139,14 +193,35 @@ func (cfg Config) checkSkills(issues *validation.Issues) {
 	sources := map[string]bool{}
 	for i, s := range cfg.SkillSources {
 		p := validation.Path("skill_sources", i)
-		if !github.ValidRepo(s.Repo) || sources[s.Repo] {
-			if add(p+".repo", "invalid or duplicate repository") {
+		key := strings.ToLower(s.Repo)
+		valid := github.ValidRepo(s.Repo)
+		if s.OwnerOnly() {
+			valid = githubapp.ValidOwner(s.Repo)
+		}
+		if !valid || sources[key] {
+			if add(p+".repo", "invalid or duplicate repository or owner") {
 				return
 			}
 		}
-		sources[s.Repo] = true
+		sources[key] = true
 		if !safeSkillPath(s.PathPrefix) {
 			if add(p+".path_prefix", "invalid relative path") {
+				return
+			}
+		}
+		if s.OwnerOnly() {
+			if cfg.checkSkillOwner(s, p, add) {
+				return
+			}
+			continue
+		}
+		if s.ResolverTrusted {
+			if add(p+".resolver_trusted", "is only allowed on an owner entry") {
+				return
+			}
+		}
+		if s.GitHubApp {
+			if add(p+".github_app", "is only allowed on an owner entry") {
 				return
 			}
 		}
@@ -235,6 +310,55 @@ func (cfg Config) checkSkills(issues *validation.Issues) {
 			}
 		}
 	}
+}
+
+func (cfg Config) checkSkillOwner(s SkillSource, p string, add func(string, string) bool) bool {
+	if !s.ResolverTrusted {
+		if add(p+".resolver_trusted", "an owner entry must set resolver_trusted: true") {
+			return true
+		}
+	} else if cfg.SkillResolver == nil {
+		if add(p+".resolver_trusted", "requires a configured skill_resolver") {
+			return true
+		}
+	}
+	switch {
+	case s.TokenEnv != "" && s.GitHubApp:
+		if add(p+".github_app", "an owner entry names token_env or github_app, not both") {
+			return true
+		}
+	case s.TokenEnv == "" && !s.GitHubApp:
+		if add(p+".token_env", "an owner entry must name token_env or set github_app: true") {
+			return true
+		}
+	}
+	// A github_app entry fetches from the App's own host, so an operator-chosen url is never valid.
+	if s.GitHubApp && s.URL != "" {
+		if add(p+".url", fmt.Sprintf("owner %q sets github_app: true, which cannot be combined with url", s.Repo)) {
+			return true
+		}
+	}
+	probe := s.forRepo(s.Repo + "/probe")
+	if err := skill.ValidateSource(probe.SourceURL(), ""); err != nil || s.URL != "" && !strings.HasPrefix(probe.SourceURL(), "https://") {
+		msg := "must be an HTTPS base URL"
+		if err != nil {
+			msg = err.Error()
+		}
+		if add(p+".url", msg) {
+			return true
+		}
+	}
+	if s.TokenEnv != "" && (!configuredTokenEnv(s.TokenEnv) || skill.ValidateSource(probe.SourceURL(), s.TokenEnv) != nil) {
+		if add(p+".token_env", "requires a valid credential name and HTTPS") {
+			return true
+		}
+	}
+	if s.GitHubApp && skill.ValidateSource(probe.SourceURL(), "x") != nil {
+		if add(p+".github_app", "requires an HTTPS base URL") {
+			return true
+		}
+	}
+	return false
 }
 
 func (cfg Config) FileDispatcherSkill(ws, name string) string {

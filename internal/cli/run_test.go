@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -360,7 +361,8 @@ func fileExists(path string) bool {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	// Generous bound: -race x30 on loaded macOS runners can stall a single poll window past 10s.
+	deadline := time.Now().Add(60 * time.Second)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out waiting for condition")
@@ -1185,6 +1187,40 @@ func TestRunCloseRecoversAfterExpiry(t *testing.T) {
 	}
 }
 
+const runChildBound = time.Minute
+
+func runWithin(e *env, bound time.Duration, as string, args ...string) (string, int) {
+	e.t.Helper()
+	var out, errOut runOutputBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.RunWithDeps(context.Background(), append([]string{"--server", e.serverURL(), "--as", as}, args...), &out, &errOut, e.deps())
+	}()
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case code := <-done:
+		return out.String() + errOut.String(), code
+	case <-timer.C:
+	}
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	phase := "the goroutine dump shows where it was blocked"
+	if bytes.Contains(stacks, []byte("syscall.forkExec")) {
+		phase = "os/exec was still inside fork/exec starting the runner child (blocked reading the exec status pipe), so the child had not run any code"
+	}
+	branches, _ := filepath.Glob(filepath.Join(e.dir, "metronome-run-*", "branch"))
+	childRan := false
+	for _, path := range branches {
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+			childRan = true
+		}
+	}
+	e.t.Fatalf("`metronome run` did not return within %s: it was waiting for the runner child to start, exit and for the run to close; %s\nchild exit status: none observed, the run has not reported one\nchild wrote its branch file: %t\nstdout so far: %q\nstderr so far: %q\ngoroutines:\n%s",
+		bound, phase, childRan, out.String(), errOut.String(), stacks)
+	return "", 0
+}
+
 func TestRunCloseNeverRecovers(t *testing.T) {
 	clock := newRunClock()
 	start := clock.Now()
@@ -1197,10 +1233,11 @@ func TestRunCloseNeverRecovers(t *testing.T) {
 		}
 		original.h.ServeHTTP(w, r)
 	})}
-	out, code := e.run("laptop", append([]string{"run", "--runner", "laptop", "--"}, helper(t, "branch", "metronome/I1.1")...)...)
+	t.Setenv("TMPDIR", e.dir)
+	out, code := runWithin(e, runChildBound, "laptop", append([]string{"run", "--runner", "laptop", "--"}, helper(t, "branch", "metronome/I1.1")...)...)
 	bound := flow.DefaultConfig().Lease + time.Minute
 	if code != 1 || clock.Now().Sub(start) != bound || !strings.Contains(out, "lease on run R1 expired") || !strings.Contains(out, "branch metronome/I1.1 was not submitted") {
-		t.Fatalf("exit %d, elapsed %s: %s", code, clock.Now().Sub(start), out)
+		t.Fatalf("%s, elapsed %s (want exit 1 after %s); output:\n%s", cli.DescribeChildExit(code), clock.Now().Sub(start), bound, out)
 	}
 	remaining, delay := bound, time.Second
 	for _, waited := range clock.waits {

@@ -103,12 +103,15 @@ Workstreams:
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
   workstream set NAME --groups NAME,...      set or clear workstream groups
   workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
+  workstream set NAME --release-slice-gate true|false  reserved for the slice release gate; true is refused for now
   workstream set NAME --inherit FIELD,...  clear workstream overrides
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
+  workstream set NAME --approval-covers-bot-summaries on|off
   workstream set NAME --hold-ask-after 30m|0
   workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
   workstream set NAME --ready-requires checks|complete_activity|no_open_threads
+  workstream set NAME --promote-drafts off|checks_green  mark a slice's draft PR ready for review on green checks
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
   workstream set NAME --pr-footer TEXT       set or clear the PR attribution footer
   workstream set NAME --on-conflict rework|ignore --on-behind update|rework|ignore --on-red-after-approval rerun_then_rework|rework --update-behind approved|always
@@ -141,6 +144,10 @@ Workstreams:
              [--stage execute|plan|release] [--assigned] [--concurrency N] [--idle D] [--max-idle D] [--max-failures N]
              [--every D] [--remote] [--poll D] [--open-pr] [--pr-base BRANCH] [--draft] [--skill NAME] [--sandboxed]
   dispatcher set accepts --json for the outcome and affected/pending run IDs.
+  dispatcher set WORKSTREAM NAME --skill OWNER/REPO//PATH@REF|CATALOG-NAME [--config FILE] [--yes]
+        owner or operator; resolves REF to a full commit, registers the pin if needed and binds it in one
+        step, subject to skill_sources. A moved REF shows the diff and asks first (--yes confirms).
+        A CATALOG-NAME runs skill_resolver from FILE. With --json, the resolver line and diff go to stderr.
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
   dispatcher pause|resume|status WORKSTREAM NAME [--json]
   skill list [--json]           print the server's registered skills
@@ -257,7 +264,7 @@ Azure DevOps:
                          read transitions and update work item state, assignee, claim tag and PR links
 
 Notion:
-  notion items --database ID --token-env NAME --ready-statuses S,... [--owner WHO | --owner-property NAME] [--after-property NAME]
+  notion items --database ID --token-env NAME --ready-statuses S,... [--owner WHO | --owner-property NAME] [--after-property NAME] [--context-properties NAME,...]
                          print backlog JSON from a Notion data source; see docs/intake.md
 ` + notionPublishUsage + `
 
@@ -888,11 +895,11 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	var skillPins map[string]flow.SkillPin
 	if storage, ok := st.(store.SkillStorage); ok {
-		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv)
+		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv, a.skillTokenMinter())
 		if err != nil {
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
-		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv})
+		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv, mint: a.skillTokenMinter()})
 	} else if len(cfg.Skills) > 0 {
 		return fmt.Errorf("skills: store does not support skills")
 	}
@@ -2172,7 +2179,7 @@ func (a *app) githubPoll(ctx context.Context, args []string) error {
 	if *closedWindow <= 0 || *closedWindow%time.Second != 0 {
 		return usagef("--dropped-pr-closed-window must be a positive whole-second Go duration")
 	}
-	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{}, *closedWindow, &github.DroppedPRTracker{}, &github.ReviewCache{})
+	p := a.reviewPoller(repos, *budget, &github.SkippedCommands{}, *closedWindow, &github.DroppedPRTracker{}, &github.DraftPromotionTracker{}, &github.ReviewCache{})
 	if *every == 0 {
 		return a.pollOnce(ctx, p)
 	}
@@ -2208,16 +2215,17 @@ func withReviewBudget[T any](source T, budget int) T {
 	return source
 }
 
-func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, closedWindow time.Duration, droppedPRs *github.DroppedPRTracker, cache *github.ReviewCache) github.Poller {
+func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCommands, closedWindow time.Duration, droppedPRs *github.DroppedPRTracker, draftPromotions *github.DraftPromotionTracker, cache *github.ReviewCache) github.Poller {
 	source := withReviewBudget(a.prs, budget)
 	merger, _ := any(source).(github.PRMerger)
+	drafts, _ := any(source).(github.DraftPromoter)
 	host := "github.com"
 	if a.credentials != nil && a.credentials.getenv != nil {
 		if configured := a.credentials.getenv("GH_HOST"); configured != "" {
 			host = configured
 		}
 	}
-	return github.Poller{Merger: merger, MergeHost: host, DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
+	return github.Poller{Merger: merger, MergeHost: host, DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, Drafts: drafts, DraftPromotions: draftPromotions, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
 		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped, ReviewCache: cache}
 }
 
@@ -2465,7 +2473,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay}
 	var landOlderFirst, landBeforeDependents *string
-	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, planApproval, inherit, readyRequires *string
+	var changes, coverSummaries, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, releaseSliceGate, planApproval, inherit, readyRequires, promoteDrafts *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
 	}
@@ -2476,6 +2484,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		landBeforeDependents = fs.String("land-before-dependents", "", "")
 		inherit = fs.String("inherit", "", "")
 		releaseTiers = fs.String("release-claim-tiers", "", "")
+		releaseSliceGate = fs.String("release-slice-gate", "", "")
 		planApproval = fs.String("plan-approval", "", "")
 		for name := range mergeValues {
 			mergeFlags[name] = fs.String(name, "", "")
@@ -2486,11 +2495,13 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		repos = fs.String("repos", "", "")
 		groups = fs.String("groups", "", "")
 		changes = fs.String("changes-requested", "", "")
+		coverSummaries = fs.String("approval-covers-bot-summaries", "", "")
 		command = fs.String("fix-command", "", "")
 		quiet = fs.String("quiet-period", "", "")
 		holdAskAfter = fs.String("hold-ask-after", "", "")
 		trust = fs.String("trust", "", "")
 		readyRequires = fs.String("ready-requires", "", "")
+		promoteDrafts = fs.String("promote-drafts", "", "")
 		for name := range reviewLists {
 			fs.String(name, "", "")
 		}
@@ -2506,11 +2517,20 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet, groupsSet, releaseSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false, false
+		reposSet, groupsSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false
+		releaseFlags := 0
+		var release flow.PartialReleaseSettings
 		fs.Visit(func(f *flag.Flag) {
 			reposSet = reposSet || f.Name == "repos"
 			groupsSet = groupsSet || f.Name == "groups"
-			releaseSet = releaseSet || f.Name == "release-claim-tiers"
+			switch f.Name {
+			case "release-claim-tiers":
+				releaseFlags++
+				release.ClaimTiers = releaseTiers
+			case "release-slice-gate":
+				releaseFlags++
+				release.SliceGate = new(*releaseSliceGate == "true")
+			}
 			planGateSet = planGateSet || f.Name == "plan-approval"
 			inheritSet = inheritSet || f.Name == "inherit"
 			ownerOnClaimSet = ownerOnClaimSet || f.Name == "owner-on-claim"
@@ -2543,11 +2563,13 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			}
 			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/plan-gate", gate)
 		}
-		if releaseSet {
-			if fs.NFlag() != 1 {
-				return usagef("--release-claim-tiers cannot be combined with other settings")
+		if releaseFlags > 0 {
+			if fs.NFlag() != releaseFlags {
+				return usagef("--release-claim-tiers and --release-slice-gate cannot be combined with other settings")
 			}
-			release := flow.ReleaseSettings{ClaimTiers: *releaseTiers}
+			if release.SliceGate != nil && *releaseSliceGate != "true" && *releaseSliceGate != "false" {
+				return usagef("--release-slice-gate must be true or false")
+			}
 			if err := release.Validate(); err != nil {
 				return usagef("%s", err)
 			}
@@ -2620,6 +2642,12 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 				settingErr = usagef("changes-requested must be on or off")
 			}
 			settings.ChangesRequested = &value
+		} else if f.Name == "approval-covers-bot-summaries" {
+			value := *coverSummaries == "on"
+			if *coverSummaries != "on" && *coverSummaries != "off" {
+				settingErr = usagef("approval-covers-bot-summaries must be on or off")
+			}
+			settings.ApprovalCoversBotSummaries = &value
 		} else if f.Name == "fix-command" {
 			settings.Command = command
 		} else if f.Name == "quiet-period" {
@@ -2640,6 +2668,8 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			settings.Trust = trust
 		} else if f.Name == "ready-requires" {
 			settings.ReadyRequires = readyRequires
+		} else if f.Name == "promote-drafts" {
+			settings.PromoteDrafts = promoteDrafts
 		} else if target := reviewLists[f.Name]; target != nil {
 			values := []string{}
 			if raw := f.Value.String(); raw != "" {
@@ -2725,6 +2755,9 @@ func reviewSettingsText(settings flow.ReviewSettings) string {
 		triggers = append(triggers, "fallback:"+strings.Join(settings.FallbackApprovers, "/"))
 	}
 	triggers = append(triggers, "hold-ask-after:"+(time.Duration(settings.HoldAskAfterSeconds)*time.Second).String())
+	if settings.ApprovalCoversBotSummaries {
+		triggers = append(triggers, "approval-covers-bot-summaries:on")
+	}
 	return strings.Join(triggers, ",")
 }
 
