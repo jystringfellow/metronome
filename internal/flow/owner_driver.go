@@ -34,7 +34,7 @@ func (d *decider) ownerDriver(it *Item, actor string, auth *EventAuth, granted, 
 	review := ws.ReviewSettings()
 	login := NormalizeBotLogin(actor)
 	match := func(entry string) bool { return NormalizeBotLogin(entry) == login }
-	if slices.ContainsFunc(review.TrustedBots, match) || slices.ContainsFunc(review.RequiredAIReviewers, match) {
+	if _, required := review.RequiredAIReviewerFor(actor); slices.ContainsFunc(review.TrustedBots, match) || required {
 		return "", false
 	}
 	if !slices.Contains(ws.Owners, actor) && !d.cfg.isOperator(actor) {

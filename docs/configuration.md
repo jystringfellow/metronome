@@ -530,6 +530,15 @@ for chart checks and image upgrades.
   `trusted_bots` for that. Reviews from either list do not approve a slice unless the identity also qualifies as a
   `merge.approvers` delegate on a plan-confirmed `merge.auto_tiers` tier. The empty default turns the
   human-review readiness signal off. See [human review readiness](runners.md#human-review-readiness).
+  `ai_reviewer_aliases` (off by default) maps a `required_ai_reviewers` login to other logins that count as that
+  reviewer, such as `{"acme-reviewer": ["reviewer-bot"]}`. Logins are normalised like `required_ai_reviewers`; empty
+  logins, an alias equal to its key, an alias under two keys and an alias that is itself a key are rejected. A key not in
+  the effective `required_ai_reviewers` has no effect, and a listed alias counts only as itself. An alias's reviews,
+  threads and approval summaries count as its reviewer's, including at merge time, and an alias approves only as a
+  `merge.approvers` delegate, like a listed login. When set, a manual merge ask for an auto-tier, plan-confirmed slice
+  ends with "Not held for auto-merge: REASON." describing the state when the ask was raised. Changing aliases closes
+  open review asks. Set it with `workstream set NAME --ai-reviewer-aliases "acme-reviewer=reviewer-bot,other;b=c"`
+  (empty clears) or `--inherit review.ai_reviewer_aliases`.
   `approval_covers_bot_summaries` (default `false`) stops an approving summary from starting rework. When it is
   `true` and no latest review at the current head requests changes, the newest approval at that head by a
   `required_ai_reviewers` login or by an approver Metronome records sets a cover time. A trusted bot's or required

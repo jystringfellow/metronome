@@ -498,8 +498,8 @@ type reviewEntry struct {
 	covered bool
 }
 
-func startedByRequiredAI(thread Thread, logins []string) bool {
-	if len(thread.Comments) == 0 || len(logins) == 0 {
+func startedByRequiredAI(thread Thread, settings flow.ReviewSettings) bool {
+	if len(thread.Comments) == 0 || len(settings.RequiredAIReviewers) == 0 {
 		return false
 	}
 	first := thread.Comments[0].CreatedAt
@@ -509,7 +509,7 @@ func startedByRequiredAI(thread Thread, logins []string) bool {
 		}
 	}
 	for _, comment := range thread.Comments {
-		if comment.CreatedAt.Equal(first) && slices.Contains(logins, flow.NormalizeBotLogin(comment.Author.Login)) {
+		if _, required := settings.RequiredAIReviewerFor(comment.Author.Login); comment.CreatedAt.Equal(first) && required {
 			return true
 		}
 	}
@@ -850,7 +850,7 @@ func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity 
 		}
 		if entry.ID != "" {
 			entry.Text = flow.CapReviewText(strings.Join(texts, "\n"))
-			entries = append(entries, reviewEntry{comment: entry, latest: latestActivity, top: !thread.Outdated || startedByRequiredAI(thread, settings.RequiredAIReviewers)})
+			entries = append(entries, reviewEntry{comment: entry, latest: latestActivity, top: !thread.Outdated || startedByRequiredAI(thread, settings)})
 		}
 	}
 	addComment := func(comment Comment, kind string, top bool) error {

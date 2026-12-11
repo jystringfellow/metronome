@@ -147,8 +147,8 @@ func unknown(reason string) HumanReviewResult {
 	return HumanReviewResult{Readiness: ReadinessUnknown, Reason: reason}
 }
 
-func qualifyingAIReview(review ReviewBody, login, head string) bool {
-	return flow.NormalizeBotLogin(review.Author.Login) == login && review.CommitSHA == head &&
+func qualifyingAIReview(review ReviewBody, logins []string, head string) bool {
+	return slices.Contains(logins, flow.NormalizeBotLogin(review.Author.Login)) && review.CommitSHA == head &&
 		(review.State == ReviewApproved || review.State == ReviewChangesRequested || review.State == ReviewCommented)
 }
 
@@ -168,7 +168,7 @@ func humanReviewReach(settings flow.ReviewSettings, snap *Snapshot, activity *Ac
 	}
 	for _, review := range activity.ReviewBodies {
 		if slices.ContainsFunc(settings.RequiredAIReviewers, func(login string) bool {
-			return qualifyingAIReview(review, login, snap.HeadSHA)
+			return qualifyingAIReview(review, settings.RequiredAIReviewerLogins(login), snap.HeadSHA)
 		}) && !include(review.CreatedAt) {
 			return time.Time{}
 		}
@@ -361,7 +361,7 @@ func HumanReviewReadiness(settings flow.ReviewSettings, merge flow.MergeSettings
 			}
 		}
 		for _, comment := range thread.Comments {
-			if comment.CreatedAt.Equal(first) && slices.Contains(settings.RequiredAIReviewers, flow.NormalizeBotLogin(comment.Author.Login)) {
+			if _, required := settings.RequiredAIReviewerFor(comment.Author.Login); comment.CreatedAt.Equal(first) && required {
 				return reviewNotReady("a required reviewer's thread is unresolved")
 			}
 		}
@@ -371,7 +371,7 @@ func HumanReviewReadiness(settings flow.ReviewSettings, merge flow.MergeSettings
 	}
 	for _, login := range settings.RequiredAIReviewers {
 		if !slices.ContainsFunc(activity.ReviewBodies, func(review ReviewBody) bool {
-			return qualifyingAIReview(review, login, snap.HeadSHA)
+			return qualifyingAIReview(review, settings.RequiredAIReviewerLogins(login), snap.HeadSHA)
 		}) {
 			return reviewNotReady(fmt.Sprintf("waiting for %s to review the current head", login))
 		}

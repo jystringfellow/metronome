@@ -687,7 +687,7 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   owner. An actual `driver` transfer gives the driver item-owner powers, including plan approval and
   release sign-off, subject to the usual rules. Refusing intake actors (including the instance
   actor), any workstream's `run_as`, `[bot]` identities, effective `review.trusted_bots` and
-  `review.required_ai_reviewers`, and run tokens keeps known machines from collecting approval asks; these
+  `review.required_ai_reviewers` with their `review.ai_reviewer_aliases`, and run tokens keeps known machines from collecting approval asks; these
   filters are not the authorization gate.
   With sign-in on, owners and operators need issuer and subject from the request or the recorded assignment,
   not the assigned runner's request. Handoffs persist their actor's sign-in evidence; take-back restores the
@@ -2098,7 +2098,8 @@ Approval evidence records `PR.ApprovedKind` and `ApprovedBy`. A `human` is a Git
 `CanApprove`, with repository write, maintain or admin access verified by `GH.CanWrite`. A `delegate`
 is a configured `merge.approvers` identity on a plan-confirmed tier in `auto_tiers`; this exception
 can override `CanApprove` for approval eligibility, including identities also in `review.trusted_bots`
-or `review.required_ai_reviewers`. Their rework trust and required-review gates remain intact.
+or `review.required_ai_reviewers` (including their `review.ai_reviewer_aliases` logins). Their rework trust and
+required-review gates remain intact.
 Before recording a delegate approval or raising its merge ask, the poller requires complete current-head
 required AI reviews and no unresolved threads opened by those reviewers. Missing, stale or unread
 evidence cannot satisfy that gate. This additional delegate gate does not change legacy manual approvals.
