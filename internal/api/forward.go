@@ -109,7 +109,7 @@ func (s *Service) releaseHeldBody() { <-s.heldBodies }
 
 // replaySafe reports whether a request may be sent again after an attempt whose
 // outcome is unknown. Only methods that do not change state and requests that
-// carry an Idempotency-Key, the only key the writer deduplicates on.
+// carry an Idempotency-Key, the only key the writer deduplicates on, qualify.
 func replaySafe(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
