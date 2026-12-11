@@ -39,6 +39,14 @@ type adoStub struct {
 	respond  func(stubRequest) (int, string)
 }
 
+// setRespond installs the response function under the same lock ServeHTTP reads it with: the stub's
+// HTTPS server runs on its own goroutine, so a bare field write from the test would race.
+func (s *adoStub) setRespond(f func(stubRequest) (int, string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.respond = f
+}
+
 func (s *adoStub) work() []stubRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -59,10 +67,11 @@ func (s *adoStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req := stubRequest{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Content-Type"), string(body)}
 	s.mu.Lock()
 	s.requests = append(s.requests, req)
+	respond := s.respond
 	s.mu.Unlock()
 	status, payload := http.StatusOK, `{}`
-	if s.respond != nil {
-		status, payload = s.respond(req)
+	if respond != nil {
+		status, payload = respond(req)
 	}
 	w.WriteHeader(status)
 	io.WriteString(w, payload)
@@ -201,7 +210,7 @@ func realAZOptions() PublishOptions {
 
 func TestRealAZUpdateReachesWorkItemEndpoint(t *testing.T) {
 	h := newRealAZ(t)
-	h.stub.respond = func(stubRequest) (int, string) { return 200, typedFixtureItem(101, 4, "Committed", "", "Task") }
+	h.stub.setRespond(func(stubRequest) (int, string) { return 200, typedFixtureItem(101, 4, "Committed", "", "Task") })
 	ops := []patchOp{
 		{"add", "/fields/System.State", "Committed"},
 		{"add", "/relations/-", map[string]any{"rel": "Hyperlink", "url": "https://github.com/acme/app/pull/12", "attributes": map[string]string{"comment": "Metronome slice I3.1"}}},
@@ -225,7 +234,7 @@ func TestRealAZUpdateReachesWorkItemEndpoint(t *testing.T) {
 
 func TestRealAZSingleReadReachesWorkItemEndpoint(t *testing.T) {
 	h := newRealAZ(t)
-	h.stub.respond = func(stubRequest) (int, string) { return 200, typedFixtureItem(101, 4, "New", "", "Task") }
+	h.stub.setRespond(func(stubRequest) (int, string) { return 200, typedFixtureItem(101, 4, "New", "", "Task") })
 	items, err := h.az.childItems(t.Context(), realAZOptions(), 101)
 	if err != nil || len(items) != 1 || items[0].ID != 101 {
 		t.Fatal(items, err)
@@ -247,7 +256,7 @@ func TestRealAZRevisionMismatchAndInvalidStateKeepHTTPStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newRealAZ(t)
-			h.stub.respond = func(stubRequest) (int, string) { return tc.status, tc.body }
+			h.stub.setRespond(func(stubRequest) (int, string) { return tc.status, tc.body })
 			_, err := h.az.patch(t.Context(), realAZOptions(), realAZItem(3), []patchOp{{"add", "/fields/System.State", "Nope"}}, "")
 			var exit *azExitError
 			if !errors.As(err, &exit) || exit.StatusCode != tc.status || conflictStatus(err) != (tc.status == 412) || !strings.Contains(err.Error(), "may have changed since it was read") {
