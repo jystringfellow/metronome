@@ -105,16 +105,20 @@ export function boardTheme() {
       } } },
       MuiButton: {
         defaultProps: { variant: 'outlined', size: 'small' },
-        styleOverrides: { root: {
+        // Contained buttons keep the palette's auto-computed contrastText so a filled primary or error action
+        // stays legible; forcing --text here put near-background text on the light accent fill (~1.5:1 in dark mode).
+        styleOverrides: { root: ({ ownerState }) => ({
           textTransform: 'none',
           fontWeight: 600,
           borderRadius: '8px',
           minHeight: 34,
           paddingInline: 12,
-          borderColor: border,
-          color: text,
-          '&:hover': { borderColor: text, backgroundColor: 'transparent' },
-        } },
+          ...(ownerState.variant === 'contained' ? {} : {
+            borderColor: border,
+            color: text,
+            '&:hover': { borderColor: text, backgroundColor: 'transparent' },
+          }),
+        }) },
       },
       MuiButtonBase: { styleOverrides: { root: { '&.Mui-focusVisible, &:focus-visible': focus } } },
       MuiTab: { styleOverrides: { root: { '&.Mui-selected': {

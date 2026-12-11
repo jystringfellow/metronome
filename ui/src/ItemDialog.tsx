@@ -58,8 +58,8 @@ function Criteria({ target }: { target: CriteriaMetadata & { id: string; criteri
   </Box>;
 }
 
-export function EventRow({ event, lookup, prefix = '' }: { event: BoardEvent; lookup: Lookup; prefix?: string }) {
-  return <li><Typography component="span" color="text.secondary"><RelativeTime at={event.at} /></Typography> · {prefix}{eventSentence(event, lookup)}</li>;
+export function EventRow({ event, lookup, prefix = '', text }: { event: BoardEvent; lookup: Lookup; prefix?: string; text?: string }) {
+  return <li><Typography component="span" color="text.secondary"><RelativeTime at={event.at} /></Typography> · {prefix}{text ?? eventSentence(event, lookup)}</li>;
 }
 
 function Command({ command, alternative, release }: { command: string; alternative?: string | false; release?: boolean }) {

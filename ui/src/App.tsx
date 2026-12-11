@@ -5,7 +5,7 @@ import { Attention, attentionRows, attentionSummary } from './Attention';
 import { ClockContext } from './clock';
 import { CapacityChip, Columns, ItemCard, RelativeTime } from './Columns';
 import { active, groupStreams, groupWorkstreams, lookupBoard, mineItems, planGateText, scopedBoard, sessionMine, type Lookup } from './derive';
-import { eventPlacement, eventSentence, type BoardEvent } from './events';
+import { eventPlacement, eventSentence, roleChangeFeed, type BoardEvent } from './events';
 import { HeaderAccess, NewWorkstream, PeopleSummary } from './WorkstreamControls';
 import { useToast } from './Toast';
 import { ActionScope } from './BoardActions';
@@ -72,10 +72,12 @@ function Activity({ events, lookup, selection, mine, favorites, groupStreamsSet 
   events: BoardEvent[]; lookup: Lookup; selection: Selection; mine: Set<string>; favorites: Set<string>; groupStreamsSet?: Set<string>;
 }) {
   const [open, setOpen] = useState(false);
+  const { hide, text } = roleChangeFeed(events);
   let unplaced = 0;
   let matching = 0;
   const entries = [];
   for (const event of events.slice().reverse()) {
+    if (hide.has(event.id)) continue;
     const { item, workstream } = eventPlacement(event, lookup);
     if (selection.workstream && workstream && workstream !== selection.workstream) continue;
     if (groupStreamsSet && workstream && !groupStreamsSet.has(workstream)) continue;
@@ -87,7 +89,7 @@ function Activity({ events, lookup, selection, mine, favorites, groupStreamsSet 
     if (selection.filter === 'mine' && !mine.has(item?.id ?? '')) continue;
     if (selection.filter === 'favorites' && !selection.workstream && !favorites.has(workstream ?? '')) continue;
     matching++;
-    if (entries.length < 30) entries.push({ event, prefix: !selection.workstream && workstream ? `${workstream} · ` : '' });
+    if (entries.length < 30) entries.push({ event, prefix: !selection.workstream && workstream ? `${workstream} · ` : '', text: text.get(event.id) });
   }
   const hasContent = entries.length > 0 || unplaced > 0;
   return <Paper component="section" id="events" variant="outlined" sx={{ px: 2, py: 1.25, bgcolor: 'var(--surface)', borderColor: 'var(--border)' }}>
@@ -113,7 +115,7 @@ function Activity({ events, lookup, selection, mine, favorites, groupStreamsSet 
         m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 0.75, fontSize: '0.875rem',
         '& > li': { pt: 0.75, borderTop: '1px solid var(--border)' },
         '& > li:first-of-type': { pt: 0, borderTop: 0 },
-      }}>{entries.map(({ event, prefix }) => <EventRow key={event.id} {...{ event, prefix, lookup }} />)}</Box> :
+      }}>{entries.map(({ event, prefix, text }) => <EventRow key={event.id} {...{ event, prefix, lookup, text }} />)}</Box> :
         <Typography color="text.secondary">No matching events</Typography>}
       {!!unplaced && <Typography color="text.secondary" mt={1}>{unplaced} recent events could not be placed in this view</Typography>}
     </Box>}
@@ -452,7 +454,7 @@ export function App() {
                   }}
                   className="mono">{group}</BoardLink>)}
               </Stack>}
-              {selected && <PeopleSummary key={`people:${selected.name}`} workstream={selected} actions={selected && board ? workstreamActions : undefined} revision={revision} />}
+              {selected && <PeopleSummary key={`people:${selected.name}`} workstream={selected} actions={selected && board ? workstreamActions : undefined} revision={revision} events={snapshot?.events.recent ?? []} />}
               {selected && board && <HeaderAccess key={selected.name} workstream={selected} actions={workstreamActions} revision={revision} />}
               {!selected && activeGroup !== undefined && <>
                 <Chip size="small" data-tone="info" label="Group" />
