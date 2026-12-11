@@ -188,6 +188,7 @@ func TestMCPMergePinsTrackerApproval(t *testing.T) {
 		{"held despite an open ask", false, func(board *api.Board) { board.Slices[0].MergeHold = &flow.MergeHold{WaitsOnPR: 6} }},
 		{"recorded target changed", true, func(board *api.Board) { board.Slices[0].PR.Number++ }},
 		{"required AI policy changed", true, func(board *api.Board) { board.Workstreams[0].Review.RequiredAIReviewers = []string{"review-bot"} }},
+		{"required AI alias policy changed", true, func(board *api.Board) { board.Workstreams[0].Review.AIReviewerAliases = nil }},
 		{"delegate removed", true, func(board *api.Board) { board.Workstreams[0].Merge.Approvers = nil }},
 		{"auto tier removed", true, func(board *api.Board) { board.Workstreams[0].Merge.AutoTiers = nil }},
 		{"confirmation withdrawn", true, func(board *api.Board) { board.Items[0].PlanConfirmedTier = false }},
@@ -198,6 +199,14 @@ func TestMCPMergePinsTrackerApproval(t *testing.T) {
 			board.Items[0].PlanConfirmedTier = true
 			board.Workstreams[0].Merge.AutoTiers = []int{board.Items[0].ConfirmedTier}
 			board.Workstreams[0].Merge.Approvers = []string{"team"}
+			aliased := test.name == "required AI alias policy changed"
+			if aliased {
+				board.Workstreams[0].Review.RequiredAIReviewers = []string{"acme-reviewer"}
+				board.Workstreams[0].Review.AIReviewerAliases = map[string][]string{"acme-reviewer": {"reviewer-bot"}}
+				if err := scenario.fake.replace("review_activity", `"submittedAt": "2026-12-01T16:43:39Z"`, `"submittedAt": "2026-12-01T16:43:39Z"}, {"id": "PRR_ai", "author": {"login": "reviewer-bot", "__typename": "Bot"}, "commit": {"oid": "`+mcpMergeHead+`"}, "state": "COMMENTED", "submittedAt": "2026-12-01T16:44:00Z"`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			original, err := json.Marshal(board)
 			if err != nil {
 				t.Fatal(err)
@@ -229,6 +238,9 @@ func TestMCPMergePinsTrackerApproval(t *testing.T) {
 				return acceptMCP(ctx, req)
 			}}, mcpArgs("pat", "--write")...)
 			out, err := peer.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "merge_pr", Arguments: scenario.args})
+			if aliased && !changed.Load() {
+				t.Fatal("preview did not reach confirmation")
+			}
 			if test.drift {
 				assertToolError(t, out, err, "conflict", 409)
 			} else if err == nil && !out.IsError {
@@ -394,6 +406,7 @@ func TestMCPMergeUsesLiveDelegatePolicy(t *testing.T) {
 		recordedKind                             string
 		required                                 int
 		listed, auto, confirmed, person, allowed bool
+		aliasReview                              bool
 	}{
 		{name: "eligible delegate", listed: true, auto: true, confirmed: true, allowed: true},
 		{name: "unlisted bot", auto: true, confirmed: true},
@@ -402,6 +415,7 @@ func TestMCPMergeUsesLiveDelegatePolicy(t *testing.T) {
 		{name: "non auto delegate", listed: true, confirmed: true},
 		{name: "unconfirmed delegate", listed: true, auto: true},
 		{name: "live human with unverified recorded kind", person: true, allowed: true},
+		{name: "alias review meets required AI reviewer", person: true, allowed: true, aliasReview: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			scenario := writeFixture(t, "merge_pr")
@@ -422,6 +436,14 @@ func TestMCPMergeUsesLiveDelegatePolicy(t *testing.T) {
 			if test.required > 0 {
 				rules := fmt.Sprintf(`[[{"type":"pull_request","parameters":{"required_approving_review_count":%d}}]]`, test.required)
 				if err := scenario.fake.replace("rules_branches", "[[]]", rules); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.aliasReview {
+				review := flow.PartialReviewSettings{RequiredAIReviewers: &[]string{"acme-reviewer"}, AIReviewerAliases: &map[string][]string{"acme-reviewer": {"reviewer-bot"}}}
+				result, err := scenario.engine.SetReviewSettings(t.Context(), "operator", "", "default", review)
+				mustWrite(t, result, err)
+				if err := scenario.fake.replace("review_activity", `"submittedAt": "2026-12-01T16:43:39Z"`, `"submittedAt": "2026-12-01T16:43:39Z"}, {"id": "PRR_ai", "author": {"login": "reviewer-bot", "__typename": "Bot"}, "commit": {"oid": "`+mcpMergeHead+`"}, "state": "COMMENTED", "submittedAt": "2026-12-01T16:44:00Z"`); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -646,8 +646,8 @@ func feedbackCover(sl flow.Slice, snap *Snapshot, read *ActivityRead, item flow.
 }
 
 func requiredAIReviewer(settings flow.ReviewSettings, login string) bool {
-	login = flow.NormalizeBotLogin(login)
-	return slices.ContainsFunc(settings.RequiredAIReviewers, func(reviewer string) bool { return flow.NormalizeBotLogin(reviewer) == login })
+	_, required := settings.RequiredAIReviewerFor(login)
+	return required
 }
 
 func (c approvalCover) coversConversation(comment Comment, settings flow.ReviewSettings) bool {

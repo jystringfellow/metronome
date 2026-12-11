@@ -37,6 +37,7 @@ type MergeTarget struct {
 	Delegates         []string
 	Approvers         []string
 	RequiredAI        []string
+	RequiredAIAliases map[string][]string
 }
 
 type MergePreview struct {
@@ -199,9 +200,10 @@ func (g GH) manualMergeReviews(ctx context.Context, target MergeTarget, snap *Sn
 	if peopleCount < requiredApprovals || !eligible {
 		return mergeRefusal("not enough current-head approvals")
 	}
+	required := flow.ReviewSettings{RequiredAIReviewers: target.RequiredAI, AIReviewerAliases: target.RequiredAIAliases}
 	for _, login := range target.RequiredAI {
 		if !slices.ContainsFunc(activity.ReviewBodies, func(review ReviewBody) bool {
-			return qualifyingAIReview(review, login, snap.HeadSHA)
+			return qualifyingAIReview(review, required.RequiredAIReviewerLogins(login), snap.HeadSHA)
 		}) {
 			return fmt.Errorf("waiting for %s to review the current head", login)
 		}
