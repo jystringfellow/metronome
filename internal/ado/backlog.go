@@ -45,6 +45,22 @@ func finished(state string) bool {
 
 func ref(id int) string { return fmt.Sprintf("AB#%d", id) }
 
+const maxItemCriteria = 50
+
+func criteriaTexts(criteria []block) []string {
+	checks := []string{}
+	kind := paragraph
+	if slices.ContainsFunc(criteria, func(entry block) bool { return entry.kind == item }) {
+		kind = item
+	}
+	for _, entry := range criteria {
+		if entry.kind == kind {
+			checks = append(checks, entry.text)
+		}
+	}
+	return checks
+}
+
 func repoBlocks(blocks []block, repo *string) ([]block, error) {
 	var result []block
 	for _, entry := range blocks {
@@ -325,17 +341,15 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 			}
 		}
 		backlog.Details = descriptionDetails(description)
+		checks := criteriaTexts(criteria)
+		// Over the item cap, omit item criteria rather than fail the whole read; the slice keeps them all, as it always has.
+		if len(checks) > maxItemCriteria {
+			result.Notes = append(result.Notes, fmt.Sprintf("%s has %d acceptance criteria; an item allows at most %d, so the item carries none", id, len(checks), maxItemCriteria))
+			backlog.CriteriaWithheld = true
+		} else if len(checks) > 0 {
+			backlog.Criteria = slices.Clone(checks)
+		}
 		if repo != "" {
-			checks := []string{}
-			kind := paragraph
-			if slices.ContainsFunc(criteria, func(entry block) bool { return entry.kind == item }) {
-				kind = item
-			}
-			for _, entry := range criteria {
-				if entry.kind == kind {
-					checks = append(checks, entry.text)
-				}
-			}
 			backlog.Slices = []flow.SliceSpec{{Title: work.Title, Repo: repo, Criteria: checks, Approvers: []string{}}}
 		}
 		seenAfter := map[string]bool{}

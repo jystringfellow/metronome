@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -286,6 +287,8 @@ type ReviewSettings struct {
 	FallbackApprovers          []string `json:"fallback_approvers"`
 	ReplyFooter                string   `json:"reply_footer"`
 	PRFooter                   string   `json:"pr_footer"`
+
+	AIReviewerAliases map[string][]string `json:"ai_reviewer_aliases,omitempty"`
 }
 
 func DefaultReviewSettings() ReviewSettings {
@@ -297,8 +300,44 @@ func NormalizeBotLogin(login string) string {
 }
 
 func (s ReviewSettings) CanApprove(login string) bool {
+	_, required := s.RequiredAIReviewerFor(login)
+	return !required && !slices.Contains(s.TrustedBots, NormalizeBotLogin(login))
+}
+
+func (s ReviewSettings) RequiredAIReviewerFor(login string) (string, bool) {
 	login = NormalizeBotLogin(login)
-	return !slices.Contains(s.RequiredAIReviewers, login) && !slices.Contains(s.TrustedBots, login)
+	if slices.Contains(s.RequiredAIReviewers, login) {
+		return login, true
+	}
+	for _, reviewer := range s.RequiredAIReviewers {
+		if slices.Contains(s.AIReviewerAliases[reviewer], login) {
+			return reviewer, true
+		}
+	}
+	return "", false
+}
+
+func (s ReviewSettings) RequiredAIReviewerLogins(reviewer string) []string {
+	reviewer = NormalizeBotLogin(reviewer)
+	logins := []string{reviewer}
+	for _, alias := range s.AIReviewerAliases[reviewer] {
+		if !slices.Contains(s.RequiredAIReviewers, alias) {
+			logins = append(logins, alias)
+		}
+	}
+	return logins
+}
+
+func AIReviewerAliasesEqual(a, b map[string][]string) bool {
+	return maps.EqualFunc(a, b, slices.Equal[[]string])
+}
+
+func cloneAIReviewerAliases(aliases map[string][]string) map[string][]string {
+	result := maps.Clone(aliases)
+	for reviewer, logins := range result {
+		result[reviewer] = slices.Clone(logins)
+	}
+	return result
 }
 
 func (ws Workstream) ReviewSettings() ReviewSettings {
@@ -309,6 +348,7 @@ func (settings ReviewSettings) clone() ReviewSettings {
 	settings.Logins = slices.Clone(settings.Logins)
 	settings.TrustedBots = slices.Clone(settings.TrustedBots)
 	settings.RequiredAIReviewers = slices.Clone(settings.RequiredAIReviewers)
+	settings.AIReviewerAliases = cloneAIReviewerAliases(settings.AIReviewerAliases)
 	settings.FallbackApprovers = slices.Clone(settings.FallbackApprovers)
 	return settings
 }
@@ -337,6 +377,8 @@ type PartialReviewSettings struct {
 	FallbackApprovers          *[]string    `json:"fallback_approvers,omitempty"`
 	ReplyFooter                *ReplyFooter `json:"reply_footer,omitempty"`
 	PRFooter                   *ReplyFooter `json:"pr_footer,omitempty"`
+
+	AIReviewerAliases *map[string][]string `json:"ai_reviewer_aliases,omitempty"`
 }
 
 func validFooter(footer string) bool {
@@ -378,6 +420,46 @@ func normalizeLogins(values []string, bots bool, issues *validation.Issues, inde
 	}
 	slices.Sort(result)
 	return slices.Compact(result)
+}
+
+func normalizeAIReviewerAliases(values map[string][]string, issues *validation.Issues) map[string][]string {
+	result, owner := map[string][]string{}, map[string]string{}
+	invalid := func(path, format string, args ...any) bool {
+		return issues.Add(path, fail(CodeInvalid, format, args...), "invalid AI reviewer alias")
+	}
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		reviewer := normalizeLogins([]string{key}, true, issues.Scope(key, ""), false)
+		aliases := normalizeLogins(values[key], true, issues.Scope(key, ""), true)
+		if issues.Stopped() || len(reviewer) == 0 {
+			continue
+		}
+		key = reviewer[0]
+		if _, ok := result[key]; ok && invalid(key, "AI reviewer %q is listed twice", key) {
+			return nil
+		}
+		if len(aliases) == 0 && invalid(key, "AI reviewer %q has no alias logins", key) {
+			return nil
+		}
+		for _, alias := range aliases {
+			if alias == key && invalid(key, "alias %q equals its AI reviewer login", alias) {
+				return nil
+			}
+			if previous, ok := owner[alias]; ok && invalid(key, "alias %q is listed under AI reviewers %q and %q", alias, previous, key) {
+				return nil
+			}
+			owner[alias] = key
+		}
+		result[key] = aliases
+	}
+	for _, alias := range slices.Sorted(maps.Keys(owner)) {
+		if _, ok := result[alias]; ok && invalid(owner[alias], "alias %q of AI reviewer %q is itself an AI reviewer", alias, owner[alias]) {
+			return nil
+		}
+	}
+	if issues.Stopped() || len(result) == 0 {
+		return nil
+	}
+	return result
 }
 
 func normalizeIdentities(values []string, issues *validation.Issues) []string {
@@ -487,6 +569,13 @@ func (p PartialReviewSettings) MergeWith(settings ReviewSettings, issues *valida
 			return settings
 		}
 		settings.RequiredAIReviewers = reviewers
+	}
+	if p.AIReviewerAliases != nil {
+		aliases := normalizeAIReviewerAliases(*p.AIReviewerAliases, issues.Scope(validation.Path(path, "ai_reviewer_aliases"), ""))
+		if issues.Stopped() {
+			return settings
+		}
+		settings.AIReviewerAliases = aliases
 	}
 	if p.FallbackApprovers != nil {
 		approvers := normalizeIdentities(*p.FallbackApprovers, issues.Scope(validation.Path(path, "fallback_approvers"), ""))

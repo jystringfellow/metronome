@@ -181,8 +181,8 @@ standby:
 `standby.podDisruptionBudget.enabled` adds a PodDisruptionBudget with `minAvailable: 1`, so a node drain never
 evicts both pods. The chart refuses it with one replica, where it would block every drain.
 
-Board sessions live in the memory of the pod that signed the user in, so a takeover signs board users out until
-durable sessions land (#451). To tell which pod is the writer, call `/readyz` on each pod: the writer answers
+Without `auth.board_durable_sessions`, board sessions live in the memory of the pod that signed the user in, so
+a takeover signs board users out; with it on, the new writer honours them. To tell which pod is the writer, call `/readyz` on each pod: the writer answers
 `{"status":"ready"}` and the standby answers `{"status":"standby","writer":"http://<pod-ip>:7340"}`.
 
 ## Standby rollouts (PostgreSQL only)
@@ -411,9 +411,11 @@ backup restored. Follow the [version rollback procedure](operations.md#postgresq
 restart tests are not historical-image rollback evidence; rehearse the designated earlier image
 in staging before release.
 
-Board sessions and pending device/redirect sign-in flows are replica-local. Overlap can require
-sign-in again and disrupt an in-progress sign-in; standby does not provide board authentication
-continuity. Keep these limits in staging and release evidence alongside routing and rollback checks.
+Pending device/redirect sign-in flows are always replica-local, so overlap can disrupt an in-progress
+sign-in. Board sessions are replica-local unless `auth.board_durable_sessions` is on; with it on they live in
+the store and the new writer honours them after takeover until the token expires (see
+[durable board sessions](authentication.md#durable-sessions)). Without it, overlap requires signing in again.
+Keep these limits in staging and release evidence alongside routing and rollback checks.
 
 ## Configuration and values
 
@@ -492,9 +494,10 @@ redirect for API calls. Metronome authenticates API requests itself; probes stay
 session and proxy identity headers are not Metronome credentials.
 
 To enable [board sign-in](authentication.md#board-sign-in), set `auth.board_origin` to the public
-HTTPS origin, not the internal service address. Board sessions live in the memory of the pod that
-signed the user in, so a pod restart or a standby takeover signs board users out and they must sign in
-again until durable sessions land (#451). When `authProxy.enabled` and `config.auth.board_origin`
+HTTPS origin, not the internal service address. Without `auth.board_durable_sessions`, board sessions
+live in the memory of the pod that signed the user in, so a pod restart or a standby takeover signs board
+users out and they must sign in again. With `auth.board_durable_sessions` on, sessions survive the restart
+or takeover until the token expires. When `authProxy.enabled` and `config.auth.board_origin`
 are set, the chart defaults `config.auth.trusted_proxies` to `["127.0.0.1/32", "::1/128"]` unless
 you supply a list. An explicit `[]` opts out. Add ingress CIDRs only if those actual infrastructure
 hops appear in the sanitized `X-Forwarded-For` chain and can be trusted to preserve it; see the
@@ -510,10 +513,11 @@ For [redirect sign-in](authentication.md#redirect-sign-in), also set
 `config.auth.board_client_id` (and optionally `config.auth.board_auto_sign_in`), and register
 `<board_origin>/v1/session/callback` with the issuer. Route `GET /v1/session/callback` to Metronome
 with `Cookie` and the query string unchanged, and without a proxy sign-in redirect or an injected
-`Authorization` header, which the callback refuses. Pending redirect flows and sessions are per-replica
-memory. With the default single replica, a restart requires signing in again. With a forwarding standby
-(`standby.replicas: 2`), the standby forwards `/v1/session/start` and the callback to the writer, so both
-reach the same process; a writer takeover still requires signing in again until durable sessions land (#451).
+`Authorization` header, which the callback refuses. Pending redirect flows are per-replica
+memory. With a forwarding standby (`standby.replicas: 2`), the standby forwards `/v1/session/start` and the
+callback to the writer, so both reach the same process and no sticky routing is needed. The sessions a
+completed redirect installs live in the store and transfer across replicas, restarts and takeovers until the
+token expires when `auth.board_durable_sessions` is on; with it off they are per-replica memory too.
 The callback's 20-per-minute limit is keyed like the start caps, so the same `X-Forwarded-For` and
 `config.auth.trusted_proxies` setup applies. Rehearse rollback by removing `config.auth.board_auto_sign_in`
 and `config.auth.board_client_id` with `config.auth.client_id` present and checking that device sign-in

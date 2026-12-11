@@ -194,7 +194,7 @@ provides one. After sign-in, Me shows the session actor. Mine includes workstrea
 with zero personal items, as well as workstreams with matching items. Mine matches item cards and counts
 against the exact item owner or assigned runner. It does not use aliases or count items merely assigned by the actor.
 
-Sessions are capped at four per mapped actor and 1024 per replica. New sign-in replaces that actor's
+Sessions are capped at 16 per mapped actor and 1024 per replica. New sign-in replaces that actor's
 soonest-expiring session at the per-actor cap. Expired sessions are removed first; at global capacity,
 unroled sessions are evicted before operators, active workstream owners and active collaborators.
 An unroled arrival receives 429 if every slot belongs to a role holder; a role holder can replace the
@@ -209,11 +209,18 @@ with `{"actor":"sam"}`. Active collaborators can answer ordinary asks there; rel
 its item-owner check. `/v1/whoami` and device completion report `operator` and `can_create_workstream`.
 Idempotency keys bind the workstream target too. UI controls are advisory; current engine checks apply.
 
-A signed-in person with no role on the selected workstream sees **Request collaborator access** with an
-optional message, then the request's state (pending, approved, declined with the reason, or withdrawn)
-and **Withdraw request** while it is pending. Owners and operators see pending requests with **Approve**
-and **Decline** (optional reason). The shared board view lists who has asked and how many requests are
-pending, never their text. See [Collaborator access requests](#collaborator-access-requests).
+On the board, people allowed to create a workstream see **New workstream** in the rail, which opens a
+dialog for the name. The selected workstream's **People** section, under its header, lists owners,
+collaborators and members once each with their role. Owners and operators add a collaborator with the
+field below that table and remove one with the row's **Remove…** control and a confirm step; owner rows
+have no remove control, and archived workstreams show the table without edit controls.
+
+A signed-in person with no role on the selected workstream sees **Request access** in the workstream
+header with an optional message, then **Request pending** with **Withdraw**, then the decided outcome
+(declined with the reason, or withdrawn) with **Request access** again. Owners and operators see pending
+requests under the People table with **Approve** and **Decline…**, which asks to confirm and takes an
+optional reason. The shared board view lists who has asked and how many requests are pending, never
+their text. See [Collaborator access requests](#collaborator-access-requests).
 
 The instance-file `auth.board_sign_in: anyone|roles` is admission policy. The existing public
 `/v1/auth/config` field `board_sign_in: device|redirect` describes the browser flow, not admission.
@@ -239,9 +246,10 @@ or origin checks. For app-facing peer configuration and staging verification in 
 
 The resulting cookie is `HttpOnly`, `SameSite=Strict` and scoped to `/`. An HTTPS `board_origin` gives
 it the `__Host-` prefix and `Secure` even if the proxy terminates TLS. The session ends at the token's
-expiry; only in `roles` mode does losing the last operator/active-owner role end it on the next request. Sessions use one
-replica's memory, so a restart or standby takeover requires another sign-in. Pending device flows
-also do not transfer between replicas. Overlapping rollout does not promise seamless browser
+expiry; only in `roles` mode does losing the last operator/active-owner role end it on the next request. By
+default sessions use one replica's memory, so a restart or standby takeover requires another sign-in; with
+[durable sessions](#durable-sessions) they are kept in the event store's database instead. Pending device
+flows never transfer between replicas. Overlapping rollout does not promise seamless browser
 authentication: a request may reach a replica that has neither its cookie session nor pending device
 flow, and the user may need to sign in again. Standby holds external requests before authentication
 through replay, configuration and owner seeding; timeout or failed startup returns 503 with
@@ -312,10 +320,10 @@ ends at the earlier expiry. Setting `board_client_id` also makes the API refuse 
 names the board client, so a board ID token can never be used against the API; check that the issuer's
 API access tokens do not include the board client in `aud` before enabling it.
 
-Pending flows and sessions live in one replica's memory. With the default single replica, a restart
-requires another sign-in. A forwarding standby (Kubernetes `standby.replicas: 2`) forwards
-`/v1/session/start` and `/v1/session/callback` to the writer, so a browser reaches the same process; a
-writer takeover still requires another sign-in until durable sessions land (#451). Forward `Cookie`
+Pending flows live in one replica's memory, and so do sessions unless [durable sessions](#durable-sessions)
+are on. A forwarding standby (Kubernetes `standby.replicas: 2`) forwards `/v1/session/start` and
+`/v1/session/callback` to the writer, so a browser reaches the same process and no sticky routing is needed.
+Without durable sessions, a restart or writer takeover requires another sign-in. Forward `Cookie`
 unchanged on the callback and keep its query string intact.
 
 On the board, Sign in then takes the browser to the issuer in the same tab and brings it back to the page
@@ -375,6 +383,50 @@ To roll back to device sign-in, remove `auth.board_auto_sign_in` and `auth.board
 `auth.client_id`, restart, and check that `/v1/auth/config` reports `"board_sign_in": "device"` and that
 `POST /v1/session/start` returns a device `user_code`. Without a `client_id`, remove `auth.board_origin`
 as well and verify `/v1/session/*` returns `404`.
+
+### Durable sessions
+
+Set the instance-file-only `auth.board_durable_sessions: true` (it requires `board_origin`) to keep board
+sessions in the event store's database, SQLite or PostgreSQL, instead of the serving process's memory. A
+session then survives a restart and a PostgreSQL standby takeover and is honoured by the new writer.
+Pending device and redirect sign-ins still live in one replica's memory and do not transfer.
+`auth.board_session_max_lifetime` (default `24h`, whole seconds from `1m` to `720h`, only with
+`board_durable_sessions: true`) bounds each session from sign-in. A session ends at the earlier of that
+bound and the token's expiry. The board keeps no refresh token yet, so a session that survives a restart
+or handover still ends when its sign-in token expires.
+
+Each row is keyed by the SHA-256 hash of the session ID, never the ID itself, and holds the actor, the
+expiry and an envelope sealed with AES-256-GCM under a fresh 12-byte random nonce. The envelope carries a
+version byte (`1`) and records the issuer, subject, sign-in mode (`device` or `redirect`), that mode's client
+ID (`board_client_id` for redirect, `client_id` for device), the token's expiry and lifetime; its refresh fields
+stay empty. The sealing binds the version, key hash, actor, expiry and generation, so a sealed value copied
+to another row does not open. Every read checks the sealed issuer, mode and active-mode client ID against
+the current configuration. A change to any of them, an envelope this release cannot read, or a key that no
+longer opens it deletes the row, clears the cookie and returns `401`; the person signs in again.
+
+Supply a 32-byte key encoded as standard base64, for example the output of `openssl rand -base64 32`, in
+exactly one of `METRONOME_BOARD_SESSION_KEY`, `METRONOME_BOARD_SESSION_KEY_FILE` (a path the server reads
+at startup) or `--secret-file METRONOME_BOARD_SESSION_KEY` with `METRONOME_BOARD_SESSION_KEY_FILE` naming
+the mounted file. Surrounding whitespace is ignored. `serve` and `metronome config check` refuse to start
+with durable sessions on and no valid key, and refuse `METRONOME_BOARD_SESSION_KEY` and
+`METRONOME_BOARD_SESSION_KEY_FILE` set together. `--secret-files-only` refuses the direct variable and
+accepts either file form. The key, its file contents and its path are redacted from diagnostics, and
+neither variable reaches child processes. Never put the key in the instance file or the event log.
+
+To rotate the key, change it and restart. Rows sealed with the old key fail to open, so every board
+session ends with `401` on its next request, without a crash. A database backup also holds the session
+rows: restoring it revives the sessions it contains, until they expire or the key is rotated. Rotate the
+key after restoring a backup taken from a deployment you no longer trust.
+
+Each actor keeps at most 16 sessions and a server at most 1,024, whether durable sessions are on or off.
+A new sign-in beyond either cap evicts the soonest-expiring session first, breaking ties by the lowest key
+hash. A store error while reading a session, signing out or installing a new session returns `503` without
+changing the session cookie; a device sign-in whose install fails keeps its approved pending flow, so the board's next poll can complete it. The board treats a `503` as temporary and keeps polling. Expired rows are
+deleted on the serve tick. With durable sessions off, `serve` deletes any stored rows at startup.
+
+To roll back, remove `auth.board_durable_sessions` and `auth.board_session_max_lifetime` and restart. The
+stored sessions are deleted and everyone signs in again; then remove the key. PostgreSQL privileges for
+the `board_sessions` table are in [operations](operations.md).
 
 ## Workstream management
 

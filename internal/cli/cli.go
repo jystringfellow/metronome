@@ -112,6 +112,7 @@ Workstreams:
   workstream set NAME --approval-covers-bot-summaries on|off
   workstream set NAME --hold-ask-after 30m|0
   workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
+  workstream set NAME --ai-reviewer-aliases "REVIEWER=LOGIN,...;..."  count extra logins as a required AI reviewer
   workstream set NAME --ready-requires checks|complete_activity|no_open_threads
   workstream set NAME --promote-drafts off|checks_green  mark a slice's draft PR ready for review on green checks
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
@@ -152,6 +153,10 @@ Workstreams:
         A CATALOG-NAME runs skill_resolver from FILE. With --json, the resolver line and diff go to stderr.
   dispatcher list WORKSTREAM [--json] | dispatcher remove WORKSTREAM NAME
   dispatcher pause|resume|status WORKSTREAM NAME [--json]
+  publisher add|set WORKSTREAM NAME [--command REG] [--every D] [--batch N] [--github-owner OWNER] [--param KEY=VALUE ... | --no-params]
+  publisher list WORKSTREAM [--json] | publisher remove|pause|resume WORKSTREAM NAME
+        owner or operator; names only a command registered with kind publish. A new stored publisher
+        starts at the beginning of the stream; set, pause and resume keep its position.
   skill list [--json]           print the server's registered skills
   skill add NAME OWNER/REPO//PATH@REF --config FILE [--scripts none|sandboxed] [--print]
         operator-only; the server resolves REF to a full commit, fetches and stores the tree, then the
@@ -598,7 +603,7 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.repo(ctx, args)
 	case "workstream":
 		return a.workstream(ctx, args)
-	case "source", "dispatcher":
+	case "source", "dispatcher", "publisher":
 		return a.manageLoop(ctx, cmd, args)
 	case "skill":
 		return a.skillCommand(ctx, args)
@@ -801,6 +806,10 @@ func (a *app) serve(parent context.Context) (result error) {
 		st, description = writer, writer.Description()
 		reportMigrations(a.out, writer.AppliedMigrations())
 	}
+	durableSessions, err := attachBoardSessions(ctx, svc, st, cfg.Auth, prepared.boardSessionKey)
+	if err != nil {
+		return err
+	}
 	var fenced <-chan struct{}
 	if writer != nil {
 		fenced = writer.Fenced()
@@ -909,11 +918,11 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	var skillPins map[string]flow.SkillPin
 	if storage, ok := st.(store.SkillStorage); ok {
-		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv)
+		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv, a.skillTokenMinter())
 		if err != nil {
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
-		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv})
+		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv, mint: a.skillTokenMinter()})
 	} else if len(cfg.Skills) > 0 {
 		return fmt.Errorf("skills: store does not support skills")
 	}
@@ -1004,6 +1013,11 @@ func (a *app) serve(parent context.Context) (result error) {
 					fmt.Fprintf(a.errOut, "tick: %v\n", err)
 				} else if result.HousekeepingError != nil {
 					fmt.Fprintf(a.errOut, "skill blob GC: %s\n", a.redact(result.HousekeepingError.Error()))
+				}
+				if durableSessions != nil {
+					if err := durableSessions.DeleteExpiredBoardSessions(ctx, a.now()); err != nil && ctx.Err() == nil {
+						fmt.Fprintf(a.errOut, "board sessions: %s\n", a.redact(err.Error()))
+					}
 				}
 			}
 		}
@@ -2478,7 +2492,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var adoptLabel, runAs, repos, groups, ownerOnClaim *string
 	var settings flow.PartialReviewSettings
 	var merge flow.PartialMergeSettings
-	var autoTiers, mergeApprovers *string
+	var autoTiers, mergeApprovers, aiReviewerAliases *string
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay}
 	var landOlderFirst, landBeforeDependents *string
@@ -2514,6 +2528,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		for name := range reviewLists {
 			fs.String(name, "", "")
 		}
+		aiReviewerAliases = fs.String("ai-reviewer-aliases", "", "")
 		footer = fs.String("reply-footer", "", "")
 		prFooter = fs.String("pr-footer", "", "")
 	}
@@ -2657,6 +2672,12 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 				settingErr = usagef("approval-covers-bot-summaries must be on or off")
 			}
 			settings.ApprovalCoversBotSummaries = &value
+		} else if f.Name == "ai-reviewer-aliases" {
+			aliases, err := parseAIReviewerAliases(*aiReviewerAliases)
+			if err != nil {
+				settingErr = err
+			}
+			settings.AIReviewerAliases = &aliases
 		} else if f.Name == "fix-command" {
 			settings.Command = command
 		} else if f.Name == "quiet-period" {
@@ -2864,4 +2885,19 @@ func bracketAdvertiseHost(raw string) string {
 		return scheme + "://[" + hostport + "]" + path
 	}
 	return raw
+}
+
+func parseAIReviewerAliases(value string) (map[string][]string, error) {
+	aliases := map[string][]string{}
+	if strings.TrimSpace(value) == "" {
+		return aliases, nil
+	}
+	for _, entry := range strings.Split(value, ";") {
+		reviewer, logins, ok := strings.Cut(entry, "=")
+		if _, seen := aliases[strings.TrimSpace(reviewer)]; !ok || seen {
+			return nil, usagef("ai-reviewer-aliases must be REVIEWER=LOGIN,...;... with each reviewer once")
+		}
+		aliases[strings.TrimSpace(reviewer)] = strings.Split(logins, ",")
+	}
+	return aliases, nil
 }

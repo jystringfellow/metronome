@@ -12,7 +12,9 @@ type Status = { text: string; error?: boolean; retry?: Attempt };
 type ActionState = { busy: boolean; status: Status; submit: (action: Action, retry?: string) => void; clearRetry: () => void };
 const ActionContext = createContext<ActionState | null>(null);
 
-export function ActionScope({ actions, children, workstream }: { actions?: BoardActions; children: ReactNode; workstream?: boolean }) {
+export function ActionScope({ actions, children, workstream, statusAtEnd, scope }: {
+  actions?: BoardActions; children: ReactNode; workstream?: boolean; statusAtEnd?: boolean; scope?: string;
+}) {
   const running = useRef<AbortController>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>({ text: '' });
@@ -21,7 +23,7 @@ export function ActionScope({ actions, children, workstream }: { actions?: Board
     setBusy(false);
     setStatus({ text: '' });
     return () => running.current?.abort();
-  }, [actor]);
+  }, [actor, scope]);
 
   async function submit(action: Action, retry?: string) {
     if (!actions || running.current) return;
@@ -55,22 +57,37 @@ export function ActionScope({ actions, children, workstream }: { actions?: Board
     }
   }
 
+  const line = actions && <Typography data-action-status={workstream ? undefined : true} data-workstream-status={workstream || undefined} aria-live="polite" color={status.error ? 'error' : 'text.secondary'}
+    sx={statusAtEnd ? undefined : { position: 'sticky', top: 0, zIndex: 1, bgcolor: 'background.paper' }}>{status.text}</Typography>;
   return <ActionContext.Provider value={actions ? { busy, status, submit, clearRetry: () => setStatus(previous => ({ ...previous, retry: undefined })) } : null}>
-    {actions && <Typography data-action-status={workstream ? undefined : true} data-workstream-status={workstream || undefined} aria-live="polite" color={status.error ? 'error' : 'text.secondary'}
-      sx={{ position: 'sticky', top: 0, zIndex: 1, bgcolor: 'background.paper' }}>{status.text}</Typography>}
+    {!statusAtEnd && line}
     {children}
+    {statusAtEnd && line}
   </ActionContext.Provider>;
 }
 
-export function ActionForm({ name, path, label, field, args, onSaved, optional }: {
-  name: string; path: string; label: string; field?: 'reason' | 'runner' | 'answer' | 'name' | 'actor' | 'message'; args?: Record<string, number>; onSaved?: (value: string) => void;
-  optional?: boolean;
+// Reports whether the enclosing ActionScope has a submit in flight, so a container outside it (such as a dialog) can refuse to close meanwhile.
+export function ActionBusy({ onChange }: { onChange: (busy: boolean) => void }) {
+  const busy = useContext(ActionContext)?.busy ?? false;
+  useEffect(() => {
+    onChange(busy);
+    return () => onChange(false);
+  }, [busy, onChange]);
+  return null;
+}
+
+export function ActionForm({ name, path, label, field, args, onSaved, optional, accessibleName, fieldLabel, autoFocus, clearOnSave, after }: {
+  name: string; path: string; label: string; field?: 'reason' | 'runner' | 'answer' | 'name' | 'actor' | 'message'; args?: Record<string, number | string>; onSaved?: (value: string) => void;
+  optional?: boolean; accessibleName?: string; fieldLabel?: string; autoFocus?: boolean; clearOnSave?: boolean; after?: ReactNode;
 }) {
   const actions = useContext(ActionContext);
   const [value, setValue] = useState('');
   if (!actions) return null;
   const text = value.trim();
-  const action: Action = { name, path, onSaved: () => onSaved?.(text), body: field || args ? JSON.stringify({ ...args, ...(field ? { [field]: text } : {}) }) : undefined };
+  const action: Action = {
+    name, path, body: field || args ? JSON.stringify({ ...args, ...(field ? { [field]: text } : {}) }) : undefined,
+    onSaved: () => { if (clearOnSave) setValue(''); onSaved?.(text); },
+  };
   const retry = actions.status.retry;
   const matchingRetry = retry && retry.name === name && retry.path === path && retry.body === action.body ? retry : undefined;
   return <Box component="form" onSubmit={event => {
@@ -78,10 +95,13 @@ export function ActionForm({ name, path, label, field, args, onSaved, optional }
     if (!field || text || optional) actions.submit(action, matchingRetry?.id);
   }}>
     <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap" mt={1}>
-      {field && <TextField name={field} label={{ reason: 'Reason', runner: 'Runner name', answer: 'Answer', name: 'Workstream name', actor: 'Collaborator', message: 'Message' }[field]}
+      {field && <TextField name={field} label={fieldLabel ?? { reason: 'Reason', runner: 'Runner name', answer: 'Answer', name: 'Workstream name', actor: 'Collaborator', message: 'Message' }[field]}
         size="small" multiline={field === 'answer' || field === 'reason' || field === 'message'} required={!optional} value={value} disabled={actions.busy}
+        autoFocus={autoFocus}
         onChange={event => { setValue(event.target.value); if (retry?.name === name) actions.clearRetry(); }} />}
-      <Button type="submit" disabled={actions.busy || (!!field && !text && !optional)} data-action={name}>{matchingRetry ? `Retry: ${label}` : label}</Button>
+      <Button type="submit" disabled={actions.busy || (!!field && !text && !optional)} data-action={name} autoFocus={autoFocus && !field}
+        aria-label={accessibleName && (matchingRetry ? `Retry: ${accessibleName}` : accessibleName)}>{matchingRetry ? `Retry: ${label}` : label}</Button>
+      {after}
     </Stack>
   </Box>;
 }

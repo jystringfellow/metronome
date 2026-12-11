@@ -92,6 +92,9 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 				return none, ErrIncompleteActivity
 			}
 			if ready.Readiness != ReadinessReady {
+				if ready.Reason != "" {
+					return none, fmt.Errorf("%w: required reviews not ready: %s", flow.ErrApprovalDenied, ready.Reason)
+				}
 				return none, fmt.Errorf("%w: required reviews not ready", flow.ErrApprovalDenied)
 			}
 		}

@@ -1,6 +1,9 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -9,6 +12,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/brand"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/oidc"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 func testBoardCache(handler http.Handler) *boardCache {
@@ -51,6 +55,48 @@ func FillBoardSessions(s *Service, unrelated string, identity oidc.Identity, exp
 	for len(s.sessions) < sessionLimit {
 		s.sessions[boardID(newBoardID())] = boardSession{Identity: identity, Expires: expiry.Add(time.Minute)}
 	}
+}
+
+func FillDurableBoardSessions(s *Service, unrelated string, identity oidc.Identity, expiry time.Time, filler func(int) string) error {
+	durable := s.durableSessions()
+	ctx, now := context.Background(), s.boardNow()
+	mode := s.auth.Config.BoardSignIn
+	row := store.BoardSession{KeyHash: boardID(unrelated), Actor: identity.Actor, Expires: expiry.UTC(), Generation: 1}
+	sealed, err := durable.seal(row, sessionEnvelope{Issuer: identity.Issuer, Subject: identity.Subject, Mode: mode, ClientID: s.boardModeClientID(mode), TokenExpires: row.Expires})
+	if err != nil {
+		return err
+	}
+	row.Envelope = sealed
+	if err := durable.store.InstallBoardSession(ctx, row, nil, now); err != nil {
+		return err
+	}
+	for i := 1; i < sessionLimit; i++ {
+		fill := store.BoardSession{KeyHash: boardID(newBoardID()), Actor: filler(i), Expires: expiry.Add(time.Minute).UTC(), Envelope: []byte{0}}
+		if err := durable.store.InstallBoardSession(ctx, fill, nil, now); err != nil {
+			return err
+		}
+	}
+	rows, err := durable.store.ListBoardSessions(ctx, now)
+	if err != nil {
+		return err
+	}
+	if len(rows) != sessionLimit {
+		return fmt.Errorf("filled %d durable sessions", len(rows))
+	}
+	return nil
+}
+
+func OpenBoardSessionEnvelope(s *Service, row store.BoardSession) (map[string]any, bool) {
+	envelope, ok := s.durableSessions().open(row)
+	if !ok {
+		return nil, false
+	}
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, false
+	}
+	var fields map[string]any
+	return fields, json.Unmarshal(data, &fields) == nil
 }
 
 func StoredBoardSessionFields(s *Service) []string {

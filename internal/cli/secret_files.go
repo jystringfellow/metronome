@@ -23,7 +23,7 @@ var secretFileName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 
 func knownServeCredential(name string) bool {
 	switch name {
-	case "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", serveDBEnv, appKeyEnv:
+	case "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", serveDBEnv, appKeyEnv, boardSessionKeyEnv:
 		return true
 	}
 	return false
@@ -167,7 +167,7 @@ func (a *app) checkSecretFilePolicyWith(dbEnv string, connectorNames map[string]
 			continue
 		}
 		base, path := strings.CutSuffix(name, "_FILE")
-		if !connectorNames[name] && path && (a.fileSecrets[base] != "" || base == appKeyEnv) {
+		if !connectorNames[name] && path && (a.fileSecrets[base] != "" || base == appKeyEnv || base == boardSessionKeyEnv) {
 			continue
 		}
 		if knownServeCredential(name) || connectorNames[name] || secretEnvName.MatchString(name) {
@@ -180,7 +180,7 @@ func (a *app) checkSecretFilePolicyWith(dbEnv string, connectorNames map[string]
 
 func (a *app) secretFileEnv(base []string) []string {
 	if len(a.fileSecrets) == 0 {
-		return slices.Clone(base)
+		return withoutBoardSessionKey(slices.Clone(base))
 	}
 	env := make([]string, 0, len(base)+len(a.fileSecrets))
 	for _, entry := range base {
@@ -191,8 +191,9 @@ func (a *app) secretFileEnv(base []string) []string {
 		}
 		env = append(env, entry)
 	}
+	env = withoutBoardSessionKey(env)
 	for _, name := range slices.Sorted(maps.Keys(a.fileSecrets)) {
-		if name != serveDBEnv && name != appKeyEnv && !a.fileSecretPrivate[name] {
+		if name != serveDBEnv && name != appKeyEnv && name != boardSessionKeyEnv && !a.fileSecretPrivate[name] {
 			env = append(env, name+"="+a.fileSecrets[name])
 		}
 	}
@@ -214,4 +215,11 @@ func (a *app) extendChildEnv(base []string, extra ...string) []string {
 	})
 	slices.Reverse(env)
 	return env
+}
+
+func withoutBoardSessionKey(env []string) []string {
+	return slices.DeleteFunc(env, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return name == boardSessionKeyEnv || name == boardSessionKeyEnv+"_FILE"
+	})
 }

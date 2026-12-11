@@ -111,6 +111,7 @@ func (d *decider) closeReviewAsks(sliceID, reason string) {
 
 func reviewAskSettingsChanged(before, after ReviewSettings) bool {
 	return !slices.Equal(before.RequiredAIReviewers, after.RequiredAIReviewers) ||
+		!AIReviewerAliasesEqual(before.AIReviewerAliases, after.AIReviewerAliases) ||
 		!slices.Equal(before.FallbackApprovers, after.FallbackApprovers)
 }
 

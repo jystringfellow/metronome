@@ -528,6 +528,39 @@ func TestBoardPageSessionSignIn(t *testing.T) {
 	}
 }
 
+func TestBoardPageSessionSignInTransientPoll503(t *testing.T) {
+	boardBrowserPath(t)
+	var down atomic.Int64
+	down.Store(1)
+	fixture := newBoardSessionBrowser(t, false, false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == sessionPoll && down.Add(-1) >= 0 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"code":"unavailable","message":"board sessions are unavailable"}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	page := fixture.page
+	page.allowErrors(browserErrorEntry{sessionPoll, 503})
+	page.navigate("/")
+	page.waitFor(requiredUI)
+	fixture.signIn()
+	var polls []int
+	for _, post := range fixture.requests.apiPosts() {
+		if post.Path == sessionPoll {
+			polls = append(polls, post.Status)
+		}
+	}
+	if len(polls) < 2 || polls[0] != http.StatusServiceUnavailable || polls[len(polls)-1] != http.StatusOK {
+		t.Fatalf("device polls after a transient 503: %v", polls)
+	}
+	page.check(`!document.body.textContent.includes('Sign-in failed')`)
+	fixture.item("I1", "approve")
+}
+
 func TestBoardPageSessionSignInWithTransientWhoamiFailure(t *testing.T) {
 	boardBrowserPath(t)
 	fixture := newBoardSessionBrowser(t, true, false)
@@ -1116,6 +1149,72 @@ func TestBoardPageAutoMergeVetoRoles(t *testing.T) {
 	}
 }
 
+func TestBoardPageSessionTransientWhoami503(t *testing.T) {
+	boardBrowserPath(t)
+	unavailable := func(down *atomic.Int64) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/whoami" && down.Add(-1) >= 0 {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"code":"unavailable","message":"board sessions are unavailable"}`))
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		}
+	}
+	whoamiStatuses := func(fixture *boardSessionBrowser) []int {
+		var statuses []int
+		for _, read := range fixture.requests.apiReads() {
+			if read.Path == "/v1/whoami" {
+				statuses = append(statuses, read.Status)
+			}
+		}
+		return statuses
+	}
+	t.Run("first whoami", func(t *testing.T) {
+		var down atomic.Int64
+		fixture := newBoardSessionBrowser(t, true, false, unavailable(&down))
+		page := fixture.page
+		page.allowErrors(browserErrorEntry{"/v1/whoami", 503})
+		page.open("/")
+		fixture.signIn()
+		before := len(whoamiStatuses(fixture))
+		down.Store(1)
+		page.navigate("/")
+		page.waitFor(sessionUI + ` && document.querySelector('#me')?.readOnly && document.querySelector('#me')?.value === 'pat'`)
+		if got := whoamiStatuses(fixture)[before:]; len(got) < 2 || got[0] != 503 || got[len(got)-1] != 200 {
+			t.Fatalf("whoami after reload: %v", got)
+		}
+		fixture.item("I1", "approve")
+	})
+	t.Run("session check", func(t *testing.T) {
+		var down atomic.Int64
+		fixture := newBoardSessionBrowser(t, true, false, unavailable(&down))
+		page, ctx := fixture.page, t.Context()
+		boardRequireResult(t)(fixture.eng.ProposePlan(ctx, "pat", "", "I1", []flow.SliceSpec{{Title: "Owner proposal", Repo: "example/app"}}, "lee"))
+		page.allowErrors(browserErrorEntry{boardSendBack, 403}, browserErrorEntry{"/v1/whoami", 503})
+		page.open("/")
+		fixture.signIn()
+		fixture.item("I1", "send-back")
+		before := len(whoamiStatuses(fixture))
+		down.Store(1)
+		fillBoardAction(page, "reason", "Decline my plan")
+		page.click(actionSelector("send-back"))
+		page.waitFor(actionStatus + `?.includes('proposed this plan and cannot decline it')`)
+		page.waitFor(`!` + actionButton("send-back") + `.disabled`)
+		page.check(sessionUI + ` && !` + requiredUI)
+		if got := whoamiStatuses(fixture)[before:]; !slices.Equal(got, []int{503}) {
+			t.Fatalf("session check whoami: %v", got)
+		}
+		boardSetView(page, "/?workstream=default")
+		question := fmt.Sprintf("Still signed in at event %d", fixture.eng.LastSeq())
+		boardRequireResult(t)(fixture.eng.RaiseFlag(ctx, "planner", "", flow.Subject{Kind: flow.SubjectItem, ID: "I1"}, flow.AskAnswer, question, "pat"))
+		page.waitFor(`document.querySelector('.last-activity')?.textContent.includes(` + strconv.Quote(question) + `) && ` + sessionUI)
+	})
+}
+
 func fillWorkstreamAction(page *boardBrowser, action, field, text string) {
 	selector := `form:has([data-action="` + action + `"]) `
 	page.focus(selector + `input[name="` + field + `"], ` + selector + `textarea[name="` + field + `"]:not([aria-hidden])`)
@@ -1147,22 +1246,21 @@ func TestBoardPageOpenWorkstreamCreationAndCollaborators(t *testing.T) {
 	fixture.issue("reader", time.Now().Add(time.Hour))
 	page.open("/")
 	fixture.signIn()
-	page.waitFor(actionButton("create-workstream"))
-	fillWorkstreamAction(page, "create-workstream", "name", "team")
-	page.click(actionSelector("create-workstream"))
-	page.waitFor(`document.querySelector('#view-title')?.textContent === 'team' && ` + actionButton("add-collaborator"))
-	page.check(`document.body.textContent.includes('Owners: reader')`)
+	page.waitFor(newWorkstreamButton)
+	page.check(`!` + actionButton("create-workstream"))
+	createWorkstream(page, "team")
+	page.waitFor(`document.querySelector('#view-title')?.textContent === 'team' && ` + actionButton("add-collaborator") + ` && ` + dialogClosed)
+	page.check(personRole("reader", "Owner"))
 	before := fixture.eng.LastSeq()
 	fillWorkstreamAction(page, "add-collaborator", "actor", "sam")
 	page.click(actionSelector("add-collaborator"))
-	page.waitFor(`document.body.textContent.includes('Collaborators: sam')`)
+	page.waitFor(personRole("sam", "Collaborator"))
 	events := fixture.eng.EventsAfter(before, 0)
 	if len(events) != 1 || events[0].Type != flow.EvCollaboratorAdded {
 		t.Fatal(events)
 	}
-	fillWorkstreamAction(page, "remove-collaborator", "actor", "sam")
-	page.click(actionSelector("remove-collaborator"))
-	page.waitFor(`document.body.textContent.includes('Collaborators: none')`)
+	removeCollaborator(page, "sam")
+	page.waitFor(`!` + personRow("sam"))
 	revoke.Store(true)
 	page.allowErrors(browserErrorEntry{"/v1/workstreams/team/collaborators/add", 403})
 	fillWorkstreamAction(page, "add-collaborator", "actor", "lee")
@@ -1240,8 +1338,8 @@ func TestBoardPageRestrictedCreationAndCollaboratorAsk(t *testing.T) {
 	page := fixture.page
 	page.open("/?workstream=default")
 	fixture.signIn()
-	page.check(`!` + actionButton("create-workstream") + ` && !` + actionButton("add-collaborator"))
-	page.waitFor(`document.body.textContent.includes('Collaborators: sam')`)
+	page.check(`!` + newWorkstreamButton + ` && !` + actionButton("add-collaborator"))
+	page.waitFor(personRole("sam", "Collaborator"))
 	fixture.item("I1", "answer:"+flag)
 	before := fixture.eng.LastSeq()
 	fillWorkstreamAction(page, "answer:"+flag, "answer", "JSON")
@@ -1288,11 +1386,10 @@ func TestBoardPageOperatorCollaboratorControls(t *testing.T) {
 	fixture.page.open("/?workstream=default")
 	fixture.signIn()
 	page := fixture.page
-	page.waitFor(actionButton("create-workstream") + ` && ` + actionButton("add-collaborator"))
+	page.waitFor(newWorkstreamButton + ` && ` + actionButton("add-collaborator"))
 	fillWorkstreamAction(page, "add-collaborator", "actor", "sam")
 	page.click(actionSelector("add-collaborator"))
-	page.waitFor(`document.body.textContent.includes('Collaborators: sam')`)
-	fillWorkstreamAction(page, "remove-collaborator", "actor", "sam")
-	page.click(actionSelector("remove-collaborator"))
-	page.waitFor(`document.body.textContent.includes('Collaborators: none')`)
+	page.waitFor(personRole("sam", "Collaborator"))
+	removeCollaborator(page, "sam")
+	page.waitFor(`!` + personRow("sam"))
 }

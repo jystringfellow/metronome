@@ -25,7 +25,7 @@ func ValidRef(ref string) bool {
 }
 
 func gitStart(ctx context.Context, opts FetchOptions) (context.Context, context.CancelFunc, string, []string, error) {
-	scheme, err := sourceURL(opts.URL, opts.TokenEnv)
+	scheme, err := sourceURL(opts.URL, opts.credential())
 	if err != nil {
 		return nil, nil, "", nil, err
 	}

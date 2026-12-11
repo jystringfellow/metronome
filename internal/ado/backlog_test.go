@@ -226,3 +226,78 @@ func TestBacklogEmailOwners(t *testing.T) {
 		}
 	}
 }
+
+func TestBacklogItemCriteriaFromAcceptanceCriteria(t *testing.T) {
+	for _, test := range []struct {
+		name, description, criteria string
+		want                        []string
+		repo                        string
+	}{
+		{"list items", "<p>Export records</p>", "<p>Context</p><ul><li>CSV &amp; JSON</li><li>Keep <b>tags</b></li></ul><ol><li>Third</li></ol>", []string{"CSV & JSON", "Keep tags", "Third"}, ""},
+		{"paragraphs", "<p>Export records</p>", "<p>First check</p><div>Second check</div>", []string{"First check", "Second check"}, ""},
+		{"marker in criteria", "<p>Export records</p>", "<p>Repo: acme/app</p><ul><li>CSV</li><li>JSON</li></ul>", []string{"CSV", "JSON"}, "acme/app"},
+		{"marker in description", "<p>Export records</p><p>Repo: acme/app</p>", "<p>Only check</p>", []string{"Only check"}, "acme/app"},
+		{"empty", "<p>Export records</p>", "", nil, ""},
+		{"markup only", "<p>Export records</p>", "<ul><li> </li></ul><p></p>", nil, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			work := WorkItem{ID: 7, Title: "Export", State: "New", Description: test.description, AcceptanceCriteria: test.criteria}
+			result, err := Backlog([]WorkItem{work}, "pat", []string{"New"}, "", "")
+			if err != nil || len(result.Items) != 1 {
+				t.Fatal(result, err)
+			}
+			got := result.Items[0]
+			if !reflect.DeepEqual(got.Criteria, test.want) {
+				t.Fatalf("item criteria = %#v; want %#v", got.Criteria, test.want)
+			}
+			if test.repo == "" {
+				if len(got.Slices) != 0 {
+					t.Fatal(got.Slices)
+				}
+				return
+			}
+			want := test.want
+			if want == nil {
+				want = []string{}
+			}
+			if len(got.Slices) != 1 || got.Slices[0].Repo != test.repo || !reflect.DeepEqual(got.Slices[0].Criteria, want) {
+				t.Fatal(got.Slices)
+			}
+		})
+	}
+}
+
+func TestBacklogItemCriteriaMarkerWithoutCriteria(t *testing.T) {
+	work := WorkItem{ID: 7, Title: "Export", State: "New", Description: "<p>Repo: acme/app</p>"}
+	result, err := Backlog([]WorkItem{work}, "pat", []string{"New"}, "", "")
+	if err != nil || len(result.Items) != 1 || result.Items[0].Criteria != nil || len(result.Items[0].Slices) != 1 || !reflect.DeepEqual(result.Items[0].Slices[0].Criteria, []string{}) {
+		t.Fatal(result, err)
+	}
+}
+
+func TestBacklogItemCriteriaLimit(t *testing.T) {
+	var list strings.Builder
+	for index := range 51 {
+		fmt.Fprintf(&list, "<li>Check %d</li>", index+1)
+	}
+	work := WorkItem{ID: 7, Title: "Export", State: "New", AcceptanceCriteria: "<ul>" + list.String() + "</ul>"}
+	marked := WorkItem{ID: 8, Title: "Import", State: "New", Description: "<p>Repo: acme/app</p>", AcceptanceCriteria: work.AcceptanceCriteria}
+	other := WorkItem{ID: 9, Title: "Other", State: "New", AcceptanceCriteria: "<ul><li>One</li></ul>"}
+	result, err := Backlog([]WorkItem{work, marked, other}, "pat", []string{"New"}, "", "")
+	if err != nil || len(result.Items) != 3 {
+		t.Fatal(result, err)
+	}
+	if result.Items[0].Criteria != nil || !result.Items[0].CriteriaWithheld || len(result.Items[0].Slices) != 0 || !slices.Contains(result.Notes, "AB#7 has 51 acceptance criteria; an item allows at most 50, so the item carries none") {
+		t.Fatal(result.Items[0], result.Notes)
+	}
+	if got := result.Items[1]; got.Criteria != nil || !got.CriteriaWithheld || len(got.Slices) != 1 || len(got.Slices[0].Criteria) != 51 || got.Slices[0].Criteria[50] != "Check 51" || !slices.Contains(result.Notes, "AB#8 has 51 acceptance criteria; an item allows at most 50, so the item carries none") {
+		t.Fatal(got, result.Notes)
+	}
+	if !reflect.DeepEqual(result.Items[2].Criteria, []string{"One"}) || result.Items[2].CriteriaWithheld {
+		t.Fatal(result.Items[2])
+	}
+	work.AcceptanceCriteria = strings.Replace(work.AcceptanceCriteria, "<li>Check 51</li>", "", 1)
+	if result, err := Backlog([]WorkItem{work}, "pat", []string{"New"}, "", ""); err != nil || len(result.Items[0].Criteria) != 50 || result.Items[0].CriteriaWithheld {
+		t.Fatal(result, err)
+	}
+}
