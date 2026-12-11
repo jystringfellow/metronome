@@ -180,7 +180,8 @@ name in `METRONOME_SKILL_QUERY`, no standard input and a 30-second timeout. It m
 `OWNER/REPO//PATH@REF` line (at most 4 KiB). The output is checked like any other input: a source
 that is not in `skill_sources`, or a path outside its `path_prefix`, is refused before the server is
 called, and the server checks its own allowlist again. The hook runs on the operator's machine
-without Metronome, GitHub or source credentials. Only `skill add` runs it: claims, startup hydration,
+without Metronome, GitHub or source credentials. Only `skill add` and `dispatcher set --skill
+CATALOG-NAME --config FILE` run it: claims, startup hydration,
 dispatchers and runners never invoke it, and always use the stored pinned tree. `command` must be a
 nonempty argument list whose first element is not blank; `config check` validates it offline.
 
@@ -196,6 +197,62 @@ Changing skill, sandboxed or the resolved pin is an execution change: remote dis
 runs drain through a pending update, retaining the active pin until promotion. Pending records its
 validated desired pin, and promotion uses it even if the registry changes. Both pins remain retained
 by skill collection during the drain. Scheduling-only tuning preserves the active pin and revision.
+
+### Bind a stored dispatcher to a skill by reference
+
+A stored dispatcher can be bound to a skill in one step, without editing the registry first:
+
+```sh
+metronome dispatcher set default build --skill acme/skills//review@main
+metronome dispatcher set default build --skill catalog-review --config instance.json
+```
+
+The server checks the reference against `skill_sources` and its `path_prefix`, resolves the ref to
+its full 40-character commit and looks the `(repository, path)` up in the running registry:
+
+- **Not registered:** it fetches and verifies the tree, stores the archive and verified tuple like
+  `skill add`, then records the registry entry and the dispatcher binding in one batch. The entry is
+  named after the last path component (`review` above); a different skill already holding that name is
+  refused. A script-bearing tree registers `scripts: sandboxed` and binds only a `sandboxed: true`
+  dispatcher. The command prints the pin: name, source, full commit, digest and scripts policy.
+- **Registered at the same commit:** it only binds the dispatcher. The registry is unchanged and the
+  command says so; if the dispatcher was already bound to that pin, nothing at all is written.
+- **Registered at a different commit (the ref moved):** it prints the subtree diff, as `skill update`
+  does, and re-pins only after you confirm at the prompt, or with `--yes`. Declining, or running
+  without a terminal and without `--yes`, changes nothing. An entry declared in the instance file is
+  never re-pinned this way; re-pin it with `skill update`.
+
+A source that is not allowlisted, a path outside the prefix, a ref that cannot be found, or a skill the
+dispatcher's sandbox setting cannot use is refused with a message, and neither the registry nor the
+dispatcher changes. A value that is not `OWNER/REPO//PATH@REF` and is not a registered name is a
+catalog name: with `--config FILE`, the CLI runs that file's `skill_resolver` and checks its output
+against the file's `skill_sources` before calling the server, so nothing is fetched for a refused
+source. Without `--config` it is refused.
+
+The authority is the same as `skill add` plus `dispatcher set`: a workstream owner of that workstream
+or an instance operator, checked before any Git access. Run tokens and board sessions are refused.
+`POST /v1/workstreams/{name}/dispatchers/{dispatcher}` accepts `skill_ref` and `skill_commit` (the
+commit the caller reviewed; required when the ref moved, and refused if the ref now resolves elsewhere),
+and `POST .../skill-preview` with `{"skill_ref": ...}` reports `status` (`new`, `registered` or
+`moved`), the name, the full commit and, for a moved ref, the old commit (the dispatcher's own commit
+when it is already bound to that skill) and diff without changing anything. The MCP `set_dispatcher` tool accepts `skill_ref` and shows the pin, and the diff for a
+moved ref, in its confirmation.
+
+Entries registered this way live in the event log, not the instance file. Startup reconciliation keeps
+them, and they appear in `skill list`. If the instance file later declares the same name, the file
+takes the entry over. After that, removing the name from the file removes the entry.
+A registry entry is shared by name across workstreams, but each dispatcher keeps the commit it was
+bound to: editing another setting such as `--concurrency`, or passing the registered name to `--skill`,
+never moves it, and another workstream re-pinning the same name leaves it alone. Re-bind the
+dispatcher with `--skill OWNER/REPO//PATH@REF` to move it; when that commit differs from the one the
+dispatcher holds, the preview reports `moved` with the dispatcher's own commit and diff, and the bind
+needs confirmation even if the registry is already at the new commit. Because an entry registered
+this way was chosen by a workstream owner rather than an operator, a dispatcher not already bound to
+it cannot take it by name (`--skill NAME`, `skill: NAME`); that is refused, and the dispatcher binds by
+reference so it resolves and reviews its own commit under `skill_sources`.
+With `--json`, the resolver line and a moved ref's diff go to stderr and stdout carries only the JSON
+result. `by_reference` registrations are forward-only; see
+[operations](operations.md) before rolling back.
 
 Selected Plan, Execute and Release claims verify the bound archive in the database before
 allocating a run or token. Missing or changed bytes refuse the claim and record a deduplicated

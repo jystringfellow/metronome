@@ -211,9 +211,11 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		return usagef("usage: %s add|set|list|remove WORKSTREAM [NAME]", kind)
 	}
 
-	asJSON := new(bool)
+	asJSON, configPath, yes := new(bool), new(string), new(bool)
 	if kind == "dispatcher" && action == "set" {
 		asJSON = fs.Bool("json", false, "")
+		configPath = fs.String("config", "", "")
+		yes = fs.Bool("yes", false, "")
 	}
 	command := loopFlag(fs, fs.String, "command")
 	every := loopFlag(fs, fs.String, "every")
@@ -276,12 +278,33 @@ func (a *app) manageLoop(ctx context.Context, kind string, args []string) error 
 		if kind == "source" {
 			return a.post(ctx, path, patch.SourcePatch)
 		}
+		req := api.DispatcherSetRequest{DispatcherPatch: patch}
+		if patch.Skill != nil && *patch.Skill != "" {
+			notes := a.out
+			if *asJSON {
+				notes = a.errOut
+			}
+			ref, err := a.dispatcherSkillRef(ctx, notes, *patch.Skill, *configPath)
+			if err != nil {
+				return err
+			}
+			if ref != "" {
+				preview, err := a.previewDispatcherSkill(ctx, notes, path, ref, *yes)
+				if err != nil {
+					return err
+				}
+				req.Skill, req.SkillRef, req.SkillCommit = nil, &ref, &preview.Commit
+			}
+		}
 		var result flow.Result
-		if err := a.client.Post(ctx, path, a.requestID, patch, &result); err != nil {
+		if err := a.client.Post(ctx, path, a.requestID, req, &result); err != nil {
 			return err
 		}
 		if *asJSON {
 			return writeJSON(a.out, result)
+		}
+		if binding := result.Skill; binding != nil {
+			printSkillBinding(a.out, *binding, result.Dispatcher)
 		}
 		if change := result.Dispatcher; change != nil {
 			fmt.Fprintf(a.out, "dispatcher %s/%s: %s; affected runs: %s; cancelled runs: %s; pending runs: %s\n", change.Workstream, change.Name, change.Outcome,
