@@ -3260,7 +3260,8 @@ long as the writer lives, so an instance can keep two replicas through node evic
 holds the writer lock and appends; every other replica is a standby and never appends.
 
 Each process that holds or waits for the lock publishes where it serves HTTP. The writer stores its
-`--advertise-url` under the lock (the chart passes `http://$(POD_IP):7340`), and a waiting standby reads it.
+`--advertise-url` under the lock (the chart passes `http://$(POD_IP):7340`; `serve` brackets a bare IPv6 host,
+so an IPv6 pod IP publishes `http://[addr]:7340`), and a waiting standby reads it.
 A standby forwards each board, API, CLI and MCP request to that writer unchanged and returns the writer's
 status and body. A forwarded request carries `X-Metronome-Forwarded`, and a standby never forwards a request
 that already carries it, so two standbys that disagree about the writer cannot loop a request. The standby does

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -540,27 +541,48 @@ func TestServePostgresStandbyForwardsAndTakesOver(t *testing.T) {
 		t.Fatalf("a second process could take the writer lock while forwarding (err %v)", err)
 	}
 
-	results := make(chan rolloutSample, 20)
+	// Concurrent writers with a concurrently drained log keep writes in flight
+	// through the standby when the writer is signalled and while it exits.
+	type timedSample struct {
+		rolloutSample
+		start, end time.Time
+	}
+	var (
+		mu      sync.Mutex
+		samples []timedSample
+		writers sync.WaitGroup
+	)
 	stop := make(chan struct{})
-	go func() {
-		defer close(results)
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			default:
+	for w := range 4 {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				start := time.Now()
+				sample := rolloutWrite(b.url, fmt.Sprintf("takeover-%d-%d", w, i))
+				mu.Lock()
+				samples = append(samples, timedSample{sample, start, time.Now()})
+				mu.Unlock()
 			}
-			results <- rolloutWrite(b.url, fmt.Sprintf("takeover-%d", i))
-		}
-	}()
+		}()
+	}
 	time.Sleep(300 * time.Millisecond)
+	signalled := time.Now()
 	a.signal(t)
 	a.wait(t, true)
+	exited := time.Now()
 	waitChildState(t, b, "ready")
 	time.Sleep(300 * time.Millisecond)
 	close(stop)
+	writers.Wait()
 	created := map[string]int{}
-	for sample := range results {
+	var atSignal, acrossExit int
+	for _, sample := range samples {
 		switch {
 		case sample.err != nil:
 			t.Fatalf("write failed outright: %+v", sample)
@@ -569,9 +591,19 @@ func TestServePostgresStandbyForwardsAndTakesOver(t *testing.T) {
 		case sample.code != 503:
 			t.Fatalf("unexpected status: %+v", sample)
 		}
+		if sample.start.Before(signalled) && sample.end.After(signalled) {
+			atSignal++
+		}
+		if sample.start.Before(exited) && sample.end.After(exited) && sample.code/100 == 2 {
+			acrossExit++
+		}
 	}
-	if len(created) == 0 {
-		t.Fatal("no write succeeded across the takeover")
+	t.Logf("%d writes: %d in flight at SIGTERM, %d acknowledged across the writer exit", len(samples), atSignal, acrossExit)
+	if atSignal == 0 {
+		t.Fatal("no write was in flight through the standby when the writer was signalled")
+	}
+	if acrossExit == 0 {
+		t.Fatal("no write in flight across the writer exit was acknowledged")
 	}
 	_, body := fetch(t, b.url+"/v1/workstreams")
 	for key := range created {
@@ -587,4 +619,19 @@ func TestServePostgresStandbyForwardsAndTakesOver(t *testing.T) {
 	}
 	b.signal(t)
 	b.wait(t, true)
+}
+
+func TestServePostgresIPv6AdvertiseURL(t *testing.T) {
+	dsn := pgtest.URL(t)
+	bin := standbyBinary(t)
+	// The chart's http://$(POD_IP):7340 on an IPv6 pod.
+	a := startPostgresChild(t, bin, dsn, "--advertise-url", "http://::1:7340")
+	waitChildState(t, a, "ready")
+	observer := postgresAdmin(t, dsn)
+	var published int
+	if err := observer.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity WHERE strpos(application_name, 'http://[::1]:7340') > 0`).Scan(&published); err != nil || published == 0 {
+		t.Fatalf("bracketed IPv6 advertise URL not published (count %d, err %v)", published, err)
+	}
+	a.signal(t)
+	a.wait(t, true)
 }

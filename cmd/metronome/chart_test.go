@@ -437,6 +437,46 @@ envFromSecrets: [example-secrets]
 			refuse(t, "standby.replicas must be an integer of at least 1", "-f", postgres, "--set", "standby.enabled=true", "-f", chartValues(t, "standby: {replicas: "+value+"}"))
 		}
 	})
+	t.Run("standby trusted pod networks", func(t *testing.T) {
+		const auth = `issuer: https://issuer.example.com, audience: metronome, actor_claim: email, client_id: board, board_origin: "https://metronome.example.com"`
+		board := chartValues(t, "config: {auth: {"+auth+"}}")
+		proxies := func(t *testing.T, args ...string) []string {
+			t.Helper()
+			documents := mustRender(t, append([]string{"-f", postgres}, args...)...)
+			cfg, err := instance.Parse(strings.NewReader(chartConfig(t, documents["ConfigMap"])))
+			if err != nil || cfg.Auth == nil {
+				t.Fatalf("rendered config does not load: %v", err)
+			}
+			var got []string
+			for _, prefix := range cfg.Auth.TrustedProxyPrefixes() {
+				got = append(got, prefix.String())
+			}
+			return got
+		}
+		pod := []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"}
+		if got := proxies(t, "-f", board, "--set", "standby.enabled=true,standby.replicas=2"); !slices.Equal(got, pod) {
+			t.Fatalf("forwarding pods must trust the pod networks, got %v", got)
+		}
+		explicit := chartValues(t, "config: {auth: {"+auth+`, trusted_proxies: ["192.0.2.25/32", "10.0.0.0/8"]}}`)
+		if got := proxies(t, "-f", explicit, "--set", "standby.enabled=true,standby.replicas=2"); !slices.Equal(got, append([]string{"192.0.2.25/32"}, pod...)) {
+			t.Fatalf("explicit list must be kept and extended without duplicates, got %v", got)
+		}
+		narrowed := chartValues(t, `standby: {podNetworks: ["10.244.0.0/16"]}`)
+		if got := proxies(t, "-f", board, "-f", narrowed, "--set", "standby.enabled=true,standby.replicas=2"); !slices.Equal(got, []string{"10.244.0.0/16"}) {
+			t.Fatalf("narrowed pod networks, got %v", got)
+		}
+		optOut := chartValues(t, `standby: {podNetworks: []}`)
+		for _, args := range [][]string{
+			{"-f", board, "--set", "standby.enabled=true"},
+			{"-f", board},
+			{"-f", board, "-f", optOut, "--set", "standby.enabled=true,standby.replicas=2"},
+		} {
+			if got := proxies(t, args...); len(got) != 0 {
+				t.Fatalf("%v must not trust pod networks, got %v", args, got)
+			}
+		}
+		chartOmits(t, chartConfig(t, mustRender(t, "-f", postgres, "--set", "standby.enabled=true,standby.replicas=2")["ConfigMap"]), "trusted_proxies")
+	})
 	t.Run("standby hold", func(t *testing.T) {
 		for _, value := range []string{"25", "0", "true", "null", `""`, `"25"`, `"bogus"`, `"1d"`, `"-25s"`, `"25s garbage"`, `"1e2s"`, `"999999999999999999999h"`, `"9223372036854775808ns"`, `"9223372036854775807ns1ns"`, `"0s"`, `".999999999s"`} {
 			t.Run("invalid/"+value, func(t *testing.T) {

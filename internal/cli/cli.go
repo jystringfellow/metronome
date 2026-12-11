@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -678,7 +679,7 @@ func (a *app) serve(parent context.Context) (result error) {
 	if *startup.standbyHold < 0 || *startup.drainDelay < 0 {
 		return usagef("standby hold and drain delay must be nonnegative")
 	}
-	advertise := *startup.advertiseURL
+	advertise := bracketAdvertiseHost(*startup.advertiseURL)
 	if advertise != "" {
 		if !postgres {
 			return usagef("--advertise-url requires PostgreSQL")
@@ -2799,4 +2800,30 @@ func (a *app) slice(ctx context.Context, args []string) error {
 		return err
 	}
 	return a.post(ctx, "/v1/slices/"+url.PathEscape(fs.Arg(0))+"/drop", api.SliceDropRequest{Reason: *reason})
+}
+
+// bracketAdvertiseHost brackets a bare IPv6 host, as http://$(POD_IP):7340
+// yields on an IPv6 pod where the downward API cannot add the brackets.
+func bracketAdvertiseHost(raw string) string {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok || strings.HasPrefix(rest, "[") || strings.Count(rest, ":") < 2 {
+		return raw
+	}
+	hostport, path := rest, ""
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		hostport, path = rest[:i], rest[i:]
+	}
+	ipv6 := func(host string) bool {
+		addr, err := netip.ParseAddr(host)
+		return err == nil && addr.Is6() && addr.Zone() == ""
+	}
+	if i := strings.LastIndexByte(hostport, ':'); i > 0 {
+		if _, err := strconv.ParseUint(hostport[i+1:], 10, 16); err == nil && ipv6(hostport[:i]) {
+			return scheme + "://[" + hostport[:i] + "]:" + hostport[i+1:] + path
+		}
+	}
+	if ipv6(hostport) {
+		return scheme + "://[" + hostport + "]" + path
+	}
+	return raw
 }

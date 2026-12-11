@@ -120,7 +120,45 @@ and PostgreSQL. Each pod passes `--advertise-url http://$POD_IP:7340` (the pod I
 so the Service can reach either pod: the standby is Ready (`/readyz` is `200 standby`) and forwards every
 request to the writer, returning the writer's status and body. If the writer pod is evicted or its connection
 drops, the standby takes the writer lock, holds requests for up to `standby.hold` meanwhile, and answers `503`
-with `Retry-After: 1` if the hold expires.
+with `Retry-After: 1` if the hold expires. On an IPv6 pod `serve` brackets the bare address, so the writer
+publishes `http://[<pod-ip>]:7340`.
+
+Because the standby forwards to the writer's pod IP, any NetworkPolicy that restricts port 7340 must still allow
+ingress on port 7340 from the other Metronome pods, selected by the chart's pod labels
+`app.kubernetes.io/name` and `app.kubernetes.io/instance`. For example, for release `metronome`:
+
+```
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: metronome-pod-to-pod
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: metronome
+      app.kubernetes.io/instance: metronome
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: metronome
+              app.kubernetes.io/instance: metronome
+      ports:
+        - port: 7340
+          protocol: TCP
+```
+
+NetworkPolicies are additive: keep the policies that admit the ingress or proxy path and kubelet probes
+alongside this one.
+
+With board sign-in (`config.auth.board_origin`) and `standby.replicas` above 1, the chart appends
+`standby.podNetworks` to `config.auth.trusted_proxies` (after the explicit list, if any). The writer then sees
+the standby pod as a trusted peer and honours the `X-Forwarded-For` hop the standby appends, so sign-in rate
+limiting keys on the real client rather than on the standby pod. The default lists the private IPv4 ranges,
+`100.64.0.0/10` and `fc00::/7`; narrow it to the cluster's pod CIDRs, because any pod in a trusted network can
+supply `X-Forwarded-For` for rate-limit keying. `standby.podNetworks: []` opts out. One replica renders no
+change.
 
 ```
 standby:
@@ -501,7 +539,11 @@ Service must authenticate; the proxy does not provide per-action authorization. 
 authenticating ingress controller protects the whole application instead, explicitly set
 `ingress.allowWithoutProxy: true`. The chart otherwise refuses ingress without a proxy. Do not use a
 public LoadBalancer or NodePort Service without authentication. Apply network controls to restrict
-direct in-cluster access to the pod's port 7340; a proxy is not a network policy.
+direct in-cluster access to the pod's port 7340; a proxy is not a network policy. With
+`standby.replicas` above 1, such a NetworkPolicy must still allow ingress on port 7340 from the other
+Metronome pods (selected by the chart's `app.kubernetes.io/name` and `app.kubernetes.io/instance` pod
+labels), because the standby forwards every request to the writer's pod IP; see the pod-to-pod example in
+[Two replicas with a permanent standby](#two-replicas-with-a-permanent-standby).
 For private diagnostics with the proxy enabled, forward the Deployment's port 7340 locally rather
 than the Service port. Only trusted operators should have permission to do this.
 
