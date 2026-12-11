@@ -673,3 +673,60 @@ func TestSliceGateItemReleaseSlotKeptForPendingSlice(t *testing.T) {
 	}
 	identicalReplay(h, "I1.2")
 }
+
+func TestSliceGateWithdrawalKeepsSlotWhileASiblingNeedsIt(t *testing.T) {
+	for _, origin := range []string{"release_slot_held", "release_slot_taken", "item-level"} {
+		for _, sibling := range []struct {
+			name   string
+			marked bool
+			merged bool
+			keeps  bool
+		}{
+			{"release pending", true, true, true},
+			{"merged with Release required", false, true, true},
+			{"approved and marked", true, false, true},
+			{"none", false, false, false},
+		} {
+			t.Run(origin+"/"+sibling.name, func(t *testing.T) {
+				h := gateHarness(t)
+				h.backlog(2)
+				if origin == "item-level" {
+					h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", flow.DefaultWorkstream, flow.PartialLimits{Release: intp(1)}))
+				}
+				h.enableSliceGate()
+				if origin == "item-level" {
+					h.planGated("I2", 2, []flow.SliceSpec{{Title: "other", Repo: "acme/app", Approvers: []string{"rev"}}})
+					h.approveNext("I2.1", 21)
+					h.ok(h.eng.PRMerged(ctx(), "github", "", "I2.1", "pat"))
+				}
+				h.planGated("I1", 2, []flow.SliceSpec{
+					{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}, Release: origin == "release_slot_held"},
+					{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}, Release: sibling.marked},
+				})
+				h.approveNext("I1.1", 11)
+				h.approveNext("I1.2", 12)
+				if origin == "item-level" {
+					if h.item("I1").Status != flow.ItemAwaitingRelease {
+						t.Fatal(h.item("I1"))
+					}
+					h.ok(h.eng.ReleaseDone(ctx(), "pat", "", "I2"))
+				}
+				if it := h.item("I1"); it.Status != flow.ItemReleasing || !it.HoldsRelease || it.SliceReleaseSlot != (origin == "release_slot_held") {
+					t.Fatal("slot not taken through", origin, it)
+				}
+				if sibling.merged {
+					h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.2", "pat"))
+				}
+				h.ok(h.eng.PROpened(ctx(), "github", "", "I1.1", "acme/app", 11, "head-I1.1-new"))
+				want := 0
+				if sibling.keeps {
+					want = 1
+				}
+				if it := h.item("I1"); it.Status != flow.ItemExecuting || it.HoldsRelease != sibling.keeps || h.releaseUsage() != want {
+					t.Fatalf("withdrawing slice 1 left HoldsRelease %v, want %v (usage %d)", it.HoldsRelease, sibling.keeps, h.releaseUsage())
+				}
+				identicalReplay(h, "I1.1")
+			})
+		}
+	}
+}
