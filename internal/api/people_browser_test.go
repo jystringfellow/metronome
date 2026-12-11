@@ -1090,7 +1090,7 @@ func slowBoard(slow *atomic.Bool, delay time.Duration) func(http.Handler) http.H
 // TestBoardPagePeopleRoleChangeFocusDemotion demotes an owner whose row drops below another owner's into the
 // collaborator group and checks focus follows the person's role selector to its new position after the rows
 // re-sort, with the toast's aria-live region announcing the new role. The board refresh is slowed so the re-sort,
-// which moves the focused row and so blurs it, lands well after the action has reported success.
+// which moves the focused row in the DOM, lands well after the action has reported success.
 func TestBoardPagePeopleRoleChangeFocusDemotion(t *testing.T) {
 	boardBrowserPath(t)
 	var slow atomic.Bool
