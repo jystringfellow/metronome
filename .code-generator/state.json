@@ -46,9 +46,10 @@
     "Human-review raise IDs and ai: trigger display keep listed logins only",
     "Test names/neutral logins acme-reviewer / reviewer-bot; no private names anywhere (AGENTS.md)",
     "If ask-to-hold upgrade works for a late required AI review, a test suffices",
-    "Structurally-ineligible fallback reason order: auto-merge vetoed, manual merge chosen for this head, a sibling slice is not ready, not eligible for auto-merge"
+    "Structurally-ineligible fallback reason order: auto-merge vetoed, manual merge chosen for this head, a sibling slice is not ready, not eligible for auto-merge",
+    "Fallback reason is written once when the merge ask is raised; an open ask is not rewritten"
   ],
-  "spec_rounds": 2,
+  "spec_rounds": 3,
   "spec_tests": [
     {
       "round": 1,
@@ -60,6 +61,12 @@
       "round": 2,
       "traceability": "pass: R1-R10 each covered (A1-A11)",
       "grounding": "pass: added reviewAskSettingsChanged found at internal/flow/human_review.go:112",
+      "review": "CHANGES_REQUESTED (task-adbcacf0): blocking sameMergeTarget (internal/cli/mcp_merge.go:128) must compare alias data; minor: alias-as-key validation; own-slice vs sibling reason; stale reason on open ask"
+    },
+    {
+      "round": 3,
+      "traceability": "pass: R1-R10 covered by A1-A11",
+      "grounding": "pass: sameMergeTarget at internal/cli/mcp_merge.go:128; mcp_merge_test.go exists",
       "review": "pending"
     }
   ],

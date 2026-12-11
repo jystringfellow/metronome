@@ -47,7 +47,8 @@ No answers were given (no questions asked).
    login to an array of additional logins that count as that reviewer, e.g.
    `"ai_reviewer_aliases": {"acme-reviewer": ["reviewer-bot"]}`. The default is empty or absent (off). Keys and values are
    normalised like `required_ai_reviewers` (trim, lowercase, strip `[bot]`) with `flow.NormalizeBotLogin`.
-   Validation rejects empty logins, an alias equal to its key, and an alias listed under two keys. A key that is not in the
+   Validation rejects empty logins, an alias equal to its key, an alias listed under two keys, and an alias that is
+   itself a key of the same map. That last rule stops one review from satisfying two required reviewers. A key that is not in the
    effective `required_ai_reviewers` has no effect, and the docs say so. Settings inherit per field, so this is not
    cross-validated at write time.
 2. The struct field is `AIReviewerAliases map[string][]string` with JSON tag `ai_reviewer_aliases,omitempty` on
@@ -71,8 +72,12 @@ No answers were given (no questions asked).
    is unchanged. When the fallback happens with no verification error because the slice is not structurally eligible,
    the reason is the first blocker found, in order:
    "auto-merge vetoed" (`AutoMergeVeto`), "manual merge chosen for this head" (`AutoMergeManualHead`),
-   "a sibling slice is not ready" (sibling not approved, checks or kind not eligible), and otherwise
-   "not eligible for auto-merge". A slice that is not auto-tier or not plan-confirmed gets no suffix.
+   "this slice's approval is not eligible for auto-merge" (the slice's own status, approval head, checks or
+   `ApprovedKind` fails the per-slice check), "a sibling slice is not ready" (another unmerged slice of the item
+   fails it), and otherwise "not eligible for auto-merge". A slice that is not auto-tier or not plan-confirmed gets no
+   suffix. The reason is written when the merge ask is raised. A merge ask that is already open keeps its text until
+   it closes; it is not rewritten on later polls, so no new events are recorded for an open ask. The docs say the
+   reason describes the state when the ask was raised.
 6. The human-review raise request IDs (`flow.HumanReviewRaiseID`, `req.Reviewers` in human_review.go:266) and the
    `ai:` trigger display in `internal/cli/cli.go:2739` keep using the listed logins only, so IDs are unchanged.
 7. If the ask-to-hold upgrade already works for a late required-AI review, a test proving it is enough. If it does not,
@@ -98,7 +103,9 @@ Files expected to change (the builder may touch more if needed):
   `coversConversation` (line 660) and `coversApprovedBody` (line 670).
 - `internal/github/merge_pr.go:39,202` `MergeTarget.RequiredAI` check, plus its constructors
   `internal/github/poll_auto_merge.go:80` and `internal/cli/mcp_merge.go:82` — accept alias logins (e.g. add a
-  `RequiredAIAliases` field or pass the settings).
+  `RequiredAIAliases` field or pass the settings). `internal/cli/mcp_merge.go:128` `sameMergeTarget` must also compare
+  the alias data, so an alias change between MCP merge preview and confirm refuses the confirm. This is the same
+  pinning that the existing "required AI policy changed" case in `internal/cli/mcp_merge_test.go` gives `RequiredAI`.
 - `internal/instance/config.go` `reviewWire` (~line 197) — `ai_reviewer_aliases`.
 - `internal/cli/cli.go` (~2455-2500) — `--ai-reviewer-aliases` flag.
 - `docs/configuration.md` (~line 528, next to `required_ai_reviewers`) — document the setting, its default, its
@@ -131,7 +138,8 @@ Depends on: nothing outside this repository.
   `requiredAIReviewer` makes its summary comments covered. Without that, `assessFeedback` in `VerifyApproval` keeps
   returning "review triage pending" and the slice falls back to a manual merge ask.
 - R6 (playlist-tech/metronome): The merge-time required-AI check (`merge_pr.go` `MergeTarget.RequiredAI`, built
-  in poll_auto_merge.go and mcp_merge.go) accepts alias logins.
+  in poll_auto_merge.go and mcp_merge.go) accepts alias logins. `sameMergeTarget` in `internal/cli/mcp_merge.go`
+  compares the alias data, so an alias policy change between preview and confirm refuses the merge.
 - R7 (playlist-tech/metronome): With aliases configured for the workstream, when an auto-tier, plan-confirmed slice
   falls back to a manual merge ask in `mergeReadiness`, the ask text states why it was not held (the
   verification denial reason, including the readiness reason). With aliases off the text and events are unchanged.
@@ -151,7 +159,7 @@ Depends on: nothing outside this repository.
 ## Acceptance checks
 
 - A1 (R1, playlist-tech/metronome, level 1): `go test ./internal/flow ./internal/instance ./internal/cli -run 'AIReviewerAlias'`
-  — new tests cover parsing, normalisation, validation errors (empty login, alias equals key, alias under two keys),
+  — new tests cover parsing, normalisation, validation errors (empty login, alias equals key, alias under two keys, alias that is another key),
   inheritance via `--inherit review.ai_reviewer_aliases`, the CLI flag, and the instance config key. A further test
   checks that changing aliases on a workstream with an open human-review ask closes it as a settings change.
   Expected: PASS.
@@ -178,12 +186,14 @@ Depends on: nothing outside this repository.
   `reviewer-bot`. Exercise both cases through the poller as well as at unit level. Expected: PASS.
 - A6 (R6, playlist-tech/metronome, level 1): `go test ./internal/github -run 'AIReviewerAlias.*Merge'`. The merge-time
   required-AI check passes with the alias review and fails with "waiting for acme-reviewer ..." when aliases are off.
-  Expected: PASS.
+  Also `go test ./internal/cli -run 'MCPMerge|SameMergeTarget|AIReviewerAlias'`: a new case "required AI alias policy
+  changed" refuses the confirm. The existing "required AI policy changed" case still passes. Expected: PASS.
 - A7 (R7, playlist-tech/metronome, level 1): `go test ./internal/github ./internal/flow -run 'MergeAskFallbackReason'`.
   Through the public poller, or `Engine` `merge-ready` with `LiveReviews` as `ApprovalVerifier`, an auto-tier
   plan-confirmed slice that is denied because the required review is missing raises a merge ask whose text includes the
   reason when aliases are configured. A second case covers a structurally ineligible fallback (e.g. veto), which
-  shows its blocker reason. With aliases off the ask text equals the existing fixed text. Expected: PASS.
+  shows its blocker reason. A third case checks that a fallback on the slice's own approval kind is not labelled as a
+  sibling problem. With aliases off the ask text equals the existing fixed text. Expected: PASS.
 - A8 (R8, playlist-tech/metronome, level 1): `go test ./internal/github -run 'ReconsidersManualMergeAsk'`. The existing
   `TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible` plus a new case or test: the first poll raises a
   merge ask because the required AI review is missing. A later poll, after the required review (listed login, and alias
