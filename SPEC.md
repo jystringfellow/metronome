@@ -991,6 +991,12 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   latest known all-check failure time so switching modes doesn't mistake an unchanged failure for a new one.
   Moving into review and recording approval both require green checks on the current snapshot head, even
   when that head was previously recorded green.
+  A workstream's `review.approval_checks` names approval-gate checks that the poller leaves out of the head's
+  check state, so a head whose other checks are green records green checks and moves into review while those
+  gates are pending. A head that reports only listed checks records green checks the same way. Merge readiness
+  still counts them: a listed check that GitHub requires (or any listed check
+  when none is required) must be green before a merge ask, auto-merge or `merge_pr` merges, and live merge reads
+  never leave them out.
 - `merge.land_older_first` defaults to `false`. When enabled, eligible `conflicts_with_base` rework
   leads its workstream's execute queue, ahead of other rework and new work even when they hold slots
   or were returned to the front. Order these reworks by first PR observation (known before unknown),
@@ -1812,7 +1818,7 @@ A successful login to a server named by `--server` saves it as the default serve
 `metronome/defaults.json` under the user config directory. `--server` and then `METRONOME_URL` override the
 saved default, which overrides `http://127.0.0.1:7340`. A login whose server came only from `METRONOME_URL`
 does not change the saved default.
-Configured `offline_access` is preserved on CLI code requests, while board redirects omit it.
+Configured `offline_access` is preserved on CLI code requests. Board redirects keep it only when `auth.board_durable_sessions` is on, and omit it otherwise.
 The issuer's public code client needs standard flow, mandatory PKCE S256 and loopback redirect URIs
 on any port. `auth.client_id` must enable the device authorization grant for fallback and manual use.
 
@@ -1927,7 +1933,7 @@ decodes an optional JSON body of at most 4 KiB with only `return_to` (a same-ori
 2 KiB, default `/`) and `silent` (default `false`); unknown fields, `null`, wrong types and trailing
 values are refused with `400`. A silent start without `board_auto_sign_in` is refused with `400` before
 any state changes. It returns `authorization_url` (`response_type=code`, `response_mode=query`, the
-`redirect_uri` `<board_origin>/v1/session/callback`, the configured scopes without `offline_access`,
+`redirect_uri` `<board_origin>/v1/session/callback`, the configured scopes (`offline_access` only when `auth.board_durable_sessions` is on),
 a 32-byte `state`, a `nonce`, the S256 `code_challenge` and, only for silent starts, `prompt=none`;
 other query parameters on the issuer's `authorization_endpoint` are kept, a preexisting `prompt` is
 dropped on interactive starts) and `expires_in`. Discovery reads `authorization_endpoint` tolerantly, so

@@ -612,11 +612,17 @@ func (reader teamReviewReader) selectStage(ctx context.Context, candidate flow.T
 	if pr.State == github.PROpen && !pr.Draft && candidate.Current && flow.ValidTeamNoticeHead(pr.HeadSHA) &&
 		candidate.InReviewSHA != "" && candidate.InReviewSHA == pr.HeadSHA && slices.Contains(stages, flow.TeamStageInReview) &&
 		flow.TeamStageRank(stage) < flow.TeamStageRank(flow.TeamStageInReview) && teamStageOwed(candidate, pr, flow.TeamStageInReview, perHead) {
-		if reader.requiredChecks(ctx, pr).HeadChecks == github.ChecksSuccess {
+		if reader.requiredChecks(ctx, pr, candidate.ApprovalChecks).HeadChecks == github.ChecksSuccess {
 			stage, reach = flow.TeamStageInReview, candidate.InReviewAt
 		}
 	}
-	if pr.State == github.PROpen && !pr.Draft && pr.HeadChecks == github.ChecksSuccess && candidate.Current &&
+	green := pr.HeadChecks == github.ChecksSuccess
+	if !green && len(candidate.ApprovalChecks) > 0 && pr.State == github.PROpen && !pr.Draft {
+		// Pending approval gates hold the full rollup back; only a gate set aside by the re-read may stand in for it.
+		required := reader.requiredChecks(ctx, pr, candidate.ApprovalChecks)
+		green = required.HeadChecks == github.ChecksSuccess && len(required.ApprovalWaiting) > 0
+	}
+	if pr.State == github.PROpen && !pr.Draft && green && candidate.Current &&
 		flow.ValidTeamNoticeHead(pr.HeadSHA) && slices.Contains(stages, flow.TeamStageReviewReady) && reader.app.reviews != nil &&
 		flow.TeamStageRank(stage) < flow.TeamStageRank(flow.TeamStageReviewReady) &&
 		teamStageOwed(candidate, pr, flow.TeamStageReviewReady, perHead) {
@@ -632,11 +638,12 @@ func (reader teamReviewReader) selectStage(ctx context.Context, candidate flow.T
 	return stage
 }
 
-func (reader teamReviewReader) requiredChecks(ctx context.Context, pr github.Snapshot) github.Snapshot {
+func (reader teamReviewReader) requiredChecks(ctx context.Context, pr github.Snapshot, approvalChecks []string) github.Snapshot {
 	if reader.evidence != nil && reader.evidence.required != nil {
 		return *reader.evidence.required
 	}
 	observed := pr
+	observed.ApprovalChecks = approvalChecks
 	checks, ok := reader.app.prs.(github.RequiredCheckReader)
 	if !ok {
 		checks, ok = reader.app.pullRequests.(github.RequiredCheckReader)
@@ -664,6 +671,7 @@ func (reader teamReviewReader) reviewReady(ctx context.Context, candidate flow.T
 	}
 	observed := pr
 	observed.Repo = sl.PR.Repo
+	observed.ApprovalChecks = ws.Review.ApprovalChecks
 	if checks, ok := reader.app.prs.(github.RequiredCheckReader); ok {
 		_ = checks.RequiredChecks(ctx, &observed)
 	}

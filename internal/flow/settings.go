@@ -176,6 +176,7 @@ var reviewFields = []settingField[PartialReviewSettings, ReviewSettings]{
 	setting("review.required_ai_reviewers", func(p *PartialReviewSettings) **[]string { return &p.RequiredAIReviewers }, func(s *ReviewSettings) *[]string { return &s.RequiredAIReviewers }, slices.Equal[[]string]),
 	setting("review.ai_reviewer_aliases", func(p *PartialReviewSettings) **map[string][]string { return &p.AIReviewerAliases }, func(s *ReviewSettings) *map[string][]string { return &s.AIReviewerAliases }, AIReviewerAliasesEqual),
 	setting("review.fallback_approvers", func(p *PartialReviewSettings) **[]string { return &p.FallbackApprovers }, func(s *ReviewSettings) *[]string { return &s.FallbackApprovers }, slices.Equal[[]string]),
+	setting("review.approval_checks", func(p *PartialReviewSettings) **[]string { return &p.ApprovalChecks }, func(s *ReviewSettings) *[]string { return &s.ApprovalChecks }, slices.Equal[[]string]),
 	scalarSetting("review.reply_footer", func(p *PartialReviewSettings) **ReplyFooter { return &p.ReplyFooter }, func(s *ReviewSettings) *ReplyFooter { return (*ReplyFooter)(&s.ReplyFooter) }),
 	scalarSetting("review.pr_footer", func(p *PartialReviewSettings) **ReplyFooter { return &p.PRFooter }, func(s *ReviewSettings) *ReplyFooter { return (*ReplyFooter)(&s.PRFooter) }),
 }

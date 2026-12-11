@@ -264,6 +264,11 @@ func (p Poller) liveMergeSnapshot(ctx context.Context, sibling flow.Slice) (*Sna
 	if fresh == nil || fresh.Repo != pr.Repo || fresh.Number != pr.Number || fresh.HeadSHA != pr.HeadSHA || fresh.State != PROpen || fresh.Draft {
 		return nil, errAutoMergeUnready
 	}
+	if fresh.ApprovalChecks != nil || fresh.ApprovalWaiting != nil {
+		unexcluded := *fresh
+		unexcluded.ApprovalChecks, unexcluded.ApprovalWaiting = nil, nil
+		fresh = &unexcluded
+	}
 	return fresh, nil
 }
 

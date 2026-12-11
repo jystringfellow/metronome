@@ -1285,3 +1285,26 @@ func TestBoardPageSignInRequired(t *testing.T) {
 		}
 	})
 }
+
+func TestBoardPageApprovalChecks(t *testing.T) {
+	boardBrowserPath(t)
+	ctx := t.Context()
+	cfg := flow.DefaultConfig()
+	cfg.Operators = []string{"operator"}
+	eng, err := flow.NewEngine(ctx, cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := boardRequireResult(t)
+	ok(eng.IntakeBacklog(ctx, "pat", "", "default", []flow.BacklogItem{{Ref: "ACME-1", Title: "Export", Owner: "pat"}}))
+	ok(eng.SetReviewSettings(ctx, "operator", "", "default", flow.PartialReviewSettings{ApprovalChecks: &[]string{"Approval count", "Required review"}}))
+	const want = `'Approval checks (left out of green checks, still needed to merge): Approval count, Required review'`
+	page := openBoardBrowser(t, api.Handler(eng))
+	page.open("/")
+	page.waitFor(`document.querySelector('.overview-card[data-workstream="default"] [data-approval-checks="default"]')?.innerText === ` + want)
+	boardSetView(page, "/?workstream=default")
+	page.waitFor(`document.querySelector('main [data-approval-checks="default"]')?.innerText === ` + want)
+	ok(eng.SetReviewSettings(ctx, "operator", "", "default", flow.PartialReviewSettings{ApprovalChecks: &[]string{}}))
+	boardSetView(page, "/")
+	page.waitFor(`document.querySelector('.overview-card[data-workstream="default"]') && !document.querySelector('[data-approval-checks]')`)
+}

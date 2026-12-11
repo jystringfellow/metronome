@@ -62,6 +62,8 @@ func (snap *Snapshot) mergeReadiness(approvers []string) HumanReviewResult {
 		return reviewNotReady("no longer ready: merge conflict")
 	case snap.MergeState == "BEHIND":
 		return reviewNotReady("no longer ready: behind its base")
+	case len(snap.ApprovalWaiting) > 0:
+		return reviewNotReady("no longer ready: waiting on approval checks: " + strings.Join(snap.ApprovalWaiting, ", "))
 	case snap.MergeState == "BLOCKED":
 		return reviewNotReady("no longer ready: GitHub blocks the merge")
 	case snap.HeadChecks == ChecksFailure:

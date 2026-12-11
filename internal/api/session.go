@@ -46,6 +46,7 @@ type pendingFlow struct {
 	done     bool
 	claimed  bool
 	session  boardSession
+	grant    refreshGrant
 	redirect *redirectFlow
 }
 
@@ -159,6 +160,7 @@ type boardSessions struct {
 	sessions  map[[sha256.Size]byte]boardSession
 	callbacks map[netip.Addr]callbackWindow
 	durable   *durableBoardSessions
+	refreshes refreshTracker
 }
 
 func newBoardID() string {
@@ -292,7 +294,7 @@ func (s *Service) authenticateBoard(w http.ResponseWriter, r *http.Request, eng 
 	key := boardID(cookie.Value)
 	session, found := s.lookupBoardSession(r.Context(), key)
 	switch found {
-	case sessionUnavailable:
+	case sessionUnavailable, sessionRefreshUnavailable:
 		boardSessionsUnavailable(w)
 		return nil
 	case sessionMissing:
@@ -504,6 +506,7 @@ func (s *Service) startSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var session boardSession
+		var grant refreshGrant
 		s.mu.Lock()
 		allowed = workAllowed()
 		s.mu.Unlock()
@@ -511,11 +514,12 @@ func (s *Service) startSession(w http.ResponseWriter, r *http.Request) {
 			raw := tokens.Selected(s.auth.Config.CLIToken)
 			if identity, err := s.auth.Authenticator.Authenticate(ctx, raw); err == nil {
 				session = boardSession{Identity: identity, Expires: oidc.Expiry(raw).UTC()}
+				grant = refreshGrant{token: tokens.Refresh, endpoint: discovery.Token}
 			}
 		}
 		s.mu.Lock()
 		if workAllowed() {
-			pending.session, pending.done = session, true
+			pending.session, pending.grant, pending.done = session, grant, true
 		}
 		s.mu.Unlock()
 	}()
@@ -592,6 +596,7 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 	pending := s.pending[key]
 	now := s.boardNow()
 	var session boardSession
+	var grant refreshGrant
 	var claimed *pendingFlow
 	if pending != nil {
 		expired := !now.Before(pending.due())
@@ -606,7 +611,7 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 		if expired {
 			s.removePending(key, pending)
 		} else {
-			session = pending.session
+			session, grant = pending.session, pending.grant
 			pending.claimed = true
 			claimed = pending
 		}
@@ -631,7 +636,7 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 		writeError(w, &flow.Error{Code: flow.CodeForbidden, Message: "sign-in is not an operator or workstream owner"})
 		return
 	}
-	id, installed, err := s.installSession(r, nil, session.Identity, tokenExpires, "device", eng)
+	id, installed, err := s.installSession(r, nil, session.Identity, tokenExpires, "device", grant, eng)
 	if errors.Is(err, errSessionCapacity) {
 		consume()
 		writeJSON(w, http.StatusTooManyRequests, flow.Error{Code: "rate_limited", Message: "board session capacity reserved for workstream role holders"})

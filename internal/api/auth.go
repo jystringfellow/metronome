@@ -33,20 +33,22 @@ type AuthConfig struct {
 }
 
 type AuthOptions struct {
-	BoardSignIn        string
-	Authenticator      oidc.Authenticator
-	Config             AuthConfig
-	AnonymousReads     bool
-	BoardOrigin        string
-	BoardClientID      string
-	BoardAutoSignIn    bool
-	BoardIDVerifier    *oidc.IDTokenVerifier
-	BoardSignInTimeout time.Duration
-	TrustedProxies     []netip.Prefix
-	Context            context.Context
-	Now                func() time.Time
-	Wait               func(context.Context, time.Duration) error
-	After              func(time.Duration) <-chan time.Time
+	BoardSignIn     string
+	Authenticator   oidc.Authenticator
+	Config          AuthConfig
+	AnonymousReads  bool
+	BoardOrigin     string
+	BoardClientID   string
+	BoardAutoSignIn bool
+	// BoardDurableSessions asks the issuer for refresh tokens on board redirect sign-in.
+	BoardDurableSessions bool
+	BoardIDVerifier      *oidc.IDTokenVerifier
+	BoardSignInTimeout   time.Duration
+	TrustedProxies       []netip.Prefix
+	Context              context.Context
+	Now                  func() time.Time
+	Wait                 func(context.Context, time.Duration) error
+	After                func(time.Duration) <-chan time.Time
 }
 
 type localRequest struct{}
