@@ -237,7 +237,7 @@ func TestAdvertiseURL(t *testing.T) {
 	}
 	for _, bad := range []string{"", "10.0.0.5:7340", "ftp://10.0.0.5", "http://", "http://u:p@10.0.0.5:1", "http://10.0.0.5/path", "http://10.0.0.5/?q=1",
 		"http://averyveryveryveryveryveryveryverylonghostname.default.svc:7340",
-		"https://metronome-0.example.com:7340/", "http://8.8.8.8:7340", "http://[2001:db8::1]:7340", "http://attacker.example:80", "http://evil.svc.example.com:80"} {
+		"https://metronome-0.example.com:7340/", "http://8.8.8.8:7340", "http://[2001:db8::1]:7340", "http://169.254.169.254:80", "http://169.254.1.1:7340", "http://[fe80::1]:7340", "http://attacker.example:80", "http://evil.svc.example.com:80"} {
 		if ValidateAdvertiseURL(bad) == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -249,7 +249,8 @@ func TestAdvertiseURL(t *testing.T) {
 		t.Error("advertisedURL with operator tag")
 	}
 	// An unauthenticated advertisement naming an off-cluster host is never a forwarding target.
-	for _, bogus := range []string{"mtr-writer=https://attacker.example:443", "mtr-writer=http://8.8.8.8:80", "mtr-writer=http://[2001:4860::8888]:80"} {
+	for _, bogus := range []string{"mtr-writer=https://attacker.example:443", "mtr-writer=http://8.8.8.8:80", "mtr-writer=http://[2001:4860::8888]:80",
+		"mtr-writer=http://169.254.169.254:80", "mtr-writer=http://[fe80::1]:80"} {
 		if got := advertisedURL(bogus); got != "" {
 			t.Errorf("advertisedURL(%q) = %q, want rejected", bogus, got)
 		}

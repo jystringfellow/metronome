@@ -453,12 +453,14 @@ envFromSecrets: [example-secrets]
 			}
 			return got
 		}
-		pod := []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"}
-		if got := proxies(t, "-f", board, "--set", "standby.enabled=true,standby.replicas=2"); !slices.Equal(got, pod) {
+		pod := []string{"10.244.0.0/16", "fd00:10:244::/48"}
+		podValues := chartValues(t, `standby: {podNetworks: ["10.244.0.0/16", "fd00:10:244::/48"]}`)
+		refuse(t, "standby.podNetworks must be set", "-f", postgres, "-f", board, "--set", "standby.enabled=true,standby.replicas=2")
+		if got := proxies(t, "-f", board, "-f", podValues, "--set", "standby.enabled=true,standby.replicas=2"); !slices.Equal(got, pod) {
 			t.Fatalf("forwarding pods must trust the pod networks, got %v", got)
 		}
-		explicit := chartValues(t, "config: {auth: {"+auth+`, trusted_proxies: ["192.0.2.25/32", "10.0.0.0/8"]}}`)
-		if got := proxies(t, "-f", explicit, "--set", "standby.enabled=true,standby.replicas=2"); !slices.Equal(got, append([]string{"192.0.2.25/32"}, pod...)) {
+		explicit := chartValues(t, "config: {auth: {"+auth+`, trusted_proxies: ["192.0.2.25/32", "10.244.0.0/16"]}}`)
+		if got := proxies(t, "-f", explicit, "-f", podValues, "--set", "standby.enabled=true,standby.replicas=2"); !slices.Equal(got, append([]string{"192.0.2.25/32"}, pod...)) {
 			t.Fatalf("explicit list must be kept and extended without duplicates, got %v", got)
 		}
 		narrowed := chartValues(t, `standby: {podNetworks: ["10.244.0.0/16"]}`)

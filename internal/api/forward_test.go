@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -265,8 +266,21 @@ func hungWriter(t *testing.T) string {
 
 func post(t *testing.T, url, body string) (int, string, http.Header) {
 	t.Helper()
+	return postWith(t, url, body)
+}
+
+func postWith(t *testing.T, url, body string, header ...string) (int, string, http.Header) {
+	t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Post(url, "application/json", strings.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,14 +308,27 @@ func TestStandbyAbandonsHungWriter(t *testing.T) {
 		front := httptest.NewServer(standby)
 		defer front.Close()
 		standby.SetWriterURL(hung)
+		// A keyed write is safe to repeat, so the client is told to retry.
 		start := time.Now()
-		code, _, header := post(t, front.URL+"/v1/workstreams", `{"name":"x"}`)
+		code, _, header := postWith(t, front.URL+"/v1/workstreams", `{"name":"x"}`, "Idempotency-Key", "k1")
 		if code != 503 || header.Get("Retry-After") != "1" || time.Since(start) > 3*time.Second {
 			t.Fatalf("hung writer: %d retry-after %q after %s", code, header.Get("Retry-After"), time.Since(start))
 		}
+		// An unkeyed write reached the writer, which may have committed it: say so
+		// instead of inviting a blind retry.
+		code, _, header = post(t, front.URL+"/v1/workstreams", `{"name":"x"}`)
+		if code != 502 || header.Get("Retry-After") != "" || header.Get("X-Metronome-Unavailable") != "" {
+			t.Fatalf("hung writer, unkeyed write: %d retry-after %q unavailable %q", code, header.Get("Retry-After"), header.Get("X-Metronome-Unavailable"))
+		}
 	})
 	t.Run("replayed to the next writer", func(t *testing.T) {
-		good := echoWriter(t)
+		var hits atomic.Int32
+		good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			body, _ := io.ReadAll(r.Body)
+			io.WriteString(w, "echo:"+string(body))
+		}))
+		defer good.Close()
 		standby := api.NewService()
 		standby.StartStandby(5 * time.Second)
 		standby.SetStatus("standby")
@@ -312,44 +339,111 @@ func TestStandbyAbandonsHungWriter(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			standby.SetWriterURL(good.URL)
 		}()
-		code, body, _ := post(t, front.URL+"/v1/workstreams", `{"name":"x"}`)
+		code, body, _ := postWith(t, front.URL+"/v1/workstreams", `{"name":"x"}`, "Idempotency-Key", "k2")
 		if code != 200 || body != `echo:{"name":"x"}` {
 			t.Fatalf("replayed request: %d %q", code, body)
+		}
+	})
+	t.Run("unkeyed write is not replayed to the next writer", func(t *testing.T) {
+		var hits atomic.Int32
+		good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+		defer good.Close()
+		standby := api.NewService()
+		standby.StartStandby(5 * time.Second)
+		standby.SetStatus("standby")
+		front := httptest.NewServer(standby)
+		defer front.Close()
+		standby.SetWriterURL(hung)
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			standby.SetWriterURL(good.URL)
+		}()
+		code, _, _ := post(t, front.URL+"/v1/workstreams", `{"name":"x"}`)
+		if code != 502 || hits.Load() != 0 {
+			t.Fatalf("unkeyed write after a writer switch: %d, %d hits on the new writer", code, hits.Load())
+		}
+	})
+	t.Run("write that never reached the writer is replayed", func(t *testing.T) {
+		dead, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadURL := "http://" + dead.Addr().String()
+		dead.Close()
+		good := echoWriter(t)
+		standby := api.NewService()
+		standby.StartStandby(5 * time.Second)
+		standby.SetStatus("standby")
+		front := httptest.NewServer(standby)
+		defer front.Close()
+		standby.SetWriterURL(deadURL)
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			standby.SetWriterURL(good.URL)
+		}()
+		code, body, _ := post(t, front.URL+"/v1/workstreams", `{"name":"x"}`)
+		if code != 200 || body != `echo:{"name":"x"}` {
+			t.Fatalf("unsent write: %d %q", code, body)
 		}
 	})
 }
 
 func TestStandbyReplaysAfterBrokenConnection(t *testing.T) {
-	for name, reset := range map[string]bool{"eof": false, "reset": true} {
-		t.Run(name, func(t *testing.T) {
-			var broken atomic.Int32
-			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				body, _ := io.ReadAll(r.Body)
-				if broken.Add(1) <= 2 {
-					conn, _, err := http.NewResponseController(w).Hijack()
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					if tcp, ok := conn.(*net.TCPConn); ok && reset {
-						tcp.SetLinger(0)
-					}
-					conn.Close()
+	// breakingWriter drops the first `broken` connections after reading the
+	// request, like a writer that dies or is force-closed mid-request.
+	breakingWriter := func(t *testing.T, broken int32, reset bool) (*httptest.Server, *atomic.Int32) {
+		var attempts atomic.Int32
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if attempts.Add(1) <= broken {
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
 					return
 				}
-				io.WriteString(w, "echo:"+string(body))
-			}))
-			defer backend.Close()
-			standby := api.NewService()
-			standby.StartStandby(5 * time.Second)
-			standby.SetStatus("standby")
-			front := httptest.NewServer(standby)
-			defer front.Close()
-			standby.SetWriterURL(backend.URL)
-			code, body, _ := post(t, front.URL+"/v1/workstreams", `{"name":"y"}`)
-			if code != 200 || body != `echo:{"name":"y"}` || broken.Load() < 3 {
-				t.Fatalf("after broken connection: %d %q, %d attempts", code, body, broken.Load())
+				if tcp, ok := conn.(*net.TCPConn); ok && reset {
+					tcp.SetLinger(0)
+				}
+				conn.Close()
+				return
 			}
+			io.WriteString(w, "echo:"+string(body))
+		}))
+		t.Cleanup(backend.Close)
+		return backend, &attempts
+	}
+	standbyFor := func(t *testing.T, writer string) string {
+		standby := api.NewService()
+		standby.StartStandby(5 * time.Second)
+		standby.SetStatus("standby")
+		front := httptest.NewServer(standby)
+		t.Cleanup(front.Close)
+		standby.SetWriterURL(writer)
+		return front.URL
+	}
+	for name, reset := range map[string]bool{"eof": false, "reset": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Run("keyed write is replayed", func(t *testing.T) {
+				backend, attempts := breakingWriter(t, 2, reset)
+				code, body, _ := postWith(t, standbyFor(t, backend.URL)+"/v1/workstreams", `{"name":"y"}`, "Idempotency-Key", "k3")
+				if code != 200 || body != `echo:{"name":"y"}` || attempts.Load() < 3 {
+					t.Fatalf("after broken connection: %d %q, %d attempts", code, body, attempts.Load())
+				}
+			})
+			t.Run("unkeyed write is not replayed", func(t *testing.T) {
+				backend, attempts := breakingWriter(t, 2, reset)
+				code, _, header := post(t, standbyFor(t, backend.URL)+"/v1/workstreams", `{"name":"y"}`)
+				if code != 502 || attempts.Load() != 1 || header.Get("Retry-After") != "" || header.Get("X-Metronome-Unavailable") != "" {
+					t.Fatalf("unkeyed write after broken connection: %d, %d attempts, retry-after %q", code, attempts.Load(), header.Get("Retry-After"))
+				}
+			})
+			t.Run("read is replayed", func(t *testing.T) {
+				backend, attempts := breakingWriter(t, 2, reset)
+				code, _, _ := get(t, standbyFor(t, backend.URL), "/v1/workstreams")
+				if code != 200 || attempts.Load() < 3 {
+					t.Fatalf("read after broken connection: %d, %d attempts", code, attempts.Load())
+				}
+			})
 		})
 	}
 }
@@ -422,5 +516,69 @@ func TestStandbyForwardsClientAddress(t *testing.T) {
 	get(t, front.URL, "/v1/workstreams", "X-Forwarded-For", "203.0.113.7")
 	if got := <-seen; got != "203.0.113.7, 127.0.0.1" {
 		t.Fatalf("X-Forwarded-For through a proxy: %q", got)
+	}
+}
+
+// A burst of bodied writes larger than the buffer limit is still served while
+// the writer is healthy: the excess is streamed to the writer unbuffered.
+func TestStandbyServesBurstBeyondHeldBodyLimit(t *testing.T) {
+	release := make(chan struct{})
+	var arrived atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		arrived.Add(1)
+		<-release
+		io.WriteString(w, "echo:"+string(body))
+	}))
+	defer backend.Close()
+	standby := api.NewService()
+	standby.SetHeldBodyLimit(1)
+	standby.StartStandby(5 * time.Second)
+	standby.SetStatus("standby")
+	front := httptest.NewServer(standby)
+	defer front.Close()
+	standby.SetWriterURL(backend.URL)
+
+	const requests = 4
+	type result struct {
+		code int
+		body string
+	}
+	results := make(chan result, requests)
+	for i := range requests {
+		go func() {
+			code, body, _ := post(t, front.URL+"/v1/workstreams", fmt.Sprintf(`{"n":%d}`, i))
+			results <- result{code, body}
+		}()
+	}
+	// All of them are in flight at the writer at once, though only one buffer slot exists.
+	deadline := time.Now().Add(5 * time.Second)
+	for arrived.Load() < requests && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := arrived.Load(); got != requests {
+		t.Fatalf("%d of %d concurrent writes reached the writer", got, requests)
+	}
+	close(release)
+	for range requests {
+		if r := <-results; r.code != 200 || !strings.HasPrefix(r.body, "echo:") {
+			t.Fatalf("burst request: %d %q", r.code, r.body)
+		}
+	}
+}
+
+// A zero hold leaves no time to forward: bodied writes get the retryable 503,
+// not a bare 400.
+func TestStandbyZeroHoldAnswersRetryable(t *testing.T) {
+	backend := echoWriter(t)
+	standby := api.NewService()
+	standby.StartStandby(0)
+	standby.SetStatus("standby")
+	front := httptest.NewServer(standby)
+	defer front.Close()
+	standby.SetWriterURL(backend.URL)
+	code, _, header := post(t, front.URL+"/v1/workstreams", `{"name":"x"}`)
+	if code != 503 || header.Get("Retry-After") != "1" {
+		t.Fatalf("zero hold: %d retry-after %q", code, header.Get("Retry-After"))
 	}
 }

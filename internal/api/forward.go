@@ -7,13 +7,18 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/jystringfellow/metronome/internal/flow"
 )
 
 const (
@@ -29,6 +34,8 @@ const (
 	replayLimit = 1 << 20
 	// heldBodyLimit bounds how many buffered bodies a standby keeps at once, so
 	// unauthenticated clients cannot hold replayLimit bytes each without bound.
+	// A request past the limit is streamed to the writer unbuffered, so it is
+	// served but cannot be replayed.
 	heldBodyLimit = 32
 	// bodyReadTimeout bounds how long a standby waits for a body it buffers.
 	bodyReadTimeout = 10 * time.Second
@@ -100,6 +107,26 @@ func (s *Service) acquireHeldBody() bool {
 
 func (s *Service) releaseHeldBody() { <-s.heldBodies }
 
+// replaySafe reports whether a request may be sent again after an attempt whose
+// outcome is unknown. Only methods that do not change state and requests that
+// carry an Idempotency-Key (which the writer deduplicates) qualify; the same
+// set net/http's transport treats as replayable.
+func replaySafe(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	return r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-Idempotency-Key") != ""
+}
+
+// writeOutcomeUnknown answers a non-idempotent request whose forward failed
+// after the request was sent: the writer may have committed it, so it is not
+// replayed and the client is told the outcome is unknown. There is no
+// Retry-After and no unavailableHeader, which both promise nothing happened.
+func writeOutcomeUnknown(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadGateway, flow.Error{Code: "bad_gateway", Message: "the writer did not answer after receiving the request; it may have been applied"})
+}
+
 func isDialError(err error) bool {
 	var op *net.OpError
 	return errors.As(err, &op) && op.Op == "dial"
@@ -139,26 +166,33 @@ func (s *Service) holdOrForward(w http.ResponseWriter, r *http.Request, hold tim
 		}
 		writer, changed := s.writerSnapshot()
 		var again <-chan time.Time
-		if writer != "" && r.Header.Get(forwardedHeader) == "" {
+		// A zero hold leaves no time for an attempt to finish, so it never forwards.
+		if writer != "" && hold > 0 && r.Header.Get(forwardedHeader) == "" {
 			if target, err := url.Parse(writer); err == nil {
 				if !prepared {
 					prepared = true
 					replayable = true
 					if r.Body != nil && r.Body != http.NoBody {
-						if r.ContentLength < 0 || r.ContentLength > replayLimit {
+						// A body that cannot be buffered, or arrives while every buffer
+						// slot is taken, is streamed to the writer once: served, but not
+						// replayable.
+						if r.ContentLength < 0 || r.ContentLength > replayLimit || !s.acquireHeldBody() {
 							replayable = false
 						} else {
-							if !s.acquireHeldBody() {
-								writeStarting(w)
-								return false
-							}
 							defer s.releaseHeldBody()
 							rc := http.NewResponseController(w)
-							_ = rc.SetReadDeadline(time.Now().Add(min(bodyReadTimeout, hold)))
+							_ = rc.SetReadDeadline(time.Now().Add(bodyReadTimeout))
 							body, err = io.ReadAll(r.Body)
 							_ = rc.SetReadDeadline(time.Time{})
 							if err != nil {
-								w.WriteHeader(http.StatusBadRequest)
+								switch {
+								case r.Context().Err() != nil:
+								case errors.Is(err, os.ErrDeadlineExceeded):
+									// A slow client is told to retry, not that its request is malformed.
+									writeStarting(w)
+								default:
+									w.WriteHeader(http.StatusBadRequest)
+								}
 								return false
 							}
 							// Restore the drained body so a request served locally after takeover keeps it.
@@ -227,6 +261,9 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, target *url.UR
 		}
 	}()
 
+	// sent is set once any byte of the request may have reached the writer. Until
+	// then a failed attempt provably changed nothing and is safe to try again.
+	var sent atomic.Bool
 	retry := false
 	proxy := &httputil.ReverseProxy{
 		Transport: s.forwardTransport(),
@@ -260,6 +297,15 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, target *url.UR
 			if r.Context().Err() != nil {
 				return
 			}
+			// Once the request may have reached the writer, a failure without a
+			// response says nothing about whether the write committed. Replaying
+			// it could apply it twice, so only requests that are safe to repeat
+			// are retried, and the rest get an honest unknown outcome. A 503 the
+			// writer marked unavailable, and a failed dial, prove it was not applied.
+			if sent.Load() && !errors.Is(err, errWriterUnavailable) && !isDialError(err) && !replaySafe(r) {
+				writeOutcomeUnknown(w)
+				return
+			}
 			cause := context.Cause(ctx)
 			if errors.Is(cause, errHoldExpired) {
 				writeStarting(w)
@@ -272,7 +318,9 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request, target *url.UR
 			writeStarting(w)
 		},
 	}
-	out := r.Clone(ctx)
+	out := r.Clone(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteHeaders: func() { sent.Store(true) },
+	}))
 	if replayable {
 		out.Body = http.NoBody
 		if body != nil {

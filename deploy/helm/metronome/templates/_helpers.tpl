@@ -121,6 +121,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- fail "standby.replicas above 1 requires standby.enabled=true: only one replica can hold the writer lock, and the others must wait as standbys" -}}
 {{- end -}}
 {{- end -}}
+{{- if and (gt (float64 $replicas) 1.0) (get (.Values.config.auth | default dict) "board_origin") -}}
+{{- if not (kindIs "slice" .Values.standby.podNetworks) -}}
+{{- fail "standby.podNetworks must be set to a list of the cluster's pod CIDRs (or [] to trust none) when standby.replicas is above 1 and config.auth.board_origin is set: the writer trusts X-Forwarded-For from these networks, so the chart has no default" -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.standby.podDisruptionBudget.enabled (le (float64 $replicas) 1.0) -}}
 {{- fail "standby.podDisruptionBudget.enabled requires standby.replicas of at least 2: with one replica minAvailable 1 would block every node drain" -}}
 {{- end -}}

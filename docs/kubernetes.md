@@ -155,10 +155,11 @@ alongside this one.
 With board sign-in (`config.auth.board_origin`) and `standby.replicas` above 1, the chart appends
 `standby.podNetworks` to `config.auth.trusted_proxies` (after the explicit list, if any). The writer then sees
 the standby pod as a trusted peer and honours the `X-Forwarded-For` hop the standby appends, so sign-in rate
-limiting keys on the real client rather than on the standby pod. The default lists the private IPv4 ranges,
-`100.64.0.0/10` and `fc00::/7`; narrow it to the cluster's pod CIDRs, because any pod in a trusted network can
-supply `X-Forwarded-For` for rate-limit keying. `standby.podNetworks: []` opts out. One replica renders no
-change.
+limiting keys on the real client rather than on the standby pod. There is no default, because any pod in a
+trusted network can supply `X-Forwarded-For` for rate-limit keying: set `standby.podNetworks` to the cluster's
+pod CIDRs (for example `["10.244.0.0/16"]`), or to `[]` to trust none, in which case the writer keys rate limiting
+on the standby pod. The chart refuses to render with `standby.replicas` above 1 and `board_origin` set until
+`standby.podNetworks` is a list. One replica renders no change.
 
 ```
 standby:

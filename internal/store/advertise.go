@@ -52,13 +52,15 @@ func WithStandbyObserver(ctx context.Context, writer func(string), retry func(er
 var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
 
 // clusterHost reports whether host is an address a standby may forward
-// credentials to: a loopback, private, link-local or shared (CGNAT) IP
-// literal, or an in-cluster service name. Advertisements are not
-// authenticated, so public addresses and arbitrary DNS names are refused.
+// credentials to: a loopback, private or shared (CGNAT) IP literal, or an
+// in-cluster service name. Advertisements are not authenticated, so public
+// addresses and arbitrary DNS names are refused. Link-local addresses are
+// refused too: a pod IP is never link-local, and 169.254.169.254 is the cloud
+// metadata endpoint.
 func clusterHost(host string) bool {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ip = ip.Unmap()
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || sharedAddressSpace.Contains(ip)
+		return ip.IsLoopback() || ip.IsPrivate() || sharedAddressSpace.Contains(ip)
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	return host == "localhost" || strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".cluster.local")

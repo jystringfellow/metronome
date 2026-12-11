@@ -32,9 +32,12 @@ standby:
   # With replicas above 1 and config.auth.board_origin set, these networks are
   # appended to config.auth.trusted_proxies so the writer honours the
   # X-Forwarded-For a standby adds when it forwards, and keys sign-in rate
-  # limiting on the real client rather than the standby pod. Narrow this to the
-  # cluster's pod CIDRs; [] opts out.
-  podNetworks: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7]
+  # limiting on the real client rather than the standby pod. Any peer in a
+  # listed network can then choose its own rate-limit key, so there is no
+  # default: set it to the cluster's pod CIDRs (for example [10.244.0.0/16]),
+  # or [] to trust none and key rate limiting on the standby pod. The chart
+  # refuses to render with replicas above 1 and board_origin until you choose.
+  podNetworks: null
   # Keeps one replica available through voluntary evictions such as node
   # drains. Requires replicas of at least 2.
   podDisruptionBudget:
