@@ -68,7 +68,11 @@ No answers were given (no questions asked).
    `VerifyApproval` should carry `HumanReviewReadiness`'s `Reason` in its `ErrApprovalDenied` message, e.g.
    "required reviews not ready: waiting for acme-reviewer to review the current head". The error string itself is
    not a recorded event, so changing its wording is allowed with the option off. With the option off the ask text
-   is unchanged.
+   is unchanged. When the fallback happens with no verification error because the slice is not structurally eligible,
+   the reason is the first blocker found, in order:
+   "auto-merge vetoed" (`AutoMergeVeto`), "manual merge chosen for this head" (`AutoMergeManualHead`),
+   "a sibling slice is not ready" (sibling not approved, checks or kind not eligible), and otherwise
+   "not eligible for auto-merge". A slice that is not auto-tier or not plan-confirmed gets no suffix.
 6. The human-review raise request IDs (`flow.HumanReviewRaiseID`, `req.Reviewers` in human_review.go:266) and the
    `ai:` trigger display in `internal/cli/cli.go:2739` keep using the listed logins only, so IDs are unchanged.
 7. If the ask-to-hold upgrade already works for a late required-AI review, a test proving it is enough. If it does not,
@@ -83,6 +87,8 @@ Files expected to change (the builder may touch more if needed):
   `CanApprove` (line 299) returning false for an alias login of a listed required reviewer.
 - `internal/flow/settings.go` — register `review.ai_reviewer_aliases` in `reviewFields` (~line 176) with a map equality.
 - `internal/flow/owner_driver.go:37` — treat alias logins like `RequiredAIReviewers` entries.
+- `internal/flow/human_review.go:113` `reviewAskSettingsChanged` — also compare `AIReviewerAliases`, so changing
+  aliases closes open review asks just as changing `required_ai_reviewers` does.
 - `internal/flow/merge.go` (~422-446) — opt-in fallback reason on the merge-ask text.
 - `internal/github/auto_merge_approval.go:89-96` — carry the readiness reason in the denial.
 - `internal/github/human_review.go` — `qualifyingAIReview`/`HumanReviewReadiness` (lines 150, 353-378) and
@@ -108,7 +114,8 @@ Depends on: nothing outside this repository.
 
 - R1 (playlist-tech/metronome): Add the opt-in `review.ai_reviewer_aliases` setting (shape in Assumptions 1-3), settable
   through instance config, `SetReviewSettings` and `workstream set --ai-reviewer-aliases`, with inheritance and
-  validation. It is documented in `docs/configuration.md`.
+  validation. It is documented in `docs/configuration.md`. Changing the setting counts as a review-ask settings change
+  in `reviewAskSettingsChanged` (`internal/flow/human_review.go`).
 - R2 (playlist-tech/metronome): `HumanReviewReadiness` and `humanReviewReach` treat a qualifying head review by an
   alias login as that required reviewer's review.
 - R3 (playlist-tech/metronome): `ReviewSettings.CanApprove` returns false for an alias login of a listed required
@@ -119,7 +126,10 @@ Depends on: nothing outside this repository.
   `HumanReviewReadiness` and `startedByRequiredAI` in comments.go.
 - R5 (playlist-tech/metronome): `requiredAIReviewer` in reconcile.go accepts alias logins, so the approving-summary
   cover works through `coverFor`, `coversConversation` and `coversApprovedBody` when the AI reviewer approves under an
-  alias login (a Bot with no kind), with `approval_covers_bot_summaries` on.
+  alias login, with `approval_covers_bot_summaries` on. This holds for both alias account types: a Bot with no
+  approval kind, and a User account (not `[bot]`, `Author.Bot` false). With a User account only an alias-aware
+  `requiredAIReviewer` makes its summary comments covered. Without that, `assessFeedback` in `VerifyApproval` keeps
+  returning "review triage pending" and the slice falls back to a manual merge ask.
 - R6 (playlist-tech/metronome): The merge-time required-AI check (`merge_pr.go` `MergeTarget.RequiredAI`, built
   in poll_auto_merge.go and mcp_merge.go) accepts alias logins.
 - R7 (playlist-tech/metronome): With aliases configured for the workstream, when an auto-tier, plan-confirmed slice
@@ -142,7 +152,9 @@ Depends on: nothing outside this repository.
 
 - A1 (R1, playlist-tech/metronome, level 1): `go test ./internal/flow ./internal/instance ./internal/cli -run 'AIReviewerAlias'`
   — new tests cover parsing, normalisation, validation errors (empty login, alias equals key, alias under two keys),
-  inheritance via `--inherit review.ai_reviewer_aliases`, the CLI flag, and the instance config key. Expected: PASS.
+  inheritance via `--inherit review.ai_reviewer_aliases`, the CLI flag, and the instance config key. A further test
+  checks that changing aliases on a workstream with an open human-review ask closes it as a settings change.
+  Expected: PASS.
 - A2 (R2, playlist-tech/metronome, level 1): `go test ./internal/github -run 'AIReviewerAlias.*Readiness'`. A new test
   through `Poller` or `EvaluateHumanReview`: the listed `acme-reviewer` and a review at the head by `reviewer-bot` (alias)
   give `ReadinessReady` with aliases on and "waiting for acme-reviewer to review the current head" with aliases off.
@@ -154,18 +166,24 @@ Depends on: nothing outside this repository.
   thread opened by the alias login blocks readiness, and `startedByRequiredAI` treats it as a required reviewer's thread
   (outdated thread stays top-level). Expected: PASS.
 - A5 (R5, playlist-tech/metronome, level 1): `go test ./internal/github -run 'AIReviewerAlias.*Cover'`. With
-  `approval_covers_bot_summaries` on and aliases on, an APPROVED head review by `reviewer-bot` (Bot, no kind; the review
-  login differs from the listed `acme-reviewer`) sets the cover time in `coverFor`. A conversation comment by
-  `reviewer-bot` before the cover time is covered (`coversConversation`), and its approval body is covered
-  (`coversApprovedBody`). With aliases off there is no cover. Exercise it through the poller as well as unit level.
-  Expected: PASS.
+  `approval_covers_bot_summaries` on and aliases on, the review login `reviewer-bot` differs from the listed
+  `acme-reviewer`. Run two cases.
+  (a) `reviewer-bot` is a Bot with no approval kind: its APPROVED head review sets the cover time in `coverFor`, and
+  its approval body is covered by `coversApprovedBody`.
+  (b) `reviewer-bot` is a User account (`Author.Bot` false, no `[bot]` suffix, `AuthorPerson` true, no write access):
+  its APPROVED head review sets the cover time, its approval body is covered, and its conversation comment posted
+  before the cover time is covered by `coversConversation`. Through the poller and `LiveReviews.VerifyApproval`, case
+  (b) does not yield "review triage pending" and the slice reaches `auto_merge_hold_started`.
+  With aliases off, case (b) gives no cover: the comment is not covered and the conversation cover is not set by
+  `reviewer-bot`. Exercise both cases through the poller as well as at unit level. Expected: PASS.
 - A6 (R6, playlist-tech/metronome, level 1): `go test ./internal/github -run 'AIReviewerAlias.*Merge'`. The merge-time
   required-AI check passes with the alias review and fails with "waiting for acme-reviewer ..." when aliases are off.
   Expected: PASS.
 - A7 (R7, playlist-tech/metronome, level 1): `go test ./internal/github ./internal/flow -run 'MergeAskFallbackReason'`.
   Through the public poller, or `Engine` `merge-ready` with `LiveReviews` as `ApprovalVerifier`, an auto-tier
   plan-confirmed slice that is denied because the required review is missing raises a merge ask whose text includes the
-  reason when aliases are configured. With aliases off the ask text equals the existing fixed text. Expected: PASS.
+  reason when aliases are configured. A second case covers a structurally ineligible fallback (e.g. veto), which
+  shows its blocker reason. With aliases off the ask text equals the existing fixed text. Expected: PASS.
 - A8 (R8, playlist-tech/metronome, level 1): `go test ./internal/github -run 'ReconsidersManualMergeAsk'`. The existing
   `TestPollReconsidersManualMergeAskWhenAutoMergeBecomesEligible` plus a new case or test: the first poll raises a
   merge ask because the required AI review is missing. A later poll, after the required review (listed login, and alias

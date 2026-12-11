@@ -45,14 +45,21 @@
     "Fallback reason on merge-ask text gated by non-empty ai_reviewer_aliases (the same opt-in)",
     "Human-review raise IDs and ai: trigger display keep listed logins only",
     "Test names/neutral logins acme-reviewer / reviewer-bot; no private names anywhere (AGENTS.md)",
-    "If ask-to-hold upgrade works for a late required AI review, a test suffices"
+    "If ask-to-hold upgrade works for a late required AI review, a test suffices",
+    "Structurally-ineligible fallback reason order: auto-merge vetoed, manual merge chosen for this head, a sibling slice is not ready, not eligible for auto-merge"
   ],
-  "spec_rounds": 1,
+  "spec_rounds": 2,
   "spec_tests": [
     {
       "round": 1,
       "traceability": "pass: R1-R10 each have >=1 acceptance check; all checks name a requirement and playlist-tech/metronome",
       "grounding": "pass: all named files/symbols found at f3269ae (see investigation); new symbols marked as created",
+      "review": "CHANGES_REQUESTED (task-3a495d2c): blocking A5 only tested Bot alias (coversConversation already accepts bots); minor: R7 reason when no verification error; minor: reviewAskSettingsChanged ignores aliases"
+    },
+    {
+      "round": 2,
+      "traceability": "pass: R1-R10 each covered (A1-A11)",
+      "grounding": "pass: added reviewAskSettingsChanged found at internal/flow/human_review.go:112",
       "review": "pending"
     }
   ],
