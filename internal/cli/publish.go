@@ -341,23 +341,33 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	}
 	// Comment publishers scoped by the stored pair call only its repository API,
 	// even when intake ranks work using a project owned by someone else.
+	// Only a configured owner selects per-repository mode; an owner inferred from the
+	// stored pair is always a literal owner, even one named "repo".
+	repoMode := githubapp.IsRepoOwner(owner)
 	if options.provider == "github" && owner == "" && options.repo != "" &&
 		(len(commandOwners(args)) == 0 || slices.Contains(args, "--claim=comment")) {
 		owner, _, _ = strings.Cut(options.repo, "/")
 	}
 	var targets []string
-	if githubapp.IsRepoOwner(owner) {
+	if repoMode {
 		for _, transition := range batch.Transitions {
 			targets = append(targets, transitionRepos(transition)...)
 		}
 	}
 	var missing []string
-	cmd.Env, missing, err = a.ownerChildEnv(ctx, owner, kind, args, options.provider, targets, "METRONOME_WORKSTREAM="+batch.Workstream, "METRONOME_PUBLISHER="+batch.Publisher, "METRONOME_PUBLISHER_STATE="+file, "METRONOME_PUBLISHER_REPO="+options.repo)
+	extra := []string{"METRONOME_WORKSTREAM=" + batch.Workstream, "METRONOME_PUBLISHER=" + batch.Publisher, "METRONOME_PUBLISHER_STATE=" + file, "METRONOME_PUBLISHER_REPO=" + options.repo}
+	if repoMode {
+		cmd.Env, missing, err = a.ownerChildEnv(ctx, owner, kind, args, options.provider, targets, extra...)
+	} else {
+		cmd.Env, err = a.providerChildEnv(ctx, owner, kind, args, options.provider, extra...)
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}
 	notes := notInstalledNotes(targets, missing)
-	a.reportOwnerNotes(ctx, owner, notes)
+	if repoMode {
+		a.reportOwnerNotes(ctx, owner, notes)
+	}
 	held := -1
 	var input bytes.Buffer
 	enc := json.NewEncoder(&input)

@@ -3145,7 +3145,9 @@ command and disables a stored publisher whose owner no longer matches. A command
 is `repo` (discovery mode only) gives its child one token per repository owner in the round and withholds,
 without advancing past, the first transition from an owner where the App is not installed and every
 transition after it
-([per-repository owner mode](docs/github-app.md#per-repository-owner-mode)).
+([per-repository owner mode](docs/github-app.md#per-repository-owner-mode)). Each round probes at most
+three repositories per owner for an installation, and only an explicit `github_owner: repo` selects the
+mode; a repository owner inferred for a paired publisher is always a literal owner.
 The CLI (`metronome publisher add|set|remove|pause|resume|list`), `/v1/workstreams/{name}/publishers`
 routes and MCP `list_publishers`, `add_publisher`, `set_publisher`, `remove_publisher`,
 `pause_publisher` and `resume_publisher` (write tools need `--write` and form confirmation) share one

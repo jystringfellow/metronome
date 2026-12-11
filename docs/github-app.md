@@ -118,6 +118,8 @@ GH_TOKEN=$(printenv "$var") gh api "repos/$repo/pulls"
 
 An organisation's repositories are covered only after the App is installed in that organisation (or on
 those repositories) with the permissions the command needs; see [App permissions](#app-permissions).
+Each round looks up installations for at most the first three repositories of each owner it names; when
+none of them has one, the owner is treated as not installed without looking up the rest.
 When a repository's owner has no installation, the round still runs for every other owner. Each such
 repository is reported once per round, for example
 `owner acme: the GitHub App is not installed (install it in the org to publish for acme/app)`, on the loop's
@@ -141,6 +143,9 @@ does not cover a repository it was not granted fails in `gh` as an ordinary erro
 before the child starts. Connectors do not accept it. Without an App, the setting has no effect and children
 keep the existing `gh` authentication. A stored publisher follows the usual owner rule: it may repeat `repo`
 only when its registered command sets `github_owner: repo`. The literal owner name `repo` cannot be selected.
+Only an explicit `github_owner: repo` (in configuration or `--github-owner repo`) selects this mode: a
+stored publisher whose repository owner is inferred and happens to be named `repo` gets that owner's fixed
+token as usual.
 
 For GitHub Enterprise Server, configure `METRONOME_GITHUB_API_URL=https://github.example.com/api/v3`
 and `GH_HOST=github.example.com`. Metronome also sets `GH_ENTERPRISE_TOKEN` for non-public API hosts;

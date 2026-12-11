@@ -15,6 +15,10 @@ const OwnersVar = "METRONOME_GITHUB_OWNERS"
 
 const ownerTokenPrefix = "GH_TOKEN_"
 
+// maxOwnerProbes bounds repository installation lookups per owner per call, since
+// targets come from tracker data.
+const maxOwnerProbes = 3
+
 func IsRepoOwner(owner string) bool { return strings.EqualFold(owner, RepoOwner) }
 
 func OwnerTokenVar(owner string) string {
@@ -53,7 +57,8 @@ func OwnerTargets(targets []string) (map[string][]string, []string) {
 }
 
 // EnvironForOwners mints one token per owner named by targets. Owners without an
-// installation for any of their targets are returned as missing rather than failing.
+// installation for any of their first maxOwnerProbes targets are returned as missing
+// rather than failing.
 func (s *Source) EnvironForOwners(ctx context.Context, targets []string, kind Kind, base []string) ([]string, []string, error) {
 	if !s.Discovering() {
 		return nil, nil, fmt.Errorf("github_owner %s requires GitHub App installation discovery; unset %sINSTALLATION_ID", RepoOwner, prefix)
@@ -64,7 +69,7 @@ func (s *Source) EnvironForOwners(ctx context.Context, targets []string, kind Ki
 	for _, owner := range owners {
 		var token string
 		var err error
-		for _, target := range groups[owner] {
+		for _, target := range groups[owner][:min(len(groups[owner]), maxOwnerProbes)] {
 			token, err = s.Token(ctx, target, kind)
 			if !errors.Is(err, ErrNotInstalled) {
 				break

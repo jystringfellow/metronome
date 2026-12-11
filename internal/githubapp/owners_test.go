@@ -149,6 +149,41 @@ func TestEnvironForOwnersReportsMissingOwnerAndMintsOnlyRoundOwners(t *testing.T
 	}
 }
 
+func TestEnvironForOwnersBoundsProbesForMissingOwner(t *testing.T) {
+	source, mints, paths := ownerFixture(t, map[string]string{"acme": "11"})
+	targets := []string{"acme/app"}
+	for i := range 50 {
+		targets = append(targets, fmt.Sprintf("initech/repo-%d", i))
+	}
+	probes := func() int {
+		count := 0
+		for _, path := range paths() {
+			if strings.HasPrefix(path, "/repos/initech/") {
+				count++
+			}
+		}
+		return count
+	}
+	for round := range 2 {
+		env, missing, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(missing, []string{"initech"}) {
+			t.Fatalf("round %d missing = %v", round, missing)
+		}
+		if token, _ := envValue(env, "GH_TOKEN_ACME"); token != "fixture-installation-11" {
+			t.Fatalf("round %d env = %q", round, env)
+		}
+		if got := probes(); got != maxOwnerProbes {
+			t.Fatalf("round %d: %d installation lookups for the missing owner, want %d", round, got, maxOwnerProbes)
+		}
+	}
+	if got := mints(); len(got) != 1 || got[0].installation != "11" {
+		t.Fatalf("mints = %+v", got)
+	}
+}
+
 func TestEnvironForOwnersRefusesLimitMode(t *testing.T) {
 	_, vars := fixture(t)
 	source := loadFixture(t, vars)
