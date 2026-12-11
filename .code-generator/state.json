@@ -28,7 +28,10 @@
     "AS7 MergeTarget.ClassicProtection set at mcp_merge.go:82 and poll_auto_merge.go:80",
     "AS8 no UI change",
     "AS9 no PR template; AGENTS.md headings",
-    "AS10 reading /protection needs admin (Administration read); docs name the identity per path"
+    "AS10 reading /protection needs admin (Administration read); docs name the identity per path",
+    "AS11 unknown fields detected separately from malformed bodies",
+    "AS12 merge.go diff limited to settings types/MergeWith",
+    "AS13 pinned refuse stored as empty string in own/defaults; documented"
   ],
   "spec_rounds": 2,
   "spec_tests": [
@@ -42,7 +45,7 @@
       "round": 2,
       "traceability": "pass: unchanged mapping R1-R12 to A1-A13",
       "grounding": "pass: added sameMergeTarget mcp_merge.go:128, commitMerge mcp_merge.go (~:110-126), settingsUpdate settings.go:232, replaySettings settings.go:246",
-      "review": "pending"
+      "review": "task-0e27283d: APPROVE, no blocking findings; 3 minor recorded as AS11-AS13"
     }
   ],
   "spec_reopened": false,

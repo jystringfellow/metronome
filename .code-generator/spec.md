@@ -63,6 +63,15 @@ No answers (no questions were asked).
   per-field `Sources` map (`docs/runners.md:26-33`).
 - AS9 (PR template): the repository has no PR template and no CODEOWNERS file; the PR body follows AGENTS.md
   (Decisions and Open questions headings) plus the required lines below.
+- AS11 (unknown vs malformed): the builder tells an unrecognised field apart from a malformed body by decoding
+  twice: first into the known struct without `DisallowUnknownFields` (failure or a missing required value is
+  malformed or incomplete and gets today's text, AS6), then into `map[string]json.RawMessage` per object to list
+  keys not in the known set (refused as `classic branch protection has unrecognised field <name>; use GitHub`).
+- AS12 (A10 scope): `mergeReadiness`, `mergeReadinessBlocker` and the ask texts in `internal/flow/merge.go` keep
+  their bodies; the reviewer of the PR checks that the `internal/flow/merge.go` diff touches only
+  `MergeSettings`, `PartialMergeSettings`, `MergeWith` and the new method.
+- AS13 (pinned refuse): a pinned `refuse` is stored as `"classic_protection": ""` in a workstream's own settings
+  and in canonical `workstream_defaults`; the resolved settings omit the key. The docs say so.
 
 ## Repository: playlist-tech/metronome
 
