@@ -2718,9 +2718,6 @@ func reviewSettingsText(settings flow.ReviewSettings) string {
 	if settings.ChangesRequested {
 		triggers = append(triggers, "rc")
 	}
-	if settings.ApprovalCoversBotSummaries {
-		triggers = append(triggers, "approval-covers-bot-summaries")
-	}
 	if settings.Command != "" {
 		triggers = append(triggers, settings.Command)
 	}
@@ -2745,6 +2742,9 @@ func reviewSettingsText(settings flow.ReviewSettings) string {
 		triggers = append(triggers, "fallback:"+strings.Join(settings.FallbackApprovers, "/"))
 	}
 	triggers = append(triggers, "hold-ask-after:"+(time.Duration(settings.HoldAskAfterSeconds)*time.Second).String())
+	if settings.ApprovalCoversBotSummaries {
+		triggers = append(triggers, "approval-covers-bot-summaries:on")
+	}
 	return strings.Join(triggers, ",")
 }
 

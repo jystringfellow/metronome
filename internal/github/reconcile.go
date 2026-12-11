@@ -596,7 +596,7 @@ func coverFor(sl flow.Slice, snap *Snapshot, activity *Activity, policy approval
 		}
 	}
 	for _, r := range latestVerdicts(enriched.Reviews, sl.Approvers) {
-		if !countedApproval(sl, &enriched, r, policy) {
+		if !countedApproval(sl, &enriched, r, policy) && !recordedDelegateCover(sl, &enriched, r, policy) {
 			continue
 		}
 		cover.approvers[flow.NormalizeBotLogin(r.Author)] = true
@@ -608,6 +608,15 @@ func coverFor(sl flow.Slice, snap *Snapshot, activity *Activity, policy approval
 		return approvalCover{}
 	}
 	return cover
+}
+
+// A delegate approval Metronome already recorded at this head keeps covering while the head is briefly not ready; merge counting is unchanged.
+func recordedDelegateCover(sl flow.Slice, snap *Snapshot, r Review, policy approvalPolicy) bool {
+	if policy.requiredReviewReady || sl.PR == nil || sl.PR.ApprovedKind != "delegate" || sl.PR.ApprovedSHA != snap.HeadSHA || !strings.EqualFold(sl.PR.ApprovedBy, r.Author) {
+		return false
+	}
+	policy.requiredReviewReady = true
+	return countedApproval(sl, snap, r, policy)
 }
 
 func feedbackCover(sl flow.Slice, snap *Snapshot, read *ActivityRead, item flow.Item, merge flow.MergeSettings, review flow.ReviewSettings, canWrite func(string) (bool, error)) approvalCover {

@@ -86,6 +86,25 @@ func TestHoldAskAfterCLI(t *testing.T) {
 	check(1800, flow.SettingSourceDefaults)
 }
 
+func TestApprovalCoversBotSummariesListCLI(t *testing.T) {
+	env := newEnv(t)
+	env.ok("operator", "workstream", "set", "default", "--changes-requested", "off", "--fix-command", "", "--quiet-period", "0s")
+	const triggersOff = "off,auto,hold-ask-after:30m0s"
+	off := env.ok("operator", "workstream", "list")
+	if fields := strings.Fields(strings.Split(off, "\n")[1]); len(fields) < 9 || fields[8] != triggersOff {
+		t.Fatalf("workstream list with all triggers off = %q", off)
+	}
+	env.ok("operator", "workstream", "set", "default", "--approval-covers-bot-summaries", "on")
+	on := env.ok("operator", "workstream", "list")
+	if fields := strings.Fields(strings.Split(on, "\n")[1]); len(fields) < 9 || fields[8] != triggersOff+",approval-covers-bot-summaries:on" {
+		t.Fatalf("workstream list with switch on = %q", on)
+	}
+	env.ok("operator", "workstream", "set", "default", "--approval-covers-bot-summaries", "off")
+	if text := env.ok("operator", "workstream", "list"); text != off {
+		t.Fatalf("workstream list with switch off = %q, want %q", text, off)
+	}
+}
+
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	return newEnvWithStore(t, store.NewMemory())
