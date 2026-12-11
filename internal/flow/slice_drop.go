@@ -135,13 +135,18 @@ func (e *Engine) DropSliceExpected(ctx context.Context, actor, requestID, sliceI
 		}
 		if it.Status == ItemExecuting {
 			if d.releaseRequired(it) && allApproved {
-				if d.s.StageUsage(it.Workstream).Release < d.s.Workstreams[it.Workstream].Limits().Release {
+				if it.HoldsRelease || d.s.StageUsage(it.Workstream).Release < d.s.Workstreams[it.Workstream].Limits().Release {
 					d.emit(EvReleaseSlotTaken, itemRef{ItemID: it.ID})
 				} else {
 					d.emit(EvItemAwaitsRelease, itemRef{ItemID: it.ID})
 				}
-			} else if !d.releaseRequired(it) && allMerged {
+			} else if !d.releaseRequired(it) && allMerged && len(d.s.pendingSliceReleases(it)) == 0 {
 				d.emit(EvItemDone, itemDone{ItemID: it.ID, DroppedSlices: dropped})
+				if it.HoldsRelease {
+					d.fillReleaseSlot(it.Workstream)
+				}
+			} else if d.releaseSlotIdle(it, sliceID) {
+				d.freeReleaseSlot(it)
 			}
 		}
 		return nil

@@ -155,6 +155,7 @@ func (s *State) ItemView(id string) Item {
 }
 func (s *State) SliceView(id string) Slice {
 	sl := *s.Slices[id]
+	sl.WaitsFor = s.sliceWaitsFor(&sl)
 	if sl.keptApproval.Standing {
 		sl.KeptApprovalHead = sl.keptApproval.Head
 	}
@@ -262,6 +263,9 @@ func (s *State) waitMessage(sl *Slice, detailed bool) string {
 	var parts, names []string
 	for _, dep := range s.Dependencies(sl.ID) {
 		if dep.Status == SliceMerged {
+			if s.Slices[dep.SliceID].ReleasePending {
+				parts = append(parts, "on the release of slice "+dep.SliceID)
+			}
 			continue
 		}
 		if dep.Status == SliceDropped {

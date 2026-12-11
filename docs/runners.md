@@ -30,7 +30,7 @@ returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, o
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
   `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
   `merge.land_before_dependents`
-- `release.claim_tiers` and `plan_gate.approval` (including the human approval tier)
+- `release.claim_tiers`, `release.slice_gate` and `plan_gate.approval` (including the human approval tier)
 - `limits.ready`, `limits.plan`, `limits.execute`, `limits.review`, `limits.release`
 
 ## The loop
@@ -2533,6 +2533,30 @@ fallback describes the lack of an active claim or sign-off, not the dispatcher c
 unrelated or release-failure ask does not replace the line; failure details remain in `last_release`.
 The board's Release card shows this line, and the drawer lists `release-done` as the next step while
 a release run is open, even if an unrelated ask is also open.
+
+### Slice releases
+
+`release.slice_gate` cannot be turned on yet: `"slice_gate": true` is refused (see
+[configuration](configuration.md)). This section describes what the gate records once it is on.
+
+With the gate on, a slice planned with `"release": true` is recorded release pending
+(`slice_release_pending`) when it merges, just before its `pr_merged`. Slices that list it in `after` keep it
+in `waits_on`, so they cannot be claimed. Unmarked slices release their dependents at merge as before. While
+any slice of an item is release pending the item does not finish, an item-level release claim is refused
+naming the slice, `release-done ITEM` is refused the same way, and the item's `release_wait` has kind `slice`
+and says `Waiting on the release of slice I1.1`.
+
+Limit accounting: an item counts at most once against `limits.release`. Under the gate it takes its single
+Release slot (`release_slot_held`) before a marked slice merges: approving the marked slice takes it when one
+is free; otherwise that slice's merge readiness reports `no longer ready: waiting for a release slot` until a
+tick or a freed slot gives it one. Pending slice releases keep that one slot, and the item-level Release of
+an item that needs one reuses it (`release_slot_taken`) without taking a second. Withdrawing an approval does
+not free the slot while a slice of the item is release pending, or, for an item that needs Release, once any
+of its slices has merged. A slot nothing needs any more, for example after the approved marked slice is
+dropped, is freed (`release_slot_freed`) and handed on.
+
+`/v1/board` and MCP `list_work` show `waits_for: ["release of I1.1"]` on a dependent whose predecessor merged
+and is release pending, and the board's slice line reads `waits on release of I1.1`.
 
 ### Fixing forward from a failed release
 

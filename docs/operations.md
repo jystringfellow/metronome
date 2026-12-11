@@ -149,6 +149,11 @@ fails replay with an "invalid owned setting" error once any instance sets that s
 inherits it, or pins it in the instance file. To roll back across that event boundary, stop the upgraded
 service and restore a pre-upgrade backup before starting the older binary.
 
+`slice_release_pending`, `release_slot_held` and `release_slot_freed` are also forward-only: an older
+binary fails replay with an "unknown event type" error once any of them is recorded. They are written only
+while `release.slice_gate` is on. To roll back across that event boundary, stop the upgraded service and
+restore a pre-upgrade backup before starting the older binary.
+
 Dropping a slice records `slice_dropped` and, when no non-dropped slices remain, `item_dropped`.
 An active slice lease is closed first in the same transaction. These events are forward-only: an
 older standby reader that does not recognize either event cannot take over a log containing it.
