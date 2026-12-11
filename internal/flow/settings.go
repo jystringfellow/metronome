@@ -13,7 +13,7 @@ import (
 type WorkstreamDefaults struct {
 	Review   PartialReviewSettings
 	Merge    PartialMergeSettings
-	Release  *ReleaseSettings
+	Release  PartialReleaseSettings
 	PlanGate *PlanGate
 	Limits   PartialLimits
 }
@@ -45,13 +45,8 @@ func (d WorkstreamDefaults) CanonicalWith(issues *validation.Issues) WorkstreamD
 			return WorkstreamDefaults{}
 		}
 	}
-	var release *ReleaseSettings
-	if d.Release != nil {
-		if issues.Add("release.claim_tiers", d.Release.Validate()) {
-			return WorkstreamDefaults{}
-		}
-		copy := *d.Release
-		release = &copy
+	if path, err := d.Release.Check(); issues.Add(path, err) {
+		return WorkstreamDefaults{}
 	}
 	var gate *PlanGate
 	if d.PlanGate != nil {
@@ -68,7 +63,7 @@ func (d WorkstreamDefaults) CanonicalWith(issues *validation.Issues) WorkstreamD
 	return WorkstreamDefaults{
 		Review:   selectSettings(reviewFields, d.Review, review),
 		Merge:    selectSettings(mergeFields, d.Merge, merge),
-		Release:  release,
+		Release:  selectSettings(releaseFields, d.Release, resolveSettings(releaseFields, defaultReleaseSettings, d.Release)),
 		PlanGate: gate,
 		Limits:   selectSettings(limitFields, d.Limits, limits),
 	}
@@ -170,7 +165,9 @@ func reviewTrustField() settingField[PartialReviewSettings, ReviewSettings] {
 
 var reviewFields = []settingField[PartialReviewSettings, ReviewSettings]{
 	scalarSetting("review.ready_requires", func(p *PartialReviewSettings) **string { return &p.ReadyRequires }, func(s *ReviewSettings) *string { return &s.ReadyRequires }),
+	scalarSetting("review.promote_drafts", func(p *PartialReviewSettings) **string { return &p.PromoteDrafts }, func(s *ReviewSettings) *string { return &s.PromoteDrafts }),
 	scalarSetting("review.changes_requested", func(p *PartialReviewSettings) **bool { return &p.ChangesRequested }, func(s *ReviewSettings) *bool { return &s.ChangesRequested }),
+	scalarSetting("review.approval_covers_bot_summaries", func(p *PartialReviewSettings) **bool { return &p.ApprovalCoversBotSummaries }, func(s *ReviewSettings) *bool { return &s.ApprovalCoversBotSummaries }),
 	scalarSetting("review.fix_command", func(p *PartialReviewSettings) **string { return &p.Command }, func(s *ReviewSettings) *string { return &s.Command }),
 	scalarSetting("review.quiet_period", func(p *PartialReviewSettings) **int { return &p.QuietSeconds }, func(s *ReviewSettings) *int { return &s.QuietSeconds }),
 	scalarSetting("review.hold_ask_after", func(p *PartialReviewSettings) **int { return &p.HoldAskAfterSeconds }, func(s *ReviewSettings) *int { return &s.HoldAskAfterSeconds }),
@@ -195,8 +192,9 @@ var mergeFields = []settingField[PartialMergeSettings, MergeSettings]{
 	scalarSetting("merge.land_before_dependents", func(p *PartialMergeSettings) **bool { return &p.LandBeforeDependents }, func(s *MergeSettings) *bool { return &s.LandBeforeDependents }),
 }
 
-var releaseFields = []settingField[*ReleaseSettings, ReleaseSettings]{
-	scalarSetting("release.claim_tiers", func(p **ReleaseSettings) **ReleaseSettings { return p }, func(s *ReleaseSettings) *ReleaseSettings { return s }),
+var releaseFields = []settingField[PartialReleaseSettings, ReleaseSettings]{
+	scalarSetting("release.claim_tiers", func(p *PartialReleaseSettings) **string { return &p.ClaimTiers }, func(s *ReleaseSettings) *string { return &s.ClaimTiers }),
+	scalarSetting("release.slice_gate", func(p *PartialReleaseSettings) **bool { return &p.SliceGate }, func(s *ReleaseSettings) *bool { return &s.SliceGate }),
 }
 
 var planGateFields = []settingField[*PlanGate, PlanGate]{

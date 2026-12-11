@@ -93,6 +93,11 @@ func (cfg Config) SkillSource(repo string) (SkillSource, bool) {
 	}
 	return SkillSource{}, false
 }
+func (cfg Config) SkillSourceAllowed(repo, path string) bool {
+	source, ok := cfg.SkillSource(repo)
+	return ok && source.SkillPathAllowed(path)
+}
+
 func (cfg Config) ResolveSkill(name string, sandboxed bool) (flow.SkillPin, error) {
 	if name == "" {
 		return flow.SkillPin{}, nil

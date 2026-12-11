@@ -25,8 +25,8 @@ combine `--inherit` with other settings flags. Clearing an already inherited fie
 Use `metronome workstream list --json` for the complete CLI settings view. Its `sources` object, also
 returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, or `built_in` for each of:
 
-- `review.changes_requested`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
-  `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`
+- `review.changes_requested`, `review.approval_covers_bot_summaries`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
+  `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`, `review.promote_drafts`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
   `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
   `merge.land_before_dependents`
@@ -801,7 +801,9 @@ Thread state and command IDs decide what counts, not when a comment was posted. 
 - Plain conversation comments and review bodies without the fix command never trigger rework on their own
   (they still count toward the quiet period only when new since the last head or rework). Untrusted authors are
   ignored everywhere. Comments written by the claiming run follow the same self-comment window as the rest of review
-  triage.
+  triage. With `review.approval_covers_bot_summaries` on, an approval at the current head by a required AI reviewer
+  or a recorded approver, with no change request at that head, covers every earlier conversation comment from a
+  trusted bot or required AI reviewer and those approvers' approval bodies; fix commands and threads still count.
 
 "Trusted" is one rule, `review.trust` for people and `review.trusted_bots` for bots, applied identically to
 threads, fix commands and the merge gate below, so they cannot disagree.
@@ -810,6 +812,13 @@ threads, fix commands and the merge gate below, so they cannot disagree.
 only to PR records written before this behaviour existed. Those records do not carry the
 `feedback_any_time` marker, so replay gives exactly the state they had before. Records written since carry
 it and use thread state and command IDs instead.
+
+**Moving open slices onto the rule.** When the server starts on a build with the any-time rule, it moves each
+open slice (submitted, `pr_open`, `in_review`, `approved`) that is still on the time cutoff onto the rule with one
+`feedback_any_time_enabled` event, once. A trusted thread or fix command from before the slice's last submit is
+then triaged or reworked on the next poll exactly as for a newly recorded PR. Merged and dropped slices, and
+slices reworking, are not migrated. `list_work` and the board show each slice's `feedback_rule`: `any_time` or
+`time_floor`.
 
 **Merge gate.** A slice with an unresolved trusted thread or an unhandled trusted fix command is not merged,
 and auto-merge does not start for it, even when approved. It goes to triage: after the quiet period the
@@ -855,6 +864,9 @@ strict merge settlement. Same-head approval recovery queues pending command rewo
 Missing review access, incomplete or wrong-head activity, and failed reads or capture leave the slice in
 `pr_open`; the poll reports
 `ready for review held: <reason>`. The operator `github ready-for-review` and `rework-fixed` still work without this hold.
+A draft PR never enters review while it is a draft. It stays in `pr_open` until a person marks it ready for review on
+GitHub, or until the poller marks it ready under `review.promote_drafts: checks_green` (see
+[Draft promotion](#draft-promotion)). Either way, review entry then goes through this same hold.
 
 The review-entry hold appears on the web and CLI boards and in `/v1/board` as `review_hold`. It keeps the
 slice in `pr_open` with its Execute slot. `threads` lists unanswered trusted threads;
@@ -922,8 +934,9 @@ On the slice's recorded, open PR, Metronome captures trusted commands during the
 rework, including while queued, running, submitted, or waiting for checks on the rework head. The held window
 starts at `ReadySince`, the recorded time checks are green on a non-draft PR; if checks were already green
 without that timestamp, the poller records it when first observing the PR ready. The window does not cover
-commands posted while a green PR was still a draft before it was first marked ready. Approval ends tracking;
-changing back to draft does not pause it. The held pass scans resolved threads too, so commands posted after
+commands posted while a green PR was still a draft before it was first marked ready, whether a person or
+[draft promotion](#draft-promotion) marked it ready. Approval ends tracking;
+changing back to draft does not pause it, and draft promotion never marks that PR ready again. The held pass scans resolved threads too, so commands posted after
 the floor are not lost if the thread is resolved before the poll. Ordinary capture skips resolved threads.
 After writing replies during the hold, the poller reads and captures again before entering review.
 
@@ -1016,6 +1029,38 @@ the number of such carried commands (at most 100). Counts describe the claim-tim
 
 Deploy the server before the poller: older servers reject the new overflow fields. Like page one, overflow
 is in the rework event on `/v1/events`; its text is not in the board or `/v1/runs/{id}/history`.
+
+### Draft promotion
+
+By default Metronome never moves a draft PR into review. With `review.promote_drafts: checks_green`
+(`workstream set NAME --promote-drafts checks_green`, or `promote_drafts` under `review` in instance config), the
+GitHub poller marks a slice's draft PR ready for review with GitHub's `markPullRequestReadyForReview` mutation.
+`off` is the default. The poller makes that call only when all of these hold in the same round:
+
+- the PR is the slice's recorded PR, open, and a draft;
+- the live head is the recorded head;
+- checks are recorded green for that head and the live check rollup is `success`;
+- the slice is not adopted;
+- the slice is `pr_open` with no run in flight;
+- there is no review-entry hold, merge ask, merge hold, auto-merge hold or auto-merge veto, no open triage ask,
+  no amend hold, and no open review ask;
+- the PR's timeline has no convert-to-draft event.
+
+Metronome never converts a PR to draft, so a convert-to-draft event means a person moved the PR back to draft
+after it was ready. That PR is never promoted again, whatever its checks. When the timeline cannot be read,
+promotion is held for that round and the poll reports `draft promotion held: timeline unavailable: <reason>`.
+
+Promotion records nothing by itself. On the next poll the PR is no longer a draft, and the usual
+`ready-for-review` path, with its review-entry hold, records it. Review asks, required AI reviews, merge
+readiness and auto-merge then continue unchanged.
+
+Each attempt is keyed `github:<slice>:<repo>#<n>:promote-draft:<head>:v<slice version>`. The poller makes at
+most one attempt per key per round and never repeats a key that succeeded. A failed mutation, such as a
+missing permission, a rate limit or a GraphQL error, adds the note `<slice>: draft promotion failed: <reason>`,
+not a poll error, and the same key is retried on a later round at the normal poll cadence.
+
+The mutation runs as Metronome's existing GitHub identity and needs pull-request write, which the poller
+already uses to edit PR bodies and to reply to and resolve review threads.
 
 ### How a runner should reply
 
@@ -1430,8 +1475,9 @@ Retries reuse the reply marker without duplicates; an authorised person can reso
 If the branch has only closed or merged PRs, no new one is created, unless every one of them ended before the
 run claimed the slice. Those are stale PRs from earlier work on a reused branch name: `--open-pr` logs that it is
 ignoring them and opens a new PR. A closed or merged PR from after the claim still stops the run. A new PR targets the repository's
-default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. Both
-flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
+default branch (`--pr-base BRANCH` overrides it) and is ready for review unless `--draft` is set. A draft PR
+enters review when a person marks it ready, or when [draft promotion](#draft-promotion) is on and its checks
+are green at the recorded head. Both flags require `--open-pr`. The body identifies the item, slice, criteria, branch and optional summary.
 Source text is length-limited and quoted. The host reads `review.pr_footer` at opening time and appends
 it verbatim, adding no attribution of its own. If the footer cannot be read or the PR cannot be opened,
 the wrapper exits 1 and names the branch and repository for manual recovery. The submit remains recorded.
@@ -2750,6 +2796,13 @@ see [upgrade and rollback precautions](github-app.md#scoped-dispatch-tokens).
 ## Pinned skill runners
 
 A dispatcher can bind a reviewed skill from the instance registry with `skill: NAME`.
+A workstream owner or instance operator can also bind a stored dispatcher by reference in one step,
+`metronome dispatcher set WORKSTREAM NAME --skill OWNER/REPO//PATH@REF`. This registers the pin at
+the ref's full commit if needed, subject to `skill_sources`, and asks before re-pinning a moved ref
+or moving the dispatcher off the commit it holds. An entry registered this way binds other
+dispatchers only by reference, not by `skill: NAME`.
+Run tokens are refused, so a runner cannot rebind its own dispatcher; see
+[configuration](configuration.md#bind-a-stored-dispatcher-to-a-skill-by-reference).
 Claims for Plan, Execute and Release snapshot its immutable `skill_pin` and `bundle_hash` in the
 claim, run and brief. The pin carries the source URL, repository, subtree, full commit and content
 digest; it never carries a credential or credential environment variable name. Plan proposals and

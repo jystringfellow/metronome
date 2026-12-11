@@ -547,7 +547,7 @@ func TestPendingRemoteDirectReleaseDone(t *testing.T) {
 	h := newHarness(t, func(cfg *flow.Config) { cfg.Loops = loopTestPolicy{} })
 	h.ok(h.eng.SeedOwners(ctx(), "pat", map[string][]string{"default": {"pat"}}))
 	h.backlog(1)
-	h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", "default", flow.ReleaseSettings{ClaimTiers: "all"}))
+	h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", "default", flow.PartialReleaseSettings{ClaimTiers: new("all")}))
 	h.approvedItemAt("I1", 1, 1)
 	h.ok(h.eng.PRMerged(ctx(), "github", "", h.claimAndApprove(), ""))
 	spec := flow.DefaultDispatcherSpec()

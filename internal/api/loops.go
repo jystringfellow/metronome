@@ -105,7 +105,7 @@ func managementCommand[T any](fn func(*http.Request, call, T) (flow.Result, erro
 		if err := dec.Decode(req); err != nil {
 			var field *json.UnmarshalTypeError
 			// Older Go releases prefix the field with the embedded struct name.
-			if errors.As(err, &field) && slices.Contains([]string{"command", "SourceSpec.command", "SourcePatch.command"}, field.Field) {
+			if errors.As(err, &field) && slices.Contains([]string{"command", "SourceSpec.command", "SourcePatch.command", "DispatcherPatch.SourcePatch.command"}, field.Field) {
 				return errors.New("raw commands are not accepted; name a command registered by the operator")
 			}
 			return errors.New("invalid or unknown management fields")
@@ -154,8 +154,17 @@ const DefaultDispatcherCancelWait = 10 * time.Second
 
 type DispatcherCanceller func(ctx context.Context, staged flow.DispatcherChange, pendingSeq int64) *flow.DispatcherChange
 
-func (s *server) setDispatcher(ctx context.Context, actor, requestID, ws, name string, patch flow.DispatcherPatch) (flow.Result, error) {
-	result, err := s.eng.SetDispatcher(ctx, actor, requestID, ws, name, patch)
+func (s *server) setDispatcher(ctx context.Context, actor, requestID, ws, name string, req DispatcherSetRequest) (flow.Result, error) {
+	var result flow.Result
+	var err error
+	switch {
+	case req.SkillRef != nil:
+		result, err = s.bindSkillRef(ctx, actor, requestID, ws, name, req)
+	case req.SkillCommit != nil:
+		return flow.Result{}, &flow.Error{Code: flow.CodeInvalid, Message: "skill_commit requires skill_ref"}
+	default:
+		result, err = s.eng.SetDispatcher(ctx, actor, requestID, ws, name, req.DispatcherPatch)
+	}
 	if err != nil || result.Dispatcher == nil {
 		return result, err
 	}
@@ -279,6 +288,7 @@ func (s *server) registerManagement(mux *routeMux) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("loop"))
 		}))
 	}
+	mux.HandleFunc("POST "+dispatcher+"/skill-preview", s.previewDispatcherSkill)
 	mux.HandleFunc("GET "+dispatcher+"/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		status, err := eng.DispatcherStatus(r.PathValue("name"), r.PathValue("loop"))

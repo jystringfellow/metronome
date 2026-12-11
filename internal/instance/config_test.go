@@ -703,7 +703,7 @@ func TestParseWorkstreamDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if *settings.Merge.OnConflict != "ignore" || !*settings.Merge.LandOlderFirst || *settings.Merge.HoldTimeout != "4h0m0s" || settings.Merge.OnBehind != nil || settings.Release.ClaimTiers != "none" ||
+		if *settings.Merge.OnConflict != "ignore" || !*settings.Merge.LandOlderFirst || *settings.Merge.HoldTimeout != "4h0m0s" || settings.Merge.OnBehind != nil || *settings.Release.ClaimTiers != "none" ||
 			*settings.PlanGate != (flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2}) || *settings.Limits.Review != 0 {
 			t.Fatalf("unexpected defaults: %+v", settings)
 		}
@@ -1073,7 +1073,7 @@ func TestNotionConnectorSource(t *testing.T) {
 	for _, tc := range []struct{ key, value string }{
 		{"token_env", "OTHER"}, {"publish", "true"}, {"status_map", "{}"}, {"foo", "bar"}, {"links_property", "Links"},
 		{"database", ""}, {"database", "00000000000000000000000000000002"}, {"ready_statuses", ""},
-		{"ready_statuses", "Ready,,New"}, {"done_statuses", "Done, "}, {"owner", ""},
+		{"ready_statuses", "Ready,,New"}, {"done_statuses", "Done, "}, {"owner", ""}, {"context_properties", "Spec,,Docs"},
 	} {
 		t.Run(tc.key+"/"+tc.value, func(t *testing.T) {
 			policy, err := (Config{Connectors: []Connector{profile}}).LoopPolicy(nil)
@@ -1110,7 +1110,7 @@ func TestNotionConnectorSource(t *testing.T) {
 			}
 			values := params()
 			for key, value := range map[string]string{"done_statuses": "Done", "status_property": "State", "title_property": "Title", "intent_property": "Intent",
-				"criteria_property": "Criteria", "owner_property": "People", "rank_property": "Rank", "labels_property": "Labels", "after_property": "After"} {
+				"criteria_property": "Criteria", "owner_property": "People", "rank_property": "Rank", "labels_property": "Labels", "after_property": "After", "context_properties": "Spec,Docs"} {
 				values[key] = value
 			}
 			var publish []string
@@ -1124,7 +1124,7 @@ func TestNotionConnectorSource(t *testing.T) {
 				Intake: RegisteredCommand{Name: profile.Name, Kind: "intake", Actor: profile.Actor, Command: []string{
 					"notion", "items", "--database=" + database, "--token-env=ACME_NOTION_BEARER", "--ready-statuses=Ready,New", "--done-statuses=Done",
 					"--status-property=State", "--title-property=Title", "--intent-property=Intent", "--criteria-property=Criteria", "--owner-property=People",
-					"--rank-property=Rank", "--labels-property=Labels", "--after-property=After", "--owner=owner",
+					"--rank-property=Rank", "--labels-property=Labels", "--after-property=After", "--context-properties=Spec,Docs", "--owner=owner",
 				}}}
 			if tc.publish {
 				want.StateMap = tc.mapping
@@ -1445,7 +1445,7 @@ func TestConfigCombinesOwnersReleaseAndManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := cfg.Workstreams[0]
-	if !reflect.DeepEqual(ws.Owners, []string{"pat"}) || ws.Release == nil || ws.Release.ClaimTiers != "all" ||
+	if !reflect.DeepEqual(ws.Owners, []string{"pat"}) || ws.Release == nil || *ws.Release.ClaimTiers != "all" ||
 		ws.Manager == nil || ws.Manager.Actor != "operator" || ws.Manager.Interval() != time.Hour {
 		t.Fatalf("unexpected workstream config: %+v", ws)
 	}
@@ -1535,9 +1535,36 @@ func TestReleaseSettingsConfig(t *testing.T) {
 			if err == nil {
 				t.Fatal("accepted unknown claim tier setting")
 			}
-		} else if err != nil || cfg.Workstreams[0].Release.ClaimTiers != value {
+		} else if err != nil || *cfg.Workstreams[0].Release.ClaimTiers != value {
 			t.Fatal(cfg, err)
 		}
+	}
+}
+
+func TestReleaseSliceGateConfigRefusesTrue(t *testing.T) {
+	for _, tc := range []struct{ prefix, path string }{
+		{`"workstream_defaults":{"release":%s}`, "workstream_defaults.release.slice_gate"},
+		{`"workstreams":[{"name":"example","release":%s}]`, "workstreams.0.release.slice_gate"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			body := []byte(`{"version":1,"actor":"example",` + fmt.Sprintf(tc.prefix, `{"slice_gate":true}`) + `}`)
+			cfg, err := Decode(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			issues := &validation.Issues{All: true}
+			cfg.Check(body, issues)
+			if len(issues.List) != 1 || issues.List[0].Path != tc.path || !strings.Contains(issues.List[0].Err.Error(), "not yet implemented") {
+				t.Fatalf("config check accepted slice_gate true: %+v", issues.List)
+			}
+			if _, err := ParseWith(body); err == nil || !strings.Contains(err.Error(), "not yet implemented") {
+				t.Fatal("startup accepted slice_gate true", err)
+			}
+			body = []byte(`{"version":1,"actor":"example",` + fmt.Sprintf(tc.prefix, `{"claim_tiers":"all","slice_gate":false}`) + `}`)
+			if _, err := ParseWith(body); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -1585,6 +1612,17 @@ func TestReviewConfig(t *testing.T) {
 		cfg, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":{"ready_requires":"` + policy + `"}}]}`))
 		if err != nil || cfg.Workstreams[0].Review.ReadyRequires == nil || *cfg.Workstreams[0].Review.ReadyRequires != policy {
 			t.Fatal(policy, cfg, err)
+		}
+	}
+	for _, policy := range []string{flow.PromoteDraftsOff, flow.PromoteDraftsChecksGreen} {
+		cfg, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{"review":{"promote_drafts":"` + policy + `"}},"workstreams":[{"name":"example","review":{"promote_drafts":"` + policy + `"}}]}`))
+		if err != nil || cfg.Workstreams[0].Review.PromoteDrafts == nil || *cfg.Workstreams[0].Review.PromoteDrafts != policy {
+			t.Fatal(policy, cfg, err)
+		}
+	}
+	for _, invalid := range []string{`{"promote_drafts":"bogus"}`, `{"promote_drafts":""}`} {
+		if _, err := Parse(strings.NewReader(`{"version":1,"workstreams":[{"name":"example","review":` + invalid + `}]}`)); err == nil || !strings.Contains(err.Error(), "promote_drafts") {
+			t.Fatalf("accepted %s: %v", invalid, err)
 		}
 	}
 	for _, invalid := range []string{`{"unexpected":true}`, `{"quiet_period":"-1s"}`, `{"trust":[]}`, `{"trusted_bots":["!bad"]}`, `{"required_ai_reviewers":["!bad"]}`, `{"fallback_approvers":[" pat"]}`, `{"fallback_approvers":[""]}`, `{"ready_requires":"invalid"}`, `{"reply_footer":"a\u0000b"}`, `{"reply_footer":"<!-- x"}`, `{"reply_footer":"` + strings.Repeat("x", 1001) + `"}`} {
@@ -2075,4 +2113,43 @@ func TestBoardSignInPolicy(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestReviewApprovalCoversBotSummaries(t *testing.T) {
+	defaults := flow.DefaultReviewSettings()
+	encoded, err := json.Marshal(defaults)
+	if err != nil || defaults.ApprovalCoversBotSummaries || strings.Contains(string(encoded), "approval_covers_bot_summaries") {
+		t.Fatalf("default review settings: %s %v", encoded, err)
+	}
+	enabled := defaults
+	enabled.ApprovalCoversBotSummaries = true
+	encoded, err = json.Marshal(enabled)
+	var decoded flow.ReviewSettings
+	if err != nil || !strings.Contains(string(encoded), `"approval_covers_bot_summaries":true`) || json.Unmarshal(encoded, &decoded) != nil || !decoded.ApprovalCoversBotSummaries {
+		t.Fatalf("enabled review settings: %s %v %+v", encoded, err, decoded)
+	}
+	cfg, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{"review":{"approval_covers_bot_summaries":true}},
+		"workstreams":[{"name":"example","review":{"approval_covers_bot_summaries":false}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own := cfg.Workstreams[0].Review.ApprovalCoversBotSummaries; own == nil || *own {
+		t.Fatalf("workstream value: %v", own)
+	}
+	settings, err := cfg.WorkstreamDefaults.Flow()
+	if err != nil || settings.Review.ApprovalCoversBotSummaries == nil || !*settings.Review.ApprovalCoversBotSummaries {
+		t.Fatalf("defaults value: %+v %v", settings.Review, err)
+	}
+	engineConfig := flow.DefaultConfig()
+	engineConfig.WorkstreamDefaults = settings
+	engine, err := flow.NewEngine(t.Context(), engineConfig, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.View(func(state *flow.State) {
+		ws := state.Workstreams["default"]
+		if !ws.ReviewSettings().ApprovalCoversBotSummaries || ws.SourcesForSettings()["review.approval_covers_bot_summaries"] != flow.SettingSourceDefaults {
+			t.Fatalf("inherited value: %+v %v", ws.ReviewSettings(), ws.SourcesForSettings())
+		}
+	})
 }

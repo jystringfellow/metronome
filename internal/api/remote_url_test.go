@@ -21,7 +21,7 @@ func TestBoardRemoteURL(t *testing.T) {
 			ctx := t.Context()
 			storage := store.NewMemory()
 			cfg := operatedConfig()
-			cfg.WorkstreamDefaults.Release = &flow.ReleaseSettings{ClaimTiers: "all"}
+			cfg.WorkstreamDefaults.Release = flow.PartialReleaseSettings{ClaimTiers: new("all")}
 			cfg.SafeIdentity = func(v string) bool { return !strings.Contains(v, "captured-secret") && !flow.HoldsRunToken(v) }
 			file := instance.DefaultDispatcher()
 			file.Name, file.Runner, file.Command, file.LinkTemplate = "build", "runner", []string{"true"}, "https://example.com/tasks/{task}?fixed=yes"

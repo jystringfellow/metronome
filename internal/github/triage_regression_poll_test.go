@@ -313,7 +313,7 @@ func TestPollStandingTriageRespectsReviewDecision(t *testing.T) {
 	for _, decision := range []string{"", "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED", "unknown", "disagreement"} {
 		t.Run(decision, func(t *testing.T) {
 			test := newCommandPoll(t, true)
-			r, err := test.engine.SetReleaseSettings(t.Context(), "operator", "", "default", flow.ReleaseSettings{ClaimTiers: "all"})
+			r, err := test.engine.SetReleaseSettings(t.Context(), "operator", "", "default", flow.PartialReleaseSettings{ClaimTiers: new("all")})
 			must(t, r, err)
 			test.approveTriage()
 			test.triageComment("conversation")

@@ -26,6 +26,11 @@ const (
 type SliceStatus string
 
 const (
+	FeedbackRuleAnyTime   = "any_time"
+	FeedbackRuleTimeFloor = "time_floor"
+)
+
+const (
 	SliceQueued    SliceStatus = "queued"
 	SliceRunning   SliceStatus = "running"
 	SliceFlagged   SliceStatus = "flagged"
@@ -192,6 +197,7 @@ type SliceSpec struct {
 	After      []int    `json:"after,omitempty"`
 	SourceRef  string   `json:"source_ref,omitempty"`
 	PRs        []string `json:"prs,omitempty"`
+	Release    bool     `json:"release,omitempty"`
 }
 
 type PR struct {
@@ -236,6 +242,7 @@ type RunWindow struct {
 
 type Slice struct {
 	KeptApprovalHead     string                `json:"kept_approval_head,omitempty"`
+	FeedbackRule         string                `json:"feedback_rule,omitempty"`
 	TriageAsk            *TriageAsk            `json:"triage_ask,omitempty"`
 	RunWindows           []RunWindow           `json:"run_windows,omitempty"`
 	RunnerNotes          []ReviewComment       `json:"runner_notes,omitempty"`
@@ -289,6 +296,7 @@ type Slice struct {
 	Approvers           []string         `json:"approvers"`
 	After               []string         `json:"after,omitempty"`
 	WaitsOn             []string         `json:"waits_on,omitempty"`
+	Release             bool             `json:"release,omitempty"`
 	Status              SliceStatus      `json:"status"`
 	HoldsExecute        bool             `json:"holds_execute"`
 	HoldsReview         bool             `json:"holds_review"`
@@ -498,22 +506,23 @@ func (f *Flag) answerTimedOut(now time.Time) bool {
 }
 
 type State struct {
-	SkillFailures  map[string]bool     `json:"-"`
-	Skills         map[string]SkillPin `json:"skills,omitempty"`
-	repoRenames    map[string]string
-	repoTargets    map[string]string
-	defaults       *settingDefaults
-	byRef          map[string]string
-	adoptedFrom    map[sourceProvenance]map[string]int64
-	Publishers     map[string]PublisherCursor `json:"-"`
-	accessRequests map[string]*AccessRequest
-	Workstreams    map[string]*Workstream `json:"workstreams"`
-	Items          map[string]*Item       `json:"items"`
-	Slices         map[string]*Slice      `json:"slices"`
-	Runs           map[string]*Run        `json:"runs"`
-	Flags          map[string]*Flag       `json:"flags"`
-	Handoffs       map[string]*Handoff    `json:"handoffs"`
-	Proposals      map[string]*Proposal   `json:"-"`
+	SkillFailures     map[string]bool     `json:"-"`
+	Skills            map[string]SkillPin `json:"skills,omitempty"`
+	SkillsByReference map[string]bool     `json:"skills_by_reference,omitempty"`
+	repoRenames       map[string]string
+	repoTargets       map[string]string
+	defaults          *settingDefaults
+	byRef             map[string]string
+	adoptedFrom       map[sourceProvenance]map[string]int64
+	Publishers        map[string]PublisherCursor `json:"-"`
+	accessRequests    map[string]*AccessRequest
+	Workstreams       map[string]*Workstream `json:"workstreams"`
+	Items             map[string]*Item       `json:"items"`
+	Slices            map[string]*Slice      `json:"slices"`
+	Runs              map[string]*Run        `json:"runs"`
+	Flags             map[string]*Flag       `json:"flags"`
+	Handoffs          map[string]*Handoff    `json:"handoffs"`
+	Proposals         map[string]*Proposal   `json:"-"`
 
 	personSettings  map[string]PersonSettings
 	slackDigests    map[string]slackDigestBasis
@@ -1140,7 +1149,7 @@ type Workstream struct {
 	defaults            *settingDefaults
 	stored              storedSettings
 	OwnPlanGate         *PlanGate                    `json:"-"`
-	OwnRelease          *ReleaseSettings             `json:"-"`
+	OwnRelease          PartialReleaseSettings       `json:"-"`
 	OwnMerge            PartialMergeSettings         `json:"-"`
 	OwnReview           PartialReviewSettings        `json:"-"`
 	OwnLimits           PartialLimits                `json:"-"`

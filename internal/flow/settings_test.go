@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -18,7 +19,7 @@ func TestCanonicalDefaultsCollectsIndependentErrors(t *testing.T) {
 	settings := flow.WorkstreamDefaults{
 		Review:  flow.PartialReviewSettings{ReadyRequires: &incorrect, Command: &incorrect},
 		Limits:  flow.PartialLimits{Ready: &negative, Release: &negative},
-		Release: &flow.ReleaseSettings{ClaimTiers: incorrect},
+		Release: flow.PartialReleaseSettings{ClaimTiers: new(incorrect)},
 	}
 	issues := &validation.Issues{All: true}
 	if result := settings.CanonicalWith(issues); !reflect.DeepEqual(result, flow.WorkstreamDefaults{}) {
@@ -92,6 +93,58 @@ func TestReadyRequiresOverrideAndInheritance(t *testing.T) {
 	check(flow.ReadyRequiresNoOpenThreads, flow.SettingSourceDefaults)
 }
 
+func TestPromoteDraftsSettingsDefaultOverrideAndInheritance(t *testing.T) {
+	if got := flow.DefaultReviewSettings().PromoteDrafts; got != flow.PromoteDraftsOff {
+		t.Fatalf("default promote_drafts = %q", got)
+	}
+	h := newHarness(t, nil)
+	check := func(want, source string) {
+		t.Helper()
+		view := workstreamView(h.eng, "default")
+		if view.Review.PromoteDrafts != want || view.Sources["review.promote_drafts"] != source {
+			t.Fatal(view)
+		}
+	}
+	check(flow.PromoteDraftsOff, flow.SettingSourceBuiltIn)
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{PromoteDrafts: new(flow.PromoteDraftsChecksGreen)}))
+	h.eng = h.reload()
+	check(flow.PromoteDraftsChecksGreen, flow.SettingSourceWorkstream)
+	for _, invalid := range []string{"bogus", "", "Checks_Green", "on"} {
+		_, err := h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{PromoteDrafts: &invalid})
+		if err == nil || !strings.Contains(err.Error(), "review promote_drafts must be off or checks_green") {
+			t.Fatalf("promote_drafts=%q: %v", invalid, err)
+		}
+	}
+	check(flow.PromoteDraftsChecksGreen, flow.SettingSourceWorkstream)
+	h.ok(h.eng.InheritWorkstreamSettings(ctx(), "operator", "", "default", []string{"review.promote_drafts"}))
+	h.eng = h.reload()
+	check(flow.PromoteDraftsOff, flow.SettingSourceBuiltIn)
+}
+
+func TestPromoteDraftsSettingsFromInstanceDefaults(t *testing.T) {
+	h := newHarness(t, func(cfg *flow.Config) {
+		cfg.WorkstreamDefaults.Review.PromoteDrafts = new(flow.PromoteDraftsChecksGreen)
+	})
+	view := workstreamView(h.eng, "default")
+	if view.Review.PromoteDrafts != flow.PromoteDraftsChecksGreen || view.Sources["review.promote_drafts"] != flow.SettingSourceDefaults {
+		t.Fatal(view)
+	}
+	h.ok(h.eng.SetReviewSettings(ctx(), "operator", "", "default", flow.PartialReviewSettings{PromoteDrafts: new(flow.PromoteDraftsOff)}))
+	view = workstreamView(h.reload(), "default")
+	if view.Review.PromoteDrafts != flow.PromoteDraftsOff || view.Sources["review.promote_drafts"] != flow.SettingSourceWorkstream {
+		t.Fatal(view)
+	}
+}
+
+func TestPromoteDraftsSettingsLegacyEventReplaysOff(t *testing.T) {
+	h := newHarness(t, nil)
+	appendHistoricalSettings(t, h, flow.EvWorkstreamReviewSet, map[string]any{"workstream": "default", "settings": json.RawMessage(`{"changes_requested":true,"command":"/legacy fix","quiet_seconds":600,"trust":"auto"}`)})
+	view := workstreamView(h.reload(), "default")
+	if view.Review.Command != "/legacy fix" || view.Review.PromoteDrafts != flow.PromoteDraftsOff {
+		t.Fatal(view)
+	}
+}
+
 func TestLegacyReviewSettingsDoNotOwnHoldAskAfter(t *testing.T) {
 	for _, own := range []bool{false, true} {
 		h := newHarness(t, nil)
@@ -118,7 +171,7 @@ func TestWorkstreamDefaultsRoundTrip(t *testing.T) {
 	defaults := flow.WorkstreamDefaults{
 		Review:  flow.PartialReviewSettings{TrustedBots: &bots, Command: &command},
 		Merge:   flow.PartialMergeSettings{OnBehind: &behind},
-		Release: &flow.ReleaseSettings{ClaimTiers: "all"}, PlanGate: &flow.PlanGate{Approval: "never"},
+		Release: flow.PartialReleaseSettings{ClaimTiers: new("all")}, PlanGate: &flow.PlanGate{Approval: "never"},
 		Limits: flow.PartialLimits{Release: intp(5), Ready: intp(20)},
 	}
 	h := newHarness(t, func(c *flow.Config) { c.WorkstreamDefaults = defaults })
@@ -157,7 +210,7 @@ func TestWorkstreamDefaultsRoundTrip(t *testing.T) {
 	h.cfg.WorkstreamDefaults = flow.WorkstreamDefaults{
 		Review:  flow.PartialReviewSettings{TrustedBots: &newBots, Command: &newCommand},
 		Merge:   flow.PartialMergeSettings{OnBehind: &newBehind},
-		Release: &flow.ReleaseSettings{ClaimTiers: "none"}, PlanGate: &flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2},
+		Release: flow.PartialReleaseSettings{ClaimTiers: new("none")}, PlanGate: &flow.PlanGate{Approval: "human_from_tier", HumanFromTier: 2},
 		Limits: flow.PartialLimits{Release: intp(9), Ready: intp(30)},
 	}
 	h.eng = h.reload()
@@ -267,7 +320,7 @@ func TestLegacyWorkstreamOwnershipUsesStoredSnapshots(t *testing.T) {
 	h.cfg.WorkstreamDefaults = flow.WorkstreamDefaults{
 		Review:  flow.PartialReviewSettings{TrustedBots: &bots, RequiredAIReviewers: &bots, FallbackApprovers: &bots, Command: &command},
 		Merge:   flow.PartialMergeSettings{OnBehind: &behind, OnConflict: &conflict, LandOlderFirst: new(true), HoldTimeout: new("5h0m0s")},
-		Release: &flow.ReleaseSettings{ClaimTiers: "all"}, PlanGate: &flow.PlanGate{Approval: "never"},
+		Release: flow.PartialReleaseSettings{ClaimTiers: new("all")}, PlanGate: &flow.PlanGate{Approval: "never"},
 		Limits: flow.PartialLimits{Ready: intp(30), Execute: intp(31), Release: intp(32)},
 	}
 	view := workstreamView(h.reload(), name)
@@ -459,7 +512,7 @@ func TestInheritReleaseLimitFillsInSameCommit(t *testing.T) {
 	}
 	wantEventTypes(t, setLimit(0), flow.EvWorkstreamLimitsSet)
 	wantEventTypes(t, h.ok(h.eng.Tick(ctx())))
-	wantEventTypes(t, h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", "default", flow.ReleaseSettings{ClaimTiers: "none"})), flow.EvWorkstreamReleaseSet)
+	wantEventTypes(t, h.ok(h.eng.SetReleaseSettings(ctx(), "operator", "", "default", flow.PartialReleaseSettings{ClaimTiers: new("none")})), flow.EvWorkstreamReleaseSet)
 	if !h.item("I1").HoldsRelease || h.item("I2").Status != flow.ItemAwaitingRelease || h.item("I3").Status != flow.ItemAwaitingRelease {
 		t.Fatal("updating settings changed already approved items")
 	}

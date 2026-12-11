@@ -90,7 +90,7 @@ export type Slice = CriteriaMetadata & {
   item_dependencies?: ItemDependency[]; amend_hold?: boolean;
   dropped_by?: string; dropped_at?: string; dropped_reason?: string;
   dropped_pr_merged?: { slice_id: string; repo: string; number: number };
-  review_hold?: ReviewHold;
+  review_hold?: ReviewHold; feedback_rule?: 'any_time' | 'time_floor';
 };
 export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;
   started_at?: string; last_note?: string; remote_url?: string; skill_pin?: SkillPin };

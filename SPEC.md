@@ -107,6 +107,7 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Purpose: the same AI review passes on every PR.
 - Skills: /review calls the repo's approver through the reviewer contract. /fix runs on changes_needed and repairs CI, conflicts, and review feedback, 3 passes max. /rank sorts findings by severity.
 - Context: diff and approved plan, reviewer contract inputs, team standards and past review patterns.
+- Approving summaries: with the off-by-default workstream switch `review.approval_covers_bot_summaries`, an approval at the current head by a required AI reviewer or a recorded approver, with no change request at that head, keeps earlier trusted bot summaries and approval bodies from starting rework; fix commands, review threads and change requests still do.
 - Exit gate: the verdict is approve, or a human approves per tier, and the PR has merged. An evidence link is attached to the item. Merging is the last step of Review: when every PR of an item is approved, the item takes a Release slot and its PRs merge. If no Release slot is free, the last approved PR keeps its Review slot until one frees, so a full Release stage backs up into Review and the wait is counted.
 
 ### 2.6 Release
@@ -869,6 +870,10 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   after two requests. Intent and details end with an ellipsis when truncated by their cap or the block bound.
   Setting `--intent-property` skips block reads and leaves details empty. `--after-property` reads a paginated
   same-data-source relation, carrying only refs in the query result and noting excluded refs on stderr.
+  Off by default, `--context-properties` (source parameter `context_properties`) follows named relations to
+  any data source and appends each linked page's redacted title and body to details as `[<Property>] <Title>`,
+  capped at 1500 runes per page and 5 pages per item, stopping once details exceed 4000 runes; unreadable
+  (403/404) or trashed linked pages are skipped with a note on stderr, and other failures still fail intake.
   Publishing respects recorded human status edits, persists replay progress and pending writes
   under the named publisher, and halts on inaccessible pages unless explicitly skipped. A mapping for
   `planning` requires a mapping for `ready` so a return to Ready can restore an intake-ready status.
@@ -1019,7 +1024,7 @@ completion events `item_done`/`release_done` with their `dropped_slices` audit l
   `metronome merge-hold release SLICE_ID` or `POST /v1/slices/{id}/merge-hold/release`, not a run token or
   browser board action. Parking or replacement PR identity clears the clock and bypass. An ordinary lift does not reopen
   an ask. The board API, CLI and UI show `waits on #A`; GitHub polling health counts active holds.
-- Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold.
+- Run: one claim attempt on a slice by a runner, with a lease and a bundle hash. The run holds the lease. The slice holds its Execute slot until its PR moves into review, and its Review reservation from claim. A poller-proposed `ready-for-review` waits for green checks and settled review activity on the recorded, non-draft PR and head. Operator `ready-for-review` and `rework-fixed` do not wait on this hold. Metronome does not move a draft PR into review unless the workstream sets `review.promote_drafts: checks_green` (default `off`). Then the poller marks the slice's recorded, open draft PR ready for review on GitHub once checks are recorded green at the recorded head and live checks are green, the slice is `pr_open`, not adopted, with no run in flight and no review-entry hold, merge ask or hold, auto-merge hold or veto, open triage ask, amend hold or open review ask, and the PR's timeline has no convert-to-draft event. A PR moved back to draft is never promoted again. Promotion adds no flow event: the next poll records the now non-draft PR through this same `ready-for-review` path. A failed promotion is a poll note, retried on a later round, never twice in one round.
 - Waiting states (Decided), for items and slices alike:
   - Flagged: waiting on a human ask. Keeps every slot it holds.
   - Stalled: its run's lease expired. Keeps every slot it holds, and another runner can claim it unless it is held. A stall that lasts past the stall timeout (Open) parks it.
@@ -1292,7 +1297,15 @@ The triage and standing-approval rules below extend these conventions to held an
   the single `Counted` trust rule (people per `review.trust`, bots only if in `review.trusted_bots`). The time
   cutoff (`reviewTriggerFloor`: later of submit, head recording and last rework) remains only for PR records
   from logs written before this change, which lack the `feedback_any_time` marker; replay of those logs yields
-  identical state.
+  identical state. When `metronome serve` starts on a build with the rule, it moves every open slice (submitted,
+  `pr_open`, `in_review` or `approved`) whose PR record lacks the marker onto the rule by appending one
+  `feedback_any_time_enabled` event per slice. The request ID is fixed by slice and PR, so a restart, a second
+  start or a replay never adds another; merged, dropped and reworking slices are left alone (a rework resubmit
+  records its PR under the rule). The move is forward-only and only this event, never replay, turns the rule on.
+  Older binaries cannot replay `feedback_any_time_enabled`: back up before upgrading; rollback requires
+  restoring a pre-event backup and loses later writes.
+  Slice views, the board and `list_work` carry `feedback_rule` (`any_time` or `time_floor`) for a slice with a
+  recorded PR.
 - Merge readiness uses the same feedback: an approved slice with an unresolved trusted thread or an unhandled
   trusted fix command is neither merged nor auto-merged. It goes to triage, or to an owner ask when
   `review.quiet_period` is `0`; it is never held without a loop acting on it.
@@ -2934,8 +2947,9 @@ The CLI writes the entry (`kind: skill`, full commit, digest, scripts) into the 
 and replaces the file atomically with its previous mode; `--print` prints the patch instead. Adding
 an existing name or updating a missing one is refused. `skill update NAME [@REF]` (default `HEAD`)
 prints the server's `git diff --stat --patch` of the entry's subtree between the pinned and resolved
-commits, capped at 1 MiB, before pinning the resolved full commit. Registry state changes only when
-the reviewed file is deployed and reconciled (section 9.2).
+commits, capped at 1 MiB, before pinning the resolved full commit. Registry state changes from these
+commands only when the reviewed file is deployed and reconciled (section 9.2); section 9.5 is the one
+runtime path that registers a pin.
 
 `skill verify` reads every stored blob through the verifying store read and computes referenced pins
 with the same rules as retention: active registry entries, every stored dispatcher's active and
@@ -2943,8 +2957,8 @@ pending pin, open runs and runs closed within `skill_retention`. It reports tamp
 (verification or limit failures) and referenced digests with no stored blob, each with its
 references, and the CLI exits 1 when either list is nonempty. Storage errors fail the command.
 
-`skill_resolver: {command: [...]}` is optional. Only `skill add`, given an argument that is not a
-repository reference, runs it: on the CLI host, with `METRONOME_SKILL_QUERY` set to the catalog name,
+`skill_resolver: {command: [...]}` is optional. Only `skill add` and `dispatcher set --skill` (section
+9.5), given an argument that is not a repository reference, run it: on the CLI host, with `METRONOME_SKILL_QUERY` set to the catalog name,
 an environment without Metronome, GitHub or configured source credentials, no stdin, a 30-second
 timeout and 4 KiB of output. Its single output line must be a repository reference whose source and
 path the local file allowlists; the server re-checks its own allowlist. Claims, hydration,
@@ -2954,6 +2968,66 @@ The board renders `repo@<first 12 commit hex>` (with `<host>/` for a non-github.
 views of Plan, Execute and Release runs, on proposed plans (`proposal_skill`) and amends
 (`amend.skill_pin`), adds `skill` and `sandboxed` to dispatcher loop health, and writes sentences for
 `skill_registered`, `skill_updated`, `skill_removed` and `skill_fetch_failed`.
+
+### 9.5 One-step dispatcher skill binding by reference
+
+`metronome dispatcher set WORKSTREAM NAME --skill OWNER/REPO//PATH@REF` binds a stored dispatcher to a
+skill without editing the registry first. Authority is `skill add` plus `dispatcher set`: an owner of
+that workstream or an instance operator, checked before any Git access. Run tokens and board sessions
+are refused. The server checks `skill_sources` and `path_prefix`, then resolves the ref to its full
+commit (section 9.4), and classifies the `(repository, path)` against the active registry:
+
+- not registered: fetch, verify and store the blob and verified tuple as `skill add` does, then commit
+  `workstream_dispatcher_set` and `skill_registered` in one batch. The entry is named after the last path
+  component, and a different skill already holding that name is refused. Script-bearing trees
+  register `scripts: sandboxed`, and the dispatcher's sandbox rule then applies.
+- registered at the resolved commit: bind only. No registry event is written, and an already bound
+  dispatcher writes nothing. If this dispatcher is bound to the same `(repository, path)` at another
+  commit, the bind is a move for it and is treated as a moved ref below, with the dispatcher's own
+  commit as the old commit, but writes only `workstream_dispatcher_set`.
+- registered at another commit (a moved ref): the caller must have reviewed the subtree diff from the
+  dispatcher's own commit (or the registry's, when the dispatcher is not bound to that skill) and
+  confirmed the new commit. The CLI prompts or takes `--yes`. Declining changes nothing. Confirmation
+  commits `workstream_dispatcher_set` and `skill_updated` in one batch. Entries declared in the instance
+  file are refused here and re-pin through `skill update`.
+
+Any refusal (source, path, unresolvable ref, sandbox mismatch, name collision, authority, a registry
+entry that changed since review) writes no event. A blob fetched before a later refusal stays an
+unreferenced cache entry, which collection removes under section 9.2 retention. The HTTP form is
+`skill_ref` plus optional `skill_commit` on `POST /v1/workstreams/{name}/dispatchers/{dispatcher}`.
+`skill_commit` is required for a moved ref and must equal the resolved commit. `skill` cannot be
+combined with `skill_ref`. `POST .../skill-preview` reports `status` (`new`, `registered`, `moved`),
+name, full commit and, for a moved ref, the old commit and the diff, without writing. The MCP
+`set_dispatcher` tool accepts `skill_ref`, previews it into its confirmation and commits with the
+previewed commit; its `Changed` line lists `skill` whenever the preview is not a plain `registered` bind. Catalog names resolve only in the CLI: with `--config FILE`, the CLI runs that file's
+`skill_resolver` and checks the result against the file's `skill_sources` before calling the server.
+
+Registry events written this way carry `by_reference: true`. Startup reconciliation keeps such entries
+when the instance file omits them. A file declaration of the same name takes the entry over
+(`skill_updated` without the flag), after which normal reconciliation applies. A reference-registered
+entry is shared by name across workstreams, so the registry holds the latest pin while each dispatcher
+keeps the pin it was bound to. A stored dispatcher edit that keeps a reference-registered skill name
+(for example `--concurrency`) keeps that dispatcher's own pinned commit, subject to the current
+`skill_sources` and sandbox rule; only a re-bind of that dispatcher by reference, by its own owner or
+an operator, moves it. Naming the skill again in `skill` does not. Another workstream re-pinning the
+shared entry therefore leaves this dispatcher where it was. Re-binding a dispatcher by reference at the commit it
+already holds is a plain `registered` bind and leaves the shared entry where it is. A reference-registered pin was chosen by a
+workstream owner, not an operator, so a dispatcher not already bound to that name cannot bind it by
+name (`skill`, stored or added); that is refused (`conflict`), and the dispatcher binds by reference,
+resolving its own commit under `skill_sources` and the moved-ref confirmation. An operator who wants the
+entry shared by name declares it in the instance file, which takes it over.
+With `--json`, the CLI writes the `skill_resolver` line and a moved ref's diff to stderr so stdout is
+only the JSON result. A repeated request ID returns the recorded outcome (`registered`, `updated` or
+`bound`), rebuilt from the recorded registry events. Older logs lack the field and replay unchanged.
+Dispatcher events a by-reference bind writes carry
+`bound_by_reference: true`; a request ID first used for another dispatcher command, such as a
+`--concurrency` edit, is refused as used for a different command (`conflict`).
+The `by_reference` field is forward-only. Older builds ignore it and replay such entries as
+file-declared, so their startup reconciliation removes every reference-registered skill the instance
+file omits (`skill_removed`), and rolling forward again replays that removal. Rolling back below this
+change therefore requires restoring a pre-upgrade backup, or re-registering those skills afterwards
+(`skill add`, or `dispatcher set --skill OWNER/REPO//PATH@REF` again); dispatcher pins already bound
+survive, but an edit to such a dispatcher is refused as an unknown skill until the name is registered.
 
 ## 10. Local connector and tool adapters
 

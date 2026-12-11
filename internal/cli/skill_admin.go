@@ -39,6 +39,25 @@ func (s *skillAdmin) source(repo, path string) (skill.FetchOptions, error) {
 	return skill.FetchOptions{URL: source.SourceURL(), Path: path, TokenEnv: source.TokenEnv, Getenv: s.getenv, Limits: s.cfg.SkillLimits()}, nil
 }
 
+func (s *skillAdmin) ResolveSkillRef(ctx context.Context, ref string) (api.SkillRefResolution, error) {
+	repo, path, name, ok, err := instance.ParseSkillRef(ref)
+	if err != nil {
+		return api.SkillRefResolution{}, skillInvalid("%v", err)
+	}
+	if !ok {
+		return api.SkillRefResolution{}, skillInvalid("skill reference must be owner/repo//path@ref; the CLI resolves catalog names through skill_resolver")
+	}
+	opts, err := s.source(repo, path)
+	if err != nil {
+		return api.SkillRefResolution{}, err
+	}
+	commit, err := skill.ResolveRef(ctx, opts, name)
+	if err != nil {
+		return api.SkillRefResolution{}, &flow.Error{Code: flow.CodeConflict, Message: "skill ref " + name + " was not found in " + repo + ": " + err.Error()}
+	}
+	return api.SkillRefResolution{Repo: repo, Path: path, Ref: name, SourceURL: opts.URL, Commit: commit}, nil
+}
+
 func (s *skillAdmin) PinSkill(ctx context.Context, req api.SkillPinRequest) (api.SkillPinResponse, error) {
 	opts, err := s.source(req.Repo, req.Path)
 	if err != nil {

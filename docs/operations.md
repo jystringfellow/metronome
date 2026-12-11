@@ -128,11 +128,24 @@ Older binaries ignore the optional `dispatcher` on claims and `note` on run clos
 after either event has been written, restore a pre-upgrade backup before starting the older binary.
 Resuming or removing a dispatcher does not remove its earlier pause events from the log.
 
+Skill registry events written by `dispatcher set --skill OWNER/REPO//PATH@REF` carry
+`by_reference: true`, which is also forward-only. An older binary ignores the field, so its startup
+reconciliation removes every reference-registered skill the instance file does not declare and records
+`skill_removed`; rolling forward again replays that removal. To roll back across this boundary, restore
+a pre-upgrade backup before starting the older binary, or after rolling forward re-register each removed
+skill with `skill add` or by binding it again with `dispatcher set --skill`. Bound dispatchers keep
+their pins, but editing one is refused as an unknown skill until its name is registered again.
+
 `workstream_groups_set` is also forward-only: an older binary fails replay with an "unknown event type"
 error once any workstream has groups set or cleared. To roll back across that event boundary, stop the
 upgraded service and restore a pre-upgrade backup before starting the older binary. Workstream groups are
 returned on `GET /v1/workstreams` and `GET /v1/board`, so when `anonymous_reads` is enabled, group names
 and memberships are visible to unauthenticated readers alongside workstream names.
+
+A `workstream_release_set` event that owns `release.slice_gate` is also forward-only: an older binary
+fails replay with an "invalid owned setting" error once any instance sets that setting to `false`,
+inherits it, or pins it in the instance file. To roll back across that event boundary, stop the upgraded
+service and restore a pre-upgrade backup before starting the older binary.
 
 Dropping a slice records `slice_dropped` and, when no non-dropped slices remain, `item_dropped`.
 An active slice lease is closed first in the same transaction. These events are forward-only: an
@@ -208,6 +221,24 @@ and the event store contain the complete events and should be protected accordin
 
 An older binary cannot replay `action_proposed`, `action_confirmed` or `action_closed`. To roll back after
 recording them, follow the pre-upgrade backup and restore process above.
+
+## Moving open slices onto the any-time feedback rule
+
+On the first start of `metronome serve` after an upgrade that adds the any-time feedback rule, the server
+appends one `feedback_any_time_enabled` event for each open slice (submitted, `pr_open`, `in_review`,
+`approved`) whose PR was recorded before the rule, and prints `metronome moved N open slice(s) onto the any-time
+feedback rule: ...`. Restarts and a second start append nothing more; merged, dropped and reworking slices are
+not touched. No poller change is needed.
+
+`feedback_any_time_enabled` is a forward-only event: an older binary cannot replay it. Because the first
+upgraded start appends it, take and verify a **pre-upgrade backup** before that start if rollback may be
+needed. To roll back, stop the upgraded service and restore a compatible pre-event backup (such as the
+pre-upgrade backup) before starting the older binary, losing subsequent writes.
+
+To see which slices are still on the old time floor, read `feedback_rule` on each slice in `metronome board
+--json` or `GET /v1/board`, in the `list_work` MCP tool, or in the slice detail on the board. `time_floor` on an
+open slice means it has not been moved (for example the server has not been restarted on the new build); on a
+merged or dropped slice it is expected and stays.
 
 ## Upgrading GitHub pollers
 

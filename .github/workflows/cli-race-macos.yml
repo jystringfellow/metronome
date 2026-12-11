@@ -1,13 +1,15 @@
 name: cli-race-macos
 
 on:
-  pull_request:
-    paths:
-      - internal/cli/**
-      - go.mod
-      - go.sum
-      - .github/workflows/cli-race-macos.yml
+  schedule:
+    - cron: "17 6 * * *"
   workflow_dispatch:
+    inputs:
+      runs:
+        description: "Number of consecutive -race runs of internal/cli (positive integer)"
+        required: false
+        type: string
+        default: "30"
 
 permissions:
   contents: read
@@ -35,16 +37,25 @@ jobs:
       # up to twice so one runtime stall does not redden a zero-tolerance
       # stress job. Data races, test failures and anything else are never
       # retried and fail the job.
-      - name: Run the internal/cli suite 30 consecutive times with -race
+      - name: Run the internal/cli suite consecutively with -race
+        env:
+          RUNS_INPUT: ${{ inputs.runs }}
         run: |
+          runs="${RUNS_INPUT:-30}"
+          case "${runs}" in
+            ''|*[!0-9]*|0|0[0-9]*)
+              echo "::error::runs must be a positive integer, got '${runs}'"
+              exit 1
+              ;;
+          esac
           max_retries=2
           failed=0
           stall_retries=0
           log="$(mktemp)"
-          for run in $(seq 1 30); do
+          for run in $(seq 1 "${runs}"); do
             attempt=0
             while true; do
-              echo "::group::internal/cli -race run ${run}/30 (attempt $((attempt + 1)))"
+              echo "::group::internal/cli -race run ${run}/${runs} (attempt $((attempt + 1)))"
               set +e
               go test -race -count=1 ./internal/cli 2>&1 | tee "${log}"
               status=${PIPESTATUS[0]}
@@ -59,17 +70,17 @@ jobs:
                 attempt=$((attempt + 1))
                 if [ "${attempt}" -le "${max_retries}" ]; then
                   stall_retries=$((stall_retries + 1))
-                  echo "::warning::internal/cli -race run ${run}/30 hit the known darwin fork/exec stall; retrying (${attempt}/${max_retries})"
+                  echo "::warning::internal/cli -race run ${run}/${runs} hit the known darwin fork/exec stall; retrying (${attempt}/${max_retries})"
                   continue
                 fi
                 failed=$((failed + 1))
-                echo "::error::internal/cli -race run ${run}/30 still stalled after ${max_retries} retries"
+                echo "::error::internal/cli -race run ${run}/${runs} still stalled after ${max_retries} retries"
                 break
               fi
               failed=$((failed + 1))
-              echo "::error::internal/cli -race run ${run}/30 failed (not the known fork/exec stall)"
+              echo "::error::internal/cli -race run ${run}/${runs} failed (not the known fork/exec stall)"
               break
             done
           done
-          echo "${failed} of 30 internal/cli -race runs failed (${stall_retries} fork/exec-stall retries)"
+          echo "${failed} of ${runs} internal/cli -race runs failed (${stall_retries} fork/exec-stall retries)"
           test "${failed}" -eq 0

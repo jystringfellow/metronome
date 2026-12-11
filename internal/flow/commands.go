@@ -602,7 +602,7 @@ func equalSliceSpec(left, right SliceSpec) bool {
 	return left.Title == right.Title && left.Repo == right.Repo && left.Notes == right.Notes &&
 		slices.Equal(left.Criteria, right.Criteria) && slices.Equal(left.Approvers, right.Approvers) &&
 		slices.Equal(left.After, right.After) && slices.Equal(left.AfterItems, right.AfterItems) &&
-		left.SourceRef == right.SourceRef && slices.Equal(left.PRs, right.PRs)
+		left.SourceRef == right.SourceRef && slices.Equal(left.PRs, right.PRs) && left.Release == right.Release
 }
 
 func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workstream, itemID string, pre PlanPreconditions, expected *PlanStartAuthored) (Result, error) {
@@ -1769,7 +1769,7 @@ func (e *Engine) ReworkFixedWith(ctx context.Context, actor, requestID, sliceID,
 				return fail(CodeConflict, "nothing was pushed to %s; a green rerun on the failed head returns slice %s to review without a pusher, so leave out --by", headSHA, sl.ID)
 			}
 			d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
-			d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA})
+			d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, AnyTime: true})
 			return nil
 		}
 		if sl.keptApproval.Standing {
@@ -1811,7 +1811,7 @@ func (d *decider) restoreApproval(sl *Slice, headSHA, by, reworkEvent string, ke
 	}
 
 	d.emit(EvChecksCompleted, checksCompleted{SliceID: sl.ID, HeadSHA: headSHA, Success: true})
-	d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA})
+	d.emit(EvReworkFixed, reworkFixed{SliceID: sl.ID, HeadSHA: headSHA, AnyTime: true})
 	var latest RecordedCommand
 	hasReplyEntry := false
 	for _, cmd := range sl.ReviewCommands {
