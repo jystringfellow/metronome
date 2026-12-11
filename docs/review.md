@@ -40,7 +40,9 @@ When the poller decides whether the head is green, it leaves listed checks out:
 - A failing check that is not listed still makes the head red, with the usual rerun and rework handling.
   A failing listed check does not make the head red and does not start rework.
 - If the only required checks are listed ones, the poller counts the remaining checks as it would on a
-  repository with no required checks.
+  repository with no required checks. If the head reports no checks other than listed ones, the head is
+  green: Metronome records `checks_completed` as a success and the slice moves to review, rather than waiting
+  with "no checks reported". A head that reports no checks at all still waits as before.
 - If the required-check read is unavailable, the poller falls back to the full rollup for that round, as it
   always does. Listed checks then count, and a pending gate keeps the head pending until a later round reads
   the required checks.

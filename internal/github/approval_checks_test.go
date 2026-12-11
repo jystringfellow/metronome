@@ -52,7 +52,10 @@ func pollApprovalChecks(t *testing.T, configured bool, build string) (flow.Slice
 		approvalChecksSetting(t, eng)
 	}
 	source := &approvalCheckSource{fakeGitHub: fakeGitHub{"acme/app metronome/I1.1": {Repo: "acme/app", Number: 7, HeadSHA: "aaa", State: github.PROpen,
-		HeadChecks: github.ChecksPending, Mergeable: "MERGEABLE", MergeState: "BLOCKED"}}, checks: []string{build, gateApprovalCount, gateRequiredReview}}
+		HeadChecks: github.ChecksPending, Mergeable: "MERGEABLE", MergeState: "BLOCKED"}}, checks: []string{gateApprovalCount, gateRequiredReview}}
+	if build != "" {
+		source.checks = append([]string{build}, source.checks...)
+	}
 	p := github.Poller{
 		Client: &api.Client{BaseURL: "http://metronome.test", Actor: "github", HTTP: &http.Client{Transport: handlerTransport{api.Handler(eng)}}},
 		Source: source, Reviews: settledReviews(&github.Snapshot{HeadSHA: "aaa"}),
@@ -92,6 +95,19 @@ func TestPollApprovalChecksMoveGreenHeadToReview(t *testing.T) {
 	}
 	if !recorded {
 		t.Fatal("no checks_completed event")
+	}
+}
+
+func TestPollApprovalChecksMoveOnlyGatesHeadToReview(t *testing.T) {
+	sl, _ := pollApprovalChecks(t, true, "")
+	if sl.Status != flow.SliceInReview || sl.PR == nil || !sl.PR.ChecksRecorded || !sl.PR.ChecksGreen {
+		t.Fatalf("a head with only approval gates was held: %+v", sl)
+	}
+}
+
+func TestPollWithoutApprovalChecksWaitsOnOnlyGatesHead(t *testing.T) {
+	if sl, _ := pollApprovalChecks(t, false, ""); sl.Status != flow.SlicePROpen || sl.PR == nil || sl.PR.ChecksRecorded {
+		t.Fatalf("pending required statuses recorded green: %+v", sl)
 	}
 }
 

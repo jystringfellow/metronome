@@ -48,6 +48,11 @@ func TestApprovalChecksLeftOutOfGreenChecks(t *testing.T) {
 		{name: "listed gate green", approvalChecks: foundationApprovalChecks, checks: []string{requiredBuildGreen, approvalCountGreen, requiredReviewState}, want: ChecksSuccess, waiting: []string{"Required review"}},
 		{name: "optional listed gate does not wait", approvalChecks: foundationApprovalChecks, checks: []string{requiredBuildGreen, strings.Replace(approvalCountStatus, `"isRequired":true`, `"isRequired":false`, 1)}, want: ChecksSuccess},
 		{name: "only gates required counts the rest", approvalChecks: foundationApprovalChecks, checks: []string{optionalFailure, approvalCountStatus}, want: ChecksFailure, waiting: []string{"Approval count"}},
+		{name: "only listed gates is green", approvalChecks: foundationApprovalChecks, checks: []string{approvalCountStatus, requiredReviewState}, want: ChecksSuccess, waiting: foundationApprovalChecks},
+		{name: "only listed gates failing is green", approvalChecks: foundationApprovalChecks, checks: []string{strings.Replace(approvalCountStatus, `"PENDING"`, `"FAILURE"`, 1)}, want: ChecksSuccess, waiting: []string{"Approval count"}},
+		{name: "unset counts only gates", checks: []string{approvalCountStatus, requiredReviewState}, want: ChecksPending},
+		{name: "no checks stays none", approvalChecks: foundationApprovalChecks, want: ChecksNone},
+		{name: "unset no checks stays none", want: ChecksNone},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			snap := readApprovalSnapshot(t, test.approvalChecks, test.checks...)
@@ -75,8 +80,18 @@ func TestApprovalChecksRecordGreenAndMoveToReview(t *testing.T) {
 			t.Fatal(actions)
 		}
 	}
-	failing := readApprovalSnapshot(t, foundationApprovalChecks, strings.Replace(requiredBuildGreen, `"SUCCESS"`, `"FAILURE"`, 1), approvalCountStatus, requiredReviewState)
+	onlyGates := readApprovalSnapshot(t, foundationApprovalChecks, approvalCountStatus, requiredReviewState)
+	if onlyGates.AnyRequired || onlyGates.RerunScope.Scoped || onlyGates.NonRequiredFailing != nil || onlyGates.NonRequiredPending != nil || !onlyGates.ChecksRead {
+		t.Fatalf("only-gates head is not read as a green head without required checks: %+v", onlyGates)
+	}
 	sl := inReview("aaa")
+	sl.Status = flow.SlicePROpen
+	sl.PR.ChecksRecorded, sl.PR.ChecksGreen = false, false
+	if actions, _ := Reconcile(sl, onlyGates); len(events(actions)) < 2 || events(actions)[0] != "checks" || events(actions)[1] != "ready-for-review" || !actions[0].Request.Success {
+		t.Fatal("only-gates head did not move to review", actions)
+	}
+	failing := readApprovalSnapshot(t, foundationApprovalChecks, strings.Replace(requiredBuildGreen, `"SUCCESS"`, `"FAILURE"`, 1), approvalCountStatus, requiredReviewState)
+	sl = inReview("aaa")
 	sl.Status = flow.SlicePROpen
 	sl.PR.ChecksRecorded, sl.PR.ChecksGreen = false, false
 	if actions, _ := Reconcile(sl, failing); !slices.Equal(events(actions), []string{"checks"}) || actions[0].Request.Success {

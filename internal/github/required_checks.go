@@ -132,32 +132,35 @@ func (g GH) readRequiredChecks(ctx context.Context, host string, snap *Snapshot,
 	return parseRequiredChecks(data, snap.HeadSHA)
 }
 
-func (snap *Snapshot) setAsideApprovalChecks(latest map[[4]string]checkObs) []string {
+func (snap *Snapshot) setAsideApprovalChecks(latest map[[4]string]checkObs) (waiting []string, setAside bool) {
 	if len(snap.ApprovalChecks) == 0 {
-		return nil
+		return nil, false
 	}
 	anyRequired := false
 	for _, check := range latest {
 		anyRequired = anyRequired || check.required
 	}
-	var waiting []string
 	for key, check := range latest {
 		if !slices.Contains(snap.ApprovalChecks, check.label()) {
 			continue
 		}
 		delete(latest, key)
+		setAside = true
 		if (check.required || !anyRequired) && check.result() != ChecksSuccess {
 			waiting = append(waiting, check.label())
 		}
 	}
 	slices.Sort(waiting)
-	return slices.Compact(waiting)
+	return slices.Compact(waiting), setAside
 }
 
 func (snap *Snapshot) applyRequiredChecks(obs []checkObs) {
 	latest := latestChecks(obs)
-	waiting := snap.setAsideApprovalChecks(latest)
+	waiting, setAside := snap.setAsideApprovalChecks(latest)
 	state, failedAt, unrerunnable, _ := foldChecks(latest, nil)
+	if setAside && len(latest) == 0 {
+		state = ChecksSuccess
+	}
 	baseline := snap.rerunBaseline()
 	if failedAt.After(baseline) {
 		baseline = failedAt

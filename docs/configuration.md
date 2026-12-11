@@ -650,7 +650,7 @@ for chart checks and image upgrades.
   which stay pending until a person approves the PR, sets `"approval_checks": ["Approval count", "Required review"]`.
   Names match a status context or check-run name exactly, including case. The poller leaves listed checks out when
   it decides whether the head's checks are green, so the slice records green checks and moves to review once the
-  other checks pass. A failing check that is not listed still makes the head red. Merge decisions still count the
+  other checks pass, or at once when the head reports only listed checks. A failing check that is not listed still makes the head red. Merge decisions still count the
   listed checks: the merge ask, auto-merge and `merge_pr` wait while one is not green, and the merge ask names them
   in its reason. Each name must be non-empty, at most 255 bytes, without surrounding whitespace or control
   characters, and listed once, with at most 20 names. Set it with
