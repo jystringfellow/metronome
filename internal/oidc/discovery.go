@@ -124,7 +124,13 @@ func exchange(ctx context.Context, endpoint string, form url.Values, out any) er
 	defer resp.Body.Close()
 	const max = 1 << 20
 	data, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
-	if err != nil || len(data) > max {
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ErrUnavailable
+	}
+	if len(data) > max {
 		return errors.New("invalid issuer response")
 	}
 	if form != nil {

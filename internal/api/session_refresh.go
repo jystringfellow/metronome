@@ -19,6 +19,7 @@ const (
 	refreshLeadMin     = 10 * time.Second
 	refreshLeadMax     = 2 * time.Minute
 	refreshLeadUnknown = 30 * time.Second
+	refreshRetryAfter  = 5 * time.Second
 )
 
 var (
@@ -41,8 +42,18 @@ type refreshResult struct {
 	session boardSession
 }
 
-// refreshTracker owns the cancellable context that every provider refresh runs under, and counts the
-// refreshes in flight so shutdown can wait for them.
+// refreshMemo is what this process remembers about a session between refreshes: when a failed refresh may
+// next be retried while the stored token still serves, and a rotated refresh token the provider issued in
+// exchange for consumed that could not be saved yet.
+type refreshMemo struct {
+	retryAfter time.Time
+	consumed   string
+	rotated    string
+	expires    time.Time
+}
+
+// refreshTracker owns the cancellable context that every provider refresh runs under, counts the
+// refreshes in flight so shutdown can wait for them, and keeps each session's refreshMemo.
 type refreshTracker struct {
 	group   singleflight.Group
 	mu      sync.Mutex
@@ -51,13 +62,47 @@ type refreshTracker struct {
 	cancel  context.CancelFunc
 	active  int
 	stopped bool
+	memos   map[[sha256.Size]byte]refreshMemo
 }
 
 func (t *refreshTracker) init() {
 	if t.ctx == nil {
 		t.ctx, t.cancel = context.WithCancel(context.Background())
 		t.idle = sync.NewCond(&t.mu)
+		t.memos = map[[sha256.Size]byte]refreshMemo{}
 	}
+}
+
+func (t *refreshTracker) memo(key [sha256.Size]byte) refreshMemo {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.init()
+	return t.memos[key]
+}
+
+func (t *refreshTracker) update(key [sha256.Size]byte, now time.Time, change func(*refreshMemo)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.init()
+	for k, m := range t.memos {
+		if !now.Before(m.expires) || m.rotated == "" && !now.Before(m.retryAfter) {
+			delete(t.memos, k)
+		}
+	}
+	m := t.memos[key]
+	change(&m)
+	if m.rotated == "" && !now.Before(m.retryAfter) {
+		delete(t.memos, key)
+		return
+	}
+	t.memos[key] = m
+}
+
+func (t *refreshTracker) forget(key [sha256.Size]byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.init()
+	delete(t.memos, key)
 }
 
 func (t *refreshTracker) begin() (context.Context, bool) {
@@ -122,8 +167,13 @@ func contextEnded(err error) bool {
 
 // refreshBoardSession refreshes a session whose token is near expiry. The refresh is shared by every request
 // for the session, runs detached from the requests, and never holds a lock. A transient failure serves the
-// stored session until its token expires; after that it reports the session as unavailable.
+// stored session until its token expires; after that it reports the session as unavailable. For a short
+// while after a failed refresh, requests the stored token can still serve skip the retry instead of
+// waiting on a provider that is likely still failing.
 func (s *Service) refreshBoardSession(ctx context.Context, durable *durableBoardSessions, key [sha256.Size]byte, row store.BoardSession, envelope sessionEnvelope) (boardSession, sessionLookup) {
+	if now := s.boardNow(); now.Before(envelope.TokenExpires) && now.Before(s.refreshes.memo(key).retryAfter) {
+		return durableSession(row, envelope), sessionFound
+	}
 	flight := s.refreshes.group.DoChan(hex.EncodeToString(key[:]), func() (any, error) {
 		return s.refreshFlight(durable, key), nil
 	})
@@ -172,41 +222,80 @@ func (s *Service) refreshFlight(durable *durableBoardSessions, key [sha256.Size]
 	if !refreshDue(row, envelope, now) {
 		return refreshResult{state: refreshed, session: durableSession(row, envelope)}
 	}
+	// A rotated token that arrived but could not be saved replaces the one it consumed, which the provider
+	// may no longer accept.
+	stored := envelope.RefreshToken
+	if memo := s.refreshes.memo(key); memo.rotated != "" && memo.consumed == stored {
+		envelope.RefreshToken = memo.rotated
+	}
+	result := s.refreshProvider(refreshCtx, durable, key, row, envelope, stored)
+	switch result.state {
+	case refreshTransient, refreshStoreDown:
+		s.refreshes.update(key, s.boardNow(), func(m *refreshMemo) {
+			m.retryAfter, m.expires = s.boardNow().Add(refreshRetryAfter), row.Expires
+		})
+	default:
+		s.refreshes.forget(key)
+	}
+	return result
+}
+
+// refreshProvider exchanges envelope's refresh token and saves the result over row, whose envelope holds
+// the refresh token stored.
+func (s *Service) refreshProvider(refreshCtx context.Context, durable *durableBoardSessions, key [sha256.Size]byte, row store.BoardSession, envelope sessionEnvelope, stored string) refreshResult {
 	refreshCtx, cancelRefresh := context.WithTimeout(refreshCtx, callbackExchangeTime)
 	defer cancelRefresh()
 	tokens, err := oidc.Refresh(refreshCtx, envelope.TokenEndpoint, envelope.ClientID, envelope.RefreshToken)
 	if err != nil {
 		return s.refreshFailed(durable, key, err)
 	}
+	envelope.RefreshToken = tokens.Refresh
 	tokenExpires, err := s.verifyRefreshed(refreshCtx, row, envelope, tokens)
 	if err != nil {
-		return s.refreshFailed(durable, key, err)
+		if tokens.Refresh == stored || !oidc.Transient(err) && !contextEnded(err) {
+			return s.refreshFailed(durable, key, err)
+		}
+		// The provider may have consumed the stored token, so its replacement is kept with the stored expiry.
+		if result := s.saveRefreshed(durable, key, row, envelope, stored); result.state != refreshed {
+			return result
+		}
+		return refreshResult{state: refreshTransient}
 	}
-	now = s.boardNow()
+	now := s.boardNow()
 	envelope.TokenLifetime = int64(tokenExpires.Sub(now) / time.Second)
 	envelope.TokenExpires = tokenExpires
 	if row.Expires.Before(tokenExpires) {
 		envelope.TokenExpires = row.Expires
 	}
 	envelope.TokenExpires = envelope.TokenExpires.UTC()
-	envelope.RefreshToken = tokens.Refresh
+	return s.saveRefreshed(durable, key, row, envelope, stored)
+}
+
+// saveRefreshed stores envelope over row, whose envelope holds the refresh token stored. When the store
+// cannot take it, a rotated refresh token is kept in memory so the next refresh presents it instead of the
+// consumed one.
+func (s *Service) saveRefreshed(durable *durableBoardSessions, key [sha256.Size]byte, row store.BoardSession, envelope sessionEnvelope, stored string) refreshResult {
 	next := row
 	next.Generation = row.Generation + 1
 	sealed, err := durable.seal(next, envelope)
-	if err != nil {
-		return refreshResult{state: refreshStoreDown}
+	if err == nil {
+		next.Envelope = sealed
+		saveCtx, cancelSave := context.WithTimeout(context.Background(), refreshSaveTimeout)
+		defer cancelSave()
+		var applied bool
+		if applied, err = durable.store.UpdateBoardSession(saveCtx, next, row.Generation); err == nil {
+			if !applied {
+				return refreshResult{state: refreshEnded}
+			}
+			return refreshResult{state: refreshed, session: durableSession(row, envelope)}
+		}
 	}
-	next.Envelope = sealed
-	saveCtx, cancelSave = context.WithTimeout(context.Background(), refreshSaveTimeout)
-	defer cancelSave()
-	applied, err := durable.store.UpdateBoardSession(saveCtx, next, row.Generation)
-	if err != nil {
-		return refreshResult{state: refreshStoreDown}
+	if envelope.RefreshToken != stored {
+		s.refreshes.update(key, s.boardNow(), func(m *refreshMemo) {
+			m.consumed, m.rotated, m.expires = stored, envelope.RefreshToken, row.Expires
+		})
 	}
-	if !applied {
-		return refreshResult{state: refreshEnded}
-	}
-	return refreshResult{state: refreshed, session: durableSession(row, envelope)}
+	return refreshResult{state: refreshStoreDown}
 }
 
 func (s *Service) refreshFailed(durable *durableBoardSessions, key [sha256.Size]byte, err error) refreshResult {

@@ -29,6 +29,7 @@ func TestRefreshErrorClassification(t *testing.T) {
 		{"HTTP 401", 401, ``, false},
 		{"HTTP 403", 403, ``, false},
 		{"HTTP 404", 404, ``, false},
+		{"malformed 200", 200, `not json`, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,6 +54,33 @@ func TestRefreshErrorClassification(t *testing.T) {
 	}
 	if oidc.Transient(context.Canceled) || oidc.Transient(nil) {
 		t.Fatal("unrelated errors are not transient")
+	}
+}
+
+func TestRefreshBodyFailures(t *testing.T) {
+	truncated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"access_token":`))
+	}))
+	defer truncated.Close()
+	if _, err := oidc.Refresh(t.Context(), truncated.URL, "example-client", "example-refresh"); !oidc.Transient(err) || !errors.Is(err, oidc.ErrUnavailable) {
+		t.Fatalf("body cut short: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	held := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"access_token":`))
+		w.(http.Flusher).Flush()
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer held.Close()
+	if _, err := oidc.Refresh(ctx, held.URL, "example-client", "example-refresh"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled while reading the body: %v", err)
 	}
 }
 

@@ -2,6 +2,9 @@ package api_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -13,6 +16,7 @@ import (
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/oidc"
 	"github.com/jystringfellow/metronome/internal/oidc/oidctest"
+	"github.com/jystringfellow/metronome/internal/store"
 )
 
 // holdRefresh makes the token endpoint hold every refresh_token grant it receives until the test calls
@@ -415,5 +419,103 @@ func TestDurableBoardSessionRefreshContract(t *testing.T) {
 				assertSignedOut(t, f, f.storage, cookie)
 			})
 		}
+	}
+}
+
+func TestDurableBoardSessionRefreshBacksOffAfterTransientFailure(t *testing.T) {
+	f := newBoardFixture(t, false)
+	var calls atomic.Int64
+	cookie := f.refreshingSession(t, func(url.Values) map[string]any {
+		calls.Add(1)
+		return map[string]any{"error": "server_error"}
+	})
+	f.offset.Add(int64(59 * time.Minute))
+	f.assertSession(cookie, "operator")
+	f.assertSession(cookie, "operator")
+	if calls.Load() != 1 {
+		t.Fatalf("token endpoint calls right after a transient failure: %d, want 1", calls.Load())
+	}
+	f.offset.Add(int64(6 * time.Second))
+	f.assertSession(cookie, "operator")
+	if calls.Load() != 2 {
+		t.Fatalf("token endpoint calls after the backoff: %d, want 2", calls.Load())
+	}
+}
+
+type failingUpdates struct {
+	*store.Memory
+	down atomic.Bool
+}
+
+func (f *failingUpdates) UpdateBoardSession(ctx context.Context, row store.BoardSession, generation int64) (bool, error) {
+	if f.down.Load() {
+		return false, errors.New("example session store outage")
+	}
+	return f.Memory.UpdateBoardSession(ctx, row, generation)
+}
+
+// rotatingIssuer issues refresh-N+1 for refresh-N and rejects any refresh token it has already consumed.
+func rotatingIssuer(t *testing.T, f *boardFixture, idToken func() string) func(url.Values) map[string]any {
+	var mu sync.Mutex
+	consumed := map[string]bool{}
+	return func(form url.Values) map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		presented := form.Get("refresh_token")
+		if consumed[presented] {
+			return map[string]any{"error": "invalid_grant"}
+		}
+		consumed[presented] = true
+		var n int
+		if _, err := fmt.Sscanf(presented, "refresh-%d", &n); err != nil {
+			t.Errorf("unexpected refresh token %q", presented)
+		}
+		return map[string]any{"id_token": idToken(), "refresh_token": fmt.Sprintf("refresh-%d", n+1)}
+	}
+}
+
+func TestDurableBoardSessionRefreshKeepsRotatedTokenWhenSaveFails(t *testing.T) {
+	f := newBoardFixture(t, false)
+	f.refresh = "refresh-1"
+	sessions := &failingUpdates{Memory: f.storage}
+	f.useDurable(f.options, sessions, durableKey, 24*time.Hour)
+	cookie := f.signIn("operator", "operator-sub", time.Hour)
+	f.issuer.Token = rotatingIssuer(t, f, func() string { return f.token("operator", "operator-sub", time.Hour) })
+	sessions.down.Store(true)
+	f.offset.Add(int64(59 * time.Minute))
+	f.assertSession(cookie, "operator")
+	sessions.down.Store(false)
+	f.offset.Add(int64(6 * time.Second))
+	f.assertSession(cookie, "operator")
+	row, _ := storedSession(t, f.storage, cookie)
+	envelope, ok := api.OpenBoardSessionEnvelope(f.backend.Load(), row)
+	if !ok || envelope["refresh_token"] != "refresh-3" {
+		t.Fatalf("envelope after the store recovered: %v, %t", envelope, ok)
+	}
+}
+
+func TestDurableBoardSessionRefreshKeepsRotatedTokenWhenVerificationIsTransient(t *testing.T) {
+	f := newBoardFixture(t, false)
+	cookie := f.refreshingSession(t, nil)
+	// A refreshed ID token signed with a new key makes the key set reload, and the reload is cut off.
+	f.issuer.Token = rotatingIssuer(t, f, func() string {
+		return oidctest.Sign(f.t, "RS256", "second", map[string]any{"iss": f.issuer.URL, "aud": "metronome", "sub": "operator-sub",
+			"preferred_username": "operator", "exp": f.now().Add(time.Hour).Unix()})
+	})
+	hook := func(r *http.Request) {
+		if r.URL.Path == "/keys" {
+			panic(http.ErrAbortHandler)
+		}
+	}
+	f.issuerHook.Store(&hook)
+	f.offset.Add(int64(59 * time.Minute))
+	f.assertSession(cookie, "operator")
+	row, found := storedSession(t, f.storage, cookie)
+	if !found {
+		t.Fatal("a transient verification failure deleted the session")
+	}
+	envelope, ok := api.OpenBoardSessionEnvelope(f.backend.Load(), row)
+	if !ok || envelope["refresh_token"] != "refresh-2" || envelope["token_expires"] != f.now().Add(time.Minute).UTC().Format(time.RFC3339) {
+		t.Fatalf("envelope after a transient verification failure: %v, %t", envelope, ok)
 	}
 }
