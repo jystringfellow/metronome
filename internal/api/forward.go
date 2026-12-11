@@ -180,21 +180,30 @@ func (s *Service) holdOrForward(w http.ResponseWriter, r *http.Request, hold tim
 							replayable = false
 						} else {
 							defer s.releaseHeldBody()
+							readTimeout := s.bodyTimeout
+							if readTimeout <= 0 {
+								readTimeout = bodyReadTimeout
+							}
 							rc := http.NewResponseController(w)
-							_ = rc.SetReadDeadline(time.Now().Add(bodyReadTimeout))
+							_ = rc.SetReadDeadline(time.Now().Add(readTimeout))
 							body, err = io.ReadAll(r.Body)
-							_ = rc.SetReadDeadline(time.Time{})
 							if err != nil {
+								// The deadline stays expired: net/http drains an unread body before
+								// it writes the response, and without it that drain would wait on
+								// the stalled client forever.
 								switch {
-								case r.Context().Err() != nil:
+								// Checked before the context: net/http cancels the request context on
+								// any connection read error, a timeout included.
 								case errors.Is(err, os.ErrDeadlineExceeded):
 									// A slow client is told to retry, not that its request is malformed.
 									writeStarting(w)
+								case r.Context().Err() != nil:
 								default:
 									w.WriteHeader(http.StatusBadRequest)
 								}
 								return false
 							}
+							_ = rc.SetReadDeadline(time.Time{})
 							// Restore the drained body so a request served locally after takeover keeps it.
 							r.Body = io.NopCloser(bytes.NewReader(body))
 							r.ContentLength = int64(len(body))

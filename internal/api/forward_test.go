@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"net"
@@ -580,5 +581,34 @@ func TestStandbyZeroHoldAnswersRetryable(t *testing.T) {
 	code, _, header := post(t, front.URL+"/v1/workstreams", `{"name":"x"}`)
 	if code != 503 || header.Get("Retry-After") != "1" {
 		t.Fatalf("zero hold: %d retry-after %q", code, header.Get("Retry-After"))
+	}
+}
+
+// A client that stalls mid-body is told to retry, not that its request is malformed.
+func TestStandbySlowBodyAnswersRetryable(t *testing.T) {
+	backend := echoWriter(t)
+	standby := api.NewService()
+	standby.SetBodyReadTimeout(200 * time.Millisecond)
+	standby.StartStandby(5 * time.Second)
+	standby.SetStatus("standby")
+	front := httptest.NewServer(standby)
+	defer front.Close()
+	standby.SetWriterURL(backend.URL)
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(front.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Promise ten bytes and send two, then stall.
+	fmt.Fprint(conn, "POST /v1/workstreams HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"")
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "1" {
+		t.Fatalf("stalled body: %d retry-after %q", resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
 }

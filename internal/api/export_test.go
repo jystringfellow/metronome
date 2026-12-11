@@ -73,3 +73,5 @@ func RoutePatterns(eng *flow.Engine, assets *brand.Assets) []string {
 }
 
 func (s *Service) SetHeldBodyLimit(limit int) { s.heldLimit = limit }
+
+func (s *Service) SetBodyReadTimeout(timeout time.Duration) { s.bodyTimeout = timeout }

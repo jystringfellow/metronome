@@ -47,6 +47,7 @@ type Service struct {
 	forwardRT     *http.Transport
 	heldOnce      sync.Once
 	heldLimit     int
+	bodyTimeout   time.Duration
 	heldBodies    chan struct{}
 }
 
