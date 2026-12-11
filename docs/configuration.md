@@ -41,7 +41,7 @@ signal drain. See [operations](operations.md) for shutdown budgets and rollout p
       "run_as": "svc-example",
       "review": {"changes_requested": true, "fix_command": "/metronome fix", "quiet_period": "10m", "hold_ask_after": "30m", "trust": "auto", "trusted_bots": [], "required_ai_reviewers": [], "fallback_approvers": [], "reply_footer": "Written by an automated agent.", "pr_footer": "Prepared for the example project."},
       "merge": {"on_conflict": "rework", "on_behind": "update", "on_red_after_approval": "rerun_then_rework", "update_behind": "approved",
-        "land_older_first": false, "hold_timeout": "4h", "land_before_dependents": false},
+        "land_older_first": false, "hold_timeout": "4h", "land_before_dependents": false, "classic_protection": "refuse"},
       "intake": {
         "every": "10m",
         "command": ["metronome", "github", "issues", "--repo", "acme/app", "--project", "acme/3", "--instance", "hosted", "--owner", "pat"]
@@ -747,6 +747,25 @@ for chart checks and image upgrades.
   this slice`, and the board names the waiting siblings on the approved slice. It inherits like the other
   keys; clear a pin with `--inherit merge.land_before_dependents`. The key is omitted from settings JSON
   and recorded policy while it is `false`.
+  `classic_protection` is `refuse` (default) or `evaluate`; any other value fails with
+  `invalid classic_protection`. It decides what the manual `merge_pr` tool and automatic merges do when the
+  base branch has classic branch protection (`protection.enabled` on `repos/R/branches/B`). With `refuse`,
+  they refuse with `classic branch protection is enabled; use GitHub` and never read the protection rules.
+  With `evaluate`, they read `repos/R/branches/B/protection` and merge only when Metronome can prove every
+  rule: required approvals (the larger of the rulesets' and the classic count), required status checks and
+  their app sources, stale-review dismissal and conversation resolution (only current-head approvals count
+  and unresolved threads refuse anyway), `strict` (GitHub must report `CLEAN`, so a head behind its base is
+  refused) and linear history (merge commits are skipped; squash, then rebase). Code owner reviews, last
+  push approval, signed commits, a locked branch, push restrictions and any field Metronome does not
+  recognise refuse with a message naming the rule. Ruleset checks are unchanged. Reading the protection
+  needs repository admin access (the Administration read permission for a GitHub App) for each merging
+  identity: the person's cached `gh` login for `merge_pr`, and the poller's integration identity for
+  automatic merges. Without it GitHub answers 403 and the merge is refused as if the setting were `refuse`.
+  It inherits like the other keys; clear a pin with `--inherit merge.classic_protection`. `refuse` is stored
+  as an empty value, so the key is omitted from resolved settings JSON, events and recorded policy while it
+  is `refuse`; a pinned `refuse` appears as `"classic_protection": ""` in a workstream's own settings and in
+  canonical `workstream_defaults`. For example, `"merge": {"classic_protection": "evaluate"}` or
+  `metronome workstream set NAME --classic-protection evaluate`.
   `auto_tiers` is a sorted unique list of integer tiers 0..3, default `[]`; tier 3 requires explicit opt-in too.
   `approvers` is a list of GitHub logins, default `[]`, trimmed, lowercased, stripped of terminal `[bot]`,
   sorted and deduplicated. Validation is offline syntax-only using the same login syntax as review

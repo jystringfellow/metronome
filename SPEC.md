@@ -3262,7 +3262,9 @@ any required GitHub App source. Missing evidence blocks the merge even when GitH
 The confirmed base and allowed method must still match. This is stricter than poller readiness heuristics
 and does not change the tracker merge-ask gate. These merges use the
 person's cached `gh` login on `GH_HOST` or `github.com`, never the host from an ask or exported tokens.
-Merge queues, classic branch protection, and unreadable or unsupported branch rules are refused.
+Merge queues, classic branch protection (unless `merge.classic_protection` is `evaluate`), and unreadable
+or unsupported branch rules are refused. With `evaluate`, classic protection is read with the merging
+identity, which needs repository admin access, and is refused unless every rule can be proven.
 A merge does not update the tracker directly; its usual GitHub observation records the result.
 
 With verified sign-in, `--write` also exposes read-only `list_proposals`, `get_proposal` and `list_rules`, plus
