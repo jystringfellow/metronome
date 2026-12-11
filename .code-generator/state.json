@@ -1,6 +1,6 @@
 {
   "request": "cg-01c283c1",
-  "status": "running",
+  "status": "needs-human",
   "ask": "Build part B1 (gate state, Release slot accounting, waits-for wording) of the opt-in per-slice release gate in playlist-tech/metronome, carved from code-generator/cg-46ee418b-metronome (ef35458+19eb0a1); one draft PR off main >= fc5145a with AB#1604044; setting still refuses true; B2/B3/C out of scope; stay out of internal/notion.",
   "investigation": {
     "playlist-tech/metronome": {
@@ -74,8 +74,29 @@
       "task": "task-4fccf995",
       "branch": "code-generator/cg-01c283c1-metronome",
       "deadline": "2026-12-11T03:24:18Z",
-      "dependsOn": ""
+      "dependsOn": "",
+      "result": "task phase Failed (agent overall_status incomplete)",
+      "action": "draft"
     }
   ],
-  "pull_requests": []
+  "pull_requests": [
+    {
+      "repo": "playlist-tech/metronome",
+      "url": "https://github.com/playlist-tech/metronome/pull/495",
+      "action": "draft",
+      "levels_reached": [
+        1,
+        2,
+        3
+      ],
+      "head": "590465b",
+      "draft": true,
+      "outstanding": [
+        "Unresolved review thread: plan amend (applyAmend, amend.go) rebuilds waits_on and drops a merged release-pending slice, letting a dependent start early \u2014 https://github.com/playlist-tech/metronome/pull/495#discussion_r4882363592",
+        "Unresolved review thread: keepsReleaseSlot ignores an item that took its slot via item-level release_slot_taken before a slice went pending \u2014 https://github.com/playlist-tech/metronome/pull/495#discussion_r4882363601",
+        "Unresolved review thread (builder replied: B2/B3): board next steps treat holds_release as in Release for gated items \u2014 https://github.com/playlist-tech/metronome/pull/495#discussion_r4882363608",
+        "macOS internal/cli -race x30 job still running on 590465b; on the first commit 1/30 runs failed in unrelated TestManageRefusesScheduledManager (likely flaky, unconfirmed on main)"
+      ]
+    }
+  ]
 }
