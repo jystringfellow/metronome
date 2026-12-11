@@ -221,7 +221,8 @@ func boardAction(r *http.Request) bool {
 	}
 	switch group {
 	case "workstreams":
-		return action == "collaborators/add" || action == "collaborators/remove" || action == "access/request" || accessDecisionAction(action)
+		return action == "collaborators/add" || action == "collaborators/remove" || action == "owners/add" || action == "owners/remove" ||
+			action == "access/request" || accessDecisionAction(action)
 	case "criteria":
 		return id == "revise" && action == "" && path == "revise"
 	case "items":
@@ -245,8 +246,12 @@ func boardRead(r *http.Request) bool {
 	case "/v1/whoami", "/v1/board", "/v1/events", "/v1/workstreams", "/v1/team-notify/unroutable":
 		return true
 	}
-	if name, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/workstreams/"), "/access"); ok && strings.HasPrefix(r.URL.Path, "/v1/workstreams/") {
-		return name != "" && name != "." && name != ".." && !strings.Contains(name, "/")
+	if strings.HasPrefix(r.URL.Path, "/v1/workstreams/") {
+		for _, suffix := range []string{"/access", "/people/suggestions"} {
+			if name, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/workstreams/"), suffix); ok {
+				return name != "" && name != "." && name != ".." && !strings.Contains(name, "/")
+			}
+		}
 	}
 	id, ok := strings.CutPrefix(r.URL.Path, "/v1/proposals/")
 	return ok && id != "" && id != "." && id != ".." && !strings.Contains(id, "/")

@@ -6,7 +6,8 @@ import { ClockContext } from './clock';
 import { CapacityChip, Columns, ItemCard, RelativeTime } from './Columns';
 import { active, groupStreams, groupWorkstreams, lookupBoard, mineItems, planGateText, scopedBoard, sessionMine, type Lookup } from './derive';
 import { eventPlacement, eventSentence, type BoardEvent } from './events';
-import { HeaderAccess, NewWorkstream, People } from './WorkstreamControls';
+import { HeaderAccess, NewWorkstream, PeopleSummary } from './WorkstreamControls';
+import { useToast } from './Toast';
 import { ActionScope } from './BoardActions';
 import { WorkstreamHealth } from './Health';
 import { EventRow, ItemDialog } from './ItemDialog';
@@ -359,6 +360,7 @@ export function App() {
   const changes = snapshot?.changes;
 
   const { mode, toggle: toggleTheme } = useContext(ThemeModeContext);
+  const toast = useToast();
   const nextMode = mode === 'dark' ? 'light' : 'dark';
   const attention = board && scoped && lookup ? attentionRows(scoped, lookup, now, actor) : [];
   const totalRuns = overviewStreams.reduce((sum, entry) => sum + entry.runs, 0);
@@ -433,7 +435,7 @@ export function App() {
             auth.reason === 'revoked' ? 'Your board session is no longer authorized.' : 'Sign in to continue.' :
             'This board needs an authenticating proxy that adds a bearer; reload after signing in.'}
         </Alert> : route.proposal === undefined && <>
-          <ActionScope workstream statusAtEnd scope={selected?.name} actions={selected && board ? workstreamActions : undefined}>
+          <ActionScope workstream statusAtEnd scope={selected?.name} actions={selected && board ? workstreamActions : undefined} toast={toast}>
           <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap">
             <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
               <Typography id="view-title" tabIndex={-1} component="h1" variant="h4" fontWeight={700} className={selected || activeGroup ? 'mono' : undefined}>
@@ -450,6 +452,7 @@ export function App() {
                   }}
                   className="mono">{group}</BoardLink>)}
               </Stack>}
+              {selected && <PeopleSummary key={`people:${selected.name}`} workstream={selected} actions={selected && board ? workstreamActions : undefined} revision={revision} />}
               {selected && board && <HeaderAccess key={selected.name} workstream={selected} actions={workstreamActions} revision={revision} />}
               {!selected && activeGroup !== undefined && <>
                 <Chip size="small" data-tone="info" label="Group" />
@@ -464,7 +467,6 @@ export function App() {
               <LastActivity event={snapshot?.events.activity.get(selected.name)} lookup={lookup!} />
             </Stack>}
           </Stack>
-          {selected && <People key={selected.name} workstream={selected} actions={workstreamActions} revision={revision} />}
           </ActionScope>
           {preferences.failed && <Alert severity="warning">Board preferences are not saved in this browser.</Alert>}
           {!board && !error && <CircularProgress aria-label="Loading board" />}

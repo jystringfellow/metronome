@@ -1195,6 +1195,7 @@ for replanning, not active answers on the board or in MCP; this history retires 
 - Review says changes_needed: goes to the fixer for up to 3 passes, then a human. It keeps its Review slot. Decided by the reviewer verdict.
 - Human rejects the PR: returns to Execute with findings in the handoff notes. It keeps its Review reservation and reclaims an Execute slot ahead of new pulls. Decided by the approver.
 - A trusted reviewer's fix command seen during a review-entry hold, in review or during rework is recorded and carried into a later rework brief (Default).
+- A recorded, uncarried fix command on a `pr_open` slice whose checks are pending, missing, not recorded or failing starts a `command` rework without waiting for green checks; automatic triage of other comments still waits for green checks (Default).
 - UAT fails: returns to Execute for a defect, or to Plan if the intent was wrong. Frees its Release slot. Decided by the UAT owner.
 - Rollout or monitor breach: rolls back through the expedite lane, becomes a backlog item, and holds its Release slot until rolled back. Decided by on-call.
 - Lease expires: the run is closed and the slice becomes stalled, keeping its Execute slot and Review reservation until another runner claims it or the stall timeout parks it. Automatic.
@@ -1849,8 +1850,13 @@ and revokes sessions after loss of those roles. Slice 2's engine permission matr
 unauthorized writes return a role-specific 403 without dropping open-mode sessions.
 
 Sessions expose `operator` and `can_create_workstream` on whoami and device completion. The board offers
-POST `/v1/workstreams` under the instance creation policy, and owner/operator collaborator add/remove
-controls using POST `/v1/workstreams/{name}/collaborators/add|remove`. Active collaborators can answer
+POST `/v1/workstreams` under the instance creation policy, and owner/operator people controls using POST
+`/v1/workstreams/{name}/collaborators/add|remove` and `/owners/add|remove`. A role change is those same
+requests in sequence. A board session may not remove a workstream's last owner (409), and its `/owners/add`
+refuses any identity a collaborator add would refuse, with the same message; other callers keep the
+existing owner rules. Read-only `GET /v1/workstreams/{name}/people/suggestions?q=` suggests known people
+(role holders on any workstream and event actors) for owners and operators of that workstream, excluding
+current role holders and identities a collaborator add would refuse; run tokens are refused. Active collaborators can answer
 ordinary asks on their stream; release sign-off retains the item-owner requirement. Collaborator added,
 removed and seeded events render in activity. Idempotency fingerprints include the workstream name.
 

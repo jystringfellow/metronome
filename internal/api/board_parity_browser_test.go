@@ -94,9 +94,10 @@ func (requests *boardRequests) apiPosts() []browserPost {
 }
 
 var (
-	boardActionPath   = regexp.MustCompile(`^/v1/(workstreams(/[^/]+/(collaborators/(add|remove)|access/(request|A[1-9][0-9]*/(approve|decline|withdraw))))?|items/[^/]+/(assign|unassign|plan/(approve|send-back))|slices/[^/]+/auto-merge/veto|flags/[^/]+/resolve|proposals/P[1-9][0-9]*/(confirm|decline))$`)
+	boardActionPath   = regexp.MustCompile(`^/v1/(workstreams(/[^/]+/((collaborators|owners)/(add|remove)|access/(request|A[1-9][0-9]*/(approve|decline|withdraw))))?|items/[^/]+/(assign|unassign|plan/(approve|send-back))|slices/[^/]+/auto-merge/veto|flags/[^/]+/resolve|proposals/P[1-9][0-9]*/(confirm|decline))$`)
 	boardProposalPath = regexp.MustCompile(`^/v1/proposals/P[1-9][0-9]*$`)
 	boardAccessPath   = regexp.MustCompile(`^/v1/workstreams/[^/]+/access$`)
+	boardPeoplePath   = regexp.MustCompile(`^/v1/workstreams/[^/]+/people/suggestions$`)
 )
 
 func TestBoardActionPathAutoMergeVeto(t *testing.T) {
@@ -107,7 +108,10 @@ func TestBoardActionPathAutoMergeVeto(t *testing.T) {
 		{"/v1/workstreams", true},
 		{"/v1/workstreams/team/collaborators/add", true},
 		{"/v1/workstreams/team/collaborators/remove", true},
-		{"/v1/workstreams/team/owners/add", false},
+		{"/v1/workstreams/team/owners/add", true},
+		{"/v1/workstreams/team/owners/remove", true},
+		{"/v1/workstreams/team/owners", false},
+		{"/v1/workstreams/team/people/suggestions", false},
 		{"/v1/workstreams/team/collaborators/add/unknown", false},
 		{"/v1/workstreams/team/access/request", true},
 		{"/v1/workstreams/team/access/A1/approve", true},
@@ -136,6 +140,7 @@ func observeBoardRequests(t *testing.T, handler http.Handler, sessionRequests ..
 			(path == "/v1/board" && r.URL.RawQuery == "archived=true") ||
 			(path == "/v1/whoami" || path == "/v1/board" || path == "/v1/auth/config") && r.URL.RawQuery == "" ||
 			len(sessionRequests) > 0 && sessionRequests[0] && r.URL.RawQuery == "" && (boardProposalPath.MatchString(path) || boardAccessPath.MatchString(path)) ||
+			len(sessionRequests) > 0 && sessionRequests[0] && boardPeoplePath.MatchString(path) && len(query) == 1 && len(query["q"]) == 1 ||
 			path == "/v1/events" && len(query) == 2 && len(query["after"]) == 1 && len(query["limit"]) == 1
 		callback := len(sessionRequests) > 0 && sessionRequests[0] && path == sessionCallback && r.Method == http.MethodGet
 		allowed = allowed || callback

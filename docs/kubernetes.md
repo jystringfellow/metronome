@@ -468,20 +468,55 @@ Without either opt-in, legacy environment delivery is unchanged.
 File mode projects existing Secrets read-only under `/run/metronome/secrets` with mode `0440`, sets
 `NAME_FILE` paths, and enables the serve guard. Names are uppercase identifiers (letters, digits and
 underscores, not starting with a digit); reserved process names and `_FILE` suffixes are refused except
-for the supported GitHub credential base names. `METRONOME_DB` is managed by `asFile`, not `secretFiles`.
+for the supported GitHub credential base names and `METRONOME_BOARD_SESSION_KEY`. `METRONOME_DB` is managed by `asFile`, not `secretFiles`.
 Duplicate names, missing Secret names or keys, and generated paths that overlap a configured connector
 token name are refused.
 
 The chart refuses `secretEnv`, `envFromSecrets`, and `extraEnv` entries with a `secretKeyRef`, known
 credentials, DB names, declared names or their generated `_FILE` names, configured connector tokens, or
 names that look secret (`TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `PRIVATE_KEY`, `API_KEY`, `CREDENTIAL`, or
-`PAT` as a whole name or final `_PAT` suffix). The native GitHub App key path can still be set when it
-doesn't collide with a declared path. The chart does not inspect referenced Secrets or their contents,
+`PAT` as a whole name or final `_PAT` suffix). The native GitHub App key and board session key paths can still be set when they
+don't collide with a declared path. The chart does not inspect referenced Secrets or their contents,
 environment injected outside the chart, or `authProxy` settings. Neither chart nor runtime can detect
 every credential under a neutral, unconfigured name. File delivery keeps values out of the initial
 container environment (including `tini` at PID 1); it does not prevent children from reading files they
 can access or from reading credentials intentionally passed to them.
 File mode cannot be used with `config.slack`, which still requires a direct `METRONOME_SLACK_BOT_TOKEN`.
+
+### Board session key
+
+[Durable board sessions](authentication.md#durable-sessions) (`config.auth.board_durable_sessions`) need a
+32-byte key, encoded as standard base64 (for example the output of `openssl rand -base64 32`), held in an
+existing Secret. Supply it in one of two ways; never put it in `config`, `values.yaml` or `extraEnv`.
+
+- `secretFiles`: add `{name: METRONOME_BOARD_SESSION_KEY, secretName: <Secret>, key: <key>}`. The chart
+  projects the key under `/run/metronome/secrets`, sets `METRONOME_BOARD_SESSION_KEY_FILE` to its path and
+  passes `--secret-file METRONOME_BOARD_SESSION_KEY`. This is file mode, so the rules above apply, and the
+  chart refuses a direct `METRONOME_BOARD_SESSION_KEY` in `extraEnv` there.
+- A native file: mount the Secret yourself (for example with `extraVolumes` and `extraVolumeMounts`) and set
+  `extraEnv: [{name: METRONOME_BOARD_SESSION_KEY_FILE, value: /path/to/key}]`. The chart accepts this
+  whenever `secretFiles` doesn't also declare `METRONOME_BOARD_SESSION_KEY`, which would generate the same
+  path, and the serve process reads the file at startup. The server accepts exactly one of the direct
+  variable, the native file or the `--secret-file` form.
+
+In both cases `serve` captures the key and scrubs `METRONOME_BOARD_SESSION_KEY` and
+`METRONOME_BOARD_SESSION_KEY_FILE` from its environment, so neither reaches a child process.
+
+To rotate the key, update the Secret and restart the pods (for example `kubectl rollout restart`); projected
+Secret files are not re-read by a running process. Rows sealed with the old key stop opening, so every board
+session ends and people sign in again. Rotate in one rollout. A replica that cannot open a row deletes it,
+so while old and new pods overlap, sessions signed in on either side are removed by the other. Expect to
+sign in again once the rollout finishes, then confirm the board loads with the new key and delete the old
+Secret value.
+
+With `standby.replicas: 2` and `database.type: postgres`, a rollout or takeover keeps durable board sessions:
+they live encrypted in the database, and every replica opens them with the same key. Keep the key identical on
+all replicas. Pending sign-in flows (a device code or redirect not yet completed) stay in the memory of the
+replica that started them, so a flow in progress when that pod stops must be restarted. Sessions that finished
+signing in are unaffected.
+
+A durable session still ends when its sign-in token expires. Refresh tokens are not kept yet; sessions that
+last as long as the SSO session, with refresh, arrive in a later part.
 
 ## Authenticating proxy and ingress
 

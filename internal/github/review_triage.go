@@ -173,6 +173,9 @@ func (p Poller) feedback(ctx context.Context, sl flow.Slice, snap *Snapshot, rea
 func (p Poller) triage(ctx context.Context, sl flow.Slice, snap *Snapshot, settings flow.ReviewSettings, read *ActivityRead, res *PollResult) {
 	eligible := sl.Status == flow.SliceApproved || (sl.Status == flow.SlicePROpen && sl.ReviewHold != nil && sl.ReviewHold.Kind == flow.ReviewHoldThreads && sl.ReviewHold.ThreadsCurrent)
 	if sl.PR == nil || !sl.PR.ChecksRecorded || !sl.PR.ChecksGreen || (snap != nil && snap.HeadChecks == ChecksFailure) {
+		if sl.Status == flow.SlicePROpen {
+			p.commandRework(ctx, sl, snap, read, res)
+		}
 		return
 	}
 	if !eligible || snap == nil || snap.State != PROpen || snap.Draft || !matchesMergeHead(sl, snap) {
@@ -226,6 +229,36 @@ func (p Poller) triage(ctx context.Context, sl flow.Slice, snap *Snapshot, setti
 		return
 	}
 	p.recordActions(ctx, []Action{{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:triage:%s:v%d", sl.ID, f.LatestID, sl.Version), Request: req}}, res)
+}
+
+func (p Poller) commandRework(ctx context.Context, sl flow.Slice, snap *Snapshot, read *ActivityRead, res *PollResult) {
+	if sl.PR == nil || snap == nil || snap.State != PROpen || snap.Draft || !matchesMergeHead(sl, snap) || !sl.TracksReviewCommands(snap.Repo, snap.Number) {
+		return
+	}
+	if !slices.ContainsFunc(sl.ReviewCommands, func(cmd flow.RecordedCommand) bool { return pendingRecordedCommand(sl, cmd.CommandID) }) {
+		return
+	}
+	if slices.ContainsFunc(sl.PendingReplies, func(pending flow.PendingReplies) bool {
+		return pending.Repo == snap.Repo && pending.Number == snap.Number
+	}) {
+		return
+	}
+	f := p.feedback(ctx, sl, snap, read, res)
+	if !f.Known || f.Command == nil || (read.capturedStage != readNone && !read.captured) || !pendingRecordedCommand(sl, f.Command.Request.CommandID) {
+		return
+	}
+	gen := sl.ReviewHoldGen
+	f.Command.Request.ReviewHoldGen = &gen
+	p.recordActions(ctx, []Action{*f.Command}, res)
+}
+
+func pendingRecordedCommand(sl flow.Slice, id string) bool {
+	if id == "" || slices.Contains(sl.CarriedCommands, id) || slices.Contains(sl.ReviewHandled, id) || reviewAlreadyActedOn(sl, id) {
+		return false
+	}
+	return slices.ContainsFunc(sl.ReviewCommands, func(cmd flow.RecordedCommand) bool {
+		return cmd.CommandID == id && cmd.CarriedBy == "" && sl.MatchesPR(cmd.Repo, cmd.Number)
+	})
 }
 
 func (p Poller) clearTriageAsk(ctx context.Context, sl flow.Slice, res *PollResult) {
