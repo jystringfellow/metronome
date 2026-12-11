@@ -1,0 +1,14 @@
+{
+  "request": "cg-668ad712",
+  "status": "running",
+  "ask": "Draft PR on playlist-tech/metronome off main: opt-in merge.classic_protection = refuse (default) | evaluate so GH.readMergePolicy evaluates classic branch protection (repos/R/branches/B/protection) instead of always refusing; refuse anything unprovable; tests, docs; AB#1604819. Queue behind B2 (cg-69ea514d) if it blocks a second request.",
+  "investigation": {},
+  "questions": [],
+  "answers": null,
+  "assumptions": [],
+  "spec_rounds": 0,
+  "spec_tests": [],
+  "spec_reopened": false,
+  "builders": [],
+  "pull_requests": []
+}
