@@ -1,0 +1,110 @@
+{
+  "state": {
+    "workstreams": {
+      "default": {
+        "owners": [
+          "owner"
+        ],
+        "sources": {
+          "backlog": {
+            "name": "backlog",
+            "command": "backlog",
+            "params": {
+              "set": "main"
+            },
+            "every": "5m",
+            "revision": 2
+          }
+        },
+        "dispatchers": {
+          "build": {
+            "name": "build",
+            "command": "worker",
+            "params": {},
+            "every": "5m",
+            "sandboxed": false,
+            "runner": "runner",
+            "stage": "execute",
+            "assigned": false,
+            "concurrency": 1,
+            "remote": false,
+            "poll": "",
+            "idle": "30s",
+            "max_idle": "5m",
+            "max_failures": 3,
+            "open_pr": false,
+            "pr_base": "",
+            "draft": false,
+            "revision": 3,
+            "config_revision": 3
+          }
+        },
+        "name": "default"
+      }
+    },
+    "items": {
+      "I1": {
+        "criteria_revision": 0,
+        "plan_confirmed_tier": false,
+        "pr_check": 1,
+        "workstream": "default",
+        "id": "I1",
+        "ref": "ACME-1",
+        "title": "Example",
+        "intent": "",
+        "labels": [],
+        "owner": "owner",
+        "source_owner": "owner",
+        "value": 0,
+        "predicted_tier": 1,
+        "tier_defaulted": true,
+        "confirmed_tier": 0,
+        "rank": 1,
+        "status": "planning",
+        "holds_plan": true,
+        "holds_release": false,
+        "front": false,
+        "slices": [],
+        "added_at": "2026-12-01T09:00:00Z"
+      },
+      "I2": {
+        "criteria_revision": 0,
+        "plan_confirmed_tier": false,
+        "pr_check": 1,
+        "workstream": "default",
+        "id": "I2",
+        "ref": "ACME-2",
+        "title": "Second",
+        "intent": "",
+        "labels": [],
+        "owner": "owner",
+        "source_owner": "owner",
+        "value": 0,
+        "predicted_tier": 1,
+        "tier_defaulted": true,
+        "confirmed_tier": 0,
+        "rank": 2,
+        "status": "ready",
+        "holds_plan": false,
+        "holds_release": false,
+        "front": false,
+        "slices": [],
+        "added_at": "2026-12-01T09:00:00Z"
+      }
+    },
+    "slices": {},
+    "runs": {},
+    "flags": {},
+    "handoffs": {}
+  },
+  "publisher_cursors": {
+    "default/board": {
+      "seq": 7,
+      "state": {
+        "posted": [
+          "ACME-1"
+        ]
+      }
+    }
+  }
+}

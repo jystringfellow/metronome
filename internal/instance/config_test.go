@@ -1750,6 +1750,7 @@ func TestGitHubPermissions(t *testing.T) {
 	}{
 		{"intake", "", true}, {"intake", "read", true}, {"intake", "write", true}, {"intake", "admin", false},
 		{"dispatch", "read", false}, {"dispatch", "write", false},
+		{"publish", "", true}, {"publish", "read", true}, {"publish", "write", true}, {"publish", "admin", false},
 	} {
 		input := fmt.Sprintf(`{"version":1,"commands":[{"name":"example","kind":%q,"command":["cat"],"github_permissions":%q}]}`, tc.kind, tc.setting)
 		if _, err := Parse(strings.NewReader(input)); (err == nil) != tc.valid {

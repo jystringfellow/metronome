@@ -3068,6 +3068,22 @@ pending definition shown in the confirmation. Clients without form elicitation a
 command. Set posts every field of the confirmed result. The re-read and POST are not atomic; the API
 rechecks owner or operator authority and refuses run tokens. See [runners](docs/runners.md#managing-dispatchers-from-mcp).
 
+Stored publishers are the runtime counterpart of file publishers. The instance file registers a `commands`
+entry of kind `publish` (`github_owner` and `github_permissions` allowed, as for intake); a stored
+publisher names only such a command, with declared params, `every` (default 5m), `batch` (1 to 1000,
+default 100) and an optional `github_owner` that must equal the command's when the command sets one.
+The CLI (`metronome publisher add|set|remove|pause|resume|list`), `/v1/workstreams/{name}/publishers`
+routes and MCP `list_publishers`, `add_publisher`, `set_publisher`, `remove_publisher`,
+`pause_publisher` and `resume_publisher` (write tools need `--write` and form confirmation) share one
+engine path: owners and operators only, never run tokens. Names share the workstream's loop namespace:
+a file-declared publisher or dispatcher name, or any stored loop name, is refused; file publishers are
+not managed at runtime. The cursor key is the file publisher's (`workstream/name`). A new stored
+publisher clears any earlier cursor for its name and starts at the beginning of the stream; set, pause
+and resume keep the cursor and state. Paused publishers do not run, and an in-process advance is fenced to
+the current unpaused revision. Events `workstream_publisher_set`, `workstream_publisher_removed`,
+`workstream_publisher_paused` and `workstream_publisher_resumed` are forward-only; logs without them
+replay unchanged. See [stored publishers](docs/intake.md#stored-publishers).
+
 Connector operations: next_work (maps to claim), get_bundle (get_context), report (heartbeat, sent automatically on an interval), ask_human (flag), submit_work (submit), drop_work (release), my_inbox (items flagged for this engineer).
 
 Behavior:
@@ -3378,7 +3394,7 @@ An instance operator may archive a named workstream with `POST /v1/workstreams/{
 and unarchive it with `POST /v1/workstreams/{name}/unarchive` (empty JSON objects). Owners alone,
 run tokens and board-session writes are refused with 403. The implicit `default` cannot be archived.
 Archive conflicts while there is open work (Plan, Execute including Review, awaiting or active Release),
-an open ask, a pending action proposal, any stored source or dispatcher (including paused ones), or an
+an open ask, a pending action proposal, any stored source, dispatcher or publisher (including paused ones), or an
 instance-file declaration. All blockers are reported together; refusal records nothing.
 
 One atomic `workstream_archived` event drops Ready and shelved items, returning sorted `dropped_items`,

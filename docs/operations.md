@@ -69,7 +69,9 @@ owners. Add, list, set and remove one source and dispatcher using the CLI and AP
 Confirm the imported refs, dispatched runs and board health match each revision, and that unauthorized
 actors and run tokens cannot change definitions. Rehearse on the storage backend used in production.
 
-Logs containing new owner, source or dispatcher events cannot be replayed by an older binary.
+Logs containing new owner, source, dispatcher or publisher events cannot be replayed by an older binary.
+The stored publisher events (`workstream_publisher_set`, `workstream_publisher_removed`,
+`workstream_publisher_paused` and `workstream_publisher_resumed`) are forward-only like the others.
 Rehearse rollback by taking a backup before the upgrade, making management writes after upgrading,
 and confirming the old binary rejects a disposable copy of the newer log. Stop the new service and
 restore the pre-upgrade backup before starting the old binary; this discards writes after that backup.

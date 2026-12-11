@@ -880,6 +880,56 @@ Along with the caller's environment, the command receives:
   Saving state has a separate five-second timeout so an interrupted round can finish recording its progress. The file is removed
   after the round. Never put credentials in it: state is stored in the event log.
 
+### Stored publishers
+
+A publisher declared in the instance file needs a configuration change and a restart. An owner or
+operator can instead run a publisher the operator registered once, without restarting `serve --config`:
+
+```json
+"commands": [{"name": "chat", "kind": "publish", "command": ["./publish-to-chat.sh"],
+  "params": [{"name": "channel", "pattern": "[a-z-]+"}]}]
+```
+
+```sh
+metronome publisher add WORKSTREAM NAME --command REGISTERED [--every DURATION] [--batch N] [--github-owner OWNER] [--param KEY=VALUE ...]
+metronome publisher set WORKSTREAM NAME [--command REGISTERED] [--every DURATION] [--batch N] [--github-owner OWNER] [--param KEY=VALUE ... | --no-params]
+metronome publisher pause|resume|remove WORKSTREAM NAME
+metronome publisher list WORKSTREAM [--json]
+```
+
+The same operations are `GET` and `POST /v1/workstreams/{name}/publishers`,
+`POST /v1/workstreams/{name}/publishers/{publisher}` (set, changing only the fields given),
+`POST .../publishers/{publisher}/remove`, `.../pause` and `.../resume`, and the MCP tools
+`list_publishers`, `add_publisher`, `set_publisher`, `remove_publisher`, `pause_publisher` and
+`resume_publisher` (see [MCP](runners.md#managing-publishers-from-mcp)). Each surface gives the same result.
+
+- **Registered commands only.** `--command` names a `commands` entry of kind `publish`. A raw command line,
+  an unregistered name, or an intake or dispatch command is refused and nothing changes. Parameters must be
+  declared by the command and reach it as `METRONOME_PARAM_<NAME>`, as for stored sources.
+- **Authority.** Workstream owners and instance operators can add, set, remove, pause and resume;
+  collaborators, other people and run tokens are refused, as for `workstream set` and stored dispatchers.
+  Anyone who can read the workstream can list its stored publishers; run tokens cannot.
+- **Names.** A stored publisher shares its workstream's loop namespace: a name used by a file-declared
+  publisher or dispatcher, or by a stored source, dispatcher or publisher, is refused. File-declared
+  publishers are not managed at runtime and run exactly as before. If a later file change declares a
+  publisher with the same name, the file loop runs and the stored one shows as stopped in loop health.
+- **Position in the stream.** A new stored publisher starts at the beginning of the workstream's
+  transition stream, as a new file publisher does, even if a publisher of the same name ran before.
+  Pause stops its loop until resume; resume continues from where it stopped. `set` restarts the loop with
+  the new definition and keeps its cursor and state. A round in flight when the publisher is paused,
+  changed or removed cannot advance its cursor, so those transitions are offered again.
+- **Defaults.** `--every` defaults to `5m` and `--batch` to 100 (1 to 1000).
+- **GitHub credentials.** The registered command's `github_permissions` choose a read-only or full GitHub
+  App token exactly as for a file publisher. A stored publisher's `github_owner` selects the token owner
+  as a file publisher's does; when the registered command sets `github_owner`, the stored publisher can
+  only repeat it, so operators who want to fix the owner set it on the command. Tokens and other
+  credentials are never written to publisher state, events, errors, loop health, logs or the list output.
+
+`workstream_publisher_set`, `workstream_publisher_removed`, `workstream_publisher_paused` and
+`workstream_publisher_resumed` are new, forward-only events: replaying a log written before them gives the
+same state as before, and an older binary cannot replay a log that contains them. Archiving a workstream
+requires removing its stored publishers first.
+
 ## Transition contract
 
 The stream is additive-only: ignore unknown fields and transition names. Names describe state changes, not

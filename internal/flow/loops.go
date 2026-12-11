@@ -290,7 +290,7 @@ func ruleCommandEvent(ev Event) bool {
 func managementWorkstream(ev Event) string {
 	switch ev.Type {
 	case EvWorkstreamArchived, EvWorkstreamUnarchived, EvOwnerAdded, EvOwnerRemoved, EvOwnersSeeded, EvMemberAdded, EvMemberRemoved, EvCollaboratorAdded, EvCollaboratorRemoved, EvCollaboratorsSeeded, EvSourceSet, EvSourceRemoved, EvDispatcherSet, EvDispatcherTuned, EvDispatcherUpdatePending, EvDispatcherCancelRecorded, EvDispatcherRemoved,
-		EvDispatcherPaused, EvDispatcherResumed, EvWorkstreamPlanGateSet,
+		EvDispatcherPaused, EvDispatcherResumed, EvPublisherSet, EvPublisherRemoved, EvPublisherPaused, EvPublisherResumed, EvWorkstreamPlanGateSet,
 		EvWorkstreamLimitsSet, EvWorkstreamAdoptLabelSet, EvWorkstreamRunAsSet, EvWorkstreamOwnerOnClaimSet, EvWorkstreamMergeSet, EvWorkstreamReposSet, EvWorkstreamGroupsSet,
 		EvWorkstreamReleaseSet, EvWorkstreamReviewSet, EvWorkstreamSettingsInherited, EvItemSourceAdopted:
 		var ref loopRef
@@ -438,6 +438,8 @@ func (s *State) applyManagement(ev Event) error {
 		ws.Paused[ref.Name] = true
 	case EvDispatcherResumed:
 		delete(ws.Paused, ref.Name)
+	case EvPublisherSet, EvPublisherRemoved, EvPublisherPaused, EvPublisherResumed:
+		return s.applyPublisher(ev, ws, ref)
 	}
 	return nil
 }
@@ -583,7 +585,7 @@ func (d *decider) validateLoop(ws, kind string, spec *SourceSpec) error {
 
 func (e *Engine) AddSource(ctx context.Context, actor, requestID, ws string, spec SourceSpec) (Result, error) {
 	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
-		if state.Sources[spec.Name] != nil || state.Dispatchers[spec.Name] != nil {
+		if storedLoopExists(state, spec.Name) {
 			return fail(CodeConflict, "a stored loop with this name already exists")
 		}
 		if spec.Every == "" {
@@ -654,7 +656,7 @@ func sameSource(a, b SourceSpec) bool {
 
 func (e *Engine) AddDispatcher(ctx context.Context, actor, requestID, ws string, spec DispatcherSpec) (Result, error) {
 	return e.manage(ctx, actor, requestID, ws, func(d *decider, state *Workstream) error {
-		if state.Sources[spec.Name] != nil || state.Dispatchers[spec.Name] != nil {
+		if storedLoopExists(state, spec.Name) {
 			return fail(CodeConflict, "a stored loop with this name already exists")
 		}
 		return d.saveDispatcher(ws, spec, nil)
