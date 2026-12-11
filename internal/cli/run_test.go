@@ -1237,7 +1237,7 @@ func TestRunCloseNeverRecovers(t *testing.T) {
 	out, code := runWithin(e, runChildBound, "laptop", append([]string{"run", "--runner", "laptop", "--"}, helper(t, "branch", "metronome/I1.1")...)...)
 	bound := flow.DefaultConfig().Lease + time.Minute
 	if code != 1 || clock.Now().Sub(start) != bound || !strings.Contains(out, "lease on run R1 expired") || !strings.Contains(out, "branch metronome/I1.1 was not submitted") {
-		t.Fatalf("exit %d, elapsed %s: %s", code, clock.Now().Sub(start), out)
+		t.Fatalf("%s, elapsed %s (want exit 1 after %s); output:\n%s", cli.DescribeChildExit(code), clock.Now().Sub(start), bound, out)
 	}
 	remaining, delay := bound, time.Second
 	for _, waited := range clock.waits {
