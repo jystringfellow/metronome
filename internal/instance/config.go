@@ -208,6 +208,8 @@ type reviewWire struct {
 	FallbackApprovers   *[]string         `json:"fallback_approvers"`
 	ReplyFooter         *flow.ReplyFooter `json:"reply_footer"`
 	PRFooter            *flow.ReplyFooter `json:"pr_footer"`
+
+	AIReviewerAliases *map[string][]string `json:"ai_reviewer_aliases"`
 }
 
 func (config *ReviewConfig) UnmarshalJSON(data []byte) error {
@@ -222,7 +224,7 @@ func (config *ReviewConfig) UnmarshalJSON(data []byte) error {
 		ReadyRequires:    wire.ReadyRequires,
 		PromoteDrafts:    wire.PromoteDrafts,
 		ChangesRequested: wire.ChangesRequested, ApprovalCoversBotSummaries: wire.ApprovalCovers, Command: wire.Command, TrustedBots: wire.TrustedBots,
-		RequiredAIReviewers: wire.RequiredAIReviewers, FallbackApprovers: wire.FallbackApprovers,
+		RequiredAIReviewers: wire.RequiredAIReviewers, AIReviewerAliases: wire.AIReviewerAliases, FallbackApprovers: wire.FallbackApprovers,
 		ReplyFooter: wire.ReplyFooter, PRFooter: wire.PRFooter,
 	}
 	if wire.Quiet != nil {

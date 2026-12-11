@@ -441,7 +441,11 @@ func (e *Engine) mergeReadiness(ctx context.Context, actor, requestID, sliceID, 
 						owner = d.actor
 					}
 					link := mergePRLink(link, d.cfg.GitHubWebURL, repo, number)
-					d.raiseFlag(sub, AskMerge, owner, fmt.Sprintf("%s#%d is ready to merge: approved, checks green and up to date with its base. %s", repo, number, link))
+					text := fmt.Sprintf("%s#%d is ready to merge: approved, checks green and up to date with its base. %s", repo, number, link)
+					if fallback := d.autoMergeFallbackReason(sl, it, verificationErr); fallback != "" {
+						text += fmt.Sprintf(" Not held for auto-merge: %s.", fallback)
+					}
+					d.raiseFlag(sub, AskMerge, owner, text)
 				}
 				return nil
 			}

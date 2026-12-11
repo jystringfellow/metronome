@@ -26,7 +26,7 @@ Use `metronome workstream list --json` for the complete CLI settings view. Its `
 returned on `/v1/workstreams` and `/v1/board`, gives `workstream`, `defaults`, or `built_in` for each of:
 
 - `review.changes_requested`, `review.approval_covers_bot_summaries`, `review.fix_command`, `review.quiet_period`, `review.hold_ask_after`, `review.trust` (including its login list),
-  `review.trusted_bots`, `review.required_ai_reviewers`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`, `review.promote_drafts`
+  `review.trusted_bots`, `review.required_ai_reviewers`, `review.ai_reviewer_aliases`, `review.fallback_approvers`, `review.reply_footer`, `review.pr_footer`, `review.ready_requires`, `review.promote_drafts`
 - `merge.on_conflict`, `merge.on_behind`, `merge.on_red_after_approval`, `merge.update_behind`,
   `merge.land_older_first`, `merge.hold_timeout`, `merge.auto_tiers`, `merge.approvers`, `merge.auto_merge_delay`,
   `merge.land_before_dependents`
@@ -736,6 +736,8 @@ human review only when GitHub reports `MERGEABLE` and the workstream uses `on_be
 `update_behind: approved`. Other readiness checks still apply, and a BEHIND PR is never ready to merge.
 
 Every required AI reviewer must have submitted an approval, request for changes, or comment review on that head.
+With [`ai_reviewer_aliases`](configuration.md#file-contract) configured, a review or thread by an alias login counts
+as its required reviewer's.
 Dismissed reviews do not count. An unresolved thread opened by a required reviewer blocks readiness, including
 outdated threads. The earliest comment by creation time determines the opener; a tie counts if a required
 reviewer is among the earliest commenters. Top-level comments and replies in threads opened by others do not block.
@@ -757,7 +759,7 @@ not in run briefs. Review on GitHub, not with `metronome answer`; the ask never 
 
 The ask closes on PR replacement, a new head, a checks reset or failure, human approval, request for changes,
 rework, merge, parking, or when `workstream set` (including `--inherit`) changes the effective required AI
-reviewer or fallback approver list. Changing only the setting's source leaves the ask open. A successful
+reviewer list, its aliases, or the fallback approver list. Changing only the setting's source leaves the ask open. A successful
 poll also closes the observed asks when the PR is missing, closed or no longer ready. A failed PR snapshot fetch leaves asks
 unchanged. Incomplete activity or snapshot reviews never raise an ask and withdraw only on definite evidence, such as a draft,
 a different activity head or an observed unresolved required-reviewer thread. Fresh evidence can raise a new ask.

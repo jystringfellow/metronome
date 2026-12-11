@@ -110,6 +110,7 @@ Workstreams:
   workstream set NAME --approval-covers-bot-summaries on|off
   workstream set NAME --hold-ask-after 30m|0
   workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
+  workstream set NAME --ai-reviewer-aliases "REVIEWER=LOGIN,...;..."  count extra logins as a required AI reviewer
   workstream set NAME --ready-requires checks|complete_activity|no_open_threads
   workstream set NAME --promote-drafts off|checks_green  mark a slice's draft PR ready for review on green checks
   workstream set NAME --reply-footer TEXT    set or clear the review reply footer
@@ -2473,7 +2474,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var adoptLabel, runAs, repos, groups, ownerOnClaim *string
 	var settings flow.PartialReviewSettings
 	var merge flow.PartialMergeSettings
-	var autoTiers, mergeApprovers *string
+	var autoTiers, mergeApprovers, aiReviewerAliases *string
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay}
 	var landOlderFirst, landBeforeDependents *string
@@ -2509,6 +2510,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		for name := range reviewLists {
 			fs.String(name, "", "")
 		}
+		aiReviewerAliases = fs.String("ai-reviewer-aliases", "", "")
 		footer = fs.String("reply-footer", "", "")
 		prFooter = fs.String("pr-footer", "", "")
 	}
@@ -2652,6 +2654,12 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 				settingErr = usagef("approval-covers-bot-summaries must be on or off")
 			}
 			settings.ApprovalCoversBotSummaries = &value
+		} else if f.Name == "ai-reviewer-aliases" {
+			aliases, err := parseAIReviewerAliases(*aiReviewerAliases)
+			if err != nil {
+				settingErr = err
+			}
+			settings.AIReviewerAliases = &aliases
 		} else if f.Name == "fix-command" {
 			settings.Command = command
 		} else if f.Name == "quiet-period" {
@@ -2833,4 +2841,19 @@ func (a *app) slice(ctx context.Context, args []string) error {
 		return err
 	}
 	return a.post(ctx, "/v1/slices/"+url.PathEscape(fs.Arg(0))+"/drop", api.SliceDropRequest{Reason: *reason})
+}
+
+func parseAIReviewerAliases(value string) (map[string][]string, error) {
+	aliases := map[string][]string{}
+	if strings.TrimSpace(value) == "" {
+		return aliases, nil
+	}
+	for _, entry := range strings.Split(value, ";") {
+		reviewer, logins, ok := strings.Cut(entry, "=")
+		if _, seen := aliases[strings.TrimSpace(reviewer)]; !ok || seen {
+			return nil, usagef("ai-reviewer-aliases must be REVIEWER=LOGIN,...;... with each reviewer once")
+		}
+		aliases[strings.TrimSpace(reviewer)] = strings.Split(logins, ",")
+	}
+	return aliases, nil
 }

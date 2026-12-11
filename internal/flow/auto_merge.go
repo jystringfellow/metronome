@@ -174,19 +174,50 @@ func (d *decider) autoMergeStructurallyEligible(sl *Slice, it *Item) bool {
 		if sib.Status == SliceMerged || sib.Status == SliceDropped || d.heldBehind(sl, sib, it) {
 			continue
 		}
-		if sib.Status != SliceApproved || sib.keptApproval.Standing || (sib.TriageAsk != nil && !sib.TriageAsk.Closed) || sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != sl.PR.Repo || sib.AutoMergeVeto != nil || sib.PR.HeadSHA == "" || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
-			return false
-		}
-		if !sib.PR.ChecksRecorded || !sib.PR.ChecksGreen {
-			return false
-		}
-		kind := sib.PR.ApprovedKind
-		if kind != "human" && (kind != "delegate" || !settings.ApproverMatches(sib.PR.ApprovedBy)) {
+		if !autoMergeSliceReady(sl, sib, settings) {
 			return false
 		}
 		count++
 	}
 	return count > 0
+}
+func autoMergeSliceReady(sl, sib *Slice, settings MergeSettings) bool {
+	if sib.Status != SliceApproved || sib.keptApproval.Standing || (sib.TriageAsk != nil && !sib.TriageAsk.Closed) || sib.PR == nil || sib.Adopted != nil || sib.PR.Repo != sl.PR.Repo || sib.AutoMergeVeto != nil || sib.PR.HeadSHA == "" || sib.PR.ApprovedSHA != sib.PR.HeadSHA {
+		return false
+	}
+	if !sib.PR.ChecksRecorded || !sib.PR.ChecksGreen {
+		return false
+	}
+	kind := sib.PR.ApprovedKind
+	return kind == "human" || (kind == "delegate" && settings.ApproverMatches(sib.PR.ApprovedBy))
+}
+func (d *decider) autoMergeFallbackReason(sl *Slice, it *Item, verificationErr error) string {
+	ws := d.s.Workstreams[sl.Workstream]
+	settings := ws.MergeSettings()
+	if len(ws.ReviewSettings().AIReviewerAliases) == 0 || !it.PlanConfirmedTier || !settings.AutoTierAllowed(it.ConfirmedTier) {
+		return ""
+	}
+	if verificationErr != nil {
+		return strings.TrimPrefix(verificationErr.Error(), ErrApprovalDenied.Error()+": ")
+	}
+	switch {
+	case sl.AutoMergeVeto != nil:
+		return "auto-merge vetoed"
+	case sl.AutoMergeManualHead == sl.PR.HeadSHA:
+		return "manual merge chosen for this head"
+	case !autoMergeSliceReady(sl, sl, settings):
+		return "this slice's approval is not eligible for auto-merge"
+	}
+	for _, id := range it.Slices {
+		sib := d.s.Slices[id]
+		if sib.ID == sl.ID || sib.Status == SliceMerged || sib.Status == SliceDropped || d.heldBehind(sl, sib, it) {
+			continue
+		}
+		if !autoMergeSliceReady(sl, sib, settings) {
+			return "a sibling slice is not ready"
+		}
+	}
+	return "not eligible for auto-merge"
 }
 func (d *decider) autoMergeEligible(sl *Slice, it *Item, evidence []ApprovalEvidence) bool {
 	if !d.autoMergeStructurallyEligible(sl, it) {
