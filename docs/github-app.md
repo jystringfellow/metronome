@@ -122,7 +122,11 @@ When a repository's owner has no installation, the round still runs for every ot
 repository is reported once per round, for example
 `owner acme: the GitHub App is not installed (install it in the org to publish for acme/app)`, on the loop's
 standard error, in loop health (`notes` and the board's loop summary or last error) and, for a stored
-publisher, in `metronome publisher list`. A publisher stops the batch at the first transition from such a
+publisher, in `metronome publisher list`. Standard error names every such repository; loop health keeps
+the first three notes plus one `the GitHub App is not installed for N more target(s)` note, and the loop
+summary leads with only the first note and a `(+N more in notes)` count, so the round's own summary is not
+truncated away. Notes describe the latest round only: a round with no uncovered repository, or one that
+fails before it resolves owners, clears them. A publisher stops the batch at the first transition from such a
 repository: the child receives only the transitions before it, and the cursor and publisher state advance
 only through those. The withheld transition and every one after it, whatever their owner, stay pending and
 are offered again under the usual retry rules, in order, never dropped and never posted without a token.

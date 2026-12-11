@@ -130,6 +130,8 @@ func (a *app) ownerChildEnv(ctx context.Context, owner string, kind githubapp.Ki
 	return a.extendChildEnv(env, extra...), missing, nil
 }
 
+const maxOwnerNotes = 3
+
 func notInstalledNotes(targets, missing []string) []string {
 	var notes []string
 	seen := map[string]bool{}
@@ -145,6 +147,14 @@ func notInstalledNotes(targets, missing []string) []string {
 	return notes
 }
 
+func boundedOwnerNotes(notes []string) []string {
+	if len(notes) <= maxOwnerNotes {
+		return notes
+	}
+	more := len(notes) - maxOwnerNotes
+	return append(slices.Clone(notes[:maxOwnerNotes]), fmt.Sprintf("the GitHub App is not installed for %d more target(s); the loop's standard error names each", more))
+}
+
 func ownerMissing(target string, missing []string) bool {
 	owner, _, _ := strings.Cut(target, "/")
 	return slices.ContainsFunc(missing, func(m string) bool { return strings.EqualFold(m, owner) })
@@ -157,7 +167,7 @@ func (a *app) reportOwnerNotes(ctx context.Context, owner string, notes []string
 	for _, note := range notes {
 		fmt.Fprintf(a.errOut, "github app: %s\n", note)
 	}
-	supervise.ReporterFrom(ctx).SetNotes(notes)
+	supervise.ReporterFrom(ctx).SetNotes(boundedOwnerNotes(notes))
 }
 
 func loopCommand(ctx context.Context, args []string, kind string) *exec.Cmd {

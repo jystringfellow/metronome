@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/flow"
 )
@@ -355,5 +357,64 @@ func TestReporterNotes(t *testing.T) {
 	reporter.SetNotes(nil)
 	if health.Snapshot().Loops[0].Notes != nil {
 		t.Fatal("notes not cleared")
+	}
+}
+
+func TestReporterNotesSummaryKeepsRoundSummary(t *testing.T) {
+	health := NewHealth(nil, nil)
+	reporter := &Reporter{health: health, name: "publish", generation: health.register(Loop{Name: "publish"})}
+	var notes []string
+	for i := range 8 {
+		notes = append(notes, fmt.Sprintf("owner initech: the GitHub App is not installed (install it in the org to publish for initech/repo-%d)", i))
+	}
+	reporter.SetNotes(notes)
+	summary := strings.Repeat("published 7 transitions ", 6)
+	reporter.Summarize(summary)
+	if !strings.HasSuffix(reporter.summary, strings.TrimSpace(summary)) || !strings.HasPrefix(reporter.summary, notes[0]+" (+7 more in notes); ") {
+		t.Fatalf("summary = %q", reporter.summary)
+	}
+	reporter.SetNotes([]string{strings.Repeat("x", 290)})
+	reporter.Summarize("published 1 transition")
+	if !strings.HasSuffix(reporter.summary, "…; published 1 transition") || utf8.RuneCountInString(reporter.summary) != summaryNoteBudget+len("; published 1 transition") {
+		t.Fatalf("summary = %q", reporter.summary)
+	}
+}
+
+func TestRoundWithoutNotesClearsPreviousNotes(t *testing.T) {
+	health := NewHealth(nil, nil)
+	var round int
+	var statuses []LoopStatus
+	Run(t.Context(), []Loop{{Name: "publish", Every: time.Hour, Round: func(ctx context.Context) error {
+		round++
+		switch round {
+		case 1:
+			ReporterFrom(ctx).SetNotes([]string{"owner initech: not installed"})
+			ReporterFrom(ctx).Summarize("published 1 transition")
+		case 2:
+			ReporterFrom(ctx).Summarize("published 0 transitions")
+		case 3:
+			ReporterFrom(ctx).SetNotes([]string{"owner initech: not installed"})
+		case 4:
+			return errors.New("board unavailable")
+		}
+		return nil
+	}}}, Options{Health: health, Wait: func(context.Context, time.Duration) error {
+		statuses = append(statuses, health.Snapshot().Loops[0])
+		if round == 4 {
+			return errors.New("done")
+		}
+		return nil
+	}})
+	if got := statuses[0]; !reflect.DeepEqual(got.Notes, []string{"owner initech: not installed"}) || got.Summary != "owner initech: not installed; published 1 transition" {
+		t.Fatalf("round 1 = %+v", got)
+	}
+	if got := statuses[1]; got.Notes != nil || got.Summary != "published 0 transitions" {
+		t.Fatalf("round 2 = %+v", got)
+	}
+	if got := statuses[2]; !reflect.DeepEqual(got.Notes, []string{"owner initech: not installed"}) {
+		t.Fatalf("round 3 = %+v", got)
+	}
+	if got := statuses[3]; got.Notes != nil || got.State != "failing" {
+		t.Fatalf("round 4 = %+v", got)
 	}
 }

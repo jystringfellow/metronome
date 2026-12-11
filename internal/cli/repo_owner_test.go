@@ -540,3 +540,72 @@ printf '%s' "$last" > "$METRONOME_PUBLISHER_STATE"
 		t.Fatalf("child handled %q", got)
 	}
 }
+
+func TestRepoOwnerNotesAreBoundedAndReflectEachRound(t *testing.T) {
+	fake := newRepoOwnerApp(t, map[string]string{"acme": "11"})
+	missing := []string{"initech/a", "initech/b", "initech/c", "initech/d", "initech/e"}
+	rounds := []func() (int, api.Board){
+		func() (int, api.Board) {
+			return 200, api.Board{Workstreams: []flow.WorkstreamView{{Name: "default", Repos: append([]string{"acme/app"}, missing...)}}}
+		},
+		func() (int, api.Board) {
+			return 200, api.Board{Workstreams: []flow.WorkstreamView{{Name: "default", Repos: []string{"acme/app"}}}}
+		},
+		func() (int, api.Board) {
+			return 200, api.Board{Workstreams: []flow.WorkstreamView{{Name: "default", Repos: append([]string{"acme/app"}, missing...)}}}
+		},
+		func() (int, api.Board) { return 500, api.Board{} },
+	}
+	var round int
+	transport := publishHealthTransport(func(req *http.Request) (*http.Response, error) {
+		code, board := rounds[round]()
+		data, err := json.Marshal(board)
+		if code != 200 {
+			data = []byte(`{"error":"down"}`)
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(bytes.NewReader(data))}, err
+	})
+	var errOut bytes.Buffer
+	a := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: transport}}, out: io.Discard, errOut: &errOut, auth: &appAuth{getenv: func(name string) string { return fake.settings[name] }}}
+	const childSummary = "managed 2 items and left the rest for the next round"
+	child := `printf '{"summary":"` + childSummary + `","notes":[]}'`
+	health := supervise.NewHealth(nil, nil)
+	var statuses []supervise.LoopStatus
+	supervise.Run(t.Context(), []supervise.Loop{{Name: "manager", Every: time.Hour, Round: func(ctx context.Context) error {
+		return a.managerOnce(ctx, "default", "repo", "", []string{"sh", "-c", child}, nil)
+	}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
+		statuses = append(statuses, health.Snapshot().Loops[0])
+		if round++; round == len(rounds) {
+			return errors.New("done")
+		}
+		return nil
+	}})
+	if len(statuses) != len(rounds) {
+		t.Fatalf("ran %d rounds", len(statuses))
+	}
+	note := func(repo string) string {
+		return "owner initech: the GitHub App is not installed (install it in the org to publish for " + repo + ")"
+	}
+	wantNotes := []string{note("initech/a"), note("initech/b"), note("initech/c"), "the GitHub App is not installed for 2 more target(s); the loop's standard error names each"}
+	for _, index := range []int{0, 2} {
+		status := statuses[index]
+		if !reflect.DeepEqual(status.Notes, wantNotes) {
+			t.Fatalf("round %d notes = %q", index+1, status.Notes)
+		}
+		if !strings.Contains(status.Summary, childSummary) || !strings.HasPrefix(status.Summary, note("initech/a")+" (+3 more in notes); ") {
+			t.Fatalf("round %d summary = %q", index+1, status.Summary)
+		}
+	}
+	for _, repo := range missing {
+		if !strings.Contains(errOut.String(), "github app: "+note(repo)+"\n") {
+			t.Fatalf("stderr does not name %s:\n%s", repo, errOut.String())
+		}
+	}
+	if status := statuses[1]; status.Notes != nil || status.Summary != childSummary {
+		t.Fatalf("round without missing owners kept stale notes: %+v", status)
+	}
+	// A failing round leaves Summary as the last successful round's; only Notes and LastError describe this round.
+	if status := statuses[3]; status.Notes != nil || status.State != "failing" || strings.Contains(status.LastError, "not installed") {
+		t.Fatalf("round that failed before resolving owners kept stale notes: %+v", status)
+	}
+}
