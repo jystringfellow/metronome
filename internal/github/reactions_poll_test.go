@@ -68,6 +68,17 @@ func TestPollReactsToFixCommandInThreadAndAtTopLevel(t *testing.T) {
 	test.wantReactions(map[string]int{"A": 1, "B": 1})
 }
 
+func TestPollReactsToChangesRequestedReviewBody(t *testing.T) {
+	test := newCommandPoll(t, true)
+	verdict := github.Review{ID: "R1", Author: "rev", State: github.ReviewChangesRequested, CommitSHA: test.snap.HeadSHA, SubmittedAt: test.clock}
+	test.snap.Reviews = []github.Review{verdict}
+	test.reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: verdict.ID, Author: github.Author{Login: verdict.Author, Person: true}, Body: "Please rename the helper"}, State: verdict.State, CommitSHA: verdict.CommitSHA}}
+	test.poll("changes-requested")
+	test.wantReactions(map[string]int{"R1": 1})
+	test.poll()
+	test.wantReactions(map[string]int{"R1": 1})
+}
+
 func TestPollNoReactionForIgnoredComments(t *testing.T) {
 	t.Run("untrusted author", func(t *testing.T) {
 		test := newCommandPoll(t, true)

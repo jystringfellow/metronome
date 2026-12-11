@@ -152,7 +152,7 @@ func (p Poller) acknowledgeRecorded(ctx context.Context, snap *Snapshot, read *A
 	for _, action := range res.Recorded[from:] {
 		req := action.Request
 		switch action.Event {
-		case "review-rework":
+		case "review-rework", "changes-requested":
 			var commands []string
 			if req.CommandID != "" {
 				commands = append(commands, req.CommandID)
