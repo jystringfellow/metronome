@@ -559,7 +559,13 @@ envFromSecrets: [example-secrets]
 	t.Run("standby advertises global pod IPs only when allowed", func(t *testing.T) {
 		pair := []string{"-f", postgres, "--set", "standby.enabled=true,standby.replicas=2"}
 		chartOmits(t, mustRender(t, pair...)["Deployment"], "--advertise-allow-global")
-		chartContains(t, mustRender(t, append(slices.Clone(pair), "--set", "standby.advertiseAllowGlobal=true")...)["Deployment"], "--advertise-allow-global")
+		global := append(slices.Clone(pair), "--set", "standby.advertiseAllowGlobal=true")
+		chartContains(t, mustRender(t, global...)["Deployment"], "--advertise-allow-global")
+		chartOmits(t, mustRender(t, global...)["Deployment"], "--advertise-allow-global-cidr")
+		chartOmits(t, mustRender(t, pair...)["Deployment"], "--advertise-allow-global-cidr")
+		scoped := mustRender(t, append(slices.Clone(global), "--set", "standby.advertiseAllowGlobalCIDRs={2001:db8:1::/64,203.0.113.0/24}")...)["Deployment"]
+		chartContains(t, scoped, "- --advertise-allow-global\n", "- --advertise-allow-global-cidr\n", `"2001:db8:1::/64,203.0.113.0/24"`)
+		refuse(t, "standby.advertiseAllowGlobalCIDRs requires standby.advertiseAllowGlobal=true", append(slices.Clone(pair), "--set", "standby.advertiseAllowGlobalCIDRs={2001:db8:1::/64}")...)
 	})
 	t.Run("standby hold", func(t *testing.T) {
 		for _, value := range []string{"25", "0", "true", "null", `""`, `"25"`, `"bogus"`, `"1d"`, `"-25s"`, `"25s garbage"`, `"1e2s"`, `"999999999999999999999h"`, `"9223372036854775808ns"`, `"9223372036854775807ns1ns"`, `"0s"`, `".999999999s"`} {

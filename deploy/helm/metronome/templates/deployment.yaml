@@ -72,6 +72,10 @@ spec:
             - http://$(POD_IP):7340
             {{- if .Values.standby.advertiseAllowGlobal }}
             - --advertise-allow-global
+            {{- with .Values.standby.advertiseAllowGlobalCIDRs }}
+            - --advertise-allow-global-cidr
+            - {{ join "," . | quote }}
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- end }}

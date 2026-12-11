@@ -133,7 +133,12 @@ standby forwards credentials to them. On clusters whose pod IPs are global unica
 network), set `standby.advertiseAllowGlobal=true`: the chart then passes `--advertise-allow-global`, which accepts
 global-unicast IP literals both in the pod's own advertise URL and in the writer address a standby reads. Link-local,
 multicast and unspecified addresses stay refused. Only enable it where the pod network is not reachable by untrusted
-peers, for example behind a NetworkPolicy.
+peers, for example behind a NetworkPolicy. Anyone who can connect to the database and hold the writer lock can
+publish a writer address, so also set `standby.advertiseAllowGlobalCIDRs` to the pod network's CIDRs (for example
+`[2001:db8:1::/64]`): the chart then passes `--advertise-allow-global-cidr`, and a global-unicast address outside
+those CIDRs is refused in both places, so a standby never forwards credentials to an arbitrary public host. Private,
+shared, loopback and in-cluster names are accepted regardless of the list. Without the list any global-unicast
+address is accepted.
 
 With `standby.replicas` above 1 the chart renders a default `topologySpreadConstraints` entry (`maxSkew: 1` on
 `kubernetes.io/hostname`, `whenUnsatisfiable: ScheduleAnyway`, selecting the release's pods), so the two replicas
@@ -141,9 +146,12 @@ land on different nodes when more than one is available and a single node loss c
 preference: on a one-node cluster both pods still schedule. Set the top-level `topologySpreadConstraints` to a list
 to replace it (for example a zone spread), or to `[]` for none; `affinity` is applied independently.
 
-A standby polls PostgreSQL with a 30 second deadline on each connect and poll attempt. A connection that a network
-fault silently black-holes is therefore dropped and reopened within about 30 seconds plus the retry backoff (at
-most 10 seconds), rather than reporting `200 standby` until the kernel gives up. A standby that cannot reach the
+A standby polls PostgreSQL with a 30 second deadline on each connect and on each cheap poll of the writer lock and
+recorded schema version. A connection that a network fault silently black-holes is therefore dropped and reopened
+within about 30 seconds plus the retry backoff (at most 10 seconds), rather than reporting `200 standby` until the
+kernel gives up. The deadline does not bound the wait for the schema gate or the full compatibility check that runs
+once per connection and after a schema change: a writer can hold the gate through a long migration, and the check
+scans every event, so on a large database it can legitimately take longer. A standby that cannot reach the
 database for 2 minutes exits. A standby that stops, drains or is fenced lets forwards it already sent to a healthy
 writer finish instead of cancelling them. Each forward stays bounded by `standby.hold` and its 15 second attempt
 timeout, and `serve` waits at most 5 seconds for in-flight requests after the drain delay before it closes them.
