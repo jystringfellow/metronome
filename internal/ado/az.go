@@ -256,7 +256,15 @@ var azDetailSecrets = []struct {
 var azTokenRun = regexp.MustCompile(`[A-Za-z0-9]{32,}`)
 
 func azErrorDetail(data []byte) string {
-	data = azFinalError(data)
+	// az reports its error as a run of ERROR lines, each possibly followed by a traceback; tracebacks
+	// logged before the first one are exceptions az handled itself, such as the failed az login probe.
+	if bytes.Contains(data, []byte("DEBUG: cli.")) && !bytes.HasPrefix(data, []byte("ERROR:")) {
+		i := bytes.Index(data, []byte("\nERROR:"))
+		if i < 0 {
+			return ""
+		}
+		data = data[i+1:]
+	}
 	var detail, last string
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)

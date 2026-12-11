@@ -106,6 +106,23 @@ func TestAZErrorDetailIgnoresHandledTracebackBeforeFinalError(t *testing.T) {
 	}
 }
 
+// The final report's shape is az 2.93.0's: a generic ERROR line, the exception's ERROR line, and the
+// command data logger repeating it, each followed by its traceback.
+func TestAZErrorDetailReadsWholeFinalErrorReport(t *testing.T) {
+	const tb = "Traceback (most recent call last):\n  File \"client.py\", line 116, in _create_request_message\nKeyError: 'type'\n"
+	stderr := "DEBUG: cli.knack.cli: Command arguments\nTraceback (most recent call last):\nknack.util.CLIError: Please run 'az login' to setup account.\n" +
+		"DEBUG: cli.azure.cli.core.azclierror: " + tb + "\n" +
+		"ERROR: cli.azure.cli.core.azclierror: The command failed with an unexpected error. Here is the traceback:\n" +
+		"ERROR: az_command_data_logger: The command failed with an unexpected error. Here is the traceback:\n" +
+		"ERROR: cli.azure.cli.core.azclierror: 'type'\n" + tb +
+		"ERROR: az_command_data_logger: 'type'\n" + tb +
+		"To check existing issues, please visit: https://github.com/Azure/azure-cli/issues\n" +
+		"DEBUG: cli.knack.cli: Event: Cli.PostExecute\nINFO: az_command_data_logger: exit code: 1\n"
+	if got := azErrorDetail([]byte(stderr)); got != "KeyError: 'type'" {
+		t.Fatal(got)
+	}
+}
+
 func TestPatchKeepsStaleRevisionWordingAndConflictForHTTPFailures(t *testing.T) {
 	for status, conflict := range map[string]bool{"412": true, "409": true, "400": false} {
 		stderr := "DEBUG: urllib3.connectionpool: https://dev.azure.com:443 \"PATCH /example/acme/_apis/wit/workItems/101 HTTP/1.1\" " + status + " 117\nERROR: Revision mismatch\n"
