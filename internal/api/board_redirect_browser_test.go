@@ -1448,8 +1448,7 @@ func TestBoardPageRedirectOpenAdmission(t *testing.T) {
 	page := fixture.page
 	page.call("Page.navigate", map[string]string{"url": fixture.origin + "/?workstream=default"}, true)
 	page.waitAcross(liveSession + ` && ` + sessionUI + `.textContent === 'Signed in as visitor'`)
-	page.waitFor(newWorkstreamButton)
-	page.check(`!` + actionButton("add-collaborator"))
+	page.waitFor(newWorkstreamButton + ` && ` + viewsPeople)
 }
 
 func TestBoardPageRedirectOpenRoleLoss(t *testing.T) {
@@ -1458,6 +1457,6 @@ func TestBoardPageRedirectOpenRoleLoss(t *testing.T) {
 	fixture.openLiveSession("/?workstream=default")
 	boardRequireResult(t)(fixture.eng.RemoveOwner(t.Context(), "operator", "", "default", "pat"))
 	boardRefresh(fixture.page)
-	fixture.page.waitFor(liveSession + ` && !` + actionButton("add-collaborator"))
+	fixture.page.waitFor(liveSession + ` && ` + viewsPeople)
 	fixture.page.check(`!` + requiredUI)
 }

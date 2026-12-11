@@ -169,7 +169,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if or .Values.secretEnv .Values.envFromSecrets -}}
 {{- fail "secretEnv and envFromSecrets are not allowed in secret file mode" -}}
 {{- end -}}
-{{- $known := list "GH_TOKEN" "GITHUB_TOKEN" "GH_ENTERPRISE_TOKEN" "GITHUB_ENTERPRISE_TOKEN" "METRONOME_DB" "METRONOME_GITHUB_APP_PRIVATE_KEY" -}}
+{{- $known := list "GH_TOKEN" "GITHUB_TOKEN" "GH_ENTERPRISE_TOKEN" "GITHUB_ENTERPRISE_TOKEN" "METRONOME_DB" "METRONOME_GITHUB_APP_PRIVATE_KEY" "METRONOME_BOARD_SESSION_KEY" -}}
 {{- $connectorNames := dict -}}
 {{- range .Values.config.connectors -}}
   {{- range .token_envs -}}

@@ -205,22 +205,52 @@ presenting that cookie does not free a reserved slot. Expired sessions are recla
 Signed-in people can create a workstream with `POST /v1/workstreams` (`{"name":"example"}`), becoming
 its owner, unless `workstream_creation: operators` restricts creation. Owners/operators can view, add and
 remove collaborators in the selected workstream through `/v1/workstreams/{name}/collaborators/add|remove`
-with `{"actor":"sam"}`. Active collaborators can answer ordinary asks there; release sign-off retains
+with `{"actor":"sam"}`, and add and remove owners through `/v1/workstreams/{name}/owners/add|remove` with the
+same body and the same owner-or-operator check. A board session cannot remove a workstream's last owner:
+`/owners/remove` from a board session returns 409 `cannot remove the last owner; make someone else an owner
+first`, and `/owners/add` from a board session refuses a service actor, any workstream's `run_as` or an
+unsafe identity with the same 400 message a collaborator add returns. Bearer and CLI callers keep the
+existing owner rules, which allow both. Active collaborators can answer ordinary asks there; release sign-off retains
 its item-owner check. `/v1/whoami` and device completion report `operator` and `can_create_workstream`.
 Idempotency keys bind the workstream target too. UI controls are advisory; current engine checks apply.
 
 On the board, people allowed to create a workstream see **New workstream** in the rail, which opens a
-dialog for the name. The selected workstream's **People** section, under its header, lists owners,
-collaborators and members once each with their role. Owners and operators add a collaborator with the
-field below that table and remove one with the row's **Remove…** control and a confirm step; owner rows
-have no remove control, and archived workstreams show the table without edit controls.
+dialog for the name. The selected workstream's header shows a people summary with owner and collaborator
+counts; nothing about people sits above the board. For owners and operators the summary also shows the
+number of pending access requests and opens **Manage people**; for anyone else it opens the same list
+read-only. The dialog lists owners first, then collaborators and members, once each, and marks the
+signed-in person "(you)". Owners and operators can:
+
+- add a person as a collaborator or an owner. The field suggests known people as you type and also
+  accepts a full address;
+- switch a person between Owner and Collaborator with the row's role selector. Promoting sends
+  `/owners/add` then `/collaborators/remove` and is not undone if the second request is refused;
+  demoting sends `/collaborators/add` then `/owners/remove`, and if the second is refused undoes the
+  first only when it granted the collaborator role;
+- remove a person with **Remove…** and a confirm step;
+- approve a pending request with the role to grant, or decline it with an optional reason.
+
+The last owner's role selector and remove control are disabled, and the dialog says why. The dialog tells
+owners that instance operators can also manage the workstream, but does not list operators, and role
+changes never change operator membership, which comes only from the instance configuration. Successful
+changes show a short confirmation; refusals show the server's reason in the dialog. When a change's
+result cannot be confirmed because of a network error, the control offers a retry that resends the same
+request ID. Archived workstreams
+show the list without edit controls.
+
+People suggestions come from `GET /v1/workstreams/{name}/people/suggestions?q=TEXT`, which returns
+`{"people":["sam"]}`: up to 10 people whose identity contains the text, case-insensitively, with prefix
+matches first. Known people are owners, collaborators and members of any workstream and the actors on
+recorded events, which workstream reads and the event feed already show to the caller. Suggestions leave
+out people who already hold a role on that workstream and identities a collaborator add would refuse
+(service actors, any workstream's `run_as`, unsafe identities). The route is read-only, requires an owner
+or operator of the workstream, refuses run tokens, and is available to board sessions.
 
 A signed-in person with no role on the selected workstream sees **Request access** in the workstream
 header with an optional message, then **Request pending** with **Withdraw**, then the decided outcome
-(declined with the reason, or withdrawn) with **Request access** again. Owners and operators see pending
-requests under the People table with **Approve** and **Decline…**, which asks to confirm and takes an
-optional reason. The shared board view lists who has asked and how many requests are pending, never
-their text. See [Collaborator access requests](#collaborator-access-requests).
+(declined with the reason, or withdrawn) with **Request access** again. A requester never sees controls
+to decide their own request. The shared board view lists who has asked and how many requests are pending,
+never their text. See [Collaborator access requests](#collaborator-access-requests).
 
 The instance-file `auth.board_sign_in: anyone|roles` is admission policy. The existing public
 `/v1/auth/config` field `board_sign_in: device|redirect` describes the browser flow, not admission.

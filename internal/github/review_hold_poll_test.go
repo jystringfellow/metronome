@@ -926,9 +926,6 @@ func TestPollCapturesResolvedCommandsThroughReviewHold(t *testing.T) {
 				if current := slice(t, test.engine); !current.CommandTracking.Held || !current.CommandTracking.Since.Equal(floor) {
 					t.Fatal(current.CommandTracking)
 				}
-				test.reviews.activity.Threads = append([]github.Thread{{ID: "interrupted", Comments: []github.Comment{test.comment("interrupted", "pat", "Address interruption")}}}, test.reviews.activity.Threads...)
-				test.poll("review-command")
-				test.reviews.activity.Threads[0].Resolved = true
 			}
 			command := test.comment("A", "sam", "Address A")
 			thread := &test.reviews.activity.Threads[len(test.reviews.activity.Threads)-1]
@@ -945,11 +942,7 @@ func TestPollCapturesResolvedCommandsThroughReviewHold(t *testing.T) {
 			if origin != "rework cycle" {
 				assertHeldStart(t, test, before, floor)
 			}
-			ids := []string{"A"}
-			if origin == "interrupted by new head" {
-				ids = []string{"interrupted", "A"}
-			}
-			test.brief(test.claim(), ids...)
+			test.brief(test.claim(), "A")
 			test.poll()
 		})
 	}

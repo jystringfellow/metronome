@@ -949,6 +949,11 @@ After writing replies during the hold, the poller reads and captures again befor
 Commands on another PR are not recorded. A command recorded before the claim is eligible for that brief,
 not added retroactively to an open run. The existing trigger cutoffs still apply.
 Once the slice returns to review, an uncarried recorded command can start another `command` rework.
+On a `pr_open` slice, an uncarried recorded command also starts a `command` rework while the head's checks
+are pending, missing, not yet recorded or failing; it does not wait for green checks. The usual trust,
+trigger cutoff, seen and handled rules apply, and a command that already started a rework does not start
+another. Quiet-period triage of other review comments still waits for green checks. With green checks, the
+slice enters review and the command follows the review-entry rules above.
 A fix outside a run clears only the uncarried commands already recorded when a command-triggered rework
 began. For other rework, a fix or green rerun preserves recorded commands so they can trigger rework in review.
 

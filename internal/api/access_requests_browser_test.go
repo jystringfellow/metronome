@@ -19,8 +19,7 @@ func TestBoardPageAccessRequest(t *testing.T) {
 	fixture.issue("reader", time.Now().Add(time.Hour))
 	page.open("/?workstream=default")
 	fixture.signIn()
-	page.waitFor(requestAccessButton)
-	page.check(`!` + actionButton("add-collaborator"))
+	page.waitFor(requestAccessButton + ` && ` + viewsPeople)
 
 	const requestDialog = `document.querySelector('[data-dialog="request-access"] [role="dialog"]')`
 	page.click(`[data-header-access] [data-key="request-access"]`)
@@ -39,6 +38,7 @@ func TestBoardPageAccessRequest(t *testing.T) {
 	page.waitFor(`document.querySelector('[data-header-access] [data-access-mine="pending"]')?.textContent === 'Request pending' && ` + actionButton("withdraw-access"))
 	page.waitFor(`!document.querySelector('[data-dialog="request-access"]')`)
 	page.check(`Array.from(document.querySelectorAll('[data-workstream-status]')).every(line => !line.textContent.includes('Saved'))`)
+	page.waitFor(toastText + ` === 'Access requested.'`)
 	events := fixture.eng.EventsAfter(before, 0)
 	if len(events) != 1 || events[0].Type != flow.EvAccessRequested || events[0].Actor != "reader" || events[0].Auth == nil {
 		t.Fatalf("board request events = %+v", events)
@@ -60,11 +60,16 @@ func TestBoardPageAccessRequest(t *testing.T) {
 	if pending == "" {
 		t.Fatal("no pending request after asking again")
 	}
-	page.check(`!` + actionButton("approve-access:"+pending) + ` && !document.querySelector('[data-decline]')`)
+	page.check(`!document.querySelector('[data-people-pending]')`)
+	openPeople(page)
+	page.check(`!` + actionButton("approve-access:"+pending) + ` && !document.querySelector('[data-decline], [data-access-request]')`)
+	closePeople(page)
 
 	signOut()
 	fixture.issue("pat", time.Now().Add(time.Hour))
 	fixture.signIn()
+	page.waitFor(`document.querySelector('[data-people-pending="1"]')`)
+	openPeople(page)
 	page.waitFor(`document.querySelector('[data-access-request="` + pending + `"]')?.textContent.includes('reader asks to collaborate') && ` + actionButton("approve-access:"+pending))
 	page.check(`!` + requestAccessButton)
 	before = fixture.eng.LastSeq()
@@ -93,6 +98,7 @@ func TestBoardPageAccessRequest(t *testing.T) {
 		}
 	})
 
+	closePeople(page)
 	signOut()
 	fixture.issue("kim", time.Now().Add(time.Hour))
 	fixture.signIn()
