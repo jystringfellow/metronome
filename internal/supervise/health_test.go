@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -329,5 +330,30 @@ func TestHealthGapVersionsAndSnapshotIsolation(t *testing.T) {
 	now = now.Add(time.Hour)
 	if health.Version() != version {
 		t.Fatal("repeated reads invalidated permanent gap")
+	}
+}
+
+func TestReporterNotes(t *testing.T) {
+	health := NewHealth(nil, func(text string) string { return strings.ReplaceAll(text, "secret", "[redacted]") })
+	loop := Loop{Name: "publish", Kind: "publish"}
+	reporter := &Reporter{health: health, name: loop.Name, generation: health.register(loop)}
+	var absent *Reporter
+	absent.SetNotes([]string{"ignored"})
+	reporter.SetNotes([]string{"owner acme: secret\nnote", ""})
+	reporter.Summarize("published 1 transition")
+	if reporter.summary != "owner acme: [redacted] note; published 1 transition" {
+		t.Fatalf("summary = %q", reporter.summary)
+	}
+	got := health.Snapshot().Loops[0].Notes
+	if !reflect.DeepEqual(got, []string{"owner acme: [redacted] note"}) {
+		t.Fatalf("notes = %q", got)
+	}
+	got[0] = "changed"
+	if health.Snapshot().Loops[0].Notes[0] == "changed" {
+		t.Fatal("snapshot shares note storage")
+	}
+	reporter.SetNotes(nil)
+	if health.Snapshot().Loops[0].Notes != nil {
+		t.Fatal("notes not cleared")
 	}
 }

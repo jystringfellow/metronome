@@ -329,6 +329,9 @@ func (p *LoopRegistry) checkConnector(c *Connector, status AppStatus, issues *va
 				return
 			}
 		}
+		if githubapp.IsRepoOwner(c.GitHubOwner) && issues.Add("github_owner", fmt.Errorf("github_owner %s is not supported for connectors; set a fixed owner or omit it", githubapp.RepoOwner)) {
+			return
+		}
 		for index, repo := range c.Repos {
 			if !github.ValidRepo(repo) || !p.connectorValue(repo) {
 				if issues.Add(validation.Path("repos", index), fmt.Errorf("invalid GitHub repository")) {

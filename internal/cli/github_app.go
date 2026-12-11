@@ -14,6 +14,7 @@ import (
 
 	"github.com/jystringfellow/metronome/internal/githubapp"
 	"github.com/jystringfellow/metronome/internal/secretenv"
+	"github.com/jystringfellow/metronome/internal/supervise"
 )
 
 type appAuth struct {
@@ -110,6 +111,55 @@ func (a *app) providerChildEnv(ctx context.Context, owner string, kind githubapp
 	return a.childEnv(ctx, owner, kind, args, extra...)
 }
 
+func (a *app) ownerChildEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, provider string, targets []string, extra ...string) ([]string, []string, error) {
+	if !githubapp.IsRepoOwner(owner) || (provider != "" && provider != "github") {
+		env, err := a.providerChildEnv(ctx, owner, kind, args, provider, extra...)
+		return env, nil, err
+	}
+	base := withoutMetronomeCredentials(a.secretFileEnv(a.withAmbientGitHub(a.inheritedEnviron())))
+	if err := a.loadGitHubApp(); err != nil {
+		return nil, nil, err
+	}
+	if a.auth == nil || a.auth.source == nil {
+		return a.extendChildEnv(base, extra...), nil, nil
+	}
+	env, missing, err := a.auth.source.EnvironForOwners(ctx, targets, kind, base)
+	if err != nil {
+		return nil, nil, fmt.Errorf("github app token: %w", err)
+	}
+	return a.extendChildEnv(env, extra...), missing, nil
+}
+
+func notInstalledNotes(targets, missing []string) []string {
+	var notes []string
+	seen := map[string]bool{}
+	for _, target := range targets {
+		key := strings.ToLower(target)
+		if seen[key] || !ownerMissing(target, missing) {
+			continue
+		}
+		seen[key] = true
+		owner, _, _ := strings.Cut(key, "/")
+		notes = append(notes, fmt.Sprintf("owner %s: the GitHub App is not installed (install it in the org to publish for %s)", owner, target))
+	}
+	return notes
+}
+
+func ownerMissing(target string, missing []string) bool {
+	owner, _, _ := strings.Cut(target, "/")
+	return slices.ContainsFunc(missing, func(m string) bool { return strings.EqualFold(m, owner) })
+}
+
+func (a *app) reportOwnerNotes(ctx context.Context, owner string, notes []string) {
+	if !githubapp.IsRepoOwner(owner) {
+		return
+	}
+	for _, note := range notes {
+		fmt.Fprintf(a.errOut, "github app: %s\n", note)
+	}
+	supervise.ReporterFrom(ctx).SetNotes(notes)
+}
+
 func loopCommand(ctx context.Context, args []string, kind string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	if kind != "" {
@@ -125,6 +175,18 @@ func loopCommand(ctx context.Context, args []string, kind string) *exec.Cmd {
 
 func commandOwners(args []string) []string {
 	var owners []string
+	for _, target := range commandTargets(args) {
+		owner, _, _ := strings.Cut(target, "/")
+		owner = strings.ToLower(owner)
+		if !slices.Contains(owners, owner) {
+			owners = append(owners, owner)
+		}
+	}
+	return owners
+}
+
+func commandTargets(args []string) []string {
+	var targets []string
 	for index := 1; index < len(args); index++ {
 		flag, value, inline := strings.Cut(args[index], "=")
 		if flag != "--repo" && flag != "--project" {
@@ -141,12 +203,9 @@ func commandOwners(args []string) []string {
 		if !ok || name == "" || !githubapp.ValidOwner(owner) {
 			continue
 		}
-		owner = strings.ToLower(owner)
-		if !slices.Contains(owners, owner) {
-			owners = append(owners, owner)
-		}
+		targets = append(targets, value)
 	}
-	return owners
+	return targets
 }
 
 func (a *app) environmentSecrets() []string {

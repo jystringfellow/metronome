@@ -77,12 +77,63 @@ or to override inference, set `github_owner` in instance configuration or `--git
 Azure DevOps or another HTTP source, runs without a GitHub token: the App settings and any `GH_TOKEN`,
 `GITHUB_TOKEN` or enterprise token are removed from its environment, so a command that does need GitHub
 fails with its own authentication error. Without an explicit owner, conflicting owners fail
-the round before the child starts. Split commands that need multiple owners;
-a child cannot use multiple installations, including for a Project with issues outside its installation.
+the round before the child starts. Split commands that need multiple owners or use the
+[per-repository owner mode](#per-repository-owner-mode); with a fixed or inferred owner a child cannot use
+multiple installations, including for a Project with issues outside its installation.
 Setting `github_permissions` does not supply an owner. In discovery mode, a stored registered intake
 command gets no GitHub token unless it sets `github_owner` or names an owner in its arguments.
 In limit mode it gets the configured installation's token even without an owner. Authentication without
 an App does not require an owner.
+
+### Per-repository owner mode
+
+Set `github_owner: repo` on an intake, manager or publish loop or on a registered `intake` or `publish`
+command (CLI: `--github-owner repo`) when one command serves repositories in several organisations. The
+token then follows the repository the work is in instead of one fixed owner. Each round, Metronome collects
+the repositories the child handles: for a publisher, the item repository of every `OWNER/NAME#N` ref and
+every PR repository in the batch; for an intake or manager, its `--repo` and `--project` arguments and the
+workstream's configured repositories. It looks up each distinct owner's installation as in discovery mode and
+mints one token per owner with the command's `github_permissions` (read-only when unset, with the
+same built-in publisher exception as above). Owners absent from the round get no token and cause no request.
+Tokens are cached per installation as above; they are not narrowed to the round's repositories.
+
+The child receives:
+
+| Variable | Contents |
+| --- | --- |
+| `METRONOME_GITHUB_OWNERS` | Comma-separated lowercase owners that received a token, in sorted order; empty when none did. |
+| `GH_TOKEN_<OWNER>` | That owner's installation token. `<OWNER>` is the owner uppercased with `-` replaced by `_`, for example `GH_TOKEN_MY_ORG` for `my-org`. |
+
+`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` are not set, inherited
+`GH_TOKEN_*` and `METRONOME_GITHUB_OWNERS` values are removed, and the child never receives App key
+settings. A child selects the token for the repository it is about to call:
+
+```sh
+owner=$(printf '%s' "${repo%%/*}" | tr 'A-Z' 'a-z')
+var=GH_TOKEN_$(printf '%s' "$owner" | tr 'a-z-' 'A-Z_')
+GH_TOKEN=$(printenv "$var") gh api "repos/$repo/pulls"
+```
+
+An organisation's repositories are covered only after the App is installed in that organisation (or on
+those repositories) with the permissions the command needs; see [App permissions](#app-permissions).
+When a repository's owner has no installation, the round still runs for every other owner. Each such
+repository is reported once per round, for example
+`owner acme: the GitHub App is not installed (install it in the org to publish for acme/app)`, on the loop's
+standard error, in loop health (`notes` and the board's loop summary or last error) and, for a stored
+publisher, in `metronome publisher list`. A publisher withholds every transition from such a repository:
+the child does not see it, and the cursor advances only through the transitions before the first withheld
+one, so it is offered again under the usual retry rules, never dropped and never posted without a token.
+Transitions after it that the child did receive are offered again too, as after any partially applied
+batch, so the child must already be safe to replay them. The round reports the withheld count and fails,
+and keeps doing so until the App is installed or the repository leaves the workstream. An installation that
+does not cover a repository it was not granted fails in `gh` as an ordinary error, as above.
+
+`github_owner: repo` is accepted only in discovery mode. With `METRONOME_GITHUB_APP_INSTALLATION_ID` set,
+`serve` and `config check` refuse it with
+`github_owner repo requires GitHub App installation discovery`, and a one-off `--github-owner repo` fails
+before the child starts. Connectors do not accept it. Without an App, the setting has no effect and children
+keep the existing `gh` authentication. A stored publisher follows the usual owner rule: it may repeat `repo`
+only when its registered command sets `github_owner: repo`. The literal owner name `repo` cannot be selected.
 
 For GitHub Enterprise Server, configure `METRONOME_GITHUB_API_URL=https://github.example.com/api/v3`
 and `GH_HOST=github.example.com`. Metronome also sets `GH_ENTERPRISE_TOKEN` for non-public API hosts;

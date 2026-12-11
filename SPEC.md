@@ -3141,7 +3141,10 @@ entry of kind `publish` (`github_owner` and `github_permissions` allowed, as for
 publisher names only such a command, with declared params, `every` (default 5m), `batch` (1 to 1000,
 default 100) and an optional `github_owner` that may only repeat the command's. The token owner and
 permissions always come from the registered command; serve re-checks a stored owner against the current
-command and disables a stored publisher whose owner no longer matches.
+command and disables a stored publisher whose owner no longer matches. A command whose `github_owner`
+is `repo` (discovery mode only) gives its child one token per repository owner in the round and withholds,
+without advancing past, transitions from owners where the App is not installed
+([per-repository owner mode](docs/github-app.md#per-repository-owner-mode)).
 The CLI (`metronome publisher add|set|remove|pause|resume|list`), `/v1/workstreams/{name}/publishers`
 routes and MCP `list_publishers`, `add_publisher`, `set_publisher`, `remove_publisher`,
 `pause_publisher` and `resume_publisher` (write tools need `--write` and form confirmation) share one
