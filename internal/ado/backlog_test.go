@@ -287,17 +287,17 @@ func TestBacklogItemCriteriaLimit(t *testing.T) {
 	if err != nil || len(result.Items) != 3 {
 		t.Fatal(result, err)
 	}
-	if result.Items[0].Criteria != nil || len(result.Items[0].Slices) != 0 || !slices.Contains(result.Notes, "AB#7 has 51 acceptance criteria; an item allows at most 50, so the item carries none") {
+	if result.Items[0].Criteria != nil || !result.Items[0].CriteriaWithheld || len(result.Items[0].Slices) != 0 || !slices.Contains(result.Notes, "AB#7 has 51 acceptance criteria; an item allows at most 50, so the item carries none") {
 		t.Fatal(result.Items[0], result.Notes)
 	}
-	if got := result.Items[1]; got.Criteria != nil || len(got.Slices) != 1 || len(got.Slices[0].Criteria) != 51 || got.Slices[0].Criteria[50] != "Check 51" || !slices.Contains(result.Notes, "AB#8 has 51 acceptance criteria; an item allows at most 50, so the item carries none") {
+	if got := result.Items[1]; got.Criteria != nil || !got.CriteriaWithheld || len(got.Slices) != 1 || len(got.Slices[0].Criteria) != 51 || got.Slices[0].Criteria[50] != "Check 51" || !slices.Contains(result.Notes, "AB#8 has 51 acceptance criteria; an item allows at most 50, so the item carries none") {
 		t.Fatal(got, result.Notes)
 	}
-	if !reflect.DeepEqual(result.Items[2].Criteria, []string{"One"}) {
+	if !reflect.DeepEqual(result.Items[2].Criteria, []string{"One"}) || result.Items[2].CriteriaWithheld {
 		t.Fatal(result.Items[2])
 	}
 	work.AcceptanceCriteria = strings.Replace(work.AcceptanceCriteria, "<li>Check 51</li>", "", 1)
-	if result, err := Backlog([]WorkItem{work}, "pat", []string{"New"}, "", ""); err != nil || len(result.Items[0].Criteria) != 50 {
+	if result, err := Backlog([]WorkItem{work}, "pat", []string{"New"}, "", ""); err != nil || len(result.Items[0].Criteria) != 50 || result.Items[0].CriteriaWithheld {
 		t.Fatal(result, err)
 	}
 }

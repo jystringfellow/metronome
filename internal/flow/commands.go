@@ -18,23 +18,24 @@ import (
 )
 
 type BacklogItem struct {
-	Criteria       []string    `json:"criteria,omitempty"`
-	After          []string    `json:"after,omitempty"`
-	PRs            []string    `json:"prs,omitempty"`
-	PRsComplete    bool        `json:"prs_complete,omitempty"`
-	Ref            string      `json:"ref"`
-	Title          string      `json:"title"`
-	Intent         string      `json:"intent"`
-	Details        string      `json:"details,omitempty"`
-	Labels         []string    `json:"labels,omitempty"`
-	Owner          string      `json:"owner"`
-	OwnerDefaulted bool        `json:"owner_defaulted,omitempty"`
-	Value          float64     `json:"value"`
-	PredictedTier  *int        `json:"predicted_tier,omitempty"`
-	Slices         []SliceSpec `json:"slices,omitempty"`
-	ClaimedBy      string      `json:"claimed_by,omitempty"`
-	Started        string      `json:"started,omitempty"`
-	Takeover       *Takeover   `json:"takeover,omitempty"`
+	Criteria         []string    `json:"criteria,omitempty"`
+	CriteriaWithheld bool        `json:"criteria_withheld,omitempty"`
+	After            []string    `json:"after,omitempty"`
+	PRs              []string    `json:"prs,omitempty"`
+	PRsComplete      bool        `json:"prs_complete,omitempty"`
+	Ref              string      `json:"ref"`
+	Title            string      `json:"title"`
+	Intent           string      `json:"intent"`
+	Details          string      `json:"details,omitempty"`
+	Labels           []string    `json:"labels,omitempty"`
+	Owner            string      `json:"owner"`
+	OwnerDefaulted   bool        `json:"owner_defaulted,omitempty"`
+	Value            float64     `json:"value"`
+	PredictedTier    *int        `json:"predicted_tier,omitempty"`
+	Slices           []SliceSpec `json:"slices,omitempty"`
+	ClaimedBy        string      `json:"claimed_by,omitempty"`
+	Started          string      `json:"started,omitempty"`
+	Takeover         *Takeover   `json:"takeover,omitempty"`
 }
 
 type Takeover struct {
@@ -182,6 +183,9 @@ func normaliseBacklog(items []BacklogItem) ([]BacklogItem, error) {
 		}
 		if len(bi.Criteria) > 50 {
 			return nil, fail(CodeInvalid, "item %s has too many criteria", bi.Ref)
+		}
+		if bi.CriteriaWithheld && len(bi.Criteria) > 0 {
+			return nil, fail(CodeInvalid, "item %s has criteria_withheld and criteria", bi.Ref)
 		}
 		for _, criterion := range bi.Criteria {
 			if strings.TrimSpace(criterion) == "" {
@@ -386,6 +390,12 @@ func (e *Engine) IntakeSourceWithIgnored(ctx context.Context, actor, requestID, 
 			var bi BacklogItem
 			if rank != 0 {
 				bi = items[rank-1]
+				if bi.CriteriaWithheld {
+					if len(it.Criteria) > 0 {
+						d.note("%s (%s): the source withheld its criteria; kept stored criteria", it.Ref, it.ID)
+					}
+					bi.Criteria = slices.Clone(it.Criteria)
+				}
 				if it.CriteriaRevision > 0 && !slices.Equal(it.Criteria, bi.Criteria) {
 					d.note("%s (%s): source criteria diverge from owner revision %d; kept revised criteria", it.Ref, it.ID, it.CriteriaRevision)
 					bi.Criteria = slices.Clone(it.Criteria)

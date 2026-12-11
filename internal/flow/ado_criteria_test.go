@@ -2,6 +2,7 @@ package flow_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -119,5 +120,80 @@ func TestADOCriteriaReplayPreChangeLog(t *testing.T) {
 	h.eng = h.reload()
 	if after := marshalState(h); after != refreshed {
 		t.Fatalf("refreshed replay differs:\n%s\n%s", refreshed, after)
+	}
+}
+
+func adoCriteriaOverCap() string {
+	var list strings.Builder
+	for index := range 51 {
+		fmt.Fprintf(&list, "<li>Check %d</li>", index+1)
+	}
+	return "<ul>" + list.String() + "</ul>"
+}
+
+func TestADOCriteriaOverCapKeepsReadyCriteria(t *testing.T) {
+	h := newHarness(t, nil)
+	work := adoCriteriaWork(1, "<ul><li>One</li><li>Two</li></ul>")
+	h.intake(adoCriteriaItems(t, work)...)
+	work.AcceptanceCriteria = adoCriteriaOverCap()
+	items := adoCriteriaItems(t, work)
+	if !items[0].CriteriaWithheld || items[0].Criteria != nil {
+		t.Fatal(items[0])
+	}
+	result := h.intake(items...)
+	wantEventTypes(t, result)
+	wantNote(t, result, "AB#1 (I1): the source withheld its criteria; kept stored criteria")
+	if it := h.item("I1"); !reflect.DeepEqual(it.Criteria, []string{"One", "Two"}) {
+		t.Fatal(it)
+	}
+	work.Title = "Export all"
+	wantEventTypes(t, h.intake(adoCriteriaItems(t, work)...), flow.EvItemUpdated)
+	if it := h.item("I1"); it.Title != "Export all" || !reflect.DeepEqual(it.Criteria, []string{"One", "Two"}) {
+		t.Fatal(it)
+	}
+	work.AcceptanceCriteria = "<ul><li>Three</li></ul>"
+	wantEventTypes(t, h.intake(adoCriteriaItems(t, work)...), flow.EvItemUpdated)
+	if it := h.item("I1"); !reflect.DeepEqual(it.Criteria, []string{"Three"}) {
+		t.Fatal(it)
+	}
+}
+
+func TestADOCriteriaOverCapKeepsIdlePlanningCriteria(t *testing.T) {
+	h := newHarness(t, nil)
+	work := adoCriteriaWork(1, "<ul><li>One</li></ul>")
+	h.intake(adoCriteriaItems(t, work)...)
+	h.ok(h.eng.StartPlan(ctx(), "pat", "", "default", "I1"))
+	work.AcceptanceCriteria = adoCriteriaOverCap()
+	wantEventTypes(t, h.intake(adoCriteriaItems(t, work)...))
+	if it := h.item("I1"); it.Status != flow.ItemPlanning || !reflect.DeepEqual(it.Criteria, []string{"One"}) {
+		t.Fatal(it)
+	}
+}
+
+func TestADOCriteriaOverCapKeepsRestoredCriteria(t *testing.T) {
+	h := newHarness(t, nil)
+	work := adoCriteriaWork(1, "<ul><li>One</li></ul>")
+	h.intake(adoCriteriaItems(t, work)...)
+	wantEventTypes(t, h.intake(), flow.EvItemShelved)
+	work.AcceptanceCriteria = adoCriteriaOverCap()
+	wantEventTypes(t, h.intake(adoCriteriaItems(t, work)...), flow.EvItemRestored)
+	if it := h.item("I1"); it.Status != flow.ItemReady || !reflect.DeepEqual(it.Criteria, []string{"One"}) {
+		t.Fatal(it)
+	}
+}
+
+func TestADOCriteriaOverCapNewItemCarriesNone(t *testing.T) {
+	h := newHarness(t, nil)
+	wantEventTypes(t, h.intake(adoCriteriaItems(t, adoCriteriaWork(1, adoCriteriaOverCap()))...), flow.EvItemAdded)
+	if it := h.item("I1"); it.Criteria != nil {
+		t.Fatal(it)
+	}
+}
+
+func TestBacklogCriteriaWithheldRefusesCriteria(t *testing.T) {
+	h := newHarness(t, nil)
+	_, err := h.eng.IntakeBacklog(ctx(), "pat", "", "default", []flow.BacklogItem{{Ref: "AB#1", Title: "Export", Owner: "pat", Criteria: []string{"One"}, CriteriaWithheld: true}})
+	if err == nil || !strings.Contains(err.Error(), "criteria_withheld and criteria") {
+		t.Fatal(err)
 	}
 }

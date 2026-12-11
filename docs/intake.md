@@ -52,6 +52,9 @@ empty `ignored` preserves the old JSON shape.
 Before a producer emits `details`, upgrade both the server and every `metronome intake` binary that
 reads its output. Older versions of both reject unknown fields.
 
+The same holds for `criteria_withheld`, which `metronome ado items` emits for an item with more than 50
+acceptance criteria.
+
 Set `owner_defaulted` when filling `owner` from a fallback rather than a source assignment. A reader
 paired with a publisher must not report the publisher's own assignment as the source owner.
 
@@ -578,7 +581,7 @@ Ranked items come first, lowest rank first, with ties broken by ID; unranked ite
 | `slices` | One slice if a repository is named by `Repo: OWNER/NAME` in Description or Acceptance Criteria, or inferred from `prs`; otherwise no pre-planned slices. The slice takes the item's title and a copy of the item's `criteria` (an empty list when there are none). |
 | `prs` | Standalone `PR: <url or OWNER/NAME#N>` lines in Description or Acceptance Criteria, plus GitHub PR Hyperlinks and resolved Development-panel GitHub PR ArtifactLinks on taken items. |
 | `after` | Refs of predecessors in the query result, finished or not, in link order without duplicates. |
-| `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, in order, or its paragraphs if it has no list items. Set on the item whether or not it has a pre-planned slice; omitted when the field is empty. With more than 50, the item carries none and a note names it; the read still succeeds and any pre-planned slice keeps all of them. Later intake refreshes them like other source criteria, and an owner revision takes precedence. |
+| `criteria` | HTML list items from `Microsoft.VSTS.Common.AcceptanceCriteria`, in order, or its paragraphs if it has no list items. Set on the item whether or not it has a pre-planned slice; omitted when the field is empty. With more than 50, the item carries none with `criteria_withheld: true` and a note names it; the read still succeeds, any pre-planned slice keeps all of them, and intake keeps an existing item's stored criteria rather than clearing them. Later intake refreshes them like other source criteria, and an owner revision takes precedence. |
 | `claimed_by` | Foreign `metronome:claimed:INSTANCE` tags (sorted, comma-separated); otherwise assignee or `state STATE` for non-ready, unfinished `System.State`, unless the item is taken or this instance's tag is present. PR holds can still apply. |
 
 PR lines are excluded from intent and criteria. On taken items, intake attempts to resolve GitHub PR
