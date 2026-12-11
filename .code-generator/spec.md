@@ -49,9 +49,15 @@ No answers (no questions were asked).
   manual head on a deterministic refusal and retries a transient one, exactly as today.
 - AS7 (how the setting reaches `GH`): `MergeTarget` gains `ClassicProtection string`. It is set from the slice's
   workstream merge settings at both construction sites: `internal/cli/mcp_merge.go:82` (`ws.Merge`) and
-  `internal/github/poll_auto_merge.go:80` (`policy`). The manual tool's confirmation pin compares `MergePreview`
-  values only, so changing the setting between preview and confirm changes the result only through the policy
-  it reads.
+  `internal/github/poll_auto_merge.go:80` (`policy`). The manual tool's confirm step (`commitMerge`) rebuilds the
+  target and compares it with the pinned one through `sameMergeTarget` (`internal/cli/mcp_merge.go:128-132`), then
+  merges with the pinned target. `sameMergeTarget` must also compare `ClassicProtection`, so a setting change
+  between preview and confirm returns `the confirmed merge ask or PR changed` and needs fresh consent, like a
+  delegate change today.
+- AS10 (permission): `GET repos/R/branches/B/protection` needs repository admin access (Administration read for a
+  GitHub App). Without it the read returns 403 and `evaluate` refuses with today's text (AS6). The docs say which
+  identity needs it: the person's cached `gh` login for `merge_pr`, the poller's integration identity for
+  automatic merges.
 - AS8 (no UI change): `land_before_dependents` has no UI surface (`ui/` has no reference), so this setting adds none.
   It is shown the way the other merge settings are: settings JSON on `/v1/workstreams` and `/v1/board` and the
   per-field `Sources` map (`docs/runners.md:26-33`).
@@ -69,7 +75,8 @@ Default branch `main` (head `897215e` at investigation). Go module; CI is GitHub
 1. Setting (`internal/flow/merge.go`, `internal/flow/settings.go`): add `ClassicProtection string`
    `json:"classic_protection,omitempty"` to `MergeSettings`, and `ClassicProtection *string`
    `json:"classic_protection,omitempty"` to `PartialMergeSettings`. `PartialMergeSettings.MergeWith` accepts
-   `refuse` (stored as empty) and `evaluate`, and records `invalid classic_protection` at path
+   `refuse` and the empty value (both stored as empty, since replay restores an owned pin from the stored
+   empty value through `replaySettings` in `internal/flow/settings.go`) and `evaluate`, and records `invalid classic_protection` at path
    `classic_protection` otherwise. Add `scalarSetting("merge.classic_protection", ...)` to `mergeFields` so it
    inherits from `workstream_defaults.merge`, can be pinned and can be cleared with
    `--inherit merge.classic_protection`, and appears in `Sources`. Add a `MergeSettings` method (for example
@@ -79,7 +86,7 @@ Default branch `main` (head `897215e` at investigation). Go module; CI is GitHub
    (`internal/cli/cli.go:123`). The API endpoint `POST /v1/workstreams/{name}/merge` and the instance config pick it
    up from `PartialMergeSettings` JSON with no further change.
 3. Target (`internal/github/merge_pr.go`, `internal/cli/mcp_merge.go`, `internal/github/poll_auto_merge.go`):
-   `MergeTarget.ClassicProtection` set at both construction sites (AS7).
+   `MergeTarget.ClassicProtection` set at both construction sites, and compared in `sameMergeTarget` (AS7).
 4. Policy (`internal/github/merge_pr.go` `readMergePolicy`): when `protection.enabled` is true and the target does
    not evaluate, return today's refusal unchanged. When it evaluates, call
    `api --hostname H repos/R/branches/B/protection` and decode strictly (unknown fields refuse). Then:
@@ -105,6 +112,7 @@ Default branch `main` (head `897215e` at investigation). Go module; CI is GitHub
    example), `docs/runners.md` around line 1667 (what `evaluate` reads and proves, what still refuses), the
    settings list at `docs/runners.md:31-33` and the merge flags list near `docs/runners.md:543`, and the one-line
    refusals in `SPEC.md:3252` and `README.md:142` qualified by "unless `merge.classic_protection` is `evaluate`".
+   The docs name the permission `evaluate` needs and which identity needs it (AS10).
 
 ### Files
 
@@ -134,7 +142,8 @@ One repository; no ordering.
   rejects other values with a usage error, and is listed in the CLI usage text.
 - R4 (playlist-tech/metronome): both the manual merge tool (`internal/cli/mcp_merge.go`) and the auto-merge pass
   (`internal/github/poll_auto_merge.go`) pass the workstream's setting to `MergePreview` through
-  `MergeTarget.ClassicProtection`.
+  `MergeTarget.ClassicProtection`, and `sameMergeTarget` compares it, so a setting change between the manual
+  tool's preview and confirm refuses the confirm.
 - R5 (playlist-tech/metronome): with `refuse` (or empty), `readMergePolicy` behaves exactly as `main`: same calls,
   same refusal text `classic branch protection is enabled; use GitHub`, and `/protection` is never read.
 - R6 (playlist-tech/metronome): with `evaluate` and classic protection enabled, readable protection whose rules
@@ -154,8 +163,8 @@ One repository; no ordering.
   unchanged (no edits to `internal/flow/merge_hold.go`, `internal/flow/auto_merge.go`,
   `internal/flow/auto_merge_attempt.go` or `internal/flow/merge.go` `mergeReadiness`).
 - R11 (playlist-tech/metronome): `docs/configuration.md`, `docs/runners.md` (around line 1667, the settings list
-  and the merge flags list), `SPEC.md:3252` and `README.md:142` describe the setting, what is evaluated and what
-  still refuses; `TestRenameTypeInventory` and the settings lists in tests classify the new fields.
+  and the merge flags list), `SPEC.md:3252` and `README.md:142` describe the setting, what is evaluated, what
+  still refuses, and the admin (Administration read) access `evaluate` needs for each merging identity; `TestRenameTypeInventory` and the settings lists in tests classify the new fields.
 - R12 (playlist-tech/metronome): one draft PR from `code-generator/cg-668ad712-metronome` to `main`, under 1000
   changed lines (aim: a few hundred; measured with `git diff --stat origin/main` before the first push; over 1000
   stops and proposes a split), with a body containing `AB#1604819`; a heading exactly `## Security Impact` followed
@@ -172,13 +181,16 @@ One repository; no ordering.
   (new test: set `evaluate`, see `Sources["merge.classic_protection"] == workstream`; inherit, see built-in and
   `refuse`; `"other"` rejected with `invalid classic_protection`; defaults layer inherited) — passes.
 - A2 — R2 — playlist-tech/metronome — level 1 — `go test ./internal/flow -run 'TestClassicProtectionOmittedWhileRefuse|TestOlderMergeSettingsInheritanceAndReplay|TestPreAccessRequestLogReplaysUnchanged|TestAutoMergeHoldLifecycleAndReplay'`
-  (new test asserts `json.Marshal(DefaultMergeSettings())` and a `refuse`-pinned settings event contain no
-  `classic_protection` and replay identically via `identicalReplay`) — passes.
+  (new test asserts: `json.Marshal(DefaultMergeSettings())` contains no `classic_protection`; after pinning
+  `refuse`, the `workstream_merge_set` event's `settings` object contains no `classic_protection` key while its
+  `own` list contains `merge.classic_protection`; the resolved setting is `refuse`; and `identicalReplay` replays
+  the log to the same state) — passes.
 - A3 — R3 — playlist-tech/metronome — level 1 — `go test ./internal/cli -run 'TestWorkstreamClassicProtectionFlag|TestWorkstreamLandBeforeDependentsFlag'`
   (new test mirrors `TestWorkstreamLandBeforeDependentsFlag` at `internal/cli/cli_test.go:1426`) — passes.
 - A4 — R4 — playlist-tech/metronome — level 1 — `go test ./internal/cli ./internal/github -run 'ClassicProtection'`
-  including a test that the target built by `mergeTarget` and by the auto-merge pass carries
-  `ClassicProtection: "evaluate"` for an `evaluate` workstream and empty otherwise — passes.
+  including: the target built by `mergeTarget` and by the auto-merge pass carries `ClassicProtection: "evaluate"`
+  for an `evaluate` workstream and empty otherwise; and a manual `merge_pr` whose workstream switches from
+  `evaluate` to `refuse` between preview and confirm returns `the confirmed merge ask or PR changed` with no PUT — passes.
 - A5 — R5 — playlist-tech/metronome — level 1 — `go test ./internal/github -run 'TestMergePRLiveGate|TestAutoMergePreviewReviewDecision|TestAutoMergePreviewStrictReads'`
   with the existing rows `classic protection`, `missing classic protection`, `unreadable classic protection`
   (`internal/github/merge_pr_test.go:58-60`) unchanged and a new `refuse` row asserting no `/protection` call — passes.
@@ -202,7 +214,7 @@ One repository; no ordering.
   shows no change, and `go test ./internal/flow ./internal/github` passes — expected: empty diff, tests pass.
 - A11 — R11 — playlist-tech/metronome — level 1 — `go test ./internal/flow -run 'TestRenameTypeInventory'` and
   `go test ./internal/cli -run 'TestServeRestartWithChangedDefaultsWritesNoEvents'` (field list at `internal/cli/serve_config_test.go:309` gains `merge.classic_protection`) pass; `go test ./internal/flow -run 'TestRunnerGuideAutoMergeLifecycleIsCurrent|TestMergeDecisionDocsDistinguishSnapshotAndActivityNull'` still passes; `grep -n classic_protection docs/configuration.md docs/runners.md`
-  finds the setting in both — passes.
+  finds the setting in both, and each names the admin access `evaluate` needs — passes.
 - A12 — R1-R11 — playlist-tech/metronome — level 2 — CI mirror: `test -z "$(gofmt -l .)" && go vet ./... && go build ./... && go test -race ./...`,
   then the PR's GitHub Actions `ci.yml` jobs (`test`, `windows`, `postgres`, `helm`, `browser`) — all green.
 - A13 — R12 — playlist-tech/metronome — level 2 — `git diff --stat origin/main | tail -1` before the first push

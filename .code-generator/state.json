@@ -27,14 +27,21 @@
     "AS6 403(non-rate-limit)/404/malformed -> today's refusal; transient -> retryable",
     "AS7 MergeTarget.ClassicProtection set at mcp_merge.go:82 and poll_auto_merge.go:80",
     "AS8 no UI change",
-    "AS9 no PR template; AGENTS.md headings"
+    "AS9 no PR template; AGENTS.md headings",
+    "AS10 reading /protection needs admin (Administration read); docs name the identity per path"
   ],
-  "spec_rounds": 1,
+  "spec_rounds": 2,
   "spec_tests": [
     {
       "round": 1,
       "traceability": "pass: R1:A1 R2:A2 R3:A3 R4:A4 R5:A5 R6:A6 R7:A7 R8:A8 R9:A9 R10:A10 R11:A11 R12:A13, A12 covers R1-R11; all name playlist-tech/metronome",
       "grounding": "pass after fixing two misses (auto_merge_hold.go -> auto_merge.go/auto_merge_attempt.go; TestServeConfig -> TestServeRestartWithChangedDefaultsWritesNoEvents). Found readMergePolicy merge_pr.go:245, mergePolicyReadFailure :234, MergeTarget :33, mergeFields settings.go:184, scalarSetting settings.go:133, mergeValues cli.go:2497, mcp_merge.go:82, poll_auto_merge.go:80, TestMergePRLiveGate merge_pr_test.go:16, TestRenameTypeInventory rename_internal_test.go:523, TestWorkstreamLandBeforeDependentsFlag cli_test.go:1426, TestOlderMergeSettingsInheritanceAndReplay settings_test.go:248, TestPreAccessRequestLogReplaysUnchanged, TestAutoMergeHoldLifecycleAndReplay, testdata/merge/branches.json, ci.yml jobs; new tests/fixture created by the change",
+      "review": "task-e28bd1bc: CHANGES_REQUESTED. Blocking: (1) sameMergeTarget (internal/cli/mcp_merge.go:128) must compare ClassicProtection; (2) A2 wrong: settingsUpdate (settings.go:232) lists the pinned field in own. Minor: docs must name admin access needed to read /protection. All fixed in spec for round 2 (AS7 rewritten, AS10 added, R4/R11/A2/A4/A11 revised, empty value accepted as refuse for replay)."
+    },
+    {
+      "round": 2,
+      "traceability": "pass: unchanged mapping R1-R12 to A1-A13",
+      "grounding": "pass: added sameMergeTarget mcp_merge.go:128, commitMerge mcp_merge.go (~:110-126), settingsUpdate settings.go:232, replaySettings settings.go:246",
       "review": "pending"
     }
   ],
