@@ -71,3 +71,5 @@ func StoredBoardSessionFields(s *Service) []string {
 func RoutePatterns(eng *flow.Engine, assets *brand.Assets) []string {
 	return slices.Clone(handler(eng, nil, assets, nil, newReviewReadStore(), nil).(*routeMux).patterns)
 }
+
+func (s *Service) SetHeldBodyLimit(limit int) { s.heldLimit = limit }

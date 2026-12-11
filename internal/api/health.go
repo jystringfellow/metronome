@@ -45,6 +45,9 @@ type Service struct {
 	writerChanged chan struct{}
 	forwardOnce   sync.Once
 	forwardRT     *http.Transport
+	heldOnce      sync.Once
+	heldLimit     int
+	heldBodies    chan struct{}
 }
 
 type teamNotifyScope struct {

@@ -2,9 +2,11 @@ package api_test
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,5 +227,200 @@ func TestReadinessWithForwarding(t *testing.T) {
 		if response.Code != want {
 			t.Fatalf("%s readyz: %d", state, response.Code)
 		}
+	}
+}
+
+// hungWriter accepts connections and never answers, like a writer that
+// vanished without a reset.
+func hungWriter(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+			go io.Copy(io.Discard, conn)
+		}
+	}()
+	t.Cleanup(func() {
+		listener.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range conns {
+			conn.Close()
+		}
+	})
+	return "http://" + listener.Addr().String()
+}
+
+func post(t *testing.T, url, body string) (int, string, http.Header) {
+	t.Helper()
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(got), resp.Header
+}
+
+func echoWriter(t *testing.T) *httptest.Server {
+	t.Helper()
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		io.WriteString(w, "echo:"+string(body))
+	}))
+	t.Cleanup(backend.Close)
+	return backend
+}
+
+func TestStandbyAbandonsHungWriter(t *testing.T) {
+	hung := hungWriter(t)
+	t.Run("hold expires", func(t *testing.T) {
+		standby := api.NewService()
+		standby.StartStandby(500 * time.Millisecond)
+		standby.SetStatus("standby")
+		front := httptest.NewServer(standby)
+		defer front.Close()
+		standby.SetWriterURL(hung)
+		start := time.Now()
+		code, _, header := post(t, front.URL+"/v1/workstreams", `{"name":"x"}`)
+		if code != 503 || header.Get("Retry-After") != "1" || time.Since(start) > 3*time.Second {
+			t.Fatalf("hung writer: %d retry-after %q after %s", code, header.Get("Retry-After"), time.Since(start))
+		}
+	})
+	t.Run("replayed to the next writer", func(t *testing.T) {
+		good := echoWriter(t)
+		standby := api.NewService()
+		standby.StartStandby(5 * time.Second)
+		standby.SetStatus("standby")
+		front := httptest.NewServer(standby)
+		defer front.Close()
+		standby.SetWriterURL(hung)
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			standby.SetWriterURL(good.URL)
+		}()
+		code, body, _ := post(t, front.URL+"/v1/workstreams", `{"name":"x"}`)
+		if code != 200 || body != `echo:{"name":"x"}` {
+			t.Fatalf("replayed request: %d %q", code, body)
+		}
+	})
+}
+
+func TestStandbyReplaysAfterBrokenConnection(t *testing.T) {
+	for name, reset := range map[string]bool{"eof": false, "reset": true} {
+		t.Run(name, func(t *testing.T) {
+			var broken atomic.Int32
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if broken.Add(1) <= 2 {
+					conn, _, err := http.NewResponseController(w).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					if tcp, ok := conn.(*net.TCPConn); ok && reset {
+						tcp.SetLinger(0)
+					}
+					conn.Close()
+					return
+				}
+				io.WriteString(w, "echo:"+string(body))
+			}))
+			defer backend.Close()
+			standby := api.NewService()
+			standby.StartStandby(5 * time.Second)
+			standby.SetStatus("standby")
+			front := httptest.NewServer(standby)
+			defer front.Close()
+			standby.SetWriterURL(backend.URL)
+			code, body, _ := post(t, front.URL+"/v1/workstreams", `{"name":"y"}`)
+			if code != 200 || body != `echo:{"name":"y"}` || broken.Load() < 3 {
+				t.Fatalf("after broken connection: %d %q, %d attempts", code, body, broken.Load())
+			}
+		})
+	}
+}
+
+func TestStandbyCapsHeldBodies(t *testing.T) {
+	var hits atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Retry-After", "1")
+		w.Header().Set("X-Metronome-Unavailable", "starting")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer backend.Close()
+	standby := api.NewService()
+	standby.SetHeldBodyLimit(1)
+	standby.StartStandby(time.Second)
+	standby.SetStatus("standby")
+	front := httptest.NewServer(standby)
+	defer front.Close()
+	standby.SetWriterURL(backend.URL)
+
+	first := make(chan int, 1)
+	go func() {
+		code, _, _ := post(t, front.URL+"/v1/workstreams", `{"name":"held"}`)
+		first <- code
+	}()
+	for hits.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	before := hits.Load()
+	start := time.Now()
+	code, _, header := post(t, front.URL+"/v1/workstreams", `{"name":"excess"}`)
+	if code != 503 || header.Get("Retry-After") != "1" || time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("excess held request: %d retry-after %q after %s", code, header.Get("Retry-After"), time.Since(start))
+	}
+	if after := hits.Load(); after > before+1 {
+		t.Fatalf("excess request reached the writer: %d -> %d hits", before, after)
+	}
+	if code := <-first; code != 503 {
+		t.Fatalf("held request: %d", code)
+	}
+	// The slot frees when the held request finishes.
+	hits.Store(0)
+	go func() {
+		code, _, _ := post(t, front.URL+"/v1/workstreams", `{"name":"again"}`)
+		first <- code
+	}()
+	<-first
+	if hits.Load() == 0 {
+		t.Fatal("held-body slot was not released")
+	}
+}
+
+func TestStandbyForwardsClientAddress(t *testing.T) {
+	seen := make(chan string, 2)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- strings.Join(r.Header.Values("X-Forwarded-For"), ", ")
+	}))
+	defer backend.Close()
+	standby := api.NewService()
+	standby.StartStandby(time.Second)
+	standby.SetStatus("standby")
+	standby.SetWriterURL(backend.URL)
+	front := httptest.NewServer(standby)
+	defer front.Close()
+	get(t, front.URL, "/v1/workstreams")
+	if got := <-seen; got != "127.0.0.1" {
+		t.Fatalf("X-Forwarded-For without a proxy: %q", got)
+	}
+	get(t, front.URL, "/v1/workstreams", "X-Forwarded-For", "203.0.113.7")
+	if got := <-seen; got != "203.0.113.7, 127.0.0.1" {
+		t.Fatalf("X-Forwarded-For through a proxy: %q", got)
 	}
 }
