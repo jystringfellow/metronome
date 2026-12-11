@@ -2249,7 +2249,7 @@ func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCo
 		}
 	}
 	return github.Poller{Merger: merger, MergeHost: host, DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, Drafts: drafts, DraftPromotions: draftPromotions, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
-		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped, ReviewCache: cache}
+		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped, ReviewCache: cache, ReviewStatus: true}
 }
 
 func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
@@ -2259,10 +2259,7 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 	}
 	err = a.printPoll(res)
 	if reporter := supervise.ReporterFrom(ctx); reporter != nil {
-		var notice string
-		if len(res.RequiredChecksUnavailable) > 0 {
-			notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
-		}
+		notice := pollNotice(res)
 		held := heldReviewSummary(res.Held)
 		hadHolds := reporter.MergeHoldCount(res.MergeHolds)
 		var mergeHolds string
@@ -2279,12 +2276,23 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 			return fmt.Errorf("%w%s%s%s; first: %s", err, mergeHolds, held, notice, res.Errors[0])
 		}
 		summary := "nothing new"
-		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable) > 0 {
+		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable)-len(res.ReviewStatusFailures) > 0 {
 			summary = fmt.Sprintf("recorded %d, %d notes", len(res.Recorded), len(res.Notes))
 		}
 		reporter.Summarize(summary + mergeHolds + held + notice)
 	}
 	return err
+}
+
+func pollNotice(res github.PollResult) string {
+	var notice string
+	if len(res.RequiredChecksUnavailable) > 0 {
+		notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
+	}
+	if len(res.ReviewStatusFailures) > 0 {
+		notice += "; review status comment not written on " + strings.Join(res.ReviewStatusFailures, ", ")
+	}
+	return notice
 }
 
 func heldReviewSummary(held map[string]github.HeldReview) string {

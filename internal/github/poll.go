@@ -31,6 +31,7 @@ type Poller struct {
 	Merges                MergeSource
 	Reviews               ReviewSource
 	Skipped               *SkippedCommands
+	ReviewStatus          bool
 	Now                   func() time.Time
 	PollID                func() string
 	Client                *api.Client
@@ -43,6 +44,7 @@ type ReviewCache struct {
 	approved         sync.Map
 	reconsiderations sync.Map
 	snapshots        sync.Map
+	statusFailures   sync.Map
 }
 
 type mergeReconsideration struct {
@@ -145,6 +147,7 @@ type PollResult struct {
 	Notes                     []string
 	Errors                    []string
 	Coverage                  []Coverage
+	ReviewStatusFailures      []string
 	missing                   map[string]bool
 	settings                  map[string]flow.ReviewSettings
 	items                     map[string]flow.Item
@@ -683,6 +686,9 @@ func (p Poller) follow(ctx context.Context, sl flow.Slice, waiters map[string][]
 	reconciled = ok && !merged && !replacement
 	if !deferred && !merged && (sl.MergeAsk != nil || sl.AutoMergeHold != nil || (ok && snap != nil && !read.Truncated && snap.readyToMerge(sl.Approvers))) {
 		p.recordMergeReadiness(ctx, sl.ID, snap, review, &read, false, res)
+	}
+	if ok && !merged {
+		p.syncReviewStatus(ctx, sl.ID, snap, &read, res)
 	}
 }
 
