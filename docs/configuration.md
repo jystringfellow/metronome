@@ -481,12 +481,16 @@ for chart checks and image upgrades.
   `board_client_id` and makes the board try one silent `prompt=none` sign-in when a tab opens it signed
   out; each tab stops trying after one attempt, a sign-out, an expiry or a revocation. Board Sign out
   leaves the issuer session alive, so a new tab can sign in again silently: do not enable it on shared
-  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows and sessions live on one replica,
-  so use one replica or sticky routing. To roll back, remove `board_auto_sign_in` and `board_client_id`
+  devices. With `cli_token: id_token`, board sessions end when the ID token does. Redirect flows and sessions live
+  in one replica's memory. With the default single replica, a restart requires signing in again. A
+  forwarding standby (Kubernetes `standby.replicas: 2`) forwards `/v1/session/start` and the callback to the
+  writer, so a browser reaches the same process; a writer takeover still requires signing in again until
+  durable sessions land (#451). To roll back, remove `board_auto_sign_in` and `board_client_id`
   (keeping `client_id`), or also remove `board_origin` if there is no `client_id`. See
   [redirect sign-in](authentication.md#redirect-sign-in). Forward `Cookie`, `Origin`, `X-Metronome-Board` and `Authorization` on `/v1/` unchanged.
-  Proxy identity headers are not credentials. Board sessions live on one replica and users must sign
-  in again after a restart. `require_email_verified` (default `false`, instance-file only) rejects tokens
+  Proxy identity headers are not credentials. Board sessions live in the memory of the pod that signed
+  the user in, so a pod restart or a standby takeover signs board users out and they must sign in again
+  until durable sessions land (#451). `require_email_verified` (default `false`, instance-file only) rejects tokens
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).
 - `board_url`: optional external URL to the board, including its path. Use HTTPS (HTTP only on loopback),
   with no query, fragment or user info. This is distinct from `auth.board_origin`, which enables sessions.
