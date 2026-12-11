@@ -1017,7 +1017,9 @@ func TestBoardPagePeopleAddedBy(t *testing.T) {
 	ok(fixture.eng.RemoveCollaborator(ctx, "pat", "", "default", "kim"))
 	ok(fixture.eng.AddCollaborator(ctx, "operator", "", "default", "ray"))
 	ok(fixture.eng.RemoveCollaborator(ctx, "operator", "", "default", "ray"))
+	readd := fixture.eng.LastSeq()
 	ok(fixture.eng.AddCollaborator(ctx, "pat", "", "default", "ray"))
+	readdAt := fixture.eng.EventsAfter(readd, 0)[0].At
 	page := fixture.page
 	page.open("/?workstream=default")
 	fixture.signIn()
@@ -1026,7 +1028,7 @@ func TestBoardPagePeopleAddedBy(t *testing.T) {
 	page.waitFor(personRole("sam", "Owner") + ` && ` + personRole("kim", "Owner") + ` && ` + personRole("ray", "Collaborator") + ` && ` + personRow("zzz"))
 	page.check(addedByText("pat") + `?.startsWith('added by operator on ')`)
 	page.check(addedByText("sam") + `?.startsWith('added by operator on ')`)
-	page.check(addedByText("ray") + ` === 'added by pat on ' + new Date().toLocaleDateString()`)
+	page.check(addedByText("ray") + ` === 'added by pat on ' + new Date(` + strconv.FormatInt(readdAt.UnixMilli(), 10) + `).toLocaleDateString()`)
 	page.check(addedByText("kim") + ` === undefined`)
 	page.check(addedByText("zzz") + ` === undefined`)
 }
