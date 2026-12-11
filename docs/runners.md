@@ -841,6 +841,52 @@ fix command in that thread does not hold review entry: the rework can answer it.
 the strictly older latest-comment rule described above. Required AI reviewer status alone does not
 make a bot trusted.
 
+### The review status comment
+
+The GitHub poller keeps one comment on each pull request whose slice is in review, approved or queued for rework.
+It lists the feedback Metronome is acting on and the feedback it is aware of but not acting on, with the reason.
+The comment starts `Metronome review status · head <sha>` and ends with the hidden marker
+`<!-- metronome:review-status -->`. The poller finds it by that marker on a comment written by its own GitHub
+identity and edits it in place; it never posts a second one. If several exist, it edits the oldest and clears the
+rest. A copy of the marker in anyone else's comment is ignored, and markers quoted in runner replies are escaped.
+
+The poller creates the comment only when there is something to explain. When nothing is left, it edits the
+existing comment to `Metronome review status: nothing to explain.` rather than deleting it, and it edits only when
+the text changes. It writes only after a complete activity read at the slice's recorded head in a round that
+already read activity, so it adds no GitHub reads. While the slice is running, submitted or waiting for checks,
+the comment is left as it was.
+
+Each line shows a short label and a link to the comment it describes: `thread on <path>` (marked `(outdated)`
+when GitHub reports it outdated), `comment from <login>`, `review from <login>`, or the fix command and its
+author. It never repeats the comment's text. Resolved threads, comments Metronome has already replied to and the
+poller's own comments are not listed.
+
+| Line | Section | When | What makes Metronome act on it |
+|------|---------|------|--------------------------------|
+| `queued for rework` | Acting on | The queued rework's brief includes the comment. | Nothing more; a runner picks the rework up. |
+| `the queued rework carries it` / `starts a rework` | Acting on | A trusted fix command not yet carried by a run. | Nothing more. |
+| `waiting for the quiet period, which ends at HH:MM UTC` | Not acting on | Trusted feedback counted toward `review.quiet_period`. The time is the newest counted comment plus the quiet period. | Rework (or triage on an approved slice) starts at that time unless newer feedback resets it. Post the fix command to start at once. |
+| `covered by an approval at this head (<sha>)` | Not acting on | With `review.approval_covers_bot_summaries`, a trusted bot or required AI reviewer summary, or an approver's approval body, covered by an approval at the current head. | Post the fix command, open a review thread, or request changes. |
+| `author is not a trusted reviewer on this workstream` | Not acting on | The author fails `review.trust`, or is a bot not named in `review.trusted_bots`. | A trusted reviewer posts the fix command or opens a thread, or an operator changes the trust settings. |
+| `comment by a run on this slice: a run's own notes never start rework` | Not acting on | Written by a run's GitHub identity during that run's window. | A person replies in its thread or posts the fix command. |
+| ``needs a `/metronome fix` command to start rework`` | Not acting on | A plain trusted comment that does not count toward the quiet period: posted before the current head or last rework, or `review.quiet_period` is `0`. | Put the fix command on the first line of a reply in its thread or of a new comment. If `review.command` is empty, the line says plain comments do not start rework on this workstream. |
+| `already carried into rework by run <id>` | Not acting on | A fix command a run already carried. | Post a new fix command. |
+| `already acted on; the same command does not start rework twice` | Not acting on | A fix command already handled, already acted on through Request changes, or deduplicated by its ID. | Post a new fix command. |
+
+The lines come from the poller's decision in the same round. They use the same trust, self-comment, approval
+cover, quiet-period and command deduplication rules as rework, so a comment moves to its new section, or drops
+off, on the next round after it becomes trusted, covered, resolved, outdated, handled or queued. A request-changes
+review starts rework directly and has no line. The comment is hidden from rework like the poller's replies:
+it never counts as feedback, toward the quiet period or as an answer to an unanswered thread, and it is not a
+runner note. It adds no board events, so replaying an existing log gives the same state.
+
+Writing the comment is best effort. It needs the same pull request write access the poller already uses for
+replies, and it runs after the slice's rework, review and merge-readiness decisions for the round are recorded, so a failure cannot
+delay or block them. The first failure for a pull request adds the poll note
+`<slice>: review status comment not written on <repo>#<n>: <reason>` and appends
+`review status comment not written on <repo>#<n>` to the poll loop's health summary. Later failures for that pull
+request stay quiet until a write succeeds.
+
 ### Top-level command coverage and brief priority
 
 Live top-level commands must pass the usual comment trust rules, strictly follow the rework and

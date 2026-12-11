@@ -146,10 +146,13 @@ func (a *app) readIntake(ctx context.Context, ws, owner, permissions string, arg
 	}
 	var stdout bytes.Buffer
 	cmd := loopCommand(ctx, args, options.provider)
-	cmd.Env, err = a.providerChildEnv(ctx, owner, githubKind(permissions), args, options.provider, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name(), "METRONOME_INTAKE_PROVIDER="+options.provider)
+	targets := append(commandTargets(args), snapshot.Repos...)
+	env, missing, err := a.ownerChildEnv(ctx, owner, githubKind(permissions), args, options.provider, targets, "METRONOME_WORKSTREAM="+ws, "METRONOME_ITEMS="+file.Name(), "METRONOME_INTAKE_PROVIDER="+options.provider)
 	if err != nil {
 		return api.IntakeRequest{}, err
 	}
+	a.reportOwnerNotes(ctx, owner, notInstalledNotes(targets, missing))
+	cmd.Env = env
 	cmd.Env = withLoopEnv(cmd.Env, options.env)
 	redact := a.redact
 	if a.intakeStderrSecrets != nil {
