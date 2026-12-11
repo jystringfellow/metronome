@@ -596,7 +596,7 @@ func coverFor(sl flow.Slice, snap *Snapshot, activity *Activity, policy approval
 		}
 	}
 	for _, r := range latestVerdicts(enriched.Reviews, sl.Approvers) {
-		if !countedApproval(sl, &enriched, r, policy) && !recordedDelegateCover(sl, &enriched, r, policy) {
+		if !(countedApproval(sl, &enriched, r, policy) && coverTrusted(sl, r, policy)) && !recordedDelegateCover(sl, &enriched, r, policy) {
 			continue
 		}
 		cover.approvers[flow.NormalizeBotLogin(r.Author)] = true
@@ -608,6 +608,19 @@ func coverFor(sl flow.Slice, snap *Snapshot, activity *Activity, policy approval
 		return approvalCover{}
 	}
 	return cover
+}
+
+// A legacy approval with no kind covers only on a slice with named approvers or from a login with write access.
+func coverTrusted(sl flow.Slice, r Review, policy approvalPolicy) bool {
+	kind, _, _ := eligibleApproval(sl, r, policy.review.CanApprove, policy)
+	if kind != "" || len(sl.Approvers) > 0 {
+		return true
+	}
+	if !r.AuthorPerson || policy.canWrite == nil {
+		return false
+	}
+	write, err := policy.canWrite(r.Author)
+	return write && err == nil
 }
 
 // A delegate approval Metronome already recorded at this head keeps covering while the head is briefly not ready; merge counting is unchanged.
