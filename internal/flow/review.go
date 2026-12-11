@@ -776,6 +776,15 @@ func (e *Engine) ReviewCommandRecorded(ctx context.Context, actor, requestID, sl
 	})
 }
 
+func (sl Slice) recordedCommandPending(commandID string) bool {
+	if commandID == "" || slices.Contains(sl.CarriedCommands, commandID) || slices.Contains(sl.ReviewHandled, commandID) {
+		return false
+	}
+	return slices.ContainsFunc(sl.ReviewCommands, func(cmd RecordedCommand) bool {
+		return cmd.CommandID == commandID && cmd.CarriedBy == "" && sl.MatchesPR(cmd.Repo, cmd.Number)
+	})
+}
+
 func (sl *Slice) startReworkCycle() {
 	sl.ReworkCycle = true
 	for index := range sl.ReviewCommands {
@@ -874,7 +883,8 @@ func (e *Engine) reviewReworkFenced(ctx context.Context, actor, requestID, slice
 			return fail(CodeConflict, "review rework PR changed")
 		}
 		held := sl.Status == SlicePROpen && sl.ReviewHold != nil && sl.ReviewHold.Kind == ReviewHoldThreads && sl.ReviewHold.ThreadsCurrent && gen != nil && *gen == sl.ReviewHoldGen
-		eligible := sl.Status == SliceInReview || ((trigger == "triage" || trigger == "command") && (sl.Status == SliceApproved || held))
+		eligible := sl.Status == SliceInReview || ((trigger == "triage" || trigger == "command") && (sl.Status == SliceApproved || held)) ||
+			(trigger == "command" && sl.Status == SlicePROpen && sl.recordedCommandPending(commandID))
 		if !eligible || sl.PR.HeadSHA != headSHA {
 			return fail(CodeConflict, "review rework requires the current head in review")
 		}
