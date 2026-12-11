@@ -2,12 +2,42 @@
   "request": "cg-668ad712",
   "status": "running",
   "ask": "Draft PR on playlist-tech/metronome off main: opt-in merge.classic_protection = refuse (default) | evaluate so GH.readMergePolicy evaluates classic branch protection (repos/R/branches/B/protection) instead of always refusing; refuse anything unprovable; tests, docs; AB#1604819. Queue behind B2 (cg-69ea514d) if it blocks a second request.",
-  "investigation": {},
+  "investigation": {
+    "playlist-tech/metronome": {
+      "default_branch": "main at 897215e",
+      "ci": "GitHub Actions .github/workflows/ci.yml: test (gofmt -l, go vet, go test -race ./...), windows, postgres, helm, browser; also cli-race-macos.yml",
+      "build": "Go 1.26 (go.mod); local checks CONTRIBUTING.md:147-158",
+      "codeowners": "none; no PR template; AGENTS.md: keep generic, no comments by default, update SPEC.md+docs, Decisions/Open questions headings",
+      "merge_policy": "internal/github/merge_pr.go: readMergePolicy:245, classic check :286-297 (refusal :296), mergePolicyReadFailure:234 (403 non-rate-limit -> ErrMergeRefused), mergePolicy:228, manualMergeReviews:154 (current-head approvals :186/:196, unresolved threads :164), MergePreview CLEAN gate :107",
+      "targets": "MergeTarget built at internal/cli/mcp_merge.go:82 (manual tool, ws.Merge) and internal/github/poll_auto_merge.go:80 (auto-merge, policy=ws.Merge)",
+      "settings": "internal/flow/merge.go MergeSettings:28 (land_before_dependents omitempty :39), PartialMergeSettings:87, MergeWith:106; internal/flow/settings.go mergeFields:184-195; CLI internal/cli/cli.go mergeValues:2497, usage :122-123, flag parse :2653",
+      "tests": "internal/github/merge_pr_test.go TestMergePRLiveGate (classic rows :58-60), review_decision_poll_test.go:54 asserts protection not consulted; internal/flow/rename_internal_test.go TestRenameTypeInventory:523 (MergeSettings.HoldTimeout classification ~:444); internal/cli/serve_config_test.go:309 settings list; internal/cli/cli_test.go TestWorkstreamLandBeforeDependentsFlag:1426; internal/flow/merge_dependents_test.go TestLandBeforeDependentsSettingAndInherit:201; identicalReplay auto_merge_hold_test.go:48",
+      "docs": "docs/configuration.md merge section ~713-760 and example :44; docs/runners.md settings list :31-33, merge flags :536-549, merge_pr :1650-1672 (classic refusal :1667); SPEC.md:3252 and :2259; README.md:142",
+      "concurrent": "B2 cg-69ea514d running (builder task-34e9d091) on internal/flow release code; does not block this request"
+    }
+  },
   "questions": [],
   "answers": null,
-  "assumptions": [],
-  "spec_rounds": 0,
-  "spec_tests": [],
+  "assumptions": [
+    "AS1 not queued behind B2: no platform block, no code overlap",
+    "AS2 refuse stored empty with omitempty for byte-identical replay",
+    "AS3 strict honoured via CLEAN gate (GitHub reports BEHIND)",
+    "AS4 relaxing/neutral protection fields accepted; other fields refuse",
+    "AS5 classic app_id>0 -> IntegrationID, null/-1 any; contexts -> any",
+    "AS6 403(non-rate-limit)/404/malformed -> today's refusal; transient -> retryable",
+    "AS7 MergeTarget.ClassicProtection set at mcp_merge.go:82 and poll_auto_merge.go:80",
+    "AS8 no UI change",
+    "AS9 no PR template; AGENTS.md headings"
+  ],
+  "spec_rounds": 1,
+  "spec_tests": [
+    {
+      "round": 1,
+      "traceability": "pass: R1:A1 R2:A2 R3:A3 R4:A4 R5:A5 R6:A6 R7:A7 R8:A8 R9:A9 R10:A10 R11:A11 R12:A13, A12 covers R1-R11; all name playlist-tech/metronome",
+      "grounding": "pass after fixing two misses (auto_merge_hold.go -> auto_merge.go/auto_merge_attempt.go; TestServeConfig -> TestServeRestartWithChangedDefaultsWritesNoEvents). Found readMergePolicy merge_pr.go:245, mergePolicyReadFailure :234, MergeTarget :33, mergeFields settings.go:184, scalarSetting settings.go:133, mergeValues cli.go:2497, mcp_merge.go:82, poll_auto_merge.go:80, TestMergePRLiveGate merge_pr_test.go:16, TestRenameTypeInventory rename_internal_test.go:523, TestWorkstreamLandBeforeDependentsFlag cli_test.go:1426, TestOlderMergeSettingsInheritanceAndReplay settings_test.go:248, TestPreAccessRequestLogReplaysUnchanged, TestAutoMergeHoldLifecycleAndReplay, testdata/merge/branches.json, ci.yml jobs; new tests/fixture created by the change",
+      "review": "pending"
+    }
+  ],
   "spec_reopened": false,
   "builders": [],
   "pull_requests": []
