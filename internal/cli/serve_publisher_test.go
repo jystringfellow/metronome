@@ -179,3 +179,45 @@ func TestServeStoredPublisherGitHubCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestServeStoredPublisherRechecksGitHubOwnerPin(t *testing.T) {
+	dir := t.TempDir()
+	db, config := filepath.Join(dir, "test.db"), filepath.Join(dir, "config.json")
+	command := map[string]any{"name": "chat", "kind": "publish", "github_owner": "acme", "command": []string{"sh", "-ec", `cat >/dev/null`}}
+	data := map[string]any{
+		"version": 1, "actor": "operator", "operators": []string{"operator"},
+		"commands":    []any{command},
+		"workstreams": []any{map[string]any{"name": "default", "owners": []string{"owner"}}},
+	}
+	client, _, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+	runLoopCLI(t, client, 0, "publisher", "add", "default", "chat", "--command", "chat", "--every", "1h", "--github-owner", "acme")
+	stop()
+	for pin, want := range map[string]string{"other": "command chat pins github_owner other", "": "command chat does not set github_owner"} {
+		if pin == "" {
+			delete(command, "github_owner")
+		} else {
+			command["github_owner"] = pin
+		}
+		client, logs, stop := startStoredLoopService(t, db, config, data, cli.Deps{})
+		var row supervise.LoopStatus
+		waitFor(t, func() bool {
+			var board api.Board
+			if client.Get(t.Context(), "/v1/board", &board) != nil {
+				return false
+			}
+			index := slices.IndexFunc(board.Loops, func(loop supervise.LoopStatus) bool { return loop.Name == "stored publisher default/chat" })
+			if index < 0 {
+				return false
+			}
+			row = board.Loops[index]
+			return true
+		})
+		stop()
+		if row.State != "stopped" || !row.LastRunAt.IsZero() || !strings.Contains(row.LastError, want) {
+			t.Fatalf("pin %q: stored publisher with a stale owner = %+v", pin, row)
+		}
+		if strings.Contains(logs.String(), "stored publisher default/chat started") {
+			t.Fatalf("pin %q: stored publisher started with a stale owner:\n%s", pin, logs.String())
+		}
+	}
+}

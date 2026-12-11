@@ -919,10 +919,12 @@ The same operations are `GET` and `POST /v1/workstreams/{name}/publishers`,
   the new definition and keeps its cursor and state. A round in flight when the publisher is paused,
   changed or removed cannot advance its cursor, so those transitions are offered again.
 - **Defaults.** `--every` defaults to `5m` and `--batch` to 100 (1 to 1000).
-- **GitHub credentials.** The registered command's `github_permissions` choose a read-only or full GitHub
-  App token exactly as for a file publisher. A stored publisher's `github_owner` selects the token owner
-  as a file publisher's does; when the registered command sets `github_owner`, the stored publisher can
-  only repeat it, so operators who want to fix the owner set it on the command. Tokens and other
+- **GitHub credentials.** The registered command's `github_owner` and `github_permissions` choose the GitHub
+  App token exactly as a file publisher's do, so which installation a stored publisher can reach stays under
+  operator control. A stored publisher's `--github-owner` may only repeat the owner the operator set on the
+  command; any other value, or any value when the command sets none, is refused. If an operator later
+  changes or removes the command's `github_owner`, a stored publisher naming the old owner does not start
+  after restart and shows as stopped in loop health until an owner or operator sets it again. Tokens and other
   credentials are never written to publisher state, events, errors, loop health, logs or the list output.
 
 `workstream_publisher_set`, `workstream_publisher_removed`, `workstream_publisher_paused` and

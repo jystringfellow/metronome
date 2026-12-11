@@ -418,7 +418,7 @@ for chart checks and image upgrades.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
   (`intake`, `dispatch` or `publish`), and `command` (argv). Optional `actor` defaults to the instance actor;
   `github_owner` and `github_permissions` apply only to intake and publish, and behave for a stored
-  publisher as they do for a `publish` entry in the file. In GitHub App discovery mode, a stored
+  publisher as they do for a `publish` entry in the file; a stored publisher cannot choose another owner. In GitHub App discovery mode, a stored
   registered intake command needs an explicit or inferred owner to receive a token. Limit mode uses the
   configured installation even when no owner is named. A `publish` command is what a
   [stored publisher](intake.md#stored-publishers) names; a stored publisher can name nothing else.

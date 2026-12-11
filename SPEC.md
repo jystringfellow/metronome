@@ -3071,7 +3071,9 @@ rechecks owner or operator authority and refuses run tokens. See [runners](docs/
 Stored publishers are the runtime counterpart of file publishers. The instance file registers a `commands`
 entry of kind `publish` (`github_owner` and `github_permissions` allowed, as for intake); a stored
 publisher names only such a command, with declared params, `every` (default 5m), `batch` (1 to 1000,
-default 100) and an optional `github_owner` that must equal the command's when the command sets one.
+default 100) and an optional `github_owner` that may only repeat the command's. The token owner and
+permissions always come from the registered command; serve re-checks a stored owner against the current
+command and disables a stored publisher whose owner no longer matches.
 The CLI (`metronome publisher add|set|remove|pause|resume|list`), `/v1/workstreams/{name}/publishers`
 routes and MCP `list_publishers`, `add_publisher`, `set_publisher`, `remove_publisher`,
 `pause_publisher` and `resume_publisher` (write tools need `--write` and form confirmation) share one

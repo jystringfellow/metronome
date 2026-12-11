@@ -21,7 +21,7 @@ func TestStoredPublisherRoutes(t *testing.T) {
 	config.Operators = []string{"operator"}
 	registry, err := (instance.Config{
 		Commands: []instance.RegisteredCommand{
-			{Name: "chat", Kind: "publish", Command: []string{"true"}},
+			{Name: "chat", Kind: "publish", Command: []string{"true"}, GitHubOwner: "example"},
 			{Name: "worker", Kind: "dispatch", Command: []string{"true"}},
 		},
 		Workstreams: []instance.Workstream{{Name: "default", Publish: []instance.Publisher{{Name: "board", Command: instance.Command{Schedule: instance.Schedule{Every: "1m"}, Command: []string{"true"}}}}}},
@@ -113,12 +113,13 @@ func TestStoredPublisherRoutes(t *testing.T) {
 	}
 	before := eng.LastSeq()
 	for body, want := range map[string]string{
-		`{"name":"chat","command":"missing"}`:           "command missing is not registered",
-		`{"name":"chat","command":"worker"}`:            "not registered for publish",
-		`{"name":"board","command":"chat"}`:             "a configured loop named board",
-		`{"name":"chat","command":["sh","-c","true"]}`:  "raw commands are not accepted",
-		`{"name":"chat","command":"chat","batch":0}`:    "batch must be 1 to 1000",
-		`{"name":"chat","command":"chat","extra":true}`: "invalid or unknown management fields",
+		`{"name":"chat","command":"missing"}`:                     "command missing is not registered",
+		`{"name":"chat","command":"worker"}`:                      "not registered for publish",
+		`{"name":"board","command":"chat"}`:                       "a configured loop named board",
+		`{"name":"chat","command":["sh","-c","true"]}`:            "raw commands are not accepted",
+		`{"name":"chat","command":"chat","batch":0}`:              "batch must be 1 to 1000",
+		`{"name":"chat","command":"chat","extra":true}`:           "invalid or unknown management fields",
+		`{"name":"chat","command":"chat","github_owner":"other"}`: "command chat pins github_owner example",
 	} {
 		if got := request(http.MethodPost, publisherCollection(), "owner-login", body, http.StatusBadRequest); !strings.Contains(got, want) {
 			t.Errorf("%s: %s, want %q", body, got, want)

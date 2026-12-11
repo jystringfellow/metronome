@@ -50,7 +50,7 @@ func TestLoopRegistryPublishCommands(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ command, owner, want string }{
-		{"chat", "example", ""}, {"pinned", "acme", ""}, {"pinned", "ACME", ""},
+		{"chat", "example", "command chat does not set github_owner"}, {"pinned", "acme", ""}, {"pinned", "ACME", ""},
 		{"pinned", "other", "command pinned pins github_owner Acme"}, {"chat", "-bad", "invalid github_owner"},
 	} {
 		err := registry.ValidatePublisherOwner(tc.command, tc.owner)

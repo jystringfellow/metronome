@@ -256,7 +256,15 @@ func TestStoredPublisherGitHubOwnerAndCredentials(t *testing.T) {
 	h := publisherHarness(t)
 	spec := chatPublisher("chat")
 	spec.GitHubOwner = "example"
+	refused(h, flow.CodeInvalid, "command chat does not set github_owner", func() (flow.Result, error) {
+		return h.eng.AddPublisher(ctx(), "owner", "", "default", spec)
+	})
+	spec.GitHubOwner = ""
 	h.ok(h.eng.AddPublisher(ctx(), "owner", "", "default", spec))
+	owner := "example"
+	refused(h, flow.CodeInvalid, "command chat does not set github_owner", func() (flow.Result, error) {
+		return h.eng.SetPublisher(ctx(), "owner", "", "default", "chat", flow.PublisherPatch{GitHubOwner: &owner})
+	})
 	pinned := chatPublisher("pinned")
 	pinned.Command = "pinned"
 	for owner, want := range map[string]string{"other": "command pinned pins github_owner acme", "bad owner": "invalid github_owner"} {
@@ -268,7 +276,9 @@ func TestStoredPublisherGitHubOwnerAndCredentials(t *testing.T) {
 		h.ok(h.eng.AddPublisher(ctx(), "owner", "", "default", pinned))
 		h.ok(h.eng.RemovePublisher(ctx(), "owner", "", "default", "pinned"))
 	}
-	if p := storedPublisher(h, "chat"); p == nil || p.GitHubOwner != "example" {
+	pinned.GitHubOwner = "acme"
+	h.ok(h.eng.AddPublisher(ctx(), "owner", "", "default", pinned))
+	if p := storedPublisher(h, "pinned"); p == nil || p.GitHubOwner != "acme" {
 		t.Fatalf("stored owner: %+v", p)
 	}
 	secret := "ghp_" + strings.Repeat("a", 36)

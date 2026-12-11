@@ -24,7 +24,7 @@ func newPublisherEnv(t *testing.T) (*env, *flow.Engine) {
 	config.Operators = []string{"operator"}
 	registry, err := (instance.Config{
 		Commands: []instance.RegisteredCommand{
-			{Name: "chat", Kind: "publish", Command: []string{"true"}, Params: []instance.Parameter{{Name: "channel", Pattern: "[a-z]+"}}},
+			{Name: "chat", Kind: "publish", Command: []string{"true"}, GitHubOwner: "example", Params: []instance.Parameter{{Name: "channel", Pattern: "[a-z]+"}}},
 			{Name: "worker", Kind: "dispatch", Command: []string{"true"}},
 		},
 		Workstreams: []instance.Workstream{{Name: "default", Publish: []instance.Publisher{{Name: "board", Command: instance.Command{Schedule: instance.Schedule{Every: "1m"}, Command: []string{"true"}}}}}},
@@ -111,6 +111,7 @@ func TestPublisherCLIRefusals(t *testing.T) {
 		{"pat", []string{"publisher", "add", "default", "other"}, "--command must name an operator-registered command"},
 		{"pat", []string{"publisher", "add", "default", "other", "--command", "chat", "--", "sh"}, "raw commands are not accepted"},
 		{"pat", []string{"publisher", "pause", "default", "board"}, "unknown publisher"},
+		{"pat", []string{"publisher", "add", "default", "other", "--command", "chat", "--github-owner", "acme"}, "command chat pins github_owner example"},
 	} {
 		if out, code := env.run(test.actor, test.args...); code == 0 || !strings.Contains(out, test.want) {
 			t.Errorf("%v: exit %d, %s", test.args, code, out)

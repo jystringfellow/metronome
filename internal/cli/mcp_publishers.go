@@ -21,7 +21,7 @@ type publisherFields struct {
 	Params      *map[string]string `json:"params,omitempty" jsonschema:"parameters the registered command declares; on set, {} clears them"`
 	Every       *string            `json:"every,omitempty" jsonschema:"publishing interval as a positive whole-second Go duration (5m by default)"`
 	Batch       *int               `json:"batch,omitempty" jsonschema:"transitions offered per command run, 1 to 1000 (100 by default)"`
-	GitHubOwner *string            `json:"github_owner,omitempty" jsonschema:"GitHub owner whose App installation token the command receives; must match the registered command's github_owner when it sets one; empty clears it"`
+	GitHubOwner *string            `json:"github_owner,omitempty" jsonschema:"must repeat the github_owner the operator set on the registered command, which alone chooses the GitHub App token owner; empty clears it"`
 }
 
 type addPublisherInput struct {

@@ -242,6 +242,9 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 				loop.Kind = "publish"
 			}
 			cmd, err = s.registry.Resolve(entry.ws, spec.Name, loop.Kind, spec.Command, spec.Params)
+			if err == nil && entry.stored != nil && entry.stored.GitHubOwner != "" {
+				err = s.registry.ValidatePublisherOwner(spec.Command, entry.stored.GitHubOwner)
+			}
 		}
 		if err != nil {
 			s.health.Disable(loop, s.app.loopRedactor(nil, spec.Params, bearer)(err.Error()))
@@ -288,14 +291,10 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			}
 		} else if entry.stored != nil {
 			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/publishers/" + url.PathEscape(spec.Name)
-			owner := entry.stored.GitHubOwner
-			if owner == "" {
-				owner = cmd.GitHubOwner
-			}
 			options := publishOptions{env: env, notice: &publishNotice{}}
 			batch := entry.stored.Batch
 			round = func(ctx context.Context, local *app) error {
-				return local.publishRoute(ctx, path, owner, cmd.GitHubPermissions, batch, cmd.Command, options)
+				return local.publishRoute(ctx, path, cmd.GitHubOwner, cmd.GitHubPermissions, batch, cmd.Command, options)
 			}
 		}
 		s.super.Start(s.app.buildLoop(loop, schedule, func(ctx context.Context, local *app) error {

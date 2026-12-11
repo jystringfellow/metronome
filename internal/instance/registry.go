@@ -300,7 +300,11 @@ func (p *LoopRegistry) ValidatePublisherOwner(command, owner string) error {
 	if !githubapp.ValidOwner(owner) {
 		return fmt.Errorf("invalid github_owner")
 	}
-	if pinned := p.commands[command].GitHubOwner; pinned != "" && !strings.EqualFold(pinned, owner) {
+	pinned := p.commands[command].GitHubOwner
+	if pinned == "" {
+		return fmt.Errorf("command %s does not set github_owner; an operator sets it on the registered command", command)
+	}
+	if !strings.EqualFold(pinned, owner) {
 		return fmt.Errorf("command %s pins github_owner %s", command, pinned)
 	}
 	return nil
