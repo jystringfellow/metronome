@@ -1308,6 +1308,11 @@ The triage and standing-approval rules below extend these conventions to held an
   restoring a pre-event backup and loses later writes.
   Slice views, the board and `list_work` carry `feedback_rule` (`any_time` or `time_floor`) for a slice with a
   recorded PR.
+- When the poller records trusted feedback as picked up (a fix command, a triage or rework request, or a
+  triage ask when `review.quiet_period` is `0`), it adds one best-effort "eyes" reaction to each picked-up
+  comment: the opening comment of a thread, the command comment, or the carried conversation comment or
+  review body. Ignored comments and comments still in the quiet period get none. The reaction is not a board
+  event; a refused reaction is reported once as a poll note, is not retried, and never blocks rework.
 - Merge readiness uses the same feedback: an approved slice with an unresolved trusted thread or an unhandled
   trusted fix command is neither merged nor auto-merged. It goes to triage, or to an owner ask when
   `review.quiet_period` is `0`; it is never held without a loop acting on it.

@@ -811,6 +811,18 @@ Thread state and command IDs decide what counts, not when a comment was posted. 
   or a recorded approver, with no change request at that head, covers every earlier conversation comment from a
   trusted bot or required AI reviewer and those approvers' approval bodies; fix commands and threads still count.
 
+**Eyes reaction.** When the poller records feedback as picked up, it adds one GitHub "eyes" reaction from the App
+so a PR observer can see Metronome has noticed it. That happens when it records a `/metronome fix` command (on its
+own comment, in a thread or at the top level), a triage or rework request (on the opening comment of each
+unresolved trusted thread, and on each trusted conversation comment or review body the request carries), or
+a triage ask when `quiet_period` is `0`. A comment still inside the quiet period gets no reaction until it is
+picked up. Comments by untrusted authors, comments written by the claiming run, and comments covered by an approval
+(see `review.approval_covers_bot_summaries` above) never get one. The poller process remembers each comment it has
+tried to react to, so repeated rounds add exactly one reaction. The reaction is best effort and is not a board event:
+the log and replay are unchanged. If GitHub refuses or fails it, rework proceeds, the poll reports one note naming the
+repository and the error, and the poller does not retry that comment. The App needs write access to pull requests and
+issues to react; see [GitHub App permissions](github-app.md).
+
 "Trusted" is one rule, `review.trust` for people and `review.trusted_bots` for bots, applied identically to
 threads, fix commands and the merge gate below, so they cannot disagree.
 

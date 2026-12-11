@@ -73,6 +73,7 @@ func TestPollPROpenFixCommandBeforeGreenChecks(t *testing.T) {
 				if req := out.Recorded[1].Request; req.Trigger != "command" || req.CommandID != "fix" || req.By != "pat" || len(req.Comments) == 0 {
 					t.Fatalf("rework request: %+v", req)
 				}
+				test.wantReactions(map[string]int{"fix": 1})
 				sl := slice(t, test.engine)
 				if sl.Status != flow.SliceQueued || !sl.Rework || sl.ReviewTrigger != "command" || sl.ReworkReason != flow.ResumeReviewCommand || sl.ReworkBy != "pat" {
 					t.Fatalf("slice: %+v", sl)

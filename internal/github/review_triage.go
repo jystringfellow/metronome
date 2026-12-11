@@ -200,7 +200,7 @@ func (p Poller) triage(ctx context.Context, sl flow.Slice, snap *Snapshot, setti
 	gen := sl.ReviewHoldGen
 	if f.Command != nil {
 		f.Command.Request.ReviewHoldGen = &gen
-		p.recordActions(ctx, []Action{*f.Command}, res)
+		p.recordActionsAcknowledged(ctx, []Action{*f.Command}, snap, read, res)
 		return
 	}
 	if settings.QuietSeconds == 0 {
@@ -216,6 +216,9 @@ func (p Poller) triage(ctx context.Context, sl flow.Slice, snap *Snapshot, setti
 			res.Errors = append(res.Errors, err.Error())
 		} else {
 			res.Notes = append(res.Notes, out.Notes...)
+			if !out.Duplicate && len(out.Events) > 0 {
+				p.acknowledge(ctx, snap, read.Activity, append(slices.Clone(f.Comments), f.Overflow...), nil, res)
+			}
 		}
 		return
 	}
@@ -228,7 +231,7 @@ func (p Poller) triage(ctx context.Context, sl flow.Slice, snap *Snapshot, setti
 	if _, ok := p.preflight(ctx, sl, res); !ok {
 		return
 	}
-	p.recordActions(ctx, []Action{{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:triage:%s:v%d", sl.ID, f.LatestID, sl.Version), Request: req}}, res)
+	p.recordActionsAcknowledged(ctx, []Action{{Event: "review-rework", RequestID: fmt.Sprintf("github:%s:triage:%s:v%d", sl.ID, f.LatestID, sl.Version), Request: req}}, snap, read, res)
 }
 
 func (p Poller) commandRework(ctx context.Context, sl flow.Slice, snap *Snapshot, read *ActivityRead, res *PollResult) {
@@ -249,7 +252,7 @@ func (p Poller) commandRework(ctx context.Context, sl flow.Slice, snap *Snapshot
 	}
 	gen := sl.ReviewHoldGen
 	f.Command.Request.ReviewHoldGen = &gen
-	p.recordActions(ctx, []Action{*f.Command}, res)
+	p.recordActionsAcknowledged(ctx, []Action{*f.Command}, snap, read, res)
 }
 
 func pendingRecordedCommand(sl flow.Slice, id string) bool {
