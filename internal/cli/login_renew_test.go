@@ -76,4 +76,16 @@ func TestSignInRenewsAfterAnHourAndKeepsWorkingWhenRenewalFails(t *testing.T) {
 	if got := renewals.Load() - renewalsAfterLogin; got != 2 {
 		t.Fatalf("renewal attempts = %d, want 2", got)
 	}
+
+	now = now.Add(30 * time.Minute)
+	run("--server", server.URL, "board")
+	if got := renewals.Load() - renewalsAfterLogin; got != 2 {
+		t.Fatalf("retried a failed renewal within the hour: attempts = %d, want 2", got)
+	}
+
+	now = now.Add(45 * time.Minute)
+	run("--server", server.URL, "board")
+	if got := renewals.Load() - renewalsAfterLogin; got != 3 {
+		t.Fatalf("renewal attempts after the hour = %d, want 3", got)
+	}
 }

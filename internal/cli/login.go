@@ -34,13 +34,13 @@ type credentials struct {
 
 type cachedToken struct {
 	oidc.Tokens
-	Server   string    `json:"server"`
-	Issuer   string    `json:"issuer"`
-	Client   string    `json:"client_id"`
-	Endpoint string    `json:"token_endpoint"`
-	Kind     string    `json:"cli_token"`
-	Expiry   time.Time `json:"expiry"`
-	Renewed  time.Time `json:"renewed_at"`
+	Server    string    `json:"server"`
+	Issuer    string    `json:"issuer"`
+	Client    string    `json:"client_id"`
+	Endpoint  string    `json:"token_endpoint"`
+	Kind      string    `json:"cli_token"`
+	Expiry    time.Time `json:"expiry"`
+	Attempted time.Time `json:"renewal_attempted_at"`
 }
 
 const tokenRenewAfter = time.Hour
@@ -49,7 +49,7 @@ func (c *credentials) needsRefresh(token cachedToken) bool {
 	if token.Expiry.Sub(c.now()) < time.Minute {
 		return true
 	}
-	return token.Refresh != "" && c.now().Sub(token.Renewed) >= tokenRenewAfter
+	return token.Refresh != "" && c.now().Sub(token.Attempted) >= tokenRenewAfter
 }
 
 func (c *credentials) remember(values ...string) {
@@ -201,7 +201,7 @@ func (c *credentials) update(token cachedToken, t oidc.Tokens) (cachedToken, err
 		return cachedToken{}, fmt.Errorf("issuer returned no %s", token.Kind)
 	}
 	token.Tokens = t
-	token.Renewed = c.now()
+	token.Attempted = c.now()
 	token.Expiry = oidc.Expiry(raw)
 	if t.Expires > 0 {
 		token.Expiry = c.now().Add(time.Duration(t.Expires) * time.Second)
@@ -262,6 +262,10 @@ func (c *credentials) token(ctx context.Context, server string) (string, error) 
 		if token == prior && c.needsRefresh(token) {
 			refreshed, err := c.refresh(ctx, token)
 			if err != nil && token.Expiry.Sub(c.now()) >= time.Minute {
+				token.Attempted = c.now()
+				if err := writeToken(path, token); err != nil {
+					return "", err
+				}
 				c.rememberTokens(token.Tokens)
 				return token.Selected(token.Kind), nil
 			}
