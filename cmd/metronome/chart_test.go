@@ -92,7 +92,7 @@ func chartFileMode(t *testing.T, deployment string, expected map[string]string) 
 			t.Fatal("file mode includes secretKeyRef")
 		}
 		switch entry.Name {
-		case "GH_TOKEN", "METRONOME_DB", "EXAMPLE_BACKLOG_BEARER", "METRONOME_GITHUB_APP_PRIVATE_KEY":
+		case "GH_TOKEN", "METRONOME_DB", "EXAMPLE_BACKLOG_BEARER", "METRONOME_GITHUB_APP_PRIVATE_KEY", "METRONOME_BOARD_SESSION_KEY":
 			t.Fatal("file mode includes a direct credential", entry.Name)
 		}
 		if name, ok := strings.CutSuffix(entry.Name, "_FILE"); ok {
@@ -658,11 +658,13 @@ secretFiles:
   - {name: GH_TOKEN, secretName: metronome-github, key: token}
   - {name: EXAMPLE_BACKLOG_BEARER, secretName: example-feed, key: bearer}
   - {name: METRONOME_GITHUB_APP_PRIVATE_KEY, secretName: example-app, key: app-key}
+  - {name: METRONOME_BOARD_SESSION_KEY, secretName: example-board, key: session-key}
 `)
 		documents := mustRender(t, "-f", postgres, "-f", extra)
 		chartFileMode(t, documents["Deployment"], map[string]string{
 			"GH_TOKEN": "metronome-github/token", "METRONOME_DB": "metronome-db/url",
 			"EXAMPLE_BACKLOG_BEARER": "example-feed/bearer", "METRONOME_GITHUB_APP_PRIVATE_KEY": "example-app/app-key",
+			"METRONOME_BOARD_SESSION_KEY": "example-board/session-key",
 		})
 		chartContains(t, documents["Deployment"], "name: auth-proxy", `name: "PROXY_TOKEN"`, `name: "example-proxy"`)
 	})
@@ -687,6 +689,14 @@ extraEnv: [{name: EXAMPLE, value: ` + sentinel + `}]`, "extraEnv name"},
 extraEnv: [{name: EXAMPLE_FILE, value: ` + sentinel + `}]`, "extraEnv name"},
 			{"app path collision", `secretFiles: [{name: METRONOME_GITHUB_APP_PRIVATE_KEY, secretName: example, key: key}]
 extraEnv: [{name: METRONOME_GITHUB_APP_PRIVATE_KEY_FILE, value: /example}]`, "extraEnv name"},
+			{"board key direct", `extraEnv: [{name: METRONOME_BOARD_SESSION_KEY, value: ` + sentinel + `}]`, "extraEnv name"},
+			{"board key direct beside secretFiles", `secretFiles: [{name: METRONOME_BOARD_SESSION_KEY, secretName: example, key: key}]
+extraEnv: [{name: METRONOME_BOARD_SESSION_KEY, value: ` + sentinel + `}]`, "extraEnv name"},
+			{"board key path collision", `secretFiles: [{name: METRONOME_BOARD_SESSION_KEY, secretName: example, key: key}]
+extraEnv: [{name: METRONOME_BOARD_SESSION_KEY_FILE, value: /example}]`, "extraEnv name"},
+			{"board key duplicates", `secretFiles: [{name: METRONOME_BOARD_SESSION_KEY, secretName: example, key: key}, {name: METRONOME_BOARD_SESSION_KEY, secretName: other, key: key}]`, "duplicate secretFiles name METRONOME_BOARD_SESSION_KEY"},
+			{"board key secretKeyRef", `extraEnv: [{name: METRONOME_BOARD_SESSION_KEY_FILE, valueFrom: {secretKeyRef: {name: example, key: token}}}]`, "extraEnv name"},
+			{"board key path as secretFiles name", `secretFiles: [{name: METRONOME_BOARD_SESSION_KEY_FILE, secretName: example, key: key}]`, "invalid secretFiles name"},
 			{"connector token_envs", `config: {connectors: [{token_envs: [EXAMPLE_BEARER]}]}
 extraEnv: [{name: EXAMPLE_BEARER, value: ` + sentinel + `}]`, "extraEnv name"},
 			{"connector token_env", `config: {connectors: [{token_env: EXAMPLE_BEARER}]}
@@ -706,6 +716,24 @@ secretFiles: [{name: EXAMPLE, secretName: example, key: token}]`, "cannot also b
 		t.Run("native App path remains valid", func(t *testing.T) {
 			mustRender(t, "-f", postgres, "--set", "extraEnv[0].name=METRONOME_GITHUB_APP_PRIVATE_KEY_FILE,extraEnv[0].value=/external/key")
 		})
+		t.Run("native board key path remains valid", func(t *testing.T) {
+			documents := mustRender(t, "-f", postgres, "--set", "extraEnv[0].name=METRONOME_BOARD_SESSION_KEY_FILE,extraEnv[0].value=/external/board-key")
+			chartContains(t, documents["Deployment"], "name: METRONOME_BOARD_SESSION_KEY_FILE\n              value: /external/board-key")
+			chartOmits(t, documents["Deployment"], "name: METRONOME_BOARD_SESSION_KEY\n", `name: "METRONOME_BOARD_SESSION_KEY"`)
+		})
+		t.Run("native board key path beside other secret files", func(t *testing.T) {
+			documents := mustRender(t, "-f", postgres, "--set-json", `secretFiles=[{"name":"GH_TOKEN","secretName":"example","key":"token"}]`,
+				"--set", "extraEnv[0].name=METRONOME_BOARD_SESSION_KEY_FILE,extraEnv[0].value=/external/board-key")
+			chartContains(t, documents["Deployment"], "name: METRONOME_BOARD_SESSION_KEY_FILE\n              value: /external/board-key")
+		})
+	})
+	t.Run("board session key secret file", func(t *testing.T) {
+		documents := mustRender(t, "-f", postgres, "--set-json", `secretFiles=[{"name":"METRONOME_BOARD_SESSION_KEY","secretName":"example-board","key":"session-key"}]`)
+		chartFileMode(t, documents["Deployment"], map[string]string{"METRONOME_DB": "metronome-db/url", "METRONOME_BOARD_SESSION_KEY": "example-board/session-key"})
+		chartContains(t, documents["Deployment"], "--secret-file", "METRONOME_BOARD_SESSION_KEY")
+	})
+	t.Run("legacy board key variable remains valid", func(t *testing.T) {
+		mustRender(t, "-f", legacy, "--set", "extraEnv[0].name=METRONOME_BOARD_SESSION_KEY,extraEnv[0].value=example")
 	})
 	t.Run("name parity", func(t *testing.T) {
 		for _, test := range []struct {
@@ -713,7 +741,7 @@ secretFiles: [{name: EXAMPLE, secretName: example, key: token}]`, "cannot also b
 			ok   bool
 		}{
 			{"GH_TOKEN", true}, {"GITHUB_TOKEN", true}, {"GH_ENTERPRISE_TOKEN", true}, {"GITHUB_ENTERPRISE_TOKEN", true},
-			{"METRONOME_GITHUB_APP_PRIVATE_KEY", true}, {"METRONOME_DB", true}, {"EXAMPLE_BEARER", true}, {"_EXAMPLE_1", true},
+			{"METRONOME_GITHUB_APP_PRIVATE_KEY", true}, {"METRONOME_BOARD_SESSION_KEY", true}, {"METRONOME_DB", true}, {"EXAMPLE_BEARER", true}, {"_EXAMPLE_1", true},
 			{"", false}, {"lower", false}, {"9EXAMPLE", false}, {"BAD-NAME", false}, {"EXAMPLE_FILE", false},
 			{"PATH", false}, {"CURL_CA_BUNDLE", false}, {"METRONOME_TOKEN", false}, {"LC_ALL", false}, {"XDG_CONFIG_HOME", false},
 			{"GIT_CONFIG", false}, {"GH_HOST", false}, {"GITHUB_ACTOR", false}, {"SSL_CERT_DIR", false}, {"GOMAXPROCS", false},

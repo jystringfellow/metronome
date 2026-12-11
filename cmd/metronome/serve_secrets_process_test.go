@@ -416,6 +416,7 @@ func TestServeSecretHandoffProcess(t *testing.T) {
 	t.Run("startup validation", func(t *testing.T) { checkServeStartupValidation(t, bin, appEnv) })
 	t.Run("member identity", func(t *testing.T) { checkServeMemberIdentity(t, bin) })
 	t.Run("secret file integration", func(t *testing.T) { checkServeSecretFileIntegration(t, bin) })
+	t.Run("board session key", func(t *testing.T) { checkServeBoardSessionKey(t, bin) })
 	t.Run("representative payload", func(t *testing.T) { checkServePayloadSize(t, bin, appEnv) })
 	t.Run("receiver", func(t *testing.T) { checkServeReceiver(t, bin) })
 }
@@ -572,6 +573,65 @@ func checkServeSecretFileIntegration(t *testing.T, bin string) {
 			t.Fatalf("unexpected mixed size failure: %v, %q", err, &child.notes)
 		}
 	})
+}
+
+// checkServeBoardSessionKey starts the compiled binary with the board session key delivered each
+// supported way and checks the key and its file path never survive in the serve process or reach a child.
+func checkServeBoardSessionKey(t *testing.T, bin string) {
+	t.Helper()
+	for _, test := range []struct {
+		name string
+		env  func(keyFile string) []string
+		flag []string
+	}{
+		{"direct variable", func(string) []string { return []string{"METRONOME_BOARD_SESSION_KEY=" + boardProcessKey} }, nil},
+		{"native file", func(keyFile string) []string { return []string{"METRONOME_BOARD_SESSION_KEY_FILE=" + keyFile} }, nil},
+		{"secret file", func(keyFile string) []string { return []string{"METRONOME_BOARD_SESSION_KEY_FILE=" + keyFile} },
+			[]string{"--secret-files-only", "--secret-file=METRONOME_BOARD_SESSION_KEY"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			config, probePath := filepath.Join(dir, "instance.json"), filepath.Join(dir, "intake.json")
+			probeArgs, err := json.Marshal(probeCommand("intake", probePath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := fmt.Sprintf(`{"version":1,"actor":"owner","commands":[{"name":"probe","kind":"intake","command":%s}],"workstreams":[{"name":"default","owners":["owner"]}]}`, probeArgs)
+			if err := os.WriteFile(config, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			keyFile := boardKeyFile(t, boardProcessKey)
+			cmd := exec.Command(bin, append([]string{"serve", "--config=" + config, "--db=:memory:", "--addr=127.0.0.1:0", "--tick=1h"}, test.flag...)...)
+			cmd.Dir, cmd.Env = dir, append(serveTestEnv(dir), test.env(keyFile)...)
+			child := startSecretsProcess(t, cmd)
+			client := child.ready(t)
+			postServeFixture(t, client, "/v1/workstreams/default/sources", flow.SourceSpec{Name: "registered", Command: "probe", Every: "1h"})
+			probe := child.probe(t, probePath)
+			if probe.ParentPID != cmd.Process.Pid || !strings.Contains(probe.Parent, testControl) || !strings.Contains(probe.Parent, secretenv.Marker+"=") {
+				t.Fatal("initial environment does not belong to the scrubbed original PID")
+			}
+			for label, environ := range map[string]string{"serve process": probe.Parent, "intake child": strings.Join(probe.Own, "\x00")} {
+				// Match NAME= assignments: on macOS the serve environment is read with ps, which also prints arguments.
+				for _, name := range []string{"METRONOME_BOARD_SESSION_KEY=", "METRONOME_BOARD_SESSION_KEY_FILE="} {
+					if strings.Contains(environ, name) {
+						t.Errorf("%s environment still sets %s", label, strings.TrimSuffix(name, "="))
+					}
+				}
+				for _, secret := range []string{boardProcessKey, keyFile} {
+					if strings.Contains(environ, secret) {
+						t.Errorf("%s environment holds the board session key or its path", label)
+					}
+				}
+			}
+			if !slices.ContainsFunc(probe.Own, func(entry string) bool { return entry == testControl }) {
+				t.Error("unrelated variable did not reach the intake child")
+			}
+			child.stop(t, false)
+			if strings.Contains(child.out.String()+child.notes.String(), boardProcessKey) {
+				t.Error("serve output contains the board session key")
+			}
+		})
+	}
 }
 
 func checkServeSecretLoops(t *testing.T, child *secretsProcess, client api.Client, feed string, headers map[string]string, lock *sync.Mutex, captured, github []string, notifyPath, runnerPath string) {
