@@ -140,6 +140,8 @@ func TestBoardPageMembers(t *testing.T) {
 	svc.Ready(eng, storage)
 	page := openBoardBrowser(t, svc)
 	page.navigate("/?workstream=default")
+	page.waitFor(peopleSummary)
+	openPeople(page)
 	page.waitFor(personRole("pat@example.com", "Member"))
 	page.waitFor(personRow("service") + `?.textContent.includes('Member (inactive: reserved service identity)')`)
 	page.check(`!document.querySelector('[aria-label="Workstream members"]')`)

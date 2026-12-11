@@ -1845,8 +1845,13 @@ and revokes sessions after loss of those roles. Slice 2's engine permission matr
 unauthorized writes return a role-specific 403 without dropping open-mode sessions.
 
 Sessions expose `operator` and `can_create_workstream` on whoami and device completion. The board offers
-POST `/v1/workstreams` under the instance creation policy, and owner/operator collaborator add/remove
-controls using POST `/v1/workstreams/{name}/collaborators/add|remove`. Active collaborators can answer
+POST `/v1/workstreams` under the instance creation policy, and owner/operator people controls using POST
+`/v1/workstreams/{name}/collaborators/add|remove` and `/owners/add|remove`. A role change is those same
+requests in sequence. A board session may not remove a workstream's last owner (409), and its `/owners/add`
+refuses any identity a collaborator add would refuse, with the same message; other callers keep the
+existing owner rules. Read-only `GET /v1/workstreams/{name}/people/suggestions?q=` suggests known people
+(role holders on any workstream and event actors) for owners and operators of that workstream, excluding
+current role holders and identities a collaborator add would refuse; run tokens are refused. Active collaborators can answer
 ordinary asks on their stream; release sign-off retains the item-owner requirement. Collaborator added,
 removed and seeded events render in activity. Idempotency fingerprints include the workstream name.
 

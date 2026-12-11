@@ -4,6 +4,7 @@ import { CssBaseline, ThemeProvider } from '@mui/material';
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { ToastProvider } from './Toast';
 import { applyThemeMode, boardTheme, colorScheme, currentThemeMode, readStoredTheme, saveStoredTheme, ThemeModeContext, themeStorageKey, type ThemeMode } from './theme';
 import './theme-defaults.css';
 
@@ -48,7 +49,7 @@ function BoardRoot() {
     <ThemeModeContext.Provider value={{ mode, toggle }}>
       <ThemeProvider theme={theme}>
         <CssBaseline />
-        <App />
+        <ToastProvider><App /></ToastProvider>
       </ThemeProvider>
     </ThemeModeContext.Provider>
   </CacheProvider>;

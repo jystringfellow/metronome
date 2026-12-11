@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,16 +17,51 @@ const (
 	newWorkstreamButton = `document.querySelector('#new-workstream')`
 	newWorkstreamDialog = `document.querySelector('[data-dialog="new-workstream"] [role="dialog"]')`
 	requestAccessButton = `document.querySelector('[data-header-access] [data-key="request-access"]')`
-	peopleSection       = `document.querySelector('[data-people]')`
 	dialogClosed        = `!document.querySelector('[data-dialog="new-workstream"]')`
+	peopleSummary       = `document.querySelector('[data-people-summary]')`
+	peopleDialog        = `document.querySelector('[data-dialog="people"] [role="dialog"]')`
+	peopleClosed        = `!document.querySelector('[data-dialog="people"]')`
+	managesPeople       = peopleSummary + `?.getAttribute('aria-label').startsWith('Manage people:')`
+	viewsPeople         = peopleSummary + `?.getAttribute('aria-label').startsWith('View people:')`
+	peopleStatus        = `document.querySelector('[data-dialog="people"] [data-workstream-status]')?.textContent`
+	toastText           = `document.querySelector('[data-toast]')?.textContent`
+	noPeopleControls    = `!document.querySelector('[data-dialog="people"] :is(select, input, textarea, [data-remove], [data-decline], [data-action], [data-operators-note])')`
 )
 
 func personRow(actor string) string {
-	return `document.querySelector('[data-people] tr[data-person=` + strconv.Quote(actor) + `]')`
+	return `document.querySelector('[data-dialog="people"] [data-person=` + strconv.Quote(actor) + `]')`
 }
 
 func personRole(actor, role string) string {
 	return personRow(actor) + `?.dataset.role === ` + strconv.Quote(role)
+}
+
+func roleSelect(actor string) string {
+	return `document.querySelector('[data-role-select=` + strconv.Quote(actor) + `]')`
+}
+
+func openPeople(page *boardBrowser) {
+	page.t.Helper()
+	page.click(`[data-people-summary]`)
+	page.waitFor(peopleDialog + ` && ` + peopleDialog + `.contains(document.activeElement)`)
+}
+
+func closePeople(page *boardBrowser) {
+	page.t.Helper()
+	page.key("Escape")
+	page.waitFor(peopleClosed + ` && document.activeElement === ` + peopleSummary)
+}
+
+func chooseOption(page *boardBrowser, selector, value string) {
+	page.t.Helper()
+	page.eval(`(() => { const select = document.querySelector(` + strconv.Quote(selector) + `); select.focus(); select.value = ` + strconv.Quote(value) + `;
+		select.dispatchEvent(new Event('change', { bubbles: true })); })()`)
+}
+
+func addPerson(page *boardBrowser, actor string) {
+	page.t.Helper()
+	fillWorkstreamAction(page, "add-person", "actor", actor)
+	page.click(actionSelector("add-person"))
 }
 
 func createWorkstream(page *boardBrowser, name string) {
@@ -36,11 +72,11 @@ func createWorkstream(page *boardBrowser, name string) {
 	page.click(actionSelector("create-workstream"))
 }
 
-func removeCollaborator(page *boardBrowser, actor string) {
+func removePerson(page *boardBrowser, actor string) {
 	page.t.Helper()
 	page.click(`[data-remove=` + strconv.Quote(actor) + `]`)
-	page.waitFor(`document.activeElement?.dataset.action === 'remove-collaborator'`)
-	page.click(actionSelector("remove-collaborator"))
+	page.waitFor(`document.activeElement?.dataset.action === 'remove-person'`)
+	page.click(actionSelector("remove-person"))
 }
 
 func requestAccess(page *boardBrowser, message string) {
@@ -121,7 +157,7 @@ func TestBoardPagePeopleNewWorkstreamDialog(t *testing.T) {
 
 	createWorkstream(page, "team")
 	page.waitFor(`document.querySelector('#view-title')?.textContent === 'team' && ` + dialogClosed)
-	page.waitFor(personRole("reader", "Owner"))
+	page.waitFor(peopleSummary + `?.getAttribute('aria-label') === 'Manage people: 1 owner, 0 collaborators'`)
 }
 
 func TestBoardPagePeopleNewWorkstreamClosesRail(t *testing.T) {
@@ -142,51 +178,275 @@ func TestBoardPagePeopleNewWorkstreamClosesRail(t *testing.T) {
 	page.waitFor(`!document.querySelector('#rail') && document.querySelector('#rail-toggle').getAttribute('aria-expanded') === 'false'`)
 }
 
-func TestBoardPagePeopleSection(t *testing.T) {
+func TestBoardPagePeopleCollapsed(t *testing.T) {
 	boardBrowserPath(t)
-	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) {
-		cfg.SignIn = true
-		cfg.Operators = append(cfg.Operators, "planner")
-		cfg.ServiceActors = map[string]bool{"service": true}
-	})
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
 	ok := boardRequireResult(t)
 	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
 	page := fixture.page
 	page.open("/?workstream=default")
 	fixture.signIn()
-	page.waitFor(personRole("pat", "Owner") + ` && ` + personRole("sam", "Collaborator"))
-	page.check(`document.querySelectorAll('[data-people]').length === 1 && document.querySelectorAll('[data-people] tr[data-person="pat"]').length === 1`)
-	page.check(`document.querySelector('#view-title').compareDocumentPosition(` + peopleSection + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
-	page.check(peopleSection + `.querySelector('h2').textContent === 'People' && Array.from(` + peopleSection + `.querySelectorAll('thead th')).map(th => th.textContent).slice(0, 2).join() === 'Person,Role'`)
-	page.check(`!document.body.textContent.includes('Owners:') && !document.body.textContent.includes('Collaborators:') && !document.querySelector('[aria-label="Workstream members"]')`)
-	page.check(`!` + personRow("pat") + `.querySelector('button') && ` + personRow("sam") + `.querySelector('[data-remove="sam"]').getAttribute('aria-label') === 'Remove sam…'`)
-	page.check(`!` + requestAccessButton)
+	page.waitFor(sessionUI + ` && ` + managesPeople)
+	page.check(`!document.querySelector('[data-people], main table, main input, main select, main form, [data-add-person]') && ` + peopleClosed)
+	page.check(`document.querySelector('#view-title').parentElement.contains(` + peopleSummary + `)`)
+	page.check(peopleSummary + `.querySelector('[data-people-counts]').textContent === '1 owner · 1 collaborator' && !document.querySelector('[data-people-pending]')`)
+	page.check(peopleSummary + `.getAttribute('aria-label') === 'Manage people: 1 owner, 1 collaborator' && ` + peopleSummary + `.getAttribute('aria-haspopup') === 'dialog'`)
 
-	before := fixture.eng.LastSeq()
-	page.click(`[data-remove="sam"]`)
-	page.waitFor(`document.querySelector('[data-confirm-remove="sam"]')?.textContent.includes('Remove sam as a collaborator?')`)
-	page.check(`document.activeElement?.dataset.action === 'remove-collaborator' && document.activeElement.getAttribute('aria-label') === 'Remove sam'`)
-	page.click(`[data-confirm-remove="sam"] button:not([data-action])`)
-	page.waitFor(`!document.querySelector('[data-confirm-remove="sam"]') && document.activeElement === document.querySelector('[data-remove="sam"]')`)
-	fixture.noEventsSince(before)
-	removeCollaborator(page, "sam")
-	page.waitFor(`!` + personRow("sam"))
-	events := fixture.eng.EventsAfter(before, 0)
-	if len(events) != 1 || events[0].Type != flow.EvCollaboratorRemoved || events[0].Actor != "pat" {
-		t.Fatalf("remove events = %+v", events)
+	openPeople(page)
+	page.check(`document.getElementById(` + peopleDialog + `.getAttribute('aria-labelledby')).textContent === 'People in default'`)
+	page.check(personRole("pat", "Owner") + ` && ` + personRole("sam", "Collaborator") + ` && ` + personRow("pat") + `.textContent.includes('(you)') && !` + personRow("sam") + `.textContent.includes('(you)')`)
+	page.check(personRow("pat") + `.compareDocumentPosition(` + personRow("sam") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
+	page.check(`Array.from(` + peopleDialog + `.querySelectorAll('button, input, select')).every(control => control.getAttribute('aria-label') || control.labels?.length || control.textContent.trim())`)
+	for range 12 {
+		page.key("Tab")
+		page.check(peopleDialog + `.contains(document.activeElement)`)
+	}
+	for range 4 {
+		page.key("Shift+Tab")
+		page.check(peopleDialog + `.contains(document.activeElement)`)
+	}
+	closePeople(page)
+	openPeople(page)
+	page.click(`[data-dialog="people"] [data-key="people-done"]`)
+	page.waitFor(peopleClosed + ` && document.activeElement === ` + peopleSummary)
+}
+
+func TestBoardPagePeoplePendingBadge(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	ok := boardRequireResult(t)
+	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+	ok(fixture.eng.RequestAccess(flow.WithAuth(t.Context(), fixture.issuer.URL, "kim-sub"), "kim", "", "default", "Please add me."))
+	page := fixture.page
+	noBadge := `!document.querySelector('[data-people-pending]') && !` + peopleSummary + `.getAttribute('aria-label').includes('request')`
+	page.open("/?workstream=default")
+	page.waitFor(viewsPeople)
+	page.check(noBadge)
+	signOut := func() {
+		page.allowErrors(browserErrorEntry{"/v1/whoami", 401})
+		page.eval(`Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Sign out').click()`)
+		page.waitFor(`document.querySelector('[data-auth="anonymous"]')`)
+	}
+	for _, viewer := range []struct {
+		actor  string
+		badged bool
+	}{{"pat", true}, {"sam", false}, {"reader", false}, {"operator", true}} {
+		fixture.issue(viewer.actor, time.Now().Add(time.Hour))
+		fixture.signIn()
+		page.waitFor(sessionUI + `?.textContent === 'Signed in as ` + viewer.actor + `'`)
+		if viewer.badged {
+			page.waitFor(`document.querySelector('[data-people-pending="1"]')?.textContent === '1 request'`)
+			page.check(peopleSummary + `.getAttribute('aria-label').endsWith(', 1 pending access request')`)
+		} else {
+			page.waitFor(viewsPeople)
+			page.check(noBadge)
+		}
+		signOut()
+	}
+}
+
+func TestBoardPagePeopleRoleChange(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	ok := boardRequireResult(t)
+	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	page.check(`document.querySelector('[data-operators-note]')?.textContent === 'Instance operators can also manage this workstream.' && !` + personRow("operator") + ` && !` + personRow("planner"))
+	page.check(roleSelect("sam") + `.value === 'collaborator' && ` + roleSelect("sam") + `.getAttribute('aria-label') === 'Role for sam' && ` + roleSelect("pat") + `.disabled`)
+	events := func(before int64, want ...string) {
+		t.Helper()
+		got := []string{}
+		for _, event := range fixture.eng.EventsAfter(before, 0) {
+			if event.Actor != "pat" {
+				t.Fatalf("event %s by %s", event.Type, event.Actor)
+			}
+			got = append(got, event.Type)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("events %v, want %v", got, want)
+		}
 	}
 
-	page.check(`document.querySelector('[data-add-person]').compareDocumentPosition(` + peopleSection + `.querySelector('table')) & Node.DOCUMENT_POSITION_PRECEDING`)
-	page.allowErrors(browserErrorEntry{"/v1/workstreams/default/collaborators/add", 400})
+	before := fixture.eng.LastSeq()
+	chooseOption(page, `[data-role-select="sam"]`, "owner")
+	page.waitFor(personRole("sam", "Owner") + ` && ` + toastText + ` === 'sam is now an owner.'`)
+	events(before, flow.EvOwnerAdded, flow.EvCollaboratorRemoved)
+	page.check(`document.activeElement === ` + roleSelect("sam"))
+	page.waitFor(`!` + roleSelect("pat") + `.disabled && !document.querySelector('[data-last-owner]') && document.querySelector('[data-remove="pat"]')`)
+	page.check(`!document.body.textContent.includes('Saved.') && !` + peopleStatus)
+
 	before = fixture.eng.LastSeq()
-	fillWorkstreamAction(page, "add-collaborator", "actor", "service")
-	page.click(actionSelector("add-collaborator"))
-	page.waitFor(`document.querySelector('[data-workstream-status]')?.textContent.includes('cannot add collaborator: reserved service identity')`)
-	page.check(`document.querySelector('[data-add-person] input[name="actor"]').value === 'service'`)
-	fixture.noEventsSince(before)
-	fillWorkstreamAction(page, "add-collaborator", "actor", "kim")
-	page.click(actionSelector("add-collaborator"))
-	page.waitFor(personRole("kim", "Collaborator") + ` && document.querySelector('[data-add-person] input[name="actor"]').value === ''`)
+	chooseOption(page, `[data-role-select="sam"]`, "collaborator")
+	page.waitFor(personRole("sam", "Collaborator") + ` && ` + toastText + ` === 'sam is now a collaborator.'`)
+	events(before, flow.EvCollaboratorAdded, flow.EvOwnerRemoved)
+	if operators := fixture.eng.Config().Operators; strings.Join(operators, ",") != "operator,planner" {
+		t.Fatalf("operators changed: %v", operators)
+	}
+	page.check(`!document.body.textContent.includes('Saved.')`)
+}
+
+func TestBoardPagePeopleLastOwner(t *testing.T) {
+	boardBrowserPath(t)
+	var demote atomic.Bool
+	var fixture *boardSessionBrowser
+	fixture = newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") },
+		func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/workstreams/default/owners/remove" && demote.CompareAndSwap(true, false) {
+					if _, err := fixture.eng.RemoveOwner(r.Context(), "operator", "", "default", "sam"); err != nil {
+						t.Errorf("remove the other owner: %v", err)
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	page.check(personRow("pat") + `.querySelector('[data-last-owner]')?.textContent === 'The last owner cannot be demoted or removed. Make someone else an owner first.'`)
+	page.check(roleSelect("pat") + `.disabled && document.getElementById(` + roleSelect("pat") + `.getAttribute('aria-describedby'))?.dataset.lastOwner !== undefined && !document.querySelector('[data-remove="pat"]')`)
+
+	boardRequireResult(t)(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "sam"))
+	page.waitFor(personRole("sam", "Owner") + ` && !` + roleSelect("pat") + `.disabled`)
+	page.allowErrors(browserErrorEntry{"/v1/workstreams/default/owners/remove", 409})
+	demote.Store(true)
+	before := fixture.eng.LastSeq()
+	chooseOption(page, `[data-role-select="pat"]`, "collaborator")
+	page.waitFor(peopleStatus + `?.includes(` + strconv.Quote(flow.LastOwnerRefusal) + `)`)
+	page.waitFor(personRole("pat", "Owner") + ` && !` + personRow("sam") + ` && ` + roleSelect("pat") + `.disabled`)
+	got := []string{}
+	for _, event := range fixture.eng.EventsAfter(before, 0) {
+		got = append(got, event.Type+":"+event.Actor)
+	}
+	if want := []string{flow.EvCollaboratorAdded + ":pat", flow.EvOwnerRemoved + ":operator", flow.EvCollaboratorRemoved + ":pat"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	fixture.eng.View(func(st *flow.State) {
+		if owners := st.Workstreams["default"].Owners; len(owners) != 1 || owners[0] != "pat" || st.IsActiveCollaborator(fixture.eng.Config(), "default", "pat") {
+			t.Fatalf("owners %v", owners)
+		}
+	})
+}
+
+func TestBoardPagePeopleUndoOnlyWhatChanged(t *testing.T) {
+	boardBrowserPath(t)
+	var stale atomic.Bool
+	var fixture *boardSessionBrowser
+	fixture = newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") },
+		func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/workstreams/default/collaborators/add" && stale.Load() {
+					if _, err := fixture.eng.AddCollaborator(r.Context(), "operator", "", "default", "pat"); err != nil {
+						t.Errorf("add pat as a collaborator elsewhere: %v", err)
+					}
+				}
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/workstreams/default/owners/remove" && stale.CompareAndSwap(true, false) {
+					if _, err := fixture.eng.RemoveOwner(r.Context(), "operator", "", "default", "sam"); err != nil {
+						t.Errorf("remove the other owner: %v", err)
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	boardRequireResult(t)(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "sam"))
+	page.waitFor(personRole("sam", "Owner") + ` && ` + personRole("pat", "Owner") + ` && !` + roleSelect("pat") + `.disabled`)
+	page.allowErrors(browserErrorEntry{"/v1/workstreams/default/owners/remove", 409})
+	stale.Store(true)
+	before := fixture.eng.LastSeq()
+	chooseOption(page, `[data-role-select="pat"]`, "collaborator")
+	page.waitFor(peopleStatus + `?.includes(` + strconv.Quote(flow.LastOwnerRefusal) + `)`)
+	got := []string{}
+	for _, event := range fixture.eng.EventsAfter(before, 0) {
+		got = append(got, event.Type+":"+event.Actor)
+	}
+	if want := []string{flow.EvCollaboratorAdded + ":operator", flow.EvOwnerRemoved + ":operator"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	fixture.eng.View(func(st *flow.State) {
+		if owners := st.Workstreams["default"].Owners; len(owners) != 1 || owners[0] != "pat" || !st.IsActiveCollaborator(fixture.eng.Config(), "default", "pat") {
+			t.Fatalf("undo removed a role the action did not grant: owners %v", owners)
+		}
+	})
+}
+
+func TestBoardPagePeopleRetryReplaysRequest(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	ok := boardRequireResult(t)
+	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "kim"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	const lost = `'Could not confirm the action. Retry to check its result.'`
+	loseResponses := func(path string) {
+		t.Helper()
+		page.eval(`(() => { const original = window.fetch; let lost = 3; window.fetch = function (input, init) {
+			const response = original.apply(this, arguments);
+			if (init?.method !== 'POST' || !String(input).endsWith(` + strconv.Quote(path) + `) || lost <= 0) return response;
+			lost--;
+			return response.then(() => { throw new TypeError('Failed to fetch'); });
+		}; return true; })()`)
+	}
+	replayed := func(path, actor string) {
+		t.Helper()
+		var posts []browserPost
+		for _, post := range fixture.requests.apiPosts() {
+			if post.Path == path && strings.Contains(post.Body, `"`+actor+`"`) {
+				posts = append(posts, post)
+			}
+		}
+		if len(posts) != 4 {
+			t.Fatalf("%s posts for %s = %d, want 3 lost attempts and 1 retry: %v", path, actor, len(posts), posts)
+		}
+		for _, post := range posts {
+			if post.Key != posts[0].Key || post.Body != posts[0].Body || post.Status != http.StatusOK {
+				t.Fatalf("retry did not replay the original request: %v", posts)
+			}
+		}
+	}
+	events := func(before int64, want ...string) {
+		t.Helper()
+		got := []string{}
+		for _, event := range fixture.eng.EventsAfter(before, 0) {
+			got = append(got, event.Type)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("events %v, want %v", got, want)
+		}
+	}
+
+	loseResponses("/v1/workstreams/default/owners/add")
+	before := fixture.eng.LastSeq()
+	chooseOption(page, `[data-role-select="sam"]`, "owner")
+	page.waitFor(peopleStatus + ` === ` + lost + ` && ` + actionButton("role:sam") + `?.textContent === 'Retry: Change role' &&
+		` + actionButton("role:sam") + `.getAttribute('aria-label') === 'Retry: Change role for sam' && !` + actionButton("role:sam") + `.disabled`)
+	page.click(actionSelector("role:sam"))
+	page.waitFor(personRole("sam", "Owner") + ` && ` + toastText + ` === 'sam is now an owner.' && !` + actionButton("role:sam"))
+	events(before, flow.EvOwnerAdded, flow.EvCollaboratorRemoved)
+	replayed("/v1/workstreams/default/owners/add", "sam")
+
+	loseResponses("/v1/workstreams/default/collaborators/remove")
+	before = fixture.eng.LastSeq()
+	removePerson(page, "kim")
+	page.waitFor(peopleStatus + ` === ` + lost + ` && ` + actionButton("remove-person") + `?.textContent === 'Retry: Remove' && !` + actionButton("remove-person") + `.disabled`)
+	page.click(actionSelector("remove-person"))
+	page.waitFor(`!` + personRow("kim") + ` && ` + toastText + ` === 'Removed kim.'`)
+	events(before, flow.EvCollaboratorRemoved)
+	replayed("/v1/workstreams/default/collaborators/remove", "kim")
 }
 
 func TestBoardPagePeopleReadOnly(t *testing.T) {
@@ -196,27 +456,50 @@ func TestBoardPagePeopleReadOnly(t *testing.T) {
 	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
 	ok(fixture.eng.RequestAccess(flow.WithAuth(t.Context(), fixture.issuer.URL, "kim-sub"), "kim", "", "default", "Please add me."))
 	page := fixture.page
-	controls := `!document.querySelector('[data-people] [data-remove], [data-people] [data-decline], [data-people] [data-action], [data-people] input')`
-
+	readOnly := func() {
+		t.Helper()
+		page.waitFor(viewsPeople)
+		openPeople(page)
+		page.check(personRole("pat", "Owner") + ` && ` + personRole("sam", "Collaborator") + ` && ` + noPeopleControls + ` && !document.querySelector('[data-access-request]')`)
+		page.check(personRow("sam") + `.querySelector('[data-role-text]').textContent === 'Collaborator'`)
+		closePeople(page)
+	}
 	page.open("/?workstream=default")
-	page.waitFor(personRole("pat", "Owner") + ` && ` + personRole("sam", "Collaborator"))
-	page.check(controls + ` && !` + requestAccessButton)
+	readOnly()
+	page.check(`!` + requestAccessButton)
 
 	fixture.issue("sam", time.Now().Add(time.Hour))
 	fixture.signIn()
 	page.waitFor(sessionUI + `?.textContent === 'Signed in as sam'`)
-	page.check(personRole("sam", "Collaborator") + ` && ` + controls + ` && !` + requestAccessButton + ` && !document.querySelector('[data-access-request]')`)
+	readOnly()
+	page.check(`!` + requestAccessButton)
+	page.allowErrors(browserErrorEntry{"/v1/whoami", 401})
+	page.eval(`Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Sign out').click()`)
+	page.waitFor(`document.querySelector('[data-auth="anonymous"]')`)
+
+	fixture.issue("reader", time.Now().Add(time.Hour))
+	fixture.signIn()
+	page.waitFor(sessionUI + `?.textContent === 'Signed in as reader' && ` + requestAccessButton)
+	readOnly()
 }
 
-func TestBoardPagePeopleOperatorSeesNoRequestAccess(t *testing.T) {
+func TestBoardPagePeopleOperator(t *testing.T) {
 	boardBrowserPath(t)
 	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
 	fixture.issue("operator", time.Now().Add(time.Hour))
 	page := fixture.page
 	page.open("/?workstream=default")
 	fixture.signIn()
-	page.waitFor(sessionUI + `?.textContent === 'Signed in as operator' && ` + actionButton("add-collaborator"))
-	page.check(`!` + requestAccessButton + ` && !` + personRow("pat") + `.querySelector('button')`)
+	page.waitFor(sessionUI + `?.textContent === 'Signed in as operator' && ` + managesPeople)
+	page.check(`!` + requestAccessButton)
+	openPeople(page)
+	page.check(`document.querySelector('[data-operators-note]') && ` + actionButton("add-person") + ` && !` + personRow("operator") + ` && ` + roleSelect("pat") + `.disabled`)
+	addPerson(page, "sam")
+	page.waitFor(personRole("sam", "Collaborator"))
+	chooseOption(page, `[data-role-select="sam"]`, "owner")
+	page.waitFor(personRole("sam", "Owner") + ` && !` + personRow("operator"))
+	removePerson(page, "sam")
+	page.waitFor(`!` + personRow("sam"))
 }
 
 func TestBoardPagePeopleArchived(t *testing.T) {
@@ -228,8 +511,126 @@ func TestBoardPagePeopleArchived(t *testing.T) {
 	page := fixture.page
 	page.open("/?workstream=default")
 	fixture.signIn()
-	page.waitFor(sessionUI + `?.textContent === 'Signed in as pat' && ` + personRole("pat", "Owner") + ` && ` + personRole("sam", "Collaborator"))
-	page.check(`!document.querySelector('[data-people] [data-remove], [data-people] [data-decline], [data-people] [data-action], [data-people] input') && !` + requestAccessButton)
+	page.waitFor(sessionUI + `?.textContent === 'Signed in as pat' && ` + viewsPeople)
+	page.check(`!document.querySelector('[data-people-pending]') && !` + requestAccessButton)
+	openPeople(page)
+	page.check(personRole("pat", "Owner") + ` && ` + personRole("sam", "Collaborator") + ` && ` + noPeopleControls)
+}
+
+func TestBoardPagePeopleSearch(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) {
+		cfg.SignIn = true
+		cfg.Operators = append(cfg.Operators, "planner")
+		cfg.ServiceActors = map[string]bool{"service": true}
+	})
+	ok := boardRequireResult(t)
+	ok(fixture.eng.CreateWorkstream(t.Context(), "alex", "", "team", flow.PartialLimits{}))
+	ok(fixture.eng.AddCollaborator(t.Context(), "alex", "", "team", "alana"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	const field = `document.querySelector('[data-add-person] input[name="actor"]')`
+	options := `Array.from(document.querySelectorAll('[role="listbox"] [role="option"]')).map(option => option.textContent).join()`
+	page.check(field + `.labels[0]?.textContent.includes('Search people or enter an address') && ` + field + `.getAttribute('role') === 'combobox'`)
+	page.focus(`[data-add-person] input[name="actor"]`)
+	page.typeText("a")
+	page.waitFor(options + ` === 'alana,alex,operator,planner'`)
+	page.typeText("l")
+	page.waitFor(options + ` === 'alana,alex'`)
+	page.typeText("e")
+	page.waitFor(options + ` === 'alex'`)
+	page.click(`[role="listbox"] [role="option"]`)
+	page.waitFor(field + `.value === 'alex' && !document.querySelector('[role="listbox"]')`)
+	chooseOption(page, `[data-add-person] select[name="add-role"]`, "owner")
+	page.check(actionButton("add-person") + `.getAttribute('aria-label') === 'Add person as owner'`)
+	before := fixture.eng.LastSeq()
+	page.click(actionSelector("add-person"))
+	page.waitFor(personRole("alex", "Owner") + ` && ` + field + `.value === '' && ` + toastText + ` === 'Added alex as an owner.'`)
+	if events := fixture.eng.EventsAfter(before, 0); len(events) != 1 || events[0].Type != flow.EvOwnerAdded || events[0].Actor != "pat" {
+		t.Fatalf("add owner events = %+v", events)
+	}
+
+	chooseOption(page, `[data-add-person] select[name="add-role"]`, "collaborator")
+	page.allowErrors(browserErrorEntry{"/v1/workstreams/default/collaborators/add", 400})
+	before = fixture.eng.LastSeq()
+	addPerson(page, "service")
+	page.waitFor(peopleStatus + `?.includes('cannot add collaborator: reserved service identity')`)
+	page.check(field + `.value === 'service'`)
+	fixture.noEventsSince(before)
+	addPerson(page, "robin@example.com")
+	page.waitFor(personRole("robin@example.com", "Collaborator") + ` && ` + toastText + ` === 'Added robin@example.com as a collaborator.' && !` + peopleStatus)
+	page.check(`!document.body.textContent.includes('Saved.')`)
+}
+
+func TestBoardPagePeopleRequests(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	ok := boardRequireResult(t)
+	ok(fixture.eng.RequestAccess(flow.WithAuth(t.Context(), fixture.issuer.URL, "kim-sub"), "kim", "", "default", "Can I help with the intake work?"))
+	ok(fixture.eng.RequestAccess(flow.WithAuth(t.Context(), fixture.issuer.URL, "lee-sub"), "lee", "", "default", ""))
+	ok(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "lee"))
+	pendingID := func(requester string) string {
+		t.Helper()
+		var id string
+		fixture.eng.View(func(st *flow.State) {
+			for _, request := range st.AccessRequestsFor(fixture.eng.Config(), "default", requester) {
+				if request.Requester == requester && request.Status == flow.AccessPending {
+					id = request.ID
+				}
+			}
+		})
+		if id == "" {
+			t.Fatalf("no pending request for %s", requester)
+		}
+		return id
+	}
+	kim, lee := pendingID("kim"), pendingID("lee")
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.issue("lee", time.Now().Add(time.Hour))
+	fixture.signIn()
+	page.waitFor(sessionUI + `?.textContent === 'Signed in as lee' && document.querySelector('[data-people-pending="2"]')`)
+	openPeople(page)
+	page.waitFor(`document.querySelector('[data-access-request="` + kim + `"]')`)
+	page.check(`!document.querySelector('[data-access-request="` + lee + `"]')`)
+	closePeople(page)
+	page.allowErrors(browserErrorEntry{"/v1/whoami", 401})
+	page.eval(`Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Sign out').click()`)
+	page.waitFor(`document.querySelector('[data-auth="anonymous"]')`)
+
+	fixture.issue("pat", time.Now().Add(time.Hour))
+	fixture.signIn()
+	page.waitFor(sessionUI + `?.textContent === 'Signed in as pat' && document.querySelector('[data-people-pending="2"]')`)
+	openPeople(page)
+	request := `document.querySelector('[data-access-request="` + kim + `"]')`
+	page.waitFor(request + `?.textContent.includes('kim asks to collaborate: “Can I help with the intake work?”') && document.querySelector('[data-access-request="` + lee + `"]')`)
+	page.check(actionButton("approve-access:"+kim) + `.textContent === 'Approve as collaborator' && document.querySelector('[data-grant="` + kim + `"]').getAttribute('aria-label') === 'Role to grant kim'`)
+	chooseOption(page, `[data-grant="`+kim+`"]`, "owner")
+	page.waitFor(actionButton("approve-access:"+kim) + `.textContent === 'Approve as owner' && ` + actionButton("approve-access:"+kim) + `.getAttribute('aria-label') === 'Approve kim as owner'`)
+	before := fixture.eng.LastSeq()
+	page.click(actionSelector("approve-access:" + kim))
+	page.waitFor(personRole("kim", "Owner") + ` && !` + request + ` && ` + toastText + ` === 'Approved kim as an owner.'`)
+	got := []string{}
+	for _, event := range fixture.eng.EventsAfter(before, 0) {
+		got = append(got, event.Type)
+	}
+	if want := []string{flow.EvAccessApproved, flow.EvCollaboratorAdded, flow.EvOwnerAdded, flow.EvCollaboratorRemoved}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("approve as owner events %v, want %v", got, want)
+	}
+
+	page.click(`[data-decline="` + lee + `"]`)
+	page.waitFor(`document.querySelector('[data-confirm-decline="` + lee + `"]')?.textContent.includes('Decline lee’s request?') && document.activeElement?.name === 'reason'`)
+	fillWorkstreamAction(page, "decline-access:"+lee, "reason", "Already an owner.")
+	page.click(actionSelector("decline-access:" + lee))
+	page.waitFor(`!document.querySelector('[data-access-request="` + lee + `"]') && !document.querySelector('[data-people-pending]')`)
+	fixture.eng.View(func(st *flow.State) {
+		if request := st.AccessRequest(lee); request.Status != flow.AccessDeclined || request.Reason != "Already an owner." || request.DecidedBy != "pat" {
+			t.Fatalf("declined request = %+v", request)
+		}
+	})
 }
 
 func TestBoardPagePeopleFocusAfterConfirm(t *testing.T) {
@@ -256,24 +657,35 @@ func TestBoardPagePeopleFocusAfterConfirm(t *testing.T) {
 	}
 	kim, lee := pendingID("kim"), pendingID("lee")
 	page := fixture.page
-	const addPerson = `document.querySelector('[data-add-person] input[name="actor"]')`
+	const addField = `document.querySelector('[data-add-person] input[name="actor"]')`
 	page.open("/?workstream=default")
 	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
 	page.waitFor(personRole("sam", "Collaborator") + ` && ` + actionButton("approve-access:"+kim) + ` && ` + actionButton("approve-access:"+lee))
 
-	// A confirmed remove moves focus to a surviving control, not document.body.
-	removeCollaborator(page, "sam")
-	page.waitFor(`!` + personRow("sam") + ` && document.activeElement === ` + addPerson)
+	before := fixture.eng.LastSeq()
+	page.click(`[data-remove="sam"]`)
+	page.waitFor(`document.querySelector('[data-confirm-remove="sam"]')?.textContent.includes('Remove sam from this workstream?')`)
+	page.check(`document.activeElement?.dataset.action === 'remove-person' && document.activeElement.getAttribute('aria-label') === 'Remove sam' && document.activeElement.textContent === 'Remove'`)
+	page.click(`[data-confirm-remove="sam"] button:not([data-action])`)
+	page.waitFor(`!document.querySelector('[data-confirm-remove="sam"]') && document.activeElement === document.querySelector('[data-remove="sam"]')`)
+	page.check(`document.activeElement.textContent === 'Remove…' && document.activeElement.getAttribute('aria-label') === 'Remove sam…'`)
+	fixture.noEventsSince(before)
 
-	// A confirmed approve moves focus to a surviving control.
+	removePerson(page, "sam")
+	page.waitFor(`!` + personRow("sam") + ` && document.activeElement === ` + addField)
+	if events := fixture.eng.EventsAfter(before, 0); len(events) != 1 || events[0].Type != flow.EvCollaboratorRemoved || events[0].Actor != "pat" {
+		t.Fatalf("remove events = %+v", events)
+	}
+
 	page.click(actionSelector("approve-access:" + kim))
-	page.waitFor(`!` + actionButton("approve-access:"+kim) + ` && document.activeElement === ` + addPerson)
+	page.waitFor(`!` + actionButton("approve-access:"+kim) + ` && document.activeElement === ` + addField)
 
-	// A confirmed decline moves focus to a surviving control.
 	page.click(`[data-decline="` + lee + `"]`)
 	page.waitFor(`document.querySelector('[data-confirm-decline="` + lee + `"]')`)
 	page.click(actionSelector("decline-access:" + lee))
-	page.waitFor(`!document.querySelector('[data-access-request="` + lee + `"]') && document.activeElement === ` + addPerson)
+	page.waitFor(`!document.querySelector('[data-access-request="` + lee + `"]') && document.activeElement === ` + addField)
 }
 
 func TestBoardPagePeopleAccessNoStaleSnapshot(t *testing.T) {
@@ -333,6 +745,8 @@ func TestBoardPagePeopleAccessNoStaleSnapshot(t *testing.T) {
 	page := fixture.page
 	page.open("/?workstream=default")
 	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
 	// Phase 0: kim's pending request is visible once the first access fetch lands.
 	page.waitFor(actionButton("approve-access:req-kim"))
 
@@ -446,7 +860,7 @@ func TestBoardPageDialogsStayOpenWhileSubmitting(t *testing.T) {
 	stays("new-workstream", "create-workstream", create)
 	close(create.release)
 	page.waitFor(`document.querySelector('#view-title')?.textContent === 'team' && ` + dialogClosed)
-	page.waitFor(personRole("reader", "Owner"))
+	page.waitFor(peopleSummary + `?.getAttribute('aria-label') === 'Manage people: 1 owner, 0 collaborators'`)
 	if create.started.Load() != 1 || create.aborted.Load() != 0 {
 		t.Fatalf("create posts = %d aborted = %d, want 1 and 0", create.started.Load(), create.aborted.Load())
 	}
