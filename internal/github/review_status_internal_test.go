@@ -90,6 +90,67 @@ func TestReviewStatusReasons(t *testing.T) {
 	}
 }
 
+func TestReviewStatusViewerComments(t *testing.T) {
+	viewer := Author{Login: "example[bot]", Bot: true}
+	at := statusStart.Add(20 * time.Minute)
+	for _, test := range []struct {
+		name, body, want string
+	}{
+		{name: "plain", body: "Please rename this", want: "- [comment from `example[bot]`](https://example.com/v1): waiting for the quiet period, which ends at 09:30 UTC\n"},
+		{name: "command", body: "/metronome fix", want: "**Acting on**\n- [`/metronome fix` from `example[bot]`](https://example.com/v1): starts a rework\n"},
+		{name: "status marker", body: "Metronome review status\n\n" + statusMarker, want: clearedReviewStatus},
+		{name: "reply marker", body: "Done\n\n" + replyMarker, want: clearedReviewStatus},
+		{name: "criteria marker", body: "Criteria\n\n" + criteriaMarker, want: clearedReviewStatus},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sl, settings, snap, activity := statusFixture(flow.SliceInReview)
+			settings.TrustedBots = append(settings.TrustedBots, "example")
+			activity.Conversation = []Comment{{ID: "V1", URL: "https://example.com/v1", Body: test.body, Author: viewer, CreatedAt: at}}
+			body := explainFixture(t, sl, settings, snap, activity, approvalCover{}, nil)
+			if !strings.Contains(body, test.want) {
+				t.Fatalf("got\n%s\nwant %q", body, test.want)
+			}
+		})
+	}
+}
+
+func TestReviewStatusCommandFloor(t *testing.T) {
+	pat := Author{Login: "pat", Person: true}
+	floor := statusStart.Add(20 * time.Minute)
+	for _, test := range []struct {
+		name   string
+		at     time.Time
+		record bool
+		want   string
+	}{
+		{name: "before floor", at: floor.Add(-time.Minute), want: "- [`/metronome fix` from `pat`](https://example.com/k1): posted at or before the head recording cutoff (09:20 UTC); commands from before then do not start rework\n"},
+		{name: "at floor", at: floor, want: "- [`/metronome fix` from `pat`](https://example.com/k1): posted at or before the head recording cutoff (09:20 UTC); commands from before then do not start rework\n"},
+		{name: "recorded before floor", at: floor.Add(-time.Minute), record: true, want: "**Acting on**\n- [`/metronome fix` from `pat`](https://example.com/k1): starts a rework\n"},
+		{name: "after floor", at: floor.Add(time.Minute), want: "**Acting on**\n- [`/metronome fix` from `pat`](https://example.com/k1): starts a rework\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sl, settings, snap, activity := statusFixture(flow.SliceInReview)
+			sl.PR.FeedbackAnyTime = false
+			sl.PR.HeadSeenAt = floor
+			if test.record {
+				sl.ReviewCommands = []flow.RecordedCommand{{HistoryCommand: flow.HistoryCommand{CommandID: "K1", Kind: "conversation", EntryID: "K1"}, Repo: "acme/app", Number: 7}}
+			}
+			activity.Conversation = []Comment{{ID: "K1", URL: "https://example.com/k1", Body: "/metronome fix", Author: pat, CreatedAt: test.at}}
+			body := explainFixture(t, sl, settings, snap, activity, approvalCover{}, nil)
+			if !strings.Contains(body, test.want) || strings.Count(body, "\n- ") != 1 {
+				t.Fatalf("got\n%s\nwant line %q", body, test.want)
+			}
+			action, _, skipped, err := reviewTrigger(sl, settings, activity, snap, statusStart.Add(30*time.Minute), func(string) (bool, error) { return true, nil }, "pat", approvalCover{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if acting := strings.Contains(test.want, "starts a rework"); acting != (action != nil) || acting == (len(skipped) == 1) {
+				t.Fatalf("status says acting=%v but reviewTrigger action=%v skipped=%v", acting, action, skipped)
+			}
+		})
+	}
+}
+
 func TestReviewStatusMovesBetweenSections(t *testing.T) {
 	at := statusStart.Add(20 * time.Minute)
 	sl, settings, snap, activity := statusFixture(flow.SliceInReview)

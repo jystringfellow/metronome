@@ -203,9 +203,6 @@ func (c *statusClassifier) person(comment Comment) (skip, own, trusted bool, err
 	if IsSelfComment(comment, c.sl) {
 		return false, true, false, nil
 	}
-	if isViewer(comment.Author, c.activity.Viewer) {
-		return true, false, false, nil
-	}
 	trusted, err = Counted(comment, c.settings, c.sl, c.activity, c.canWrite)
 	return false, false, trusted, err
 }
@@ -213,6 +210,13 @@ func (c *statusClassifier) person(comment Comment) (skip, own, trusted bool, err
 func (c *statusClassifier) command(comment Comment, label string) {
 	id := comment.ID
 	seen := c.sl.CommandTracking != nil && slices.Contains(c.sl.CommandTracking.Seen, id)
+	var floor time.Time
+	var cutoff string
+	belowFloor := false
+	if c.sl.PR != nil && !c.sl.PR.FeedbackAnyTime {
+		_, floor, cutoff = reviewTriggerFloor(c.sl)
+		belowFloor = !comment.CreatedAt.After(floor)
+	}
 	switch {
 	case c.carriedBy[id] != "":
 		c.add(false, label, comment.URL, "already carried into rework by run "+c.carriedBy[id], comment.CreatedAt, id)
@@ -220,6 +224,8 @@ func (c *statusClassifier) command(comment Comment, label string) {
 		c.add(true, label, comment.URL, "the queued rework carries it", comment.CreatedAt, id)
 	case slices.Contains(c.sl.ReviewHandled, id) || reviewAlreadyActedOn(c.sl, id) || !commandFresh(c.sl, id, comment.CreatedAt) || (seen && !c.recorded[id]):
 		c.add(false, label, comment.URL, "already acted on; the same command does not start rework twice", comment.CreatedAt, id)
+	case !c.recorded[id] && belowFloor:
+		c.add(false, label, comment.URL, "posted at or before the "+cutoff+" cutoff ("+floor.UTC().Format("15:04 UTC")+"); commands from before then do not start rework", comment.CreatedAt, id)
 	case c.reworking:
 		c.add(true, label, comment.URL, "the queued rework carries it", comment.CreatedAt, id)
 	default:

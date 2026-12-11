@@ -855,7 +855,8 @@ the comment is left as it was.
 Each line shows a short label and a link to the comment it describes: `thread on <path>` (marked `(outdated)`
 when GitHub reports it outdated), `comment from <login>`, `review from <login>`, or the fix command and its
 author. It never repeats the comment's text. Resolved threads, comments Metronome has already replied to and the
-poller's own comments are not listed.
+poller's own replies, criteria comments and status comment are not listed. Any other comment written by the
+poller's GitHub identity, such as a fix command posted by hand, is listed and judged like anyone else's.
 
 | Line | Section | When | What makes Metronome act on it |
 |------|---------|------|--------------------------------|
@@ -868,6 +869,7 @@ poller's own comments are not listed.
 | ``needs a `/metronome fix` command to start rework`` | Not acting on | A plain trusted comment that does not count toward the quiet period: posted before the current head or last rework, or `review.quiet_period` is `0`. | Put the fix command on the first line of a reply in its thread or of a new comment. If `review.command` is empty, the line says plain comments do not start rework on this workstream. |
 | `already carried into rework by run <id>` | Not acting on | A fix command a run already carried. | Post a new fix command. |
 | `already acted on; the same command does not start rework twice` | Not acting on | A fix command already handled, already acted on through Request changes, or deduplicated by its ID. | Post a new fix command. |
+| `posted at or before the <cutoff> cutoff (HH:MM UTC); commands from before then do not start rework` | Not acting on | On a slice recorded before feedback could start rework at any time, an unrecorded fix command posted at or before the head recording (or submit) cutoff. | Post a new fix command. |
 
 The lines come from the poller's decision in the same round. They use the same trust, self-comment, approval
 cover, quiet-period and command deduplication rules as rework, so a comment moves to its new section, or drops
