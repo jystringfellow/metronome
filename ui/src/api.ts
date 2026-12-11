@@ -19,6 +19,12 @@ export async function readAccess(workstream: string, signal: AbortSignal): Promi
   if (!response.ok) throw new Error('Could not load access requests');
   return response.json();
 }
+export async function readPeopleSuggestions(workstream: string, query: string, signal: AbortSignal): Promise<string[]> {
+  const response = await fetch(`/v1/workstreams/${encodeURIComponent(workstream)}/people/suggestions?${new URLSearchParams({ q: query })}`,
+    { credentials: 'same-origin', cache: 'no-store', signal });
+  if (!response.ok) throw new Error('Could not load people suggestions');
+  return (await response.json()).people ?? [];
+}
 export type UnroutablePR = { pr: string; head: string; base: string; reason: string };
 export type TeamNotifyUnroutable = { count: number; prs: UnroutablePR[]; next?: { repo: string; number: number }; exhausted: boolean };
 export type SkillPin = { name: string; repo: string; source_url: string; path: string; commit: string; digest: string; scripts?: string };

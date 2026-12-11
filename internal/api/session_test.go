@@ -741,12 +741,13 @@ func TestBoardSessionRequestTable(t *testing.T) {
 			for _, path := range append(public, boardAssetPaths(t)...) {
 				run(row{name: "R5 HEAD " + path, request: update(read(path, stale), func(r *boardRequest) { r.method, r.marked = "HEAD", true }), status: 200})
 			}
-			allowed := map[string]bool{"POST /v1/workstreams": true, "POST /v1/workstreams/{name}/collaborators/add": true, "POST /v1/workstreams/{name}/collaborators/remove": true, "POST /v1/slices/{id}/auto-merge/veto": true, "POST /v1/criteria/revise": true, "GET /v1/team-notify/unroutable": true, "GET /v1/whoami": true, "GET /v1/board": true, "GET /v1/events": true, "GET /v1/workstreams": true,
+			allowed := map[string]bool{"POST /v1/workstreams": true, "POST /v1/workstreams/{name}/collaborators/add": true, "POST /v1/workstreams/{name}/collaborators/remove": true, "POST /v1/workstreams/{name}/owners/add": true, "POST /v1/workstreams/{name}/owners/remove": true, "POST /v1/slices/{id}/auto-merge/veto": true, "POST /v1/criteria/revise": true, "GET /v1/team-notify/unroutable": true, "GET /v1/whoami": true, "GET /v1/board": true, "GET /v1/events": true, "GET /v1/workstreams": true,
 				"GET /v1/proposals/{id}": true, "POST /v1/proposals/{id}/confirm": true, "POST /v1/proposals/{id}/decline": true,
 				"POST /v1/items/{id}/assign": true, "POST /v1/items/{id}/unassign": true, "POST /v1/items/{id}/plan/approve": true,
 				"POST /v1/items/{id}/plan/send-back": true, "POST /v1/flags/{id}/resolve": true,
 				"GET /v1/workstreams/{name}/access": true, "POST /v1/workstreams/{name}/access/request": true, "POST /v1/workstreams/{name}/access/{id}/approve": true,
-				"POST /v1/workstreams/{name}/access/{id}/decline": true, "POST /v1/workstreams/{name}/access/{id}/withdraw": true}
+				"POST /v1/workstreams/{name}/access/{id}/decline": true, "POST /v1/workstreams/{name}/access/{id}/withdraw": true,
+				"GET /v1/workstreams/{name}/people/suggestions": true}
 			wildcard := regexp.MustCompile(`\{[^}]+\}`)
 			for _, pattern := range api.RoutePatterns(f.eng, boardBrand()) {
 				method, path, _ := strings.Cut(pattern, " ")
@@ -763,7 +764,7 @@ func TestBoardSessionRequestTable(t *testing.T) {
 					run(row{name: "R7/R9 disallowed " + pattern, request: boardRequest{method: method, path: path, marked: true, origin: f.origin, cookies: []*http.Cookie{signed}}, status: 403, message: message})
 				case method == "POST" && strings.HasPrefix(path, "/v1/workstreams"):
 					continue
-				case pattern == "GET /v1/proposals/{id}" || pattern == "GET /v1/workstreams/{name}/access":
+				case pattern == "GET /v1/proposals/{id}" || pattern == "GET /v1/workstreams/{name}/access" || pattern == "GET /v1/workstreams/{name}/people/suggestions":
 					run(row{name: "R9 allowed " + pattern, request: read(path, signed), status: 404})
 				case method == "GET":
 					run(row{name: "R9 allowed " + pattern, request: read(path, signed), status: 200})

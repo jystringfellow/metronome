@@ -6,14 +6,17 @@ import { postAction, requestID, responseMessage } from './session';
 export type BoardActions = {
   actor: string; operator?: boolean; proposal?: Proposal; refresh: () => void; expired: () => void; checkSession: () => Promise<void>;
 };
-type Action = { name: string; path: string; body?: string; onSaved?: () => void };
+export type ActionStep = { path: string; body?: string; undo?: { path: string; body?: string } };
+export type Action = { name: string; path: string; body?: string; onSaved?: () => void; steps?: ActionStep[]; success?: string };
 type Attempt = Action & { id: string };
 type Status = { text: string; error?: boolean; retry?: Attempt };
 type ActionState = { busy: boolean; status: Status; submit: (action: Action, retry?: string) => void; clearRetry: () => void };
 const ActionContext = createContext<ActionState | null>(null);
 
-export function ActionScope({ actions, children, workstream, statusAtEnd, scope }: {
-  actions?: BoardActions; children: ReactNode; workstream?: boolean; statusAtEnd?: boolean; scope?: string;
+export const useActionScope = () => useContext(ActionContext);
+
+export function ActionScope({ actions, children, workstream, statusAtEnd, scope, toast }: {
+  actions?: BoardActions; children: ReactNode; workstream?: boolean; statusAtEnd?: boolean; scope?: string; toast?: (text: string) => void;
 }) {
   const running = useRef<AbortController>(null);
   const [busy, setBusy] = useState(false);
@@ -33,19 +36,40 @@ export function ActionScope({ actions, children, workstream, statusAtEnd, scope 
     setBusy(true);
     setStatus({ text: '' });
     try {
-      const response = await postAction(action.path, action.body, attempt.id, controller.signal);
-      if (controller.signal.aborted) return;
-      if (response.ok) {
+      const steps = action.steps ?? [{ path: action.path, body: action.body }];
+      const done: ActionStep[] = [];
+      let changed = false;
+      const notes: string[] = [];
+      let response: Response | undefined;
+      for (const [index, step] of steps.entries()) {
+        response = await postAction(step.path, step.body, index === 0 ? attempt.id : requestID(), controller.signal);
+        if (controller.signal.aborted) return;
+        if (!response.ok) break;
         const result = await response.json();
         if (controller.signal.aborted) return;
-        setStatus({ text: result.events?.length ? 'Saved.' : result.notes?.join(' ') || 'Already up to date.' });
+        changed ||= !!result.events?.length;
+        notes.push(...(result.notes ?? []));
+        done.push(step);
+        response = undefined;
+      }
+      if (!response) {
+        const text = changed ? action.success ?? 'Saved.' : notes.join(' ') || 'Already up to date.';
+        if (toast) {
+          toast(text);
+        } else {
+          setStatus({ text });
+        }
         actions.refresh();
         action.onSaved?.();
         return;
       }
+      for (const step of done.reverse()) {
+        if (step.undo) await postAction(step.undo.path, step.undo.body, requestID(), controller.signal).catch(() => undefined);
+      }
+      if (done.length) actions.refresh();
       const text = await responseMessage(response, `Action failed (${response.status}).`);
       if (controller.signal.aborted) return;
-      setStatus({ text, error: true, retry: response.status >= 500 ? attempt : undefined });
+      setStatus({ text, error: true, retry: response.status >= 500 && !done.length ? attempt : undefined });
       if (response.status === 401) actions.expired();
       if (response.status === 403) await actions.checkSession();
       if (response.status === 409 && ['approve', 'send-back', 'veto'].includes(action.name)) actions.refresh();
@@ -76,16 +100,16 @@ export function ActionBusy({ onChange }: { onChange: (busy: boolean) => void }) 
   return null;
 }
 
-export function ActionForm({ name, path, label, field, args, onSaved, optional, accessibleName, fieldLabel, autoFocus, clearOnSave, after }: {
+export function ActionForm({ name, path, label, field, args, onSaved, optional, accessibleName, fieldLabel, autoFocus, clearOnSave, after, success }: {
   name: string; path: string; label: string; field?: 'reason' | 'runner' | 'answer' | 'name' | 'actor' | 'message'; args?: Record<string, number | string>; onSaved?: (value: string) => void;
-  optional?: boolean; accessibleName?: string; fieldLabel?: string; autoFocus?: boolean; clearOnSave?: boolean; after?: ReactNode;
+  optional?: boolean; accessibleName?: string; fieldLabel?: string; autoFocus?: boolean; clearOnSave?: boolean; after?: ReactNode; success?: string;
 }) {
   const actions = useContext(ActionContext);
   const [value, setValue] = useState('');
   if (!actions) return null;
   const text = value.trim();
   const action: Action = {
-    name, path, body: field || args ? JSON.stringify({ ...args, ...(field ? { [field]: text } : {}) }) : undefined,
+    name, path, success, body: field || args ? JSON.stringify({ ...args, ...(field ? { [field]: text } : {}) }) : undefined,
     onSaved: () => { if (clearOnSave) setValue(''); onSaved?.(text); },
   };
   const retry = actions.status.retry;

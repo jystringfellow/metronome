@@ -36,6 +36,10 @@ type OwnersResponse struct {
 	Owners []string `json:"owners"`
 }
 
+type PeopleSuggestionsResponse struct {
+	People []string `json:"people"`
+}
+
 type MembersResponse struct {
 	Members []flow.MemberView `json:"members"`
 }
@@ -204,13 +208,24 @@ func (s *server) registerManagement(mux *routeMux) {
 	mux.HandleFunc("GET "+owners, managementRead(eng, func(ws *flow.Workstream) OwnersResponse {
 		return OwnersResponse{Owners: append([]string{}, ws.Owners...)}
 	}))
-	for action, fn := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
-		"add": eng.AddOwner, "remove": eng.RemoveOwner,
-	} {
-		mux.HandleFunc("POST "+owners+"/"+action, managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
-			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
-		}))
-	}
+	mux.HandleFunc("POST "+owners+"/add", managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
+		return eng.AddOwner(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
+	}))
+	mux.HandleFunc("POST "+owners+"/remove", managementCommand(func(r *http.Request, c call, req OwnerRequest) (flow.Result, error) {
+		if _, board := r.Context().Value(boardSessionKey{}).(boardSession); board {
+			return eng.RemoveOwnerKeepingOne(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
+		}
+		return eng.RemoveOwner(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.Actor)
+	}))
+	mux.HandleFunc("GET /v1/workstreams/{name}/people/suggestions", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		people, err := eng.PeopleSuggestions(r.Context(), r.Header.Get(HeaderActor), r.PathValue("name"), r.URL.Query().Get("q"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, PeopleSuggestionsResponse{People: people})
+	})
 	const members = "/v1/workstreams/{name}/members"
 	mux.HandleFunc("GET "+members, func(w http.ResponseWriter, r *http.Request) {
 		eng.View(func(st *flow.State) {
