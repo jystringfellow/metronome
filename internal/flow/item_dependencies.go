@@ -263,6 +263,9 @@ func (s *State) waitMessage(sl *Slice, detailed bool) string {
 	var parts, names []string
 	for _, dep := range s.Dependencies(sl.ID) {
 		if dep.Status == SliceMerged {
+			if s.Slices[dep.SliceID].ReleasePending {
+				parts = append(parts, "on the release of slice "+dep.SliceID)
+			}
 			continue
 		}
 		if dep.Status == SliceDropped {

@@ -502,51 +502,47 @@ func TestSliceReleaseCountsAgainstReleaseLimit(t *testing.T) {
 }
 
 func TestSliceGateApprovalWithdrawnKeepsReleaseSlot(t *testing.T) {
-	setup := func(t *testing.T) *harness {
-		h := gateHarness(t)
-		h.backlog(2)
-		h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", flow.DefaultWorkstream, flow.PartialLimits{Release: intp(1)}))
-		h.enableSliceGate()
-		h.planGated("I1", 2, []flow.SliceSpec{
-			{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}, Release: true},
-			{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}},
+	for _, tc := range []struct {
+		name     string
+		withdraw func(h *harness)
+	}{
+		{"new head", func(h *harness) { h.ok(h.eng.PROpened(ctx(), "github", "", "I1.2", "acme/app", 12, "head-I1.2-new")) }},
+		{"review required", func(h *harness) {
+			sl, decision := h.slice("I1.2"), "REVIEW_REQUIRED"
+			h.ok(h.eng.PRApprovalWithdrawn(ctx(), "github", "", "I1.2", "acme/app", 12, sl.PR.HeadSHA, sl.Version, &decision))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := gateHarness(t)
+			h.backlog(2)
+			h.ok(h.eng.SetWorkstreamLimits(ctx(), "operator", "", flow.DefaultWorkstream, flow.PartialLimits{Release: intp(1)}))
+			h.enableSliceGate()
+			h.planGated("I1", 2, []flow.SliceSpec{
+				{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}, Release: true},
+				{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}},
+			})
+			h.approveNext("I1.1", 11)
+			h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+			taken := eventCount(h, flow.EvReleaseSlotTaken)
+			h.approveNext("I1.2", 12)
+			if it := h.item("I1"); it.Status != flow.ItemReleasing || h.releaseUsage() != 1 || eventCount(h, flow.EvReleaseSlotHeld) != 1 || eventCount(h, flow.EvReleaseSlotTaken) != taken+1 {
+				t.Fatal("the item-level release took a second slot", it, h.usage())
+			}
+			h.planGated("I2", 2, []flow.SliceSpec{{Title: "other", Repo: "acme/app", Approvers: []string{"rev"}}})
+			h.approveNext("I2.1", 21)
+			if h.item("I1").Status != flow.ItemReleasing || h.item("I2").Status != flow.ItemAwaitingRelease || h.releaseUsage() != 1 {
+				t.Fatal(h.item("I1"), h.item("I2"))
+			}
+			tc.withdraw(h)
+			if it := h.item("I1"); !it.HoldsRelease || it.Status != flow.ItemExecuting || !h.slice("I1.1").ReleasePending {
+				t.Fatal(it)
+			}
+			if h.releaseUsage() != 1 || h.item("I2").Status != flow.ItemAwaitingRelease || h.item("I2").HoldsRelease {
+				t.Fatal(h.usage(), h.item("I2"))
+			}
+			identicalReplay(h, "I1.2")
 		})
-		h.approveNext("I1.1", 11)
-		h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
-		taken := eventCount(h, flow.EvReleaseSlotTaken)
-		h.approveNext("I1.2", 12)
-		if it := h.item("I1"); it.Status != flow.ItemReleasing || h.releaseUsage() != 1 || eventCount(h, flow.EvReleaseSlotHeld) != 1 || eventCount(h, flow.EvReleaseSlotTaken) != taken+1 {
-			t.Fatal("the item-level release took a second slot", it, h.usage())
-		}
-		h.planGated("I2", 2, []flow.SliceSpec{{Title: "other", Repo: "acme/app", Approvers: []string{"rev"}}})
-		h.approveNext("I2.1", 21)
-		if h.item("I1").Status != flow.ItemReleasing || h.item("I2").Status != flow.ItemAwaitingRelease || h.releaseUsage() != 1 {
-			t.Fatal(h.item("I1"), h.item("I2"))
-		}
-		return h
 	}
-	check := func(t *testing.T, h *harness) {
-		t.Helper()
-		if it := h.item("I1"); !it.HoldsRelease || it.Status != flow.ItemExecuting || !h.slice("I1.1").ReleasePending {
-			t.Fatal(it)
-		}
-		if h.releaseUsage() != 1 || h.item("I2").Status != flow.ItemAwaitingRelease || h.item("I2").HoldsRelease {
-			t.Fatal(h.usage(), h.item("I2"))
-		}
-		identicalReplay(h, "I1.2")
-	}
-	t.Run("new head", func(t *testing.T) {
-		h := setup(t)
-		h.ok(h.eng.PROpened(ctx(), "github", "", "I1.2", "acme/app", 12, "head-I1.2-new"))
-		check(t, h)
-	})
-	t.Run("review required", func(t *testing.T) {
-		h := setup(t)
-		sl := h.slice("I1.2")
-		decision := "REVIEW_REQUIRED"
-		h.ok(h.eng.PRApprovalWithdrawn(ctx(), "github", "", "I1.2", "acme/app", 12, sl.PR.HeadSHA, sl.Version, &decision))
-		check(t, h)
-	})
 }
 
 func TestSliceGateDroppedApprovedMarkedSliceFreesSlot(t *testing.T) {
@@ -594,34 +590,28 @@ func TestSliceGateOffUnchangedRecordsNoGateEvents(t *testing.T) {
 }
 
 func TestSliceGateSiblingWithdrawalKeepsApprovedMarkedSliceSlot(t *testing.T) {
-	setup := func(t *testing.T) *harness {
-		h := gatedHarness(t, 0, []flow.SliceSpec{
-			{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}, Release: true},
-			{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}},
+	for _, tc := range []struct {
+		name, slice   string
+		number, usage int
+	}{{"unmarked sibling", "I1.2", 12, 1}, {"the marked slice", "I1.1", 11, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := gatedHarness(t, 0, []flow.SliceSpec{
+				{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}, Release: true},
+				{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}},
+			})
+			h.approveNext("I1.1", 11)
+			h.approveNext("I1.2", 12)
+			if !h.item("I1").HoldsRelease || h.releaseUsage() != 1 {
+				t.Fatal(h.item("I1"), h.usage())
+			}
+			h.ok(h.eng.PROpened(ctx(), "github", "", tc.slice, "acme/app", tc.number, "head-"+tc.slice+"-new"))
+			keeps := tc.usage == 1
+			if it := h.item("I1"); it.HoldsRelease != keeps || h.releaseUsage() != tc.usage || (keeps && h.slice("I1.1").Status != flow.SliceApproved) {
+				t.Fatalf("withdrawing %s left HoldsRelease %v, want %v", tc.slice, it.HoldsRelease, keeps)
+			}
+			identicalReplay(h, "I1.1")
 		})
-		h.approveNext("I1.1", 11)
-		h.approveNext("I1.2", 12)
-		if !h.item("I1").HoldsRelease || h.releaseUsage() != 1 {
-			t.Fatal(h.item("I1"), h.usage())
-		}
-		return h
 	}
-	t.Run("unmarked sibling", func(t *testing.T) {
-		h := setup(t)
-		h.ok(h.eng.PROpened(ctx(), "github", "", "I1.2", "acme/app", 12, "head-I1.2-new"))
-		if it := h.item("I1"); !it.HoldsRelease || h.releaseUsage() != 1 || h.slice("I1.1").Status != flow.SliceApproved {
-			t.Fatal("withdrawing an unmarked sibling freed the marked slice's slot", it, h.usage())
-		}
-		identicalReplay(h, "I1.1")
-	})
-	t.Run("the marked slice", func(t *testing.T) {
-		h := setup(t)
-		h.ok(h.eng.PROpened(ctx(), "github", "", "I1.1", "acme/app", 11, "head-I1.1-new"))
-		if it := h.item("I1"); it.HoldsRelease || h.releaseUsage() != 0 {
-			t.Fatal("withdrawing the marked slice kept its slot", it, h.usage())
-		}
-		identicalReplay(h, "I1.1")
-	})
 }
 
 func TestSliceGateAmendKeepsWaitOnPendingRelease(t *testing.T) {
@@ -740,4 +730,21 @@ func TestSliceGateExecutingItemWaitsOnPendingSliceRelease(t *testing.T) {
 		t.Fatal(it.Status, got)
 	}
 	identicalReplay(h, "I1.1")
+}
+
+func TestSliceGateExplicitClaimWaitsOnPendingRelease(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		t.Run(fmt.Sprint("release pending ", marked), func(t *testing.T) {
+			h := gatedHarness(t, 0, gateChain(marked, false))
+			h.approveNext("I1.1", 11)
+			h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+			_, err := h.eng.Claim(ctx(), "runner", "", "runner", "", "I1.2")
+			if marked {
+				h.wantConflictNaming(err, "slice I1.2 waits on the release of slice I1.1")
+			} else if err != nil || h.slice("I1.2").Status != flow.SliceRunning {
+				t.Fatal(err, h.slice("I1.2"))
+			}
+			identicalReplay(h, "I1.2")
+		})
+	}
 }
