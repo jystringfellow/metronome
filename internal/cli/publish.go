@@ -364,10 +364,8 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 	offered := 0
 	for index, transition := range batch.Transitions {
 		if slices.ContainsFunc(transitionRepos(transition), func(repo string) bool { return ownerMissing(repo, missing) }) {
-			if held < 0 {
-				held = index
-			}
-			continue
+			held = index
+			break
 		}
 		if err := enc.Encode(transition); err != nil {
 			return nil, false, err

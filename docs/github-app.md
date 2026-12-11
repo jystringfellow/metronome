@@ -92,7 +92,9 @@ command (CLI: `--github-owner repo`) when one command serves repositories in sev
 token then follows the repository the work is in instead of one fixed owner. Each round, Metronome collects
 the repositories the child handles: for a publisher, the item repository of every `OWNER/NAME#N` ref and
 every PR repository in the batch; for an intake or manager, its `--repo` and `--project` arguments and the
-workstream's configured repositories. It looks up each distinct owner's installation as in discovery mode and
+workstream's configured repositories. A `--repo OWNER/NAME` is looked up through that repository's
+installation; a `--project OWNER/N` names a Project, not a repository, so it is looked up through the owner's
+organisation or user installation, as for a fixed owner. It looks up each distinct owner's installation as in discovery mode and
 mints one token per owner with the command's `github_permissions` (read-only when unset, with the
 same built-in publisher exception as above). Owners absent from the round get no token and cause no request.
 Tokens are cached per installation as above; they are not narrowed to the round's repositories.
@@ -120,11 +122,12 @@ When a repository's owner has no installation, the round still runs for every ot
 repository is reported once per round, for example
 `owner acme: the GitHub App is not installed (install it in the org to publish for acme/app)`, on the loop's
 standard error, in loop health (`notes` and the board's loop summary or last error) and, for a stored
-publisher, in `metronome publisher list`. A publisher withholds every transition from such a repository:
-the child does not see it, and the cursor advances only through the transitions before the first withheld
-one, so it is offered again under the usual retry rules, never dropped and never posted without a token.
-Transitions after it that the child did receive are offered again too, as after any partially applied
-batch, so the child must already be safe to replay them. The round reports the withheld count and fails,
+publisher, in `metronome publisher list`. A publisher stops the batch at the first transition from such a
+repository: the child receives only the transitions before it, and the cursor and publisher state advance
+only through those. The withheld transition and every one after it, whatever their owner, stay pending and
+are offered again under the usual retry rules, in order, never dropped and never posted without a token.
+A child that skips sequence numbers at or below the last one it handled therefore still receives the
+withheld transition once the App is installed. The round reports the withheld count and fails,
 and keeps doing so until the App is installed or the repository leaves the workstream. An installation that
 does not cover a repository it was not granted fails in `gh` as an ordinary error, as above.
 

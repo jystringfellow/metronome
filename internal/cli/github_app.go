@@ -203,6 +203,9 @@ func commandTargets(args []string) []string {
 		if !ok || name == "" || !githubapp.ValidOwner(owner) {
 			continue
 		}
+		if flag == "--project" {
+			value = owner
+		}
 		targets = append(targets, value)
 	}
 	return targets

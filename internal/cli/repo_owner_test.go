@@ -33,6 +33,7 @@ type repoOwnerApp struct {
 	mu       sync.Mutex
 	mints    map[string][]map[string]string
 	lookups  []string
+	noRepos  map[string]bool
 }
 
 func (f *repoOwnerApp) minted() map[string][]map[string]string {
@@ -58,14 +59,14 @@ func newRepoOwnerApp(t *testing.T, installed map[string]string) *repoOwnerApp {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		switch {
 		case len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
-			fake.lookups = append(fake.lookups, parts[1])
-			if id := installed[parts[1]]; id != "" {
+			fake.lookups = append(fake.lookups, r.URL.Path)
+			if id := installed[parts[1]]; id != "" && !fake.noRepos[parts[1]+"/"+parts[2]] {
 				fmt.Fprintf(w, `{"id":%s}`, id)
 				return
 			}
 			w.WriteHeader(http.StatusNotFound)
 		case len(parts) == 3 && (parts[0] == "orgs" || parts[0] == "users") && parts[2] == "installation":
-			fake.lookups = append(fake.lookups, parts[1])
+			fake.lookups = append(fake.lookups, r.URL.Path)
 			if id := installed[parts[1]]; id != "" {
 				fmt.Fprintf(w, `{"id":%s}`, id)
 				return
@@ -232,8 +233,8 @@ func TestRepoOwnerPublisherHoldsTransitionsForMissingInstallation(t *testing.T) 
 		}
 		seqs = append(seqs, transition.Seq)
 	}
-	if !reflect.DeepEqual(seqs, []int64{4, 6}) {
-		t.Fatalf("child received %v", seqs)
+	if !reflect.DeepEqual(seqs, []int64{4}) {
+		t.Fatalf("child must receive only the transitions before the first held one, got %v", seqs)
 	}
 	if got := readLines(t, filepath.Join(dir, "tokens")); !reflect.DeepEqual(got, []string{"acme=fixture-token-11"}) {
 		t.Fatalf("tokens = %q", got)
@@ -242,7 +243,7 @@ func TestRepoOwnerPublisherHoldsTransitionsForMissingInstallation(t *testing.T) 
 		t.Fatalf("cursor must stop before the first held transition: %+v", server.advances)
 	}
 	wantNotes := []string{wantNote, "owner initech: the GitHub App is not installed (install it in the org to publish for initech/docs)"}
-	if status.State != "failing" || !reflect.DeepEqual(status.Notes, wantNotes) || !strings.Contains(status.LastError, wantNote) || !strings.Contains(status.LastError, "2 transition(s) stay pending") {
+	if status.State != "failing" || !reflect.DeepEqual(status.Notes, wantNotes) || !strings.Contains(status.LastError, wantNote) || !strings.Contains(status.LastError, "3 transition(s) stay pending") {
 		t.Fatalf("health = %+v", status)
 	}
 	if !strings.Contains(errOut.String(), "github app: "+wantNote) {
@@ -455,5 +456,87 @@ func TestRepoOwnerManagerGetsWorkstreamOwnerTokens(t *testing.T) {
 	note := "owner initech: the GitHub App is not installed (install it in the org to publish for initech/site)"
 	if roundErr != nil || !reflect.DeepEqual(status.Notes, []string{note}) || status.Summary != note {
 		t.Fatalf("manager: %v, health %+v", roundErr, status)
+	}
+}
+
+func (f *repoOwnerApp) lookedUp() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.lookups)
+}
+
+func TestRepoOwnerProjectTargetResolvesOwnerInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		installed map[string]string
+		child     string
+		notes     []string
+	}{
+		{"installed", map[string]string{"acme": "11", "globex": "22"}, `test "$METRONOME_GITHUB_OWNERS" = acme,globex; test "$GH_TOKEN_ACME" = fixture-token-11; printf '{"items":[]}'`, nil},
+		{"missing", map[string]string{"globex": "22"}, `test "$METRONOME_GITHUB_OWNERS" = globex; test -z "${GH_TOKEN_ACME+set}"; printf '{"items":[]}'`, []string{"owner acme: the GitHub App is not installed (install it in the org to publish for acme)"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newRepoOwnerApp(t, tc.installed)
+			fake.noRepos = map[string]bool{"acme/3": true}
+			board := api.Board{Workstreams: []flow.WorkstreamView{{Name: "default", Repos: []string{"globex/site"}}}}
+			transport := publishHealthTransport(func(req *http.Request) (*http.Response, error) {
+				data, err := json.Marshal(board)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, err
+			})
+			a := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: transport}}, out: io.Discard, errOut: io.Discard, auth: &appAuth{getenv: func(name string) string { return fake.settings[name] }}}
+			health := supervise.NewHealth(nil, nil)
+			var status supervise.LoopStatus
+			var roundErr error
+			supervise.Run(t.Context(), []supervise.Loop{{Name: "intake", Every: time.Hour, Round: func(ctx context.Context) error {
+				_, roundErr = a.readIntake(ctx, "default", "repo", "", []string{"sh", "-c", tc.child, "sh", "--project", "acme/3"}, intakeOptions{})
+				return roundErr
+			}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
+				status = health.Snapshot().Loops[0]
+				return errors.New("done")
+			}})
+			if roundErr != nil || !reflect.DeepEqual(status.Notes, tc.notes) {
+				t.Fatalf("intake: %v, health %+v", roundErr, status)
+			}
+			lookups := fake.lookedUp()
+			if slices.Contains(lookups, "/repos/acme/3/installation") || !slices.Contains(lookups, "/orgs/acme/installation") {
+				t.Fatalf("project target lookups = %q", lookups)
+			}
+		})
+	}
+}
+
+func TestRepoOwnerHeldTransitionReachesHighWaterChildOnceInstalled(t *testing.T) {
+	const child = `last=$(cat "$METRONOME_PUBLISHER_STATE")
+[ "$last" = null ] && last=0
+while IFS= read -r line; do
+  seq=$(printf '%s' "$line" | sed 's/.*"seq":\([0-9]*\).*/\1/')
+  if [ "$seq" -gt "$last" ]; then echo "$seq" >> "$1/handled"; last=$seq; fi
+done
+printf '%s' "$last" > "$METRONOME_PUBLISHER_STATE"
+`
+	installed := map[string]string{"acme": "11"}
+	fake := newRepoOwnerApp(t, installed)
+	var server repoOwnerServer
+	a := server.app(fake, io.Discard, io.Discard)
+	dir := t.TempDir()
+	transitions := []flow.Transition{
+		{Seq: 4, Ref: "acme/app#1", Transition: "in_review"},
+		{Seq: 5, Ref: "initech/site#2", Transition: "in_review"},
+		{Seq: 6, Ref: "acme/app#3", Transition: "in_review"},
+	}
+	batch := api.PublishBatch{Cursor: 3, Transitions: transitions}
+	if _, _, err := a.publishBatch(t.Context(), "/publisher", batch, "repo", "", []string{"sh", "-c", child, "sh", dir}, publishOptions{}); err == nil {
+		t.Fatal("round with a held transition reported success")
+	}
+	first := server.advances[len(server.advances)-1]
+	installed["initech"] = "33"
+	a = server.app(newRepoOwnerApp(t, installed), io.Discard, io.Discard)
+	pending := slices.DeleteFunc(slices.Clone(transitions), func(transition flow.Transition) bool { return transition.Seq <= first.Seq })
+	batch = api.PublishBatch{Cursor: first.Seq, State: first.State, Transitions: pending}
+	if _, _, err := a.publishBatch(t.Context(), "/publisher", batch, "repo", "", []string{"sh", "-c", child, "sh", dir}, publishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLines(t, filepath.Join(dir, "handled")); !reflect.DeepEqual(got, []string{"4", "5", "6"}) {
+		t.Fatalf("child handled %q", got)
 	}
 }
