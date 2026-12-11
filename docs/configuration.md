@@ -533,7 +533,7 @@ for chart checks and image upgrades.
   database so they survive restarts and PostgreSQL standby takeovers; it requires a 32-byte base64 key in
   `METRONOME_BOARD_SESSION_KEY`, `METRONOME_BOARD_SESSION_KEY_FILE` or
   `--secret-file METRONOME_BOARD_SESSION_KEY`. `board_session_max_lifetime` (instance-file only, default
-  `24h`) bounds each durable session from sign-in, accepts whole-second durations from `1m` through
+  `24h`) bounds each durable session from sign-in (a session with a refresh token ends at exactly that bound, so set it to at least the provider's SSO session length), accepts whole-second durations from `1m` through
   `720h`, and requires `board_durable_sessions: true`. See
   [durable sessions](authentication.md#durable-sessions). `require_email_verified` (default `false`, instance-file only) rejects tokens
   that do not contain the literal boolean `email_verified: true`. See [authentication](authentication.md#board-sign-in).

@@ -1,0 +1,143 @@
+package api_test
+
+import (
+	"net/http"
+	"net/url"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jystringfellow/metronome/internal/api"
+)
+
+func (f *boardFixture) refreshingSession(t *testing.T, issuerToken func(url.Values) map[string]any) *http.Cookie {
+	t.Helper()
+	f.refresh = "refresh-1"
+	f.useDurable(f.options, f.storage, durableKey, 24*time.Hour)
+	cookie := f.signIn("operator", "operator-sub", time.Hour)
+	f.issuer.Token = issuerToken
+	return cookie
+}
+
+func TestDurableBoardSessionRefreshDevice(t *testing.T) {
+	f := newBoardFixture(t, false)
+	var calls atomic.Int64
+	cookie := f.refreshingSession(t, func(form url.Values) map[string]any {
+		calls.Add(1)
+		if form.Get("grant_type") != "refresh_token" || form.Get("refresh_token") != "refresh-1" || form.Get("client_id") != "board" {
+			t.Errorf("unexpected refresh form: %v", form)
+		}
+		return map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour), "refresh_token": "refresh-2"}
+	})
+	row, _ := storedSession(t, f.storage, cookie)
+	if !row.Expires.Equal(f.now().Add(24 * time.Hour)) {
+		t.Fatalf("session Expires is not fixed to the maximum lifetime: %v", row.Expires)
+	}
+	f.assertSession(cookie, "operator")
+	if calls.Load() != 0 {
+		t.Fatal("refreshed before the token neared expiry")
+	}
+	f.offset.Add(int64(59 * time.Minute))
+	id := f.assertSession(cookie, "operator")
+	if calls.Load() != 1 || !id.SessionExpires.Equal(row.Expires) {
+		t.Fatalf("calls %d, session expires %v, want fixed %v", calls.Load(), id.SessionExpires, row.Expires)
+	}
+	updated, _ := storedSession(t, f.storage, cookie)
+	envelope, ok := api.OpenBoardSessionEnvelope(f.backend.Load(), updated)
+	if !ok || updated.Generation != 2 || envelope["refresh_token"] != "refresh-2" ||
+		envelope["token_expires"] != f.now().Add(time.Hour).UTC().Format(time.RFC3339) {
+		t.Fatalf("updated envelope: %v, %t, generation %d", envelope, ok, updated.Generation)
+	}
+	f.assertSession(cookie, "operator")
+	if calls.Load() != 1 {
+		t.Fatal("refreshed again with a fresh token")
+	}
+}
+
+func TestDurableBoardSessionRefreshRejectsMismatch(t *testing.T) {
+	for name, result := range map[string]func(*boardFixture) map[string]any{
+		"revoked": func(*boardFixture) map[string]any { return map[string]any{"error": "invalid_grant"} },
+		"other subject": func(f *boardFixture) map[string]any {
+			return map[string]any{"id_token": f.token("operator", "other-sub", time.Hour)}
+		},
+		"other actor": func(f *boardFixture) map[string]any {
+			return map[string]any{"id_token": f.token("intruder", "operator-sub", time.Hour)}
+		},
+		"no ID token": func(*boardFixture) map[string]any { return map[string]any{"access_token": "opaque"} },
+		"expired ID token": func(f *boardFixture) map[string]any {
+			return map[string]any{"id_token": f.token("operator", "operator-sub", -time.Second)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			cookie := f.refreshingSession(t, func(url.Values) map[string]any { return result(f) })
+			f.offset.Add(int64(59 * time.Minute))
+			assertSignedOut(t, f, f.storage, cookie)
+		})
+	}
+}
+
+func TestDurableBoardSessionRefreshTransient(t *testing.T) {
+	for _, code := range []string{"server_error", "temporarily_unavailable"} {
+		t.Run(code, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			cookie := f.refreshingSession(t, func(url.Values) map[string]any { return map[string]any{"error": code} })
+			f.offset.Add(int64(59 * time.Minute))
+			f.assertSession(cookie, "operator")
+			f.offset.Add(int64(2 * time.Minute))
+			f.request(boardRequest{method: http.MethodGet, path: "/v1/whoami", cookies: []*http.Cookie{cookie}}).check(t, 503)
+			if _, found := storedSession(t, f.storage, cookie); !found {
+				t.Fatal("transient failure deleted the session")
+			}
+			f.issuer.Token = func(url.Values) map[string]any {
+				return map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour)}
+			}
+			f.assertSession(cookie, "operator")
+		})
+	}
+}
+
+func TestDurableBoardSessionRefreshAfterSignOutCannotRestore(t *testing.T) {
+	f := newBoardFixture(t, false)
+	release, entered := make(chan struct{}), make(chan struct{})
+	cookie := f.refreshingSession(t, func(url.Values) map[string]any {
+		close(entered)
+		<-release
+		return map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour), "refresh_token": "refresh-2"}
+	})
+	f.offset.Add(int64(59 * time.Minute))
+	done := make(chan boardResponse, 1)
+	go func() {
+		done <- f.request(boardRequest{method: http.MethodGet, path: "/v1/whoami", cookies: []*http.Cookie{cookie}})
+	}()
+	<-entered
+	f.request(f.marked(sessionSignOut, cookie)).check(t, 200, "-"+sessionCookie)
+	close(release)
+	(<-done).check(t, 401, "-"+sessionCookie)
+	if _, found := storedSession(t, f.storage, cookie); found {
+		t.Fatal("a refresh finishing after sign-out restored the session")
+	}
+}
+
+func TestDurableBoardSessionCancelRefreshes(t *testing.T) {
+	f := newBoardFixture(t, false)
+	entered := make(chan struct{})
+	cookie := f.refreshingSession(t, func(url.Values) map[string]any {
+		close(entered)
+		time.Sleep(200 * time.Millisecond)
+		return map[string]any{"error": "server_error"}
+	})
+	f.offset.Add(int64(59 * time.Minute))
+	svc := f.backend.Load()
+	done := make(chan boardResponse, 1)
+	go func() {
+		done <- f.request(boardRequest{method: http.MethodGet, path: "/v1/whoami", cookies: []*http.Cookie{cookie}})
+	}()
+	<-entered
+	svc.CancelRefreshes()
+	svc.CancelRefreshes()
+	svc.WaitRefreshes()
+	if response := <-done; response.status != 200 {
+		t.Fatalf("cancelled refresh before token expiry: %d", response.status)
+	}
+}

@@ -76,6 +76,28 @@ type oauthError struct{ code string }
 
 func (e oauthError) Error() string { return e.code }
 
+type statusError struct{ status int }
+
+func (e statusError) Error() string { return fmt.Sprintf("issuer HTTP status %d", e.status) }
+
+// Transient reports whether err says the issuer could not answer right now, so the same request may
+// succeed later: the OAuth errors server_error and temporarily_unavailable, HTTP 5xx and 429 responses,
+// and network failures (ErrUnavailable). invalid_grant and every other 4xx are definite. The result
+// never exposes the issuer's error_description or any token.
+func Transient(err error) bool {
+	var oauth oauthError
+	var status statusError
+	switch {
+	case errors.Is(err, ErrUnavailable):
+		return true
+	case errors.As(err, &oauth):
+		return oauth.code == "server_error" || oauth.code == "temporarily_unavailable"
+	case errors.As(err, &status):
+		return status.status >= 500 || status.status == http.StatusTooManyRequests
+	}
+	return false
+}
+
 func exchange(ctx context.Context, endpoint string, form url.Values, out any) error {
 	if !SecureURL(endpoint) {
 		return errors.New("invalid endpoint URL")
@@ -117,7 +139,7 @@ func exchange(ctx context.Context, endpoint string, form url.Values, out any) er
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("issuer HTTP status %d", resp.StatusCode)
+		return statusError{resp.StatusCode}
 	}
 	if json.Unmarshal(data, out) != nil {
 		return errors.New("invalid issuer response")

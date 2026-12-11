@@ -58,6 +58,7 @@ type boardFixture struct {
 	tokens     atomic.Int64
 	issuerHook atomic.Pointer[func(*http.Request)]
 	code       atomic.Pointer[func(url.Values) map[string]any]
+	refresh    string
 }
 
 func newBoardFixture(t *testing.T, hosted bool) *boardFixture {
@@ -324,13 +325,17 @@ func (f *boardFixture) finish(pending *http.Cookie, result map[string]any, old .
 func (f *boardFixture) signIn(actor, subject string, expires time.Duration) *http.Cookie {
 	f.t.Helper()
 	pending := f.started().cookies[0]
-	response := f.finish(pending, map[string]any{"id_token": f.token(actor, subject, expires), "access_token": "not-selected", "refresh_token": "must-not-be-kept"})
+	result := map[string]any{"id_token": f.token(actor, subject, expires), "access_token": "not-selected"}
+	if f.refresh != "" {
+		result["refresh_token"] = f.refresh
+	}
+	response := f.finish(pending, result)
 	response.check(f.t, 200, "-"+pendingCookie, sessionCookie)
 	id := boardDecode[api.Identity](f.t, response)
 	if id.InstanceID == "" {
 		f.t.Fatal("device poll omitted instance ID")
 	}
-	if id.Actor != actor || id.Subject != subject || id.Issuer != f.issuer.URL || !id.Session || !id.Authenticated || !id.SessionExpires.Equal(f.now().Add(expires)) {
+	if id.Actor != actor || id.Subject != subject || id.Issuer != f.issuer.URL || !id.Session || !id.Authenticated || (f.refresh == "" && !id.SessionExpires.Equal(f.now().Add(expires))) {
 		f.t.Fatalf("unexpected identity: %+v", id)
 	}
 	return response.cookies[1]
