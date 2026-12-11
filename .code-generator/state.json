@@ -2,10 +2,60 @@
   "request": "cg-69ea514d",
   "status": "running",
   "ask": "Build part B2 (slice release run) of the opt-in per-slice release gate in playlist-tech/metronome as one draft PR off main (>=897215e), carved from reference branch code-generator/cg-46ee418b-metronome (ef35458 + 19eb0a1). Includes UI Release column/nextStep carry-over and prepareFinishRelease pending-slice check. Gate stays off. AB#1604044.",
-  "investigation": {},
+  "investigation": {
+    "playlist-tech/metronome": {
+      "default_branch": "main at 897215e (part B1 merge, PR #495)",
+      "ci": "GitHub Actions .github/workflows/ci.yml: jobs test (gofmt -l, go vet, go test -race ./..., ubuntu+macos), windows, postgres, helm, browser (ui/check-bundle.sh then go test -run '^(TestUIV2|TestBoardPage)' ./internal/api with Chrome)",
+      "build": "Go (go.mod); UI in ui/ (vite+tsc, Node 24.13.0 per ui/.nvmrc and package.json engines); embedded bundle internal/api/board/assets/index.js rebuilt by `npm run build`, checked by ui/check-bundle.sh (git status of internal/api/board must be clean before and after build)",
+      "codeowners": "no CODEOWNERS file found in tree (.github has only release/ and workflows/)",
+      "pr_template": "none found under .github",
+      "agents_md": "AGENTS.md: Keep it generic (acme/example names), Code comments rule (no comments by default), update SPEC.md+docs with behaviour changes, Decisions/Open questions headings in PR description",
+      "reference": "code-generator/cg-46ee418b-metronome: ef35458 + 19eb0a1 on base cb1e1e57",
+      "already_on_main_from_A_B1": [
+        "PartialReleaseSettings + Check() refusing slice_gate true (internal/flow/release.go:41-61)",
+        "SliceSpec.Release mark, Slice.Release, Slice.ReleasePending, Item.SliceReleaseSlot (internal/flow/state.go ~299)",
+        "EvSliceReleasePending/EvReleaseSlotHeld/EvReleaseSlotFreed (internal/flow/events.go:100-102), merge clears waits_on only when !sl.ReleasePending via clearWaitsOn (internal/flow/release.go clearWaitsOn)",
+        "pendingSliceReleases, keepsReleaseSlot(it, withdrawn), releaseSlotNeeded, sliceWaitsFor, mergeNeedsReleaseSlot, holdReleaseSlot, releaseSlotIdle, freeReleaseSlot, wantsReleaseSlot (internal/flow/release.go)",
+        "releaseWait kind slice for Executing items with pending slice releases (internal/flow/release.go:239-242)",
+        "item-level ClaimRelease refuses with pending slice (release.go:326-328); ReleaseDoneIf refuses pending slice (internal/flow/commands.go:2238-2240)",
+        "waits_for on board/list_work and UI Columns.tsx:127 'waits on release of'",
+        "docs: docs/runners.md '### Slice releases' (~2537), docs/configuration.md:836-842, docs/operations.md:147-155 forward-only paragraphs",
+        "tests: internal/flow/slice_release_gate_test.go (gatedHarness/enableSliceGate rewrite the log to set the gate; identicalReplay in auto_merge_hold_test.go:48), testdata/pre_slice_release_gate.{jsonl,golden.json}"
+      ],
+      "missing_for_B2_present_on_reference": [
+        "itemClaimed.SliceID and ItemClaim.SliceID (internal/flow/planning.go ~74-108); PlanBriefClaim SliceID (internal/api/brief.go:272)",
+        "Run.ReleaseSlice, Slice.Released, Slice.ReleaseRunID, Slice.LastRelease (internal/flow/state.go)",
+        "ClaimRelease slice targets: sliceEligible, pendingTarget, candidate{it,sl}, EvReleaseClaimed with SliceID (reference internal/flow/release.go:399-494)",
+        "events.go: EvReleaseClaimed with slice_id sets r.ReleaseSlice/sl.ReleaseRunID; run_closed branch for slice release runs",
+        "releaseReported.SliceID, reportSliceRelease, finishSliceRelease, sliceReleased, applyReleaseReported slice branch",
+        "SliceReleaseHistoryOf/releaseHistory split; ReleaseHistoryOf excludes slice runs",
+        "api: ReleaseBrief.Slice/ReleaseSlice struct, ReleaseContext slice branch (brief.go:342-400), releaseRunBrief SliceID/history (server.go:1257-1280), releaseHistory ?slice= (server.go:1110)",
+        "cli: claimRelease history ?slice=, writeReleaseText slice line (internal/cli/release.go:41-66)",
+        "FlagRun subject slice for slice release run (internal/flow/commands.go ~1433)",
+        "rename_internal_test.go classification: Slice.LastRelease{struct}, Run.ReleaseSlice, Slice.ReleaseFailure?, Slice.ReleaseRunID"
+      ],
+      "B3_only_on_reference_excluded": [
+        "SliceReleaseChoices, sliceReleaseFailureQuestion, sliceReleaseFailureChoice, ResolveReleaseFailure slice branch (fix_forward.go)",
+        "EvSliceReleaseDone/sliceReleaseDone",
+        "flag-resolved clearing sl.ReleaseFailure",
+        "CLI --release-slice-gate, mcp planSlice.Release",
+        "land_before_dependents sliceGate (part C)"
+      ],
+      "ui": "ui/src/nextStep.ts:50-64 (holds_release && all merged branch suggests release-done / next --stage release --item); ui/src/Columns.tsx:253 Release column = items.filter(holds_release); lookup.openReleases keyed by item id from board release_runs (internal/api/server.go:1016); browser tests in internal/api/*_browser_test.go (TestBoardPage*)",
+      "mcp": "prepareFinishRelease internal/cli/mcp_items.go:118-140 checks Status==Releasing and ReleaseWait!=nil only; commitFinishRelease posts /release-done which ReleaseDoneIf refuses with pending slice",
+      "tests_cmd": "go test ./internal/flow ./internal/api ./internal/cli ./internal/github ./internal/instance; gofmt -l .; go vet ./...; ui/check-bundle.sh"
+    }
+  },
   "questions": [],
   "answers": null,
-  "assumptions": [],
+  "assumptions": [
+    "A1: A failed slice release report in B2 records the outcome on the slice (last_release) and in the slice's release history, closes the run, raises no ask, and leaves the slice release pending, so dependents keep waiting and the slice release can be claimed again. The decide ask on failure (run-again/release-done/drop) is part B3.",
+    "A2: B2 carries the reference's FlagRun change so flagging a slice release run raises its ask on the slice, and an open ask on the slice blocks re-claiming its release (reference sliceEligible).",
+    "A3: Forward-only events named in docs/operations.md: `release_claimed` and `release_reported` carrying `slice_id` (and the `run_closed` of such a run), written only while release.slice_gate is on.",
+    "A4: Since there is no PR template and no CODEOWNERS file, the PR body follows AGENTS.md (Decisions / Open questions headings) plus the required Security Impact block.",
+    "A5: UI semantics: the Release column lists items in Releasing (as today) plus Executing items with a pending slice release (a slice release is Release work); an Executing item that only holds the slot for an approved, not-yet-merged marked slice is not listed as Release work. nextStep for an Executing item with a pending slice release: an open slice release run is shown as the wait; otherwise it suggests `metronome next --stage release --runner R --item ID` naming the slice; it never suggests `release-done` while a slice release is pending. The board identifies slice release runs by the run's `release_slice` field so they are not mistaken for the item's release run.",
+    "A6: The ~558-line reference estimate is the guide; the builder measures against main before pushing and must stay under 1000 changed lines."
+  ],
   "spec_rounds": 0,
   "spec_tests": [],
   "spec_reopened": false,
