@@ -623,3 +623,35 @@ func TestSliceGateSiblingWithdrawalKeepsApprovedMarkedSliceSlot(t *testing.T) {
 		identicalReplay(h, "I1.1")
 	})
 }
+
+func TestSliceGateAmendKeepsWaitOnPendingRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marked bool
+		waits  []string
+	}{{"release pending", true, []string{"I1.1"}}, {"no release pending", false, nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := gateHarness(t)
+			h.enableSliceGate()
+			h.backlog(1)
+			h.ok(h.eng.StartPlan(ctx(), "planner", "", "", "I1"))
+			decisions := []flow.PlanDecision{{Question: "Which format?", Assumed: "CSV", Affects: []int{2}}}
+			h.ok(h.eng.ProposePlanWithDecisions(ctx(), "planner", "", "I1", gateChain(tc.marked, false), decisions, ""))
+			tier, revision := 0, h.item("I1").ProposalRevision
+			h.ok(h.eng.ApprovePlanDecisions(ctx(), "pat", "", "I1", &tier, &revision, nil))
+			h.approveNext("I1.1", 11)
+			h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.1", "pat"))
+			decideAmend(h, "", 1, "JSON")
+			plan, result := claimAmend(h, "planner", "", "I1")
+			patch := []flow.SliceSpec{{Replaces: 2, Title: "slice 2 revised", Repo: "acme/app", Approvers: []string{"rev"}, After: []int{1}}}
+			h.ok(h.eng.ProposePlanForRun(amendToken(h, result), "planner", "", plan.RunID, "I1", patch))
+			revision = h.item("I1").Amend.Revision
+			h.ok(h.eng.ApprovePlanAtRevision(ctx(), "pat", "", "I1", nil, &revision))
+			h.wantWaits("I1.2", tc.waits...)
+			if got := h.sliceView("I1.2").WaitsFor; tc.marked != slices.Equal(got, []string{"release of I1.1"}) {
+				t.Fatal(got)
+			}
+			identicalReplay(h, "I1.2")
+		})
+	}
+}
