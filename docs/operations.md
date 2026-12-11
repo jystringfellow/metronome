@@ -128,6 +128,14 @@ Older binaries ignore the optional `dispatcher` on claims and `note` on run clos
 after either event has been written, restore a pre-upgrade backup before starting the older binary.
 Resuming or removing a dispatcher does not remove its earlier pause events from the log.
 
+Skill registry events written by `dispatcher set --skill OWNER/REPO//PATH@REF` carry
+`by_reference: true`, which is also forward-only. An older binary ignores the field, so its startup
+reconciliation removes every reference-registered skill the instance file does not declare and records
+`skill_removed`; rolling forward again replays that removal. To roll back across this boundary, restore
+a pre-upgrade backup before starting the older binary, or after rolling forward re-register each removed
+skill with `skill add` or by binding it again with `dispatcher set --skill`. Bound dispatchers keep
+their pins, but editing one is refused as an unknown skill until its name is registered again.
+
 `workstream_groups_set` is also forward-only: an older binary fails replay with an "unknown event type"
 error once any workstream has groups set or cleared. To roll back across that event boundary, stop the
 upgraded service and restore a pre-upgrade backup before starting the older binary. Workstream groups are

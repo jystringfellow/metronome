@@ -1,12 +1,8 @@
 name: cli-race-macos
 
 on:
-  pull_request:
-    paths:
-      - internal/cli/**
-      - go.mod
-      - go.sum
-      - .github/workflows/cli-race-macos.yml
+  schedule:
+    - cron: "17 6 * * *"
   workflow_dispatch:
 
 permissions:

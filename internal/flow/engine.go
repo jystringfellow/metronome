@@ -55,6 +55,7 @@ func CodeOf(err error) ErrorCode {
 type Result struct {
 	HousekeepingError error             `json:"-"`
 	Dispatcher        *DispatcherChange `json:"dispatcher,omitempty"`
+	Skill             *SkillBinding     `json:"skill,omitempty"`
 	DroppedItems      []string          `json:"dropped_items,omitempty"`
 	CriteriaRevision  *int64            `json:"criteria_revision,omitempty"`
 	ProposalID        string            `json:"proposal_id,omitempty"`
@@ -536,6 +537,7 @@ func randomID() string {
 
 type decider struct {
 	dispatcherChange    *DispatcherChange
+	boundSkill          *SkillPin
 	promotingDispatcher bool
 	criteriaRevision    *int64
 	slackDecision       *SlackDecisionAudit
