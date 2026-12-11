@@ -437,7 +437,8 @@ in staging before release.
 
 Pending device/redirect sign-in flows are always replica-local, so overlap can disrupt an in-progress
 sign-in. Board sessions are replica-local unless `auth.board_durable_sessions` is on; with it on they live in
-the store and the new writer honours them after takeover until the token expires (see
+the store and the new writer honours them after takeover and keeps refreshing them with the identity provider until
+`auth.board_session_max_lifetime` or the provider's SSO session ends them (see
 [durable board sessions](authentication.md#durable-sessions)). Without it, overlap requires signing in again.
 Keep these limits in staging and release evidence alongside routing and rollback checks.
 

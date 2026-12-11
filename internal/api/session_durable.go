@@ -45,6 +45,7 @@ type sessionEnvelope struct {
 	TokenExpires   time.Time `json:"token_expires"`
 	TokenLifetime  int64     `json:"token_lifetime"`
 	RefreshToken   string    `json:"refresh_token"`
+	TokenEndpoint  string    `json:"token_endpoint"`
 	RefreshExpires int64     `json:"refresh_expires"`
 }
 
@@ -137,6 +138,7 @@ const (
 	sessionFound sessionLookup = iota
 	sessionMissing
 	sessionUnavailable
+	sessionRefreshUnavailable
 )
 
 func (s *Service) lookupBoardSession(ctx context.Context, key [sha256.Size]byte) (boardSession, sessionLookup) {
@@ -169,7 +171,14 @@ func (s *Service) lookupBoardSession(ctx context.Context, key [sha256.Size]byte)
 		}
 		return boardSession{}, sessionMissing
 	}
-	return boardSession{Identity: oidc.Identity{Actor: row.Actor, Issuer: envelope.Issuer, Subject: envelope.Subject}, Expires: row.Expires}, sessionFound
+	if refreshDue(row, envelope, now) {
+		return s.refreshBoardSession(ctx, durable, key, row, envelope)
+	}
+	return durableSession(row, envelope), sessionFound
+}
+
+func durableSession(row store.BoardSession, envelope sessionEnvelope) boardSession {
+	return boardSession{Identity: oidc.Identity{Actor: row.Actor, Issuer: envelope.Issuer, Subject: envelope.Subject}, Expires: row.Expires}
 }
 
 func (s *Service) forgetBoardSession(ctx context.Context, key [sha256.Size]byte) error {
@@ -182,7 +191,14 @@ func (s *Service) forgetBoardSession(ctx context.Context, key [sha256.Size]byte)
 	return nil
 }
 
-func (s *Service) installSession(r *http.Request, replace [][sha256.Size]byte, identity oidc.Identity, tokenExpires time.Time, mode string, eng *flow.Engine) (string, boardSession, error) {
+type refreshGrant struct {
+	token    string
+	endpoint string
+}
+
+func (g refreshGrant) usable() bool { return g.token != "" && oidc.SecureURL(g.endpoint) }
+
+func (s *Service) installSession(r *http.Request, replace [][sha256.Size]byte, identity oidc.Identity, tokenExpires time.Time, mode string, grant refreshGrant, eng *flow.Engine) (string, boardSession, error) {
 	session := boardSession{Identity: identity, Expires: tokenExpires.UTC()}
 	durable := s.durableSessions()
 	if durable == nil {
@@ -195,6 +211,9 @@ func (s *Service) installSession(r *http.Request, replace [][sha256.Size]byte, i
 	s.installMu.Lock()
 	defer s.installMu.Unlock()
 	now := s.boardNow()
+	if !now.Before(tokenExpires) {
+		return "", boardSession{}, errSessionExpired
+	}
 	rows, err := durable.store.ListBoardSessions(r.Context(), now)
 	if err != nil {
 		return "", boardSession{}, err
@@ -225,12 +244,19 @@ func (s *Service) installSession(r *http.Request, replace [][sha256.Size]byte, i
 	}
 	id := newBoardID()
 	key := boardID(id)
-	if limit := now.Add(durable.maxLifetime).UTC(); limit.Before(session.Expires) {
+	limit := now.Add(durable.maxLifetime).UTC()
+	refreshable := grant.usable()
+	if refreshable {
+		session.Expires = limit
+	} else if limit.Before(session.Expires) {
 		session.Expires = limit
 	}
 	row := store.BoardSession{KeyHash: key, Actor: identity.Actor, Expires: session.Expires, Generation: 1}
 	envelope := sessionEnvelope{Issuer: identity.Issuer, Subject: identity.Subject, Mode: mode, ClientID: s.boardModeClientID(mode),
 		TokenExpires: tokenExpires.UTC(), TokenLifetime: int64(tokenExpires.Sub(now) / time.Second)}
+	if refreshable {
+		envelope.RefreshToken, envelope.TokenEndpoint = grant.token, grant.endpoint
+	}
 	sealed, err := durable.seal(row, envelope)
 	if err != nil {
 		return "", boardSession{}, err

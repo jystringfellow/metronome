@@ -675,6 +675,7 @@ var (
 	serveSuperviseNew       = supervise.New
 	serveSuperviseRun       = supervise.Run
 	serveShutdownBudget     = 15 * time.Second
+	serveCancelRefreshes    = (*api.Service).CancelRefreshes
 )
 
 func (a *app) serve(parent context.Context) (result error) {
@@ -777,6 +778,7 @@ func (a *app) serve(parent context.Context) (result error) {
 	if standby {
 		svc.StartStandby(*startup.standbyHold)
 	}
+	defer func() { svc.CancelRefreshes(); svc.WaitRefreshes() }()
 	svc.Health(health)
 	if cfg.TeamNotify != nil && cfg.TeamNotify.RoutePaths {
 		svc.TeamNotifyScope(cfg.TeamRouteFloor(), cfg.TeamNotify.Workstreams)
@@ -1075,6 +1077,7 @@ func (a *app) serve(parent context.Context) (result error) {
 		stopDeadline := context.AfterFunc(deadline, func() {
 			defer close(deadlineStopped)
 			writer.StopAdmission()
+			svc.CancelRefreshes()
 			serveAdmissionClosed()
 		})
 		defer func() {
@@ -1092,6 +1095,8 @@ func (a *app) serve(parent context.Context) (result error) {
 		cancelRun()
 		err = errors.Join(err, joinServeLoops(deadline, writer.StopAdmission,
 			serveLoopExit{"tick", tickDone}, serveLoopExit{"configured loops", loopsDone}, serveLoopExit{"stored loops", storedDone}))
+		serveCancelRefreshes(svc)
+		svc.WaitRefreshes()
 		writer.StopAdmission()
 		stopWatch()
 		// Close reports the cached release error along with connection cleanup.
@@ -1101,6 +1106,10 @@ func (a *app) serve(parent context.Context) (result error) {
 		<-tickDone
 		<-loopsDone
 		<-storedDone
+		shutdown()
+		svc.WaitHandlers()
+		serveCancelRefreshes(svc)
+		svc.WaitRefreshes()
 	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

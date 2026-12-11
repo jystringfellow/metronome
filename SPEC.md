@@ -1814,7 +1814,7 @@ A successful login to a server named by `--server` saves it as the default serve
 `metronome/defaults.json` under the user config directory. `--server` and then `METRONOME_URL` override the
 saved default, which overrides `http://127.0.0.1:7340`. A login whose server came only from `METRONOME_URL`
 does not change the saved default.
-Configured `offline_access` is preserved on CLI code requests, while board redirects omit it.
+Configured `offline_access` is preserved on CLI code requests. Board redirects keep it only when `auth.board_durable_sessions` is on, and omit it otherwise.
 The issuer's public code client needs standard flow, mandatory PKCE S256 and loopback redirect URIs
 on any port. `auth.client_id` must enable the device authorization grant for fallback and manual use.
 
@@ -1929,7 +1929,7 @@ decodes an optional JSON body of at most 4 KiB with only `return_to` (a same-ori
 2 KiB, default `/`) and `silent` (default `false`); unknown fields, `null`, wrong types and trailing
 values are refused with `400`. A silent start without `board_auto_sign_in` is refused with `400` before
 any state changes. It returns `authorization_url` (`response_type=code`, `response_mode=query`, the
-`redirect_uri` `<board_origin>/v1/session/callback`, the configured scopes without `offline_access`,
+`redirect_uri` `<board_origin>/v1/session/callback`, the configured scopes (`offline_access` only when `auth.board_durable_sessions` is on),
 a 32-byte `state`, a `nonce`, the S256 `code_challenge` and, only for silent starts, `prompt=none`;
 other query parameters on the issuer's `authorization_endpoint` are kept, a preexisting `prompt` is
 dropped on interactive starts) and `expires_in`. Discovery reads `authorization_endpoint` tolerantly, so
