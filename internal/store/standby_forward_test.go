@@ -583,7 +583,9 @@ func TestPostgresStandbyReconnectsFromBlackholedConnection(t *testing.T) {
 func TestPostgresStandbyWaitsOutHeldGate(t *testing.T) {
 	requirePostgres(t)
 	oldMin, oldMax, oldGiveUp, oldTimeout := standbyRetryMin, standbyRetryMax, standbyGiveUpAfter, standbyAttemptTimeout
-	standbyRetryMin, standbyRetryMax, standbyGiveUpAfter, standbyAttemptTimeout = 20*time.Millisecond, 50*time.Millisecond, 300*time.Millisecond, 200*time.Millisecond
+	// Loose enough that a slow connect on a loaded machine stays within the
+	// attempt deadline; the gate is then held well past attempt + give-up.
+	standbyRetryMin, standbyRetryMax, standbyGiveUpAfter, standbyAttemptTimeout = 20*time.Millisecond, 50*time.Millisecond, 2*time.Second, time.Second
 	defer func() {
 		standbyRetryMin, standbyRetryMax, standbyGiveUpAfter, standbyAttemptTimeout = oldMin, oldMax, oldGiveUp, oldTimeout
 	}()
@@ -618,18 +620,33 @@ func TestPostgresStandbyWaitsOutHeldGate(t *testing.T) {
 		s, err := OpenPostgresStandby(ctx, dsn, true, func() { waits.Add(1) }, nil)
 		done <- result{s, err}
 	}()
-	waitFor(t, "standby at the gate", func() bool {
-		var waiting bool
-		err := admin.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND mode='ShareLock' AND NOT granted AND classid::bigint=$1 AND objid::bigint=$2 AND objsubid=1)`, int64(uint32(uint64(gate)>>32)), int64(uint32(uint64(gate)))).Scan(&waiting)
-		return err == nil && waiting
-	})
-	select {
-	case r := <-done:
+	ended := func(r result) {
+		t.Helper()
 		if r.s != nil {
 			r.s.Close()
 		}
 		t.Fatalf("standby ended while a writer held the gate: %v", r.err)
-	case <-time.After(5 * (standbyAttemptTimeout + standbyGiveUpAfter)):
+	}
+	atGate := time.Now().Add(20 * time.Second)
+	for {
+		var waiting bool
+		err := admin.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND mode='ShareLock' AND NOT granted AND classid::bigint=$1 AND objid::bigint=$2 AND objsubid=1)`, int64(uint32(uint64(gate)>>32)), int64(uint32(uint64(gate)))).Scan(&waiting)
+		if err == nil && waiting {
+			break
+		}
+		select {
+		case r := <-done:
+			ended(r)
+		case <-time.After(10 * time.Millisecond):
+		}
+		if time.Now().After(atGate) {
+			t.Fatal("timed out waiting for standby at the gate")
+		}
+	}
+	select {
+	case r := <-done:
+		ended(r)
+	case <-time.After(2 * (standbyAttemptTimeout + standbyGiveUpAfter)):
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
