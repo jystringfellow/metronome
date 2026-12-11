@@ -986,7 +986,8 @@ func (p Poller) recordMergeReadiness(ctx context.Context, sliceID string, snap *
 				}
 				p.readActivity(ctx, snap, read, readFull)
 				settled, err := ReviewSettled(review, sl, board.ItemOwner(sl.ItemID), snap, read, p.canWrite(ctx, snap.Repo, res))
-				f, feedbackErr := assessFeedback(sl, review, board.ItemOwner(sl.ItemID), snap, read, p.now(), p.canWrite(ctx, snap.Repo, res))
+				cover := feedbackCover(sl, snap, read, item, policy, review, p.canWrite(ctx, snap.Repo, res))
+				f, feedbackErr := assessFeedback(sl, review, board.ItemOwner(sl.ItemID), snap, read, p.now(), p.canWrite(ctx, snap.Repo, res), cover)
 				if feedbackErr != nil {
 					err = feedbackErr
 				}

@@ -275,7 +275,7 @@ func (p Poller) liveMergeReviewReadiness(ctx context.Context, sibling flow.Slice
 	if err != nil {
 		return err
 	}
-	feedback, err := assessFeedback(sibling, review, item.Owner, fresh, read, p.now(), permission)
+	feedback, err := assessFeedback(sibling, review, item.Owner, fresh, read, p.now(), permission, feedbackCover(sibling, fresh, read, item, policy, review, permission))
 	if err != nil {
 		return err
 	}

@@ -610,10 +610,10 @@ func commandFresh(sl flow.Slice, id string, at time.Time) bool {
 }
 
 func ReviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error)) (*Action, []string, []SkippedCommand, error) {
-	return reviewTrigger(sl, settings, activity, snap, now, canWrite, "")
+	return reviewTrigger(sl, settings, activity, snap, now, canWrite, "", approvalCover{})
 }
 
-func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error), owner string) (*Action, []string, []SkippedCommand, error) {
+func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, snap *Snapshot, now time.Time, canWrite func(string) (bool, error), owner string, cover approvalCover) (*Action, []string, []SkippedCommand, error) {
 	if activity == nil || activity.Truncated || snap.ReviewsIncomplete {
 		return nil, []string{"incomplete GitHub review activity; no review trigger recorded"}, nil, nil
 	}
@@ -668,7 +668,7 @@ func reviewTrigger(sl flow.Slice, settings flow.ReviewSettings, activity *Activi
 		return matched && comment.ID == command.ID
 	}
 	entries, bareCommand, err := collectReviewEntries(sl, settings, activity, canWrite, reviewEntryScope{
-		owned: owned, head: snap.HeadSHA, floor: floor, consider: consider, openThread: openThread,
+		owned: owned, head: snap.HeadSHA, floor: floor, consider: consider, openThread: openThread, cover: cover,
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -801,6 +801,7 @@ type reviewEntryScope struct {
 	floor, cutoff time.Time
 	consider      func(comment Comment, kind string, matched, quiet, early bool) bool
 	openThread    func(Thread) bool
+	cover         approvalCover
 }
 
 func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity *Activity, canWrite func(string) (bool, error), scope reviewEntryScope) ([]reviewEntry, flow.ReviewComment, error) {
@@ -879,12 +880,15 @@ func collectReviewEntries(sl flow.Slice, settings flow.ReviewSettings, activity 
 		return nil
 	}
 	for _, comment := range activity.Conversation {
+		if scope.cover.coversConversation(comment, settings) {
+			continue
+		}
 		if err := addComment(comment, "conversation", true); err != nil {
 			return nil, bareCommand, err
 		}
 	}
 	for _, review := range activity.ReviewBodies {
-		if matched, _ := commandBody(review.Body, settings.Command); sl.Status == flow.SliceApproved && review.State == ReviewApproved && !matched {
+		if matched, _ := commandBody(review.Body, settings.Command); (sl.Status == flow.SliceApproved && review.State == ReviewApproved && !matched) || scope.cover.coversApprovedBody(review, settings, scope.head) {
 			continue
 		}
 		if err := addComment(review.Comment, "review", review.CommitSHA == scope.head); err != nil {

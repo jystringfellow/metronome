@@ -2114,3 +2114,42 @@ func TestBoardSignInPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewApprovalCoversBotSummaries(t *testing.T) {
+	defaults := flow.DefaultReviewSettings()
+	encoded, err := json.Marshal(defaults)
+	if err != nil || defaults.ApprovalCoversBotSummaries || strings.Contains(string(encoded), "approval_covers_bot_summaries") {
+		t.Fatalf("default review settings: %s %v", encoded, err)
+	}
+	enabled := defaults
+	enabled.ApprovalCoversBotSummaries = true
+	encoded, err = json.Marshal(enabled)
+	var decoded flow.ReviewSettings
+	if err != nil || !strings.Contains(string(encoded), `"approval_covers_bot_summaries":true`) || json.Unmarshal(encoded, &decoded) != nil || !decoded.ApprovalCoversBotSummaries {
+		t.Fatalf("enabled review settings: %s %v %+v", encoded, err, decoded)
+	}
+	cfg, err := Parse(strings.NewReader(`{"version":1,"workstream_defaults":{"review":{"approval_covers_bot_summaries":true}},
+		"workstreams":[{"name":"example","review":{"approval_covers_bot_summaries":false}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own := cfg.Workstreams[0].Review.ApprovalCoversBotSummaries; own == nil || *own {
+		t.Fatalf("workstream value: %v", own)
+	}
+	settings, err := cfg.WorkstreamDefaults.Flow()
+	if err != nil || settings.Review.ApprovalCoversBotSummaries == nil || !*settings.Review.ApprovalCoversBotSummaries {
+		t.Fatalf("defaults value: %+v %v", settings.Review, err)
+	}
+	engineConfig := flow.DefaultConfig()
+	engineConfig.WorkstreamDefaults = settings
+	engine, err := flow.NewEngine(t.Context(), engineConfig, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.View(func(state *flow.State) {
+		ws := state.Workstreams["default"]
+		if !ws.ReviewSettings().ApprovalCoversBotSummaries || ws.SourcesForSettings()["review.approval_covers_bot_summaries"] != flow.SettingSourceDefaults {
+			t.Fatalf("inherited value: %+v %v", ws.ReviewSettings(), ws.SourcesForSettings())
+		}
+	})
+}
