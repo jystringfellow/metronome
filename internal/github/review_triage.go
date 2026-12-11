@@ -24,7 +24,7 @@ type feedbackAssessment struct {
 
 func (f feedbackAssessment) pending() bool { return len(f.Comments) > 0 }
 
-func assessFeedback(sl flow.Slice, settings flow.ReviewSettings, owner string, snap *Snapshot, read *ActivityRead, now time.Time, canWrite func(string) (bool, error)) (feedbackAssessment, error) {
+func assessFeedback(sl flow.Slice, settings flow.ReviewSettings, owner string, snap *Snapshot, read *ActivityRead, now time.Time, canWrite func(string) (bool, error), cover approvalCover) (feedbackAssessment, error) {
 	var result feedbackAssessment
 	complete, err := ReviewActivityComplete(snap, read)
 	known := complete.Readiness == ReadinessReady && !snap.ReviewsIncomplete && read.stage == readFull
@@ -72,6 +72,9 @@ func assessFeedback(sl flow.Slice, settings flow.ReviewSettings, owner string, s
 		result.HasThreads = true
 	}
 	for _, c := range read.Activity.Conversation {
+		if cover.coversConversation(c, settings) {
+			continue
+		}
 		ok, err := eligible(c)
 		if err != nil {
 			return result, err
@@ -95,7 +98,7 @@ func assessFeedback(sl flow.Slice, settings flow.ReviewSettings, owner string, s
 			latest(r.Comment)
 		}
 	}
-	entries, _, err := collectReviewEntries(sl, settings, &activity, canWrite, reviewEntryScope{head: snap.HeadSHA, floor: anchor})
+	entries, _, err := collectReviewEntries(sl, settings, &activity, canWrite, reviewEntryScope{head: snap.HeadSHA, floor: anchor, cover: cover})
 	if err != nil {
 		return result, err
 	}
@@ -120,7 +123,7 @@ func assessFeedback(sl flow.Slice, settings flow.ReviewSettings, owner string, s
 		matched, _ := commandBody(r.Body, settings.Command)
 		return r.State == ReviewApproved && !matched
 	})
-	result.Command, _, _, err = reviewTrigger(commandSlice, noQuiet, &commandActivity, &commandSnap, now, canWrite, owner)
+	result.Command, _, _, err = reviewTrigger(commandSlice, noQuiet, &commandActivity, &commandSnap, now, canWrite, owner, approvalCover{})
 	if err != nil {
 		return result, err
 	}
@@ -157,7 +160,9 @@ func (p Poller) feedback(ctx context.Context, sl flow.Slice, snap *Snapshot, rea
 	if !ok {
 		settings = flow.DefaultReviewSettings()
 	}
-	f, err := assessFeedback(sl, settings, res.itemOwners[sl.ItemID], snap, read, p.now(), p.canWrite(ctx, snap.Repo, res))
+	canWrite := p.canWrite(ctx, snap.Repo, res)
+	cover := feedbackCover(sl, snap, read, res.items[sl.ItemID], res.mergeSettings[sl.Workstream], settings, canWrite)
+	f, err := assessFeedback(sl, settings, res.itemOwners[sl.ItemID], snap, read, p.now(), canWrite, cover)
 	if err != nil {
 		res.Notes = append(res.Notes, sl.ID+": review feedback unavailable: "+err.Error())
 		f.Known = false

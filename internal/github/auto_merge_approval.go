@@ -64,7 +64,8 @@ func (l LiveReviews) VerifyApproval(ctx context.Context, scope flow.ApprovalScop
 		read := &ActivityRead{Activity: activity, stage: readFull}
 		permission := func(login string) (bool, error) { return l.Source.CanWrite(ctx, pr.Repo, login) }
 		if scope.RequireSettled {
-			feedback, err := assessFeedback(sl, scope.Review, scope.Item.Owner, snap, read, time.Now(), permission)
+			cover := feedbackCover(sl, snap, read, scope.Item, scope.Merge, scope.Review, permission)
+			feedback, err := assessFeedback(sl, scope.Review, scope.Item.Owner, snap, read, time.Now(), permission, cover)
 			if err != nil {
 				return none, err
 			}
