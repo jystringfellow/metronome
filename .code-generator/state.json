@@ -1,6 +1,6 @@
 {
   "request": "cg-668ad712",
-  "status": "running",
+  "status": "needs-human",
   "ask": "Draft PR on playlist-tech/metronome off main: opt-in merge.classic_protection = refuse (default) | evaluate so GH.readMergePolicy evaluates classic branch protection (repos/R/branches/B/protection) instead of always refusing; refuse anything unprovable; tests, docs; AB#1604819. Queue behind B2 (cg-69ea514d) if it blocks a second request.",
   "investigation": {
     "playlist-tech/metronome": {
@@ -56,8 +56,20 @@
       "branch": "code-generator/cg-668ad712-metronome",
       "dependsOn": "",
       "deadline": "2026-12-12T00:36:29Z",
-      "status": "running"
+      "status": "completed: action draft"
     }
   ],
-  "pull_requests": []
+  "pull_requests": [
+    {
+      "repo": "playlist-tech/metronome",
+      "url": "https://github.com/playlist-tech/metronome/pull/529",
+      "action": "draft",
+      "levels_reached": [
+        1,
+        2
+      ],
+      "head": "317c8355fdd7b1e4505d8ca8fb1759fc710c9ac0",
+      "ci": "6/6 success (test ubuntu+macos, windows, postgres, helm, browser)"
+    }
+  ]
 }
