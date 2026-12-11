@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -229,4 +230,123 @@ func TestBoardPagePeopleArchived(t *testing.T) {
 	fixture.signIn()
 	page.waitFor(sessionUI + `?.textContent === 'Signed in as pat' && ` + personRole("pat", "Owner") + ` && ` + personRole("sam", "Collaborator"))
 	page.check(`!document.querySelector('[data-people] [data-remove], [data-people] [data-decline], [data-people] [data-action], [data-people] input') && !` + requestAccessButton)
+}
+
+func TestBoardPagePeopleFocusAfterConfirm(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	ok := boardRequireResult(t)
+	ok(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+	ok(fixture.eng.RequestAccess(flow.WithAuth(t.Context(), fixture.issuer.URL, "kim-sub"), "kim", "", "default", "Please add me."))
+	ok(fixture.eng.RequestAccess(flow.WithAuth(t.Context(), fixture.issuer.URL, "lee-sub"), "lee", "", "default", "Me too."))
+	pendingID := func(requester string) string {
+		t.Helper()
+		var id string
+		fixture.eng.View(func(st *flow.State) {
+			for _, request := range st.AccessRequestsFor(fixture.eng.Config(), "default", requester) {
+				if request.Status == flow.AccessPending {
+					id = request.ID
+				}
+			}
+		})
+		if id == "" {
+			t.Fatalf("no pending request for %s", requester)
+		}
+		return id
+	}
+	kim, lee := pendingID("kim"), pendingID("lee")
+	page := fixture.page
+	const addPerson = `document.querySelector('[data-add-person] input[name="actor"]')`
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(personRole("sam", "Collaborator") + ` && ` + actionButton("approve-access:"+kim) + ` && ` + actionButton("approve-access:"+lee))
+
+	// A confirmed remove moves focus to a surviving control, not document.body.
+	removeCollaborator(page, "sam")
+	page.waitFor(`!` + personRow("sam") + ` && document.activeElement === ` + addPerson)
+
+	// A confirmed approve moves focus to a surviving control.
+	page.click(actionSelector("approve-access:" + kim))
+	page.waitFor(`!` + actionButton("approve-access:"+kim) + ` && document.activeElement === ` + addPerson)
+
+	// A confirmed decline moves focus to a surviving control.
+	page.click(`[data-decline="` + lee + `"]`)
+	page.waitFor(`document.querySelector('[data-confirm-decline="` + lee + `"]')`)
+	page.click(actionSelector("decline-access:" + lee))
+	page.waitFor(`!document.querySelector('[data-access-request="` + lee + `"]') && document.activeElement === ` + addPerson)
+}
+
+func TestBoardPagePeopleAccessNoStaleSnapshot(t *testing.T) {
+	boardBrowserPath(t)
+	var pending atomic.Int32
+	var injectZzz atomic.Bool
+	var blockAccess atomic.Bool
+	pending.Store(1)
+	const kimJSON = `{"requests":[{"id":"req-kim","workstream":"default","requester":"kim","addressees":["pat"],"status":"pending","requested_at":"2026-01-01T00:00:00Z"}],"can_decide":true}`
+	control := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/v1/workstreams/default/access" {
+				if blockAccess.Load() {
+					<-r.Context().Done()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(kimJSON))
+				return
+			}
+			if r.URL.Path != "/v1/board" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			r = r.Clone(r.Context())
+			r.Header.Del("Accept-Encoding")
+			r.Header.Del("If-None-Match")
+			recorded := httptest.NewRecorder()
+			next.ServeHTTP(recorded, r)
+			body := recorded.Body.Bytes()
+			var board map[string]any
+			if recorded.Code == http.StatusOK && json.Unmarshal(body, &board) == nil {
+				workstreams, _ := board["workstreams"].([]any)
+				for _, entry := range workstreams {
+					ws, ok := entry.(map[string]any)
+					if !ok || ws["name"] != "default" {
+						continue
+					}
+					ws["access_pending"] = float64(pending.Load())
+					if injectZzz.Load() {
+						collaborators, _ := ws["collaborators"].([]any)
+						ws["collaborators"] = append(collaborators, "zzz")
+					}
+				}
+				body, _ = json.Marshal(board)
+			}
+			for key, values := range recorded.Header() {
+				if key != "Content-Length" && key != "Etag" {
+					w.Header()[key] = values
+				}
+			}
+			w.WriteHeader(recorded.Code)
+			_, _ = w.Write(body)
+		})
+	}
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") }, control)
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	// Phase 0: kim's pending request is visible once the first access fetch lands.
+	page.waitFor(actionButton("approve-access:req-kim"))
+
+	// Block further access fetches so only a stale snapshot could resurface kim.
+	blockAccess.Store(true)
+
+	// Disable the hook: access_pending drops to 0 and the request disappears.
+	pending.Store(0)
+	page.waitFor(`!document.querySelector('[data-access-request="req-kim"]')`)
+
+	// Re-enable the hook with a co-rendered signal (a new collaborator row). With the
+	// refetch blocked, a stale snapshot would resurface kim in the same render as zzz.
+	injectZzz.Store(true)
+	pending.Store(1)
+	page.waitFor(personRow("zzz"))
+	page.check(`!` + actionButton("approve-access:req-kim") + ` && !document.querySelector('[data-access-request="req-kim"]')`)
 }

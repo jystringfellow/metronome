@@ -2847,3 +2847,39 @@ func TestBoardPageDialogLabelsOnlySlicesTheMigrationStillMovesAsOnTheOldTimeFloo
 	page.waitFor(`document.querySelectorAll('[role="dialog"] [data-feedback-rule="time_floor"]').length >= 1`)
 	page.check(`document.querySelectorAll('[role="dialog"] [data-feedback-rule="time_floor"]').length === 1 && document.querySelector('[role="dialog"] [data-feedback-rule="time_floor"]').textContent.includes('not yet moved')`)
 }
+
+func TestBoardPageBackdropScrim(t *testing.T) {
+	boardBrowserPath(t)
+	eng, storage, clock, _, _ := boardPageFixture(t)
+	health := supervise.NewHealth(clock, nil)
+	loops := []supervise.Loop{
+		{Name: "intake example", Workstream: "example", Kind: "intake", Every: time.Minute, Round: func(ctx context.Context) error {
+			supervise.ReporterFrom(ctx).Summarize("synced")
+			return nil
+		}},
+	}
+	health.Register(loops)
+	supervise.Run(t.Context(), loops, supervise.Options{
+		Health: health, Now: clock, Wait: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	svc := api.NewService(api.AuthOptions{Authenticator: oidc.Issuers{}, AnonymousReads: true})
+	svc.Health(health)
+	svc.Ready(eng, storage)
+	page := openBoardBrowser(t, svc)
+	page.allowErrors(browserErrorEntry{"/v1/whoami", http.StatusUnauthorized})
+	page.media("light")
+	page.open("/?workstream=example")
+
+	// The loop-health Popover uses an invisible backdrop that must stay transparent.
+	page.waitFor(`document.querySelector('button[aria-label="Ready loop health"]')`)
+	page.click(`button[aria-label="Ready loop health"]`)
+	page.waitFor(`document.querySelector('.MuiBackdrop-invisible')`)
+	page.check(`getComputedStyle(document.querySelector('.MuiBackdrop-invisible')).backgroundColor === 'rgba(0, 0, 0, 0)'`)
+	page.key("Escape")
+	page.waitFor(`!document.querySelector('.MuiBackdrop-invisible')`)
+
+	// A Dialog keeps its visible scrim.
+	page.navigate("/items/I1?workstream=example")
+	page.waitFor(`document.querySelector('[role="dialog"]') && document.querySelector('.MuiBackdrop-root:not(.MuiBackdrop-invisible)')`)
+	page.check(`getComputedStyle(document.querySelector('.MuiBackdrop-root:not(.MuiBackdrop-invisible)')).backgroundColor === 'rgba(0, 0, 0, 0.55)'`)
+}

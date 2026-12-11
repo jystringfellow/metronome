@@ -121,7 +121,10 @@ export function boardTheme() {
         color: color('accent-text'), backgroundColor: color('accent'),
       } } } },
       // Black over the dark surface barely dims it, so the dark scrim is heavier than the light one.
-      MuiBackdrop: { styleOverrides: { root: { backgroundColor: mode === 'dark' ? 'rgba(0, 0, 0, 0.75)' : 'rgba(0, 0, 0, 0.55)' } } },
+      // Scope to visible backdrops so Popover/Menu/Select invisible backdrops stay transparent.
+      MuiBackdrop: { styleOverrides: { root: { '&:not(.MuiBackdrop-invisible)': {
+        backgroundColor: mode === 'dark' ? 'rgba(0, 0, 0, 0.75)' : 'rgba(0, 0, 0, 0.55)',
+      } } } },
       MuiDialog: { styleOverrides: { paper: {
         borderRadius: value('radius-l'),
         border: `1px solid ${border}`,

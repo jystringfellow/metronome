@@ -16,7 +16,10 @@ function useAccess(workstream: Workstream, actor: string | undefined, enabled: b
   const [access, setAccess] = useState<AccessRequests & { key: string }>();
   const key = `${workstream.name}:${actor ?? ''}`;
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setAccess(undefined);
+      return;
+    }
     const controller = new AbortController();
     readAccess(workstream.name, controller.signal).then(result => setAccess({ ...result, key }), () => {});
     return () => controller.abort();
@@ -113,6 +116,7 @@ export function People({ workstream, actions, revision }: { workstream: Workstre
   const path = `/v1/workstreams/${encodeURIComponent(workstream.name)}/collaborators`;
   const pending = access?.can_decide ? access.requests.filter(request => request.status === 'pending' && request.requester !== actions?.actor) : [];
   const refocus = (selector: string) => requestAnimationFrame(() => document.querySelector<HTMLElement>(selector)?.focus());
+  const addPersonField = '[data-add-person] input[name="actor"]';
   return <Box component="section" aria-labelledby={heading} data-people={workstream.name}
     sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-m)', bgcolor: 'var(--surface)', px: 2, py: 1.5 }}>
     <Typography id={heading} variant="subtitle1" component="h2" fontWeight={700}>People</Typography>
@@ -133,7 +137,7 @@ export function People({ workstream, actions, revision }: { workstream: Workstre
               <Stack role="group" aria-label={`Confirm removing ${person.actor}`} alignItems="flex-end" data-confirm-remove={person.actor}>
                 <Typography variant="body2">Remove {person.actor} as a collaborator?</Typography>
                 <ActionForm name="remove-collaborator" path={`${path}/remove`} args={{ actor: person.actor }} label="Remove"
-                  accessibleName={`Remove ${person.actor}`} autoFocus onSaved={() => setRemoving(undefined)}
+                  accessibleName={`Remove ${person.actor}`} autoFocus onSaved={() => { setRemoving(undefined); refocus(addPersonField); }}
                   after={<Button onClick={() => { setRemoving(undefined); refocus(`[data-remove="${CSS.escape(person.actor)}"]`); }}>Cancel</Button>} />
               </Stack> :
               <Button size="small" variant="outlined" data-remove={person.actor} aria-label={`Remove ${person.actor}…`}
@@ -154,11 +158,11 @@ export function People({ workstream, actions, revision }: { workstream: Workstre
           {declining === request.id ? <Stack role="group" aria-label={`Confirm declining ${request.requester}`} data-confirm-decline={request.id} mt={1}>
             <Typography variant="body2">Decline {request.requester}’s request? A reason is optional and is shown to them.</Typography>
             <ActionForm name={`decline-access:${request.id}`} path={`${accessPath(workstream)}/${encodeURIComponent(request.id)}/decline`} field="reason" optional
-              fieldLabel="Reason (optional)" label="Decline" accessibleName={`Decline ${request.requester}`} autoFocus onSaved={() => setDeclining(undefined)}
+              fieldLabel="Reason (optional)" label="Decline" accessibleName={`Decline ${request.requester}`} autoFocus onSaved={() => { setDeclining(undefined); refocus(addPersonField); }}
               after={<Button onClick={() => { setDeclining(undefined); refocus(`[data-decline="${CSS.escape(request.id)}"]`); }}>Cancel</Button>} />
           </Stack> : <Stack direction="row" gap={1} justifyContent="flex-end" alignItems="center">
             <ActionForm name={`approve-access:${request.id}`} path={`${accessPath(workstream)}/${encodeURIComponent(request.id)}/approve`} label="Approve"
-              accessibleName={`Approve ${request.requester}`} />
+              accessibleName={`Approve ${request.requester}`} onSaved={() => refocus(addPersonField)} />
             <Button sx={{ mt: 1 }} data-decline={request.id} aria-label={`Decline ${request.requester}…`} onClick={() => setDeclining(request.id)}>Decline…</Button>
           </Stack>}
         </Box>)}
