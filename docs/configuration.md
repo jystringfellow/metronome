@@ -1136,6 +1136,33 @@ then split it; see [planning intake](intake.md#built-in-github-issues). `plan` a
 `false` (default `false`); any other value is refused when the source is added or changed. Without `plan`, or
 with `plan=false`, the intake command is unchanged. `plan` is accepted only on GitHub sources.
 
+### Azure CLI commands
+
+The connector shells out to `az` and authenticates with `AZURE_DEVOPS_EXT_PAT` or `az devops login`. Every
+call is `az devops invoke --org ORG --area wit --resource RESOURCE --route-parameters project=P ...
+--api-version 7.1 --detect false --output json --debug`, with a JSON body passed through `--in-file`:
+
+| Purpose | Resource | Method | Request reached |
+| --- | --- | --- | --- |
+| Create a work item | `workitems` with `type=$TYPE` | POST | `{project}/_apis/wit/workItems/$TYPE` |
+| Update a work item | `workitems` with `id=N type=/../N` | PATCH, JSON Patch with a leading `test /rev` | `{project}/_apis/wit/workItems/N` |
+| Read one work item with relations | `workitems` with `id=N type=/../N`, `$expand=relations` | GET | `{project}/_apis/wit/workItems/N?$expand=relations` |
+| Batch read | `workitemsbatch` | POST | `{project}/_apis/wit/workitemsbatch` |
+| Query | `wiql` | POST | `{project}/_apis/wit/wiql` |
+| Work item type states | `workitemtypes` with `type=T` | GET | `{project}/_apis/wit/workitemtypes/T` |
+
+`az devops invoke` resolves the resource `workitems` to the create location, whose route needs `{type}`;
+sending only `id=N` makes az crash with `KeyError: 'type'` before any request. The connector therefore also
+passes `type=/../N`, which collapses the create route's `$type` segment so the request lands on the by-id
+route. `--debug` is required so az logs the HTTP status line: without it a failed request and a crash
+before any request both end in a bare `ERROR:` line. Debug output is read only to classify the failure;
+an az failure with no HTTP status is reported with az's own error text instead of the stale-revision
+wording. A revision mismatch (HTTP 409 or 412) is still reported as a conflict and retried, and an invalid
+State is still dropped with the `invalid State ... left alone` note.
+
+The tested versions are pinned in `internal/ado/az.go` as `AzureCLIVersion` (`2.93.0`) and
+`AzureDevOpsExtensionVersion` (`1.0.12`); tests and CI read them from there.
+
 ### Azure slice children
 
 Azure source parameters include `project`, exactly one of `query` (a saved query GUID) and `wiql` (a
@@ -1308,10 +1335,11 @@ records unacknowledged while preserving checkpointed child progress.
 Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
 Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
 from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
-bounded 64 KiB stderr prefix and returns status only, never diagnostic text or failed stdout.
+bounded 64 KiB stderr tail and returns status only, never diagnostic text or failed stdout.
 Conflicting statuses, bare process errors, startup errors and arbitrary login text remain unclassified.
 An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
-Synthetic fixtures supply HTTP statuses; live az HTTP-status reporting, POST and WIQL behavior
+Synthetic fixtures supply most HTTP statuses. Update PATCH and single-item GET, including HTTP status
+reporting, run against the real pinned az in `internal/ado/az_real_test.go`; live POST and WIQL behavior
 remain **Unverified**.
 
 Item-level `done`/`dropped` prunes the item's Slices, Pending, Ambiguous, issues, attributable overflow,

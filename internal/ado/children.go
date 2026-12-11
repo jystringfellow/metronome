@@ -88,7 +88,7 @@ func workItemURL(o PublishOptions, id int) string {
 }
 
 func (az AZ) childItems(ctx context.Context, o PublishOptions, id int) ([]WorkItem, error) {
-	data, err := az.invoke(ctx, o.Org, o.Project, "workitems", []string{"id=" + strconv.Itoa(id)}, []string{"$expand=relations"}, "GET", "", nil)
+	data, err := az.invoke(ctx, o.Org, o.Project, "workitems", workItemRoute(id), []string{"$expand=relations"}, "GET", "", nil)
 	if err != nil {
 		return nil, err
 	}

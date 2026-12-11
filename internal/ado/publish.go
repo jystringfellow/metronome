@@ -399,7 +399,11 @@ func (az AZ) patch(ctx context.Context, options PublishOptions, item WorkItem, o
 		return item, fmt.Errorf("%s: missing work item revision", ref(item.ID))
 	}
 	ops = append([]patchOp{{"test", "/rev", item.Rev}}, ops...)
-	data, err := az.invoke(ctx, options.Org, options.Project, "workitems", []string{"id=" + strconv.Itoa(item.ID)}, nil, "PATCH", "application/json-patch+json", ops)
+	data, err := az.invoke(ctx, options.Org, options.Project, "workitems", workItemRoute(item.ID), nil, "PATCH", "application/json-patch+json", ops)
+	var failed *azExitError
+	if errors.As(err, &failed) && failed.StatusCode == 0 && failed.Detail != "" {
+		return item, fmt.Errorf("%s: az failed before the update reached Azure DevOps: %w", ref(item.ID), err)
+	}
 	if err != nil {
 		return item, fmt.Errorf("%s: az could not update the work item (it may have changed since it was read, or the state may not be valid for its type): %w", ref(item.ID), err)
 	}

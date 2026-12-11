@@ -177,8 +177,14 @@ func TestAZExitStatusRedaction(t *testing.T) {
 	}
 	var bounded azStderr
 	data := []byte(strings.Repeat("x", maxAZStderr) + " HTTP 403")
-	if n, err := bounded.Write(data); n != len(data) || err != nil || len(bounded.data) != maxAZStderr || classifyAZStatus(bounded.data) != 0 {
+	// The tail is kept: --debug logs the HTTP status line near the end of az's stderr.
+	if n, err := bounded.Write(data); n != len(data) || err != nil || len(bounded.data) != maxAZStderr || classifyAZStatus(bounded.data) != 403 {
 		t.Fatal(n, err, len(bounded.data))
+	}
+	var head azStderr
+	data = []byte("HTTP 403 " + strings.Repeat("x", maxAZStderr))
+	if n, err := head.Write(data); n != len(data) || err != nil || len(head.data) != maxAZStderr || classifyAZStatus(head.data) != 0 {
+		t.Fatal(n, err, len(head.data))
 	}
 	if runtime.GOOS == "windows" {
 		t.Skip("requires POSIX sh")
