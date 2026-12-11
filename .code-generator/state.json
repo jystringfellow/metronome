@@ -1,0 +1,14 @@
+{
+  "request": "cg-df604dac",
+  "status": "running",
+  "ask": "Opt-in multi-login alias support for required_ai_reviewers in playlist-tech/metronome (see spec.md).",
+  "investigation": {},
+  "questions": [],
+  "answers": null,
+  "assumptions": [],
+  "spec_rounds": 0,
+  "spec_tests": [],
+  "spec_reopened": false,
+  "builders": [],
+  "pull_requests": []
+}
