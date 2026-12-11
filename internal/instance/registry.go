@@ -239,6 +239,30 @@ func (cfg Config) CheckLoopPolicy(redact func(string) string, status AppStatus, 
 	return p
 }
 
+func (cfg Config) CheckInstallationLimit(issues *validation.Issues) {
+	refuse := func(path, owner string) bool {
+		return githubapp.IsRepoOwner(owner) && issues.Add(path+".github_owner", fmt.Errorf("github_owner %s requires GitHub App installation discovery; unset METRONOME_GITHUB_APP_INSTALLATION_ID or set a fixed github_owner", githubapp.RepoOwner))
+	}
+	for i, ws := range cfg.Workstreams {
+		if ws.Intake != nil && refuse(validation.Path("workstreams", i, "intake"), ws.Intake.GitHubOwner) {
+			return
+		}
+		if ws.Manager != nil && refuse(validation.Path("workstreams", i, "manager"), ws.Manager.GitHubOwner) {
+			return
+		}
+		for j, pub := range ws.Publish {
+			if refuse(validation.Path("workstreams", i, "publish", j), pub.GitHubOwner) {
+				return
+			}
+		}
+	}
+	for i, cmd := range cfg.Commands {
+		if refuse(validation.Path("commands", i), cmd.GitHubOwner) {
+			return
+		}
+	}
+}
+
 func (p *LoopRegistry) safe(value string) bool {
 	return !flow.HoldsRunToken(value) && githubapp.Redact(value) == value && (p.redact == nil || p.redact(value) == value)
 }
