@@ -342,10 +342,10 @@ func Backlog(items []WorkItem, owner string, ready []string, instance, assignee 
 		}
 		backlog.Details = descriptionDetails(description)
 		checks := criteriaTexts(criteria)
+		// Over the item cap, omit item criteria rather than fail the whole read; the slice keeps them all, as it always has.
 		if len(checks) > maxItemCriteria {
-			problems = append(problems, fmt.Errorf("%s has %d acceptance criteria; an item allows at most %d", id, len(checks), maxItemCriteria))
-		}
-		if len(checks) > 0 {
+			result.Notes = append(result.Notes, fmt.Sprintf("%s has %d acceptance criteria; an item allows at most %d, so the item carries none", id, len(checks), maxItemCriteria))
+		} else if len(checks) > 0 {
 			backlog.Criteria = slices.Clone(checks)
 		}
 		if repo != "" {

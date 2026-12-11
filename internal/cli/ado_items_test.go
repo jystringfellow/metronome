@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -309,5 +310,51 @@ func TestADOItemsCarryItemCriteria(t *testing.T) {
 	}
 	if second := req.Items[1]; second.Ref != "AB#13" || !slices.Equal(second.Criteria, []string{"Reads CSV"}) || len(second.Slices) != 1 || !slices.Equal(second.Slices[0].Criteria, second.Criteria) {
 		t.Fatal(second)
+	}
+}
+
+func TestADOItemsOverCapCriteriaKeepBatch(t *testing.T) {
+	var list strings.Builder
+	for index := range 51 {
+		fmt.Fprintf(&list, "<li>Check %d</li>", index+1)
+	}
+	criteria, err := json.Marshal("<ul>" + list.String() + "</ul>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	az := ado.AZ{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[7] == "queries" {
+			return []byte(adoSavedQuery), nil
+		}
+		if args[7] == "wiql" {
+			return []byte(`{"queryResultType":"workItem","workItems":[{"id":12},{"id":13},{"id":14}]}`), nil
+		}
+		return []byte(`{"count":3,"value":[{"id":12,"fields":{"System.Title":"Export","System.State":"New","Microsoft.VSTS.Common.AcceptanceCriteria":` + string(criteria) + `,"Microsoft.VSTS.Common.BacklogPriority":1}},{"id":13,"fields":{"System.Title":"Import","System.State":"New","System.Description":"<p>Repo: acme/app</p>","Microsoft.VSTS.Common.AcceptanceCriteria":` + string(criteria) + `,"Microsoft.VSTS.Common.BacklogPriority":2}},{"id":14,"fields":{"System.Title":"Sync","System.State":"New","Microsoft.VSTS.Common.AcceptanceCriteria":"<ul><li>CSV</li></ul>","Microsoft.VSTS.Common.BacklogPriority":3}}]}`), nil
+	}}
+	var out, notes bytes.Buffer
+	if code := cli.RunWithDeps(t.Context(), adoArgs(), &out, &notes, cli.Deps{Boards: az}); code != 0 {
+		t.Fatal(code, out.String(), notes.String())
+	}
+	if !strings.Contains(notes.String(), "AB#12 has 51 acceptance criteria") || !strings.Contains(notes.String(), "AB#13 has 51 acceptance criteria") {
+		t.Fatal(notes.String())
+	}
+	var req api.BacklogRequest
+	if err := json.Unmarshal(out.Bytes(), &req); err != nil || len(req.Items) != 3 {
+		t.Fatal(out.String(), err)
+	}
+	if first := req.Items[0]; first.Ref != "AB#12" || first.Criteria != nil || len(first.Slices) != 0 {
+		t.Fatal(first)
+	}
+	if second := req.Items[1]; second.Ref != "AB#13" || second.Criteria != nil || len(second.Slices) != 1 || len(second.Slices[0].Criteria) != 51 {
+		t.Fatal(second)
+	}
+	if third := req.Items[2]; third.Ref != "AB#14" || !slices.Equal(third.Criteria, []string{"CSV"}) {
+		t.Fatal(third)
+	}
+	e := newEnv(t)
+	source := e.file("ado-source.json", req)
+	e.ok("pat", "intake", "--workstream", "default", "--", "cat", source)
+	if len(e.board().Items) != 3 {
+		t.Fatal(e.board().Items)
 	}
 }
