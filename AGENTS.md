@@ -11,6 +11,8 @@ do not add to it.
 - Do not guess at anything SPEC.md marks Open or Unverified. Ask the maintainer.
 - When a decision changes how Metronome behaves, update SPEC.md and the docs where that behaviour is described,
   in the same PR.
+- Write every PR description from the [pull request template](.github/PULL_REQUEST_TEMPLATE.md), keeping all its
+  headings, and tick exactly one Security Impact option, documenting the impact when it is not "no impact".
 - Record the PR's other decisions in its description under a Decisions heading, and its open questions under an
   Open questions heading. Ask the maintainer about any question that blocks the work.
 - Keep the principles in SPEC.md section 1 intact: agents propose and the tracker decides, rules decide approvals,
