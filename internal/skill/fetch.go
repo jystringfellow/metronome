@@ -23,8 +23,16 @@ const DefaultFetchTimeout = 2 * time.Minute
 type FetchOptions struct {
 	Getenv                      func(string) string
 	URL, Commit, Path, TokenEnv string
+	Token                       string
 	Limits                      Limits
 	Timeout                     time.Duration
+}
+
+func (o FetchOptions) credential() string {
+	if o.Token != "" {
+		return "token"
+	}
+	return o.TokenEnv
 }
 
 func sourceURL(raw, tokenEnv string) (string, error) {
@@ -105,7 +113,7 @@ func ValidCommit(s string) bool {
 }
 
 func Fetch(ctx context.Context, opts FetchOptions) (Blob, error) {
-	scheme, err := sourceURL(opts.URL, opts.TokenEnv)
+	scheme, err := sourceURL(opts.URL, opts.credential())
 	if err != nil {
 		return Blob{}, err
 	}
@@ -172,7 +180,9 @@ func Fetch(ctx context.Context, opts FetchOptions) (Blob, error) {
 }
 func gitSession(ctx context.Context, opts FetchOptions, scheme string) (string, []string, error) {
 	header := ""
-	if opts.TokenEnv != "" {
+	if opts.Token != "" {
+		header = "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+opts.Token))
+	} else if opts.TokenEnv != "" {
 		getenv := opts.Getenv
 		if getenv == nil {
 			getenv = os.Getenv

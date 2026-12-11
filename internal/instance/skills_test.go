@@ -185,3 +185,22 @@ func TestSkillKindPlugin(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillSourceOwnerScopes(t *testing.T) {
+	cfg := Config{SkillResolver: &SkillResolver{Command: []string{"resolver"}}, SkillSources: []SkillSource{
+		{Repo: "acme", ResolverTrusted: true, GitHubApp: true, PathPrefix: "skills"},
+		{Repo: "example/pinned", URL: "https://example.com/pinned.git"},
+	}}
+	source, ok := cfg.SkillSource("Acme/anything")
+	if !ok || source.Repo != "Acme/anything" || source.SourceURL() != "https://github.com/Acme/anything.git" || !source.GitHubApp || source.ResolverTrusted || !source.SkillPathAllowed("skills/x") || source.SkillPathAllowed("other") {
+		t.Fatalf("owner source %+v ok=%v", source, ok)
+	}
+	for _, repo := range []string{"acmeco/anything", "example/other", "acme", "acme/a/b", "other/pinned"} {
+		if _, err := cfg.AllowedSkillSource(repo); err == nil || !strings.Contains(err.Error(), "owner") {
+			t.Fatalf("%s: %v", repo, err)
+		}
+	}
+	if source, ok := cfg.SkillSource("example/pinned"); !ok || source.URL != "https://example.com/pinned.git" {
+		t.Fatalf("exact source %+v", source)
+	}
+}

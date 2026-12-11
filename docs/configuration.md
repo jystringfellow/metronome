@@ -168,6 +168,37 @@ are always refused. `list` is a read.
 younger than `skill_retention`. Deploying the reviewed file within that window therefore hydrates
 the new pin from the database without contacting Git; see [operations](operations.md#skill-hydration-and-retention).
 
+### Owner-scoped sources
+
+An organisation with many repositories can allowlist an owner instead of listing each repository:
+
+```json
+{
+  "skill_resolver": {"command": ["./resolve-skill.sh"]},
+  "skill_sources": [
+    {"repo": "acme", "resolver_trusted": true, "github_app": true},
+    {"repo": "example", "resolver_trusted": true, "token_env": "EXAMPLE_READ"},
+    {"repo": "acme/private-skills", "token_env": "EXAMPLE_PRIVATE_READ"}
+  ]
+}
+```
+
+An entry whose `repo` has no slash names an owner. `resolver_trusted: true` is required on it and needs
+a configured `skill_resolver`. The resolver, and any pin, may then name any repository under that owner
+and no repository under another owner; such a repository is refused before anything is fetched and the
+error names the owner. Each owner entry names exactly one read credential: `token_env` (a static read
+token, HTTPS only) or `github_app: true`, which uses the instance's GitHub App
+(`METRONOME_GITHUB_APP_*`). With the app, every fetch mints a short-lived installation token for that
+owner with `contents: read` only, limited to the one repository. An owner with no installation of the
+app is refused, naming the owner, at startup hydration and at `skill add`. A fetch never uses another
+owner's credential or an ambient token. `path_prefix` applies to every repository under the owner and an
+optional `url` is an HTTPS base host. An exact `owner/repo` entry keeps its own settings and wins over
+an owner entry; `resolver_trusted` and `github_app` are refused on exact entries. Pins are unchanged:
+every pin is a full commit and content digest, and the resolver cannot choose a credential, a host or a
+path outside the pinned tree. `config check` validates owner entries, `resolver_trusted`, `token_env`
+names and `github_app` without contacting the resolver or any host; with `github_app` it also requires
+the app settings to be present in the environment.
+
 ### Skill resolver hook
 
 ```json
@@ -530,14 +561,6 @@ for chart checks and image upgrades.
   `trusted_bots` for that. Reviews from either list do not approve a slice unless the identity also qualifies as a
   `merge.approvers` delegate on a plan-confirmed `merge.auto_tiers` tier. The empty default turns the
   human-review readiness signal off. See [human review readiness](runners.md#human-review-readiness).
-  `approval_covers_bot_summaries` (default `false`) stops an approving summary from starting rework. When it is
-  `true` and no latest review at the current head requests changes, the newest approval at that head by a
-  `required_ai_reviewers` login or by an approver Metronome records sets a cover time. A trusted bot's or required
-  AI reviewer's conversation comment posted at or before that time, and the approval body of either kind of login,
-  no longer count toward the quiet period or post-approval triage. Comment and review logins are not paired, so an
-  earlier summary from any trusted bot is covered too. Fix commands, review threads, change requests and comments
-  after the cover time still start rework. Set it with `workstream set NAME --approval-covers-bot-summaries on|off`
-  or restore inheritance with `workstream set NAME --inherit review.approval_covers_bot_summaries`.
   `ready_requires` governs non-terminal [team notices](team-notify.md) for this workstream. `checks`
   (default) adds no activity requirement; `complete_activity` requires a complete read of current-head
   review activity; `no_open_threads` also requires no trusted unanswered threads or applicable pending

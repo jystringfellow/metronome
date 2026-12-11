@@ -186,9 +186,9 @@ func (a *app) skillPin(ctx context.Context, verb string, args []string) error {
 			ref = r
 		}
 	}
-	source, ok := cfg.SkillSource(entry.Repo)
-	if !ok {
-		return fmt.Errorf("skill source %q is not allowlisted in skill_sources", entry.Repo)
+	source, err := cfg.AllowedSkillSource(entry.Repo)
+	if err != nil {
+		return err
 	}
 	if !source.SkillPathAllowed(entry.Path) {
 		return fmt.Errorf("skill path %q is outside the source's path_prefix", entry.Path)

@@ -107,7 +107,6 @@ Workstreams:
   workstream set NAME --inherit FIELD,...  clear workstream overrides
   workstream set NAME --plan-approval always|never|human-from-tier:N  set the plan gate
   workstream set NAME --changes-requested on|off --fix-command TEXT --quiet-period 10m --trust auto|all|write|approvers|LOGIN,... --trusted-bots LOGIN,...
-  workstream set NAME --approval-covers-bot-summaries on|off
   workstream set NAME --hold-ask-after 30m|0
   workstream set NAME --required-ai-reviewers LOGIN,... --fallback-approvers ID,...
   workstream set NAME --ready-requires checks|complete_activity|no_open_threads
@@ -887,11 +886,11 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	var skillPins map[string]flow.SkillPin
 	if storage, ok := st.(store.SkillStorage); ok {
-		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv)
+		skillPins, err = hydrateSkills(ctx, cfg, storage, a.serveGetenv, a.skillTokenMinter())
 		if err != nil {
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
-		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv})
+		svc.SkillAdmin(&skillAdmin{cfg: cfg, storage: storage, getenv: a.serveGetenv, mint: a.skillTokenMinter()})
 	} else if len(cfg.Skills) > 0 {
 		return fmt.Errorf("skills: store does not support skills")
 	}
@@ -2460,7 +2459,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	mergeFlags := map[string]*string{}
 	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay}
 	var landOlderFirst, landBeforeDependents *string
-	var changes, coverSummaries, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, releaseSliceGate, planApproval, inherit, readyRequires, promoteDrafts *string
+	var changes, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, releaseSliceGate, planApproval, inherit, readyRequires, promoteDrafts *string
 	reviewLists := map[string]**[]string{
 		"trusted-bots": &settings.TrustedBots, "required-ai-reviewers": &settings.RequiredAIReviewers, "fallback-approvers": &settings.FallbackApprovers,
 	}
@@ -2482,7 +2481,6 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		repos = fs.String("repos", "", "")
 		groups = fs.String("groups", "", "")
 		changes = fs.String("changes-requested", "", "")
-		coverSummaries = fs.String("approval-covers-bot-summaries", "", "")
 		command = fs.String("fix-command", "", "")
 		quiet = fs.String("quiet-period", "", "")
 		holdAskAfter = fs.String("hold-ask-after", "", "")
@@ -2629,12 +2627,6 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 				settingErr = usagef("changes-requested must be on or off")
 			}
 			settings.ChangesRequested = &value
-		} else if f.Name == "approval-covers-bot-summaries" {
-			value := *coverSummaries == "on"
-			if *coverSummaries != "on" && *coverSummaries != "off" {
-				settingErr = usagef("approval-covers-bot-summaries must be on or off")
-			}
-			settings.ApprovalCoversBotSummaries = &value
 		} else if f.Name == "fix-command" {
 			settings.Command = command
 		} else if f.Name == "quiet-period" {
@@ -2742,9 +2734,6 @@ func reviewSettingsText(settings flow.ReviewSettings) string {
 		triggers = append(triggers, "fallback:"+strings.Join(settings.FallbackApprovers, "/"))
 	}
 	triggers = append(triggers, "hold-ask-after:"+(time.Duration(settings.HoldAskAfterSeconds)*time.Second).String())
-	if settings.ApprovalCoversBotSummaries {
-		triggers = append(triggers, "approval-covers-bot-summaries:on")
-	}
 	return strings.Join(triggers, ",")
 }
 

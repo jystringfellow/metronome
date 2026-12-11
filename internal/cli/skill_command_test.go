@@ -79,6 +79,7 @@ type skillHarness struct {
 	st     store.SkillStorage
 	config string
 	svcCfg instance.Config
+	mint   skillTokenMinter
 }
 
 func newSkillHarness(t *testing.T, st interface {
@@ -107,7 +108,7 @@ func newSkillHarness(t *testing.T, st interface {
 func (h *skillHarness) run(args ...string) (string, int) {
 	h.t.Helper()
 	svc := api.NewService()
-	svc.SkillAdmin(&skillAdmin{cfg: h.svcCfg, storage: h.st, getenv: os.Getenv})
+	svc.SkillAdmin(&skillAdmin{cfg: h.svcCfg, storage: h.st, getenv: os.Getenv, mint: h.mint})
 	svc.Ready(h.eng, h.st.(api.Pinger))
 	var out bytes.Buffer
 	code := RunWithDeps(h.t.Context(), append([]string{"--server", "http://metronome.test", "--as", "operator"}, args...), &out, &out, Deps{HTTP: &http.Client{Transport: skillTransport{svc}}})
@@ -192,7 +193,7 @@ func TestSkillAddPinsBranchAndWritesInstanceFile(t *testing.T) {
 		t.Error("pre-staged pin fetched Git during hydration")
 		return skill.Blob{}, errors.New("git unavailable")
 	}
-	if pins, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil || pins["review"].Commit != head {
+	if pins, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err != nil || pins["review"].Commit != head {
 		t.Fatal("pre-staged hydration", pins, err)
 	}
 	fetchSkill = old
@@ -427,7 +428,7 @@ func TestSkillClaimsNeverInvokeResolver(t *testing.T) {
 	old := fetchSkill
 	t.Cleanup(func() { fetchSkill = old })
 	fetchSkill = func(context.Context, skill.FetchOptions) (skill.Blob, error) { return b, nil }
-	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv); err != nil {
+	if _, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, nil); err != nil {
 		t.Fatal(err)
 	}
 	engineCfg := flow.DefaultConfig()
