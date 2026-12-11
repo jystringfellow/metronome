@@ -332,7 +332,7 @@ func (cfg Config) checkSkillOwner(s SkillSource, p string, add func(string, stri
 			return true
 		}
 	}
-	// The minted installation token is sent to the url host, which nothing ties to the App's host.
+	// A github_app entry fetches from the App's own host, so an operator-chosen url is never valid.
 	if s.GitHubApp && s.URL != "" {
 		if add(p+".url", fmt.Sprintf("owner %q sets github_app: true, which cannot be combined with url", s.Repo)) {
 			return true

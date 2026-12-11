@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ type skillAppRecorder struct {
 	mu       sync.Mutex
 	requests []installationRequest
 	lookups  []string
+	hosts    []string
 }
 
 func (r *skillAppRecorder) tokens() []installationRequest {
@@ -46,6 +48,12 @@ func (r *skillAppRecorder) tokens() []installationRequest {
 
 func skillAppFixture(t *testing.T, installations map[string]string) (*app, *skillAppRecorder) {
 	t.Helper()
+	return skillAppFixtureAt(t, installations, "")
+}
+
+// skillAppFixtureAt loads the App against apiURL, routing its requests to a local fake.
+func skillAppFixtureAt(t *testing.T, installations map[string]string, apiURL string) (*app, *skillAppRecorder) {
+	t.Helper()
 	rec := &skillAppRecorder{}
 	owners := map[string]string{}
 	for owner, id := range installations {
@@ -54,6 +62,7 @@ func skillAppFixture(t *testing.T, installations map[string]string) (*app, *skil
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.mu.Lock()
 		defer rec.mu.Unlock()
+		rec.hosts = append(rec.hosts, r.Host)
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		if r.Method == http.MethodGet {
 			rec.lookups = append(rec.lookups, r.URL.Path)
@@ -87,10 +96,24 @@ func skillAppFixture(t *testing.T, installations map[string]string) (*app, *skil
 	if err != nil {
 		t.Fatal(err)
 	}
-	vars := map[string]string{"METRONOME_GITHUB_APP_ID": "123", "METRONOME_GITHUB_API_URL": server.URL, "METRONOME_GITHUB_APP_PRIVATE_KEY": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))}
+	if apiURL == "" {
+		apiURL = server.URL
+	}
+	vars := map[string]string{"METRONOME_GITHUB_APP_ID": "123", "METRONOME_GITHUB_API_URL": apiURL, "METRONOME_GITHUB_APP_PRIVATE_KEY": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))}
 	source, err := githubapp.Load(func(name string) string { return vars[name] }, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if apiURL != server.URL {
+		target, _ := url.Parse(server.URL)
+		base, _ := url.Parse(apiURL)
+		source.HTTP.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.Host = r.URL.Host
+			r.URL.Scheme, r.URL.Host = target.Scheme, target.Host
+			r.URL.Path = strings.TrimPrefix(r.URL.Path, strings.TrimRight(base.Path, "/"))
+			return http.DefaultTransport.RoundTrip(r)
+		})
 	}
 	auth := &appAuth{source: source}
 	auth.once.Do(func() {})
@@ -265,6 +288,70 @@ func TestOwnerEntryMintsScopedInstallationToken(t *testing.T) {
 	}
 }
 
+func TestOwnerEntryFetchesFromTheGitHubAppHost(t *testing.T) {
+	for _, tc := range []struct{ api, mintHost, web string }{
+		{"https://api.github.com", "api.github.com", "https://github.com"},
+		{"https://ghe.example.com/api/v3", "ghe.example.com", "https://ghe.example.com"},
+		{"https://api.acme.ghe.com", "api.acme.ghe.com", "https://acme.ghe.com"},
+	} {
+		t.Run(tc.mintHost, func(t *testing.T) {
+			blob := hydrationBlob(t, false)
+			fetches := stubSkillFetch(t, blob)
+			a, rec := skillAppFixtureAt(t, map[string]string{"acme": "11"}, tc.api)
+			sources := []instance.SkillSource{{Repo: "acme", ResolverTrusted: true, GitHubApp: true}, {Repo: "example", ResolverTrusted: true, TokenEnv: "EXAMPLE_OTHER_READ"}}
+			cfg := ownerHydrationConfig(blob, sources, instance.SkillEntry{Name: "one", Repo: "acme/a"}, instance.SkillEntry{Name: "two", Repo: "example/b"})
+			st := store.NewMemory()
+			pins, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, a.skillTokenMinter())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(fetches.calls) != 2 || len(rec.tokens()) != 1 {
+				t.Fatalf("fetches %+v tokens %+v", fetches.calls, rec.tokens())
+			}
+			for _, host := range rec.hosts {
+				if host != tc.mintHost {
+					t.Fatalf("App request went to %q, want %q", host, tc.mintHost)
+				}
+			}
+			app := fetches.calls[0]
+			if app.URL != tc.web+"/acme/a.git" || !strings.HasPrefix(app.Token, "install-secret-acme-") || strings.Contains(app.URL, "install-secret") {
+				t.Fatalf("github_app fetch %+v", app)
+			}
+			if fetches.calls[1].URL != "https://github.com/example/b.git" || fetches.calls[1].Token != "" {
+				t.Fatalf("token_env fetch changed: %+v", fetches.calls[1])
+			}
+			if pins["one"].SourceURL != "https://github.com/acme/a.git" {
+				t.Fatalf("pin source changed with the App host: %+v", pins["one"])
+			}
+			if _, err := st.GetSkillVerifiedPin(t.Context(), store.SkillVerifiedPin{SourceURL: "https://github.com/acme/a.git", Path: "review", CommitSHA: ownerCommit, Digest: blob.Digest}); err != nil {
+				t.Fatal("verified pin was not keyed by the config source", err)
+			}
+			again, err := hydrateSkills(t.Context(), cfg, st, os.Getenv, a.skillTokenMinter())
+			if err != nil || again["one"] != pins["one"] || len(fetches.calls) != 2 {
+				t.Fatalf("replay refetched or changed the pin: %+v %d %v", again["one"], len(fetches.calls), err)
+			}
+
+			script, _ := writeResolver(t, "acme/skills//review@"+ownerCommit)
+			h := newSkillHarness(t, store.NewMemory(), ownerInstance(`[{"repo": "acme", "resolver_trusted": true, "github_app": true}]`, script))
+			h.mint = a.skillTokenMinter()
+			out, code := h.run("skill", "add", "review", "catalog-review", "--config", h.config)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, out)
+			}
+			add := fetches.calls[len(fetches.calls)-1]
+			if add.URL != tc.web+"/acme/skills.git" || !strings.HasPrefix(add.Token, "install-secret-acme-") {
+				t.Fatalf("skill add fetch %+v", add)
+			}
+			if strings.Contains(out+h.file(), "install-secret") {
+				t.Fatal("installation token reached output or the instance file")
+			}
+			if _, err := h.st.GetSkillVerifiedPin(t.Context(), store.SkillVerifiedPin{SourceURL: "https://github.com/acme/skills.git", Path: "review", CommitSHA: ownerCommit, Digest: blob.Digest}); err != nil {
+				t.Fatal("skill add did not key the pin by the config source", err)
+			}
+		})
+	}
+}
+
 func TestOwnerEntryWithoutInstallationIsRefusedAtHydrationAndAdd(t *testing.T) {
 	blob := hydrationBlob(t, false)
 	fetches := stubSkillFetch(t, blob)
@@ -309,8 +396,8 @@ func TestOwnerEntryNeverPrintsInstallationToken(t *testing.T) {
 	if strings.Contains(out+h.file(), "install-secret") {
 		t.Fatal("installation token reached output or the instance file")
 	}
-	leaky := func(context.Context, string, string) (string, error) {
-		return "", errors.New("upstream said ghs_abcdefghijklmnopqrstuvwxyz0123456789")
+	leaky := func(context.Context, string, string) (string, string, error) {
+		return "", "", errors.New("upstream said ghs_abcdefghijklmnopqrstuvwxyz0123456789")
 	}
 	cfg := ownerHydrationConfig(blob, []instance.SkillSource{{Repo: "acme", ResolverTrusted: true, GitHubApp: true}}, instance.SkillEntry{Name: "one", Repo: "acme/a"})
 	if _, err := hydrateSkills(t.Context(), cfg, store.NewMemory(), os.Getenv, leaky); err == nil || strings.Contains(err.Error(), "ghs_abc") || !strings.Contains(err.Error(), `"acme"`) {

@@ -15,17 +15,22 @@ import (
 
 var fetchSkill = skill.Fetch
 
-type skillTokenMinter func(ctx context.Context, owner, repo string) (string, error)
+// skillTokenMinter returns a read token and the web host of the App that minted it.
+type skillTokenMinter func(ctx context.Context, owner, repo string) (token, host string, err error)
 
 func (a *app) skillTokenMinter() skillTokenMinter {
-	return func(ctx context.Context, owner, repo string) (string, error) {
+	return func(ctx context.Context, owner, repo string) (string, string, error) {
 		if err := a.loadGitHubApp(); err != nil {
-			return "", err
+			return "", "", err
 		}
 		if a.auth == nil || a.auth.source == nil {
-			return "", errors.New("GitHub App is not configured")
+			return "", "", errors.New("GitHub App is not configured")
 		}
-		return a.auth.source.ScopedToken(ctx, owner, []string{owner + "/" + repo}, map[string]string{"contents": "read"})
+		token, err := a.auth.source.ScopedToken(ctx, owner, []string{owner + "/" + repo}, map[string]string{"contents": "read"})
+		if err != nil {
+			return "", "", err
+		}
+		return token, a.auth.source.WebURL(), nil
 	}
 }
 
@@ -39,13 +44,15 @@ func skillFetchOptions(ctx context.Context, cfg instance.Config, source instance
 	if mint == nil {
 		return skill.FetchOptions{}, fmt.Errorf("skill source owner %q uses the GitHub App, which is not configured", owner)
 	}
-	token, err := mint(ctx, owner, repo)
+	token, host, err := mint(ctx, owner, repo)
 	if err != nil {
 		if errors.Is(err, githubapp.ErrNotInstalled) {
 			return skill.FetchOptions{}, fmt.Errorf("skill source owner %q has no installation of the GitHub App", owner)
 		}
 		return skill.FetchOptions{}, fmt.Errorf("skill source owner %q: could not mint a read token: %s", owner, githubapp.Redact(err.Error()))
 	}
+	// The token goes only to the host that issued it; the pinned SourceURL stays config-derived.
+	opts.URL = strings.TrimRight(host, "/") + "/" + source.Repo + ".git"
 	opts.Token = token
 	return opts, nil
 }

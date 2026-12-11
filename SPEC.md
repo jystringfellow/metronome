@@ -2936,8 +2936,11 @@ is configured, and it names exactly one read credential: `token_env` (a static r
 `github_app: true` (the instance's GitHub App). Naming both, or neither, is refused. An owner entry
 allowlists every repository under that owner, compared case-insensitively, and nothing under any other
 owner; `path_prefix` applies to all of them and `url`, if present, is an HTTPS base replacing
-`https://github.com`; `url` is refused alongside `github_app`, naming the owner, since the minted
-installation token would be sent to that host. Resolver output, `skill add` input and `skills` pins are all checked against the
+`https://github.com`. A `github_app` owner entry instead fetches from the App's own web host, derived
+from `METRONOME_GITHUB_API_URL` (`https://github.com` for `api.github.com`, otherwise the GitHub
+Enterprise host that issued the token), so the installation token only ever goes to the host that
+minted it. `url` is refused alongside `github_app`, naming the owner, because that host is derived
+from the App and is not operator-chosen. Resolver output, `skill add` input and `skills` pins are all checked against the
 entries, and a repository under an unlisted owner is refused before any fetch with an error naming the
 owner. An exact `owner/repo` entry always wins over an owner entry for the same repository, and exact
 entries cannot set `resolver_trusted` or `github_app`.
@@ -2949,7 +2952,10 @@ before anything is fetched. A fetch uses only the credential of the repository's
 another owner's and never an ambient `GH_TOKEN`; installation tokens are never written to logs,
 errors, events or pins. Pins stay exact: the resolver chooses among repositories but cannot choose a
 credential, a host or a path outside the pinned tree, and every pin is a full commit with a content
-digest. No events or stored state change shape, so earlier logs replay identically.
+digest. A pin's `source_url` and the verified-pin cache key stay the config-derived
+`https://github.com/<owner>/<repo>.git` for `github_app` owner entries; the App's host affects only
+the Git transport URL of a fetch, so changing App hosts neither rewrites pins nor alters replay. No
+events or stored state change shape, so earlier logs replay identically.
 
 ### 9.4 Skill CLI, resolver hook and board provenance (I155.4)
 
