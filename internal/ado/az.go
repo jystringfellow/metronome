@@ -256,6 +256,7 @@ var azDetailSecrets = []struct {
 var azTokenRun = regexp.MustCompile(`[A-Za-z0-9]{32,}`)
 
 func azErrorDetail(data []byte) string {
+	data = azFinalError(data)
 	var detail, last string
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)

@@ -94,6 +94,18 @@ func TestPatchUsesNeutralWordingWhenStatuslessFailureHasNoDetail(t *testing.T) {
 	}
 }
 
+func TestAZErrorDetailIgnoresHandledTracebackBeforeFinalError(t *testing.T) {
+	const probe = "DEBUG: cli.knack.cli: Command arguments\nTraceback (most recent call last):\nknack.util.CLIError: Please run 'az login' to setup account.\n"
+	for name, stderr := range map[string]string{
+		"killed mid-run": probe,
+		"bare ERROR":     probe + "ERROR:\n",
+	} {
+		if got := azErrorDetail([]byte(stderr)); got != "" {
+			t.Fatalf("%s: %q", name, got)
+		}
+	}
+}
+
 func TestPatchKeepsStaleRevisionWordingAndConflictForHTTPFailures(t *testing.T) {
 	for status, conflict := range map[string]bool{"412": true, "409": true, "400": false} {
 		stderr := "DEBUG: urllib3.connectionpool: https://dev.azure.com:443 \"PATCH /example/acme/_apis/wit/workItems/101 HTTP/1.1\" " + status + " 117\nERROR: Revision mismatch\n"
