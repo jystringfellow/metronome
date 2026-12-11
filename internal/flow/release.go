@@ -116,8 +116,14 @@ func (s *State) pendingSliceReleases(it *Item) []*Slice {
 	return pending
 }
 
-// keepsReleaseSlot reports whether a slot taken under the slice gate must survive withdrawing the approval of slice withdrawn.
+// keepsReleaseSlot reports whether a held slot that a pending slice release or the slice gate needs must survive withdrawing the approval of slice withdrawn.
 func (s *State) keepsReleaseSlot(it *Item, withdrawn string) bool {
+	if !it.HoldsRelease {
+		return false
+	}
+	if len(s.pendingSliceReleases(it)) > 0 {
+		return true
+	}
 	if !it.SliceReleaseSlot {
 		return false
 	}

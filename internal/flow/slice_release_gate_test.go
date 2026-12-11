@@ -655,3 +655,21 @@ func TestSliceGateAmendKeepsWaitOnPendingRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestSliceGateItemReleaseSlotKeptForPendingSlice(t *testing.T) {
+	h := gatedHarness(t, 2, []flow.SliceSpec{
+		{Title: "slice 1", Repo: "acme/app", Approvers: []string{"rev"}},
+		{Title: "slice 2", Repo: "acme/app", Approvers: []string{"rev"}, Release: true},
+	})
+	h.approveNext("I1.1", 11)
+	h.approveNext("I1.2", 12)
+	h.ok(h.eng.PRMerged(ctx(), "github", "", "I1.2", "pat"))
+	if it := h.item("I1"); it.Status != flow.ItemReleasing || it.SliceReleaseSlot || !h.slice("I1.2").ReleasePending || eventCount(h, flow.EvReleaseSlotHeld) != 0 {
+		t.Fatal("slot not taken through release_slot_taken", it)
+	}
+	h.ok(h.eng.PROpened(ctx(), "github", "", "I1.1", "acme/app", 11, "head-I1.1-new"))
+	if it := h.item("I1"); !it.HoldsRelease || it.Status != flow.ItemExecuting || h.releaseUsage() != 1 {
+		t.Fatal("withdrawing a sibling freed the slot a pending slice release needs", it, h.usage())
+	}
+	identicalReplay(h, "I1.2")
+}
