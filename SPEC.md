@@ -2035,14 +2035,16 @@ row, an unknown version or an envelope that fails to open (for example after key
 row, clears the cookie and returns `401`. With durable sessions off the in-memory session keeps only actor,
 issuer, subject and expiry, and no refresh token is stored in either mode.
 Both device poll and redirect callback refuse a token with `!now.Before(token expiry)` before computing the
-session expiry, so a token inside the verifier's 60-second skew never installs a session. Each actor keeps
+session expiry, so a token inside the verifier's 60-second skew never installs a session. A token that
+reaches its expiry between that check and the durable store's install gets the same refusal (`401` and a
+consumed pending flow for a device poll, the expired callback page for a redirect), not `503`. Each actor keeps
 at most 16 sessions and a replica or store at most 1,024, with or without durable sessions; eviction removes
 the soonest expiry first, then the lowest key hash. A store error while reading a session, on sign-out or
 on install returns `503` without clearing or setting the session cookie. `serve` attaches the store, key
 and lifetime after it acquires the store (or the PostgreSQL writer lock, including standby takeover) and
 before readiness, and deletes expired rows on each tick; with durable sessions off it clears the table at
-the same point. The board treats a `503` from a session check as transient, and a `503` on the first
-`whoami` retries on the next poll. A restored database backup revives its sessions until they expire or
+the same point. The board treats a `503` from a session check as transient, a `503` on the first
+`whoami` retries on the next poll, and a `503` from a device poll keeps polling until the code expires. A restored database backup revives its sessions until they expire or
 the key is rotated. Until the board keeps refresh tokens, a durable session that survives a restart or
 handover still ends at its sign-in token's expiry.
 

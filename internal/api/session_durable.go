@@ -28,6 +28,7 @@ const (
 var (
 	errSessionKey      = errors.New("board session key must be 32 bytes")
 	errSessionCapacity = errors.New("board session capacity reserved for workstream role holders")
+	errSessionExpired  = errors.New("board sign-in expired before its session was installed")
 )
 
 type durableBoardSessions struct {
@@ -235,7 +236,9 @@ func (s *Service) installSession(r *http.Request, replace [][sha256.Size]byte, i
 		return "", boardSession{}, err
 	}
 	row.Envelope = sealed
-	if err := durable.store.InstallBoardSession(r.Context(), row, replace, now); err != nil {
+	if err := durable.store.InstallBoardSession(r.Context(), row, replace, now); errors.Is(err, store.ErrBoardSessionExpired) {
+		return "", boardSession{}, errSessionExpired
+	} else if err != nil {
 		return "", boardSession{}, err
 	}
 	return id, session, nil

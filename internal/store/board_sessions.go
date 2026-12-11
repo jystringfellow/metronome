@@ -32,12 +32,12 @@ const boardSessionActorLimit = 16
 const boardSessionLimit = 1024
 
 var (
-	_                    BoardSessionStore = (*Memory)(nil)
-	_                    BoardSessionStore = (*SQLite)(nil)
-	_                    BoardSessionStore = (*Postgres)(nil)
-	errSessionExpired                      = errors.New("cannot install expired board session")
-	errSessionCollision                    = errors.New("board session hash already exists")
-	errSessionGeneration                   = errors.New("invalid board session generation")
+	_                      BoardSessionStore = (*Memory)(nil)
+	_                      BoardSessionStore = (*SQLite)(nil)
+	_                      BoardSessionStore = (*Postgres)(nil)
+	ErrBoardSessionExpired                   = errors.New("cannot install expired board session")
+	errSessionCollision                      = errors.New("board session hash already exists")
+	errSessionGeneration                     = errors.New("invalid board session generation")
 )
 
 func copyBoardSession(s BoardSession) BoardSession {
@@ -95,7 +95,7 @@ func (m *Memory) InstallBoardSession(ctx context.Context, s BoardSession, replac
 		return err
 	}
 	if !s.Expires.After(now) {
-		return errSessionExpired
+		return ErrBoardSessionExpired
 	}
 	next := make(map[[sha256.Size]byte]BoardSession, len(m.sessions)+1)
 	for h, row := range m.sessions {

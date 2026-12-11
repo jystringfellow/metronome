@@ -350,6 +350,39 @@ func TestDurableBoardSessionStoreErrors(t *testing.T) {
 	})
 }
 
+type expiringSessions struct {
+	*store.Memory
+}
+
+func (e expiringSessions) InstallBoardSession(ctx context.Context, row store.BoardSession, replace [][sha256.Size]byte, _ time.Time) error {
+	return e.Memory.InstallBoardSession(ctx, row, replace, row.Expires)
+}
+
+func TestDurableBoardSessionExpiresDuringInstall(t *testing.T) {
+	t.Run("device", func(t *testing.T) {
+		f := newBoardFixture(t, false)
+		sessions := expiringSessions{Memory: f.storage}
+		f.useDurable(f.options, sessions, durableKey, 24*time.Hour)
+		pending := f.started().cookies[0]
+		f.finish(pending, map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour)}).check(t, 401, "-"+pendingCookie)
+		if count := durableSessionCount(t, f.storage, f.now()); count != 0 {
+			t.Fatalf("expired install left %d sessions", count)
+		}
+	})
+	t.Run("redirect", func(t *testing.T) {
+		f := newRedirectFixture(t, redirectOptions{})
+		f.useDurable(f.options, expiringSessions{Memory: f.storage}, durableKey, 24*time.Hour)
+		started := f.beginRedirect(`{"return_to":"/items/I1"}`)
+		f.issue(f.tokenClaims(started, "operator"))
+		response := f.callback(started.callbackQuery(), started.cookie)
+		assertCallbackPage(t, response, http.StatusForbidden, "/items/I1")
+		if len(response.cookies) != 1 {
+			t.Fatalf("expired install set %d cookies", len(response.cookies))
+		}
+		assertExpiredCookie(t, response, started.cookie.Name)
+	})
+}
+
 func TestDurableBoardSessionsRefuseShortKey(t *testing.T) {
 	svc := api.NewService(api.AuthOptions{})
 	for _, key := range [][]byte{nil, make([]byte, 16), make([]byte, 33)} {

@@ -438,6 +438,10 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request, eng *flow.Eng
 		refuse(http.StatusTooManyRequests, "Board session capacity is reserved for workstream role holders. Try again later.")
 		return
 	}
+	if errors.Is(err, errSessionExpired) {
+		refuse(http.StatusForbidden, callbackExpired)
+		return
+	}
 	if err != nil {
 		writeCallbackPage(w, http.StatusServiceUnavailable, callbackSessionsDown, returnTo)
 		return

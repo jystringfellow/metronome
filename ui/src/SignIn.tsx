@@ -49,7 +49,7 @@ export function SignIn({ complete, disabled, mode, ensureConfig, start: onStart 
       while (!signal.aborted) {
         await delay(Math.max(1, device.interval) * 1000, signal);
         const poll = await boardPost('/v1/session/poll', undefined, requestID(), signal);
-        if (poll.status === 202) continue;
+        if (poll.status === 202 || poll.status === 503) continue;
         if (poll.status === 200) {
           const session: Session = await poll.json();
           if (!signal.aborted) complete(session);

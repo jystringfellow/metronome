@@ -632,6 +632,11 @@ func (s *Service) pollSession(w http.ResponseWriter, r *http.Request, eng *flow.
 		writeJSON(w, http.StatusTooManyRequests, flow.Error{Code: "rate_limited", Message: "board session capacity reserved for workstream role holders"})
 		return
 	}
+	if errors.Is(err, errSessionExpired) {
+		consume()
+		signInRequired(w)
+		return
+	}
 	if err != nil {
 		s.mu.Lock()
 		claimed.claimed = false

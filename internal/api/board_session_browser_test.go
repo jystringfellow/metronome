@@ -528,6 +528,39 @@ func TestBoardPageSessionSignIn(t *testing.T) {
 	}
 }
 
+func TestBoardPageSessionSignInTransientPoll503(t *testing.T) {
+	boardBrowserPath(t)
+	var down atomic.Int64
+	down.Store(1)
+	fixture := newBoardSessionBrowser(t, false, false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == sessionPoll && down.Add(-1) >= 0 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"code":"unavailable","message":"board sessions are unavailable"}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	page := fixture.page
+	page.allowErrors(browserErrorEntry{sessionPoll, 503})
+	page.navigate("/")
+	page.waitFor(requiredUI)
+	fixture.signIn()
+	var polls []int
+	for _, post := range fixture.requests.apiPosts() {
+		if post.Path == sessionPoll {
+			polls = append(polls, post.Status)
+		}
+	}
+	if len(polls) < 2 || polls[0] != http.StatusServiceUnavailable || polls[len(polls)-1] != http.StatusOK {
+		t.Fatalf("device polls after a transient 503: %v", polls)
+	}
+	page.check(`!document.body.textContent.includes('Sign-in failed')`)
+	fixture.item("I1", "approve")
+}
+
 func TestBoardPageSessionSignInWithTransientWhoamiFailure(t *testing.T) {
 	boardBrowserPath(t)
 	fixture := newBoardSessionBrowser(t, true, false)

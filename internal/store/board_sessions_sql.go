@@ -102,7 +102,7 @@ func (s *Postgres) withBoardSessions(ctx context.Context, fn func(sessionQueries
 	}
 	defer rollbackPostgres(tx)
 	if err := fn(postgresSessionQueries(ctx, tx)); err != nil {
-		if errors.Is(err, errSessionExpired) || errors.Is(err, errSessionGeneration) || errors.Is(err, errSessionCollision) {
+		if errors.Is(err, ErrBoardSessionExpired) || errors.Is(err, errSessionGeneration) || errors.Is(err, errSessionCollision) {
 			return err
 		}
 		return postgresError("board sessions", err)
@@ -146,7 +146,7 @@ func listBoardSessions(q sessionQueries, now time.Time) ([]BoardSession, error) 
 
 func installBoardSession(q sessionQueries, s BoardSession, replacements [][sha256.Size]byte, now time.Time) error {
 	if !s.Expires.After(now) {
-		return errSessionExpired
+		return ErrBoardSessionExpired
 	}
 	for _, h := range replacements {
 		if _, err := q.exec(`DELETE FROM board_sessions WHERE key_hash=$1`, h[:]); err != nil {
