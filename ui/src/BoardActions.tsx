@@ -66,6 +66,16 @@ export function ActionScope({ actions, children, workstream, statusAtEnd, scope 
   </ActionContext.Provider>;
 }
 
+// Reports whether the enclosing ActionScope has a submit in flight, so a container outside it (such as a dialog) can refuse to close meanwhile.
+export function ActionBusy({ onChange }: { onChange: (busy: boolean) => void }) {
+  const busy = useContext(ActionContext)?.busy ?? false;
+  useEffect(() => {
+    onChange(busy);
+    return () => onChange(false);
+  }, [busy, onChange]);
+  return null;
+}
+
 export function ActionForm({ name, path, label, field, args, onSaved, optional, accessibleName, fieldLabel, autoFocus, clearOnSave, after }: {
   name: string; path: string; label: string; field?: 'reason' | 'runner' | 'answer' | 'name' | 'actor' | 'message'; args?: Record<string, number | string>; onSaved?: (value: string) => void;
   optional?: boolean; accessibleName?: string; fieldLabel?: string; autoFocus?: boolean; clearOnSave?: boolean; after?: ReactNode;

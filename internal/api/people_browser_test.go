@@ -350,3 +350,104 @@ func TestBoardPagePeopleAccessNoStaleSnapshot(t *testing.T) {
 	page.waitFor(personRow("zzz"))
 	page.check(`!` + actionButton("approve-access:req-kim") + ` && !document.querySelector('[data-access-request="req-kim"]')`)
 }
+
+// holdPost parks one POST route until release is closed, counting arrivals and requests the client abandoned.
+type holdPost struct {
+	started, aborted atomic.Int32
+	release          chan struct{}
+}
+
+func newHoldPost() *holdPost { return &holdPost{release: make(chan struct{})} }
+
+func (hold *holdPost) middleware(path string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != path {
+				next.ServeHTTP(w, r)
+				return
+			}
+			hold.started.Add(1)
+			select {
+			case <-hold.release:
+				next.ServeHTTP(w, r)
+			case <-r.Context().Done():
+				hold.aborted.Add(1)
+			}
+		})
+	}
+}
+
+// arrived waits for the parked POST to reach the server, so the dialog checks run while it is genuinely in flight.
+func arrived(t *testing.T, hold *holdPost) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for hold.started.Load() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("parked posts = %d, want 1", hold.started.Load())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestBoardPageDialogsStayOpenWhileSubmitting(t *testing.T) {
+	boardBrowserPath(t)
+	create, request := newHoldPost(), newHoldPost()
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") },
+		func(next http.Handler) http.Handler {
+			return create.middleware("/v1/workstreams")(request.middleware("/v1/workstreams/default/access/request")(next))
+		})
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.issue("reader", time.Now().Add(time.Hour))
+	fixture.signIn()
+	page.waitFor(newWorkstreamButton + ` && ` + requestAccessButton)
+
+	// With the submit parked, Escape, the backdrop, x and Cancel leave the dialog open, the controls read as disabled, and nothing aborts the request.
+	stays := func(name, action string, hold *holdPost) {
+		t.Helper()
+		dialog := `document.querySelector('[data-dialog="` + name + `"] [role="dialog"]')`
+		page.waitFor(`document.querySelector('[data-dialog="` + name + `"] button[aria-label="Close"]')?.disabled === true && ` + actionButton(action) + `.disabled`)
+		page.check(`Array.from(` + dialog + `.querySelectorAll('button')).filter(button => button.textContent === 'Cancel').length === 1 &&
+			Array.from(` + dialog + `.querySelectorAll('button')).filter(button => button.textContent === 'Cancel').every(button => button.disabled)`)
+		page.eval(`(() => { const root = ` + dialog + `.closest('[tabindex="-1"]'); if (!` + dialog + `.contains(document.activeElement)) root.focus(); })()`)
+		page.check(`document.querySelector('[data-dialog="` + name + `"]').contains(document.activeElement)`)
+		page.key("Escape")
+		page.call("Input.dispatchMouseEvent", map[string]any{"x": 3, "y": 3, "button": "left", "clickCount": 1, "type": "mousePressed"}, true)
+		page.call("Input.dispatchMouseEvent", map[string]any{"x": 3, "y": 3, "button": "left", "clickCount": 1, "type": "mouseReleased"}, true)
+		page.eval(`document.querySelector('[data-dialog="` + name + `"] button[aria-label="Close"]').click()`)
+		page.eval(`Array.from(` + dialog + `.querySelectorAll('button')).find(button => button.textContent === 'Cancel').click()`)
+		time.Sleep(500 * time.Millisecond)
+		page.check(dialog + ` !== null`)
+		if hold.aborted.Load() != 0 {
+			t.Fatalf("%s: request aborted while the dialog was busy", name)
+		}
+	}
+
+	page.click(`[data-header-access] [data-key="request-access"]`)
+	page.waitFor(`document.activeElement?.name === 'message'`)
+	page.typeText("I can review docs.")
+	before := fixture.eng.LastSeq()
+	page.click(actionSelector("request-access"))
+	page.waitFor(`document.querySelector('[data-dialog="request-access"] button[aria-label="Close"]')?.disabled === true`)
+	arrived(t, request)
+	stays("request-access", "request-access", request)
+	close(request.release)
+	page.waitFor(`document.querySelector('[data-header-access] [data-access-mine="pending"]')?.textContent === 'Request pending' && !document.querySelector('[data-dialog="request-access"]')`)
+	if events := fixture.eng.EventsAfter(before, 0); len(events) != 1 || events[0].Type != flow.EvAccessRequested {
+		t.Fatalf("access request events = %+v", events)
+	}
+
+	page.click(`#new-workstream`)
+	page.waitFor(newWorkstreamDialog + ` && document.activeElement?.name === 'name'`)
+	page.typeText("team")
+	page.click(actionSelector("create-workstream"))
+	page.waitFor(`document.querySelector('[data-dialog="new-workstream"] button[aria-label="Close"]')?.disabled === true`)
+	arrived(t, create)
+	stays("new-workstream", "create-workstream", create)
+	close(create.release)
+	page.waitFor(`document.querySelector('#view-title')?.textContent === 'team' && ` + dialogClosed)
+	page.waitFor(personRole("reader", "Owner"))
+	if create.started.Load() != 1 || create.aborted.Load() != 0 {
+		t.Fatalf("create posts = %d aborted = %d, want 1 and 0", create.started.Load(), create.aborted.Load())
+	}
+}

@@ -1,7 +1,7 @@
 import { Box, Button, Dialog, DialogContent, DialogTitle, IconButton, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import { useEffect, useId, useState } from 'react';
 import { readAccess, type AccessRequests, type Workstream } from './api';
-import { ActionForm, ActionScope, type BoardActions } from './BoardActions';
+import { ActionBusy, ActionForm, ActionScope, type BoardActions } from './BoardActions';
 
 const visuallyHidden = {
   position: 'absolute', width: 1, height: 1, p: 0, m: -1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0,
@@ -29,20 +29,24 @@ function useAccess(workstream: Workstream, actor: string | undefined, enabled: b
 
 export function NewWorkstream({ actions, created }: { actions: BoardActions; created: (name: string) => void }) {
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
   const title = useId();
+  // Closing unmounts the ActionScope, which aborts the in-flight request and drops its result, so stay open until it settles.
+  const close = () => { if (!busy) setOpen(false); };
   return <>
     <Button id="new-workstream" variant="outlined" size="small" aria-haspopup="dialog" onClick={() => setOpen(true)}
       sx={{ alignSelf: 'flex-start' }}><span aria-hidden="true">+&nbsp;</span>New workstream</Button>
-    <Dialog open={open} onClose={() => setOpen(false)} aria-labelledby={title} data-dialog="new-workstream" fullWidth maxWidth="xs">
+    <Dialog open={open} onClose={close} aria-labelledby={title} data-dialog="new-workstream" fullWidth maxWidth="xs">
       <Stack direction="row" alignItems="center" justifyContent="space-between" pr={1}>
         <DialogTitle id={title}>New workstream</DialogTitle>
-        <IconButton aria-label="Close" onClick={() => setOpen(false)}><span aria-hidden="true">×</span></IconButton>
+        <IconButton aria-label="Close" disabled={busy} onClick={close}><span aria-hidden="true">×</span></IconButton>
       </Stack>
       <DialogContent>
         <ActionScope workstream actions={actions} statusAtEnd>
+          <ActionBusy onChange={setBusy} />
           <ActionForm name="create-workstream" path="/v1/workstreams" field="name" fieldLabel="Name" label="Create" accessibleName="Create workstream" autoFocus
             onSaved={name => { setOpen(false); created(name); }}
-            after={<Button onClick={() => setOpen(false)}>Cancel</Button>} />
+            after={<Button disabled={busy} onClick={close}>Cancel</Button>} />
         </ActionScope>
       </DialogContent>
     </Dialog>
@@ -55,10 +59,13 @@ export function HeaderAccess({ workstream, actions, revision }: { workstream: Wo
   const requested = eligible && !!actor && !!workstream.access_requesters?.includes(actor);
   const access = useAccess(workstream, actor, requested, revision);
   const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
   const title = useId();
   if (!actions || !eligible || (requested && !access) || access?.can_decide) return null;
   const mine = access?.requests.filter(request => request.requester === actions.actor).at(-1);
-  const close = () => setAsking(false);
+  const closeSaved = () => setAsking(false);
+  // Closing unmounts the ActionScope, which aborts the in-flight request and drops its result, so stay open until it settles.
+  const close = () => { if (!busy) setAsking(false); };
   return <Box data-header-access={workstream.name}>
     {mine?.status === 'pending' ? <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
       <Typography data-access-mine="pending" variant="body2" sx={{ fontWeight: 600 }}>Request pending</Typography>
@@ -73,13 +80,14 @@ export function HeaderAccess({ workstream, actions, revision }: { workstream: Wo
       <Dialog open={asking} onClose={close} aria-labelledby={title} data-dialog="request-access" fullWidth maxWidth="xs">
         <Stack direction="row" alignItems="center" justifyContent="space-between" pr={1}>
           <DialogTitle id={title}>Request collaborator access</DialogTitle>
-          <IconButton aria-label="Close" onClick={close}><span aria-hidden="true">×</span></IconButton>
+          <IconButton aria-label="Close" disabled={busy} onClick={close}><span aria-hidden="true">×</span></IconButton>
         </Stack>
         <DialogContent>
           <ActionScope workstream actions={actions} statusAtEnd>
+            <ActionBusy onChange={setBusy} />
             <ActionForm name="request-access" path={`${accessPath(workstream)}/request`} field="message" optional fieldLabel="Message (optional)"
-              label="Send request" accessibleName="Send access request" autoFocus onSaved={close}
-              after={<Button onClick={close}>Cancel</Button>} />
+              label="Send request" accessibleName="Send access request" autoFocus onSaved={closeSaved}
+              after={<Button disabled={busy} onClick={close}>Cancel</Button>} />
           </ActionScope>
         </DialogContent>
       </Dialog>
