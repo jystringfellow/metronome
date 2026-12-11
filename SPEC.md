@@ -2936,7 +2936,8 @@ is configured, and it names exactly one read credential: `token_env` (a static r
 `github_app: true` (the instance's GitHub App). Naming both, or neither, is refused. An owner entry
 allowlists every repository under that owner, compared case-insensitively, and nothing under any other
 owner; `path_prefix` applies to all of them and `url`, if present, is an HTTPS base replacing
-`https://github.com`. Resolver output, `skill add` input and `skills` pins are all checked against the
+`https://github.com`; `url` is refused alongside `github_app`, naming the owner, since the minted
+installation token would be sent to that host. Resolver output, `skill add` input and `skills` pins are all checked against the
 entries, and a repository under an unlisted owner is refused before any fetch with an error naming the
 owner. An exact `owner/repo` entry always wins over an owner entry for the same repository, and exact
 entries cannot set `resolver_trusted` or `github_app`.

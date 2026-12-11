@@ -388,6 +388,7 @@ func TestConfigCheckValidatesOwnerEntriesOffline(t *testing.T) {
 		"invalid owner":          {`[{"repo":"-acme","resolver_trusted":true,"token_env":"EXAMPLE_ACME_READ"}]`, withResolver, "skill_sources.0.repo"},
 		"exact entry trusted":    {`[{"repo":"acme/skills","resolver_trusted":true}]`, withResolver, "skill_sources.0.resolver_trusted"},
 		"exact entry app":        {`[{"repo":"acme/skills","github_app":true}]`, withResolver, "skill_sources.0.github_app"},
+		"app owner url":          {`[{"repo":"acme","resolver_trusted":true,"github_app":true,"url":"https://mirror.example.com"}]`, withResolver, `owner "acme" sets github_app`},
 		"insecure owner url":     {`[{"repo":"acme","resolver_trusted":true,"token_env":"EXAMPLE_ACME_READ","url":"http://example.com"}]`, withResolver, "skill_sources.0.url"},
 		"owner url carries auth": {`[{"repo":"acme","resolver_trusted":true,"token_env":"EXAMPLE_ACME_READ","url":"https://user:pw@example.com"}]`, withResolver, "skill_sources.0.url"},
 	} {

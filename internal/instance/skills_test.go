@@ -204,3 +204,54 @@ func TestSkillSourceOwnerScopes(t *testing.T) {
 		t.Fatalf("exact source %+v", source)
 	}
 }
+
+func TestSkillSourceExactEntryWinsAnyCase(t *testing.T) {
+	cfg := Config{SkillResolver: &SkillResolver{Command: []string{"resolver"}}, SkillSources: []SkillSource{
+		{Repo: "acme", ResolverTrusted: true, TokenEnv: "EXAMPLE_ACME_OWNER", PathPrefix: "owner"},
+		{Repo: "acme/skills", URL: "https://mirror.example.com/acme/skills.git", TokenEnv: "EXAMPLE_ACME_SKILLS", PathPrefix: "skills/narrow"},
+	}}
+	for _, repo := range []string{"acme/skills", "ACME/skills", "Acme/Skills", "acme/SKILLS"} {
+		source, ok := cfg.SkillSource(repo)
+		if !ok || source.OwnerOnly() || source.SourceURL() != "https://mirror.example.com/acme/skills.git" || source.TokenEnv != "EXAMPLE_ACME_SKILLS" || !source.SkillPathAllowed("skills/narrow/x") || source.SkillPathAllowed("owner/x") {
+			t.Fatalf("%s: resolved %+v ok=%v, want the exact entry", repo, source, ok)
+		}
+	}
+	if source, ok := cfg.SkillSource("ACME/other"); !ok || source.TokenEnv != "EXAMPLE_ACME_OWNER" {
+		t.Fatalf("owner fallback %+v ok=%v", source, ok)
+	}
+}
+
+func TestSkillSourceExactDuplicateAnyCase(t *testing.T) {
+	c := skillConfig()
+	c.SkillSources = append(c.SkillSources, SkillSource{Repo: "ACME/Skills"})
+	data, _ := json.Marshal(c)
+	if _, err := ParseWith(data); err == nil || !strings.Contains(err.Error(), "skill_sources.1.repo") {
+		t.Fatalf("want skill_sources.1.repo, got %v", err)
+	}
+}
+
+func TestSkillOwnerGitHubAppRefusesURL(t *testing.T) {
+	owner := func(url string) Config {
+		return Config{Version: 1, Actor: "example", SkillResolver: &SkillResolver{Command: []string{"resolver"}}, SkillSources: []SkillSource{{Repo: "acme", ResolverTrusted: true, GitHubApp: true, URL: url}}}
+	}
+	for _, url := range []string{"https://mirror.example.com", "https://github.com.example.com", "https://githbu.com"} {
+		data, _ := json.Marshal(owner(url))
+		decoded, err := Decode(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		issues := &validation.Issues{All: true}
+		decoded.Check(data, issues)
+		err = issues.First()
+		if err == nil || !strings.Contains(err.Error(), "skill_sources.0.url") || !strings.Contains(err.Error(), `"acme"`) {
+			t.Fatalf("%s: want refusal naming owner acme, got %v", url, err)
+		}
+		if strings.Contains(err.Error(), url) {
+			t.Fatalf("%s: diagnostic echoed the url: %v", url, err)
+		}
+	}
+	data, _ := json.Marshal(owner(""))
+	if _, err := ParseWith(data); err != nil {
+		t.Fatalf("github_app owner without url: %v", err)
+	}
+}

@@ -119,7 +119,7 @@ func safeSkillPath(p string) bool {
 
 func (cfg Config) SkillSource(repo string) (SkillSource, bool) {
 	for _, s := range cfg.SkillSources {
-		if !s.OwnerOnly() && s.Repo == repo {
+		if !s.OwnerOnly() && strings.EqualFold(s.Repo, repo) {
 			return s, true
 		}
 	}
@@ -187,10 +187,7 @@ func (cfg Config) checkSkills(issues *validation.Issues) {
 	sources := map[string]bool{}
 	for i, s := range cfg.SkillSources {
 		p := validation.Path("skill_sources", i)
-		key := s.Repo
-		if s.OwnerOnly() {
-			key = strings.ToLower(s.Repo)
-		}
+		key := strings.ToLower(s.Repo)
 		valid := github.ValidRepo(s.Repo)
 		if s.OwnerOnly() {
 			valid = githubapp.ValidOwner(s.Repo)
@@ -326,6 +323,12 @@ func (cfg Config) checkSkillOwner(s SkillSource, p string, add func(string, stri
 		}
 	case s.TokenEnv == "" && !s.GitHubApp:
 		if add(p+".token_env", "an owner entry must name token_env or set github_app: true") {
+			return true
+		}
+	}
+	// The minted installation token is sent to the url host, which nothing ties to the App's host.
+	if s.GitHubApp && s.URL != "" {
+		if add(p+".url", fmt.Sprintf("owner %q sets github_app: true, which cannot be combined with url", s.Repo)) {
 			return true
 		}
 	}

@@ -192,7 +192,8 @@ token, HTTPS only) or `github_app: true`, which uses the instance's GitHub App
 owner with `contents: read` only, limited to the one repository. An owner with no installation of the
 app is refused, naming the owner, at startup hydration and at `skill add`. A fetch never uses another
 owner's credential or an ambient token. `path_prefix` applies to every repository under the owner and an
-optional `url` is an HTTPS base host. An exact `owner/repo` entry keeps its own settings and wins over
+optional `url` is an HTTPS base host, refused alongside `github_app` because
+the installation token would be sent to that host. An exact `owner/repo` entry keeps its own settings and wins over
 an owner entry; `resolver_trusted` and `github_app` are refused on exact entries. Pins are unchanged:
 every pin is a full commit and content digest, and the resolver cannot choose a credential, a host or a
 path outside the pinned tree. `config check` validates owner entries, `resolver_trusted`, `token_env`
