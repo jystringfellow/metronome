@@ -105,7 +105,7 @@ func managementCommand[T any](fn func(*http.Request, call, T) (flow.Result, erro
 		if err := dec.Decode(req); err != nil {
 			var field *json.UnmarshalTypeError
 			// Older Go releases prefix the field with the embedded struct name.
-			if errors.As(err, &field) && slices.Contains([]string{"command", "SourceSpec.command", "SourcePatch.command", "DispatcherPatch.SourcePatch.command"}, field.Field) {
+			if errors.As(err, &field) && slices.Contains([]string{"command", "SourceSpec.command", "SourcePatch.command", "DispatcherPatch.SourcePatch.command", "PublisherSpec.SourceSpec.command", "PublisherPatch.SourcePatch.command"}, field.Field) {
 				return errors.New("raw commands are not accepted; name a command registered by the operator")
 			}
 			return errors.New("invalid or unknown management fields")
@@ -285,6 +285,22 @@ func (s *server) registerManagement(mux *routeMux) {
 		"pause": eng.PauseDispatcher, "resume": eng.ResumeDispatcher,
 	} {
 		mux.HandleFunc("POST "+dispatcher+"/"+action, managementCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
+			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("loop"))
+		}))
+	}
+	registerLoopRoutes(mux, "publishers", managementRead(eng, func(ws *flow.Workstream) []flow.StoredPublisher {
+		views := make([]flow.StoredPublisher, 0, len(ws.Publishers))
+		for _, name := range slices.Sorted(maps.Keys(ws.Publishers)) {
+			view := *ws.Publishers[name]
+			view.Params = maps.Clone(view.Params)
+			views = append(views, view)
+		}
+		return views
+	}), eng.AddPublisher, eng.SetPublisher, eng.RemovePublisher, flow.DefaultPublisherSpec)
+	for action, fn := range map[string]func(context.Context, string, string, string, string) (flow.Result, error){
+		"pause": eng.PausePublisher, "resume": eng.ResumePublisher,
+	} {
+		mux.HandleFunc("POST /v1/workstreams/{name}/publishers/{loop}/"+action, managementCommand(func(r *http.Request, c call, _ struct{}) (flow.Result, error) {
 			return fn(r.Context(), c.actor, c.requestID, r.PathValue("name"), r.PathValue("loop"))
 		}))
 	}

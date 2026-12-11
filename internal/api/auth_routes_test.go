@@ -74,10 +74,10 @@ func TestAuthRouteTable(t *testing.T) {
 		}
 	}
 	management := []string{"GET /owners", "POST /owners/add", "POST /owners/remove", "GET /members", "POST /members/add", "POST /members/remove"}
-	for _, kind := range []string{"/sources", "/dispatchers"} {
+	for _, kind := range []string{"/sources", "/dispatchers", "/publishers"} {
 		management = append(management, "GET "+kind, "POST "+kind, "POST "+kind+"/{loop}", "POST "+kind+"/{loop}/remove")
 	}
-	management = append(management, "POST /dispatchers/{loop}/pause", "POST /dispatchers/{loop}/resume", "GET /dispatchers/{loop}/status")
+	management = append(management, "POST /dispatchers/{loop}/pause", "POST /dispatchers/{loop}/resume", "GET /dispatchers/{loop}/status", "POST /publishers/{loop}/pause", "POST /publishers/{loop}/resume")
 	for _, pattern := range management {
 		method, suffix, _ := strings.Cut(pattern, " ")
 		full := method + " /v1/workstreams/{name}" + suffix

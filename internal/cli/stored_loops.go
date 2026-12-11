@@ -46,6 +46,7 @@ type desiredLoop struct {
 	dispatcher *flow.StoredDispatcher
 	source     *flow.StoredSource
 	publisher  bool
+	stored     *flow.StoredPublisher
 	revision   int64
 }
 
@@ -173,6 +174,11 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 					pending = append(pending, [2]string{name, entry.Name})
 				}
 			}
+			for _, entry := range ws.Publishers {
+				if !entry.Paused {
+					desired["stored publisher "+name+"/"+entry.Name] = desiredLoop{ws: name, spec: entry.SourceSpec, stored: entry, revision: entry.Revision}
+				}
+			}
 		}
 	})
 	replaced := map[string]bool{}
@@ -232,7 +238,13 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			}
 			resolved, cmd, bearer, err = s.resolveSource(entry.ws, *entry.source, entry.publisher)
 		} else {
+			if entry.stored != nil {
+				loop.Kind = "publish"
+			}
 			cmd, err = s.registry.Resolve(entry.ws, spec.Name, loop.Kind, spec.Command, spec.Params)
+			if err == nil && entry.stored != nil && entry.stored.GitHubOwner != "" {
+				err = s.registry.ValidatePublisherOwner(spec.Command, entry.stored.GitHubOwner)
+			}
 		}
 		if err != nil {
 			s.health.Disable(loop, s.app.loopRedactor(nil, spec.Params, bearer)(err.Error()))
@@ -276,6 +288,13 @@ func (s *storedLoops) reconcile(eng *flow.Engine) <-chan struct{} {
 			}
 			round = func(ctx context.Context, local *app) error {
 				return local.publishRoute(ctx, path, cmd.GitHubOwner, cmd.GitHubPermissions, 100, cmd.Command, options)
+			}
+		} else if entry.stored != nil {
+			path := "/v1/workstreams/" + url.PathEscape(entry.ws) + "/publishers/" + url.PathEscape(spec.Name)
+			options := publishOptions{env: env, notice: &publishNotice{}}
+			batch := entry.stored.Batch
+			round = func(ctx context.Context, local *app) error {
+				return local.publishRoute(ctx, path, cmd.GitHubOwner, cmd.GitHubPermissions, batch, cmd.Command, options)
 			}
 		}
 		s.super.Start(s.app.buildLoop(loop, schedule, func(ctx context.Context, local *app) error {

@@ -76,8 +76,8 @@ func (cfg Config) compileCommands(issues *validation.Issues) map[string]register
 				return nil
 			}
 		}
-		if cmd.Kind != "intake" && cmd.Kind != "dispatch" {
-			if issues.Add(path+".kind", fmt.Errorf("registered command %s: kind must be intake or dispatch", cmd.Name)) {
+		if cmd.Kind != "intake" && cmd.Kind != "dispatch" && cmd.Kind != "publish" {
+			if issues.Add(path+".kind", fmt.Errorf("registered command %s: kind must be intake, dispatch or publish", cmd.Name)) {
 				return nil
 			}
 		}
@@ -97,13 +97,13 @@ func (cfg Config) compileCommands(issues *validation.Issues) map[string]register
 				return nil
 			}
 		}
-		if cmd.Kind != "intake" && cmd.GitHubOwner != "" {
-			if issues.Add(path+".github_owner", fmt.Errorf("registered command %s: github_owner requires intake", cmd.Name)) {
+		if cmd.Kind == "dispatch" && cmd.GitHubOwner != "" {
+			if issues.Add(path+".github_owner", fmt.Errorf("registered command %s: github_owner requires intake or publish", cmd.Name)) {
 				return nil
 			}
 		}
-		if cmd.Kind != "intake" && cmd.GitHubPermissions != "" {
-			if issues.Add(path+".github_permissions", fmt.Errorf("registered command %s: github_permissions requires intake", cmd.Name)) {
+		if cmd.Kind == "dispatch" && cmd.GitHubPermissions != "" {
+			if issues.Add(path+".github_permissions", fmt.Errorf("registered command %s: github_permissions requires intake or publish", cmd.Name)) {
 				return nil
 			}
 		}
@@ -294,6 +294,20 @@ func (p *LoopRegistry) Resolve(ws, name, kind, command string, params map[string
 		return RegisteredCommand{}, fmt.Errorf("use source resolution for connectors")
 	}
 	return p.commands[command].RegisteredCommand, nil
+}
+
+func (p *LoopRegistry) ValidatePublisherOwner(command, owner string) error {
+	if !githubapp.ValidOwner(owner) {
+		return fmt.Errorf("invalid github_owner")
+	}
+	pinned := p.commands[command].GitHubOwner
+	if pinned == "" {
+		return fmt.Errorf("command %s does not set github_owner; an operator sets it on the registered command", command)
+	}
+	if !strings.EqualFold(pinned, owner) {
+		return fmt.Errorf("command %s pins github_owner %s", command, pinned)
+	}
+	return nil
 }
 
 func (p *LoopRegistry) FileDispatcherLinkTemplate(ws, name string) string {

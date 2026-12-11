@@ -451,10 +451,12 @@ for chart checks and image upgrades.
   registered intake command actors and operators. With authentication off, actors are self-asserted;
   use [OIDC](authentication.md) to verify their identities.
 - `commands`: optional registry of executable argument arrays. Each entry has a unique `name`, `kind`
-  (`intake` or `dispatch`), and `command` (argv). Optional `actor` defaults to the instance actor;
-  `github_owner` and `github_permissions` apply only to intake. In GitHub App discovery mode, a stored
+  (`intake`, `dispatch` or `publish`), and `command` (argv). Optional `actor` defaults to the instance actor;
+  `github_owner` and `github_permissions` apply only to intake and publish, and behave for a stored
+  publisher as they do for a `publish` entry in the file; a stored publisher cannot choose another owner. In GitHub App discovery mode, a stored
   registered intake command needs an explicit or inferred owner to receive a token. Limit mode uses the
-  configured installation even when no owner is named.
+  configured installation even when no owner is named. A `publish` command is what a
+  [stored publisher](intake.md#stored-publishers) names; a stored publisher can name nothing else.
   Optional `params` entries have a lowercase `name`, a Go regex
   `pattern` matched against the entire value, and `required` (default false). Values must be UTF-8,
   at most 256 bytes, without controls or credentials. Pass them as `METRONOME_PARAM_<UPPERCASE_NAME>`,
@@ -941,8 +943,8 @@ secret, the line is omitted, not masked. The diagnostic is at most 160 runes, in
 prefix and truncation ellipsis. If lease loss stops polling first, no remote diagnostic is shown. If the
 tracker read fails, loop health keeps the ordinary failure message. Command stderr does not reach the event log.
 
-Owners manage [stored sources](intake.md#stored-intake-sources) and [stored dispatchers](runners.md#dispatch)
-without restarting. Health includes `origin` (`config` or `stored`) and the revision for a stored loop.
+Owners manage [stored sources](intake.md#stored-intake-sources), [stored dispatchers](runners.md#dispatch)
+and [stored publishers](intake.md#stored-publishers) without restarting. Health includes `origin` (`config` or `stored`) and the revision for a stored loop.
 Names of configured publishers and dispatchers are reserved within their workstream. If a later file
 change introduces a clash, that file loop runs on restart and the stored loop shows as stopped. For a
 pair, a clash with its single source name disables both intake and publishing; the file publisher keeps
@@ -1001,6 +1003,14 @@ The tracker allows only replays of the dispatcher's matching open claims with li
 or prevent adoption, and loop health reports the open run count even at capacity. A dispatcher is
 `drained` only while paused and when no attributed runs of any revision are open with a live lease.
 Older binaries cannot replay pause and resume events; restore a pre-upgrade backup before rollback.
+
+`metronome publisher add|set|remove|pause|resume WS NAME` manages a workstream's stored publishers
+through the CLI, `POST /v1/workstreams/{name}/publishers[/{publisher}[/remove|/pause|/resume]]` and the
+MCP publisher tools, with the same results on each. Only workstream owners and instance operators can
+write, never run tokens. A stored publisher names a registered `publish` command; a name that matches a
+file-declared publisher or dispatcher in the same workstream is refused, and file publishers keep running
+and keep their cursors exactly as before. Pausing stops the stored publisher's loop; resuming and changing
+it keep its position in the stream. See [stored publishers](intake.md#stored-publishers).
 
 SIGINT and SIGTERM stop scheduling rounds, cancel running commands and wait for loops to exit before closing
 the database. Hosted remote execute, planning, and release runs whose submit output includes the JSON
