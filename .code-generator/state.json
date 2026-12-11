@@ -1,6 +1,6 @@
 {
   "request": "cg-df604dac",
-  "status": "running",
+  "status": "needs-human",
   "ask": "Opt-in multi-login alias support for review.required_ai_reviewers in playlist-tech/metronome off main at f3269ae; fallback-reason visibility on manual merge asks; ask-to-hold upgrade proof; one draft PR with AB#1604241 and Security Impact section. Generic to the engine (see spec.md).",
   "investigation": {
     "playlist-tech/metronome": {
@@ -77,8 +77,27 @@
       "task_id": "task-a59f7eab",
       "branch": "code-generator/cg-df604dac-metronome",
       "dependsOn": "",
-      "deadline": "2026-12-11T07:55:17Z"
+      "deadline": "2026-12-11T07:55:17Z",
+      "result": "completed",
+      "action": "draft",
+      "pull_request": "https://github.com/playlist-tech/metronome/pull/501",
+      "levels_reached": [
+        1,
+        2,
+        3
+      ]
     }
   ],
-  "pull_requests": []
+  "pull_requests": [
+    {
+      "repo": "playlist-tech/metronome",
+      "url": "https://github.com/playlist-tech/metronome/pull/501",
+      "action": "draft",
+      "levels_reached": [
+        1,
+        2,
+        3
+      ]
+    }
+  ]
 }
