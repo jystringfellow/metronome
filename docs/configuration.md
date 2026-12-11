@@ -1335,7 +1335,15 @@ records unacknowledged while preserving checkpointed child progress.
 Credential holds never become `create_config` or uncertain POST fences for definitely rejected creates.
 Persistent holds can reach `queue_full`; drain after fixing the hold. Explicit HTTP outcomes
 from the transport drive these codes. The az process classifies explicit HTTP diagnostics from a
-bounded 64 KiB stderr tail and returns status only, never diagnostic text or failed stdout.
+bounded 64 KiB stderr tail. In az's `--debug` log only the logged HTTP status lines (urllib3's request
+line and `Response status:`) or az's final `ERROR:` line are read, never logged request or response
+bodies. A failure with an HTTP status or a classified pre-HTTP kind returns status or kind only, never
+diagnostic text or failed stdout. A failure with neither also returns az's own final error or exception
+line, at most 300 characters with control characters removed; before it is returned, the
+`AZURE_DEVOPS_EXT_PAT` value, URL userinfo, `Authorization`/`Basic`/`Bearer` values, `pat`/`token`/
+`password`/`secret`/`sig` parameter values and runs of 32+ letters and digits are replaced with `***`.
+That line can still carry other text az or the server put in it, such as an org URL, a field name or a
+work item field value.
 Conflicting statuses, bare process errors, startup errors and arbitrary login text remain unclassified.
 An unknown error after a create attempt remains an uncertain POST and uses the lookup-only fence.
 Synthetic fixtures supply most HTTP statuses. Update PATCH and single-item GET, including HTTP status

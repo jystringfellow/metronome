@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jystringfellow/metronome/internal/processenv"
 )
@@ -107,7 +108,70 @@ func (b *azStderr) Write(p []byte) (int, error) {
 
 var azHTTPStatus = regexp.MustCompile(`(?i)\b(?:http(?:/[0-9.]+)?(?: (?:error|status(?: code)?))?|status(?: code)?|response code)[:= '"]+([45][0-9]{2}|bad request|unauthorized|forbidden|not found|proxy authentication required|conflict|precondition failed|preconditionfailed|toomanyrequests|too many requests)\b|\b([45][0-9]{2})\s*\((?:bad request|unauthorized|forbidden|not found|proxy authentication required|conflict|precondition failed|preconditionfailed|too many requests|internal server error|service unavailable)\)|\(([45][0-9]{2})\)\s*(?:bad request|unauthorized|forbidden|not found|conflict|precondition failed|preconditionfailed|too many requests)\b`)
 
+// azStatusLine matches the lines az --debug logs for an HTTP response: urllib3's request line with its
+// status, and the "Response status:" line msrest and az's own HTTP logging write. Logged request and
+// response bodies go on lines of their own, so they never start with either shape.
+var azStatusLine = regexp.MustCompile(`(?im)^DEBUG: (?:urllib3\.connectionpool\s*:\s*\S+ "[A-Z]+ [^"]* HTTP/[0-9.]+" ([1-5][0-9]{2})(?:\s|$)|[A-Za-z0-9_.]+\s*:\s*Response status:\s*([1-5][0-9]{2}|bad request|unauthorized|forbidden|not found|proxy authentication required|conflict|precondition failed|preconditionfailed|toomanyrequests|too many requests)\s*$)`)
+
+var azDebugLog = regexp.MustCompile(`(?m)^DEBUG: `)
+
+func azStatusCode(group string) int {
+	code, _ := strconv.Atoi(group)
+	switch strings.ToLower(group) {
+	case "bad request":
+		code = 400
+	case "unauthorized":
+		code = 401
+	case "forbidden":
+		code = 403
+	case "conflict":
+		code = 409
+	case "precondition failed", "preconditionfailed":
+		code = 412
+	case "not found":
+		code = 404
+	case "proxy authentication required":
+		code = 407
+	case "toomanyrequests", "too many requests":
+		code = 429
+	}
+	return code
+}
+
+// classifyAZStatus reads the HTTP status from az's stderr. In a --debug log, which also carries request and
+// response bodies, only the logged status lines count, falling back to az's final ERROR line.
 func classifyAZStatus(data []byte) int {
+	if !azDebugLog.Match(data) {
+		return classifyAZText(data)
+	}
+	status := 0
+	for _, groups := range azStatusLine.FindAllSubmatch(data, -1) {
+		group := groups[1]
+		if len(group) == 0 {
+			group = groups[2]
+		}
+		code := azStatusCode(string(group))
+		if code < 400 {
+			continue
+		}
+		if status != 0 && status != code {
+			return 0
+		}
+		status = code
+	}
+	if status != 0 {
+		return status
+	}
+	if i := bytes.LastIndex(data, []byte("\nERROR:")); i >= 0 {
+		data = data[i+1:]
+	} else if !bytes.HasPrefix(data, []byte("ERROR:")) {
+		return 0
+	}
+	line, _, _ := bytes.Cut(data, []byte("\n"))
+	return classifyAZText(line)
+}
+
+func classifyAZText(data []byte) int {
 	status := 0
 	for _, indexes := range azHTTPStatus.FindAllSubmatchIndex(data, -1) {
 		if strings.HasSuffix(strings.ToLower(string(data[:indexes[0]])), "exit ") {
@@ -121,25 +185,7 @@ func classifyAZStatus(data []byte) int {
 			if len(group) == 0 {
 				continue
 			}
-			code, _ := strconv.Atoi(string(group))
-			switch strings.ToLower(string(group)) {
-			case "bad request":
-				code = 400
-			case "unauthorized":
-				code = 401
-			case "forbidden":
-				code = 403
-			case "conflict":
-				code = 409
-			case "precondition failed", "preconditionfailed":
-				code = 412
-			case "not found":
-				code = 404
-			case "proxy authentication required":
-				code = 407
-			case "toomanyrequests", "too many requests":
-				code = 429
-			}
+			code := azStatusCode(string(group))
 			if status != 0 && status != code {
 				return 0
 			}
@@ -196,6 +242,19 @@ type azExitError struct {
 
 var azErrorLine = regexp.MustCompile(`^(?:ERROR:\s*.+|[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):.*)$`)
 
+// azDetailSecrets redact credentials az's error line can echo: URL userinfo, authorization schemes,
+// credential-named parameters and long token-like runs (ADO PATs are 52+ characters).
+var azDetailSecrets = []struct {
+	pattern *regexp.Regexp
+	replace string
+}{
+	{regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s@]+@`), "${1}***@"},
+	{regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:(?:basic|bearer)\s+)?|(?:basic|bearer)\s+)\S+`), "${1}***"},
+	{regexp.MustCompile(`(?i)\b(pat|token|password|passwd|pwd|secret|sig|access_token)(\s*[:=]\s*)[^\s&'"]+`), "${1}${2}***"},
+}
+
+var azTokenRun = regexp.MustCompile(`[A-Za-z0-9]{32,}`)
+
 func azErrorDetail(data []byte) string {
 	var detail, last string
 	for _, line := range strings.Split(string(data), "\n") {
@@ -218,6 +277,15 @@ func azErrorDetail(data []byte) string {
 	if pat := os.Getenv("AZURE_DEVOPS_EXT_PAT"); pat != "" {
 		detail = strings.ReplaceAll(detail, pat, "***")
 	}
+	for _, secret := range azDetailSecrets {
+		detail = secret.pattern.ReplaceAllString(detail, secret.replace)
+	}
+	detail = azTokenRun.ReplaceAllStringFunc(detail, func(run string) string {
+		if strings.ContainsAny(run, "0123456789") && strings.IndexFunc(run, unicode.IsLetter) >= 0 {
+			return "***"
+		}
+		return run
+	})
 	detail = strings.Map(func(r rune) rune {
 		if r < ' ' || r == 0x7f {
 			return -1

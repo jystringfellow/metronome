@@ -20,7 +20,7 @@ func TestWorkItemRouteSelectsByIDLocation(t *testing.T) {
 	}
 }
 
-func TestPatchReportsAZErrorWhenAZFailsBeforeAnyRequest(t *testing.T) {
+func TestPatchReportsAZErrorWithoutClaimingWhenUnclassified(t *testing.T) {
 	stderr := "DEBUG: cli.knack.cli: Command arguments\nTraceback (most recent call last):\nKeyError: 'type'\nERROR: The command failed with an unexpected error. Here is the traceback:\nKeyError: 'type'\n"
 	az := AZ{}
 	// A raw ExitError carries no Detail; the classified error runAZ returns does.
@@ -30,10 +30,32 @@ func TestPatchReportsAZErrorWhenAZFailsBeforeAnyRequest(t *testing.T) {
 	}
 	_, err := az.patch(t.Context(), PublishOptions{Org: "https://dev.azure.com/example", Project: "acme"}, WorkItem{ID: 101, Rev: 3}, []patchOp{{"add", "/fields/System.State", "Done"}}, "")
 	var exit *azExitError
-	if !errors.As(err, &exit) || exit.StatusCode != 0 || !strings.Contains(err.Error(), "KeyError: 'type'") ||
-		!strings.Contains(err.Error(), "before the update reached Azure DevOps") ||
+	if !errors.As(err, &exit) || exit.StatusCode != 0 || exit.Kind != "" || !strings.Contains(err.Error(), "KeyError: 'type'") ||
+		!strings.Contains(err.Error(), "az failed without reporting an HTTP status") || strings.Contains(err.Error(), "before") ||
 		strings.Contains(err.Error(), "may have changed") || strings.Contains(err.Error(), "may not be valid") || conflictStatus(err) {
 		t.Fatalf("%#v %v", exit, err)
+	}
+}
+
+func TestPatchSaysBeforeSendingOnlyForPreHTTPFailures(t *testing.T) {
+	for kind, stderr := range map[string]string{
+		azLoginRequired: "DEBUG: cli.knack.cli: Command arguments\nERROR: TF400813: The user is not authorized\n",
+		azNetwork:       "DEBUG: cli.knack.cli: Command arguments\nERROR: HTTPSConnectionPool: Max retries exceeded with url: /_apis (Caused by NameResolutionError)\n",
+	} {
+		az := AZ{Run: func(context.Context, ...string) ([]byte, error) {
+			status, kind := classifyAZFailure([]byte(stderr))
+			return nil, newAZFailureDetail(1, status, kind, []byte(stderr))
+		}}
+		_, err := az.patch(t.Context(), PublishOptions{Org: "https://dev.azure.com/example", Project: "acme"}, WorkItem{ID: 101, Rev: 3}, []patchOp{{"add", "/fields/System.State", "Done"}}, "")
+		var exit *azExitError
+		if !errors.As(err, &exit) || exit.Kind != kind || !strings.Contains(err.Error(), "before sending the update to Azure DevOps") || strings.Contains(err.Error(), "may have changed") {
+			t.Fatal(kind, err)
+		}
+	}
+	az := AZ{Run: func(context.Context, ...string) ([]byte, error) { return nil, newAZFailure(-1, 0, azUnavailable) }}
+	_, err := az.patch(t.Context(), PublishOptions{Org: "https://dev.azure.com/example", Project: "acme"}, WorkItem{ID: 101, Rev: 3}, []patchOp{{"add", "/fields/System.State", "Done"}}, "")
+	if err == nil || !strings.Contains(err.Error(), "before sending the update to Azure DevOps") {
+		t.Fatal(err)
 	}
 }
 
@@ -45,7 +67,7 @@ func TestPatchKeepsStaleRevisionWordingAndConflictForHTTPFailures(t *testing.T) 
 			return nil, newAZFailureDetail(1, code, kind, []byte(stderr))
 		}}
 		_, err := az.patch(t.Context(), PublishOptions{Org: "https://dev.azure.com/example", Project: "acme"}, WorkItem{ID: 101, Rev: 3}, []patchOp{{"add", "/fields/System.State", "Done"}}, "")
-		if err == nil || conflictStatus(err) != conflict || !strings.Contains(err.Error(), "may have changed since it was read") || strings.Contains(err.Error(), "before the update reached") {
+		if err == nil || conflictStatus(err) != conflict || !strings.Contains(err.Error(), "may have changed since it was read") || strings.Contains(err.Error(), "before sending") || strings.Contains(err.Error(), "without reporting") {
 			t.Fatal(status, conflict, err)
 		}
 	}
@@ -59,5 +81,55 @@ func TestAZErrorDetailIsBoundedAndRedacted(t *testing.T) {
 	}
 	if got := azErrorDetail([]byte("ERROR: " + strings.Repeat("x", 1000))); len(got) > 310 {
 		t.Fatal(len(got))
+	}
+}
+
+func TestAZErrorDetailRedactsCredentials(t *testing.T) {
+	for in, leak := range map[string]string{
+		"ERROR: cannot reach https://user:hunter2@dev.azure.com/example":                     "hunter2",
+		"ERROR: rejected Authorization: Basic dXNlcjpodW50ZXIy":                              "dXNlcjpodW50ZXIy",
+		"ERROR: bad request ?token=abc123secret&x=1":                                         "abc123secret",
+		"ERROR: TF400813: PAT 4x7kq2mzr9p3vy6wb8nd5tcj2hl7fs1gx0ae3iu6oq9rz4kp2mwa rejected": "4x7kq2mzr9p3vy6wb8nd5tcj2hl7fs1gx0ae3iu6oq9rz4kp2mwa",
+	} {
+		if got := azErrorDetail([]byte(in)); strings.Contains(got, leak) || !strings.Contains(got, "***") {
+			t.Fatal(in, got)
+		}
+	}
+	if got := azErrorDetail([]byte("WorkItemFieldInvalidNotInListException: KeyError: 'type'")); strings.Contains(got, "***") {
+		t.Fatal(got)
+	}
+}
+
+func TestDebugLogBodiesDoNotChangeHTTPStatus(t *testing.T) {
+	const location = "DEBUG: urllib3.connectionpool: https://dev.azure.com:443 \"OPTIONS /example/_apis/wit HTTP/1.1\" 200 None\n"
+	bodies := "DEBUG: msrest.http_logger: Request body:\n" +
+		"DEBUG: msrest.http_logger: [{\"op\":\"add\",\"path\":\"/fields/System.Title\",\"value\":\"Fix HTTP 500 handling (404) Not Found, status code: 403\"}]\n" +
+		"DEBUG: msrest.http_logger: Response content:\n" +
+		"DEBUG: msrest.http_logger: {\"message\":\"see HTTP 404 and Response status: 429\"}\n"
+	for _, tc := range []struct {
+		name, stderr string
+		want         int
+	}{
+		{"bodies only", location + bodies + "ERROR: The command failed\n", 0},
+		{"genuine 412", location + bodies + "DEBUG: urllib3.connectionpool: https://dev.azure.com:443 \"PATCH /example/acme/_apis/wit/workitems/101?api-version=7.1 HTTP/1.1\" 412 None\nDEBUG: msrest.http_logger: Response status: 412\nERROR: Revision mismatch\n", 412},
+		{"genuine 409", location + bodies + "DEBUG: urllib3.connectionpool: https://dev.azure.com:443 \"PATCH /example/acme/_apis/wit/workitems/101 HTTP/1.1\" 409 117\nERROR: conflict\n", 409},
+		{"phrase on status line", location + bodies + "DEBUG: msrest.http_logger: Response status: Precondition Failed\nERROR: x\n", 412},
+		{"body on create POST", location + bodies + "DEBUG: urllib3.connectionpool: https://dev.azure.com:443 \"POST /example/acme/_apis/wit/workitems/$Task HTTP/1.1\" 200 None\nERROR: unexpected\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, kind := classifyAZFailure([]byte(tc.stderr)); got != tc.want || kind != "" {
+				t.Fatal(got, kind)
+			}
+		})
+	}
+	stderr := location + bodies + "DEBUG: urllib3.connectionpool: https://dev.azure.com:443 \"PATCH /example/acme/_apis/wit/workItems/101 HTTP/1.1\" 412 None\nERROR: Revision mismatch\n"
+	az := AZ{Run: func(context.Context, ...string) ([]byte, error) {
+		code, kind := classifyAZFailure([]byte(stderr))
+		return nil, newAZFailureDetail(1, code, kind, []byte(stderr))
+	}}
+	_, err := az.patch(t.Context(), PublishOptions{Org: "https://dev.azure.com/example", Project: "acme"}, WorkItem{ID: 101, Rev: 3}, []patchOp{{"add", "/fields/System.State", "Done"}}, "")
+	var exit *azExitError
+	if !errors.As(err, &exit) || exit.StatusCode != 412 || !conflictStatus(err) || exit.Detail != "" {
+		t.Fatal(err)
 	}
 }
