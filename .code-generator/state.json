@@ -1,0 +1,14 @@
+{
+  "request": "cg-69ea514d",
+  "status": "running",
+  "ask": "Build part B2 (slice release run) of the opt-in per-slice release gate in playlist-tech/metronome as one draft PR off main (>=897215e), carved from reference branch code-generator/cg-46ee418b-metronome (ef35458 + 19eb0a1). Includes UI Release column/nextStep carry-over and prepareFinishRelease pending-slice check. Gate stays off. AB#1604044.",
+  "investigation": {},
+  "questions": [],
+  "answers": null,
+  "assumptions": [],
+  "spec_rounds": 0,
+  "spec_tests": [],
+  "spec_reopened": false,
+  "builders": [],
+  "pull_requests": []
+}
