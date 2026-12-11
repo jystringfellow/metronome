@@ -26,12 +26,17 @@ standby:
   # Replicas of the Deployment. 1 is the single replica of today. 2 runs one
   # writer and one permanent warm standby: requests that reach the standby are
   # forwarded to the writer (the pods advertise their pod IP through the
-  # downward API). Above 1 requires enabled: true. Board sessions are in
-  # memory until durable sessions land, so a failover signs people out.
+  # downward API). Above 1 requires enabled: true. Board sessions are lost on
+  # a failover unless config.auth.board_durable_sessions is true, which keeps
+  # them in PostgreSQL so a takeover does not sign people out. Above 1 spreads
+  # the pods across nodes by default; see topologySpreadConstraints.
   # Above 1 also requires private pod IPs (10/8, 172.16/12, 192.168/16,
-  # 100.64/10 or IPv6 fc00::/7): a pod with a public IP, such as a global
-  # unicast IPv6 address, refuses to start.
+  # 100.64/10 or IPv6 fc00::/7) unless advertiseAllowGlobal is true.
   replicas: 1
+  # Accept global-unicast pod IPs (for example a public IPv6 pod network) when
+  # advertising the writer. Off by default: advertisements are not
+  # authenticated and the standby forwards credentials to them.
+  advertiseAllowGlobal: false
   # With replicas above 1 and config.auth.board_origin set, these networks are
   # appended to config.auth.trusted_proxies so the writer honours the
   # X-Forwarded-For a standby adds when it forwards, and keys sign-in rate
@@ -131,6 +136,10 @@ podLabels: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
+# null renders a preferred (ScheduleAnyway) spread across nodes when
+# standby.replicas is above 1, so two replicas do not share a node when another
+# is available. Set a list to replace it, or [] for none.
+topologySpreadConstraints: null
 terminationGracePeriodSeconds: 30
 podSecurityContext:
   runAsNonRoot: true

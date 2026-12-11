@@ -126,11 +126,27 @@ received before it went away is replayed only if it carries `Idempotency-Key`; o
 `bad_gateway` (the write may have been applied). See
 [Permanent standby](operations.md#permanent-standby-and-finding-the-writer).
 
-On an IPv6 pod `serve` brackets the bare address, so the writer publishes `http://[<pod-ip>]:7340`. Pod IPs must
-be private: `serve` refuses an advertise URL whose host is not a loopback, private (10/8, 172.16/12, 192.168/16,
+On an IPv6 pod `serve` brackets the bare address, so the writer publishes `http://[<pod-ip>]:7340`. By default pod IPs
+must be private: `serve` refuses an advertise URL whose host is not a loopback, private (10/8, 172.16/12, 192.168/16,
 IPv6 `fc00::/7`) or shared (`100.64.0.0/10`) address, because advertisements are not authenticated and the
-standby forwards credentials to them. On clusters whose pod IPs are public, such as global unicast IPv6 pod
-networks, keep `standby.replicas: 1`; a second replica would exit with a usage error at startup.
+standby forwards credentials to them. On clusters whose pod IPs are global unicast (public IPv4, or a global IPv6 pod
+network), set `standby.advertiseAllowGlobal=true`: the chart then passes `--advertise-allow-global`, which accepts
+global-unicast IP literals both in the pod's own advertise URL and in the writer address a standby reads. Link-local,
+multicast and unspecified addresses stay refused. Only enable it where the pod network is not reachable by untrusted
+peers, for example behind a NetworkPolicy.
+
+With `standby.replicas` above 1 the chart renders a default `topologySpreadConstraints` entry (`maxSkew: 1` on
+`kubernetes.io/hostname`, `whenUnsatisfiable: ScheduleAnyway`, selecting the release's pods), so the two replicas
+land on different nodes when more than one is available and a single node loss cannot take out both. It is a
+preference: on a one-node cluster both pods still schedule. Set the top-level `topologySpreadConstraints` to a list
+to replace it (for example a zone spread), or to `[]` for none; `affinity` is applied independently.
+
+A standby polls PostgreSQL with a 30 second deadline on each connect and poll attempt. A connection that a network
+fault silently black-holes is therefore dropped and reopened within about 30 seconds plus the retry backoff (at
+most 10 seconds), rather than reporting `200 standby` until the kernel gives up. A standby that cannot reach the
+database for 2 minutes exits. A standby that stops, drains or is fenced lets forwards it already sent to a healthy
+writer finish instead of cancelling them. Each forward stays bounded by `standby.hold` and its 15 second attempt
+timeout, and `serve` waits at most 5 seconds for in-flight requests after the drain delay before it closes them.
 
 Because the standby forwards to the writer's pod IP, any NetworkPolicy that restricts port 7340 must still allow
 ingress on port 7340 from the other Metronome pods, selected by the chart's pod labels

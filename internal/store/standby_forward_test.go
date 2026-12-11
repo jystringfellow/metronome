@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/url"
 	"os"
@@ -388,9 +388,31 @@ func TestPostgresAdvertisedNamePreservedOnServer(t *testing.T) {
 
 // pgProxy forwards TCP to PostgreSQL until stop, after which connections are refused.
 type pgProxy struct {
-	ln    net.Listener
-	mu    sync.Mutex
-	conns []net.Conn
+	ln       net.Listener
+	mu       sync.Mutex
+	conns    []net.Conn
+	accepted atomic.Int64
+	holed    atomic.Int64
+}
+
+// blackhole silently drops all traffic on the connections accepted so far,
+// leaving them open, as a network fault that loses packets without a reset does.
+func (p *pgProxy) blackhole() { p.holed.Store(p.accepted.Load()) }
+
+func (p *pgProxy) copy(dst, src net.Conn, id int64) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 && p.holed.Load() < id {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				break
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	dst.Close()
 }
 
 func startPGProxy(t *testing.T, target string) *pgProxy {
@@ -411,11 +433,12 @@ func startPGProxy(t *testing.T, target string) *pgProxy {
 				client.Close()
 				continue
 			}
+			id := p.accepted.Add(1)
 			p.mu.Lock()
 			p.conns = append(p.conns, client, server)
 			p.mu.Unlock()
-			go func() { _, _ = io.Copy(server, client); server.Close() }()
-			go func() { _, _ = io.Copy(client, server); client.Close() }()
+			go p.copy(server, client, id)
+			go p.copy(client, server, id)
 		}
 	}()
 	t.Cleanup(p.stop)
@@ -488,5 +511,100 @@ func TestPostgresStandbyGivesUpOnLostDatabase(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Fatal("standby ended by context, not by the bound")
+	}
+}
+
+func TestPostgresStandbyReconnectsFromBlackholedConnection(t *testing.T) {
+	requirePostgres(t)
+	oldMin, oldMax, oldTimeout := standbyRetryMin, standbyRetryMax, standbyAttemptTimeout
+	standbyRetryMin, standbyRetryMax, standbyAttemptTimeout = 20*time.Millisecond, 50*time.Millisecond, 500*time.Millisecond
+	defer func() { standbyRetryMin, standbyRetryMax, standbyAttemptTimeout = oldMin, oldMax, oldTimeout }()
+	dsn := pgtest.URL(t)
+	writer, err := OpenPostgresWriter(t.Context(), dsn, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := parsed.Host
+	if parsed.Port() == "" {
+		target = net.JoinHostPort(parsed.Hostname(), "5432")
+	}
+	proxy := startPGProxy(t, target)
+	parsed.Host = proxy.ln.Addr().String()
+	var mu sync.Mutex
+	var retries []error
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ctx = WithStandbyObserver(ctx, nil, func(err error) { mu.Lock(); retries = append(retries, err); mu.Unlock() })
+	var waits atomic.Int64
+	type result struct {
+		s   *Postgres
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		s, err := OpenPostgresStandby(ctx, parsed.String(), true, func() { waits.Add(1) }, nil)
+		done <- result{s, err}
+	}()
+	waitFor(t, "standby waiting", func() bool { return waits.Load() > 0 })
+	before, connections := waits.Load(), proxy.accepted.Load()
+	proxy.blackhole()
+	lost := time.Now()
+	waitFor(t, "standby retry", func() bool { mu.Lock(); defer mu.Unlock(); return len(retries) > 0 })
+	if elapsed := time.Since(lost); elapsed > 10*standbyAttemptTimeout {
+		t.Fatalf("standby noticed the stalled connection after %s, want about %s", elapsed, standbyAttemptTimeout)
+	}
+	mu.Lock()
+	if !errors.Is(retries[0], context.DeadlineExceeded) {
+		t.Errorf("first retry error %v, want a deadline", retries[0])
+	}
+	mu.Unlock()
+	// It reconnected through the proxy, so the writer's release still lets it take over.
+	waitFor(t, "standby reconnect", func() bool { return proxy.accepted.Load() > connections && waits.Load() > before })
+	if err := writer.Release(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("standby after reconnect: %v", r.err)
+		}
+		r.s.Close()
+	case <-time.After(15 * time.Second):
+		t.Fatal("standby did not take over after reconnecting")
+	}
+}
+
+func TestAdvertiseURLGlobal(t *testing.T) {
+	for _, raw := range []string{"http://8.8.8.8:7340", "http://[2001:db8::1]:7340", "http://[2a01:4f8::1]:7340"} {
+		if ValidateAdvertiseURL(raw) == nil {
+			t.Errorf("%q accepted by default", raw)
+		}
+		if err := ValidateAdvertiseURLGlobal(raw); err != nil {
+			t.Errorf("%q rejected when global addresses are allowed: %v", raw, err)
+		}
+		name := advertisedName(raw, "")
+		if advertisedURL(name) != "" || advertisedURLFor(name, true) != raw {
+			t.Errorf("%q read back wrongly from %q", raw, name)
+		}
+	}
+	for _, raw := range []string{"http://169.254.169.254:80", "http://[fe80::1]:7340", "http://0.0.0.0:7340", "http://224.0.0.1:7340", "http://attacker.example:80"} {
+		if ValidateAdvertiseURLGlobal(raw) == nil {
+			t.Errorf("%q accepted when global addresses are allowed", raw)
+		}
+	}
+	s, err := newPostgres("postgres://u@127.0.0.1:1/db", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.advertiseFrom(WithAdvertiseURL(t.Context(), "http://[2001:db8::1]:7340")); err == nil {
+		t.Error("writer advertised a global address by default")
+	}
+	if err := s.advertiseFrom(WithGlobalAdvertise(WithAdvertiseURL(t.Context(), "http://[2001:db8::1]:7340"))); err != nil {
+		t.Errorf("writer refused a global address it was allowed: %v", err)
 	}
 }

@@ -511,6 +511,56 @@ envFromSecrets: [example-secrets]
 		}
 		chartOmits(t, chartConfig(t, mustRender(t, "-f", postgres, "--set", "standby.enabled=true,standby.replicas=2")["ConfigMap"]), "trusted_proxies")
 	})
+	t.Run("standby spreads replicas across nodes", func(t *testing.T) {
+		spread := func(t *testing.T, args ...string) string {
+			t.Helper()
+			var deployment struct {
+				Spec struct {
+					Template struct {
+						Spec struct {
+							TopologySpreadConstraints []map[string]any `yaml:"topologySpreadConstraints"`
+						}
+					}
+				}
+			}
+			if err := yaml.Unmarshal([]byte(mustRender(t, args...)["Deployment"]), &deployment); err != nil {
+				t.Fatal(err)
+			}
+			constraints := deployment.Spec.Template.Spec.TopologySpreadConstraints
+			if len(constraints) == 0 {
+				return ""
+			}
+			out, err := yaml.Marshal(constraints)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(out)
+		}
+		standby := []string{"-f", postgres, "--set", "standby.enabled=true,standby.replicas=2"}
+		got := spread(t, standby...)
+		chartContains(t, got, "topologyKey: kubernetes.io/hostname", "whenUnsatisfiable: ScheduleAnyway", "maxSkew: 1", "app.kubernetes.io/name: metronome", "app.kubernetes.io/instance: test")
+		if got := spread(t, "-f", postgres, "--set", "standby.enabled=true"); got != "" {
+			t.Fatalf("a single replica must not render a spread:\n%s", got)
+		}
+		if got := spread(t, "-f", postgres); got != "" {
+			t.Fatalf("standby off must not render a spread:\n%s", got)
+		}
+		custom := chartValues(t, "topologySpreadConstraints:\n  - {maxSkew: 2, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: DoNotSchedule, labelSelector: {matchLabels: {app: x}}}\n")
+		override := spread(t, append(slices.Clone(standby), "-f", custom)...)
+		chartContains(t, override, "topology.kubernetes.io/zone", "DoNotSchedule")
+		chartOmits(t, override, "kubernetes.io/hostname")
+		if got := spread(t, append(slices.Clone(standby), "--set", "topologySpreadConstraints=null")...); got == "" {
+			t.Fatal("null must keep the default spread")
+		}
+		if got := spread(t, append(slices.Clone(standby), "-f", chartValues(t, "topologySpreadConstraints: []\n"))...); got != "" {
+			t.Fatalf("an empty list must disable the spread:\n%s", got)
+		}
+	})
+	t.Run("standby advertises global pod IPs only when allowed", func(t *testing.T) {
+		pair := []string{"-f", postgres, "--set", "standby.enabled=true,standby.replicas=2"}
+		chartOmits(t, mustRender(t, pair...)["Deployment"], "--advertise-allow-global")
+		chartContains(t, mustRender(t, append(slices.Clone(pair), "--set", "standby.advertiseAllowGlobal=true")...)["Deployment"], "--advertise-allow-global")
+	})
 	t.Run("standby hold", func(t *testing.T) {
 		for _, value := range []string{"25", "0", "true", "null", `""`, `"25"`, `"bogus"`, `"1d"`, `"-25s"`, `"25s garbage"`, `"1e2s"`, `"999999999999999999999h"`, `"9223372036854775808ns"`, `"9223372036854775807ns1ns"`, `"0s"`, `".999999999s"`} {
 			t.Run("invalid/"+value, func(t *testing.T) {

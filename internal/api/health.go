@@ -154,6 +154,12 @@ func (s *Service) SetStatus(status string) {
 	}
 }
 
+func (s *Service) becameWriter() bool {
+	s.admission.Lock()
+	defer s.admission.Unlock()
+	return s.state == "ready"
+}
+
 func (s *Service) WaitHandlers() { s.inflight.Wait() }
 
 func (s *Service) Bootstrap(eng *flow.Engine, store Pinger) {

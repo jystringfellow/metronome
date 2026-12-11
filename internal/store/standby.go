@@ -29,6 +29,12 @@ var (
 	// database before it fails, so a supervisor can restart or replace it
 	// instead of it reporting ready while it cannot take over.
 	standbyGiveUpAfter = 2 * time.Minute
+	// standbyAttemptTimeout bounds each connect and each poll attempt. A
+	// connection that a network fault silently black-holes never errors on its
+	// own, so without it the standby would keep reporting ready for as long as
+	// the kernel retransmits, up to about 15 minutes. An attempt that exceeds it
+	// is treated as a lost connection and reconnected after the retry backoff.
+	standbyAttemptTimeout = 30 * time.Second
 )
 
 // fatalStandbyError marks a standby failure that waiting cannot clear, such as
@@ -392,7 +398,8 @@ func sleepStandby(ctx context.Context, d time.Duration) error {
 // lock table and the recorded schema version, so a standby that waits for
 // hours never scans events or takes the gate that appends need exclusively; a
 // version change (a newer writer migrated) reruns the full check. A lost
-// connection is retried with backoff for up to standbyGiveUpAfter, and the last
+// connection is retried with backoff for up to standbyGiveUpAfter, and so is a
+// connect or poll attempt that outlasts standbyAttemptTimeout. The last
 // advertised writer stays reported meanwhile, since losing this standby's own
 // connection says nothing about the writer; errors that
 // cannot clear (an incompatible schema, a writer that does not support
@@ -444,7 +451,9 @@ func (s *Postgres) standbyWait(ctx context.Context, advertise bool, waiting, acq
 	}
 	for {
 		if conn == nil {
-			c, sc, dialed, err := standbyConnect(ctx, s, advertise)
+			attempt, cancelAttempt := context.WithTimeout(ctx, standbyAttemptTimeout)
+			c, sc, dialed, err := standbyConnect(attempt, s, advertise)
+			cancelAttempt()
 			if err != nil {
 				connected = connected || dialed
 				if err = transient(err); err != nil {
@@ -455,7 +464,9 @@ func (s *Postgres) standbyWait(ctx context.Context, advertise bool, waiting, acq
 			conn, schema, progress, connected = c, sc, standbyProgress{}, true
 			main, marker, gate = postgresLockKey("metronome:", schema), postgresLockKey("metronome-handoff-v1:", schema), postgresLockKey("metronome-gate-v1:", schema)
 		}
-		locked, url, err := s.standbyStep(ctx, conn, schema, main, marker, gate, migrations, &progress)
+		attempt, cancelAttempt := context.WithTimeout(ctx, standbyAttemptTimeout)
+		locked, url, err := s.standbyStep(attempt, conn, schema, main, marker, gate, migrations, &progress)
+		cancelAttempt()
 		if err != nil {
 			if err = transient(err); err != nil {
 				return nil, "", err
@@ -529,7 +540,7 @@ func (s *Postgres) standbyStep(ctx context.Context, conn *pgx.Conn, schema strin
 						return false, "", err
 					}
 				}
-				return false, advertisedURL(name), nil
+				return false, advertisedURLFor(name, optionsFrom(ctx).global), nil
 			}
 		}
 	}
@@ -544,7 +555,7 @@ func (s *Postgres) standbyStep(ctx context.Context, conn *pgx.Conn, schema strin
 		return false, "", postgresError("release standby gate", err)
 	}
 	*progress = standbyProgress{checked: true, version: found.version, seq: found.seq}
-	return locked, advertisedURL(name), nil
+	return locked, advertisedURLFor(name, optionsFrom(ctx).global), nil
 }
 
 func standbyAttempt(ctx context.Context, conn *pgx.Conn, schema string, main, marker int64, migrations []postgresMigration) (bool, string, standbySchema, error) {

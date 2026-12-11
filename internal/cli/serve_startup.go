@@ -59,6 +59,7 @@ type serveStartup struct {
 	standby                            *bool
 	standbyHold, drainDelay            *time.Duration
 	advertiseURL                       *string
+	advertiseGlobal                    *bool
 	fs                                 *flag.FlagSet
 	addr, dbPath, dbEnv, configPath    *string
 	tick                               *time.Duration
@@ -80,6 +81,7 @@ func parseServeFlags(args []string) *serveStartup {
 	startup.configPath = fs.String("config", "", "")
 	startup.standby = fs.Bool("standby", false, "wait for the PostgreSQL writer lock")
 	startup.standbyHold = fs.Duration("standby-hold", 25*time.Second, "maximum standby request hold")
+	startup.advertiseGlobal = fs.Bool("advertise-allow-global", false, "accept a global-unicast IP in --advertise-url and in the writer address a standby reads, for clusters whose pod IPs are not private")
 	startup.advertiseURL = fs.String("advertise-url", "", "address where this process serves HTTP, published for standbys to forward to")
 	startup.drainDelay = fs.Duration("drain-delay", 3*time.Second, "PostgreSQL signal drain delay")
 	startup.flagErr = parse(fs, args, 0)
