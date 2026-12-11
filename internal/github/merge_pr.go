@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
@@ -38,6 +39,7 @@ type MergeTarget struct {
 	Approvers         []string
 	RequiredAI        []string
 	RequiredAIAliases map[string][]string
+	ClassicProtection string
 }
 
 type MergePreview struct {
@@ -293,7 +295,12 @@ func (g GH) readMergePolicy(ctx context.Context, target MergeTarget, base string
 		return mergePolicy{}, mergePolicyReadFailure("unknown merge queue status: cannot read classic branch protection; use GitHub", err)
 	}
 	if *branchInfo.Protection.Enabled {
-		return mergePolicy{}, mergeRefusal("classic branch protection is enabled; use GitHub")
+		if !(flow.MergeSettings{ClassicProtection: target.ClassicProtection}).EvaluatesClassicProtection() {
+			return mergePolicy{}, mergeRefusal(classicProtectionRefusal)
+		}
+		if err := g.applyClassicProtection(ctx, target, branch, &policy, &methods); err != nil {
+			return mergePolicy{}, err
+		}
 	}
 	owner, name, _ := strings.Cut(target.Repo, "/")
 	data, err = g.call(ctx, target.Repo, "api", "graphql", "--hostname", target.Host,
@@ -326,6 +333,149 @@ func (g GH) readMergePolicy(ctx context.Context, target MergeTarget, base string
 		}
 	}
 	return mergePolicy{}, mergeRefusal("no merge method is allowed by both the branch rules and repository settings")
+}
+
+const classicProtectionRefusal = "classic branch protection is enabled; use GitHub"
+
+var protectionGone = regexp.MustCompile(`(?m)\(HTTP (403|404)\)[ \t]*$`)
+
+type classicEnabled struct {
+	Enabled *bool `json:"enabled"`
+}
+
+type classicProtection struct {
+	StatusChecks *struct {
+		Strict   bool      `json:"strict"`
+		Contexts *[]string `json:"contexts"`
+		Checks   *[]struct {
+			Context string `json:"context"`
+			AppID   *int64 `json:"app_id"`
+		} `json:"checks"`
+	} `json:"required_status_checks"`
+	Reviews *struct {
+		DismissStale     bool `json:"dismiss_stale_reviews"`
+		CodeOwners       bool `json:"require_code_owner_reviews"`
+		LastPushApproval bool `json:"require_last_push_approval"`
+		Approvals        *int `json:"required_approving_review_count"`
+	} `json:"required_pull_request_reviews"`
+	LinearHistory          *classicEnabled `json:"required_linear_history"`
+	ConversationResolution *classicEnabled `json:"required_conversation_resolution"`
+	Signatures             *classicEnabled `json:"required_signatures"`
+	LockBranch             *classicEnabled `json:"lock_branch"`
+	Restrictions           json.RawMessage `json:"restrictions"`
+}
+
+var classicProtectionFields = map[string][]string{
+	"": {"url", "enforce_admins", "allow_force_pushes", "allow_deletions", "block_creations", "allow_fork_syncing",
+		"required_status_checks", "required_pull_request_reviews", "required_linear_history", "required_conversation_resolution",
+		"required_signatures", "lock_branch", "restrictions"},
+	"required_status_checks":           {"url", "contexts_url", "enforcement_level", "strict", "contexts", "checks"},
+	"required_status_checks.checks":    {"context", "app_id"},
+	"required_pull_request_reviews":    {"url", "dismissal_restrictions", "bypass_pull_request_allowances", "dismiss_stale_reviews", "require_code_owner_reviews", "required_approving_review_count", "require_last_push_approval"},
+	"required_linear_history":          {"enabled"},
+	"required_conversation_resolution": {"enabled"},
+	"required_signatures":              {"url", "enabled"},
+	"lock_branch":                      {"enabled"},
+}
+
+func unknownClassicField(data json.RawMessage, path string) string {
+	var object map[string]json.RawMessage
+	if json.Unmarshal(data, &object) != nil {
+		if path == "required_status_checks.checks" {
+			var list []json.RawMessage
+			_ = json.Unmarshal(data, &list)
+			for _, entry := range list {
+				if name := unknownClassicField(entry, path); name != "" {
+					return name
+				}
+			}
+		}
+		return ""
+	}
+	keys := slices.Sorted(maps.Keys(object))
+	for _, key := range keys {
+		if !slices.Contains(classicProtectionFields[path], key) {
+			return strings.TrimPrefix(path+"."+key, ".")
+		}
+	}
+	for _, key := range keys {
+		child := strings.TrimPrefix(path+"."+key, ".")
+		if _, nested := classicProtectionFields[child]; nested {
+			if name := unknownClassicField(object[key], child); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+func (g GH) applyClassicProtection(ctx context.Context, target MergeTarget, branch string, policy *mergePolicy, methods *[]string) error {
+	data, err := g.call(ctx, target.Repo, "api", "--hostname", target.Host, "repos/"+target.Repo+"/branches/"+branch+"/protection")
+	if err != nil {
+		if protectionGone.MatchString(err.Error()) && !updateRateLimit.MatchString(err.Error()) {
+			return fmt.Errorf("%w: %s: %w", ErrMergeRefused, classicProtectionRefusal, err)
+		}
+		return fmt.Errorf("cannot read classic branch protection: %w", err)
+	}
+	var protection classicProtection
+	if json.Unmarshal(data, &protection) != nil {
+		return mergeRefusal(classicProtectionRefusal)
+	}
+	var checks []mergeRequiredCheck
+	if rule := protection.StatusChecks; rule != nil {
+		if rule.Contexts == nil && rule.Checks == nil {
+			return mergeRefusal(classicProtectionRefusal)
+		}
+		if rule.Contexts != nil {
+			for _, name := range *rule.Contexts {
+				checks = append(checks, mergeRequiredCheck{Context: name})
+			}
+		}
+		if rule.Checks != nil {
+			for _, check := range *rule.Checks {
+				required := mergeRequiredCheck{Context: check.Context}
+				if check.AppID != nil {
+					if *check.AppID < -1 {
+						return mergeRefusal(classicProtectionRefusal)
+					}
+					required.IntegrationID = max(*check.AppID, 0)
+				}
+				checks = append(checks, required)
+			}
+		}
+		if slices.ContainsFunc(checks, func(check mergeRequiredCheck) bool { return strings.TrimSpace(check.Context) == "" }) {
+			return mergeRefusal(classicProtectionRefusal)
+		}
+	}
+	if protection.Reviews != nil && (protection.Reviews.Approvals == nil || *protection.Reviews.Approvals < 0) {
+		return mergeRefusal(classicProtectionRefusal)
+	}
+	if name := unknownClassicField(data, ""); name != "" {
+		return mergeRefusal("classic branch protection has unrecognised field " + name + "; use GitHub")
+	}
+	enabled := func(rule *classicEnabled) bool { return rule != nil && rule.Enabled != nil && *rule.Enabled }
+	for _, unsupported := range []struct {
+		on   bool
+		rule string
+	}{
+		{protection.Reviews != nil && protection.Reviews.CodeOwners, "code owner review"},
+		{protection.Reviews != nil && protection.Reviews.LastPushApproval, "last push approval"},
+		{enabled(protection.Signatures), "signed commits"},
+		{enabled(protection.LockBranch), "a locked branch"},
+		{len(protection.Restrictions) != 0 && string(protection.Restrictions) != "null", "push restrictions"},
+	} {
+		if unsupported.on {
+			return mergeRefusal("classic branch protection requires " + unsupported.rule + "; use GitHub")
+		}
+	}
+	if protection.Reviews != nil {
+		policy.Approvals = max(policy.Approvals, *protection.Reviews.Approvals)
+	}
+	policy.Checks = append(policy.Checks, checks...)
+	if enabled(protection.LinearHistory) {
+		*methods = slices.DeleteFunc(*methods, func(method string) bool { return method == "merge" })
+	}
+	return nil
 }
 
 func (g GH) MergePR(ctx context.Context, target MergeTarget, expected MergePreview) (MergeOutcome, error) {

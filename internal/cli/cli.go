@@ -45,7 +45,7 @@ Service:
   serve [--addr 127.0.0.1:7340] [--db metronome.db | --db-env NAME] [--tick 30s] [--config FILE]  board at /, probes at /healthz and /readyz
                          a postgres:// URL selects PostgreSQL
         [--standby] [--standby-hold 25s] [--drain-delay 3s]
-        [--advertise-url http://HOST:PORT]
+        [--advertise-url http://HOST:PORT] [--advertise-allow-global [--advertise-allow-global-cidr CIDR,...]]
         [--secret-file NAME ...] [--secret-files-only]
         Read declared NAME values once at startup from paths in NAME_FILE (1 byte to 1 MiB); restart to rotate.
         --secret-files-only refuses nonempty direct env values by known or configured credential name or
@@ -121,6 +121,7 @@ Workstreams:
   workstream set NAME --auto-tiers 0,1 --merge-approvers LOGIN,... --auto-merge-delay DURATION
   workstream set NAME --land-older-first on|off --hold-timeout DURATION
   workstream set NAME --land-before-dependents on|off  raise a slice's merge ask before siblings that wait on it
+  workstream set NAME --classic-protection refuse|evaluate  evaluate classic branch protection before merging
   merge-hold release SLICE_ID  release the merge hold for the current PR head
   workstream archive|unarchive NAME [--json]  operator-only; archive drops Ready/shelved items and releases refs
         Idle keeps the queue. Archive retires it; --archived includes active and archived streams.
@@ -691,12 +692,27 @@ func (a *app) serve(parent context.Context) (result error) {
 	if *startup.standbyHold < 0 || *startup.drainDelay < 0 {
 		return usagef("standby hold and drain delay must be nonnegative")
 	}
+	var globalCIDRs []netip.Prefix
+	for _, raw := range startup.advertiseGlobalCIDRs {
+		prefix, err := store.ParseAdvertiseCIDR(raw)
+		if err != nil {
+			return usagef("--advertise-allow-global-cidr: %v", err)
+		}
+		globalCIDRs = append(globalCIDRs, prefix)
+	}
+	if len(startup.advertiseGlobalCIDRs) != 0 && !*startup.advertiseGlobal {
+		return usagef("--advertise-allow-global-cidr requires --advertise-allow-global")
+	}
 	advertise := bracketAdvertiseHost(*startup.advertiseURL)
 	if advertise != "" {
 		if !postgres {
 			return usagef("--advertise-url requires PostgreSQL")
 		}
-		if err := store.ValidateAdvertiseURL(advertise); err != nil {
+		validate := store.ValidateAdvertiseURL
+		if *startup.advertiseGlobal {
+			validate = func(raw string) error { return store.ValidateAdvertiseURLGlobalCIDRs(raw, globalCIDRs) }
+		}
+		if err := validate(advertise); err != nil {
 			return usagef("--advertise-url: %v", err)
 		}
 	}
@@ -718,6 +734,9 @@ func (a *app) serve(parent context.Context) (result error) {
 	dbCtx := sigCtx
 	if advertise != "" {
 		dbCtx = store.WithAdvertiseURL(dbCtx, advertise)
+	}
+	if *startup.advertiseGlobal {
+		dbCtx = store.WithGlobalAdvertiseCIDRs(dbCtx, globalCIDRs)
 	}
 	var st eventStore
 	var description string
@@ -2249,7 +2268,7 @@ func (a *app) reviewPoller(repos []string, budget int, skipped *github.SkippedCo
 		}
 	}
 	return github.Poller{Merger: merger, MergeHost: host, DroppedPRClosedWindow: closedWindow, DroppedPRs: droppedPRs, Drafts: drafts, DraftPromotions: draftPromotions, BodyEditor: criteriaBodyEditor(source), Client: a.client, Source: source, Adopt: withReviewBudget(a.pullRequests, budget), AdoptRepos: repos,
-		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped, ReviewCache: cache}
+		Reviews: withReviewBudget(a.reviews, budget), Now: a.now, Merges: mergeSource(source), MergeFiles: mergeFilesSource(source, a.pullRequests), Skipped: skipped, ReviewCache: cache, ReviewStatus: true}
 }
 
 func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
@@ -2259,10 +2278,7 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 	}
 	err = a.printPoll(res)
 	if reporter := supervise.ReporterFrom(ctx); reporter != nil {
-		var notice string
-		if len(res.RequiredChecksUnavailable) > 0 {
-			notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
-		}
+		notice := pollNotice(res)
 		held := heldReviewSummary(res.Held)
 		hadHolds := reporter.MergeHoldCount(res.MergeHolds)
 		var mergeHolds string
@@ -2279,12 +2295,23 @@ func (a *app) pollOnce(ctx context.Context, p github.Poller) error {
 			return fmt.Errorf("%w%s%s%s; first: %s", err, mergeHolds, held, notice, res.Errors[0])
 		}
 		summary := "nothing new"
-		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable) > 0 {
+		if len(res.Recorded)+len(res.Notes)-len(res.RequiredChecksUnavailable)-len(res.ReviewStatusFailures) > 0 {
 			summary = fmt.Sprintf("recorded %d, %d notes", len(res.Recorded), len(res.Notes))
 		}
 		reporter.Summarize(summary + mergeHolds + held + notice)
 	}
 	return err
+}
+
+func pollNotice(res github.PollResult) string {
+	var notice string
+	if len(res.RequiredChecksUnavailable) > 0 {
+		notice = "; required-check data unavailable for " + strings.Join(res.RequiredChecksUnavailable, ", ")
+	}
+	if len(res.ReviewStatusFailures) > 0 {
+		notice += "; review status comment not written on " + strings.Join(res.ReviewStatusFailures, ", ")
+	}
+	return notice
 }
 
 func heldReviewSummary(held map[string]github.HeldReview) string {
@@ -2494,7 +2521,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	var merge flow.PartialMergeSettings
 	var autoTiers, mergeApprovers, aiReviewerAliases *string
 	mergeFlags := map[string]*string{}
-	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay}
+	mergeValues := map[string]**string{"on-conflict": &merge.OnConflict, "on-behind": &merge.OnBehind, "on-red-after-approval": &merge.OnRedAfterApproval, "update-behind": &merge.UpdateBehind, "hold-timeout": &merge.HoldTimeout, "auto-merge-delay": &merge.AutoMergeDelay, "classic-protection": &merge.ClassicProtection}
 	var landOlderFirst, landBeforeDependents *string
 	var changes, coverSummaries, command, quiet, holdAskAfter, trust, footer, prFooter, releaseTiers, releaseSliceGate, planApproval, inherit, readyRequires, promoteDrafts *string
 	reviewLists := map[string]**[]string{
@@ -2625,6 +2652,9 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 	fs.Visit(func(f *flag.Flag) {
 		if dest, ok := mergeValues[f.Name]; ok {
 			*dest = mergeFlags[f.Name]
+			if value := *mergeFlags[f.Name]; f.Name == "classic-protection" && value != "refuse" && value != "evaluate" {
+				settingErr = usagef("classic-protection must be refuse or evaluate")
+			}
 		} else if f.Name == "auto-tiers" {
 			tiers := []int{}
 			if *autoTiers != "" {

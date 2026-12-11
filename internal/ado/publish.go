@@ -394,12 +394,24 @@ type patchOp struct {
 	Value any    `json:"value"`
 }
 
+// preRequestKind reports az failures that provably happen before any request is sent.
+func preRequestKind(kind string) bool { return kind == azLoginRequired || kind == azUnavailable }
+
 func (az AZ) patch(ctx context.Context, options PublishOptions, item WorkItem, ops []patchOp, addedLink string) (WorkItem, error) {
 	if item.Rev <= 0 {
 		return item, fmt.Errorf("%s: missing work item revision", ref(item.ID))
 	}
 	ops = append([]patchOp{{"test", "/rev", item.Rev}}, ops...)
-	data, err := az.invoke(ctx, options.Org, options.Project, "workitems", []string{"id=" + strconv.Itoa(item.ID)}, nil, "PATCH", "application/json-patch+json", ops)
+	data, err := az.invoke(ctx, options.Org, options.Project, "workitems", workItemRoute(item.ID), nil, "PATCH", "application/json-patch+json", ops)
+	var failed *azExitError
+	if errors.As(err, &failed) && failed.StatusCode == 0 && preRequestKind(failed.Kind) {
+		return item, fmt.Errorf("%s: az failed before sending the update to Azure DevOps: %w", ref(item.ID), err)
+	}
+	// Without an HTTP status az may have failed before or after sending (a reset connection can follow an
+	// applied PATCH), so only its own error is reported.
+	if errors.As(err, &failed) && failed.StatusCode == 0 {
+		return item, fmt.Errorf("%s: az failed without reporting an HTTP status: %w", ref(item.ID), err)
+	}
 	if err != nil {
 		return item, fmt.Errorf("%s: az could not update the work item (it may have changed since it was read, or the state may not be valid for its type): %w", ref(item.ID), err)
 	}

@@ -70,6 +70,13 @@ spec:
             {{- if gt (int .Values.standby.replicas) 1 }}
             - --advertise-url
             - http://$(POD_IP):7340
+            {{- if .Values.standby.advertiseAllowGlobal }}
+            - --advertise-allow-global
+            {{- with .Values.standby.advertiseAllowGlobalCIDRs }}
+            - --advertise-allow-global-cidr
+            - {{ join "," . | quote }}
+            {{- end }}
+            {{- end }}
             {{- end }}
             {{- end }}
           ports:
@@ -211,4 +218,18 @@ spec:
       {{- with .Values.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if kindIs "invalid" .Values.topologySpreadConstraints }}
+      {{- if gt (int .Values.standby.replicas) 1 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "metronome.selectorLabels" . | nindent 14 }}
+      {{- end }}
+      {{- else if .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml .Values.topologySpreadConstraints | nindent 8 }}
       {{- end }}

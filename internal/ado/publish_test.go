@@ -83,11 +83,11 @@ func fakePublishAZ(t *testing.T, exchanges ...azExchange) AZ {
 		}
 		want := []string{"devops", "invoke", "--org", "https://dev.azure.com/example", "--area", "wit", "--resource"}
 		if strings.HasPrefix(exchange.body, "[") {
-			want = append(want, "workitems", "--route-parameters", "project=acme", "id=12", "--http-method", "PATCH", "--in-file", file, "--media-type", "application/json-patch+json")
+			want = append(want, "workitems", "--route-parameters", "project=acme", "id=12", "type=/../12", "--http-method", "PATCH", "--in-file", file, "--media-type", "application/json-patch+json")
 		} else {
 			want = append(want, "workitemsbatch", "--route-parameters", "project=acme", "--http-method", "POST", "--in-file", file)
 		}
-		want = append(want, "--api-version", "7.1", "--detect", "false", "--output", "json")
+		want = append(want, "--api-version", "7.1", "--detect", "false", "--output", "json", "--debug")
 		if !slices.Equal(args, want) {
 			t.Fatal(args, want)
 		}

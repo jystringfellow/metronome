@@ -90,3 +90,38 @@ func TestPairedPublisherDiscoveryOwner(t *testing.T) {
 		})
 	}
 }
+
+func TestPairedPublisherInferredOwnerNamedRepoIsLiteral(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/orgs/repo/installation":
+			fmt.Fprint(w, `{"id":44}`)
+		case "/app/installations/44":
+			fmt.Fprint(w, `{"target_type":"Organization","permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read"}}`)
+		case "/app/installations/44/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]any{"token": "fixture-repo-owner", "expires_at": time.Now().Add(time.Hour)})
+		default:
+			t.Error("unexpected App request", r.URL.Path)
+			w.WriteHeader(400)
+		}
+	}))
+	defer server.Close()
+	settings := map[string]string{"METRONOME_GITHUB_APP_ID": "1", "METRONOME_GITHUB_APP_PRIVATE_KEY": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), "METRONOME_GITHUB_API_URL": server.URL}
+	var advances int
+	transport := publishHealthTransport(func(req *http.Request) (*http.Response, error) {
+		advances++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+	a := app{client: &api.Client{BaseURL: "http://example.com", HTTP: &http.Client{Transport: transport}}, out: io.Discard, errOut: io.Discard, auth: &appAuth{getenv: func(name string) string { return settings[name] }}}
+	// Per-repository mode would leave GH_TOKEN unset and set METRONOME_GITHUB_OWNERS.
+	args := []string{"sh", "-ec", `test "$GH_TOKEN" = fixture-repo-owner; test "${METRONOME_GITHUB_OWNERS-unset}" = unset; cat >/dev/null`}
+	_, committed, err := a.publishBatch(t.Context(), "/publisher", api.PublishBatch{Transitions: []flow.Transition{{Seq: 1}}}, "", "", args, publishOptions{provider: "github", repo: "repo/app"})
+	if err != nil || !committed || advances != 1 {
+		t.Fatal(committed, advances, err)
+	}
+}

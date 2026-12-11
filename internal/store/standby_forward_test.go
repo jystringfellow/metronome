@@ -2,9 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -388,9 +389,31 @@ func TestPostgresAdvertisedNamePreservedOnServer(t *testing.T) {
 
 // pgProxy forwards TCP to PostgreSQL until stop, after which connections are refused.
 type pgProxy struct {
-	ln    net.Listener
-	mu    sync.Mutex
-	conns []net.Conn
+	ln       net.Listener
+	mu       sync.Mutex
+	conns    []net.Conn
+	accepted atomic.Int64
+	holed    atomic.Int64
+}
+
+// blackhole silently drops all traffic on the connections accepted so far,
+// leaving them open, as a network fault that loses packets without a reset does.
+func (p *pgProxy) blackhole() { p.holed.Store(p.accepted.Load()) }
+
+func (p *pgProxy) copy(dst, src net.Conn, id int64) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 && p.holed.Load() < id {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				break
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	dst.Close()
 }
 
 func startPGProxy(t *testing.T, target string) *pgProxy {
@@ -411,11 +434,12 @@ func startPGProxy(t *testing.T, target string) *pgProxy {
 				client.Close()
 				continue
 			}
+			id := p.accepted.Add(1)
 			p.mu.Lock()
 			p.conns = append(p.conns, client, server)
 			p.mu.Unlock()
-			go func() { _, _ = io.Copy(server, client); server.Close() }()
-			go func() { _, _ = io.Copy(client, server); client.Close() }()
+			go p.copy(server, client, id)
+			go p.copy(client, server, id)
 		}
 	}()
 	t.Cleanup(p.stop)
@@ -488,5 +512,241 @@ func TestPostgresStandbyGivesUpOnLostDatabase(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Fatal("standby ended by context, not by the bound")
+	}
+}
+
+func TestPostgresStandbyReconnectsFromBlackholedConnection(t *testing.T) {
+	requirePostgres(t)
+	oldMin, oldMax, oldTimeout := standbyRetryMin, standbyRetryMax, standbyAttemptTimeout
+	standbyRetryMin, standbyRetryMax, standbyAttemptTimeout = 20*time.Millisecond, 50*time.Millisecond, 500*time.Millisecond
+	defer func() { standbyRetryMin, standbyRetryMax, standbyAttemptTimeout = oldMin, oldMax, oldTimeout }()
+	dsn := pgtest.URL(t)
+	writer, err := OpenPostgresWriter(t.Context(), dsn, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := parsed.Host
+	if parsed.Port() == "" {
+		target = net.JoinHostPort(parsed.Hostname(), "5432")
+	}
+	proxy := startPGProxy(t, target)
+	parsed.Host = proxy.ln.Addr().String()
+	var mu sync.Mutex
+	var retries []error
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ctx = WithStandbyObserver(ctx, nil, func(err error) { mu.Lock(); retries = append(retries, err); mu.Unlock() })
+	var waits atomic.Int64
+	type result struct {
+		s   *Postgres
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		s, err := OpenPostgresStandby(ctx, parsed.String(), true, func() { waits.Add(1) }, nil)
+		done <- result{s, err}
+	}()
+	waitFor(t, "standby waiting", func() bool { return waits.Load() > 0 })
+	before, connections := waits.Load(), proxy.accepted.Load()
+	proxy.blackhole()
+	lost := time.Now()
+	waitFor(t, "standby retry", func() bool { mu.Lock(); defer mu.Unlock(); return len(retries) > 0 })
+	if elapsed := time.Since(lost); elapsed > 10*standbyAttemptTimeout {
+		t.Fatalf("standby noticed the stalled connection after %s, want about %s", elapsed, standbyAttemptTimeout)
+	}
+	mu.Lock()
+	if !errors.Is(retries[0], context.DeadlineExceeded) {
+		t.Errorf("first retry error %v, want a deadline", retries[0])
+	}
+	mu.Unlock()
+	// It reconnected through the proxy, so the writer's release still lets it take over.
+	waitFor(t, "standby reconnect", func() bool { return proxy.accepted.Load() > connections && waits.Load() > before })
+	if err := writer.Release(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("standby after reconnect: %v", r.err)
+		}
+		r.s.Close()
+	case <-time.After(15 * time.Second):
+		t.Fatal("standby did not take over after reconnecting")
+	}
+}
+
+func TestPostgresStandbyWaitsOutHeldGate(t *testing.T) {
+	requirePostgres(t)
+	oldMin, oldMax, oldGiveUp, oldTimeout := standbyRetryMin, standbyRetryMax, standbyGiveUpAfter, standbyAttemptTimeout
+	// Loose enough that a slow connect on a loaded machine stays within the
+	// attempt deadline; the gate is then held well past attempt + give-up.
+	standbyRetryMin, standbyRetryMax, standbyGiveUpAfter, standbyAttemptTimeout = 20*time.Millisecond, 50*time.Millisecond, 2*time.Second, time.Second
+	defer func() {
+		standbyRetryMin, standbyRetryMax, standbyGiveUpAfter, standbyAttemptTimeout = oldMin, oldMax, oldGiveUp, oldTimeout
+	}()
+	dsn := pgtest.URL(t)
+	writer, err := OpenPostgresWriter(t.Context(), dsn, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	admin := adminConnection(t, dsn)
+	tx, err := admin.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackPostgres(tx)
+	gate := postgresLockKey("metronome-gate-v1:", writer.schema)
+	if _, err := tx.Exec(t.Context(), `SELECT pg_advisory_xact_lock($1)`, gate); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var retries []error
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ctx = WithStandbyObserver(ctx, nil, func(err error) { mu.Lock(); retries = append(retries, err); mu.Unlock() })
+	var waits atomic.Int64
+	type result struct {
+		s   *Postgres
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		s, err := OpenPostgresStandby(ctx, dsn, true, func() { waits.Add(1) }, nil)
+		done <- result{s, err}
+	}()
+	ended := func(r result) {
+		t.Helper()
+		if r.s != nil {
+			r.s.Close()
+		}
+		t.Fatalf("standby ended while a writer held the gate: %v", r.err)
+	}
+	atGate := time.Now().Add(20 * time.Second)
+	for {
+		var waiting bool
+		err := admin.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND mode='ShareLock' AND NOT granted AND classid::bigint=$1 AND objid::bigint=$2 AND objsubid=1)`, int64(uint32(uint64(gate)>>32)), int64(uint32(uint64(gate)))).Scan(&waiting)
+		if err == nil && waiting {
+			break
+		}
+		select {
+		case r := <-done:
+			ended(r)
+		case <-time.After(10 * time.Millisecond):
+		}
+		if time.Now().After(atGate) {
+			t.Fatal("timed out waiting for standby at the gate")
+		}
+	}
+	select {
+	case r := <-done:
+		ended(r)
+	case <-time.After(2 * (standbyAttemptTimeout + standbyGiveUpAfter)):
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "standby waiting", func() bool { return waits.Load() > 0 })
+	if err := writer.Release(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("standby after the gate was released: %v", r.err)
+		}
+		r.s.Close()
+	case <-time.After(15 * time.Second):
+		t.Fatal("standby did not take over after the gate was released")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(retries) != 0 {
+		t.Fatalf("standby treated a held gate as a lost connection: %v", retries)
+	}
+}
+
+func TestAdvertiseURLGlobal(t *testing.T) {
+	for _, raw := range []string{"http://8.8.8.8:7340", "http://[2001:db8::1]:7340", "http://[2a01:4f8::1]:7340"} {
+		if ValidateAdvertiseURL(raw) == nil {
+			t.Errorf("%q accepted by default", raw)
+		}
+		if err := ValidateAdvertiseURLGlobal(raw); err != nil {
+			t.Errorf("%q rejected when global addresses are allowed: %v", raw, err)
+		}
+		name := advertisedName(raw, "")
+		if advertisedURL(name) != "" || advertisedURLFor(name, globalAdvertise{allowed: true}) != raw {
+			t.Errorf("%q read back wrongly from %q", raw, name)
+		}
+	}
+	for _, raw := range []string{"http://169.254.169.254:80", "http://[fe80::1]:7340", "http://0.0.0.0:7340", "http://224.0.0.1:7340", "http://attacker.example:80"} {
+		if ValidateAdvertiseURLGlobal(raw) == nil {
+			t.Errorf("%q accepted when global addresses are allowed", raw)
+		}
+	}
+	s, err := newPostgres("postgres://u@127.0.0.1:1/db", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.advertiseFrom(WithAdvertiseURL(t.Context(), "http://[2001:db8::1]:7340")); err == nil {
+		t.Error("writer advertised a global address by default")
+	}
+	if err := s.advertiseFrom(WithGlobalAdvertise(WithAdvertiseURL(t.Context(), "http://[2001:db8::1]:7340"))); err != nil {
+		t.Errorf("writer refused a global address it was allowed: %v", err)
+	}
+}
+
+func TestAdvertiseURLGlobalCIDRs(t *testing.T) {
+	var prefixes []netip.Prefix
+	for _, raw := range []string{"2001:db8:1::/64", " 203.0.113.0/24"} {
+		prefix, err := ParseAdvertiseCIDR(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	for _, raw := range []string{"bogus", "10.0.0.1", "::ffff:203.0.113.0/120"} {
+		if _, err := ParseAdvertiseCIDR(raw); err == nil {
+			t.Errorf("CIDR %q accepted", raw)
+		}
+	}
+	scoped := globalAdvertise{allowed: true, prefixes: prefixes}
+	for _, raw := range []string{"http://[2001:db8:1::5]:7340", "http://203.0.113.9:7340", "http://10.1.2.3:7340", "http://100.64.0.1:7340", "http://127.0.0.1:7340", "http://metronome.team.svc:7340"} {
+		if err := ValidateAdvertiseURLGlobalCIDRs(raw, prefixes); err != nil {
+			t.Errorf("%q refused inside the configured CIDRs: %v", raw, err)
+		}
+		if got := advertisedURLFor(advertisedName(raw, ""), scoped); got != raw {
+			t.Errorf("standby read %q back as %q", raw, got)
+		}
+	}
+	for _, raw := range []string{"http://[2001:db8:2::5]:7340", "http://8.8.8.8:7340", "http://198.51.100.1:7340", "http://169.254.169.254:80", "http://[fe80::1]:7340", "http://224.0.0.1:7340", "http://attacker.example:80"} {
+		if ValidateAdvertiseURLGlobalCIDRs(raw, prefixes) == nil {
+			t.Errorf("%q accepted outside the configured CIDRs", raw)
+		}
+		if got := advertisedURLFor(advertisedName(raw, ""), scoped); got != "" {
+			t.Errorf("standby forwards to %q outside the configured CIDRs", got)
+		}
+		if ValidateAdvertiseURL(raw) == nil {
+			t.Errorf("%q accepted by default", raw)
+		}
+	}
+	if ValidateAdvertiseURLGlobalCIDRs("http://8.8.8.8:7340", nil) != nil {
+		t.Error("no CIDRs must accept any global-unicast address")
+	}
+	s, err := newPostgres("postgres://u@127.0.0.1:1/db", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithAdvertiseURL(t.Context(), "http://[2001:db8:2::1]:7340")
+	if err := s.advertiseFrom(WithGlobalAdvertiseCIDRs(ctx, prefixes)); err == nil {
+		t.Error("writer advertised a global address outside the configured CIDRs")
+	}
+	if err := s.advertiseFrom(WithGlobalAdvertise(ctx)); err != nil {
+		t.Errorf("writer refused a global address with no CIDRs configured: %v", err)
 	}
 }

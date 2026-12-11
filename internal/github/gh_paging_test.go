@@ -36,6 +36,7 @@ type reviewPages struct {
 	review                     func(int) pageObject
 	snapshotReviews            *int
 	viewError                  error
+	reactions                  map[string]int
 }
 
 func newReviewPages(t *testing.T) *reviewPages {
@@ -170,6 +171,13 @@ func (pages *reviewPages) run(_ context.Context, args ...string) ([]byte, error)
 		fields[key] = value
 	}
 	query := fields["query"]
+	if strings.Contains(query, "addReaction(input:{subjectId:$id,content:EYES})") {
+		if pages.reactions == nil {
+			pages.reactions = map[string]int{}
+		}
+		pages.reactions[fields["id"]]++
+		return pageJSON(pages.t, pageObject{"data": pageObject{"addReaction": pageObject{"reaction": pageObject{"content": "EYES"}}}}), nil
+	}
 	pr := pageObject{"reviewDecision": "", "headRefOid": pages.head, "author": pageObject{"login": "pat", "__typename": "User"}}
 	data := pageObject{"viewer": pageObject{"login": "viewer"}, "repository": pageObject{"visibility": "PRIVATE", "pullRequest": pr}}
 	var kind string

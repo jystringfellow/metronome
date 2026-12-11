@@ -389,7 +389,7 @@ func Counted(comment Comment, settings flow.ReviewSettings, sl flow.Slice, activ
 	}
 	author := comment.Author
 	login := strings.ToLower(author.Login)
-	if login == "" || login == "ghost" || slices.Contains(sl.ReviewReplies, comment.ID) || slices.Contains(sl.CriteriaSyncComments, comment.ID) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, criteriaMarker)) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, replyMarker)) {
+	if login == "" || login == "ghost" || slices.Contains(sl.ReviewReplies, comment.ID) || slices.Contains(sl.CriteriaSyncComments, comment.ID) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, criteriaMarker)) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, replyMarker)) || (isViewer(author, activity.Viewer) && strings.Contains(comment.Body, statusMarker)) {
 		return false, nil
 	}
 	if author.Bot || strings.HasSuffix(login, "[bot]") {
@@ -768,7 +768,7 @@ func collectRunnerNotes(sl flow.Slice, activity *Activity) []flow.ReviewComment 
 			return
 		}
 		if slices.Contains(sl.ReviewReplies, comment.ID) || slices.Contains(sl.CriteriaSyncComments, comment.ID) ||
-			(isViewer(comment.Author, activity.Viewer) && (strings.Contains(comment.Body, replyMarker) || strings.Contains(comment.Body, criteriaMarker))) {
+			(isViewer(comment.Author, activity.Viewer) && (strings.Contains(comment.Body, replyMarker) || strings.Contains(comment.Body, criteriaMarker) || strings.Contains(comment.Body, statusMarker))) {
 			return
 		}
 		seen[comment.ID] = true
