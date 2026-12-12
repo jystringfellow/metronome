@@ -352,6 +352,10 @@ type OwnerOnClaimRequest struct {
 	OwnerOnClaim string `json:"owner_on_claim"`
 }
 
+type PlanAutoStartRequest struct {
+	PlanAutoStart bool `json:"plan_auto_start"`
+}
+
 type SliceDropRequest struct {
 	Reason string `json:"reason,omitempty"`
 	flow.SliceDropPreconditions
@@ -519,6 +523,9 @@ func handler(eng *flow.Engine, health *supervise.Health, branding *brand.Assets,
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/owner-on-claim", command(func(r *http.Request, c call, req OwnerOnClaimRequest) (flow.Result, error) {
 		return eng.SetOwnerOnClaim(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.OwnerOnClaim)
+	}))
+	mux.HandleFunc("POST /v1/workstreams/{name}/plan-auto-start", command(func(r *http.Request, c call, req PlanAutoStartRequest) (flow.Result, error) {
+		return eng.SetPlanAutoStart(r.Context(), c.actor, c.requestID, r.PathValue("name"), req.PlanAutoStart)
 	}))
 	mux.HandleFunc("POST /v1/workstreams/{name}/merge", command(func(r *http.Request, c call, req flow.PartialMergeSettings) (flow.Result, error) {
 		return eng.SetMergeSettings(r.Context(), c.actor, c.requestID, r.PathValue("name"), req)

@@ -102,6 +102,7 @@ Workstreams:
   workstream set NAME --adopt-label LABEL    set or clear a PR adoption label
   workstream set NAME --run-as ID            set or clear the run identity
   workstream set NAME --owner-on-claim keep|driver  choose whether the driver takes ownership
+  workstream set NAME --plan-auto-start on|off  start the top ready item with authored slices whenever Plan has room
   workstream set NAME --repos OWNER/NAME,... set or clear planning repositories
   workstream set NAME --groups NAME,...      set or clear workstream groups
   workstream set NAME --release-claim-tiers 2_and_3|all|none  choose which tiers require release
@@ -2502,6 +2503,11 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			return err
 		}
 		for _, ws := range views {
+			if ws.PlanAutoStart {
+				fmt.Fprintf(a.out, "%s plan auto-start: on\n", ws.Name)
+			}
+		}
+		for _, ws := range views {
 			if len(ws.Repos) > 0 {
 				fmt.Fprintf(a.out, "%s planning repos: %s\n", ws.Name, strings.Join(ws.Repos, ", "))
 			}
@@ -2529,7 +2535,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return usagef("usage: workstream create|set|list|show|archive|unarchive|owners|members|collaborators|access")
 	}
 	var p flow.PartialLimits
-	var adoptLabel, runAs, repos, groups, ownerOnClaim *string
+	var adoptLabel, runAs, repos, groups, ownerOnClaim, planAutoStart *string
 	var settings flow.PartialReviewSettings
 	var merge flow.PartialMergeSettings
 	var autoTiers, mergeApprovers, aiReviewerAliases *string
@@ -2556,6 +2562,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		adoptLabel = fs.String("adopt-label", "", "")
 		runAs = fs.String("run-as", "", "")
 		ownerOnClaim = fs.String("owner-on-claim", "", "")
+		planAutoStart = fs.String("plan-auto-start", "", "")
 		repos = fs.String("repos", "", "")
 		groups = fs.String("groups", "", "")
 		changes = fs.String("changes-requested", "", "")
@@ -2582,7 +2589,7 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 		return err
 	}
 	if sub == "set" {
-		reposSet, groupsSet, planGateSet, inheritSet, ownerOnClaimSet := false, false, false, false, false
+		reposSet, groupsSet, planGateSet, inheritSet, ownerOnClaimSet, planAutoStartSet := false, false, false, false, false, false
 		releaseFlags := 0
 		var release flow.PartialReleaseSettings
 		fs.Visit(func(f *flag.Flag) {
@@ -2599,7 +2606,17 @@ func (a *app) workstream(ctx context.Context, args []string) error {
 			planGateSet = planGateSet || f.Name == "plan-approval"
 			inheritSet = inheritSet || f.Name == "inherit"
 			ownerOnClaimSet = ownerOnClaimSet || f.Name == "owner-on-claim"
+			planAutoStartSet = planAutoStartSet || f.Name == "plan-auto-start"
 		})
+		if planAutoStartSet {
+			if fs.NFlag() != 1 {
+				return usagef("--plan-auto-start cannot be combined with other settings")
+			}
+			if *planAutoStart != "on" && *planAutoStart != "off" {
+				return usagef("plan-auto-start must be on or off")
+			}
+			return a.post(ctx, "/v1/workstreams/"+url.PathEscape(fs.Arg(0))+"/plan-auto-start", api.PlanAutoStartRequest{PlanAutoStart: *planAutoStart == "on"})
+		}
 		if ownerOnClaimSet {
 			if fs.NFlag() != 1 {
 				return usagef("--owner-on-claim cannot be combined with other settings")

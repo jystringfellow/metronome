@@ -513,6 +513,35 @@ func TestOwnerOnClaimAPI(t *testing.T) {
 	check("driver")
 }
 
+func TestPlanAutoStartAPI(t *testing.T) {
+	f := newBoardFixture(t, false)
+	check := func(want bool) {
+		t.Helper()
+		list := f.request(boardRequest{method: http.MethodGet, path: "/v1/workstreams", local: true})
+		list.check(t, 200)
+		board := f.request(boardRequest{method: http.MethodGet, path: "/v1/board", local: true})
+		board.check(t, 200)
+		for _, views := range [][]flow.WorkstreamView{boardDecode[[]flow.WorkstreamView](t, list), boardDecode[api.Board](t, board).Workstreams} {
+			if len(views) != 1 || views[0].PlanAutoStart != want {
+				t.Fatalf("workstreams %+v, want plan_auto_start %t", views, want)
+			}
+		}
+		if !strings.Contains(string(board.data), fmt.Sprintf(`"plan_auto_start":%t`, want)) {
+			t.Fatalf("board JSON lacks plan_auto_start: %s", board.data)
+		}
+	}
+	check(false)
+	set := boardRequest{method: http.MethodPost, path: "/v1/workstreams/default/plan-auto-start", actor: "alice", local: true, body: `{"plan_auto_start":true}`}
+	f.request(set).check(t, 403)
+	check(false)
+	set.actor = "operator"
+	f.request(set).check(t, 200)
+	check(true)
+	set.body = `{"plan_auto_start":false}`
+	f.request(set).check(t, 200)
+	check(false)
+}
+
 func TestOwnerOnClaimRunTokenRoutesRefused(t *testing.T) {
 	f := newBoardFixture(t, false)
 	if _, err := f.eng.SyncBacklog(t.Context(), "operator", "", "", []flow.BacklogItem{
@@ -527,7 +556,8 @@ func TestOwnerOnClaimRunTokenRoutesRefused(t *testing.T) {
 	before := len(f.eng.EventsAfter(0, 100))
 	for path, body := range map[string]string{
 		boardAssign: `{"runner":"runner"}`, "/v1/plan/start": `{"item_id":"I1"}`,
-		"/v1/workstreams/default/owner-on-claim": `{"owner_on_claim":"driver"}`,
+		"/v1/workstreams/default/owner-on-claim":  `{"owner_on_claim":"driver"}`,
+		"/v1/workstreams/default/plan-auto-start": `{"plan_auto_start":true}`,
 	} {
 		f.request(boardRequest{method: http.MethodPost, path: path, body: body, authorization: "Bearer " + result.RunToken}).check(t, 403)
 	}

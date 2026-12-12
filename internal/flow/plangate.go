@@ -144,7 +144,7 @@ func (d *decider) planningClaimants(itemID string) map[string]bool {
 
 func (d *decider) planGateAllows(it *Item, source string) (PlanGate, bool) {
 	gate := d.s.Workstreams[it.Workstream].PlanGateSetting()
-	if source != proposalRun || gate.needsHuman(it.PredictedTier) || it.TierDefaulted || it.PlanSentBack {
+	if (source != proposalRun && source != proposalBacklog) || gate.needsHuman(it.PredictedTier) || it.TierDefaulted || it.PlanSentBack {
 		return gate, false
 	}
 	claimants := d.planningClaimants(it.ID)
@@ -164,7 +164,7 @@ func (d *decider) planGateAllows(it *Item, source string) (PlanGate, bool) {
 	return gate, true
 }
 
-func (d *decider) applyPlanGate(it *Item, sliceCount int, decisions []PlanDecision, runID, source string) {
+func (d *decider) applyPlanGate(it *Item, owner string, sliceCount int, decisions []PlanDecision, runID, source string) {
 	gate, allowed := d.planGateAllows(it, source)
 	if !allowed {
 		return
@@ -181,9 +181,12 @@ func (d *decider) applyPlanGate(it *Item, sliceCount int, decisions []PlanDecisi
 		ids[index] = fmt.Sprintf("%s.%d", it.ID, index+1)
 	}
 	d.emit(EvPlanApproved, planApproved{ItemID: it.ID, ConfirmedTier: tier, SliceIDs: ids})
-	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskVerify, it.Owner,
-		fmt.Sprintf("The plan for %s (%d slices) was %s; runner %s proposed it under run %s. Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back %s --reason TEXT.",
-			it.Title, sliceCount, evidence, d.s.Runs[runID].RunnerID, runID, it.ID)+planDecisionText(decisions, true))
+	notice := fmt.Sprintf("The plan for %s (%d slices) was %s; the slices came from the backlog. Answer to acknowledge; to change the plan, edit the backlog item.", it.Title, sliceCount, evidence)
+	if source == proposalRun {
+		notice = fmt.Sprintf("The plan for %s (%d slices) was %s; runner %s proposed it under run %s. Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back %s --reason TEXT.",
+			it.Title, sliceCount, evidence, d.s.Runs[runID].RunnerID, runID, it.ID)
+	}
+	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskVerify, owner, notice+planDecisionText(decisions, true))
 	d.emit(EvPlanAutoApproved, planAutoApproved{ItemID: it.ID, RunID: runID, Gate: gate, Tier: tier, NoticeID: d.lastFlagID()})
 	d.gateEvents = make(map[int]bool, len(d.events)-first)
 	for index := first; index < len(d.events); index++ {

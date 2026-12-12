@@ -45,10 +45,15 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
 - Skills: /refine asks open questions and proposes a risk tier. /slice splits the item into one-session tasks. /spec writes acceptance criteria and a release hypothesis (what should change, measured how).
 - Context: intent.md, AGENTS.md and architecture notes, dependency map.
 - Exit gate: a human approves the plan and confirms the predicted tier, or the workstream's plan gate approves
-  a qualifying run-token proposal automatically. Both establish `Item.PlanConfirmedTier` for
+  a qualifying run-token or backlog-authored proposal automatically. Both establish `Item.PlanConfirmedTier` for
   `merge.auto_tiers`; automatic plan approval preserves confirmation while send-back clears it.
   Adoption does not confirm a plan tier. For example, `plan_gate` with `human_from_tier: 2` composes
   with `merge.auto_tiers: [0, 1]`. Execution and release gates still apply. Slices are independent where possible.
+- Automatic start (`plan_auto_start`, a workstream setting, default off, changed only by an owner or operator):
+  whenever Plan has room, the tracker starts the highest-ranked Ready item with authored slices exactly as
+  `plan start` would, recorded as a `plan_started` event by `metronome` with reason `plan_auto_start`. It never
+  starts an item with an open ask, an item assigned to a runner, an item naming PRs, a `started` item, an item
+  whose owner lacks a workstream role under sign-in, or anything while Plan is full.
 - A proposal can carry up to 10 open decisions alongside its slices. Each has a question, an assumed answer,
   optional options (up to 10), and optional `affects` listing distinct 1-based positions of slices that depend
   on the answer. The question, assumption and option text each have a 2000-rune limit and cannot be blank.
@@ -1183,7 +1188,8 @@ for replanning, not active answers on the board or in MCP; this history retires 
   and no slice has a PR. Withdrawal clears recorded decisions and returns the item to Plan or to the front of
   Ready if Plan is full.
   For an item without `started` whose backlog entry lists slices, the plan is those authored slices and
-  cannot be declined or withdrawn; to change the plan, edit the backlog item. Authored slices do not
+  cannot be declined or withdrawn; to change the plan, edit the backlog item. The plan gate approves it
+  automatically below its threshold, whether `plan start` or `plan_auto_start` proposed it. Authored slices do not
   block send-back on started items. The next planner receives the reason, with `send_back_reason_stale`
   when intake has changed intent or unprotected criteria on a Ready, restored or idle Planning item since send-back.
   A source criteria difference rejected in favor of an owner revision does not mark the reason stale.

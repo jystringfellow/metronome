@@ -404,7 +404,7 @@ func (e *Engine) ProposeRunPlanWithConfirmation(ctx context.Context, actor, requ
 		}
 		d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseProposed, RemoteTerminated: confirmedDispatcherTermination(ctx, r, remoteTerminated, true)})
 		d.proposePlan(it, specs, decisions, it.Owner, source, r.ID)
-		d.applyPlanGate(it, len(specs), decisions, r.ID, source)
+		d.applyPlanGate(it, it.Owner, len(specs), decisions, r.ID, source)
 		return nil
 	})
 }

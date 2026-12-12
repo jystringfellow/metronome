@@ -680,30 +680,7 @@ func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workst
 				return err
 			}
 		}
-		var authored PlanStartAuthored
-		source := proposalBacklog
-		if it.backlogAuthored() && !it.hasEarlierWork() {
-			authored = PlanStartAuthored{Propose: true, Slices: it.PlannedSlices}
-		} else if it.pendingImport() {
-			authored, source = PlanStartAuthored{Propose: true, Slices: it.PlannedSlices}, proposalImported
-		}
-		if expected != nil && !expected.equal(authored) {
-			return fail(CodeConflict, "backlog-authored proposal scope changed; confirm the plan start again")
-		}
-		if pre.hasAny() {
-			d.emit(EvPlanStarted, planStarted{ItemID: it.ID, Workstream: workstream, PlanPreconditions: pre, ExpectedAuthored: expected})
-		} else {
-			d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
-		}
-		approver := it.Owner
-		if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false, VerifiedAuth(ctx) != nil); ok {
-			d.changeOwner(it, driver, false, true)
-			approver = driver
-		}
-		if authored.Propose {
-			d.proposePlan(it, authored.Slices, nil, approver, source, "")
-		}
-		return nil
+		return d.startPlan(ctx, it, workstream, pre, expected, "")
 	})
 	if !pre.hasAny() {
 		return res, err
@@ -712,6 +689,37 @@ func (e *Engine) StartPlanExpected(ctx context.Context, actor, requestID, workst
 		return payload.ItemID == itemID && payload.Workstream == workstream && pre.equal(payload.PlanPreconditions) &&
 			(expected == payload.ExpectedAuthored || expected != nil && payload.ExpectedAuthored != nil && expected.equal(*payload.ExpectedAuthored))
 	})
+}
+
+func (d *decider) startPlan(ctx context.Context, it *Item, workstream string, pre PlanPreconditions, expected *PlanStartAuthored, reason string) error {
+	var authored PlanStartAuthored
+	source := proposalBacklog
+	if it.backlogAuthored() && !it.hasEarlierWork() {
+		authored = PlanStartAuthored{Propose: true, Slices: it.PlannedSlices}
+	} else if it.pendingImport() {
+		authored, source = PlanStartAuthored{Propose: true, Slices: it.PlannedSlices}, proposalImported
+	}
+	if expected != nil && !expected.equal(authored) {
+		return fail(CodeConflict, "backlog-authored proposal scope changed; confirm the plan start again")
+	}
+	switch {
+	case reason != "":
+		d.emit(EvPlanStarted, planStarted{ItemID: it.ID, Workstream: it.Workstream, Reason: reason})
+	case pre.hasAny():
+		d.emit(EvPlanStarted, planStarted{ItemID: it.ID, Workstream: workstream, PlanPreconditions: pre, ExpectedAuthored: expected})
+	default:
+		d.emit(EvPlanStarted, itemRef{ItemID: it.ID})
+	}
+	approver := it.Owner
+	if driver, ok := d.ownerDriver(it, d.actor, AuthFrom(ctx), d.runGrant.RunID != "", false, VerifiedAuth(ctx) != nil); ok {
+		d.changeOwner(it, driver, false, true)
+		approver = driver
+	}
+	if authored.Propose {
+		d.proposePlan(it, authored.Slices, nil, approver, source, "")
+		d.applyPlanGate(it, approver, len(authored.Slices), nil, "", source)
+	}
+	return nil
 }
 
 func (e *Engine) ProposePlan(ctx context.Context, actor, requestID, itemID string, slices []SliceSpec, approver string) (Result, error) {

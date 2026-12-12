@@ -11,7 +11,7 @@ type EventData = Partial<CriteriaChange> & {
   run_id?: string; runner?: string; runner_id?: string; signoff?: boolean; slice_id?: string; source?: string;
   summary?: string; trigger?: string; workstream?: string;
   subject?: Subject; flags?: string[]; groups?: string[]; slices?: unknown[]; slice_ids?: string[];
-  gate?: Gate; limits?: Record<string, number>; success?: boolean; number?: number;
+  gate?: Gate; limits?: Record<string, number>; success?: boolean; number?: number; plan_auto_start?: boolean;
   tier?: number; confirmed_tier?: number; dropped_slices?: string[];
   name?: string; pin?: SkillPin; skill_pin?: SkillPin; old_commit?: string; new_commit?: string;
 };
@@ -62,7 +62,7 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
       case 'item_handoff_taken_back': text = `${actor} took back handoff ${data.handoff_id} for ${name}`; break;
       case 'item_shelved': text = `${name} was shelved${data.reason ? `: ${data.claimed_by ? `claimed by ${data.claimed_by} in the source` : data.reason === 'missing' ? 'no longer in the source' : data.reason.replaceAll('_', ' ')}` : ''}`; break;
       case 'item_restored': text = `${name} returned to Ready`; break;
-      case 'plan_started': text = `${actor} started planning ${name}`; break;
+      case 'plan_started': text = data.reason === 'plan_auto_start' ? `${name} started automatically by the workstream's plan_auto_start setting` : `${actor} started planning ${name}`; break;
       case 'plan_claimed': text = `${data.runner_id} claimed ${name} for planning as run ${run}`; break;
       case 'plan_proposed': if (Array.isArray(data.slices) && data.approver) text = data.runner_id
         ? `${data.slices.length} slices for ${name} proposed by runner ${data.runner_id}, launched by ${actor}, under run ${run} for ${data.approver} to approve`
@@ -133,6 +133,7 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
     case 'workstream_created': if (ws) text = `${actor} created workstream ${ws}`; break;
     case 'workstream_groups_set': if (ws) text = data.groups?.length ? `${actor} set groups for ${ws}: ${data.groups.join(', ')}` : `${actor} cleared groups for ${ws}`; break;
     case 'workstream_review_set': if (ws) text = `${actor} set review triggers for ${ws}`; break;
+    case 'workstream_plan_auto_start_set': if (ws) text = `${actor} turned plan auto-start ${data.plan_auto_start ? 'on' : 'off'} for ${ws}`; break;
     case 'workstream_plan_gate_set': if (ws) text = `${actor} set the plan gate for ${ws} to ${planGateText(data.gate)}`; break;
     case 'workstream_limits_set': if (ws && data.limits) text = `${actor} set ${ws} limits: ${stages.map(stage => `${stage.toLowerCase()} ${data.limits?.[stage.toLowerCase()]}`).join(', ')}`; break;
     case 'flag_raised': if (data.subject?.id && data.owner && data.question) text = data.ask === 'auto_merge_hold' ? `${data.subject.id} entered an auto-merge hold; ${data.owner} may veto` : data.ask === 'merge' ?
