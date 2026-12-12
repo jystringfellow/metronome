@@ -38,9 +38,10 @@ standby:
   # authenticated and the standby forwards credentials to them.
   advertiseAllowGlobal: false
   # With advertiseAllowGlobal, accept only global-unicast IPs inside these
-  # CIDRs, for example the cluster's pod CIDRs [2001:db8:1::/64]. Set it to
-  # scope which public addresses a standby will forward credentials to. Empty
-  # accepts any global-unicast IP. Requires advertiseAllowGlobal: true.
+  # CIDRs, for example the cluster's pod CIDRs [2001:db8:1::/64]. Required
+  # when advertiseAllowGlobal is true: the chart refuses to render with an
+  # empty list, so a standby never forwards credentials to an arbitrary public
+  # host. Requires advertiseAllowGlobal: true.
   advertiseAllowGlobalCIDRs: []
   # With replicas above 1 and config.auth.board_origin set, these networks are
   # appended to config.auth.trusted_proxies so the writer honours the
