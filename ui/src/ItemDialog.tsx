@@ -11,7 +11,6 @@ import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './ev
 import { amendActions, mergeHoldText, nextStep, proposalText, shellArg } from './nextStep';
 import { BoardLink } from './Rail';
 import { Journey } from './Journey';
-import { InlineText, RichText } from './RichText';
 import type { Selection } from './route';
 
 
@@ -35,7 +34,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function CriteriaList({ criteria }: { criteria?: string[] | null }) {
-  return criteria?.length ? <ul>{criteria.map((text, index) => <li key={index} style={{ whiteSpace: 'pre-wrap' }}><InlineText text={text} /></li>)}</ul> :
+  return criteria?.length ? <ul>{criteria.map((text, index) => <li key={index} style={{ whiteSpace: 'pre-wrap' }}>{text}</li>)}</ul> :
     <Typography color="text.secondary">No acceptance criteria.</Typography>;
 }
 
@@ -133,7 +132,7 @@ function Details({ item, lookup, events, selection, actions }: {
   const detailLines = (item.details ?? '').split('\n');
   const detailsCut = detailLines.length > 10 && !showAllDetails;
   const hasPlan = !!item.proposal?.length || !!item.decisions?.length || !!amend || !!item.auto_approval || !!item.plan_approved_by || !!planRun || !!item.last_plan_run_id;
-  const planPending = item.status === 'planning' && (!!item.proposal?.length || !!amend);
+  const planPending = (item.status === 'planning' && !!item.proposal?.length) || !!amend;
   const [tab, setTab] = useState<'overview' | 'plan' | 'slices' | 'journey' | 'activity'>(() => planPending ? 'plan' : slices.length ? 'slices' : 'overview');
   const pane = { flex: 1, minHeight: 0, overflowY: 'auto', px: 3, py: 2.5, overflowWrap: 'anywhere', scrollbarWidth: 'thin',
     '& pre': { whiteSpace: 'pre-wrap', p: 1.25, my: 1, bgcolor: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', fontSize: '0.8125rem' } } as const;
@@ -149,9 +148,9 @@ function Details({ item, lookup, events, selection, actions }: {
       <Tab value="journey" label="Journey" data-key="tab:journey" sx={{ minHeight: 44 }} />
       <Tab value="activity" label="Activity" data-key="tab:activity" sx={{ minHeight: 44 }} />
     </Tabs>
-    <Box sx={{ display: 'flex', flex: 1, minHeight: 0 }}>
-      <Box sx={pane}>
-        {tab === 'overview' && <>
+    <Box sx={{ display: 'flex', flex: 1, minHeight: 0, '@media (max-width: 767px)': { flexDirection: 'column', overflowY: 'auto' } }}>
+      <Box sx={{ ...pane, '@media (max-width: 767px)': { flex: 'none', overflowY: 'visible' } }}>
+        <Box role="tabpanel" hidden={tab !== 'overview'} data-tab-panel="overview"><>
     {lookup.workstreams.get(item.workstream)?.archived && <Alert severity="info">Archived workstream · read-only</Alert>}
     {!!item.labels?.length && <Stack direction="row" gap={0.75} flexWrap="wrap" mt={1}>{item.labels.map(label => <BoardLink key={label}
       underline="none"
@@ -162,9 +161,9 @@ function Details({ item, lookup, events, selection, actions }: {
       }}
       selection={{ ...selection, item: undefined, workstream: item.workstream, label }}>{label}</BoardLink>)}</Stack>}
 
-          {item.intent && <Section title="Intent"><RichText text={item.intent} /></Section>}
+          {item.intent && <Section title="Intent"><Typography>{item.intent}</Typography></Section>}
           {item.details && <Section title="Details">
-            <RichText text={detailsCut ? detailLines.slice(0, 8).join('\n') : item.details} />
+            <Typography sx={{ whiteSpace: 'pre-wrap' }}>{detailsCut ? detailLines.slice(0, 8).join('\n') : item.details}</Typography>
             {detailLines.length > 10 && <Button size="small" onClick={() => setShowAllDetails(!showAllDetails)} sx={{ mt: 1, px: 0, border: 0, color: 'var(--accent-text)' }}>
               {showAllDetails ? 'Show less' : `Show full details (${detailLines.length - 8} more lines)`}
             </Button>}
@@ -180,15 +179,15 @@ function Details({ item, lookup, events, selection, actions }: {
       <ReleaseReport item={item} />
     </Section>}
 
-        </>}
-        {tab === 'slices' && <>
-    <Section title="Slices">{slices.length ? <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>{slices.map(slice => {
+        </></Box>
+        <Box role="tabpanel" hidden={tab !== 'slices'} data-tab-panel="slices"><>
+    <Section title="Slices">{slices.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{slices.map(slice => {
       const run = slice.status !== 'dropped' ? lookup.openRuns.get(slice.id) : undefined;
-      return <Accordion key={slice.id} disableGutters elevation={0} slotProps={{ transition: { unmountOnExit: true } }}
-        sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-s) !important', bgcolor: 'var(--surface-2)', '&::before': { display: 'none' } }}>
+      return <Box component="li" key={slice.id} sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)', py: '1px' }}><Accordion disableGutters elevation={0} defaultExpanded={slices.length === 1}
+        sx={{ bgcolor: 'transparent', '&::before': { display: 'none' } }}>
         <AccordionSummary data-slice-row={slice.id} sx={{ minHeight: 52, '& .MuiAccordionSummary-content': { alignItems: 'center', gap: 1.5, flexWrap: 'wrap', my: 1 } }}>
           <Typography component="strong" variant="body2" fontWeight={700} className="mono" sx={{ flex: 'none' }}>{slice.id}</Typography>
-          <Typography variant="body2" sx={{ flex: '1 1 260px', minWidth: 0 }}>{slice.title}</Typography>
+          <Typography component="span" variant="body2" sx={{ flex: '1 1 260px', minWidth: 0 }}>{slice.title}</Typography>
           <Chip size="small" data-tone={sliceTone(slice)} label={statusText(slice.status)} />
           {slice.pr && slice.status !== 'dropped' && <Typography variant="caption" color="text.secondary" sx={{ flex: 'none' }}>
             <span onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><PRLink pr={slice.pr} linkKey={`slice-row:${slice.id}:pr`} /></span>
@@ -220,12 +219,12 @@ function Details({ item, lookup, events, selection, actions }: {
           <Typography data-criteria-sync sx={{ color: 'var(--warn)' }}>PR criteria sync pending · body revision {slice.criteria_pr_body_synced_rev ?? 0} · required owner revision {criteriaBodyRevision(slice)} · current revision {slice.criteria_revision ?? 0}</Typography>}
         {run ? <RunView run={run} state={statusText(slice.status)} now={now} leaseSeconds={lookup.leaseSeconds} full /> : slice.last_run_id && <Typography variant="body2" color="text.secondary">Last run: {slice.last_run_id}</Typography>}
         </AccordionDetails>
-      </Accordion>;
+      </Accordion></Box>;
     })}</Box> : <Typography color="text.secondary">No slices yet.</Typography>}</Section>
     {!!droppedIDs.length && <Section title="Dropped slices"><Typography>{droppedIDs.join(', ')}</Typography></Section>}
 
-        </>}
-        {tab === 'plan' && <>
+        </></Box>
+        <Box role="tabpanel" hidden={tab !== 'plan'} data-tab-panel="plan"><>
     {!!item.proposal?.length && <Section title="Proposed plan">
       <Typography>{proposalText(item)}</Typography>
       {item.proposal_skill && <Typography data-proposal-skill={skillRef(item.proposal_skill)}>Proposed by a run with {skillText(item.proposal_skill)}</Typography>}
@@ -291,19 +290,20 @@ function Details({ item, lookup, events, selection, actions }: {
     {(planRun || item.last_plan_run_id) && <Section title="Planning run">{planRun ? <RunView run={planRun} state="planning" now={now} leaseSeconds={lookup.leaseSeconds} full /> :
       <Typography>Last run: {item.last_plan_run_id}</Typography>}</Section>}
 
-        </>}
+        </></Box>
         {tab === 'journey' && <Journey item={item} lookup={lookup} refreshKey={events.at(-1)?.seq} />}
-        {tab === 'activity' && <>
+        <Box role="tabpanel" hidden={tab !== 'activity'} data-tab-panel="activity"><>
     <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} />)}</ol> :
       <Typography color="text.secondary">No recent events.</Typography>}
       {events.length === eventLimit && Date.parse(events[0].at) > Date.parse(item.added_at ?? '') &&
         <Typography color="text.secondary">Older events are not loaded. Run metronome events for the full log.</Typography>}
     </Section>
 
-        </>}
+        </></Box>
       </Box>
-      <Box sx={{ ...pane, flex: '0 0 300px', borderLeft: '1px solid var(--border)', bgcolor: 'var(--surface-2)', px: 2.5 }}>
-        <Typography variant="body2" color="text.secondary" className="mono" sx={{ mb: 0.5 }}>{item.ref} · <BoardLink
+      <Box sx={{ ...pane, flex: '0 0 300px', borderLeft: '1px solid var(--border)', bgcolor: 'var(--surface-2)', px: 2.5,
+        '@media (max-width: 767px)': { flex: 'none', overflowY: 'visible', borderLeft: 0, borderTop: '1px solid var(--border)' } }}>
+        <Typography color="text.secondary" className="mono" sx={{ fontSize: '0.8125rem', mb: 0.5 }}>{item.ref} · {item.owner} · {statusText(item.status)} · <BoardLink
           data-key="detail:workstream" underline="hover" selection={{ ...selection, item: undefined, workstream: item.workstream }}>{item.workstream}</BoardLink></Typography>
     <Typography variant="body2">Owner: {item.owner}{item.previous_owner && item.previous_owner !== item.owner ? ` (was ${item.previous_owner})` : ''}</Typography>
     {slices.some(slice => slice.pr && slice.status !== 'dropped') && <Section title="Pull requests">
@@ -338,12 +338,13 @@ function Details({ item, lookup, events, selection, actions }: {
       </Box>;
     })}</Box> : <Typography color="text.secondary">No open asks.</Typography>}</Section>
 
-      <Section title="Next step"><Typography variant="body2">{explanation}</Typography></Section>
       </Box>
     </Box>
-    <Box sx={{ flex: 'none', borderTop: '1px solid var(--border)', px: 3, py: 1.25, maxHeight: 160, overflowY: 'auto', bgcolor: 'var(--surface)',
+    <Box component="section" sx={{ flex: 'none', borderTop: '1px solid var(--border)', px: 3, py: 1.25, maxHeight: 160, overflowY: 'auto', bgcolor: 'var(--surface)',
       display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap',
       '& pre': { m: 0, p: '6px 12px', bgcolor: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', fontSize: '0.8125rem', whiteSpace: 'pre-wrap', flex: '0 1 auto' } }}>
+      <Typography component="h3" sx={{ fontSize: '0.6875rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--muted)' }}>Next step</Typography>
+      <Typography variant="body2" sx={{ flex: '1 1 260px', minWidth: 0 }}>{explanation}</Typography>
       {command && <Command key={command} command={command} alternative={alternative} release={item.holds_release} />}
       {pr && <PRLink pr={pr} ask={prAsk} linkKey="detail:next:pr" />}
 
@@ -366,9 +367,9 @@ export function ItemDialog({ selection, pending, item, lookup, events, close, re
     } } }}>
     <Stack direction="row" alignItems="flex-start" justifyContent="space-between" px={3} pt={2.25} pb={1.25} gap={2} sx={{ flex: 'none' }}>
       <Stack gap={0.75} minWidth={0}>
-        {item && <Typography variant="caption" color="text.secondary" className="mono">{item.workstream} · {item.ref}</Typography>}
+        {item && <Typography variant="caption" color="text.secondary" className="mono">{item.workstream}</Typography>}
         <DialogTitle id="detail-title" sx={{ p: 0, fontSize: '1.25rem', lineHeight: 1.3, overflowWrap: 'anywhere' }}>
-          {item ? item.title : pending ? 'Loading item' : `No item ${selection.item} on this board`}
+          {item ? `${item.ref} ${item.title}` : pending ? 'Loading item' : `No item ${selection.item} on this board`}
         </DialogTitle>
         {item && <Stack direction="row" gap={0.75} flexWrap="wrap" alignItems="center">
           <Chip size="small" data-tone="info" label={statusText(item.status)} />
@@ -380,8 +381,8 @@ export function ItemDialog({ selection, pending, item, lookup, events, close, re
         </Stack>}
       </Stack>
       <Stack direction="row" gap={1} sx={{ flexShrink: 0 }}>
-        {item && <Button onClick={() => { void navigator.clipboard?.writeText(location.href); }} data-key="detail:copy-link" sx={{ whiteSpace: 'nowrap' }}>Copy link</Button>}
         <Button onClick={close} data-key="detail:close" sx={{ whiteSpace: 'nowrap' }} disableRipple autoFocus>Close</Button>
+        {item && <Button onClick={() => { void navigator.clipboard?.writeText(location.href); }} data-key="detail:copy-link" sx={{ whiteSpace: 'nowrap' }}>Copy link</Button>}
       </Stack>
     </Stack>
     {item && slices.length > 0 && <Box sx={{ px: 3, pb: 1.25, flex: 'none' }}>

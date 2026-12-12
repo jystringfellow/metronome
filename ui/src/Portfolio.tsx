@@ -110,7 +110,7 @@ export function Portfolio({ sections: allSections, board, selection, preferences
   const sections = onlyAttention ? allSections.map(section => ({ ...section, streams: section.streams.filter(entry => needs(entry)) })).filter(section => section.streams.length) : allSections;
   const all = sections.flatMap(section => section.streams);
   const total = new Set(all.map(entry => entry.ws.name)).size;
-  const defaultOpen = () => total <= 8;
+  const defaultOpen = () => total <= 8 || allSections.length === 1;
   const isOpen = (key: string) => toggled[key] ?? defaultOpen();
   const rows = (entries: StreamCount[], prefix: string) => entries.map(entry => <Row key={`${prefix}:${entry.ws.name}`} entry={entry}
     {...{ board, selection, preferences, identity }} dataKey={`overview:${prefix}:${entry.ws.name}`} activity={activityFor(entry.ws.name)} />);

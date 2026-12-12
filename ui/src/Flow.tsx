@@ -28,7 +28,7 @@ function buildLines(events: BoardEvent[], lookup: Lookup): Map<string, Timeline[
   const byItem = new Map<string, { workstream: string; events: BoardEvent[] }>();
   for (const event of events) {
     const item = eventPlacement(event, lookup).item;
-    if (!item) continue;
+    if (!item || item.status === 'dropped' || item.status === 'shelved') continue;
     const entry = byItem.get(item.id);
     if (entry) entry.events.push(event);
     else byItem.set(item.id, { workstream: item.workstream, events: [event] });
@@ -115,7 +115,7 @@ export function FlowView({ board, lookup, scopeNames, title, refreshKey, selecti
 }) {
   const scopeKey = scopeNames?.join('\n');
   const scope = useMemo(() => scopeNames ? new Set(scopeNames) : undefined, [scopeKey]);
-  const { events, loading, error } = useHistory(refreshKey);
+  const { events, loading, error, truncated } = useHistory(refreshKey);
   const now = Date.now();
   const byWorkstream = useMemo(() => buildLines(events, lookup), [events, lookup]);
   const lines = useMemo(() => [...byWorkstream.entries()].filter(([name]) => !scope || scope.has(name)).flatMap(([, list]) => list), [byWorkstream, scope]);
@@ -148,6 +148,7 @@ export function FlowView({ board, lookup, scopeNames, title, refreshKey, selecti
       {title} · last {windowDays} days · built from the event history ({events.length.toLocaleString()} events, {flow.items} items)
     </Typography>
     {error && <Alert severity="warning">{error}</Alert>}
+    {truncated && <Alert severity="warning">The event history is longer than this view reads, so recent work may be missing from these figures.</Alert>}
     {loading && !events.length && <Stack direction="row" gap={1} alignItems="center"><CircularProgress size={18} aria-label="Loading history" />
       <Typography color="text.secondary">Reading the event history</Typography></Stack>}
     <Stack direction="row" flexWrap="wrap" gap={1.5}>

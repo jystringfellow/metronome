@@ -11,6 +11,7 @@ import { useToast } from './Toast';
 import { ActionScope } from './BoardActions';
 import { WorkstreamHealth } from './Health';
 import { ActivityDrawer, scopedEvents } from './ActivityPanel';
+import { resetHistory } from './history';
 import { ItemDialog } from './ItemDialog';
 import { BoardLink, EmptyFinder, hasIdentity, Navigation, Rail, Star, type Open, type StreamCount } from './Rail';
 import { boardURL, useRoute, type Selection } from './route';
@@ -317,9 +318,12 @@ export function App() {
   const overviewStreams = activeGroup !== undefined ? streams.filter(stream => activeGroup !== '' && stream.ws.groups?.includes(activeGroup)) : streams;
   const groupTotalWorkstreams = activeGroup !== undefined && board ? board.workstreams.filter(ws => activeGroup !== '' && ws.groups?.includes(activeGroup)).length : board?.workstreams.length ?? 0;
   const groupedOverview = hasGroups && activeGroup === undefined ? groupStreams(overviewStreams) : [];
-  const portfolioMode = !workstream && (hasGroups || overviewStreams.length > 6);
+  const manyWorkstreams = (board?.workstreams.length ?? 0) > 6;
+  const portfolioMode = !workstream && (hasGroups || manyWorkstreams);
   const [overviewView, setOverviewView] = useOverviewView();
   const [activityOpen, setActivityOpen] = useState(false);
+  const historyOwner = auth.state === 'session' ? auth.actor : auth.state;
+  useEffect(() => resetHistory, [historyOwner]);
   const [seenSeq, setSeenSeq] = useState<number>();
   const matches = normalized ? board?.items.filter(entry => active(entry) && visibleStream(counts.get(entry.workstream)) &&
     (route.filter !== 'mine' || mine.has(entry.id)) && matchesItem(entry)).slice(0, 8) ?? [] : [];
@@ -415,7 +419,7 @@ export function App() {
         explicitWorkstream={route.workstream} shown={railOpen} opened={railOpened} close={() => setRailOpen(false)} labelsFrom={full?.items ?? []} />}
       <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere',
         ...(framed ? { minHeight: 0, overflowY: lanesFill ? 'hidden' : 'auto', pb: 0 } : undefined) }}>
-        {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
+        {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} aria-label={railOpen ? 'Hide workstreams' : 'Show workstreams'} onClick={() => setRailOpen(!railOpen)}
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
         {route.proposal !== undefined && <ProposalPanel key={`${route.proposal}:${actor ?? ''}:${signingOut}`} id={route.proposal}
@@ -470,7 +474,7 @@ export function App() {
             return <OverviewControls selection={selection} view={overviewView} setView={setOverviewView} showLayout={route.view !== 'flow'}
               counts={{ all: board.workstreams.length, mine: [...counts.values()].filter(entry => entry.mineCount > 0).length,
                 favorites: board.workstreams.filter(ws => preferences.favorites.has(ws.name)).length, attention: needing }}
-              summary={`${board.workstreams.length} workstreams · ${needing} need attention · ${totalRuns} running · ${totalReady} ready · ${totalReview} in review${globalApprovers.anyOverCap ? ` · approver over cap: ${globalApprovers.line}` : ''}`} />;
+              summary={`${overviewStreams.length === board.workstreams.length ? '' : `${overviewStreams.length} of `}${board.workstreams.length} workstreams · ${needing} need attention · ${totalRuns} running · ${totalReady} ready · ${totalReview} in review${globalApprovers.anyOverCap ? ` · approver over cap: ${globalApprovers.line}` : ''}`} />;
           })()}
           {board && full && scoped && lookup && <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2,
             ...(lanesFill ? { flex: 1, minHeight: 0 } : framed && !selected ? { flex: 1, minHeight: 0, overflowY: 'auto', pr: 0.5 } : undefined) }}>
@@ -501,7 +505,7 @@ export function App() {
                 {myWork.length > 0 && <MyWork items={myWork} {...{ lookup, selection }} />}
                 {activeGroup !== undefined && groupTotalWorkstreams === 0 ? <Alert severity="warning">{activeGroup ? `No workstreams in group ${activeGroup}.` : 'No group specified.'} <BoardLink
                   data-key="empty-group" selection={{ ...selection, group: undefined, item: undefined }}>Show all workstreams</BoardLink></Alert> :
-                overviewStreams.length ? hasGroups || overviewStreams.length > 6 ? <Portfolio board={board} selection={selection}
+                overviewStreams.length ? hasGroups || manyWorkstreams ? <Portfolio board={board} selection={selection}
                   preferences={preferences} identity={identity}
                   view={overviewView}
                   attentionStreams={[...new Set(attention.map(row => row.item?.workstream ?? ''))].filter(Boolean)}
@@ -522,17 +526,28 @@ export function App() {
         {!error && !signedOut && !!changes?.size && <Typography role="status" color="text.secondary">
           {changes.size} changes since {snapshot?.previous?.toLocaleTimeString()}
         </Typography>}
-        <Typography id="updated" variant="caption" color="text.secondary" sx={{ pt: 1.5, borderTop: '1px solid var(--border)',
-          ...(framed ? { position: 'sticky', bottom: 0, bgcolor: 'var(--bg)', py: 0.75, mt: 'auto !important', flex: 'none', zIndex: 1 } : undefined) }}>
-          {snapshot ? `Last updated ${updatedText}` : signedOut ? 'Not yet updated' : ''}
-          {activity?.entries[0] && <>{' · '}<Button size="small" data-key="activity:latest" onClick={() => setActivityOpen(true)}
-            sx={{ minHeight: 0, p: 0, border: 0, textTransform: 'none', fontWeight: 400, fontSize: 'inherit', color: 'var(--muted)', verticalAlign: 'baseline', '&:hover': { color: 'var(--text)', bgcolor: 'transparent' } }}>
-            Latest: <RelativeTime at={activity.entries[0].event.at} /> · {activity.entries[0].event.type.replaceAll('_', ' ')}
-          </Button></>}
-        </Typography>
+        <Stack direction="row" alignItems="center" justifyContent="space-between" gap={2} flexWrap="wrap" sx={{ pt: 1, borderTop: '1px solid var(--border)',
+          ...(framed ? { position: 'sticky', bottom: 0, bgcolor: 'var(--bg)', py: 0.5, mt: 'auto !important', flex: 'none', zIndex: 1 } : undefined) }}>
+          <Typography id="updated" variant="caption" color="text.secondary">
+            {snapshot ? `Last updated ${updatedText}` : signedOut ? 'Not yet updated' : ''}
+          </Typography>
+          {activity && route.proposal === undefined && !signedOut && <Stack component="section" id="events" direction="row" alignItems="center" gap={1.25}
+            onClick={activity.entries.length || activity.unplaced ? event => {
+              if (event.target instanceof Element && event.target.closest('a, button')) return;
+              setActivityOpen(!activityOpen);
+            } : undefined} sx={activity.entries.length || activity.unplaced ? { cursor: 'pointer' } : undefined}>
+            <Typography component="h2" variant="caption" sx={{ fontWeight: 700 }}>Recent activity</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+              {activity.matching ? <>{activity.matching} {activity.matching === 1 ? 'event' : 'events'} · latest <RelativeTime at={activity.entries[0].event.at} /></> : 'No matching events'}
+            </Typography>
+            {(activity.entries.length > 0 || activity.unplaced > 0) && <Button size="small" data-key="events:toggle" aria-expanded={activityOpen} aria-controls="events-list"
+              aria-label={activityOpen ? 'Hide recent activity' : 'Show recent activity'} onClick={() => setActivityOpen(!activityOpen)}
+              sx={{ minHeight: 24, py: 0, fontSize: '0.75rem' }}>{activityOpen ? 'Hide' : 'Show'}</Button>}
+            <ActivityDrawer open={activityOpen} onClose={() => setActivityOpen(false)} scopeLabel={scopeLabel} activity={activity} lookup={lookup} />
+          </Stack>}
+        </Stack>
       </Stack>
     </Stack>
-    {route.proposal === undefined && !signedOut && <ActivityDrawer open={activityOpen} onClose={() => setActivityOpen(false)} scopeLabel={scopeLabel} activity={activity} lookup={lookup} />}
     {route.proposal === undefined && !signedOut && <ItemDialog {...{ selection, close, restoreFocus }} item={dialogItem} lookup={dialogLookup}
       readError={archiveRead?.key === archiveKey ? archiveRead.error : undefined}
       pending={(!board && !error) || (!!route.item && !candidate && !!board && (archiveRead?.key !== archiveKey || !!archiveRead.pending))}

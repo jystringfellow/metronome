@@ -99,7 +99,7 @@ export function Attention({ board, lookup, selection, now, actor }: { board: Boa
         </Button>
       </Stack>
     </Stack>
-    {open && <Box component="ul" id="attention-list" sx={{ m: 0, mt: 1.25, p: 0, pt: 1, listStyle: 'none', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+    {open && <Box component="ul" id="attention-list" sx={{ m: 0, mt: 1.25, p: 0, pt: 1, listStyle: 'none', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 0.75, maxHeight: '30vh', overflowY: 'auto' }}>
       {rows.map(row => <Box component="li" key={row.key} sx={{
         display: 'flex', alignItems: 'center', gap: 1, pt: 0.75, borderTop: '1px solid var(--border)',
         '&:first-of-type': { pt: 0, borderTop: 0 },

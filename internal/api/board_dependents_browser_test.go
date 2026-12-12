@@ -39,5 +39,5 @@ func TestBoardPageShowsSiblingWaitingOnApprovedSlice(t *testing.T) {
 	page := openBoardBrowser(t, handler)
 	page.open("/items/I1?workstream=default")
 	page.waitFor(boardDialogSection("Next step") + `?.textContent.includes('Waiting for the PR to merge; no merge ask while I1.2 waits on it to merge first.')`)
-	page.check(`!document.querySelector('[role="dialog"]').innerText.includes('Ready to merge')`)
+	page.check(`!document.querySelector('[role="dialog"]').textContent.includes('Ready to merge')`)
 }

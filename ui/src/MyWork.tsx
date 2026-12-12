@@ -1,12 +1,15 @@
 import { Box, Button, Chip, Stack, Typography } from '@mui/material';
 import { useState } from 'react';
 import type { Item } from './api';
-import { statusText } from './Columns';
+import { PRLink, prChips, RunView, statusText } from './Columns';
+import { criteriaAskRevisions } from './criteria';
+import { useNow } from './clock';
 import type { Lookup } from './derive';
 import { BoardLink } from './Rail';
 import type { Selection } from './route';
 
 export function MyWork({ items, lookup, selection }: { items: Item[]; lookup: Lookup; selection: Selection }) {
+  const now = useNow();
   const byWorkstream = new Map<string, Item[]>();
   for (const item of items) {
     const list = byWorkstream.get(item.workstream);
@@ -39,15 +42,33 @@ export function MyWork({ items, lookup, selection }: { items: Item[]; lookup: Lo
         {open && entries.map(item => {
           const asks = lookup.itemFlags.get(item.id)?.length ?? 0;
           const tier = ['ready', 'shelved', 'planning'].includes(item.status) ? item.predicted_tier : item.confirmed_tier;
-          return <Stack key={item.id} direction="row" alignItems="center" gap={1.5} className="my-work-row"
-            sx={{ px: 1.5, py: 0.5, minHeight: 40, borderTop: '1px solid var(--border)', flexWrap: 'wrap' }}>
+          const parts = (lookup.itemSlices.get(item.id) ?? []).filter(part => part.status !== 'dropped');
+          const runs = [
+            ...(item.status === 'planning' && lookup.openPlans.get(item.id) ? [{ run: lookup.openPlans.get(item.id)!, state: 'planning' }] : []),
+            ...(lookup.openReleases.get(item.id) ? [{ run: lookup.openReleases.get(item.id)!, state: 'release' }] : []),
+            ...parts.flatMap(part => { const run = lookup.openRuns.get(part.id); return run ? [{ run, state: statusText(part.status) }] : []; }),
+          ];
+          const prParts = parts.filter(part => part.pr);
+          return <Box key={item.id} component="article" data-id={item.id} className="my-work-row"
+            sx={{ px: 1.5, py: 0.5, minHeight: 40, borderTop: '1px solid var(--border)' }}>
+            <Stack direction="row" alignItems="center" gap={1.5} data-card={item.id} data-kind="item" sx={{ flexWrap: 'wrap' }}>
             <Typography component="span" className="mono" variant="caption" color="text.secondary" sx={{ width: 150, flex: 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.ref}</Typography>
             <BoardLink underline="hover" data-key={`my-work:${item.id}`} selection={{ ...selection, workstream: item.workstream, item: item.id }}
               sx={{ flex: '1 1 320px', minWidth: 0, fontWeight: 600, fontSize: '0.875rem', color: 'var(--text)' }}>{item.title}</BoardLink>
             <Chip size="small" data-tone={item.status === 'executing' || item.status === 'releasing' ? 'info' : undefined} label={statusText(item.status)} />
             {!!tier && <Typography variant="caption" color="text.secondary" sx={{ width: 40, flex: 'none' }}>Tier {tier}</Typography>}
             {asks > 0 && <Chip size="small" data-tone="warn" label={`${asks} ${asks === 1 ? 'ask' : 'asks'}`} />}
-          </Stack>;
+            </Stack>
+            {runs.map(({ run, state }) => <RunView key={run.id} {...{ run, state, now }} leaseSeconds={lookup.leaseSeconds} />)}
+            {prParts.length > 0 && <Stack gap={0.5} sx={{ py: 0.5 }}>
+              {prParts.map(part => <Stack key={part.id} direction="row" gap={0.75} alignItems="center" flexWrap="wrap">
+                <PRLink pr={part.pr!} ask={part.merge_hold ? undefined : part.merge_ask} />
+                {part.merge_ask?.criteria_out_of_date && <Typography variant="body2" component="span" data-criteria-ask>{criteriaAskRevisions(part.merge_ask)}</Typography>}
+                {prChips(part.pr!, part).map(({ label, tone }) => <Chip key={label} label={label} size="small" data-tone={tone} />)}
+                {part.merge_ask && !part.merge_hold && <Typography variant="body2" component="span">for @{part.merge_ask.owner}</Typography>}
+              </Stack>)}
+            </Stack>}
+          </Box>;
         })}
       </Box>;
     })}

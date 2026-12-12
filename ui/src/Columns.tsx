@@ -141,7 +141,7 @@ export function SliceState({ slice, lookup, claimed, dialog }: { slice: Slice; l
   </>;
 }
 
-function prChips(pr: PR, slice: Slice) {
+export function prChips(pr: PR, slice: Slice) {
   const chips: { label: string; tone: Tone }[] = [!pr.checks_recorded ? { label: 'Checks not recorded', tone: 'info' } :
     pr.checks_green ? { label: 'Checks passed', tone: 'ok' } : { label: 'Checks failed', tone: 'danger' }];
   if (slice.merge_hold) chips.push({ label: mergeHoldText(slice.merge_hold), tone: 'warn' });

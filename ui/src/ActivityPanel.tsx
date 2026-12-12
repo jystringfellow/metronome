@@ -24,7 +24,7 @@ export function scopedEvents({ events, lookup, selection, mine, favorites, group
     if (selection.filter === 'mine' && !mine.has(item?.id ?? '')) continue;
     if (selection.filter === 'favorites' && !selection.workstream && !favorites.has(workstream ?? '')) continue;
     matching++;
-    if (entries.length < 100) entries.push({ event, prefix: !selection.workstream && workstream ? `${workstream} · ` : '' });
+    if (entries.length < 30) entries.push({ event, prefix: !selection.workstream && workstream ? `${workstream} · ` : '' });
   }
   return { entries, matching, unplaced };
 }
@@ -32,8 +32,9 @@ export function scopedEvents({ events, lookup, selection, mine, favorites, group
 export function ActivityDrawer({ open, onClose, scopeLabel, activity, lookup }: {
   open: boolean; onClose: () => void; scopeLabel: string; activity?: ScopedEvents; lookup?: Lookup;
 }) {
-  return <Drawer anchor="right" open={open} onClose={onClose} aria-labelledby="activity-title"
-    slotProps={{ backdrop: { invisible: true }, paper: { sx: { width: 'min(440px, 100vw)', bgcolor: 'var(--surface)', borderLeft: '1px solid var(--border)' } } }}>
+  if (!open) return null;
+  return <Drawer anchor="right" variant="persistent" open onClose={onClose} aria-labelledby="activity-title" disablePortal
+    slotProps={{ root: { onClick: (event: { stopPropagation: () => void }) => event.stopPropagation() }, paper: { sx: { width: 'min(440px, 100vw)', height: 'calc(100% - 48px)', bgcolor: 'var(--surface)', borderLeft: '1px solid var(--border)' } } }}>
     <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} sx={{ px: 2.5, py: 1.5, borderBottom: '1px solid var(--border)', flex: 'none' }}>
       <Stack>
         <Typography id="activity-title" component="h2" variant="h6">Recent activity</Typography>
@@ -41,7 +42,7 @@ export function ActivityDrawer({ open, onClose, scopeLabel, activity, lookup }: 
       </Stack>
       <Button onClick={onClose} data-key="activity:close" autoFocus>Close</Button>
     </Stack>
-    <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: 2.5, py: 1.5, scrollbarWidth: 'thin' }}>
+    <Box id="events-list" sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: 2.5, py: 1.5, scrollbarWidth: 'thin' }}>
       {activity && lookup && activity.entries.length ? <Box component="ol" sx={{
         m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 0.75, fontSize: '0.8125rem', overflowWrap: 'anywhere',
         '& > li': { pt: 0.75, borderTop: '1px solid var(--border)' }, '& > li:first-of-type': { pt: 0, borderTop: 0 },

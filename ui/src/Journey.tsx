@@ -23,7 +23,7 @@ function describe(phase: Phase) {
 }
 
 export function Journey({ item, lookup, refreshKey }: { item: Item; lookup: Lookup; refreshKey: unknown }) {
-  const { events, loading, error } = useHistory(refreshKey);
+  const { events, loading, error, truncated } = useHistory(refreshKey);
   const mine = useMemo(() => events.filter(event => eventPlacement(event, lookup).item?.id === item.id), [events, lookup, item.id]);
   const line = useMemo(() => timeline(mine), [mine]);
   const now = Date.now();
@@ -40,7 +40,9 @@ export function Journey({ item, lookup, refreshKey }: { item: Item; lookup: Look
     return { phase, state: phase === current && item.status !== 'done' ? 'active' : 'done', start, end };
   });
   if (error && !events.length) return <Alert severity="warning">{error}</Alert>;
+  const truncatedNote = truncated && <Alert severity="warning" sx={{ mb: 1.5 }}>The event history is longer than this view reads, so recent events may be missing.</Alert>;
   return <Box component="ol" aria-label="Item journey" sx={{ m: 0, p: 0, listStyle: 'none' }}>
+    {truncatedNote}
     {loading && !events.length && <Stack direction="row" gap={1} alignItems="center" mb={1.5}>
       <CircularProgress size={16} aria-label="Loading history" /><Typography variant="body2" color="text.secondary">Reading the event history</Typography>
     </Stack>}

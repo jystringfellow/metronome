@@ -1386,8 +1386,8 @@ func TestBoardPageThemeModeToggle(t *testing.T) {
 	page.open("/?workstream=example")
 	bgProp := boardThemeProperty{"--bg", "body", "background-color", true}
 	accentProp := boardThemeProperty{"--accent", `#workstreams a[aria-current="page"]`, "background-color", true}
-	const nextDark = `document.getElementById('mode')?.textContent === 'Dark' && document.getElementById('mode')?.getAttribute('aria-label') === 'Switch to dark mode'`
-	const nextLight = `document.getElementById('mode')?.textContent === 'Light' && document.getElementById('mode')?.getAttribute('aria-label') === 'Switch to light mode'`
+	const nextDark = `document.getElementById('mode')?.getAttribute('aria-label') === 'Switch to dark mode' && !!document.querySelector('#mode svg')`
+	const nextLight = `document.getElementById('mode')?.getAttribute('aria-label') === 'Switch to light mode' && !!document.querySelector('#mode svg')`
 	page.waitFor(`!document.documentElement.hasAttribute('data-theme') && ` + nextDark)
 	page.waitFor(boardStyleCheck(t, bgProp, defaultLight))
 
@@ -1462,8 +1462,8 @@ func TestBoardPageRailPreferences(t *testing.T) {
 	page := openBoardBrowser(t, api.Handler(eng))
 	page.viewport(1440, 900)
 	page.open("/")
-	const shown = `document.querySelector('#rail') && document.querySelector('#rail-toggle[aria-expanded="true"]').textContent === 'Hide rail'`
-	const hidden = `!document.querySelector('#rail') && document.querySelector('#rail-toggle[aria-expanded="false"]').textContent === 'Workstreams'`
+	const shown = `document.querySelector('#rail') && document.querySelector('#rail-toggle[aria-expanded="true"]').getAttribute('aria-label') === 'Hide workstreams'`
+	const hidden = `!document.querySelector('#rail') && document.querySelector('#rail-toggle[aria-expanded="false"]').getAttribute('aria-label') === 'Show workstreams'`
 	const savedHidden = `localStorage.getItem('metronome.rail') === 'hidden'`
 	const savedOpen = `localStorage.getItem('metronome.rail') === 'open'`
 	page.check(shown + ` && localStorage.getItem('metronome.rail') === null`)
@@ -1542,8 +1542,8 @@ func TestBoardPageActivityDisclosureRefresh(t *testing.T) {
 	page.waitFor(visibleRows + ` && document.querySelectorAll('#attention-list li').length === 33 &&
 		document.querySelector('#events-list li').textContent.includes('New matching question while open') &&
 		document.querySelector('#events button[aria-expanded="true"]') && document.querySelector('#attention button[aria-expanded="true"]')`)
-	page.click(attention)
 	page.click(events)
+	page.click(attention)
 	raise("I1", "New matching question while closed")
 	boardRefresh(page)
 	page.waitFor(`document.querySelector('#events').textContent.includes('35 events') &&
@@ -1614,6 +1614,8 @@ func TestBoardPageWorkstreamGroups(t *testing.T) {
 
 	page := openBoardBrowser(t, svc)
 	page.open("/")
+	page.eval(`localStorage.setItem('metronome.overview.view', 'cards'); true`)
+	page.open("/")
 	page.waitFor(`Array.from(document.querySelectorAll('#workstreams .rail-group')).map(el => el.dataset.group).join(',') === 'a,a-b,pat,platform,ungrouped,' &&
 		document.querySelectorAll('.rail-group[data-group="pat"] .finder-link').length === 1 &&
 		document.querySelectorAll('.rail-group[data-group="platform"] .finder-link').length === 2 &&
@@ -1655,11 +1657,11 @@ func TestBoardPageWorkstreamGroups(t *testing.T) {
 		document.title.startsWith('platform · ') &&
 		document.querySelectorAll('.overview-card').length === 2 &&
 		!document.querySelector('.overview-card[data-workstream="default"]') &&
-		document.getElementById('tiles')?.textContent.includes('of 2 in group') &&
+		document.querySelector('.overview-controls')?.textContent.includes('2 of ') &&
 		document.getElementById('attention')?.textContent.includes('pat · F1 needs an answer') &&
 		!document.getElementById('attention')?.textContent.includes('lee · F2')`)
 
-	page.click(`[data-key="overview:billing"]`)
+	page.click(`[data-key^="overview:"][data-key$=":billing"]`)
 	page.waitFor(`location.search === '?workstream=billing'`)
 
 	page.click(`[data-key="header-group:pat"]`)
@@ -1737,23 +1739,23 @@ func TestBoardPageWorkstreamGroupReviewers(t *testing.T) {
 		svc.ServeHTTP(w, r)
 	}))
 
-	const approvers = "Instance-wide approver load: rev-outside 3/2 over cap · rev-shared 3/2 over cap"
-	checkTiles := func(workstreams, attention, running, review string) {
+	const approvers = "approver over cap: rev-outside 3/2 over cap · rev-shared 3/2 over cap"
+	checkSummary := func(parts ...string) {
 		t.Helper()
-		page.waitFor(fmt.Sprintf(`Array.from(document.querySelectorAll('#tiles .tile'), tile =>
-			Array.from(tile.children, node => node.textContent).join('|')).join(';') === %q`,
-			"Workstreams|"+workstreams+";Needs attention|"+attention+";Running|"+running+"|0 ready across view;In review|"+review+"|"+approvers))
+		for _, part := range parts {
+			page.waitFor(`document.querySelector('.overview-controls')?.textContent.includes(` + strconv.Quote(part) + `)`)
+		}
 	}
 	page.open("/")
-	checkTiles("2|of 2 total", "2|2 over cap", "1", "2")
+	page.eval(`localStorage.setItem('metronome.overview.view', 'cards'); true`)
+	page.open("/")
+	checkSummary("2 workstreams", "1 running", "2 in review", approvers)
 	page.check(`document.querySelectorAll('.overview-card[data-workstream="billing"]').length === 2`)
 
 	page.open("/?group=platform")
-	checkTiles("1|of 1 in group", "1|1 over cap", "1", "1")
+	checkSummary("1 of 2 workstreams", "1 running", "1 in review", approvers)
 	page.click(`[data-key="attention:toggle"]`)
-	page.waitFor(`document.getElementById('attention-list')?.textContent === 'rev-shared · over reviewer cap (3/2)' &&
-		document.getElementById('reviewers')?.textContent.includes('rev-outside 3/2 over cap') &&
-		document.getElementById('reviewers')?.textContent.includes('rev-shared 3/2 over cap')`)
+	page.waitFor(`document.getElementById('attention-list')?.textContent === 'rev-shared · over reviewer cap (3/2)'`)
 	page.waitFor(fmt.Sprintf(`document.querySelector('#events button[aria-expanded="false"]') &&
 		document.getElementById('events').textContent.includes('1 event · latest') &&
 		document.querySelector('#events time')?.dateTime === %q`, billingEvent.Format(time.RFC3339)))
@@ -1762,9 +1764,9 @@ func TestBoardPageWorkstreamGroupReviewers(t *testing.T) {
 		document.getElementById('events-list').textContent.includes('Billing PR') &&
 		document.getElementById('events-list').textContent.includes('1 recent events could not be placed in this view')`)
 	boardSetView(page, "/?group=platform&label=review")
-	checkTiles("1|of 1 in group", "1|1 over cap", "1", "1")
+	checkSummary("1 of 2 workstreams", "1 in review")
 	boardSetView(page, "/?group=platform&label=other")
-	checkTiles("1|of 1 in group", "0|nothing waiting", "1", "0")
+	checkSummary("1 of 2 workstreams", "0 in review")
 	page.open("/?workstream=unknown")
 	page.check(`!document.getElementById('tiles')`)
 }
@@ -1959,10 +1961,12 @@ func TestBoardPageCriteriaRevisions(t *testing.T) {
 			dialog.querySelector('[data-history]').textContent.includes('pat revised criteria for I1 to revision 1: Clarify verification') &&
 			dialog.querySelector('[data-history]').textContent.includes('pat revised criteria for I1.1 to revision 1: Clarify output');
 	})()`)
+	page.click(`[data-key="tab:overview"]`)
 	page.click(`[aria-label="I1 acceptance criteria"] summary`)
-	page.check(`document.querySelector('[aria-label="I1 acceptance criteria"]').innerText.includes('Old item criterion')`)
+	page.check(`document.querySelector('[aria-label="I1 acceptance criteria"]').textContent.includes('Old item criterion')`)
+	page.click(`[data-key="tab:slices"]`)
 	page.click(`[aria-label="I1.1 acceptance criteria"] summary`)
-	page.check(`document.querySelector('[aria-label="I1.1 acceptance criteria"]').innerText.includes('Old slice criterion')`)
+	page.check(`document.querySelector('[aria-label="I1.1 acceptance criteria"]').textContent.includes('Old slice criterion')`)
 
 	// Comment-only acknowledgement empties the queue but cannot prove the PR body is current.
 	lock.Lock()
@@ -2386,7 +2390,7 @@ func TestBoardPageCriteriaEngineGenerations(t *testing.T) {
 			}
 			if test.prior {
 				page.click(`[aria-label="I1.1 acceptance criteria"] summary`)
-				page.check(`document.querySelector('[aria-label="I1.1 acceptance criteria"]').innerText.includes('Earlier owner criterion')`)
+				page.check(`document.querySelector('[aria-label="I1.1 acceptance criteria"]').textContent.includes('Earlier owner criterion')`)
 			}
 			boardCriteriaMergeAsk(t, eng)
 			boardRefresh(page)
