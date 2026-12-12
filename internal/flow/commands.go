@@ -717,7 +717,7 @@ func (d *decider) startPlan(ctx context.Context, it *Item, workstream string, pr
 	}
 	if authored.Propose {
 		d.proposePlan(it, authored.Slices, nil, approver, source, "")
-		d.applyPlanGate(it, len(authored.Slices), nil, "", source)
+		d.applyPlanGate(it, approver, len(authored.Slices), nil, "", source)
 	}
 	return nil
 }

@@ -164,7 +164,7 @@ func (d *decider) planGateAllows(it *Item, source string) (PlanGate, bool) {
 	return gate, true
 }
 
-func (d *decider) applyPlanGate(it *Item, sliceCount int, decisions []PlanDecision, runID, source string) {
+func (d *decider) applyPlanGate(it *Item, owner string, sliceCount int, decisions []PlanDecision, runID, source string) {
 	gate, allowed := d.planGateAllows(it, source)
 	if !allowed {
 		return
@@ -186,7 +186,7 @@ func (d *decider) applyPlanGate(it *Item, sliceCount int, decisions []PlanDecisi
 		notice = fmt.Sprintf("The plan for %s (%d slices) was %s; runner %s proposed it under run %s. Answer to acknowledge, or send it back before any slice is claimed or has a PR: metronome plan send-back %s --reason TEXT.",
 			it.Title, sliceCount, evidence, d.s.Runs[runID].RunnerID, runID, it.ID)
 	}
-	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskVerify, it.Owner, notice+planDecisionText(decisions, true))
+	d.raiseFlag(Subject{Kind: SubjectItem, ID: it.ID}, AskVerify, owner, notice+planDecisionText(decisions, true))
 	d.emit(EvPlanAutoApproved, planAutoApproved{ItemID: it.ID, RunID: runID, Gate: gate, Tier: tier, NoticeID: d.lastFlagID()})
 	d.gateEvents = make(map[int]bool, len(d.events)-first)
 	for index := first; index < len(d.events); index++ {

@@ -436,3 +436,25 @@ func TestPlanAutoStartSkipsOwnersWithoutAWorkstreamRole(t *testing.T) {
 		t.Fatalf("started %v; I1 is %s", started, h.item("I1").Status)
 	}
 }
+
+func TestGateNoticeForAuthoredPlanGoesToTheDriver(t *testing.T) {
+	h := driverHarness(t, false, "driver", "alice")
+	h.ok(h.eng.SetPlanGate(ctx(), "operator", "", "default", flow.PlanGate{Approval: "never"}))
+	item := driverItem()
+	item.PredictedTier = intp(1)
+	item.Slices = []flow.SliceSpec{{Title: "Export API", Repo: "acme/app"}}
+	h.driverIntake(item)
+	h.ok(h.eng.StartPlan(ctx(), "alice", "", "", "I1"))
+	it := h.item("I1")
+	if it.Owner != "alice" || it.Status != flow.ItemExecuting || it.AutoApproval == nil {
+		t.Fatalf("item = %+v", it)
+	}
+	var notice *flow.Flag
+	h.eng.View(func(s *flow.State) { notice = s.Flags[it.AutoApproval.NoticeID] })
+	if notice == nil || notice.Ask != flow.AskVerify || notice.Owner != "alice" {
+		t.Fatalf("verify notice = %+v, want it addressed to the driver alice", notice)
+	}
+	if len(h.inbox("acme-team")) != 0 {
+		t.Fatalf("previous owner got %+v", h.inbox("acme-team"))
+	}
+}
