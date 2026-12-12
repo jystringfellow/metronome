@@ -45,7 +45,7 @@ Service:
   serve [--addr 127.0.0.1:7340] [--db metronome.db | --db-env NAME] [--tick 30s] [--config FILE]  board at /, probes at /healthz and /readyz
                          a postgres:// URL selects PostgreSQL
         [--standby] [--standby-hold 25s] [--drain-delay 3s]
-        [--advertise-url http://HOST:PORT] [--advertise-allow-global [--advertise-allow-global-cidr CIDR,...]]
+        [--advertise-url http://HOST:PORT] [--advertise-allow-global --advertise-allow-global-cidr CIDR,...]
         [--secret-file NAME ...] [--secret-files-only]
         Read declared NAME values once at startup from paths in NAME_FILE (1 byte to 1 MiB); restart to rotate.
         --secret-files-only refuses nonempty direct env values by known or configured credential name or
@@ -705,6 +705,9 @@ func (a *app) serve(parent context.Context) (result error) {
 	}
 	if len(startup.advertiseGlobalCIDRs) != 0 && !*startup.advertiseGlobal {
 		return usagef("--advertise-allow-global-cidr requires --advertise-allow-global")
+	}
+	if *startup.advertiseGlobal && len(startup.advertiseGlobalCIDRs) == 0 {
+		return usagef("--advertise-allow-global requires --advertise-allow-global-cidr: without a CIDR list any global-unicast address a writer publishes is accepted")
 	}
 	advertise := bracketAdvertiseHost(*startup.advertiseURL)
 	if advertise != "" {
