@@ -1843,16 +1843,20 @@ assignment, concurrency, lease interval, remote polling, backoff and PR flags as
 `--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
 registered actor makes claims.
 
-Stored `dispatcher set` applies **concurrency, idle, max_idle, max_failures, poll and every** in place.
+Stored `dispatcher set` applies **concurrency, idle, max_idle, max_failures, poll and every** in place,
+and also a loosening of **assigned** from true to false (`--assigned=false`). Loosening only widens what
+the dispatcher may claim, so runs it already holds stay valid: its next claim includes unassigned items as
+well as its own assignments.
 The running definition's `revision`, held runs and leases stay intact; `config_revision` advances.
 Health `every_seconds` updates in place. New run claims use the latest intervals and limits; active
 renewal and polling keep their current intervals. Increasing concurrency wakes the claimer immediately;
 lowering it waits for existing runs to finish without closing them. Tuning a stopped dispatcher starts
 it again after its held runs drain. An unchanged set does not restart it.
 
-Changing **command, params, runner, stage, remote, assigned, open_pr, pr_base, draft, skill, sandboxed**
-or the resolved immutable skill pin requires a
-new running definition. Local dispatchers still restart immediately, sending SIGTERM to their child
+Changing **command, params, runner, stage, remote, open_pr, pr_base, draft, skill, sandboxed**, tightening
+**assigned** from false to true, or the resolved immutable skill pin requires a
+new running definition. When one set combines such a change with an in-place change, including an assigned
+loosening, the whole set takes the new-definition path. Local dispatchers still restart immediately, sending SIGTERM to their child
 process groups and waiting for exit. For a remote dispatcher with open attributed runs, the tracker
 instead records a durable pending definition and its affected run IDs. The active revision stays intact,
 so those runs continue polling and renewing. New claims from that dispatcher are fenced immediately;

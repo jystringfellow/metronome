@@ -2411,13 +2411,15 @@ Both models run at the same time through one claim protocol.
   close note; it does not cancel the task.
   A task reference that prevents recording because it contains a credential or run directory is omitted
   from wrapper diagnostics.
-- Stored dispatcher tuning changes only concurrency, idle, max_idle, max_failures, poll and every.
-  `workstream_dispatcher_tuned` advances ConfigRevision while preserving the running Revision, runs and
+- Stored dispatcher tuning changes only concurrency, idle, max_idle, max_failures, poll, every and a
+  loosening of assigned from true to false, which only widens what the dispatcher may claim; the next claim
+  includes unassigned items. `workstream_dispatcher_tuned` advances ConfigRevision while preserving the running Revision, runs and
   leases. Loop health every_seconds updates immediately. Limits and intervals apply to subsequent claims;
   existing polling and renewal intervals stay intact. Raising concurrency wakes the claimer; lowering it
   drains toward the limit without closing runs. Changed settings restart a stopped loop after held runs drain.
-- Command, params, runner, stage, remote, assigned, open_pr, pr_base, draft, skill, sandboxed and
-  changes to the resolved immutable skill pin require a restart. Local
+- Command, params, runner, stage, remote, tightening assigned from false to true, open_pr, pr_base, draft,
+  skill, sandboxed and changes to the resolved immutable skill pin require a restart, including when they are
+  combined with a tuning change in the same set. Local
   definitions apply immediately. A remote definition with any open attributed run instead records
   `workstream_dispatcher_update_pending` containing desired Spec and sorted AffectedRuns, keeping the active
   Revision. Partial sets patch Pending.Spec; scheduling changes during a drain remain desired settings
