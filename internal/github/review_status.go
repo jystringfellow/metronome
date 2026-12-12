@@ -73,6 +73,8 @@ type statusClassifier struct {
 	eligible  map[string]bool
 	queued    map[string]bool
 	deadline  time.Time
+	floor     time.Time
+	cutoff    string
 	reworking bool
 	lines     []statusLine
 }
@@ -90,6 +92,7 @@ func explainReview(sl flow.Slice, settings flow.ReviewSettings, owner string, sn
 			c.recorded[cmd.CommandID] = true
 		}
 	}
+	_, c.floor, c.cutoff = reviewTriggerFloor(sl)
 	quiet := time.Duration(settings.QuietSeconds) * time.Second
 	switch {
 	case sl.Status == flow.SliceInReview:
@@ -203,9 +206,6 @@ func (c *statusClassifier) person(comment Comment) (skip, own, trusted bool, err
 	if IsSelfComment(comment, c.sl) {
 		return false, true, false, nil
 	}
-	if isViewer(comment.Author, c.activity.Viewer) {
-		return true, false, false, nil
-	}
 	trusted, err = Counted(comment, c.settings, c.sl, c.activity, c.canWrite)
 	return false, false, trusted, err
 }
@@ -222,6 +222,8 @@ func (c *statusClassifier) command(comment Comment, label string) {
 		c.add(false, label, comment.URL, "already acted on; the same command does not start rework twice", comment.CreatedAt, id)
 	case c.reworking:
 		c.add(true, label, comment.URL, "the queued rework carries it", comment.CreatedAt, id)
+	case !c.recorded[id] && !c.sl.PR.FeedbackAnyTime && !comment.CreatedAt.After(c.floor):
+		c.add(false, label, comment.URL, "posted at or before the "+c.cutoff+" cutoff ("+c.floor.UTC().Format("15:04 UTC")+"), so it does not start rework", comment.CreatedAt, id)
 	default:
 		c.add(true, label, comment.URL, "starts a rework", comment.CreatedAt, id)
 	}
