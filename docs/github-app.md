@@ -122,8 +122,9 @@ Each round looks up the owner's installation once, and when the owner has one, c
 repository the round names, with at most 20 repository lookups per owner per round. Results are remembered
 for five minutes, so repositories past the bound are checked in later rounds. An owner without an installation
 is not installed for any of its repositories; for an owner with one, only the repositories its installation does
-not cover (a selected-repositories installation, or a deleted or renamed repository) are treated as not
-installed, so covered repositories still get the owner's token.
+not cover (a selected-repositories installation, or a deleted, renamed or transferred repository, which
+GitHub answers with 404 or a redirect) are treated as not installed, so covered repositories still get the
+owner's token. Any other lookup failure fails the round.
 When a repository's owner has no installation, the round still runs for every other owner. Each such
 repository is reported once per round, for example
 `owner acme: the GitHub App is not installed (install it in the org to publish for acme/app)`, on the loop's
@@ -141,7 +142,9 @@ withheld transition once the App is installed. The round reports the withheld co
 and keeps doing so until the App is installed or the repository leaves the workstream. The failure reads
 `N transition(s) stay pending; cursor at M` first, then the bounded notes, so the count and cursor survive the
 300-character cut of loop health's last error however many repositories are uncovered. A repository the owner's
-installation does not cover is reported as `the GitHub App installation does not cover <repo>`.
+installation does not cover is reported as `the GitHub App installation does not cover <repo>`. A repository
+past the round's 20-lookup bound is held for that round too, but reported as
+`<repo> is not yet checked against the GitHub App installation (it is checked in a later round; no action needed)`.
 
 `github_owner: repo` is accepted only in discovery mode. With `METRONOME_GITHUB_APP_INSTALLATION_ID` set,
 `serve` and `config check` refuse it with

@@ -354,17 +354,17 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 			targets = append(targets, transitionRepos(transition)...)
 		}
 	}
-	var missing []string
+	var missing, unchecked []string
 	extra := []string{"METRONOME_WORKSTREAM=" + batch.Workstream, "METRONOME_PUBLISHER=" + batch.Publisher, "METRONOME_PUBLISHER_STATE=" + file, "METRONOME_PUBLISHER_REPO=" + options.repo}
 	if repoMode {
-		cmd.Env, missing, err = a.ownerChildEnv(ctx, owner, kind, args, options.provider, targets, extra...)
+		cmd.Env, missing, unchecked, err = a.ownerChildEnv(ctx, owner, kind, args, options.provider, targets, extra...)
 	} else {
 		cmd.Env, err = a.providerChildEnv(ctx, owner, kind, args, options.provider, extra...)
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}
-	notes := notInstalledNotes(targets, missing)
+	notes := notInstalledNotes(targets, missing, unchecked)
 	if repoMode {
 		a.reportOwnerNotes(ctx, owner, notes)
 	}

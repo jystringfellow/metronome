@@ -64,14 +64,15 @@ func OwnerTargets(targets []string) (map[string][]string, []string) {
 // repository targets (owner/name) is checked against the installation, and those it
 // does not cover are returned in missing as the full target, so that covered
 // repositories are not held because of uncovered ones. Targets without a repository
-// part are not checked.
-func (s *Source) EnvironForOwners(ctx context.Context, targets []string, kind Kind, base []string) ([]string, []string, error) {
+// part are not checked. Targets past the probe bound are also in missing for this
+// call, and are named again in unchecked.
+func (s *Source) EnvironForOwners(ctx context.Context, targets []string, kind Kind, base []string) (env, missing, unchecked []string, err error) {
 	if !s.Discovering() {
-		return nil, nil, fmt.Errorf("github_owner %s requires GitHub App installation discovery; unset %sINSTALLATION_ID", RepoOwner, prefix)
+		return nil, nil, nil, fmt.Errorf("github_owner %s requires GitHub App installation discovery; unset %sINSTALLATION_ID", RepoOwner, prefix)
 	}
 	groups, owners := OwnerTargets(targets)
-	env := WithoutOwnerTokens(WithoutCredentials(base))
-	var granted, missing []string
+	env = WithoutOwnerTokens(WithoutCredentials(base))
+	var granted []string
 	for _, owner := range owners {
 		token, err := s.Token(ctx, owner, kind)
 		if errors.Is(err, ErrNotInstalled) {
@@ -79,30 +80,35 @@ func (s *Source) EnvironForOwners(ctx context.Context, targets []string, kind Ki
 			continue
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("owner %s: %w", owner, err)
+			return nil, nil, nil, fmt.Errorf("owner %s: %w", owner, err)
 		}
 		probes := 0
 		for _, target := range groups[owner] {
-			covered, err := s.covers(ctx, owner, target, &probes)
+			covered, checked, err := s.covers(ctx, owner, target, &probes)
 			if err != nil {
-				return nil, nil, fmt.Errorf("owner %s: %w", owner, err)
+				return nil, nil, nil, fmt.Errorf("owner %s: %w", owner, err)
 			}
 			if !covered {
 				missing = append(missing, target)
+			}
+			if !checked {
+				unchecked = append(unchecked, target)
 			}
 		}
 		env = append(env, OwnerTokenVar(owner)+"="+token)
 		granted = append(granted, owner)
 	}
-	return append(env, OwnersVar+"="+strings.Join(granted, ",")), missing, nil
+	return append(env, OwnersVar+"="+strings.Join(granted, ",")), missing, unchecked, nil
 }
 
-// covers reports whether the owner's installation covers target. A repository past
-// the probe bound is reported uncovered for this call and checked in a later one.
-func (s *Source) covers(ctx context.Context, owner, target string, probes *int) (bool, error) {
+// covers reports whether the owner's installation covers target, and whether it was
+// checked. A repository past the probe bound is reported uncovered and unchecked for
+// this call and checked in a later one. A repository that is not found or redirects
+// (renamed or transferred) is uncovered.
+func (s *Source) covers(ctx context.Context, owner, target string, probes *int) (covered, checked bool, err error) {
 	_, repo, ok := strings.Cut(target, "/")
 	if !ok {
-		return true, nil
+		return true, true, nil
 	}
 	s.mu.Lock()
 	entry := s.owners[owner]
@@ -115,7 +121,7 @@ func (s *Source) covers(ctx context.Context, owner, target string, probes *int) 
 	case entry.lock <- struct{}{}:
 		defer func() { <-entry.lock }()
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return false, true, ctx.Err()
 	}
 	now := s.Now()
 	for key, cached := range entry.repos {
@@ -125,19 +131,19 @@ func (s *Source) covers(ctx context.Context, owner, target string, probes *int) 
 	}
 	key := strings.ToLower(target)
 	if cached, ok := entry.repos[key]; ok {
-		return cached.covered, nil
+		return cached.covered, true, nil
 	}
 	if *probes >= maxRepoProbes {
-		return false, nil
+		return false, false, nil
 	}
 	*probes++
-	_, err := s.lookup(ctx, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/installation")
-	if err != nil && !is404(err) {
-		return false, err
+	_, err = s.lookup(ctx, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/installation")
+	if err != nil && !is404(err) && !isRedirect(err) {
+		return false, true, err
 	}
 	if entry.repos == nil {
 		entry.repos = map[string]repoCoverage{}
 	}
 	entry.repos[key] = repoCoverage{covered: err == nil, expires: now.Add(notInstalledTTL)}
-	return err == nil, nil
+	return err == nil, true, nil
 }

@@ -22,6 +22,13 @@ type ownerMint struct {
 // installation does not cover, as with a selected-repositories installation.
 func ownerFixture(t *testing.T, installed map[string]string, uncovered ...string) (*Source, func() []ownerMint, func() []string) {
 	t.Helper()
+	return ownerFixtureStatus(t, installed, nil, uncovered...)
+}
+
+// ownerFixtureStatus also answers the repository installation lookup for each target
+// in statuses with that status, as GitHub answers 301 for a renamed repository.
+func ownerFixtureStatus(t *testing.T, installed map[string]string, statuses map[string]int, uncovered ...string) (*Source, func() []ownerMint, func() []string) {
+	t.Helper()
 	_, vars := fixture(t)
 	delete(vars, prefix+"INSTALLATION_ID")
 	var mu sync.Mutex
@@ -34,6 +41,13 @@ func ownerFixture(t *testing.T, installed map[string]string, uncovered ...string
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		switch {
 		case len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
+			if status := statuses[parts[1]+"/"+parts[2]]; status != 0 {
+				if status/100 == 3 {
+					w.Header().Set("Location", "/repositories/42/installation")
+				}
+				w.WriteHeader(status)
+				return
+			}
 			if id := installed[parts[1]]; id != "" && !slices.Contains(uncovered, parts[1]+"/"+parts[2]) {
 				fmt.Fprintf(w, `{"id":%s}`, id)
 				return
@@ -92,7 +106,7 @@ func envValue(env []string, name string) (string, bool) {
 func TestEnvironForOwnersMintsOneTokenPerOwner(t *testing.T) {
 	source, mints, _ := ownerFixture(t, map[string]string{"acme": "11", "my-org": "22"})
 	base := []string{"PATH=/bin", "GH_TOKEN=ambient", "GITHUB_TOKEN=ambient", "GH_TOKEN_STALE=old", "METRONOME_GITHUB_OWNERS=stale", prefix + "PRIVATE_KEY=key"}
-	env, missing, err := source.EnvironForOwners(t.Context(), []string{"acme/app", "My-Org/site", "acme/other"}, ReadOnly, base)
+	env, missing, _, err := source.EnvironForOwners(t.Context(), []string{"acme/app", "My-Org/site", "acme/other"}, ReadOnly, base)
 	if err != nil || len(missing) != 0 {
 		t.Fatal(missing, err)
 	}
@@ -118,7 +132,7 @@ func TestEnvironForOwnersMintsOneTokenPerOwner(t *testing.T) {
 
 func TestEnvironForOwnersWriteUsesFullGrant(t *testing.T) {
 	source, mints, _ := ownerFixture(t, map[string]string{"acme": "11"})
-	env, _, err := source.EnvironForOwners(t.Context(), []string{"acme/app"}, Full, nil)
+	env, _, _, err := source.EnvironForOwners(t.Context(), []string{"acme/app"}, Full, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +146,7 @@ func TestEnvironForOwnersWriteUsesFullGrant(t *testing.T) {
 
 func TestEnvironForOwnersReportsMissingOwnerAndMintsOnlyRoundOwners(t *testing.T) {
 	source, mints, paths := ownerFixture(t, map[string]string{"acme": "11", "globex": "33"})
-	env, missing, err := source.EnvironForOwners(t.Context(), []string{"acme/app", "initech/site", "initech/docs"}, ReadOnly, nil)
+	env, missing, _, err := source.EnvironForOwners(t.Context(), []string{"acme/app", "initech/site", "initech/docs"}, ReadOnly, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +187,7 @@ func TestEnvironForOwnersBoundsLookupsForMissingOwner(t *testing.T) {
 		return count
 	}
 	for round := range 2 {
-		env, missing, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+		env, missing, _, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +216,7 @@ func TestEnvironForOwnersGrantsTokenWhenFirstRepositoriesAreUncovered(t *testing
 	}
 	targets = append(targets, "acme/app", "acme/site")
 	source, _, paths := ownerFixture(t, map[string]string{"acme": "11"}, uncovered...)
-	env, missing, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+	env, missing, _, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +234,7 @@ func TestEnvironForOwnersGrantsTokenWhenFirstRepositoriesAreUncovered(t *testing
 	// Repositories past the probe bound are held for that call only; later calls check them,
 	// so the covered ones behind the uncovered head are released.
 	for range 2 {
-		_, missing, err = source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+		_, missing, _, err = source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,7 +256,7 @@ func TestEnvironForOwnersGrantsTokenWhenFirstRepositoriesAreUncovered(t *testing
 func TestEnvironForOwnersHoldsOnlyUncoveredRepositoriesAfterOne(t *testing.T) {
 	source, _, _ := ownerFixture(t, map[string]string{"acme": "11"}, "acme/private")
 	targets := []string{"acme/app", "acme/private", "acme/site", "ACME/Private"}
-	env, missing, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+	env, missing, _, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +271,7 @@ func TestEnvironForOwnersHoldsOnlyUncoveredRepositoriesAfterOne(t *testing.T) {
 func TestEnvironForOwnersRefusesLimitMode(t *testing.T) {
 	_, vars := fixture(t)
 	source := loadFixture(t, vars)
-	if _, _, err := source.EnvironForOwners(t.Context(), []string{"acme/app"}, ReadOnly, nil); err == nil || !strings.Contains(err.Error(), prefix+"INSTALLATION_ID") {
+	if _, _, _, err := source.EnvironForOwners(t.Context(), []string{"acme/app"}, ReadOnly, nil); err == nil || !strings.Contains(err.Error(), prefix+"INSTALLATION_ID") {
 		t.Fatal(err)
 	}
 }
@@ -270,5 +284,64 @@ func TestOwnerTokenVar(t *testing.T) {
 	}
 	if !IsRepoOwner("repo") || !IsRepoOwner("Repo") || IsRepoOwner("acme") || IsRepoOwner("") {
 		t.Fatal("IsRepoOwner")
+	}
+}
+
+func TestEnvironForOwnersTreatsRedirectedRepositoryAsUncovered(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			source, _, paths := ownerFixtureStatus(t, map[string]string{"acme": "11"}, map[string]int{"acme/renamed": status})
+			targets := []string{"acme/renamed", "acme/app"}
+			for range 2 {
+				env, missing, unchecked, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if token, _ := envValue(env, "GH_TOKEN_ACME"); token != "fixture-installation-11" {
+					t.Fatalf("owner got no token: %q", env)
+				}
+				if !reflect.DeepEqual(missing, []string{"acme/renamed"}) || unchecked != nil {
+					t.Fatalf("missing = %v, unchecked = %v", missing, unchecked)
+				}
+			}
+			probes := 0
+			for _, path := range paths() {
+				if path == "/repos/acme/renamed/installation" {
+					probes++
+				}
+			}
+			if probes != 1 {
+				t.Fatalf("redirected repository probed %d times over two calls, want once and cached", probes)
+			}
+		})
+	}
+}
+
+func TestEnvironForOwnersFailsOnUnexpectedRepositoryStatus(t *testing.T) {
+	source, _, _ := ownerFixtureStatus(t, map[string]string{"acme": "11"}, map[string]int{"acme/app": http.StatusForbidden})
+	if _, _, _, err := source.EnvironForOwners(t.Context(), []string{"acme/app"}, ReadOnly, nil); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("err = %v, want the 403", err)
+	}
+}
+
+func TestEnvironForOwnersNamesRepositoriesPastProbeBoundUnchecked(t *testing.T) {
+	var targets []string
+	for i := range maxRepoProbes + 2 {
+		targets = append(targets, fmt.Sprintf("acme/gone-%d", i))
+	}
+	source, _, _ := ownerFixture(t, map[string]string{"acme": "11"}, targets...)
+	_, missing, unchecked, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(missing, targets) {
+		t.Fatalf("missing = %v, want every target held this call", missing)
+	}
+	if !reflect.DeepEqual(unchecked, targets[maxRepoProbes:]) {
+		t.Fatalf("unchecked = %v, want %v", unchecked, targets[maxRepoProbes:])
+	}
+	_, _, unchecked, err = source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+	if err != nil || unchecked != nil {
+		t.Fatalf("second call unchecked = %v, err = %v", unchecked, err)
 	}
 }

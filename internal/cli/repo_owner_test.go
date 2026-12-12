@@ -688,3 +688,31 @@ printf '%s' "$last" > "$METRONOME_PUBLISHER_STATE"
 		t.Fatalf("child handled %q", got)
 	}
 }
+
+func TestRepoOwnerNotesRepositoriesPastProbeBoundAsNotYetChecked(t *testing.T) {
+	fake := newRepoOwnerApp(t, map[string]string{"acme": "11"})
+	fake.noRepos = map[string]bool{}
+	var transitions []flow.Transition
+	for i := range 22 {
+		repo := fmt.Sprintf("acme/gone-%02d", i)
+		fake.noRepos[repo] = true
+		transitions = append(transitions, flow.Transition{Seq: int64(10 + i), Ref: repo + "#1", Transition: "in_review"})
+	}
+	var server repoOwnerServer
+	var errOut bytes.Buffer
+	a := server.app(fake, io.Discard, &errOut)
+	status := publishThroughHealth(t, &a, api.PublishBatch{Cursor: 9, Transitions: transitions}, "exit 7", t.TempDir())
+	if !strings.HasPrefix(status.LastError, "22 transition(s) stay pending; cursor at 9") {
+		t.Fatalf("last_error = %q", status.LastError)
+	}
+	uncovered := "github app: owner acme: the GitHub App installation does not cover acme/gone-19 (add the repository to the installation to publish for it)\n"
+	if !strings.Contains(errOut.String(), uncovered) {
+		t.Fatalf("checked repository lacks the uncovered note:\n%s", errOut.String())
+	}
+	for _, repo := range []string{"acme/gone-20", "acme/gone-21"} {
+		want := "github app: owner acme: " + repo + " is not yet checked against the GitHub App installation (it is checked in a later round; no action needed)\n"
+		if !strings.Contains(errOut.String(), want) || strings.Contains(errOut.String(), "does not cover "+repo) {
+			t.Fatalf("repository past the probe bound %s not noted as unchecked:\n%s", repo, errOut.String())
+		}
+	}
+}
