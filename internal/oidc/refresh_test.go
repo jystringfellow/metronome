@@ -32,6 +32,8 @@ func TestRefreshErrorClassification(t *testing.T) {
 		{"HTTP 404", 404, ``, false},
 		{"malformed 200", 200, `not json`, true},
 		{"oversized 200", 200, `{"access_token":"` + strings.Repeat("a", 1<<20) + `"}`, true},
+		{"oversized 400", 400, `<html>` + strings.Repeat("a", 1<<20) + `</html>`, false},
+		{"oversized 404", 404, `<html>` + strings.Repeat("a", 1<<20) + `</html>`, false},
 		{"wrongly typed 200", 200, `{"access_token":5}`, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

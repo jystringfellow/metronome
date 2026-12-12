@@ -135,9 +135,6 @@ func exchange(ctx context.Context, endpoint string, form url.Values, out any) er
 		}
 		return ErrUnavailable
 	}
-	if len(data) > max {
-		return errMalformedResponse
-	}
 	if form != nil {
 		var failure struct {
 			Error string `json:"error"`
@@ -151,6 +148,9 @@ func exchange(ctx context.Context, endpoint string, form url.Values, out any) er
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return statusError{resp.StatusCode}
+	}
+	if len(data) > max {
+		return errMalformedResponse
 	}
 	if !json.Valid(data) {
 		return errMalformedResponse
