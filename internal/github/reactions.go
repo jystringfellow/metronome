@@ -36,23 +36,80 @@ func (g GH) ReactToComment(ctx context.Context, repo, subjectID string) error {
 	return nil
 }
 
+// A poll round issues at most reactionsPerRound reactions and spends at most reactionRoundBudget
+// on them; subjects past either bound stay deferred in the ledger and are retried in a later round.
+const (
+	reactionsPerRound   = 30
+	reactionRoundBudget = 20 * time.Second
+)
+
 type reactionLedger struct {
-	mu        sync.Mutex
-	attempted map[string]bool
-	reported  map[string]bool
+	mu       sync.Mutex
+	done     map[string]bool
+	deferred []deferredReaction
+	reported map[string]bool
 }
 
-func (l *reactionLedger) first(subjectID string) bool {
+type deferredReaction struct{ repo, subjectID string }
+
+func (l *reactionLedger) isDone(subjectID string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.attempted == nil {
-		l.attempted = map[string]bool{}
+	return l.done[subjectID]
+}
+
+func (l *reactionLedger) finish(subjectID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.done == nil {
+		l.done = map[string]bool{}
 	}
-	if l.attempted[subjectID] {
-		return false
+	l.done[subjectID] = true
+}
+
+func (l *reactionLedger) deferReaction(repo, subjectID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, d := range l.deferred {
+		if d.subjectID == subjectID {
+			return
+		}
 	}
-	l.attempted[subjectID] = true
-	return true
+	l.deferred = append(l.deferred, deferredReaction{repo, subjectID})
+}
+
+func (l *reactionLedger) takeDeferred() []deferredReaction {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	taken := l.deferred
+	l.deferred = nil
+	return taken
+}
+
+type reactionBudget struct {
+	sent     int
+	deadline time.Time
+}
+
+func (b *reactionBudget) start(ctx context.Context, window time.Duration) (context.Context, context.CancelFunc, bool) {
+	now := time.Now()
+	if b.deadline.IsZero() {
+		b.deadline = now.Add(window)
+	}
+	if b.sent >= reactionsPerRound || !now.Before(b.deadline) {
+		return nil, nil, false
+	}
+	b.sent++
+	deadline := now.Add(reactionTimeout)
+	if b.deadline.Before(deadline) {
+		deadline = b.deadline
+	}
+	reactCtx, cancel := context.WithDeadline(ctx, deadline)
+	return reactCtx, cancel, true
+}
+
+func (b *reactionBudget) expired() bool {
+	return !b.deadline.IsZero() && !time.Now().Before(b.deadline)
 }
 
 func (l *reactionLedger) firstReport(key string) bool {
@@ -129,19 +186,47 @@ func (p Poller) acknowledge(ctx context.Context, snap *Snapshot, activity *Activ
 		return
 	}
 	for _, id := range reactionSubjects(activity, entries, commandIDs) {
-		if !p.ReviewCache.reactions.first(id) {
-			continue
-		}
-		reactCtx, cancel := context.WithTimeout(ctx, reactionTimeout)
-		err := reactor.ReactToComment(reactCtx, snap.Repo, id)
-		cancel()
-		if err == nil {
-			continue
-		}
-		detail := mergeDetail(err.Error())
-		if p.ReviewCache.reactions.firstReport(snap.Repo + "\x00" + detail) {
-			res.Notes = append(res.Notes, fmt.Sprintf("%s: could not add the eyes reaction to picked-up feedback (not retried): %s", snap.Repo, strings.TrimSpace(detail)))
-		}
+		p.react(ctx, reactor, snap.Repo, id, res)
+	}
+}
+
+func (p Poller) retryDeferredReactions(ctx context.Context, res *PollResult) {
+	reactor, ok := p.Reviews.(CommentReactor)
+	if !ok || p.ReviewCache == nil {
+		return
+	}
+	for _, d := range p.ReviewCache.reactions.takeDeferred() {
+		p.react(ctx, reactor, d.repo, d.subjectID, res)
+	}
+}
+
+func (p Poller) react(ctx context.Context, reactor CommentReactor, repo, id string, res *PollResult) {
+	ledger := &p.ReviewCache.reactions
+	if ledger.isDone(id) {
+		return
+	}
+	window := p.reactionBudget
+	if window <= 0 {
+		window = reactionRoundBudget
+	}
+	reactCtx, cancel, ok := res.reactions.start(ctx, window)
+	if !ok {
+		ledger.deferReaction(repo, id)
+		return
+	}
+	err := reactor.ReactToComment(reactCtx, repo, id)
+	cancel()
+	if err != nil && (ctx.Err() != nil || res.reactions.expired()) {
+		ledger.deferReaction(repo, id)
+		return
+	}
+	ledger.finish(id)
+	if err == nil {
+		return
+	}
+	detail := mergeDetail(err.Error())
+	if ledger.firstReport(repo + "\x00" + detail) {
+		res.Notes = append(res.Notes, fmt.Sprintf("%s: could not add the eyes reaction to picked-up feedback (not retried): %s", repo, strings.TrimSpace(detail)))
 	}
 }
 

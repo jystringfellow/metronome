@@ -38,6 +38,7 @@ type Poller struct {
 	Source                Source
 	Adopt                 PRSource
 	AdoptRepos            []string
+	reactionBudget        time.Duration
 }
 
 type ReviewCache struct {
@@ -154,6 +155,7 @@ type PollResult struct {
 	items                     map[string]flow.Item
 	itemOwners                map[string]string
 	permissions               map[string]bool
+	reactions                 reactionBudget
 }
 
 func (res *PollResult) reviewSettings(board api.Board) {
@@ -254,6 +256,7 @@ func (p *Poller) Once(ctx context.Context) (PollResult, error) {
 		p.follow(ctx, sl, waiters, &res)
 	}
 	p.evaluateMergeHolds(ctx, b, &res)
+	p.retryDeferredReactions(ctx, &res)
 	return res, nil
 }
 
