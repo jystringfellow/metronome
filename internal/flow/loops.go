@@ -844,6 +844,9 @@ func sameDispatcher(a, b DispatcherSpec) bool {
 func sameDispatcherExecution(a, b DispatcherSpec) bool {
 	a.LinkTemplate = b.LinkTemplate
 	a.Concurrency, a.Idle, a.MaxIdle, a.MaxFailures, a.Poll, a.Every = b.Concurrency, b.Idle, b.MaxIdle, b.MaxFailures, b.Poll, b.Every
+	if a.Assigned && !b.Assigned {
+		a.Assigned = false
+	}
 	return sameDispatcher(a, b)
 }
 
