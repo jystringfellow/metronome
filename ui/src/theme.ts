@@ -81,6 +81,9 @@ export function boardTheme() {
       text: { primary: text, secondary: color('muted') },
       divider: border,
       primary: { main: color('accent-text') },
+      // MUI's default error red keeps white text at ~3.7:1 for a contained button in dark mode; the danger token is
+      // dark in light mode and light in dark mode, so MUI's auto contrastText clears WCAG AA 4.5:1 in both.
+      error: { main: color('danger') },
     },
     shape: { borderRadius: radius },
     typography: {
@@ -106,17 +109,20 @@ export function boardTheme() {
       } } },
       MuiButton: {
         defaultProps: { variant: 'outlined', size: 'small' },
-        styleOverrides: { root: {
+        // Only non-contained buttons take --text; a contained fill needs the palette's contrastText to stay legible.
+        styleOverrides: { root: ({ ownerState }) => ({
           textTransform: 'none',
           fontWeight: 600,
           borderRadius: '8px',
           minHeight: 32,
           paddingInline: 12,
           fontSize: '0.8125rem',
-          borderColor: border,
-          color: text,
-          '&:hover': { borderColor: text, backgroundColor: 'transparent' },
-        } },
+          ...(ownerState.variant === 'contained' ? {} : {
+            borderColor: border,
+            color: text,
+            '&:hover': { borderColor: text, backgroundColor: 'transparent' },
+          }),
+        }) },
       },
       MuiButtonBase: { styleOverrides: { root: { '&.Mui-focusVisible, &:focus-visible': focus } } },
       MuiTab: { styleOverrides: { root: { '&.Mui-selected': {

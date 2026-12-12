@@ -123,6 +123,8 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
     case 'criteria_revised': if (data.target?.id && data.revision !== undefined) text = `${actor} revised criteria for ${data.target.id} to revision ${data.revision}${data.reason ? `: ${data.reason}` : ''}`; break;
     case 'workstream_archived': text = `${actor} archived workstream ${data.workstream}; dropped items: ${data.dropped_items?.join(', ') || 'none'}`; break;
     case 'workstream_unarchived': text = `${actor} unarchived workstream ${data.workstream}`; break;
+    case 'workstream_owner_added': text = `${actor} added ${data.actor} as an owner of ${ws}`; break;
+    case 'workstream_owner_removed': text = `${actor} removed ${data.actor} as an owner of ${ws}`; break;
     case 'workstream_collaborator_added': text = `${actor} added ${data.actor} as a collaborator of ${ws}`; break;
     case 'workstream_collaborator_removed': text = `${actor} removed ${data.actor} as a collaborator of ${ws}`; break;
     case 'workstream_collaborators_seeded': text = `${actor} seeded collaborators of ${ws}: ${(data.collaborators ?? []).join(', ') || 'none'}`; break;
@@ -158,6 +160,59 @@ export function eventSentence(event: BoardEvent, lookup: Lookup) {
   if (text && ['item_done', 'release_done'].includes(event.type) && data.dropped_slices?.length) text += `; dropped slices: ${data.dropped_slices.join(', ')}`;
   text = text || `${actor} recorded ${event.type.replaceAll('_', ' ')}`;
   return text.length > 140 ? `${text.slice(0, 139)}…` : text;
+}
+
+type PeopleRole = 'owner' | 'collaborator';
+const addedRole: Record<string, PeopleRole> = { workstream_owner_added: 'owner', workstream_collaborator_added: 'collaborator' };
+const removedRole: Record<string, PeopleRole> = { workstream_owner_removed: 'owner', workstream_collaborator_removed: 'collaborator' };
+
+// A role change is two events (add the new role, remove the old); collapse an adjacent pair by the same actor on the
+// same person into one "changed NAME from X to Y". hide marks the removal to drop; text keys the line by the add.
+export function roleChangeFeed(events: BoardEvent[]): { hide: Set<string>; text: Map<string, string> } {
+  const hide = new Set<string>();
+  const text = new Map<string, string>();
+  for (let i = 0; i + 1 < events.length; i++) {
+    const add = events[i];
+    const remove = events[i + 1];
+    const to = addedRole[add.type];
+    const from = removedRole[remove.type];
+    if (!to || !from || to === from) continue;
+    const person = add.data?.actor;
+    if (!person || person !== remove.data?.actor) continue;
+    if (add.data?.workstream !== remove.data?.workstream) continue;
+    if (add.actor !== remove.actor) continue;
+    hide.add(remove.id);
+    text.set(add.id, `${add.actor || 'Metronome'} changed ${person} from ${from} to ${to}`);
+  }
+  return { hide, text };
+}
+
+export type AddedBy = { by: string; at: string };
+
+const otherRole = (role: PeopleRole): PeopleRole => role === 'owner' ? 'collaborator' : 'owner';
+
+// The add that brought the person into the workstream for their current membership, or undefined when the events do
+// not record it. A role first seen being removed, or held now with no event for it, was held from before the window.
+export function addedBy(events: BoardEvent[], workstream: string, person: { actor: string; owner?: boolean; collaborator?: boolean }): AddedBy | undefined {
+  const held: Partial<Record<PeopleRole, boolean>> = {};
+  let added: AddedBy | undefined;
+  for (const event of events) {
+    if (event.data?.workstream !== workstream || event.data?.actor !== person.actor) continue;
+    const gained = addedRole[event.type];
+    const lost = removedRole[event.type];
+    if (gained) {
+      if (held[gained]) continue;
+      held[gained] = true;
+      if (held[otherRole(gained)]) continue;
+      added = event.actor ? { by: event.actor, at: event.at } : undefined;
+    } else if (lost) {
+      const unseen = held[lost] === undefined;
+      held[lost] = false;
+      if (unseen || !held[otherRole(lost)]) added = undefined;
+    }
+  }
+  if (!!person.owner !== !!held.owner || !!person.collaborator !== !!held.collaborator) return undefined;
+  return added;
 }
 
 export async function readEvents(board: Board, previous: EventState, eventPage: (after: number, limit: number) => Promise<BoardEvent[]>): Promise<EventState> {

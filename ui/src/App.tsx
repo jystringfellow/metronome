@@ -449,7 +449,7 @@ export function App() {
                   }}
                   className="mono">{group}</BoardLink>)}
               </Stack>}
-              {selected && <PeopleSummary key={`people:${selected.name}`} workstream={selected} actions={selected && board ? workstreamActions : undefined} revision={revision} />}
+              {selected && <PeopleSummary key={`people:${selected.name}`} workstream={selected} actions={selected && board ? workstreamActions : undefined} revision={revision} events={snapshot?.events.recent ?? []} />}
               {selected && board && <HeaderAccess key={selected.name} workstream={selected} actions={workstreamActions} revision={revision} />}
               {!selected && activeGroup !== undefined && <>
                 <Chip size="small" data-tone="info" label="Group" />

@@ -318,6 +318,8 @@ func TestBoardPagePeopleLastOwner(t *testing.T) {
 	demote.Store(true)
 	before := fixture.eng.LastSeq()
 	chooseOption(page, `[data-role-select="pat"]`, "collaborator")
+	page.waitFor(`document.querySelector('[data-confirm-self="pat"]')`)
+	page.click(`[data-confirm-self="pat"] [data-confirm-self-apply]`)
 	page.waitFor(peopleStatus + `?.includes(` + strconv.Quote(flow.LastOwnerRefusal) + `)`)
 	page.waitFor(personRole("pat", "Owner") + ` && !` + personRow("sam") + ` && ` + roleSelect("pat") + `.disabled`)
 	got := []string{}
@@ -365,6 +367,8 @@ func TestBoardPagePeopleUndoOnlyWhatChanged(t *testing.T) {
 	stale.Store(true)
 	before := fixture.eng.LastSeq()
 	chooseOption(page, `[data-role-select="pat"]`, "collaborator")
+	page.waitFor(`document.querySelector('[data-confirm-self="pat"]')`)
+	page.click(`[data-confirm-self="pat"] [data-confirm-self-apply]`)
 	page.waitFor(peopleStatus + `?.includes(` + strconv.Quote(flow.LastOwnerRefusal) + `)`)
 	got := []string{}
 	for _, event := range fixture.eng.EventsAfter(before, 0) {
@@ -864,4 +868,308 @@ func TestBoardPageDialogsStayOpenWhileSubmitting(t *testing.T) {
 	if create.started.Load() != 1 || create.aborted.Load() != 0 {
 		t.Fatalf("create posts = %d aborted = %d, want 1 and 0", create.started.Load(), create.aborted.Load())
 	}
+}
+
+// containedContrast returns a JS expression for the WCAG contrast ratio between a contained button's text and fill,
+// compositing a partly transparent text colour over the fill so the measured value matches what a reader sees.
+func containedContrast(selector string) string {
+	return `(() => {
+		const style = getComputedStyle(document.querySelector(` + strconv.Quote(selector) + `));
+		const parse = value => { const parts = value.match(/[\d.]+/g).map(Number); if (parts.length < 4) parts.push(1); return parts; };
+		const channel = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+		const luminance = ([r, g, b]) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+		const fill = parse(style.backgroundColor);
+		const text = parse(style.color);
+		const composited = [0, 1, 2].map(i => text[i] * text[3] + fill[i] * (1 - text[3]));
+		const high = Math.max(luminance(composited), luminance(fill));
+		const low = Math.min(luminance(composited), luminance(fill));
+		return (high + 0.05) / (low + 0.05);
+	})()`
+}
+
+func injectCollaborator(workstream, collaborator string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/board" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			r = r.Clone(r.Context())
+			r.Header.Del("Accept-Encoding")
+			r.Header.Del("If-None-Match")
+			recorded := httptest.NewRecorder()
+			next.ServeHTTP(recorded, r)
+			body := recorded.Body.Bytes()
+			var board map[string]any
+			if recorded.Code == http.StatusOK && json.Unmarshal(body, &board) == nil {
+				workstreams, _ := board["workstreams"].([]any)
+				for _, entry := range workstreams {
+					if ws, ok := entry.(map[string]any); ok && ws["name"] == workstream {
+						collaborators, _ := ws["collaborators"].([]any)
+						ws["collaborators"] = append(collaborators, collaborator)
+					}
+				}
+				body, _ = json.Marshal(board)
+			}
+			for key, values := range recorded.Header() {
+				if key != "Content-Length" && key != "Etag" {
+					w.Header()[key] = values
+				}
+			}
+			w.WriteHeader(recorded.Code)
+			_, _ = w.Write(body)
+		})
+	}
+}
+
+// TestBoardPagePeopleButtonContrast measures the contained primary Add button and the contained error Remove-confirm
+// button's own fill and text colours and asserts the theme keeps each at least at the WCAG AA 4.5:1 minimum in both
+// light and dark mode. The error button is covered because MUI's default red fails the ratio in dark.
+func TestBoardPagePeopleButtonContrast(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	boardRequireResult(t)(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+	page := fixture.page
+	page.media("light")
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	const add = `[data-action="add-person"]`
+	const remove = `[data-action="remove-person"]`
+	// Open sam's remove confirmation first, so its contained error button is on screen before the Add field's
+	// autocomplete popup can overlap the click target.
+	page.waitFor(personRole("sam", "Collaborator"))
+	page.click(`[data-remove="sam"]`)
+	page.waitFor(`document.activeElement?.dataset.action === 'remove-person'`)
+	page.focus(`[data-add-person] input[name="actor"]`)
+	page.typeText("sam")
+	page.waitFor(actionButton("add-person") + ` && !` + actionButton("add-person") + `.disabled`)
+	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(add) + `)).backgroundColor === 'rgb(106, 58, 153)'`)
+	page.check(containedContrast(add) + ` >= 4.5`)
+	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(remove) + `)).backgroundColor === 'rgb(148, 38, 59)'`)
+	page.check(containedContrast(remove) + ` >= 4.5`)
+	page.media("dark")
+	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(add) + `)).backgroundColor === 'rgb(205, 188, 255)'`)
+	page.check(containedContrast(add) + ` >= 4.5`)
+	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(remove) + `)).backgroundColor === 'rgb(255, 143, 134)'`)
+	page.check(containedContrast(remove) + ` >= 4.5`)
+}
+
+// hideEvents drops matching events from /v1/events, as if they had aged out of the board's loaded window.
+func hideEvents(hide func(event map[string]any) bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/events" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			r = r.Clone(r.Context())
+			r.Header.Del("Accept-Encoding")
+			r.Header.Del("If-None-Match")
+			recorded := httptest.NewRecorder()
+			next.ServeHTTP(recorded, r)
+			body := recorded.Body.Bytes()
+			var events []map[string]any
+			if recorded.Code == http.StatusOK && json.Unmarshal(body, &events) == nil {
+				kept := []map[string]any{}
+				for _, event := range events {
+					if !hide(event) {
+						kept = append(kept, event)
+					}
+				}
+				body, _ = json.Marshal(kept)
+			}
+			for key, values := range recorded.Header() {
+				if key != "Content-Length" && key != "Etag" {
+					w.Header()[key] = values
+				}
+			}
+			w.WriteHeader(recorded.Code)
+			_, _ = w.Write(body)
+		})
+	}
+}
+
+func addedByText(actor string) string {
+	return personRow(actor) + `?.querySelector('[data-added-by]')?.textContent`
+}
+
+// TestBoardPagePeopleAddedBy shows "added by NAME on DATE" for the add that established each person's current
+// membership, and nothing where the events do not record that add: a collaborator injected into the board without an
+// event, and a person whose original add is outside the loaded events but who was promoted inside them. A promotion
+// does not replace the original adder, and a removal clears the credit so a re-add names whoever re-added them.
+func TestBoardPagePeopleAddedBy(t *testing.T) {
+	boardBrowserPath(t)
+	outsideWindow := func(event map[string]any) bool {
+		data, _ := event["data"].(map[string]any)
+		return event["type"] == flow.EvCollaboratorAdded && data["actor"] == "kim"
+	}
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") },
+		injectCollaborator("default", "zzz"), hideEvents(outsideWindow))
+	ctx := t.Context()
+	ok := boardRequireResult(t)
+	ok(fixture.eng.AddCollaborator(ctx, "operator", "", "default", "sam"))
+	ok(fixture.eng.AddOwner(ctx, "pat", "", "default", "sam"))
+	ok(fixture.eng.RemoveCollaborator(ctx, "pat", "", "default", "sam"))
+	ok(fixture.eng.AddCollaborator(ctx, "operator", "", "default", "kim"))
+	ok(fixture.eng.AddOwner(ctx, "pat", "", "default", "kim"))
+	ok(fixture.eng.RemoveCollaborator(ctx, "pat", "", "default", "kim"))
+	ok(fixture.eng.AddCollaborator(ctx, "operator", "", "default", "ray"))
+	ok(fixture.eng.RemoveCollaborator(ctx, "operator", "", "default", "ray"))
+	readd := fixture.eng.LastSeq()
+	ok(fixture.eng.AddCollaborator(ctx, "pat", "", "default", "ray"))
+	readdAt := fixture.eng.EventsAfter(readd, 0)[0].At
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	page.waitFor(personRole("sam", "Owner") + ` && ` + personRole("kim", "Owner") + ` && ` + personRole("ray", "Collaborator") + ` && ` + personRow("zzz"))
+	page.check(addedByText("pat") + `?.startsWith('added by operator on ')`)
+	page.check(addedByText("sam") + `?.startsWith('added by operator on ')`)
+	page.check(addedByText("ray") + ` === 'added by pat on ' + new Date(` + strconv.FormatInt(readdAt.UnixMilli(), 10) + `).toLocaleDateString()`)
+	page.check(addedByText("kim") + ` === undefined`)
+	page.check(addedByText("zzz") + ` === undefined`)
+}
+
+// TestBoardPagePeopleRoleChangeFeed checks a role change reads as one line naming the person and both roles, without
+// the raw "recorded workstream owner" event type, and that a plain removal still reads as a removal.
+func TestBoardPagePeopleRoleChangeFeed(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	boardRequireResult(t)(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "sam"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	chooseOption(page, `[data-role-select="sam"]`, "owner")
+	page.waitFor(personRole("sam", "Owner") + ` && ` + toastText + ` === 'sam is now an owner.'`)
+	closePeople(page)
+	page.eval(`document.querySelector('[data-key="events:toggle"]').click(); true`)
+	const list = `document.getElementById('events-list')`
+	page.waitFor(list + ` && ` + list + `.textContent.includes('changed sam from collaborator to owner')`)
+	page.check(`!` + list + `.textContent.includes('recorded workstream owner')`)
+	page.check(`Array.from(` + list + `.querySelectorAll('li')).filter(row => row.textContent.includes('sam') && row.textContent.includes('owner')).length === 1`)
+	openPeople(page)
+	removePerson(page, "sam")
+	page.waitFor(`!` + personRow("sam"))
+	closePeople(page)
+	page.waitFor(list + `.textContent.includes('removed sam as an owner of default')`)
+}
+
+// TestBoardPagePeopleRoleChangeFocus promotes a collaborator whose name sorts the row to a new position and checks
+// focus follows the person's role selector there, with the toast's aria-live region announcing the new role.
+func TestBoardPagePeopleRoleChangeFocus(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	boardRequireResult(t)(fixture.eng.AddCollaborator(t.Context(), "operator", "", "default", "amy"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	page.check(personRow("pat") + `.compareDocumentPosition(` + personRow("amy") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
+	chooseOption(page, `[data-role-select="amy"]`, "owner")
+	page.waitFor(personRole("amy", "Owner") + ` && ` + toastText + ` === 'amy is now an owner.'`)
+	page.waitFor(`document.querySelector('[data-toast]')?.getAttribute('aria-live') === 'polite'`)
+	page.waitFor(`document.activeElement === ` + roleSelect("amy"))
+	page.check(personRow("amy") + `.compareDocumentPosition(` + personRow("pat") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
+}
+
+func slowBoard(slow *atomic.Bool, delay time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/board" && slow.Load() {
+				time.Sleep(delay)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// TestBoardPagePeopleRoleChangeFocusDemotion demotes an owner whose row drops below another owner's into the
+// collaborator group and checks focus follows the person's role selector to its new position after the rows
+// re-sort, with the toast's aria-live region announcing the new role. The board refresh is slowed so the re-sort,
+// which moves the focused row in the DOM, lands well after the action has reported success.
+func TestBoardPagePeopleRoleChangeFocusDemotion(t *testing.T) {
+	boardBrowserPath(t)
+	var slow atomic.Bool
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") },
+		slowBoard(&slow, 1500*time.Millisecond))
+	boardRequireResult(t)(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "amy"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	// Owners sort alphabetically, so amy starts above pat; both are owners, so neither selector is the last-owner lock.
+	page.waitFor(personRole("amy", "Owner") + ` && ` + personRole("pat", "Owner") + ` && !` + roleSelect("amy") + `.disabled`)
+	page.check(personRow("amy") + `.compareDocumentPosition(` + personRow("pat") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
+	slow.Store(true)
+	chooseOption(page, `[data-role-select="amy"]`, "collaborator")
+	page.waitFor(toastText + ` === 'amy is now a collaborator.' && ` + personRole("amy", "Owner"))
+	page.waitFor(personRole("amy", "Collaborator"))
+	page.waitFor(`document.querySelector('[data-toast]')?.getAttribute('aria-live') === 'polite'`)
+	page.waitFor(`document.activeElement === ` + roleSelect("amy") + ` && ` + roleSelect("amy") + `.value === 'collaborator'`)
+	// The demoted row has moved below pat, the remaining owner, and focus landed on amy's selector there.
+	page.check(personRow("pat") + `.compareDocumentPosition(` + personRow("amy") + `) & Node.DOCUMENT_POSITION_FOLLOWING`)
+}
+
+// TestBoardPagePeopleSelfChange checks that demoting or removing yourself asks for a confirmation naming the loss of
+// people-management access, that cancelling changes nothing, and that confirming the demotion applies it.
+func TestBoardPagePeopleSelfChange(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	boardRequireResult(t)(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "sam"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	page.waitFor(personRole("pat", "Owner") + ` && ` + personRole("sam", "Owner") + ` && !` + roleSelect("pat") + `.disabled`)
+
+	before := fixture.eng.LastSeq()
+	chooseOption(page, `[data-role-select="pat"]`, "collaborator")
+	page.waitFor(`document.querySelector('[data-confirm-self="pat"]')?.textContent.includes('lose access to managing people')`)
+	page.check(`document.activeElement?.dataset.confirmSelfApply !== undefined`)
+	fixture.noEventsSince(before)
+	page.click(`[data-confirm-self="pat"] button:not([data-confirm-self-apply])`)
+	page.waitFor(`!document.querySelector('[data-confirm-self="pat"]') && ` + personRole("pat", "Owner") + ` && document.activeElement === ` + roleSelect("pat"))
+	fixture.noEventsSince(before)
+
+	page.click(`[data-remove="pat"]`)
+	page.waitFor(`document.querySelector('[data-confirm-remove="pat"]')?.textContent.includes('You will lose access to managing people')`)
+	page.click(`[data-confirm-remove="pat"] button:not([data-action])`)
+	page.waitFor(`!document.querySelector('[data-confirm-remove="pat"]') && ` + personRole("pat", "Owner"))
+	fixture.noEventsSince(before)
+
+	chooseOption(page, `[data-role-select="pat"]`, "collaborator")
+	page.waitFor(`document.querySelector('[data-confirm-self="pat"]')`)
+	page.click(`[data-confirm-self="pat"] [data-confirm-self-apply]`)
+	page.waitFor(personRole("pat", "Collaborator") + ` && !` + roleSelect("pat") + ` && document.activeElement === ` + personRow("pat") + `.querySelector('[data-role-text]')`)
+	fixture.eng.View(func(st *flow.State) {
+		if owners := st.Workstreams["default"].Owners; len(owners) != 1 || owners[0] != "sam" {
+			t.Fatalf("owners after self-demote %v", owners)
+		}
+	})
+}
+
+// TestBoardPagePeopleSelfRemoveFocus checks that removing yourself, which unmounts the add-person field the removal
+// would otherwise refocus, lands focus on the dialog heading instead of the page body.
+func TestBoardPagePeopleSelfRemoveFocus(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	boardRequireResult(t)(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "sam"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	page.waitFor(personRole("pat", "Owner") + ` && ` + personRole("sam", "Owner"))
+	page.click(`[data-remove="pat"]`)
+	page.waitFor(`document.querySelector('[data-confirm-remove="pat"] [data-action]')`)
+	page.click(`[data-confirm-remove="pat"] [data-action]`)
+	page.waitFor(`!` + personRow("pat") + ` && document.activeElement === ` + peopleDialog + `?.querySelector('h2')`)
 }
