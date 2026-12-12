@@ -393,7 +393,7 @@ export function ItemDialog({ selection, pending, item, lookup, events, close, re
       <Stack direction="row" gap={1} sx={{ flexShrink: 0 }}>
         <Button onClick={close} data-key="detail:close" sx={{ whiteSpace: 'nowrap' }} disableRipple autoFocus>Close</Button>
         {item && <Button onClick={() => void copyLink()} data-key="detail:copy-link" sx={{ whiteSpace: 'nowrap' }}>Copy link</Button>}
-        <Typography variant="caption" color="text.secondary" aria-live="polite" data-copy-link-status sx={{ alignSelf: 'center' }}>{linkNote}</Typography>
+        <Typography variant="caption" color="text.secondary" aria-live="assertive" data-copy-link-status sx={{ alignSelf: 'center' }}>{linkNote}</Typography>
       </Stack>
     </Stack>
     {item && slices.length > 0 && <Box sx={{ px: 3, pb: 1.25, flex: 'none' }}>
