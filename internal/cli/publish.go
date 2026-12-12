@@ -354,17 +354,17 @@ func (a *app) publishBatch(ctx context.Context, path string, batch api.PublishBa
 			targets = append(targets, transitionRepos(transition)...)
 		}
 	}
-	var missing []string
+	var missing, unchecked []string
 	extra := []string{"METRONOME_WORKSTREAM=" + batch.Workstream, "METRONOME_PUBLISHER=" + batch.Publisher, "METRONOME_PUBLISHER_STATE=" + file, "METRONOME_PUBLISHER_REPO=" + options.repo}
 	if repoMode {
-		cmd.Env, missing, err = a.ownerChildEnv(ctx, owner, kind, args, options.provider, targets, extra...)
+		cmd.Env, missing, unchecked, err = a.ownerChildEnv(ctx, owner, kind, args, options.provider, targets, extra...)
 	} else {
 		cmd.Env, err = a.providerChildEnv(ctx, owner, kind, args, options.provider, extra...)
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("%w; cursor stays at %d", err, batch.Cursor)
 	}
-	notes := notInstalledNotes(targets, missing)
+	notes := notInstalledNotes(targets, missing, unchecked)
 	if repoMode {
 		a.reportOwnerNotes(ctx, owner, notes)
 	}
@@ -479,7 +479,13 @@ func transitionRepos(transition flow.Transition) []string {
 }
 
 func heldTransitionsError(notes []string, held int, cursor int64) error {
-	return fmt.Errorf("%s; %d transition(s) stay pending; cursor at %d", strings.Join(notes, "; "), held, cursor)
+	// The count and cursor lead: loop health truncates last_error at 300 runes, and
+	// the notes are the part that can be cut. Standard error names every target.
+	status := fmt.Sprintf("%d transition(s) stay pending; cursor at %d", held, cursor)
+	if len(notes) == 0 {
+		return errors.New(status)
+	}
+	return fmt.Errorf("%s; %s", status, strings.Join(boundedOwnerNotes(notes), "; "))
 }
 
 func stopClaimPublisher(ctx context.Context, cursor int64) error {

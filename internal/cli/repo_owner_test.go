@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
@@ -607,5 +608,111 @@ func TestRepoOwnerNotesAreBoundedAndReflectEachRound(t *testing.T) {
 	// A failing round leaves Summary as the last successful round's; only Notes and LastError describe this round.
 	if status := statuses[3]; status.Notes != nil || status.State != "failing" || strings.Contains(status.LastError, "not installed") {
 		t.Fatalf("round that failed before resolving owners kept stale notes: %+v", status)
+	}
+}
+
+// publishThroughHealth runs one publish round under loop health and returns its status.
+func publishThroughHealth(t *testing.T, a *app, batch api.PublishBatch, child string, dir string) supervise.LoopStatus {
+	t.Helper()
+	health := supervise.NewHealth(nil, nil)
+	var status supervise.LoopStatus
+	supervise.Run(t.Context(), []supervise.Loop{{Name: "publish", Every: time.Hour, Round: func(ctx context.Context) error {
+		_, _, err := a.publishBatch(ctx, "/publisher", batch, "repo", "", []string{"sh", "-c", child, "sh", dir}, publishOptions{})
+		return err
+	}}}, supervise.Options{Health: health, Wait: func(context.Context, time.Duration) error {
+		status = health.Snapshot().Loops[0]
+		return errors.New("done")
+	}})
+	return status
+}
+
+func TestRepoOwnerHeldStatusKeepsCountAndCursorWithManyUninstalledRepos(t *testing.T) {
+	fake := newRepoOwnerApp(t, map[string]string{"acme": "11"})
+	var server repoOwnerServer
+	a := server.app(fake, io.Discard, io.Discard)
+	var transitions []flow.Transition
+	for i, repo := range []string{"initech/a", "globex/b", "umbrella/c", "hooli/d", "piedpiper/e", "soylent/f", "wayne/g"} {
+		transitions = append(transitions, flow.Transition{Seq: int64(10 + i), Ref: repo + "#1", Transition: "in_review"})
+	}
+	batch := api.PublishBatch{Workstream: "default", Publisher: "chat", Cursor: 9, Transitions: transitions}
+	status := publishThroughHealth(t, &a, batch, "exit 7", t.TempDir())
+	if status.State != "failing" || utf8.RuneCountInString(status.LastError) > 301 ||
+		!strings.Contains(status.LastError, "7 transition(s) stay pending") || !strings.Contains(status.LastError, "cursor at 9") {
+		t.Fatalf("last_error = %q", status.LastError)
+	}
+	if len(status.Notes) != 4 {
+		t.Fatalf("notes = %q, want three plus an overflow note", status.Notes)
+	}
+}
+
+func TestRepoOwnerHoldsOnlyUncoveredRepositoriesOfInstalledOwner(t *testing.T) {
+	const child = `last=$(cat "$METRONOME_PUBLISHER_STATE")
+[ "$last" = null ] && last=0
+while IFS= read -r line; do
+  seq=$(printf '%s' "$line" | sed 's/.*"seq":\([0-9]*\).*/\1/')
+  if [ "$seq" -gt "$last" ]; then echo "$seq" >> "$1/handled"; last=$seq; fi
+done
+printf '%s' "$last" > "$METRONOME_PUBLISHER_STATE"
+`
+	transitions := []flow.Transition{
+		{Seq: 4, Ref: "acme/app#1", Transition: "in_review"},
+		{Seq: 5, Ref: "acme/private#2", Transition: "in_review"},
+		{Seq: 6, Ref: "acme/site#3", Transition: "in_review"},
+	}
+	fake := newRepoOwnerApp(t, map[string]string{"acme": "11"})
+	fake.noRepos = map[string]bool{"acme/private": true}
+	var server repoOwnerServer
+	a := server.app(fake, io.Discard, io.Discard)
+	dir := t.TempDir()
+	status := publishThroughHealth(t, &a, api.PublishBatch{Cursor: 3, Transitions: transitions}, child, dir)
+	if got := readLines(t, filepath.Join(dir, "handled")); !reflect.DeepEqual(got, []string{"4"}) {
+		t.Fatalf("child handled %q, want only the transition before the uncovered repository", got)
+	}
+	first := server.advances[len(server.advances)-1]
+	if first.Seq != 4 {
+		t.Fatalf("cursor = %d, want 4", first.Seq)
+	}
+	if !strings.Contains(status.LastError, "2 transition(s) stay pending") || !strings.Contains(status.LastError, "cursor at 4") ||
+		!strings.Contains(status.LastError, "acme/private") || strings.Contains(status.LastError, "acme/site") || strings.Contains(status.LastError, "acme/app") ||
+		!reflect.DeepEqual(status.Notes, []string{"owner acme: the GitHub App installation does not cover acme/private (add the repository to the installation to publish for it)"}) {
+		t.Fatalf("health = %+v", status)
+	}
+	// Once the installation covers the repository, the held transition and the one behind it go through.
+	a = server.app(newRepoOwnerApp(t, map[string]string{"acme": "11"}), io.Discard, io.Discard)
+	pending := transitions[1:]
+	batch := api.PublishBatch{Cursor: first.Seq, State: first.State, Transitions: pending}
+	if _, _, err := a.publishBatch(t.Context(), "/publisher", batch, "repo", "", []string{"sh", "-c", child, "sh", dir}, publishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLines(t, filepath.Join(dir, "handled")); !reflect.DeepEqual(got, []string{"4", "5", "6"}) {
+		t.Fatalf("child handled %q", got)
+	}
+}
+
+func TestRepoOwnerNotesRepositoriesPastProbeBoundAsNotYetChecked(t *testing.T) {
+	fake := newRepoOwnerApp(t, map[string]string{"acme": "11"})
+	fake.noRepos = map[string]bool{}
+	var transitions []flow.Transition
+	for i := range 22 {
+		repo := fmt.Sprintf("acme/gone-%02d", i)
+		fake.noRepos[repo] = true
+		transitions = append(transitions, flow.Transition{Seq: int64(10 + i), Ref: repo + "#1", Transition: "in_review"})
+	}
+	var server repoOwnerServer
+	var errOut bytes.Buffer
+	a := server.app(fake, io.Discard, &errOut)
+	status := publishThroughHealth(t, &a, api.PublishBatch{Cursor: 9, Transitions: transitions}, "exit 7", t.TempDir())
+	if !strings.HasPrefix(status.LastError, "22 transition(s) stay pending; cursor at 9") {
+		t.Fatalf("last_error = %q", status.LastError)
+	}
+	uncovered := "github app: owner acme: the GitHub App installation does not cover acme/gone-19 (add the repository to the installation to publish for it)\n"
+	if !strings.Contains(errOut.String(), uncovered) {
+		t.Fatalf("checked repository lacks the uncovered note:\n%s", errOut.String())
+	}
+	for _, repo := range []string{"acme/gone-20", "acme/gone-21"} {
+		want := "github app: owner acme: " + repo + " is not yet checked against the GitHub App installation (it is checked in a later round; no action needed)\n"
+		if !strings.Contains(errOut.String(), want) || strings.Contains(errOut.String(), "does not cover "+repo) {
+			t.Fatalf("repository past the probe bound %s not noted as unchecked:\n%s", repo, errOut.String())
+		}
 	}
 }
