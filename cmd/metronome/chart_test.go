@@ -560,8 +560,8 @@ envFromSecrets: [example-secrets]
 		pair := []string{"-f", postgres, "--set", "standby.enabled=true,standby.replicas=2"}
 		chartOmits(t, mustRender(t, pair...)["Deployment"], "--advertise-allow-global")
 		global := append(slices.Clone(pair), "--set", "standby.advertiseAllowGlobal=true")
-		chartContains(t, mustRender(t, global...)["Deployment"], "--advertise-allow-global")
-		chartOmits(t, mustRender(t, global...)["Deployment"], "--advertise-allow-global-cidr")
+		refuse(t, "standby.advertiseAllowGlobal=true requires a non-empty standby.advertiseAllowGlobalCIDRs", global...)
+		refuse(t, "standby.advertiseAllowGlobal=true requires a non-empty standby.advertiseAllowGlobalCIDRs", append(slices.Clone(global), "--set", "standby.advertiseAllowGlobalCIDRs=null")...)
 		chartOmits(t, mustRender(t, pair...)["Deployment"], "--advertise-allow-global-cidr")
 		scoped := mustRender(t, append(slices.Clone(global), "--set", "standby.advertiseAllowGlobalCIDRs={2001:db8:1::/64,203.0.113.0/24}")...)["Deployment"]
 		chartContains(t, scoped, "- --advertise-allow-global\n", "- --advertise-allow-global-cidr\n", `"2001:db8:1::/64,203.0.113.0/24"`)

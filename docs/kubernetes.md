@@ -134,11 +134,13 @@ network), set `standby.advertiseAllowGlobal=true`: the chart then passes `--adve
 global-unicast IP literals both in the pod's own advertise URL and in the writer address a standby reads. Link-local,
 multicast and unspecified addresses stay refused. Only enable it where the pod network is not reachable by untrusted
 peers, for example behind a NetworkPolicy. Anyone who can connect to the database and hold the writer lock can
-publish a writer address, so also set `standby.advertiseAllowGlobalCIDRs` to the pod network's CIDRs (for example
-`[2001:db8:1::/64]`): the chart then passes `--advertise-allow-global-cidr`, and a global-unicast address outside
-those CIDRs is refused in both places, so a standby never forwards credentials to an arbitrary public host. Private,
-shared, loopback and in-cluster names are accepted regardless of the list. Without the list any global-unicast
-address is accepted.
+publish a writer address, so the CIDR list is required: set `standby.advertiseAllowGlobalCIDRs` to the pod network's
+CIDRs (for example `[2001:db8:1::/64]`) and the chart passes `--advertise-allow-global-cidr`. A global-unicast
+address outside those CIDRs is refused in both places. Private, shared, loopback and in-cluster names are accepted
+regardless of the list. The chart refuses to render `standby.advertiseAllowGlobal=true` with an empty list, and
+`serve --advertise-allow-global` without `--advertise-allow-global-cidr` exits with a usage error. Without the list
+the writer address is taken from the `application_name` of the lock holder's connection, and a crafted
+`application_name` could name any public host: a standby would then forward client traffic and credentials to it.
 
 With `standby.replicas` above 1 the chart renders a default `topologySpreadConstraints` entry (`maxSkew: 1` on
 `kubernetes.io/hostname`, `whenUnsatisfiable: ScheduleAnyway`, selecting the release's pods), so the two replicas

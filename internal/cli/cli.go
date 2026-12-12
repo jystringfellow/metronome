@@ -705,6 +705,9 @@ func (a *app) serve(parent context.Context) (result error) {
 	if len(startup.advertiseGlobalCIDRs) != 0 && !*startup.advertiseGlobal {
 		return usagef("--advertise-allow-global-cidr requires --advertise-allow-global")
 	}
+	if *startup.advertiseGlobal && len(startup.advertiseGlobalCIDRs) == 0 {
+		return usagef("--advertise-allow-global requires --advertise-allow-global-cidr: without a CIDR list any global-unicast address a writer publishes is accepted")
+	}
 	advertise := bracketAdvertiseHost(*startup.advertiseURL)
 	if advertise != "" {
 		if !postgres {
