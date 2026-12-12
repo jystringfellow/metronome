@@ -1,20 +1,24 @@
-import { Alert, AppBar, Box, Button, Chip, CircularProgress, Paper, Stack, Toolbar, Typography, useMediaQuery } from '@mui/material';
+import { Alert, AppBar, Box, Button, Chip, CircularProgress, IconButton, Paper, Stack, Toolbar, Typography, useMediaQuery } from '@mui/material';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { stages, useBoard, type Board, type Item, type Workstream } from './api';
 import { Attention, attentionRows, attentionSummary } from './Attention';
 import { ClockContext } from './clock';
-import { CapacityChip, Columns, ItemCard, RelativeTime } from './Columns';
+import { CapacityChip, Columns, RelativeTime } from './Columns';
 import { active, groupStreams, groupWorkstreams, lookupBoard, mineItems, planGateText, scopedBoard, sessionMine, type Lookup } from './derive';
-import { eventPlacement, eventSentence, type BoardEvent } from './events';
+import { eventSentence, type BoardEvent } from './events';
 import { HeaderAccess, NewWorkstream, PeopleSummary } from './WorkstreamControls';
 import { useToast } from './Toast';
 import { ActionScope } from './BoardActions';
 import { WorkstreamHealth } from './Health';
-import { EventRow, ItemDialog } from './ItemDialog';
+import { ActivityDrawer, scopedEvents } from './ActivityPanel';
+import { ItemDialog } from './ItemDialog';
 import { BoardLink, EmptyFinder, hasIdentity, Navigation, Rail, Star, type Open, type StreamCount } from './Rail';
 import { boardURL, useRoute, type Selection } from './route';
 import { boardPost, requestID, responseMessage } from './session';
 import { SignIn } from './SignIn';
+import { FlowView } from './Flow';
+import { MyWork } from './MyWork';
+import { OverviewControls, Portfolio, streamNeeds, useOverviewView } from './Portfolio';
 import { ProposalPanel } from './ProposalPanel';
 import { usePreferences } from './storage';
 import { ThemeModeContext } from './theme';
@@ -38,6 +42,24 @@ function Brand({ home }: { home: () => void }) {
   }} />;
 }
 
+function SidebarIcon() {
+  return <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true" focusable="false">
+    <rect x="2" y="3" width="14" height="12" rx="2" /><path d="M7 3v12" />
+  </svg>;
+}
+
+function SunIcon() {
+  return <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true" focusable="false">
+    <circle cx="9" cy="9" r="3.25" /><path d="M9 1.5v2M9 14.5v2M1.5 9h2M14.5 9h2M3.7 3.7l1.4 1.4M12.9 12.9l1.4 1.4M3.7 14.3l1.4-1.4M12.9 5.1l1.4-1.4" />
+  </svg>;
+}
+
+function MoonIcon() {
+  return <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="M15 10.6A6.5 6.5 0 0 1 7.4 3 6.5 6.5 0 1 0 15 10.6Z" />
+  </svg>;
+}
+
 function Capacity({ stream }: { stream: Workstream }) {
   return <Stack direction="row" gap={1} flexWrap="wrap" aria-label="Capacity">
     {stages.map(stage => <CapacityChip key={stage} stream={stream} stage={stage} named />)}
@@ -51,7 +73,7 @@ function SummaryTile({ label, value, note, highlight }: { label: string; value: 
     flexDirection: 'column',
     gap: 0.25,
     px: 2,
-    py: 1.75,
+    py: 1.25,
     bgcolor: 'var(--surface)',
     borderColor: highlight ? 'var(--focus)' : 'var(--border)',
   }}>
@@ -59,64 +81,12 @@ function SummaryTile({ label, value, note, highlight }: { label: string; value: 
       {label}
     </Typography>
     <Typography component="span" sx={{
-      fontSize: '1.75rem', lineHeight: 1.2, fontWeight: 700, fontVariantNumeric: 'tabular-nums',
+      fontSize: '1.5rem', lineHeight: 1.2, fontWeight: 700, fontVariantNumeric: 'tabular-nums',
       color: highlight ? 'var(--accent-text)' : 'var(--text)',
     }}>
       {value}
     </Typography>
     <Typography component="span" sx={{ color: 'var(--muted)', fontSize: '0.8125rem' }}>{note}</Typography>
-  </Paper>;
-}
-
-function Activity({ events, lookup, selection, mine, favorites, groupStreamsSet }: {
-  events: BoardEvent[]; lookup: Lookup; selection: Selection; mine: Set<string>; favorites: Set<string>; groupStreamsSet?: Set<string>;
-}) {
-  const [open, setOpen] = useState(false);
-  let unplaced = 0;
-  let matching = 0;
-  const entries = [];
-  for (const event of events.slice().reverse()) {
-    const { item, workstream } = eventPlacement(event, lookup);
-    if (selection.workstream && workstream && workstream !== selection.workstream) continue;
-    if (groupStreamsSet && workstream && !groupStreamsSet.has(workstream)) continue;
-    if ((selection.workstream || groupStreamsSet) && !workstream || (selection.label || selection.filter === 'mine') && !item) {
-      unplaced++;
-      continue;
-    }
-    if (selection.label && !item?.labels?.includes(selection.label)) continue;
-    if (selection.filter === 'mine' && !mine.has(item?.id ?? '')) continue;
-    if (selection.filter === 'favorites' && !selection.workstream && !favorites.has(workstream ?? '')) continue;
-    matching++;
-    if (entries.length < 30) entries.push({ event, prefix: !selection.workstream && workstream ? `${workstream} · ` : '' });
-  }
-  const hasContent = entries.length > 0 || unplaced > 0;
-  return <Paper component="section" id="events" variant="outlined" sx={{ px: 2, py: 1.25, bgcolor: 'var(--surface)', borderColor: 'var(--border)' }}>
-    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap"
-      sx={hasContent ? { cursor: 'pointer' } : undefined}
-      onClick={hasContent ? event => {
-        if (event.target instanceof Element && event.target.closest('a, button')) return;
-        setOpen(!open);
-      } : undefined}>
-      <Stack direction="row" alignItems="baseline" gap={1.25} flexWrap="wrap">
-        <Typography component="h2" variant="h6">Recent activity</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
-          {matching ? <>{matching} {matching === 1 ? 'event' : 'events'} · latest <RelativeTime at={entries[0].event.at} /></> : 'No matching events'}
-        </Typography>
-      </Stack>
-      {hasContent && <Button data-key="events:toggle" aria-expanded={open} aria-controls="events-list"
-        aria-label={open ? 'Hide recent activity' : 'Show recent activity'} onClick={() => setOpen(!open)}>
-        {open ? 'Hide' : 'Show'}
-      </Button>}
-    </Stack>
-    {open && hasContent && <Box id="events-list" mt={1.25} pt={1} sx={{ borderTop: '1px solid var(--border)' }}>
-      {entries.length ? <Box component="ol" sx={{
-        m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 0.75, fontSize: '0.875rem',
-        '& > li': { pt: 0.75, borderTop: '1px solid var(--border)' },
-        '& > li:first-of-type': { pt: 0, borderTop: 0 },
-      }}>{entries.map(({ event, prefix }) => <EventRow key={event.id} {...{ event, prefix, lookup }} />)}</Box> :
-        <Typography color="text.secondary">No matching events</Typography>}
-      {!!unplaced && <Typography color="text.secondary" mt={1}>{unplaced} recent events could not be placed in this view</Typography>}
-    </Box>}
   </Paper>;
 }
 
@@ -347,6 +317,10 @@ export function App() {
   const overviewStreams = activeGroup !== undefined ? streams.filter(stream => activeGroup !== '' && stream.ws.groups?.includes(activeGroup)) : streams;
   const groupTotalWorkstreams = activeGroup !== undefined && board ? board.workstreams.filter(ws => activeGroup !== '' && ws.groups?.includes(activeGroup)).length : board?.workstreams.length ?? 0;
   const groupedOverview = hasGroups && activeGroup === undefined ? groupStreams(overviewStreams) : [];
+  const portfolioMode = !workstream && (hasGroups || overviewStreams.length > 6);
+  const [overviewView, setOverviewView] = useOverviewView();
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [seenSeq, setSeenSeq] = useState<number>();
   const matches = normalized ? board?.items.filter(entry => active(entry) && visibleStream(counts.get(entry.workstream)) &&
     (route.filter !== 'mine' || mine.has(entry.id)) && matchesItem(entry)).slice(0, 8) ?? [] : [];
   const full = board && lookup && scopedBoard(board, { workstream, group: activeGroup }, lookup, mine, preferences.favorites);
@@ -359,6 +333,13 @@ export function App() {
   const now = snapshot?.now ?? Date.now();
   const changes = snapshot?.changes;
 
+  const activity = snapshot && lookup ? scopedEvents({ events: snapshot.events.recent, lookup, selection, mine, favorites: preferences.favorites, groupStreamsSet }) : undefined;
+  const latestSeq = snapshot?.events.recent.at(-1)?.seq;
+  useEffect(() => {
+    if (latestSeq !== undefined && (seenSeq === undefined || activityOpen)) setSeenSeq(latestSeq);
+  }, [latestSeq, activityOpen]);
+  const newActivity = latestSeq !== undefined && seenSeq !== undefined && latestSeq > seenSeq && !activityOpen;
+  const scopeLabel = selected?.name ?? (activeGroup !== undefined ? activeGroup || 'Unknown group' : route.filter === 'mine' ? 'My work' : route.filter === 'favorites' ? 'Favorites' : 'All workstreams');
   const { mode, toggle: toggleTheme } = useContext(ThemeModeContext);
   const toast = useToast();
   const nextMode = mode === 'dark' ? 'light' : 'dark';
@@ -384,13 +365,21 @@ export function App() {
     checkSession: async () => { await controls.current?.checkSession(); },
   };
   const revision = snapshot?.events.recent.at(-1)?.seq;
+  const framed = !narrow && !!board && !signedOut && route.proposal === undefined;
+  const lanesFill = framed && !!selected && route.view !== 'flow';
   const newWorkstream = workstreamActions && auth.state === 'session' && auth.can_create_workstream ? <NewWorkstream actions={workstreamActions}
     created={name => { setRailOpen(false); history.pushState(null, '', boardURL({ workstream: name })); window.dispatchEvent(new PopStateEvent('popstate')); }} /> : undefined;
 
   return <ClockContext.Provider value={snapshot ? snapshot.now - +snapshot.updated : 0}><Navigation.Provider value={open}>
-    <AppBar position="static" color="default" elevation={0}>
+    <Box sx={framed ? { height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' } : undefined}>
+    <AppBar position="static" color="default" elevation={0} sx={framed ? { flex: 'none' } : undefined}>
       <Toolbar sx={{ gap: 1.5, flexWrap: 'wrap', py: 1.25, px: { xs: 2, md: 3 }, justifyContent: 'space-between' }}>
         <Stack direction="row" gap={1.5} alignItems="center" flexWrap="wrap">
+          {route.proposal === undefined && !narrow && board && !signedOut && <IconButton id="rail-toggle" aria-expanded={!railHidden}
+            aria-label={railHidden ? 'Show workstreams' : 'Hide workstreams'} title={railHidden ? 'Show workstreams' : 'Hide workstreams'}
+            onClick={() => setRailHidden(!railHidden)} sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', color: 'var(--text)' }}>
+            <SidebarIcon />
+          </IconButton>}
           <Brand home={home} />
           <Typography id="host" variant="caption" color="text.secondary" className="mono" sx={{ overflowWrap: 'anywhere' }}>{location.host}</Typography>
         </Stack>
@@ -411,19 +400,21 @@ export function App() {
           {(auth.state === 'anonymous' || signedOut) && auth.browserSessions &&
             <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut}
               start={() => controls.current?.cancelRestart()} mode={auth.boardSignIn} ensureConfig={() => controls.current?.ensureConfig() ?? Promise.resolve(undefined)} />}
-          {route.proposal === undefined && !narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={!railHidden} onClick={() => setRailHidden(!railHidden)}>
-            {railHidden ? 'Workstreams' : 'Hide rail'}
+          {board && !signedOut && route.proposal === undefined && <Button id="activity-toggle" aria-haspopup="dialog" aria-expanded={activityOpen} onClick={() => setActivityOpen(true)}>
+            Activity{newActivity && <Box component="span" role="status" aria-label="New activity" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'var(--focus)', ml: 0.75 }} />}
           </Button>}
-          <Button id="mode" onClick={toggleTheme} aria-label={`Switch to ${nextMode} mode`}>
-            {nextMode === 'light' ? 'Light' : 'Dark'}
-          </Button>
+          <IconButton id="mode" onClick={toggleTheme} aria-label={`Switch to ${nextMode} mode`} title={`Switch to ${nextMode} mode`}
+            sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', color: 'var(--text)' }}>
+            {nextMode === 'light' ? <SunIcon /> : <MoonIcon />}
+          </IconButton>
         </Stack>
       </Toolbar>
     </AppBar>
-    <Stack direction="row" alignItems="flex-start">
+    <Stack direction="row" alignItems={framed ? 'stretch' : 'flex-start'} sx={framed ? { flex: 1, minHeight: 0 } : undefined}>
       {route.proposal === undefined && !signedOut && board && (narrow || !railHidden) && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor, newWorkstream }}
         explicitWorkstream={route.workstream} shown={railOpen} opened={railOpened} close={() => setRailOpen(false)} labelsFrom={full?.items ?? []} />}
-      <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere' }}>
+      <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere',
+        ...(framed ? { minHeight: 0, overflowY: lanesFill ? 'hidden' : 'auto', pb: 0 } : undefined) }}>
         {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
@@ -441,7 +432,8 @@ export function App() {
               <Typography id="view-title" tabIndex={-1} component="h1" variant="h4" fontWeight={700} className={selected || activeGroup ? 'mono' : undefined}>
                 {selected?.name ?? (activeGroup !== undefined ? activeGroup || 'Unknown group' : 'Workstream overview')}
               </Typography>
-              {selected && <Star name={selected.name} preferences={preferences} />}
+              {selected && <Star name={selected.name} preferences={preferences} compact />}
+              {board && <ViewSwitch selection={selection} overview={!selected} />}
               {selected && !!selected.groups?.length && <Stack direction="row" gap={0.5} flexWrap="wrap" aria-label="Workstream groups">
                 {selected.groups.map(group => <BoardLink key={group} underline="none" data-key={`header-group:${group}`}
                   selection={{ ...selection, workstream: undefined, group, item: undefined }}
@@ -472,8 +464,20 @@ export function App() {
           {preferences.failed && <Alert severity="warning">Board preferences are not saved in this browser.</Alert>}
           {!board && !error && <CircularProgress aria-label="Loading board" />}
           {error && <Alert role="status" severity="warning">{snapshot ? `Not updated since ${snapshot.updated.toLocaleTimeString()}` : 'Not yet updated'}: {error}</Alert>}
-          {board && full && scoped && lookup && <>
-            {!workstream && <Stack id="tiles" component="section" aria-label="Summary" direction="row" flexWrap="wrap" gap={1.5}>
+          {portfolioMode && board && lookup && (() => {
+            const flagged = new Set(attention.map(row => row.item?.workstream ?? ''));
+            const needing = new Set(overviewStreams.filter(entry => streamNeeds(board, entry, flagged)).map(entry => entry.ws.name)).size;
+            return <OverviewControls selection={selection} view={overviewView} setView={setOverviewView} showLayout={route.view !== 'flow'}
+              counts={{ all: board.workstreams.length, mine: [...counts.values()].filter(entry => entry.mineCount > 0).length,
+                favorites: board.workstreams.filter(ws => preferences.favorites.has(ws.name)).length, attention: needing }}
+              summary={`${board.workstreams.length} workstreams · ${needing} need attention · ${totalRuns} running · ${totalReady} ready · ${totalReview} in review${globalApprovers.anyOverCap ? ` · approver over cap: ${globalApprovers.line}` : ''}`} />;
+          })()}
+          {board && full && scoped && lookup && <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2,
+            ...(lanesFill ? { flex: 1, minHeight: 0 } : framed && !selected ? { flex: 1, minHeight: 0, overflowY: 'auto', pr: 0.5 } : undefined) }}>
+            {route.view === 'flow' ? <FlowView board={board} lookup={lookup} refreshKey={revision} selection={selection}
+              scopeNames={selected ? [selected.name] : overviewStreams.map(entry => entry.ws.name)}
+              title={selected?.name ?? (activeGroup !== undefined ? activeGroup || 'Unknown group' : 'All workstreams')} /> : <>
+            {!workstream && !portfolioMode && <Stack id="tiles" component="section" aria-label="Summary" direction="row" flexWrap="wrap" gap={1.5}>
               <SummaryTile label="Workstreams" value={overviewStreams.length}
                 note={activeGroup !== undefined ? `of ${groupTotalWorkstreams} in group` : `of ${board.workstreams.length} total`} />
               <SummaryTile label="Needs attention" value={attention.length} highlight={attention.length > 0}
@@ -487,67 +491,48 @@ export function App() {
               No items labelled {route.label}. <BoardLink data-key="unknown-label" selection={{ ...selection, item: undefined, label: undefined }}>Clear label</BoardLink>
             </Alert>}
             <Attention board={scoped} {...{ lookup, selection, now, actor }} />
-            <Box id="lanes">
-              {selected ? <Stack key={selected.name} spacing={1.5}>
+            <Box id="lanes" sx={lanesFill ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined}>
+              {selected ? <Stack key={selected.name} spacing={1.5} sx={lanesFill ? { flex: 1, minHeight: 0 } : undefined}>
                 {route.filter === 'mine' && !hasIdentity(identity) && <EmptyFinder {...empty} surface="board" />}
                 <WorkstreamHealth board={board} name={selected.name} />
-                <Columns board={scoped} workstream={selected} {...{ full, lookup, selection, changes }} />
+                <Columns board={scoped} workstream={selected} framed={lanesFill} {...{ full, lookup, selection, changes }} />
               </Stack> : workstream ? <Alert severity="warning">No workstream named {workstream}. <BoardLink
                 selection={{ ...selection, workstream: undefined, item: undefined }}>Show workstreams</BoardLink></Alert> : <Stack spacing={2}>
-                {myWork.length > 0 && <Box component="section" className="my-work">
-                  <Typography component="h2" variant="h6" mb={1}>My work</Typography>
-                  <Stack spacing={1}>{myWork.map(entry => <ItemCard key={entry.id} item={entry} {...{ lookup, selection, changes }} />)}</Stack>
-                </Box>}
+                {myWork.length > 0 && <MyWork items={myWork} {...{ lookup, selection }} />}
                 {activeGroup !== undefined && groupTotalWorkstreams === 0 ? <Alert severity="warning">{activeGroup ? `No workstreams in group ${activeGroup}.` : 'No group specified.'} <BoardLink
                   data-key="empty-group" selection={{ ...selection, group: undefined, item: undefined }}>Show all workstreams</BoardLink></Alert> :
-                overviewStreams.length ? hasGroups && activeGroup === undefined ? <Stack spacing={2.5} className="overview-groups">
-                  {groupedOverview.map(group => {
-                    const groupRuns = group.streams.reduce((sum, entry) => sum + entry.runs, 0);
-                    const groupAsks = group.streams.reduce((sum, entry) => sum + entry.asks, 0);
-                    const groupKey = group.name ? `group:${group.name}` : 'ungrouped';
-                    return <Stack key={groupKey} component="section" className="overview-group" data-group={group.name} spacing={1.25}>
-                      <Stack direction="row" alignItems="baseline" justifyContent="space-between" gap={1.5} flexWrap="wrap">
-                        <Typography component="h2" variant="h6" className={group.name ? 'mono' : undefined} sx={{ fontWeight: 700 }}>
-                          {group.name ? <BoardLink underline="hover" data-key={`overview-group:${group.name}`}
-                            selection={{ ...selection, workstream: undefined, group: group.name, item: undefined }}>{group.label}</BoardLink> : group.label}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
-                          {group.streams.length} {group.streams.length === 1 ? 'workstream' : 'workstreams'} · {groupRuns} running · {groupAsks} {groupAsks === 1 ? 'ask' : 'asks'}
-                        </Typography>
-                      </Stack>
-                      <Box className="overview" sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))' }}>
-                        {group.streams.map(entry => <OverviewCard key={`${groupKey}:${entry.ws.name}`} entry={entry} heading="h3"
-                          dataKey={`overview:${groupKey}:${entry.ws.name}`} activity={snapshot.events.activity.get(entry.ws.name)}
-                          {...{ selection, preferences, identity, lookup }} />)}
-                      </Box>
-                    </Stack>;
-                  })}
-                </Stack> : <Box className="overview" sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))' }}>
+                overviewStreams.length ? hasGroups || overviewStreams.length > 6 ? <Portfolio board={board} selection={selection}
+                  preferences={preferences} identity={identity}
+                  view={overviewView}
+                  attentionStreams={[...new Set(attention.map(row => row.item?.workstream ?? ''))].filter(Boolean)}
+                  sections={hasGroups && activeGroup === undefined ? groupedOverview : [{ name: '', label: activeGroup || 'All workstreams', streams: overviewStreams }]}
+                  activityFor={name => <LastActivity event={snapshot.events.activity.get(name)} lookup={lookup} />}
+                  renderCard={(entry, heading, dataKey) => <OverviewCard key={dataKey} entry={entry} heading={heading} dataKey={dataKey}
+                    activity={snapshot.events.activity.get(entry.ws.name)} {...{ selection, preferences, identity, lookup }} />} />
+                  : <Box className="overview" sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))' }}>
                   {overviewStreams.map(entry => <OverviewCard key={entry.ws.name} entry={entry} heading="h2"
                     dataKey={`overview:${entry.ws.name}`} activity={snapshot.events.activity.get(entry.ws.name)}
                     {...{ selection, preferences, identity, lookup }} />)}
                 </Box> : <EmptyFinder {...empty} surface="overview" />}
               </Stack>}
             </Box>
-            <Paper component="section" id="reviewers" variant="outlined" sx={{ px: 2, py: 1.25, bgcolor: 'var(--surface)', borderColor: globalApprovers.anyOverCap ? 'var(--warn)' : 'var(--border)' }}>
-              <Stack direction="row" alignItems="baseline" justifyContent="space-between" gap={1.5} flexWrap="wrap">
-                <Typography component="h2" variant="h6">Per approver (cap {approverCap})</Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
-                  {globalApprovers.line || 'No PRs in review'}
-                </Typography>
-              </Stack>
-            </Paper>
-            <Activity events={snapshot.events.recent} favorites={preferences.favorites} {...{ lookup, selection, mine, groupStreamsSet }} />
-          </>}
+            </>}
+          </Box>}
         </>}
         {!error && !signedOut && !!changes?.size && <Typography role="status" color="text.secondary">
           {changes.size} changes since {snapshot?.previous?.toLocaleTimeString()}
         </Typography>}
-        <Typography id="updated" variant="caption" color="text.secondary" sx={{ pt: 1.5, borderTop: '1px solid var(--border)' }}>
+        <Typography id="updated" variant="caption" color="text.secondary" sx={{ pt: 1.5, borderTop: '1px solid var(--border)',
+          ...(framed ? { position: 'sticky', bottom: 0, bgcolor: 'var(--bg)', py: 0.75, mt: 'auto !important', flex: 'none', zIndex: 1 } : undefined) }}>
           {snapshot ? `Last updated ${updatedText}` : signedOut ? 'Not yet updated' : ''}
+          {activity?.entries[0] && <>{' · '}<Button size="small" data-key="activity:latest" onClick={() => setActivityOpen(true)}
+            sx={{ minHeight: 0, p: 0, border: 0, textTransform: 'none', fontWeight: 400, fontSize: 'inherit', color: 'var(--muted)', verticalAlign: 'baseline', '&:hover': { color: 'var(--text)', bgcolor: 'transparent' } }}>
+            Latest: <RelativeTime at={activity.entries[0].event.at} /> · {activity.entries[0].event.type.replaceAll('_', ' ')}
+          </Button></>}
         </Typography>
       </Stack>
     </Stack>
+    {route.proposal === undefined && !signedOut && <ActivityDrawer open={activityOpen} onClose={() => setActivityOpen(false)} scopeLabel={scopeLabel} activity={activity} lookup={lookup} />}
     {route.proposal === undefined && !signedOut && <ItemDialog {...{ selection, close, restoreFocus }} item={dialogItem} lookup={dialogLookup}
       readError={archiveRead?.key === archiveKey ? archiveRead.error : undefined}
       pending={(!board && !error) || (!!route.item && !candidate && !!board && (archiveRead?.key !== archiveKey || !!archiveRead.pending))}
@@ -555,7 +540,22 @@ export function App() {
         actor, operator: auth.state === 'session' && auth.operator, proposal: item && board?.proposals?.[item.id], refresh: () => { void controls.current?.refresh(true); },
         expired: () => controls.current?.requireSignIn('expired', true), checkSession: async () => { await controls.current?.checkSession(); },
       }} />}
+    </Box>
   </Navigation.Provider></ClockContext.Provider>;
+}
+
+function ViewSwitch({ selection, overview }: { selection: Selection; overview: boolean }) {
+  const base = { ...selection, item: undefined };
+  const link = (view: Selection['view'], label: string) => <BoardLink key={label} underline="none" data-key={`view:${label.toLowerCase()}`}
+    aria-current={selection.view === view ? 'page' : undefined} selection={{ ...base, view }}
+    sx={{
+      px: 1.25, py: 0.375, fontSize: '0.8125rem', fontWeight: 600, color: 'var(--muted)',
+      '&:hover': { color: 'var(--text)' },
+      '&[aria-current="page"]': { bgcolor: 'var(--accent)', color: 'var(--accent-text)' },
+    }}>{label}</BoardLink>;
+  return <Stack direction="row" role="group" aria-label="View" sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', overflow: 'hidden' }}>
+    {link(undefined, overview ? 'Overview' : 'Board')}{link('flow', 'Flow')}
+  </Stack>;
 }
 
 function OverviewCard({ entry, selection, preferences, identity, activity, lookup, heading, dataKey }: {
@@ -575,7 +575,7 @@ function OverviewCard({ entry, selection, preferences, identity, activity, looku
           <BoardLink underline="hover" selection={{ ...selection, workstream: ws.name, group: undefined, item: undefined }} data-key={dataKey}>{ws.name}</BoardLink>
         </Typography>
       </Stack>
-      <Star name={ws.name} preferences={preferences} />
+      <Star name={ws.name} preferences={preferences} compact />
     </Stack>
     <Capacity stream={ws} />
     <Typography variant="body2" color="text.secondary">Plan gate: {planGateText(ws.plan_gate)}</Typography>

@@ -1,4 +1,4 @@
-import { Accordion, AccordionDetails, AccordionSummary, Card, CardActionArea, CardContent, Chip, Link, Paper, Stack, Typography } from '@mui/material';
+import { Accordion, AccordionDetails, AccordionSummary, Box, Card, CardActionArea, CardContent, Chip, Link, Paper, Stack, Typography } from '@mui/material';
 import { useContext } from 'react';
 import { stages, type Ask, type Board, type HeldThread, type Item, type PR, type ReviewRead, type Run, type Slice, type Workstream } from './api';
 import { criteriaAskRevisions } from './criteria';
@@ -192,6 +192,11 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
     const classes = new Set(runs.map(({ run }) => leaseState(run, now, lookup.leaseSeconds).state).filter(Boolean));
     return <Card component="article" variant="outlined" className={[changed ? 'changed' : '', ...classes].filter(Boolean).join(' ')}
       sx={{ overflowWrap: 'anywhere', '&.changed': { borderColor: 'var(--focus)' },
+        '& .MuiCardContent-root': { p: 1.25, '&:last-child': { pb: 1.25 }, display: 'flex', flexDirection: 'column', gap: 0.25 },
+        '& .MuiTypography-subtitle1': { fontSize: '0.8125rem', lineHeight: 1.3 },
+        '& .MuiTypography-body2': { fontSize: '0.75rem', lineHeight: 1.4 },
+        '& .MuiTypography-caption': { fontSize: '0.6875rem' },
+        '& .MuiChip-root': { height: 20, fontSize: '0.6875rem' },
         '&.lease-expiring': { borderColor: 'var(--warn)' }, '&.lease-expired': { borderColor: 'var(--danger)' } }}>
       <CardActionArea component="a" href={url} onClick={event => open(event, url, cardID)}
         id={cardID} className="card-title" data-key={`${kind}:${id}:title`} data-card={item.id} data-kind={kind} data-id={id} aria-haspopup="dialog">
@@ -223,15 +228,15 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
           </Stack>}
         </CardContent>
       </CardActionArea>
-      {!!remoteRuns.length && <Stack px={2} pb={1} gap={0.5}>
+      {!!remoteRuns.length && <Stack px={1.25} pb={1} gap={0.5}>
         {remoteRuns.map(({ run }) => <RemoteRunLink key={run.id} run={run} />)}
       </Stack>}
-      {!slice && item.last_release && <Stack px={2} pb={1}><ReleaseReport item={item} /></Stack>}
-      {!!item.labels?.length && <Stack direction="row" flexWrap="wrap" gap={1} px={2} pb={1}>
+      {!slice && item.last_release && <Stack px={1.25} pb={1}><ReleaseReport item={item} /></Stack>}
+      {!!item.labels?.length && <Stack direction="row" flexWrap="wrap" gap={1} px={1.25} pb={1}>
         {item.labels.map(label => <BoardLink key={label} variant="body2"
           selection={{ ...selection, workstream: item.workstream, item: undefined, label }}>{label}</BoardLink>)}
       </Stack>}
-      {!!prParts.length && <Stack px={2} pb={1} gap={0.5}>
+      {!!prParts.length && <Stack px={1.25} pb={1} gap={0.5}>
         {prParts.map(part => <Stack key={part.id} direction="row" gap={0.75} alignItems="center" flexWrap="wrap">
           <PRLink pr={part.pr!} ask={part.merge_hold ? undefined : part.merge_ask} />
           {part.merge_ask?.criteria_out_of_date && <Typography variant="body2" component="span" data-criteria-ask>{criteriaAskRevisions(part.merge_ask)}</Typography>}
@@ -291,8 +296,8 @@ function SlotHolders({ full, board, stage, used, lookup, selection }: {
   </Accordion>;
 }
 
-export function Columns({ board, full, workstream, lookup, selection, changes }: {
-  board: Board; full: Board; workstream: Workstream; lookup: Lookup; selection: Selection; changes?: Set<string>;
+export function Columns({ board, full, workstream, lookup, selection, changes, framed }: {
+  board: Board; full: Board; workstream: Workstream; lookup: Lookup; selection: Selection; changes?: Set<string>; framed?: boolean;
 }) {
   const groups = stageGroups(board);
   const totals = stageGroups(full);
@@ -306,7 +311,8 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
       <AccordionDetails sx={{ pt: 0 }}><Stack spacing={1}>{cards(entries)}</Stack></AccordionDetails>
     </Accordion>;
   }
-  return <Stack id="columns" direction="row" gap={1.5} sx={{ overflowX: 'auto', pb: 2,
+  return <Stack id="columns" direction="row" gap={1.5} sx={{ overflowX: 'auto', pb: framed ? 0 : 2,
+    ...(framed ? { flex: 1, minHeight: 0, overflowY: 'hidden' } : undefined),
     '@media (max-width: 767px)': { flexDirection: 'column' } }}>
     {stages.map((stage, index) => {
       const key = stage.toLowerCase() as Lowercase<typeof stage>;
@@ -318,6 +324,7 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
       return <Paper key={stage} data-stage={key} role="group" aria-label={`${stage}: ${used} of ${limit} used`}
         elevation={0} sx={{ flex: '1 1 180px', minWidth: 175, p: 1.5, bgcolor: theme => theme.palette.surface2,
           border: '1px solid var(--border)',
+          ...(framed ? { display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } : undefined),
           '@media (max-width: 767px)': { flexBasis: 'auto', minWidth: 0 } }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={0.5} pb={1} sx={{ borderBottom: '1px solid var(--border)' }}>
           <Stack direction="row" alignItems="center" gap={0.25} minWidth={0}>
@@ -328,6 +335,7 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
           </Stack>
           <CapacityChip stream={workstream} stage={stage} />
         </Stack>
+        <Box className="stage-scroll" sx={framed ? { flex: 1, minHeight: 0, overflowY: 'auto', pr: 0.5, mr: -0.5, scrollbarWidth: 'thin' } : undefined}>
         {(key === 'execute' || key === 'review') && <SlotHolders stage={key} {...{ full, board, used, lookup, selection }} />}
         <Stack spacing={1} mt={1.25}>
           {(selection.label || selection.filter === 'mine') && <Typography color="text.secondary">
@@ -342,6 +350,7 @@ export function Columns({ board, full, workstream, lookup, selection, changes }:
             {cards(secondary)}
           </>)}
         </Stack>
+        </Box>
       </Paper>;
     })}
   </Stack>;

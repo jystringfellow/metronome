@@ -23,29 +23,29 @@
   --info: var(--accent-text);
   --info-bg: var(--accent);
   --radius-s: 6px;
-  --radius-m: 10px;
-  --radius-l: 16px;
+  --radius-m: 8px;
+  --radius-l: 12px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) {
-    --bg: #11141e;
-    --surface: #1a1f2c;
-    --surface-2: #232938;
-    --text: #edf0fc;
-    --muted: #b7c1d9;
-    --border: #3a445a;
-    --accent: #3b2c52;
-    --accent-text: #d9bfff;
-    --focus: #c89cff;
+    --bg: #0f121b;
+    --surface: #151925;
+    --surface-2: #1b2030;
+    --text: #e6e8ef;
+    --muted: #9aa3b8;
+    --border: #2a3042;
+    --accent: #2a2346;
+    --accent-text: #cdbcff;
+    --focus: #a68bf0;
     --brand-ink: #f8f5ed;
-    --brand-pendulum: #c89cff;
-    --ok: #a0e9ca;
-    --ok-bg: #173c34;
-    --warn: #ffda97;
-    --warn-bg: #46321d;
-    --danger: #ffb6c1;
-    --danger-bg: #512834;
+    --brand-pendulum: #a68bf0;
+    --ok: #6fd3a2;
+    --ok-bg: #16342a;
+    --warn: #f0b46a;
+    --warn-bg: #3b2c14;
+    --danger: #ff8f86;
+    --danger-bg: #3b1a1a;
     --info: var(--accent-text);
     --info-bg: var(--accent);
   }
@@ -57,23 +57,23 @@
 
 :root:where([data-theme="dark"]) {
   color-scheme: dark;
-  --bg: #11141e;
-  --surface: #1a1f2c;
-  --surface-2: #232938;
-  --text: #edf0fc;
-  --muted: #b7c1d9;
-  --border: #3a445a;
-  --accent: #3b2c52;
-  --accent-text: #d9bfff;
-  --focus: #c89cff;
+  --bg: #0f121b;
+  --surface: #151925;
+  --surface-2: #1b2030;
+  --text: #e6e8ef;
+  --muted: #9aa3b8;
+  --border: #2a3042;
+  --accent: #2a2346;
+  --accent-text: #cdbcff;
+  --focus: #a68bf0;
   --brand-ink: #f8f5ed;
-  --brand-pendulum: #c89cff;
-  --ok: #a0e9ca;
-  --ok-bg: #173c34;
-  --warn: #ffda97;
-  --warn-bg: #46321d;
-  --danger: #ffb6c1;
-  --danger-bg: #512834;
+  --brand-pendulum: #a68bf0;
+  --ok: #6fd3a2;
+  --ok-bg: #16342a;
+  --warn: #f0b46a;
+  --warn-bg: #3b2c14;
+  --danger: #ff8f86;
+  --danger-bg: #3b1a1a;
   --info: var(--accent-text);
   --info-bg: var(--accent);
 }
@@ -102,3 +102,5 @@ code, pre, .card-ref, .mono {
 .mark-pendulum { fill: var(--brand-pendulum); }
 .brand-logo { display: block; height: var(--brand-logo-height); width: auto; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition-duration: 0s !important; } }
+
+.last-activity { font-size: 0.8125rem; }

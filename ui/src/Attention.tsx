@@ -60,9 +60,11 @@ export function attentionSummary(rows: AttentionRow[]): string {
 }
 
 function AttentionLink({ row, selection, keyPrefix }: { row: AttentionRow; selection: Selection; keyPrefix: string }) {
-  return row.item ? <BoardLink data-key={`${keyPrefix}:${row.key}`} underline="hover"
-    sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-    selection={{ ...selection, workstream: row.item.workstream, item: row.item.id }}>{row.text}</BoardLink> :
+  return row.item ? <>
+    <Typography component="span" variant="caption" className="mono" sx={{ flex: 'none', color: 'var(--muted)', border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', px: 0.75 }}>{row.item.workstream}</Typography>
+    <BoardLink data-key={`${keyPrefix}:${row.key}`} underline="hover"
+      sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+      selection={{ ...selection, workstream: row.item.workstream, item: row.item.id }}>{row.text}</BoardLink></> :
     <Link href="#reviewers" underline="hover" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.text}</Link>;
 }
 
