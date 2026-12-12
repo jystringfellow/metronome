@@ -543,7 +543,7 @@ export function App() {
             {(activity.entries.length > 0 || activity.unplaced > 0) && <Button size="small" data-key="events:toggle" aria-expanded={activityOpen} aria-controls="events-list"
               aria-label={activityOpen ? 'Hide recent activity' : 'Show recent activity'} onClick={() => setActivityOpen(!activityOpen)}
               sx={{ minHeight: 24, py: 0, fontSize: '0.75rem' }}>{activityOpen ? 'Hide' : 'Show'}</Button>}
-            <ActivityDrawer open={activityOpen} onClose={() => setActivityOpen(false)} scopeLabel={scopeLabel} activity={activity} lookup={lookup} />
+            <ActivityDrawer open={activityOpen && (activity.entries.length > 0 || activity.unplaced > 0)} onClose={() => setActivityOpen(false)} scopeLabel={scopeLabel} activity={activity} lookup={lookup} />
           </Stack>}
         </Stack>
       </Stack>

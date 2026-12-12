@@ -49,9 +49,9 @@ export function MyWork({ items, lookup, selection }: { items: Item[]; lookup: Lo
             ...parts.flatMap(part => { const run = lookup.openRuns.get(part.id); return run ? [{ run, state: statusText(part.status) }] : []; }),
           ];
           const prParts = parts.filter(part => part.pr);
-          return <Box key={item.id} component="article" data-id={item.id} className="my-work-row"
+          return <Box key={item.id} component="article" data-id={item.id} data-kind="item" className="my-work-row"
             sx={{ px: 1.5, py: 0.5, minHeight: 40, borderTop: '1px solid var(--border)' }}>
-            <Stack direction="row" alignItems="center" gap={1.5} data-card={item.id} data-kind="item" sx={{ flexWrap: 'wrap' }}>
+            <Stack direction="row" alignItems="center" gap={1.5} data-card={item.id} sx={{ flexWrap: 'wrap' }}>
             <Typography component="span" className="mono" variant="caption" color="text.secondary" sx={{ width: 150, flex: 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.ref}</Typography>
             <BoardLink underline="hover" data-key={`my-work:${item.id}`} selection={{ ...selection, workstream: item.workstream, item: item.id }}
               sx={{ flex: '1 1 320px', minWidth: 0, fontWeight: 600, fontSize: '0.875rem', color: 'var(--text)' }}>{item.title}</BoardLink>

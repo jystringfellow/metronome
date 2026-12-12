@@ -133,7 +133,7 @@ function Details({ item, lookup, events, selection, actions }: {
   const detailsCut = detailLines.length > 10 && !showAllDetails;
   const hasPlan = !!item.proposal?.length || !!item.decisions?.length || !!amend || !!item.auto_approval || !!item.plan_approved_by || !!planRun || !!item.last_plan_run_id;
   const planPending = (item.status === 'planning' && !!item.proposal?.length) || !!amend;
-  const [tab, setTab] = useState<'overview' | 'plan' | 'slices' | 'journey' | 'activity'>(() => planPending ? 'plan' : slices.length ? 'slices' : 'overview');
+  const [tab, setTab] = useState<'overview' | 'plan' | 'slices' | 'journey' | 'activity'>(() => planPending || (!!item.auto_approval && canWithdraw) ? 'plan' : slices.length ? 'slices' : 'overview');
   const pane = { flex: 1, minHeight: 0, overflowY: 'auto', px: 3, py: 2.5, overflowWrap: 'anywhere', scrollbarWidth: 'thin',
     '& pre': { whiteSpace: 'pre-wrap', p: 1.25, my: 1, bgcolor: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', fontSize: '0.8125rem' } } as const;
   return <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
