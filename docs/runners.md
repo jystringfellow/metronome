@@ -2406,7 +2406,8 @@ limit or a newly intaken item is picked up promptly. It never starts:
 
 Each automatic start is a `plan_started` event with actor `metronome` and `"reason": "plan_auto_start"`,
 so the board activity and the log show that no person started it. Turning the setting on or off is a
-`workstream_plan_auto_start_set` event.
+`workstream_plan_auto_start_set` event, which is forward-only: older binaries and standby readers cannot replay
+it. See [operations](operations.md#staging-and-rolling-back-runtime-loop-management) for backup and rollback.
 
 The plan gate treats an authored plan the same way whether `plan start` or `plan_auto_start` proposed it.
 With `human_from_tier: N`, a plan below tier N is approved automatically with the plan gate as the actor,

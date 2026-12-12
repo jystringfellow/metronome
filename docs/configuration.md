@@ -895,6 +895,8 @@ for chart checks and image upgrades.
   highest-ranked Ready item whose backlog entry lists slices, exactly as `plan start` would, and repeats
   until Plan is full or no item qualifies. What it starts and never starts, and how it composes with the
   plan gate and planner dispatchers, is described in [starting authored items automatically](runners.md#start-authored-items-automatically).
+  Changing it records the forward-only `workstream_plan_auto_start_set` event; back up and upgrade standby
+  readers first, and see [operations](operations.md#staging-and-rolling-back-runtime-loop-management) before rolling back.
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).
