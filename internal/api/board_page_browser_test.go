@@ -1756,6 +1756,7 @@ func TestBoardPageWorkstreamGroupReviewers(t *testing.T) {
 	checkSummary("1 of 2 workstreams", "1 running", "1 in review", approvers)
 	page.click(`[data-key="attention:toggle"]`)
 	page.waitFor(`document.getElementById('attention-list')?.textContent === 'rev-shared · over reviewer cap (3/2)'`)
+	page.check(`!document.querySelector('#attention-list a')`)
 	page.waitFor(fmt.Sprintf(`document.querySelector('#events button[aria-expanded="false"]') &&
 		document.getElementById('events').textContent.includes('1 event · latest') &&
 		document.querySelector('#events time')?.dateTime === %q`, billingEvent.Format(time.RFC3339)))
