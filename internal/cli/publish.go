@@ -479,7 +479,13 @@ func transitionRepos(transition flow.Transition) []string {
 }
 
 func heldTransitionsError(notes []string, held int, cursor int64) error {
-	return fmt.Errorf("%s; %d transition(s) stay pending; cursor at %d", strings.Join(notes, "; "), held, cursor)
+	// The count and cursor lead: loop health truncates last_error at 300 runes, and
+	// the notes are the part that can be cut. Standard error names every target.
+	status := fmt.Sprintf("%d transition(s) stay pending; cursor at %d", held, cursor)
+	if len(notes) == 0 {
+		return errors.New(status)
+	}
+	return fmt.Errorf("%s; %s", status, strings.Join(boundedOwnerNotes(notes), "; "))
 }
 
 func stopClaimPublisher(ctx context.Context, cursor int64) error {

@@ -79,6 +79,14 @@ type ownerLookup struct {
 	lock    chan struct{}
 	id      string
 	missing map[string]time.Time
+	// repos caches per-repository coverage by EnvironForOwners, apart from missing so
+	// that a successful owner lookup does not discard it.
+	repos map[string]repoCoverage
+}
+
+type repoCoverage struct {
+	covered bool
+	expires time.Time
 }
 
 type Source struct {

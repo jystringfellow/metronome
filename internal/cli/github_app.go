@@ -142,7 +142,11 @@ func notInstalledNotes(targets, missing []string) []string {
 		}
 		seen[key] = true
 		owner, _, _ := strings.Cut(key, "/")
-		notes = append(notes, fmt.Sprintf("owner %s: the GitHub App is not installed (install it in the org to publish for %s)", owner, target))
+		if slices.ContainsFunc(missing, func(m string) bool { return strings.EqualFold(m, owner) }) {
+			notes = append(notes, fmt.Sprintf("owner %s: the GitHub App is not installed (install it in the org to publish for %s)", owner, target))
+			continue
+		}
+		notes = append(notes, fmt.Sprintf("owner %s: the GitHub App installation does not cover %s (add the repository to the installation to publish for it)", owner, target))
 	}
 	return notes
 }
@@ -155,9 +159,11 @@ func boundedOwnerNotes(notes []string) []string {
 	return append(slices.Clone(notes[:maxOwnerNotes]), fmt.Sprintf("the GitHub App is not installed for %d more target(s); the loop's standard error names each", more))
 }
 
+// ownerMissing reports whether missing names target's owner, or target itself when the
+// owner's installation does not cover that repository.
 func ownerMissing(target string, missing []string) bool {
 	owner, _, _ := strings.Cut(target, "/")
-	return slices.ContainsFunc(missing, func(m string) bool { return strings.EqualFold(m, owner) })
+	return slices.ContainsFunc(missing, func(m string) bool { return strings.EqualFold(m, owner) || strings.EqualFold(m, target) })
 }
 
 func (a *app) reportOwnerNotes(ctx context.Context, owner string, notes []string) {

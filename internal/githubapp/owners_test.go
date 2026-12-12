@@ -18,7 +18,9 @@ type ownerMint struct {
 	permissions  map[string]string
 }
 
-func ownerFixture(t *testing.T, installed map[string]string) (*Source, func() []ownerMint, func() []string) {
+// ownerFixture serves installations by owner; uncovered names owner/repo targets the
+// installation does not cover, as with a selected-repositories installation.
+func ownerFixture(t *testing.T, installed map[string]string, uncovered ...string) (*Source, func() []ownerMint, func() []string) {
 	t.Helper()
 	_, vars := fixture(t)
 	delete(vars, prefix+"INSTALLATION_ID")
@@ -32,6 +34,12 @@ func ownerFixture(t *testing.T, installed map[string]string) (*Source, func() []
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		switch {
 		case len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
+			if id := installed[parts[1]]; id != "" && !slices.Contains(uncovered, parts[1]+"/"+parts[2]) {
+				fmt.Fprintf(w, `{"id":%s}`, id)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case len(parts) == 3 && (parts[0] == "orgs" || parts[0] == "users") && parts[2] == "installation":
 			if id := installed[parts[1]]; id != "" {
 				fmt.Fprintf(w, `{"id":%s}`, id)
 				return
@@ -149,16 +157,16 @@ func TestEnvironForOwnersReportsMissingOwnerAndMintsOnlyRoundOwners(t *testing.T
 	}
 }
 
-func TestEnvironForOwnersBoundsProbesForMissingOwner(t *testing.T) {
+func TestEnvironForOwnersBoundsLookupsForMissingOwner(t *testing.T) {
 	source, mints, paths := ownerFixture(t, map[string]string{"acme": "11"})
 	targets := []string{"acme/app"}
 	for i := range 50 {
 		targets = append(targets, fmt.Sprintf("initech/repo-%d", i))
 	}
-	probes := func() int {
+	initechLookups := func() int {
 		count := 0
 		for _, path := range paths() {
-			if strings.HasPrefix(path, "/repos/initech/") {
+			if strings.HasPrefix(path, "/repos/initech/") || strings.HasPrefix(path, "/orgs/initech/") || strings.HasPrefix(path, "/users/initech/") {
 				count++
 			}
 		}
@@ -175,12 +183,74 @@ func TestEnvironForOwnersBoundsProbesForMissingOwner(t *testing.T) {
 		if token, _ := envValue(env, "GH_TOKEN_ACME"); token != "fixture-installation-11" {
 			t.Fatalf("round %d env = %q", round, env)
 		}
-		if got := probes(); got != maxOwnerProbes {
-			t.Fatalf("round %d: %d installation lookups for the missing owner, want %d", round, got, maxOwnerProbes)
+		// One organisation lookup and one user lookup, remembered for the next round.
+		if got := initechLookups(); got != 2 {
+			t.Fatalf("round %d: %d installation lookups for the missing owner, want 2", round, got)
 		}
 	}
 	if got := mints(); len(got) != 1 || got[0].installation != "11" {
 		t.Fatalf("mints = %+v", got)
+	}
+}
+
+func TestEnvironForOwnersGrantsTokenWhenFirstRepositoriesAreUncovered(t *testing.T) {
+	var uncovered []string
+	var targets []string
+	for i := range maxRepoProbes + 5 {
+		uncovered = append(uncovered, fmt.Sprintf("acme/gone-%d", i))
+		targets = append(targets, uncovered[i])
+	}
+	targets = append(targets, "acme/app", "acme/site")
+	source, _, paths := ownerFixture(t, map[string]string{"acme": "11"}, uncovered...)
+	env, missing, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, _ := envValue(env, "GH_TOKEN_ACME"); token != "fixture-installation-11" {
+		t.Fatalf("owner with covered repositories got no token: %q", env)
+	}
+	if slices.Contains(missing, "acme") {
+		t.Fatalf("installed owner reported missing: %v", missing)
+	}
+	for _, repo := range uncovered[:maxRepoProbes] {
+		if !slices.Contains(missing, repo) {
+			t.Fatalf("uncovered repository %s not reported: %v", repo, missing)
+		}
+	}
+	// Repositories past the probe bound are held for that call only; later calls check them,
+	// so the covered ones behind the uncovered head are released.
+	for range 2 {
+		_, missing, err = source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(missing, uncovered) {
+		t.Fatalf("missing = %v, want exactly the uncovered repositories", missing)
+	}
+	count := 0
+	for _, path := range paths() {
+		if strings.HasPrefix(path, "/repos/acme/") {
+			count++
+		}
+	}
+	if count != len(targets) {
+		t.Fatalf("%d repository lookups over three calls, want one per target (%d)", count, len(targets))
+	}
+}
+
+func TestEnvironForOwnersHoldsOnlyUncoveredRepositoriesAfterOne(t *testing.T) {
+	source, _, _ := ownerFixture(t, map[string]string{"acme": "11"}, "acme/private")
+	targets := []string{"acme/app", "acme/private", "acme/site", "ACME/Private"}
+	env, missing, err := source.EnvironForOwners(t.Context(), targets, ReadOnly, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(missing, []string{"acme/private"}) {
+		t.Fatalf("missing = %v", missing)
+	}
+	if owners, _ := envValue(env, OwnersVar); owners != "acme" {
+		t.Fatalf("owners = %q", owners)
 	}
 }
 

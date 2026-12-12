@@ -118,8 +118,12 @@ GH_TOKEN=$(printenv "$var") gh api "repos/$repo/pulls"
 
 An organisation's repositories are covered only after the App is installed in that organisation (or on
 those repositories) with the permissions the command needs; see [App permissions](#app-permissions).
-Each round looks up installations for at most the first three repositories of each owner it names; when
-none of them has one, the owner is treated as not installed without looking up the rest.
+Each round looks up the owner's installation once, and when the owner has one, checks that it covers each
+repository the round names, with at most 20 repository lookups per owner per round. Results are remembered
+for five minutes, so repositories past the bound are checked in later rounds. An owner without an installation
+is not installed for any of its repositories; for an owner with one, only the repositories its installation does
+not cover (a selected-repositories installation, or a deleted or renamed repository) are treated as not
+installed, so covered repositories still get the owner's token.
 When a repository's owner has no installation, the round still runs for every other owner. Each such
 repository is reported once per round, for example
 `owner acme: the GitHub App is not installed (install it in the org to publish for acme/app)`, on the loop's
@@ -134,8 +138,10 @@ only through those. The withheld transition and every one after it, whatever the
 are offered again under the usual retry rules, in order, never dropped and never posted without a token.
 A child that skips sequence numbers at or below the last one it handled therefore still receives the
 withheld transition once the App is installed. The round reports the withheld count and fails,
-and keeps doing so until the App is installed or the repository leaves the workstream. An installation that
-does not cover a repository it was not granted fails in `gh` as an ordinary error, as above.
+and keeps doing so until the App is installed or the repository leaves the workstream. The failure reads
+`N transition(s) stay pending; cursor at M` first, then the bounded notes, so the count and cursor survive the
+300-character cut of loop health's last error however many repositories are uncovered. A repository the owner's
+installation does not cover is reported as `the GitHub App installation does not cover <repo>`.
 
 `github_owner: repo` is accepted only in discovery mode. With `METRONOME_GITHUB_APP_INSTALLATION_ID` set,
 `serve` and `config check` refuse it with
