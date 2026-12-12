@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +30,9 @@ func TestRefreshErrorClassification(t *testing.T) {
 		{"HTTP 401", 401, ``, false},
 		{"HTTP 403", 403, ``, false},
 		{"HTTP 404", 404, ``, false},
-		{"malformed 200", 200, `not json`, false},
+		{"malformed 200", 200, `not json`, true},
+		{"oversized 200", 200, `{"access_token":"` + strings.Repeat("a", 1<<20) + `"}`, true},
+		{"wrongly typed 200", 200, `{"access_token":5}`, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

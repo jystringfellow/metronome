@@ -38,7 +38,10 @@ type Issuer struct {
 	Kid     atomic.Pointer[string]
 	Device  func(url.Values) map[string]any
 	Token   func(url.Values) map[string]any
-	Hook    func(*http.Request)
+	// TokenBody, when set and returning true for a token request, answers it with the returned body as it
+	// is, so a test can serve a response that is not JSON.
+	TokenBody func(url.Values) (string, bool)
+	Hook      func(*http.Request)
 	// Discovery, when set, may change the metadata document before it is served.
 	Discovery func(map[string]any)
 	// Authorize, when set, receives the query of each request to the authorization endpoint.
@@ -109,6 +112,12 @@ func New(t testing.TB) *Issuer {
 			if r.ParseForm() != nil || i.Token == nil {
 				w.WriteHeader(400)
 				return
+			}
+			if i.TokenBody != nil {
+				if body, ok := i.TokenBody(r.PostForm); ok {
+					_, _ = io.WriteString(w, body)
+					return
+				}
 			}
 			response = i.Token(r.PostForm)
 		default:

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -132,6 +133,7 @@ func TestDurableBoardSessionRefreshTransient(t *testing.T) {
 			f.issuer.Token = func(url.Values) map[string]any {
 				return map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour)}
 			}
+			f.offset.Add(int64(6 * time.Second))
 			f.assertSession(cookie, "operator")
 		})
 	}
@@ -439,6 +441,91 @@ func TestDurableBoardSessionRefreshBacksOffAfterTransientFailure(t *testing.T) {
 	f.assertSession(cookie, "operator")
 	if calls.Load() != 2 {
 		t.Fatalf("token endpoint calls after the backoff: %d, want 2", calls.Load())
+	}
+}
+
+// A refresh response that is not JSON, or is too large to be one, says the issuer could not answer
+// properly right now. The session stays and the refresh is retried once the backoff ends.
+func TestDurableBoardSessionRefreshKeepsSessionOnMalformedResponse(t *testing.T) {
+	for name, body := range map[string]string{
+		"not JSON":  "<html>bad gateway</html>",
+		"oversized": strings.Repeat("a", 1<<20+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			cookie := f.refreshingSession(t, func(url.Values) map[string]any {
+				return map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour)}
+			})
+			f.issuer.TokenBody = func(form url.Values) (string, bool) {
+				return body, form.Get("grant_type") == "refresh_token"
+			}
+			f.offset.Add(int64(59 * time.Minute))
+			f.assertSession(cookie, "operator")
+			f.offset.Add(int64(2 * time.Minute))
+			f.request(boardRequest{method: http.MethodGet, path: "/v1/whoami", cookies: []*http.Cookie{cookie}}).check(t, 503)
+			if _, found := storedSession(t, f.storage, cookie); !found {
+				t.Fatal("a malformed refresh response deleted the session")
+			}
+			f.issuer.TokenBody = nil
+			f.offset.Add(int64(6 * time.Second))
+			f.assertSession(cookie, "operator")
+		})
+	}
+}
+
+// While the backoff after a transient failure lasts, a request is answered without another provider
+// refresh, whether or not the stored token has expired.
+func TestDurableBoardSessionRefreshBackoffHoldsPastTokenExpiry(t *testing.T) {
+	for name, step := range map[string]time.Duration{"token valid": 59 * time.Minute, "token expired": 61 * time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			f := newBoardFixture(t, false)
+			var calls atomic.Int64
+			cookie := f.refreshingSession(t, func(url.Values) map[string]any {
+				calls.Add(1)
+				return map[string]any{"error": "server_error"}
+			})
+			f.offset.Add(int64(step))
+			expired := step > time.Hour
+			status := 200
+			if expired {
+				status = 503
+			}
+			ask := func() {
+				t.Helper()
+				f.request(boardRequest{method: http.MethodGet, path: "/v1/whoami", cookies: []*http.Cookie{cookie}}).check(t, status)
+			}
+			ask()
+			if calls.Load() != 1 {
+				t.Fatalf("token endpoint calls after the failed refresh: %d, want 1", calls.Load())
+			}
+			// A further refresh would now wait on the issuer until the refresh times out.
+			entered, _, release := f.holdRefresh()
+			defer release()
+			start := time.Now()
+			ask()
+			ask()
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Fatalf("requests inside the backoff took %v", elapsed)
+			}
+			select {
+			case <-entered:
+				t.Fatal("a request inside the backoff started another refresh")
+			default:
+			}
+			if _, found := storedSession(t, f.storage, cookie); !found {
+				t.Fatal("the session was deleted")
+			}
+			release()
+			f.issuer.Token = func(url.Values) map[string]any {
+				calls.Add(1)
+				return map[string]any{"id_token": f.token("operator", "operator-sub", time.Hour)}
+			}
+			f.offset.Add(int64(6 * time.Second))
+			f.assertSession(cookie, "operator")
+			if calls.Load() != 2 {
+				t.Fatalf("token endpoint calls after the backoff: %d, want 2", calls.Load())
+			}
+		})
 	}
 }
 

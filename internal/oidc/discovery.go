@@ -80,15 +80,20 @@ type statusError struct{ status int }
 
 func (e statusError) Error() string { return fmt.Sprintf("issuer HTTP status %d", e.status) }
 
+// errMalformedResponse is an issuer response that is not JSON or is larger than the size bound. A proxy or
+// an overloaded issuer produces these, so they say the issuer could not answer properly right now.
+var errMalformedResponse = errors.New("invalid issuer response")
+
 // Transient reports whether err says the issuer could not answer right now, so the same request may
 // succeed later: the OAuth errors server_error and temporarily_unavailable, HTTP 5xx and 429 responses,
-// and network failures (ErrUnavailable). invalid_grant and every other 4xx are definite. The result
-// never exposes the issuer's error_description or any token.
+// network failures (ErrUnavailable), and responses that are not JSON or exceed the size bound.
+// invalid_grant and every other 4xx are definite. The result never exposes the issuer's
+// error_description or any token.
 func Transient(err error) bool {
 	var oauth oauthError
 	var status statusError
 	switch {
-	case errors.Is(err, ErrUnavailable):
+	case errors.Is(err, ErrUnavailable), errors.Is(err, errMalformedResponse):
 		return true
 	case errors.As(err, &oauth):
 		return oauth.code == "server_error" || oauth.code == "temporarily_unavailable"
@@ -131,7 +136,7 @@ func exchange(ctx context.Context, endpoint string, form url.Values, out any) er
 		return ErrUnavailable
 	}
 	if len(data) > max {
-		return errors.New("invalid issuer response")
+		return errMalformedResponse
 	}
 	if form != nil {
 		var failure struct {
@@ -146,6 +151,9 @@ func exchange(ctx context.Context, endpoint string, form url.Values, out any) er
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return statusError{resp.StatusCode}
+	}
+	if !json.Valid(data) {
+		return errMalformedResponse
 	}
 	if json.Unmarshal(data, out) != nil {
 		return errors.New("invalid issuer response")
