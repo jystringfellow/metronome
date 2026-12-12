@@ -79,6 +79,14 @@ type ownerLookup struct {
 	lock    chan struct{}
 	id      string
 	missing map[string]time.Time
+	// repos caches per-repository coverage by EnvironForOwners, apart from missing so
+	// that a successful owner lookup does not discard it.
+	repos map[string]repoCoverage
+}
+
+type repoCoverage struct {
+	covered bool
+	expires time.Time
 }
 
 type Source struct {
@@ -247,6 +255,13 @@ func hasStatus(err error, code int) bool {
 }
 
 func is404(err error) bool { return hasStatus(err, http.StatusNotFound) }
+
+// isRedirect reports a redirect the client did not follow, as GitHub answers for a
+// renamed or transferred repository.
+func isRedirect(err error) bool {
+	return hasStatus(err, http.StatusMovedPermanently) || hasStatus(err, http.StatusFound) ||
+		hasStatus(err, http.StatusTemporaryRedirect) || hasStatus(err, http.StatusPermanentRedirect)
+}
 
 func (s *Source) request(ctx context.Context, method, path, operation string, expected int, body any) ([]byte, bool, error) {
 	jwt, err := s.jwt()

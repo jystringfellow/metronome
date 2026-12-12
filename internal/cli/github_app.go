@@ -111,28 +111,30 @@ func (a *app) providerChildEnv(ctx context.Context, owner string, kind githubapp
 	return a.childEnv(ctx, owner, kind, args, extra...)
 }
 
-func (a *app) ownerChildEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, provider string, targets []string, extra ...string) ([]string, []string, error) {
+// ownerChildEnv returns the child environment, the owners and targets to hold, and
+// the held targets that were not yet checked against their owner's installation.
+func (a *app) ownerChildEnv(ctx context.Context, owner string, kind githubapp.Kind, args []string, provider string, targets []string, extra ...string) ([]string, []string, []string, error) {
 	if !githubapp.IsRepoOwner(owner) || (provider != "" && provider != "github") {
 		env, err := a.providerChildEnv(ctx, owner, kind, args, provider, extra...)
-		return env, nil, err
+		return env, nil, nil, err
 	}
 	base := withoutMetronomeCredentials(a.secretFileEnv(a.withAmbientGitHub(a.inheritedEnviron())))
 	if err := a.loadGitHubApp(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if a.auth == nil || a.auth.source == nil {
-		return a.extendChildEnv(base, extra...), nil, nil
+		return a.extendChildEnv(base, extra...), nil, nil, nil
 	}
-	env, missing, err := a.auth.source.EnvironForOwners(ctx, targets, kind, base)
+	env, missing, unchecked, err := a.auth.source.EnvironForOwners(ctx, targets, kind, base)
 	if err != nil {
-		return nil, nil, fmt.Errorf("github app token: %w", err)
+		return nil, nil, nil, fmt.Errorf("github app token: %w", err)
 	}
-	return a.extendChildEnv(env, extra...), missing, nil
+	return a.extendChildEnv(env, extra...), missing, unchecked, nil
 }
 
 const maxOwnerNotes = 3
 
-func notInstalledNotes(targets, missing []string) []string {
+func notInstalledNotes(targets, missing, unchecked []string) []string {
 	var notes []string
 	seen := map[string]bool{}
 	for _, target := range targets {
@@ -142,7 +144,15 @@ func notInstalledNotes(targets, missing []string) []string {
 		}
 		seen[key] = true
 		owner, _, _ := strings.Cut(key, "/")
-		notes = append(notes, fmt.Sprintf("owner %s: the GitHub App is not installed (install it in the org to publish for %s)", owner, target))
+		if slices.ContainsFunc(missing, func(m string) bool { return strings.EqualFold(m, owner) }) {
+			notes = append(notes, fmt.Sprintf("owner %s: the GitHub App is not installed (install it in the org to publish for %s)", owner, target))
+			continue
+		}
+		if slices.ContainsFunc(unchecked, func(u string) bool { return strings.EqualFold(u, target) }) {
+			notes = append(notes, fmt.Sprintf("owner %s: %s is not yet checked against the GitHub App installation (it is checked in a later round; no action needed)", owner, target))
+			continue
+		}
+		notes = append(notes, fmt.Sprintf("owner %s: the GitHub App installation does not cover %s (add the repository to the installation to publish for it)", owner, target))
 	}
 	return notes
 }
@@ -155,9 +165,11 @@ func boundedOwnerNotes(notes []string) []string {
 	return append(slices.Clone(notes[:maxOwnerNotes]), fmt.Sprintf("the GitHub App is not installed for %d more target(s); the loop's standard error names each", more))
 }
 
+// ownerMissing reports whether missing names target's owner, or target itself when the
+// owner's installation does not cover that repository.
 func ownerMissing(target string, missing []string) bool {
 	owner, _, _ := strings.Cut(target, "/")
-	return slices.ContainsFunc(missing, func(m string) bool { return strings.EqualFold(m, owner) })
+	return slices.ContainsFunc(missing, func(m string) bool { return strings.EqualFold(m, owner) || strings.EqualFold(m, target) })
 }
 
 func (a *app) reportOwnerNotes(ctx context.Context, owner string, notes []string) {

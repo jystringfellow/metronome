@@ -184,7 +184,10 @@ func (f *boardFixture) issue(tokens redirectTokens) *url.Values {
 		if access == "" {
 			access = oidctest.Sign(f.t, "RS256", "first", tokens.access)
 		}
-		result := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "refresh_token": "must-not-be-kept"}
+		result := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600}
+		if f.refresh != "" {
+			result["refresh_token"] = f.refresh
+		}
 		if !tokens.omitID {
 			if tokens.atHash {
 				tokens.id["at_hash"] = atHashOf(access)

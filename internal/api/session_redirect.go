@@ -264,7 +264,7 @@ func (s *Service) startRedirect(w http.ResponseWriter, r *http.Request) {
 	target, err := oidc.AuthorizeURL(discovery, oidc.AuthorizeRequest{
 		ClientID: s.auth.BoardClientID, RedirectURI: s.auth.BoardOrigin + callbackPath, State: state, Nonce: redirect.nonce,
 		IDPHint: s.auth.Config.IDPHint, IDPHintParam: s.auth.Config.IDPHintParam,
-		Challenge: oidc.PKCEChallenge(redirect.verifier), Scopes: s.auth.Config.Scopes, Silent: silent,
+		Challenge: oidc.PKCEChallenge(redirect.verifier), Scopes: s.auth.Config.Scopes, Silent: silent, AllowOfflineAccess: s.auth.BoardDurableSessions,
 	})
 	if err != nil {
 		abandon(err)
@@ -433,7 +433,8 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request, eng *flow.Eng
 		refuse(http.StatusForbidden, callbackIneligible)
 		return
 	}
-	id, _, err := s.installSession(r, redirect.replace, session.Identity, tokenExpires, "redirect", eng)
+	id, _, err := s.installSession(r, redirect.replace, session.Identity, tokenExpires, "redirect",
+		refreshGrant{token: tokens.Refresh, endpoint: redirect.tokenEndpoint}, eng)
 	if errors.Is(err, errSessionCapacity) {
 		refuse(http.StatusTooManyRequests, "Board session capacity is reserved for workstream role holders. Try again later.")
 		return

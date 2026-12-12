@@ -950,9 +950,9 @@ func TestBoardPagePeopleButtonContrast(t *testing.T) {
 	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(remove) + `)).backgroundColor === 'rgb(148, 38, 59)'`)
 	page.check(containedContrast(remove) + ` >= 4.5`)
 	page.media("dark")
-	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(add) + `)).backgroundColor === 'rgb(217, 191, 255)'`)
+	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(add) + `)).backgroundColor === 'rgb(205, 188, 255)'`)
 	page.check(containedContrast(add) + ` >= 4.5`)
-	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(remove) + `)).backgroundColor === 'rgb(255, 182, 193)'`)
+	page.waitFor(`getComputedStyle(document.querySelector(` + strconv.Quote(remove) + `)).backgroundColor === 'rgb(255, 143, 134)'`)
 	page.check(containedContrast(remove) + ` >= 4.5`)
 }
 

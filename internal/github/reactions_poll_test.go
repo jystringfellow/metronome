@@ -3,6 +3,7 @@ package github_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -156,4 +157,28 @@ func TestGHReactToCommentSendsEyesMutation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPollReworkWithManyPickupsDefersExtraReactionsToLaterRounds(t *testing.T) {
+	test := newCommandPoll(t, true)
+	test.approveTriage()
+	test.clock = test.clock.Add(time.Minute)
+	want := map[string]int{}
+	for i := range 45 {
+		id := fmt.Sprintf("C%d", i)
+		test.reviews.activity.Conversation = append(test.reviews.activity.Conversation, github.Comment{ID: id, Author: github.Author{Login: "rev", Person: true}, Body: "Please explain edge case " + id, URL: "https://example.com/" + id, CreatedAt: test.clock})
+		want[id] = 1
+	}
+	test.poll()
+	test.clock = test.clock.Add(10 * time.Minute)
+	out := test.poll("review-rework")
+	if n := len(out.Recorded[0].Request.Comments) + len(out.Recorded[0].Request.Overflow); n != len(want) {
+		t.Fatal("rework did not carry every pickup", n)
+	}
+	if n := len(test.reviews.reactionCalls); n == 0 || n >= len(want) {
+		t.Fatalf("first round reacted to %d of %d pickups", n, len(want))
+	}
+	test.poll()
+	test.poll()
+	test.wantReactions(want)
 }

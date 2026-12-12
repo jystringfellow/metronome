@@ -547,6 +547,9 @@ func (a app) dispatchRuns(ctx context.Context, config instance.Dispatcher, optio
 		}
 		spec := options.tuning.load()
 		config.Concurrency, config.MaxFailures = spec.Concurrency, spec.MaxFailures
+		if requestID == "" {
+			options.assigned = spec.Assigned
+		}
 		nextIdle, _ := time.ParseDuration(spec.Idle)
 		nextMax, _ := time.ParseDuration(spec.MaxIdle)
 		if idle != nextIdle || maximum != nextMax {

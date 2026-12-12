@@ -129,6 +129,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if and .Values.standby.advertiseAllowGlobalCIDRs (not .Values.standby.advertiseAllowGlobal) -}}
 {{- fail "standby.advertiseAllowGlobalCIDRs requires standby.advertiseAllowGlobal=true" -}}
 {{- end -}}
+{{- if and .Values.standby.advertiseAllowGlobal (not .Values.standby.advertiseAllowGlobalCIDRs) -}}
+{{- fail "standby.advertiseAllowGlobal=true requires a non-empty standby.advertiseAllowGlobalCIDRs: without it any global-unicast address a writer publishes is accepted and a standby forwards credentials to it" -}}
+{{- end -}}
 {{- if and .Values.standby.podDisruptionBudget.enabled (le (float64 $replicas) 1.0) -}}
 {{- fail "standby.podDisruptionBudget.enabled requires standby.replicas of at least 2: with one replica minAvailable 1 would block every node drain" -}}
 {{- end -}}

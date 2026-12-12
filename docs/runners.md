@@ -873,7 +873,9 @@ the comment is left as it was.
 Each line shows a short label and a link to the comment it describes: `thread on <path>` (marked `(outdated)`
 when GitHub reports it outdated), `comment from <login>`, `review from <login>`, or the fix command and its
 author. It never repeats the comment's text. Resolved threads, comments Metronome has already replied to and the
-poller's own comments are not listed.
+poller's own marked comments (its replies, criteria sync and this status comment) are not listed. A comment the
+poller's GitHub identity wrote without a Metronome marker, such as one posted by the person whose token the poller
+uses, counts as feedback or a command like anyone else's and gets the same line.
 
 | Line | Section | When | What makes Metronome act on it |
 |------|---------|------|--------------------------------|
@@ -886,6 +888,7 @@ poller's own comments are not listed.
 | ``needs a `/metronome fix` command to start rework`` | Not acting on | A plain trusted comment that does not count toward the quiet period: posted before the current head or last rework, or `review.quiet_period` is `0`. | Put the fix command on the first line of a reply in its thread or of a new comment. If `review.command` is empty, the line says plain comments do not start rework on this workstream. |
 | `already carried into rework by run <id>` | Not acting on | A fix command a run already carried. | Post a new fix command. |
 | `already acted on; the same command does not start rework twice` | Not acting on | A fix command already handled, already acted on through Request changes, or deduplicated by its ID. | Post a new fix command. |
+| `posted at or before the <cutoff> cutoff (HH:MM UTC), so it does not start rework` | Not acting on | On a slice without feedback-any-time, a trusted fix command not yet recorded that was posted at or before the head recording, approval or submit floor. `<cutoff>` is `head recording` or `submit`, as in the poll note for a skipped command. | Post a new fix command. |
 
 The lines come from the poller's decision in the same round. They use the same trust, self-comment, approval
 cover, quiet-period and command deduplication rules as rework, so a comment moves to its new section, or drops
@@ -1840,16 +1843,20 @@ assignment, concurrency, lease interval, remote polling, backoff and PR flags as
 `--command` names a registered command, and `--param KEY=VALUE` supplies an allowed parameter. The
 registered actor makes claims.
 
-Stored `dispatcher set` applies **concurrency, idle, max_idle, max_failures, poll and every** in place.
+Stored `dispatcher set` applies **concurrency, idle, max_idle, max_failures, poll and every** in place,
+and also a loosening of **assigned** from true to false (`--assigned=false`). Loosening only widens what
+the dispatcher may claim, so runs it already holds stay valid: its next claim includes unassigned items as
+well as its own assignments.
 The running definition's `revision`, held runs and leases stay intact; `config_revision` advances.
 Health `every_seconds` updates in place. New run claims use the latest intervals and limits; active
 renewal and polling keep their current intervals. Increasing concurrency wakes the claimer immediately;
 lowering it waits for existing runs to finish without closing them. Tuning a stopped dispatcher starts
 it again after its held runs drain. An unchanged set does not restart it.
 
-Changing **command, params, runner, stage, remote, assigned, open_pr, pr_base, draft, skill, sandboxed**
-or the resolved immutable skill pin requires a
-new running definition. Local dispatchers still restart immediately, sending SIGTERM to their child
+Changing **command, params, runner, stage, remote, open_pr, pr_base, draft, skill, sandboxed**, tightening
+**assigned** from false to true, or the resolved immutable skill pin requires a
+new running definition. When one set combines such a change with an in-place change, including an assigned
+loosening, the whole set takes the new-definition path. Local dispatchers still restart immediately, sending SIGTERM to their child
 process groups and waiting for exit. For a remote dispatcher with open attributed runs, the tracker
 instead records a durable pending definition and its affected run IDs. The active revision stays intact,
 so those runs continue polling and renewing. New claims from that dispatcher are fenced immediately;

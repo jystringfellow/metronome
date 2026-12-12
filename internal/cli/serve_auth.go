@@ -73,17 +73,18 @@ func (a *app) serviceAuth(ctx context.Context, cfg *instance.Auth) api.AuthOptio
 		board = &oidc.IDTokenVerifier{Keys: keys, ClientID: cfg.BoardClientID, Mapping: mapping}
 	}
 	return api.AuthOptions{
-		Authenticator:      oidc.Issuers{cfg.Issuer: {Keys: keys, Audience: cfg.Audience, ExcludeAudience: cfg.BoardClientID, Mapping: mapping}},
-		BoardClientID:      cfg.BoardClientID,
-		BoardAutoSignIn:    cfg.BoardAutoSignIn,
-		BoardIDVerifier:    board,
-		Config:             api.AuthConfig{CLISignIn: cfg.CLISignIn, CLICodeClientID: cfg.CLICodeClientID, IDPHint: cfg.IDPHint, IDPHintParam: cfg.IDPHintParam, Issuer: cfg.Issuer, Audience: cfg.Audience, ClientID: cfg.ClientID, Scopes: cfg.Scopes, CLIToken: cfg.CLIToken, BrowserSessions: cfg.BoardOrigin != ""},
-		AnonymousReads:     cfg.AnonymousReads,
-		BoardOrigin:        cfg.BoardOrigin,
-		BoardSignIn:        cfg.BoardSignIn,
-		BoardSignInTimeout: cfg.BoardSignInDuration(),
-		TrustedProxies:     cfg.TrustedProxyPrefixes(),
-		Context:            ctx,
-		Now:                a.now,
+		Authenticator:        oidc.Issuers{cfg.Issuer: {Keys: keys, Audience: cfg.Audience, ExcludeAudience: cfg.BoardClientID, Mapping: mapping}},
+		BoardClientID:        cfg.BoardClientID,
+		BoardAutoSignIn:      cfg.BoardAutoSignIn,
+		BoardDurableSessions: cfg.BoardDurableSessions,
+		BoardIDVerifier:      board,
+		Config:               api.AuthConfig{CLISignIn: cfg.CLISignIn, CLICodeClientID: cfg.CLICodeClientID, IDPHint: cfg.IDPHint, IDPHintParam: cfg.IDPHintParam, Issuer: cfg.Issuer, Audience: cfg.Audience, ClientID: cfg.ClientID, Scopes: cfg.Scopes, CLIToken: cfg.CLIToken, BrowserSessions: cfg.BoardOrigin != ""},
+		AnonymousReads:       cfg.AnonymousReads,
+		BoardOrigin:          cfg.BoardOrigin,
+		BoardSignIn:          cfg.BoardSignIn,
+		BoardSignInTimeout:   cfg.BoardSignInDuration(),
+		TrustedProxies:       cfg.TrustedProxyPrefixes(),
+		Context:              ctx,
+		Now:                  a.now,
 	}
 }

@@ -771,7 +771,7 @@ func TestDeviceLoginAndAuthenticatedService(t *testing.T) {
 	if err != nil || !bytes.Contains(data, []byte("example-rotated")) {
 		t.Fatal("refresh did not persist rotated credentials", err)
 	}
-	now = now.Add(time.Hour)
+	now = now.Add(2 * time.Hour)
 	if got := run(1, "--server", server.URL, "board"); !strings.Contains(got, "expired; run: metronome login") {
 		t.Fatal(got)
 	}

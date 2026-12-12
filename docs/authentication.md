@@ -422,8 +422,30 @@ session then survives a restart and a PostgreSQL standby takeover and is honoure
 Pending device and redirect sign-ins still live in one replica's memory and do not transfer.
 `auth.board_session_max_lifetime` (default `24h`, whole seconds from `1m` to `720h`, only with
 `board_durable_sessions: true`) bounds each session from sign-in. A session ends at the earlier of that
-bound and the token's expiry. The board keeps no refresh token yet, so a session that survives a restart
-or handover still ends when its sign-in token expires.
+bound and the token's expiry, unless the provider returns a refresh token (below).
+
+When the provider returns a refresh token in either sign-in mode, the board seals it, the token endpoint,
+the token expiry and lifetime in the envelope, and fixes the row's `Expires` at sign-in plus
+`board_session_max_lifetime`. `Expires` never slides on refresh, so the page's session timer needs no
+resync; the envelope's `TokenExpires` is the separate, shorter clock of the current token. Redirect sign-in
+sends the shared `auth.scopes` and keeps `offline_access` only when durable sessions are on. Shortly before
+`TokenExpires` the next request refreshes the session once per session, outside any lock and detached from
+the request. With `cli_token: id_token` the refresh must return an ID token whose verified issuer, subject
+and actor equal the stored ones (redirect mode checks it as a code-flow ID token without a nonce; device
+mode verifies it as an API token); with `access_token` identity comes only from the refreshed access
+token and any ID token is ignored. `TokenExpires` becomes the lesser of that token's expiry and `Expires`.
+The rotated refresh token is saved with a conditional update, so a refresh that finishes after sign-out,
+eviction or a newer refresh cannot restore or overwrite the row, and the caller is signed out.
+
+The provider's refresh-token and SSO session lifetimes take effect through refresh rejection: `invalid_grant`,
+any other 4xx or a token that fails verification deletes the session and returns `401`. A transient failure
+(`server_error`, `temporarily_unavailable`, HTTP 5xx or 429, or a network error) keeps the session and
+serves it until `TokenExpires`; after that requests return `503` without clearing the cookie, and later
+requests retry. Set `board_session_max_lifetime` to at least the provider's SSO session length, or users
+are signed out by the board before the provider would, and configure the SSO session and refresh-token
+lifetimes at the provider (for example the realm's SSO Session Max and Offline Session settings).
+On shutdown or handover the server cancels refreshes that are waiting on the provider and waits for the
+rest to finish saving before it releases the writer.
 
 Each row is keyed by the SHA-256 hash of the session ID, never the ID itself, and holds the actor, the
 expiry and an envelope sealed with AES-256-GCM under a fresh 12-byte random nonce. The envelope carries a

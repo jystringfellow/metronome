@@ -34,12 +34,22 @@ type credentials struct {
 
 type cachedToken struct {
 	oidc.Tokens
-	Server   string    `json:"server"`
-	Issuer   string    `json:"issuer"`
-	Client   string    `json:"client_id"`
-	Endpoint string    `json:"token_endpoint"`
-	Kind     string    `json:"cli_token"`
-	Expiry   time.Time `json:"expiry"`
+	Server    string    `json:"server"`
+	Issuer    string    `json:"issuer"`
+	Client    string    `json:"client_id"`
+	Endpoint  string    `json:"token_endpoint"`
+	Kind      string    `json:"cli_token"`
+	Expiry    time.Time `json:"expiry"`
+	Attempted time.Time `json:"renewal_attempted_at"`
+}
+
+const tokenRenewAfter = time.Hour
+
+func (c *credentials) needsRefresh(token cachedToken) bool {
+	if token.Expiry.Sub(c.now()) < time.Minute {
+		return true
+	}
+	return token.Refresh != "" && c.now().Sub(token.Attempted) >= tokenRenewAfter
 }
 
 func (c *credentials) remember(values ...string) {
@@ -191,6 +201,7 @@ func (c *credentials) update(token cachedToken, t oidc.Tokens) (cachedToken, err
 		return cachedToken{}, fmt.Errorf("issuer returned no %s", token.Kind)
 	}
 	token.Tokens = t
+	token.Attempted = c.now()
 	token.Expiry = oidc.Expiry(raw)
 	if t.Expires > 0 {
 		token.Expiry = c.now().Add(time.Duration(t.Expires) * time.Second)
@@ -234,7 +245,7 @@ func (c *credentials) token(ctx context.Context, server string) (string, error) 
 	if !oidc.SecureURL(server) {
 		return "", fmt.Errorf("refusing to send credentials to %s without HTTPS", server)
 	}
-	if token.Expiry.Sub(c.now()) < time.Minute {
+	if c.needsRefresh(token) {
 		prior := token
 		lock, err := lockToken(ctx, path)
 		if err != nil {
@@ -248,8 +259,17 @@ func (c *credentials) token(ctx context.Context, server string) (string, error) 
 		if err != nil {
 			return "", err
 		}
-		if token == prior && token.Expiry.Sub(c.now()) < time.Minute {
-			token, err = c.refresh(ctx, token)
+		if token == prior && c.needsRefresh(token) {
+			refreshed, err := c.refresh(ctx, token)
+			if err != nil && token.Expiry.Sub(c.now()) >= time.Minute {
+				token.Attempted = c.now()
+				if err := writeToken(path, token); err != nil {
+					return "", err
+				}
+				c.rememberTokens(token.Tokens)
+				return token.Selected(token.Kind), nil
+			}
+			token = refreshed
 			if err != nil {
 				return "", fmt.Errorf("sign-in for %s expired; run: metronome login --server %s", server, server)
 			}

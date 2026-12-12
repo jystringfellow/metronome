@@ -100,6 +100,32 @@ type IDTokenVerifier struct {
 // Verify checks signature, algorithm, issuer, audience, expiry, not-before, azp, nonce, subject and,
 // when present, at_hash against accessToken.
 func (v *IDTokenVerifier) Verify(ctx context.Context, raw, nonce, accessToken string) (Claims, error) {
+	claims, err := v.verifyBase(ctx, raw, accessToken)
+	if err != nil {
+		return nil, err
+	}
+	got := claims.text("nonce")
+	if nonce == "" || got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(nonce)) != 1 {
+		return nil, errors.New("wrong nonce")
+	}
+	return claims, nil
+}
+
+// VerifyRefreshed checks an ID token returned by a refresh grant. It applies every check Verify does
+// except the nonce, which a refreshed token need not carry, and requires the subject to equal
+// expectedSubject.
+func (v *IDTokenVerifier) VerifyRefreshed(ctx context.Context, raw, expectedSubject, accessToken string) (Claims, error) {
+	claims, err := v.verifyBase(ctx, raw, accessToken)
+	if err != nil {
+		return nil, err
+	}
+	if expectedSubject == "" || subtle.ConstantTimeCompare([]byte(claims.text("sub")), []byte(expectedSubject)) != 1 {
+		return nil, errors.New("wrong subject")
+	}
+	return claims, nil
+}
+
+func (v *IDTokenVerifier) verifyBase(ctx context.Context, raw, accessToken string) (Claims, error) {
 	if v == nil || v.ClientID == "" {
 		return nil, errors.New("ID token verification is not configured")
 	}
@@ -121,10 +147,6 @@ func (v *IDTokenVerifier) Verify(ctx context.Context, raw, nonce, accessToken st
 		if json.Unmarshal(claims["aud"], &aud) == nil && len(aud) > 1 {
 			return nil, errors.New("missing authorized party")
 		}
-	}
-	got := claims.text("nonce")
-	if nonce == "" || got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(nonce)) != 1 {
-		return nil, errors.New("wrong nonce")
 	}
 	if claims.text("sub") == "" {
 		return nil, errors.New("missing subject")
