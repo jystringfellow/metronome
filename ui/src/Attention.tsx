@@ -60,9 +60,11 @@ export function attentionSummary(rows: AttentionRow[]): string {
 }
 
 function AttentionLink({ row, selection, keyPrefix }: { row: AttentionRow; selection: Selection; keyPrefix: string }) {
-  return row.item ? <BoardLink data-key={`${keyPrefix}:${row.key}`} underline="hover"
-    sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-    selection={{ ...selection, workstream: row.item.workstream, item: row.item.id }}>{row.text}</BoardLink> :
+  return row.item ? <>
+    <Typography component="span" variant="caption" className="mono" sx={{ flex: 'none', color: 'var(--muted)', border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', px: 0.75 }}>{row.item.workstream}</Typography>
+    <BoardLink data-key={`${keyPrefix}:${row.key}`} underline="hover"
+      sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+      selection={{ ...selection, workstream: row.item.workstream, item: row.item.id }}>{row.text}</BoardLink></> :
     <Link href="#reviewers" underline="hover" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.text}</Link>;
 }
 
@@ -97,7 +99,7 @@ export function Attention({ board, lookup, selection, now, actor }: { board: Boa
         </Button>
       </Stack>
     </Stack>
-    {open && <Box component="ul" id="attention-list" sx={{ m: 0, mt: 1.25, p: 0, pt: 1, listStyle: 'none', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+    {open && <Box component="ul" id="attention-list" sx={{ m: 0, mt: 1.25, p: 0, pt: 1, listStyle: 'none', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 0.75, maxHeight: '30vh', overflowY: 'auto' }}>
       {rows.map(row => <Box component="li" key={row.key} sx={{
         display: 'flex', alignItems: 'center', gap: 1, pt: 0.75, borderTop: '1px solid var(--border)',
         '&:first-of-type': { pt: 0, borderTop: 0 },

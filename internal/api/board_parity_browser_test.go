@@ -357,8 +357,8 @@ func TestBoardPage(t *testing.T) {
 	page.waitFor(`location.pathname === '/items/I2' && document.querySelector('[data-history]')`)
 	page.check(noBoardWrites + ` && document.activeElement.dataset.key === 'detail:close' && document.title.includes('ACME-2') &&
 		['I2.1', 'approved', 'acme/app', 'Checks passed', 'Merge acme/app#7']
-			.every(text => document.querySelector('[role="dialog"]').innerText.includes(text)) &&
-		document.querySelector('[role="dialog"]').innerText.includes('merger is responsible') && !document.querySelector('[role="dialog"] code') &&
+			.every(text => document.querySelector('[role="dialog"]').textContent.includes(text)) &&
+		document.querySelector('[role="dialog"]').textContent.includes('merger is responsible') && !document.querySelector('[role="dialog"] code') &&
 		(() => { const rows = [...document.querySelectorAll('[data-history] li')].map(node => node.innerText);
 			const opened = rows.findIndex(text => text.includes('pat recorded PR acme/app#7 for I2.1'));
 			return opened >= 0 && opened < rows.findIndex(text => text.includes('pat added ACME-2'));
@@ -656,7 +656,7 @@ func TestBoardPagePlanGate(t *testing.T) {
 	page.waitFor(`document.querySelector('[data-history]')`)
 	page.check(noBoardWrites + ` && document.querySelector('main').innerText.includes('Plan gate: a person approves tier 2 and above') &&
 		` + boardDialogSection("Plan approval") + `?.querySelector('code')?.textContent.includes('plan send-back I1') &&
-		document.querySelector('[role="dialog"]').innerText.includes('Claim the next available slice.') &&
+		document.querySelector('[role="dialog"]').textContent.includes('Claim the next available slice.') &&
 		Array.from(document.querySelectorAll('[data-history] li')).filter(row =>
 			row.innerText.includes("approved automatically by the workstream's plan gate") && !row.innerText.includes('answered') && !row.innerText.includes('asked')).length === 2`)
 	boardSetView(page, "/items/I2?workstream=example")
@@ -875,7 +875,7 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 	page.key("Enter")
 	page.waitFor(boardDialogOpen)
 	page.check(noBoardWrites + ` && ['Ready to merge', 'for @merger', 'Merge acme/app#7', 'merger is responsible']
-			.every(text => document.querySelector('[role="dialog"]').innerText.includes(text)) &&
+			.every(text => document.querySelector('[role="dialog"]').textContent.includes(text)) &&
 		document.querySelector('[data-key="detail:next:pr"]').href === 'https://github.com/acme/app/pull/7' &&
 		!document.querySelector('[role="dialog"] code')`)
 	for _, change := range []struct {
@@ -891,8 +891,8 @@ func TestBoardPageMergeHandoff(t *testing.T) {
 				document.getElementById('card-slice-I1.1') && !document.getElementById('card-slice-I1.1').closest('article').textContent.includes('Ready to merge')`)
 		}
 	}
-	page.check(`!document.querySelector('[role="dialog"]').innerText.includes('Ready to merge') &&
-		!document.querySelector('[role="dialog"]').innerText.includes('merger is responsible')`)
+	page.check(`!document.querySelector('[role="dialog"]').textContent.includes('Ready to merge') &&
+		!document.querySelector('[role="dialog"]').textContent.includes('merger is responsible')`)
 }
 
 func TestBoardPageHumanReviewAsk(t *testing.T) {
@@ -909,9 +909,9 @@ func TestBoardPageHumanReviewAsk(t *testing.T) {
 	page.focus(`#card-slice-I1\.1`)
 	page.key("Enter")
 	page.waitFor(boardDialogOpen)
-	page.check(noBoardWrites + ` && document.querySelector('[role="dialog"]').innerText.includes('Review acme/app#7 on GitHub · pat') &&
+	page.check(noBoardWrites + ` && document.querySelector('[role="dialog"]').textContent.includes('Review acme/app#7 on GitHub · pat') &&
 		document.querySelector('[data-key="detail:next:pr"]').href === 'https://example.com/acme/app/pull/7' &&
-		!document.querySelector('[role="dialog"]').innerText.includes('metronome answer')`)
+		!document.querySelector('[role="dialog"]').textContent.includes('metronome answer')`)
 	ok(eng.PROpened(t.Context(), "github", "new-head", req.SliceID, req.Repo, req.Number, "head-b"))
 	boardRefresh(page)
 	page.waitFor(`document.querySelector('[data-history]')?.innerText.includes('I1.1 review ask closed: PR head changed')`)
