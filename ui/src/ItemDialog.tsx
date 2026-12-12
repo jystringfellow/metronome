@@ -1,5 +1,5 @@
 import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, Dialog, DialogTitle, Link, Stack, Tab, Tabs, Typography } from '@mui/material';
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { criteriaAskText, criteriaBodyRevision, criteriaSyncPending } from './criteria';
 import type { CriteriaMetadata, Item, Slice } from './api';
 import type { Tone } from './theme';
@@ -363,6 +363,7 @@ export function ItemDialog({ selection, pending, item, lookup, events, close, re
   const reworking = slices.filter(slice => slice.rework && slice.status !== 'merged').length;
   const asks = item && lookup ? itemAsks(lookup, item.id).length : 0;
   const [linkNote, setLinkNote] = useState('');
+  useEffect(() => setLinkNote(''), [selection.item]);
   async function copyLink() {
     try {
       await navigator.clipboard.writeText(location.href);
