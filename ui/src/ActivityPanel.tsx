@@ -1,4 +1,5 @@
 import { Box, Button, Drawer, Stack, Typography } from '@mui/material';
+import { useEffect } from 'react';
 import type { Lookup } from './derive';
 import { eventPlacement, type BoardEvent } from './events';
 import { EventRow } from './ItemDialog';
@@ -32,6 +33,14 @@ export function scopedEvents({ events, lookup, selection, mine, favorites, group
 export function ActivityDrawer({ open, onClose, scopeLabel, activity, lookup }: {
   open: boolean; onClose: () => void; scopeLabel: string; activity?: ScopedEvents; lookup?: Lookup;
 }) {
+  useEffect(() => {
+    if (!open) return;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('.MuiDialog-root')) onClose();
+    }
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [open, onClose]);
   if (!open) return null;
   return <Drawer anchor="right" variant="persistent" open onClose={onClose} aria-labelledby="activity-title" disablePortal
     slotProps={{ root: { onClick: (event: { stopPropagation: () => void }) => event.stopPropagation() }, paper: { sx: { width: 'min(440px, 100vw)', height: 'calc(100% - 48px)', bgcolor: 'var(--surface)', borderLeft: '1px solid var(--border)' } } }}>

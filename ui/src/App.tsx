@@ -338,6 +338,7 @@ export function App() {
   const changes = snapshot?.changes;
 
   const activity = snapshot && lookup ? scopedEvents({ events: snapshot.events.recent, lookup, selection, mine, favorites: preferences.favorites, groupStreamsSet }) : undefined;
+  const hasActivity = !!activity && (activity.entries.length > 0 || activity.unplaced > 0);
   const latestSeq = snapshot?.events.recent.at(-1)?.seq;
   useEffect(() => {
     if (latestSeq !== undefined && (seenSeq === undefined || activityOpen)) setSeenSeq(latestSeq);
@@ -404,7 +405,7 @@ export function App() {
           {(auth.state === 'anonymous' || signedOut) && auth.browserSessions &&
             <SignIn complete={session => { setSignOutError(''); controls.current?.resume(session); }} disabled={signingOut}
               start={() => controls.current?.cancelRestart()} mode={auth.boardSignIn} ensureConfig={() => controls.current?.ensureConfig() ?? Promise.resolve(undefined)} />}
-          {board && !signedOut && route.proposal === undefined && <Button id="activity-toggle" aria-haspopup="dialog" aria-expanded={activityOpen} onClick={() => setActivityOpen(true)}>
+          {board && !signedOut && route.proposal === undefined && <Button id="activity-toggle" aria-haspopup="dialog" aria-expanded={activityOpen && hasActivity} disabled={!hasActivity} onClick={() => setActivityOpen(true)}>
             Activity{newActivity && <Box component="span" role="status" aria-label="New activity" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'var(--focus)', ml: 0.75 }} />}
           </Button>}
           <IconButton id="mode" onClick={toggleTheme} aria-label={`Switch to ${nextMode} mode`} title={`Switch to ${nextMode} mode`}
@@ -418,7 +419,7 @@ export function App() {
       {route.proposal === undefined && !signedOut && board && (narrow || !railHidden) && <Rail {...{ board, selection, streams, matches, preferences, query, setQuery, narrow, focusMe, actor, newWorkstream }}
         explicitWorkstream={route.workstream} shown={railOpen} opened={railOpened} close={() => setRailOpen(false)} labelsFrom={full?.items ?? []} />}
       <Stack component="main" spacing={2} sx={{ flex: 1, minWidth: 0, p: { xs: 2, md: 3 }, overflowWrap: 'anywhere',
-        ...(framed ? { minHeight: 0, overflowY: lanesFill ? 'hidden' : 'auto', pb: 0 } : undefined) }}>
+        ...(framed ? { minHeight: 0, overflowY: 'auto', pb: 0 } : undefined) }}>
         {route.proposal === undefined && narrow && board && !signedOut && <Button id="rail-toggle" aria-expanded={railOpen} aria-label={railOpen ? 'Hide workstreams' : 'Show workstreams'} onClick={() => setRailOpen(!railOpen)}
           sx={{ alignSelf: 'flex-start' }}>Workstreams</Button>}
         {signOutError && <Alert severity="warning">{signOutError}</Alert>}
@@ -477,8 +478,8 @@ export function App() {
               summary={`${overviewStreams.length === board.workstreams.length ? '' : `${overviewStreams.length} of `}${board.workstreams.length} workstreams · ${needing} need attention · ${totalRuns} running · ${totalReady} ready · ${totalReview} in review${globalApprovers.anyOverCap ? ` · approver over cap: ${globalApprovers.line}` : ''}`} />;
           })()}
           {board && full && scoped && lookup && <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2,
-            ...(lanesFill ? { flex: 1, minHeight: 0 } : framed && !selected ? { flex: 1, minHeight: 0, overflowY: 'auto', pr: 0.5 } : undefined) }}>
-            {route.view === 'flow' ? <FlowView board={board} lookup={lookup} refreshKey={revision} selection={selection}
+            ...(lanesFill ? { flex: 1, minHeight: 420 } : framed && !selected ? { flex: 1, minHeight: 0, overflowY: 'auto', pr: 0.5 } : undefined) }}>
+            {route.view === 'flow' && (selected || !workstream) ? <FlowView board={board} lookup={lookup} refreshKey={revision} selection={selection}
               scopeNames={selected ? [selected.name] : overviewStreams.map(entry => entry.ws.name)}
               title={selected?.name ?? (activeGroup !== undefined ? activeGroup || 'Unknown group' : 'All workstreams')} /> : <>
             {!workstream && !portfolioMode && <Stack id="tiles" component="section" aria-label="Summary" direction="row" flexWrap="wrap" gap={1.5}>
@@ -543,7 +544,7 @@ export function App() {
             {(activity.entries.length > 0 || activity.unplaced > 0) && <Button size="small" data-key="events:toggle" aria-expanded={activityOpen} aria-controls="events-list"
               aria-label={activityOpen ? 'Hide recent activity' : 'Show recent activity'} onClick={() => setActivityOpen(!activityOpen)}
               sx={{ minHeight: 24, py: 0, fontSize: '0.75rem' }}>{activityOpen ? 'Hide' : 'Show'}</Button>}
-            <ActivityDrawer open={activityOpen && (activity.entries.length > 0 || activity.unplaced > 0)} onClose={() => setActivityOpen(false)} scopeLabel={scopeLabel} activity={activity} lookup={lookup} />
+            <ActivityDrawer open={activityOpen && hasActivity} onClose={() => setActivityOpen(false)} scopeLabel={scopeLabel} activity={activity} lookup={lookup} />
           </Stack>}
         </Stack>
       </Stack>

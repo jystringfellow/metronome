@@ -29,6 +29,7 @@ export function Journey({ item, lookup, refreshKey }: { item: Item; lookup: Look
   const now = Date.now();
   const current = currentPhase(line);
   const slices = (lookup.itemSlices.get(item.id) ?? []).filter(slice => slice.status !== 'dropped');
+  const inProgress = !['done', 'dropped', 'shelved'].includes(item.status) && !(item.status === 'ready' && current !== 'ready');
   const steps: Step[] = phases.map(phase => {
     const start = line[phase];
     const end = phaseEnd(line, phase);
@@ -37,7 +38,7 @@ export function Journey({ item, lookup, refreshKey }: { item: Item; lookup: Look
       return { phase, state: later ? 'skipped' : 'pending' };
     }
     if (phase === 'done') return { phase, state: 'done', start };
-    return { phase, state: phase === current && item.status !== 'done' ? 'active' : 'done', start, end };
+    return { phase, state: phase === current && inProgress ? 'active' : 'done', start, end };
   });
   if (error && !events.length) return <Alert severity="warning">{error}</Alert>;
   const truncatedNote = truncated && <Alert severity="warning" sx={{ mb: 1.5 }}>The event history is longer than this view reads, so recent events may be missing.</Alert>;

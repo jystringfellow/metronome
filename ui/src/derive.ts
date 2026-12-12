@@ -55,6 +55,10 @@ export function subjectItem(subject: Subject | undefined, lookup: {
   return subject.kind === 'item' ? lookup.items.get(subject.id) : lookup.items.get(lookup.slices.get(subject.id)?.item_id);
 }
 
+export function itemAsks(lookup: Lookup, itemId: string) {
+  return (lookup.itemFlags.get(itemId) ?? []).filter(ask => lookup.slices.get(ask.subject.id)?.status !== 'dropped');
+}
+
 export const active = (item: Item) => !['done', 'dropped'].includes(item.status);
 export function canVetoAutoMerge(item: Item, slice: Slice, workstream: Workstream | undefined, actor?: string) {
   return !!actor && active(item) && slice.status === 'approved' && !workstream?.archived &&

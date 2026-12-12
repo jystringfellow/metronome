@@ -154,6 +154,8 @@ export function Rail({ board, selection, explicitWorkstream, streams, matches, l
           selection={{ ...selection, workstream: explicitWorkstream, filter, item: undefined }}
           aria-current={(selection.filter ?? 'all') === filter ? 'page' : undefined}>{filter[0].toUpperCase() + filter.slice(1)}</BoardLink>)}
       </Stack>}
+      {compactRail && selection.filter && selection.filter !== 'all' && <BoardLink data-key="clear-filter" underline="hover" sx={{ fontSize: '0.8125rem' }}
+        selection={{ ...selection, workstream: explicitWorkstream, filter: 'all', item: undefined }}>Showing {selection.filter} only. Show all</BoardLink>}
       {newWorkstream}
       <Stack spacing={0.25} id="workstreams" aria-label="Workstreams">
         {hasGroups && <BoardLink data-key="group:" className="group-link" underline="none"
