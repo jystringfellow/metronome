@@ -43,7 +43,7 @@ type refreshResult struct {
 }
 
 // refreshMemo is what this process remembers about a session between refreshes: when a failed refresh may
-// next be retried while the stored token still serves, and a rotated refresh token the provider issued in
+// next be retried, and a rotated refresh token the provider issued in
 // exchange for consumed that could not be saved yet.
 type refreshMemo struct {
 	retryAfter time.Time
@@ -168,11 +168,15 @@ func contextEnded(err error) bool {
 // refreshBoardSession refreshes a session whose token is near expiry. The refresh is shared by every request
 // for the session, runs detached from the requests, and never holds a lock. A transient failure serves the
 // stored session until its token expires; after that it reports the session as unavailable. For a short
-// while after a failed refresh, requests the stored token can still serve skip the retry instead of
-// waiting on a provider that is likely still failing.
+// while after a failed refresh, requests skip the retry instead of waiting on a provider that is likely
+// still failing: they are served while the stored token is valid and reported as unavailable once it has
+// expired.
 func (s *Service) refreshBoardSession(ctx context.Context, durable *durableBoardSessions, key [sha256.Size]byte, row store.BoardSession, envelope sessionEnvelope) (boardSession, sessionLookup) {
-	if now := s.boardNow(); now.Before(envelope.TokenExpires) && now.Before(s.refreshes.memo(key).retryAfter) {
-		return durableSession(row, envelope), sessionFound
+	if now := s.boardNow(); now.Before(s.refreshes.memo(key).retryAfter) {
+		if now.Before(envelope.TokenExpires) {
+			return durableSession(row, envelope), sessionFound
+		}
+		return boardSession{}, sessionRefreshUnavailable
 	}
 	flight := s.refreshes.group.DoChan(hex.EncodeToString(key[:]), func() (any, error) {
 		return s.refreshFlight(durable, key), nil
