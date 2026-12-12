@@ -117,6 +117,7 @@ export function Portfolio({ sections: allSections, board, selection, preferences
   const cards = (entries: StreamCount[], prefix: string, heading: 'h2' | 'h3') => <Box className="overview" sx={{
     display: 'grid', gap: 2, p: 1.5, gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))',
   }}>{entries.map(entry => renderCard(entry, heading, `overview:${prefix}:${entry.ws.name}`))}</Box>;
+  if (!sections.length) return <Typography color="text.secondary" data-overview-empty>No workstreams need attention.</Typography>;
   return <Stack spacing={2} className="overview-groups">
     {sections.map(section => {
       const key = section.name ? `group:${section.name}` : 'ungrouped';

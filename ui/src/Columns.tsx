@@ -3,7 +3,7 @@ import { useContext } from 'react';
 import { stages, type Ask, type Board, type HeldThread, type Item, type PR, type ReviewRead, type Run, type Slice, type Workstream } from './api';
 import { criteriaAskRevisions } from './criteria';
 import { useNow } from './clock';
-import { capacity, capacityState, duration, leaseState, skillRef, skillText, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
+import { capacity, capacityState, duration, itemAsks, leaseState, skillRef, skillText, sliceColumn, slotHolders, validRepo, type Lookup, type Stage } from './derive';
 import { emptyStage, StageHealthDot, workstreamLoops } from './Health';
 import { autoMergeHoldText, mergeHoldText, proposalText, reviewHoldReleaseHint } from './nextStep';
 import { BoardLink, Navigation } from './Rail';
@@ -186,7 +186,7 @@ export function ItemCard({ item, slice, lookup, selection, changes }: {
     if (release) runs.unshift({ run: release, state: 'release' });
     if (plan) runs.unshift({ run: plan, state: 'planning' });
     const remoteRuns = runs.filter(({ run }) => safeRemoteURL(run.remote_url));
-    const chips = badges(parts, (lookup.itemFlags.get(item.id) ?? []).filter(ask => lookup.slices.get(ask.subject.id)?.status !== 'dropped').length, now, slice);
+    const chips = badges(parts, itemAsks(lookup, item.id).length, now, slice);
     const prParts = (slice ? [slice] : parts).filter(part => part.status !== 'dropped' && part.pr);
     const changed = changes?.has(`item:${item.id}`) || slice && changes?.has(`slice:${slice.id}`) || runs.some(({ run }) => changes?.has(`run:${run.id}`));
     const classes = new Set(runs.map(({ run }) => leaseState(run, now, lookup.leaseSeconds).state).filter(Boolean));
