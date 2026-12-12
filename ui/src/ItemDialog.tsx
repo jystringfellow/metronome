@@ -6,7 +6,7 @@ import type { Tone } from './theme';
 import { ActionForm, ActionScope, type BoardActions } from './BoardActions';
 import { useNow } from './clock';
 import { PRLink, RelativeTime, ReleaseReport, RunView, SliceState, statusText, threadLocation } from './Columns';
-import { canVetoAutoMerge, active, canAnswerAsk, planGateText, skillRef, skillText, type Lookup } from './derive';
+import { canVetoAutoMerge, active, itemAsks, canAnswerAsk, planGateText, skillRef, skillText, type Lookup } from './derive';
 import { eventLimit, eventPlacement, eventSentence, type BoardEvent } from './events';
 import { amendActions, mergeHoldText, nextStep, proposalText, shellArg } from './nextStep';
 import { BoardLink } from './Rail';
@@ -108,7 +108,7 @@ function Details({ item, lookup, events, selection, actions }: {
 }) {
   const now = useNow();
   const slices = lookup.itemSlices.get(item.id) ?? [];
-  const asks = (lookup.itemFlags.get(item.id) ?? []).filter(ask => lookup.slices.get(ask.subject.id)?.status !== 'dropped');
+  const asks = itemAsks(lookup, item.id);
   const droppedIDs = [...new Set([...(item.dropped_slices ?? []), ...slices.filter(slice => slice.status === 'dropped').map(slice => slice.id)])];
   const history = events.slice().reverse().filter(event => eventPlacement(event, lookup).item?.id === item.id || event.data?.dropped_items?.includes(item.id)).slice(0, 50);
   const [command, explanation, alternative, pr, prAsk] = nextStep(item, slices, asks, lookup, now, actions?.actor);
@@ -134,11 +134,12 @@ function Details({ item, lookup, events, selection, actions }: {
   const hasPlan = !!item.proposal?.length || !!item.decisions?.length || !!amend || !!item.auto_approval || !!item.plan_approved_by || !!planRun || !!item.last_plan_run_id;
   const planPending = (item.status === 'planning' && !!item.proposal?.length) || !!amend;
   const [tab, setTab] = useState<'overview' | 'plan' | 'slices' | 'journey' | 'activity'>(() => planPending || (!!item.auto_approval && canWithdraw) ? 'plan' : slices.length ? 'slices' : 'overview');
+  const shownTab = tab === 'plan' && !hasPlan ? slices.length ? 'slices' : 'overview' : tab;
   const pane = { flex: 1, minHeight: 0, overflowY: 'auto', px: 3, py: 2.5, overflowWrap: 'anywhere', scrollbarWidth: 'thin',
     '& pre': { whiteSpace: 'pre-wrap', p: 1.25, my: 1, bgcolor: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', fontSize: '0.8125rem' } } as const;
   return <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
     <ActionScope actions={actions}>
-    <Tabs value={tab} onChange={(_, next) => setTab(next)} aria-label="Item sections" TabIndicatorProps={{ sx: { bgcolor: 'var(--focus)' } }}
+    <Tabs value={shownTab} onChange={(_, next) => setTab(next)} aria-label="Item sections" TabIndicatorProps={{ sx: { bgcolor: 'var(--focus)' } }}
       sx={{ flex: 'none', px: 2, borderBottom: '1px solid var(--border)', minHeight: 44,
         '& .MuiTab-root': { textTransform: 'none', fontSize: '0.8125rem', fontWeight: 600, minHeight: 44, px: 1.5, color: 'var(--muted)' },
         '& .MuiTab-root.Mui-selected': { bgcolor: 'transparent', color: 'var(--text)' } }}>
@@ -150,7 +151,7 @@ function Details({ item, lookup, events, selection, actions }: {
     </Tabs>
     <Box sx={{ display: 'flex', flex: 1, minHeight: 0, '@media (max-width: 767px)': { flexDirection: 'column', overflowY: 'auto' } }}>
       <Box sx={{ ...pane, '@media (max-width: 767px)': { flex: 'none', overflowY: 'visible' } }}>
-        <Box role="tabpanel" hidden={tab !== 'overview'} data-tab-panel="overview"><>
+        <Box role="tabpanel" hidden={shownTab !== 'overview'} data-tab-panel="overview"><>
     {lookup.workstreams.get(item.workstream)?.archived && <Alert severity="info">Archived workstream · read-only</Alert>}
     {!!item.labels?.length && <Stack direction="row" gap={0.75} flexWrap="wrap" mt={1}>{item.labels.map(label => <BoardLink key={label}
       underline="none"
@@ -180,7 +181,7 @@ function Details({ item, lookup, events, selection, actions }: {
     </Section>}
 
         </></Box>
-        <Box role="tabpanel" hidden={tab !== 'slices'} data-tab-panel="slices"><>
+        <Box role="tabpanel" hidden={shownTab !== 'slices'} data-tab-panel="slices"><>
     <Section title="Slices">{slices.length ? <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>{slices.map(slice => {
       const run = slice.status !== 'dropped' ? lookup.openRuns.get(slice.id) : undefined;
       return <Box component="li" key={slice.id} sx={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-s)', bgcolor: 'var(--surface-2)', py: '1px' }}><Accordion disableGutters elevation={0} defaultExpanded={slices.length === 1}
@@ -224,7 +225,7 @@ function Details({ item, lookup, events, selection, actions }: {
     {!!droppedIDs.length && <Section title="Dropped slices"><Typography>{droppedIDs.join(', ')}</Typography></Section>}
 
         </></Box>
-        <Box role="tabpanel" hidden={tab !== 'plan'} data-tab-panel="plan"><>
+        <Box role="tabpanel" hidden={shownTab !== 'plan'} data-tab-panel="plan"><>
     {!!item.proposal?.length && <Section title="Proposed plan">
       <Typography>{proposalText(item)}</Typography>
       {item.proposal_skill && <Typography data-proposal-skill={skillRef(item.proposal_skill)}>Proposed by a run with {skillText(item.proposal_skill)}</Typography>}
@@ -291,8 +292,8 @@ function Details({ item, lookup, events, selection, actions }: {
       <Typography>Last run: {item.last_plan_run_id}</Typography>}</Section>}
 
         </></Box>
-        {tab === 'journey' && <Journey item={item} lookup={lookup} refreshKey={events.at(-1)?.seq} />}
-        <Box role="tabpanel" hidden={tab !== 'activity'} data-tab-panel="activity"><>
+        {shownTab === 'journey' && <Journey item={item} lookup={lookup} refreshKey={events.at(-1)?.seq} />}
+        <Box role="tabpanel" hidden={shownTab !== 'activity'} data-tab-panel="activity"><>
     <Section title="History">{history.length ? <ol data-history>{history.map(event => <EventRow key={event.id} event={event} lookup={lookup} />)}</ol> :
       <Typography color="text.secondary">No recent events.</Typography>}
       {events.length === eventLimit && Date.parse(events[0].at) > Date.parse(item.added_at ?? '') &&
@@ -360,7 +361,16 @@ export function ItemDialog({ selection, pending, item, lookup, events, close, re
   const tier = item && (['ready', 'shelved', 'planning'].includes(item.status) ? item.predicted_tier : item.confirmed_tier);
   const slices = item && lookup ? (lookup.itemSlices.get(item.id) ?? []).filter(slice => slice.status !== 'dropped') : [];
   const reworking = slices.filter(slice => slice.rework && slice.status !== 'merged').length;
-  const asks = item && lookup ? (lookup.itemFlags.get(item.id) ?? []).length : 0;
+  const asks = item && lookup ? itemAsks(lookup, item.id).length : 0;
+  const [linkNote, setLinkNote] = useState('');
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      setLinkNote('Link copied');
+    } catch {
+      setLinkNote('Could not copy. Copy the address from the browser bar.');
+    }
+  }
   return <Dialog open={!!selection.item} onClose={close} disableRestoreFocus aria-labelledby="detail-title"
     fullWidth maxWidth={false} slotProps={{ transition: { onExited: restoreFocus }, paper: { sx: {
       width: 'min(1180px, 96vw)', height: 'min(860px, 94vh)', maxWidth: 'none', display: 'flex', flexDirection: 'column', overflow: 'hidden', bgcolor: 'var(--surface)',
@@ -382,7 +392,8 @@ export function ItemDialog({ selection, pending, item, lookup, events, close, re
       </Stack>
       <Stack direction="row" gap={1} sx={{ flexShrink: 0 }}>
         <Button onClick={close} data-key="detail:close" sx={{ whiteSpace: 'nowrap' }} disableRipple autoFocus>Close</Button>
-        {item && <Button onClick={() => { void navigator.clipboard?.writeText(location.href); }} data-key="detail:copy-link" sx={{ whiteSpace: 'nowrap' }}>Copy link</Button>}
+        {item && <Button onClick={() => void copyLink()} data-key="detail:copy-link" sx={{ whiteSpace: 'nowrap' }}>Copy link</Button>}
+        <Typography variant="caption" color="text.secondary" aria-live="polite" data-copy-link-status sx={{ alignSelf: 'center' }}>{linkNote}</Typography>
       </Stack>
     </Stack>
     {item && slices.length > 0 && <Box sx={{ px: 3, pb: 1.25, flex: 'none' }}>

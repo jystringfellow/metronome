@@ -4,7 +4,7 @@ import type { Item } from './api';
 import { PRLink, prChips, RunView, statusText } from './Columns';
 import { criteriaAskRevisions } from './criteria';
 import { useNow } from './clock';
-import type { Lookup } from './derive';
+import { itemAsks, type Lookup } from './derive';
 import { BoardLink } from './Rail';
 import type { Selection } from './route';
 
@@ -40,7 +40,7 @@ export function MyWork({ items, lookup, selection }: { items: Item[]; lookup: Lo
           <Typography component="span" variant="caption" color="text.secondary">{entries.length}</Typography>
         </Stack>
         {open && entries.map(item => {
-          const asks = lookup.itemFlags.get(item.id)?.length ?? 0;
+          const asks = itemAsks(lookup, item.id).length;
           const tier = ['ready', 'shelved', 'planning'].includes(item.status) ? item.predicted_tier : item.confirmed_tier;
           const parts = (lookup.itemSlices.get(item.id) ?? []).filter(part => part.status !== 'dropped');
           const runs = [

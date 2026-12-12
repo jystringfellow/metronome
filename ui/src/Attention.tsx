@@ -1,4 +1,4 @@
-import { Box, Button, Chip, Link, Paper, Stack, Typography } from '@mui/material';
+import { Box, Button, Chip, Paper, Stack, Typography } from '@mui/material';
 import { useState } from 'react';
 import { criteriaAskText } from './criteria';
 import type { Board, Item } from './api';
@@ -65,7 +65,7 @@ function AttentionLink({ row, selection, keyPrefix }: { row: AttentionRow; selec
     <BoardLink data-key={`${keyPrefix}:${row.key}`} underline="hover"
       sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
       selection={{ ...selection, workstream: row.item.workstream, item: row.item.id }}>{row.text}</BoardLink></> :
-    <Link href="#reviewers" underline="hover" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.text}</Link>;
+    <Typography component="span" variant="body2" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.text}</Typography>;
 }
 
 export function Attention({ board, lookup, selection, now, actor }: { board: Board; lookup: Lookup; selection: Selection; now: number; actor?: string }) {

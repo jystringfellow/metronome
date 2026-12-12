@@ -51,7 +51,7 @@ function compute(lines: Timeline[], now: number): Flow {
   const spans: Record<string, number[]> = { ready: [], plan: [], execute: [], review: [], release: [] };
   for (const line of lines) {
     if (line.done !== undefined && line.done >= start) {
-      const week = Math.min(3, Math.floor((now - line.done) / (7 * day)));
+      const week = Math.max(0, Math.min(3, Math.floor((now - line.done) / (7 * day))));
       throughput[3 - week]++;
       cycles.push((line.done - line.ready!) / day);
     }
