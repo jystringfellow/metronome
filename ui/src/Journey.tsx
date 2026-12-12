@@ -7,7 +7,7 @@ import { eventPlacement, eventSentence } from './events';
 import { useHistory } from './history';
 import { currentPhase, phaseEnd, phaseLabel, phases, timeline, type Phase } from './phases';
 
-type Step = { phase: Phase; state: 'done' | 'active' | 'pending' | 'skipped'; start?: number; end?: number };
+type Step = { phase: Phase; state: 'done' | 'active' | 'stopped' | 'pending' | 'skipped'; start?: number; end?: number };
 
 const dotColor = { done: 'var(--ok)', active: 'var(--focus)', pending: 'var(--border)', skipped: 'var(--muted)' } as const;
 
@@ -38,7 +38,7 @@ export function Journey({ item, lookup, refreshKey }: { item: Item; lookup: Look
       return { phase, state: later ? 'skipped' : 'pending' };
     }
     if (phase === 'done') return { phase, state: 'done', start };
-    return { phase, state: phase === current && inProgress ? 'active' : 'done', start, end };
+    return { phase, state: phase === current ? inProgress ? 'active' : item.status === 'done' ? 'done' : 'stopped' : 'done', start, end };
   });
   if (error && !events.length) return <Alert severity="warning">{error}</Alert>;
   const truncatedNote = truncated && <Alert severity="warning" sx={{ mb: 1.5 }}>The event history is longer than this view reads, so recent events may be missing.</Alert>;
@@ -60,7 +60,7 @@ export function Journey({ item, lookup, refreshKey }: { item: Item; lookup: Look
         <Stack alignItems="center" sx={{ width: 14, flex: 'none' }}>
           <Box component="span" aria-hidden="true" sx={{
             width: 12, height: 12, borderRadius: '50%', mt: 0.5, flex: 'none', boxSizing: 'border-box',
-            bgcolor: step.state === 'done' || step.state === 'active' ? dotColor[step.state] : 'transparent',
+            bgcolor: step.state === 'done' || step.state === 'active' ? dotColor[step.state] : step.state === 'stopped' ? 'var(--warn)' : 'transparent',
             border: step.state === 'pending' ? '2px solid var(--border)' : step.state === 'skipped' ? '2px dashed var(--muted)' : step.state === 'active' ? '3px solid var(--accent)' : 0,
           }} />
           {!last && <Box component="span" aria-hidden="true" sx={{ width: 2, flex: 1, minHeight: 20, bgcolor: 'var(--border)', mt: 0.5 }} />}
@@ -69,7 +69,7 @@ export function Journey({ item, lookup, refreshKey }: { item: Item; lookup: Look
           <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5} flexWrap="wrap">
             <Stack direction="row" alignItems="center" gap={1}>
               <Typography component="h3" sx={{ fontSize: '0.9375rem', fontWeight: 700 }}>{phaseLabel[step.phase]}</Typography>
-              <Chip size="small" data-tone={step.state === 'done' ? 'ok' : step.state === 'active' ? 'info' : undefined}
+              <Chip size="small" data-tone={step.state === 'done' ? 'ok' : step.state === 'active' ? 'info' : step.state === 'stopped' ? 'warn' : undefined}
                 label={step.state === 'skipped' ? 'skipped' : step.state === 'pending' ? 'not yet' : step.state} />
             </Stack>
             {startedAt !== undefined && <Typography variant="caption" color="text.secondary">
