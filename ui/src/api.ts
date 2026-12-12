@@ -93,12 +93,13 @@ export type Slice = CriteriaMetadata & {
   last_reply_ask_id?: string; reply_asks?: Ask[];
   pr?: PR; adopted?: { repo: string; number: number }; repo?: string; workstream?: string; approvers?: string[]; holds_review?: boolean;
   waits_on?: string[]; waits_on_items?: string[]; waits_for?: string[]; hold_asks?: Ask[]; last_run_id?: string;
+  release_pending?: boolean;
   item_dependencies?: ItemDependency[]; amend_hold?: boolean;
   dropped_by?: string; dropped_at?: string; dropped_reason?: string;
   dropped_pr_merged?: { slice_id: string; repo: string; number: number };
   review_hold?: ReviewHold; feedback_rule?: 'any_time' | 'time_floor';
 };
-export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string;
+export type Run = { id: string; runner_id: string; lease_until: string; item_id?: string; slice_id: string; release_slice?: string;
   started_at?: string; last_note?: string; remote_url?: string; skill_pin?: SkillPin };
 export type Subject = { kind: string; id: string };
 export type Ask = { criteria_revision?: number; current_criteria_revision?: number; criteria_out_of_date?: boolean; id: string; owner: string; question: string; subject: Subject; ask?: string; raised_at?: string };

@@ -149,6 +149,10 @@ Backlog, Plan and refine, Execute, Test, Review, Release, Monitor, then back to 
   item's `release_blocked`. The reason is derived from current state, so it needs no event and replay is unchanged.
   The board's Release card shows that line. For those items, the drawer's next step is manual completion
   if a release run is open, otherwise sign-off, an answerable ask, or claiming a release run, in that order.
+  With `release.slice_gate` on (not yet settable), a merged slice planned with `release: true` is release
+  pending and its dependents wait. A release claim takes it before the item-level release as a slice release
+  run whose brief lists only that slice's PR and history. `released` clears the dependents' waits and
+  finishes an item that needs no item-level Release; `failed` raises no ask and leaves it pending to claim again.
 - `/healthz` reports the answering process's version, commit and modified state; a null modified state
   is unknown, not clean. `metronome version` reports the CLI and server builds without sending Metronome
   credentials or following redirects, and warns on stderr when both are release versions whose major or minor

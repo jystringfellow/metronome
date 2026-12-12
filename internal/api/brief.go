@@ -269,7 +269,7 @@ type PlanningBrief struct {
 
 // PlanBriefClaim is the claim section a planning brief has before its context is read.
 func PlanBriefClaim(c flow.PlanClaim) Brief {
-	return Brief{Claim: BriefClaim{SkillPin: c.SkillPin, BundleHash: c.BundleHash, Stage: "plan", ItemID: c.ItemID, RunID: c.RunID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
+	return Brief{Claim: BriefClaim{SkillPin: c.SkillPin, BundleHash: c.BundleHash, Stage: "plan", ItemID: c.ItemID, RunID: c.RunID, SliceID: c.SliceID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
 }
 
 // PlanningContext projects the item and workstream repositories of a planning claim from items, slices and
@@ -342,15 +342,24 @@ type ReleaseBrief struct {
 	Item    ReleaseItem         `json:"item"`
 	PRs     []ReleasePR         `json:"prs"`
 	History flow.ReleaseHistory `json:"history"`
+	Slice   *ReleaseSlice       `json:"slice,omitempty"`
+}
+
+type ReleaseSlice struct {
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Repo       string   `json:"repo"`
+	Criteria   []string `json:"criteria"`
+	Dependents []string `json:"dependents"`
 }
 
 // ReleaseBriefClaim is the claim section a release brief has before its context is read.
 func ReleaseBriefClaim(c flow.ReleaseClaim) Brief {
-	return Brief{Claim: BriefClaim{SkillPin: c.SkillPin, BundleHash: c.BundleHash, Stage: c.Stage, ItemID: c.ItemID, RunID: c.RunID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
+	return Brief{Claim: BriefClaim{SkillPin: c.SkillPin, BundleHash: c.BundleHash, Stage: c.Stage, ItemID: c.ItemID, RunID: c.RunID, SliceID: c.SliceID, Workstream: c.Workstream, RunAs: c.RunAs, AssignedTo: c.AssignedTo, AssignedBy: c.AssignedBy, LeaseUntil: c.LeaseUntil}}
 }
 
 // ReleaseContext projects the item, its merged PRs and earlier attempts from board and release history views.
-func ReleaseContext(c flow.ReleaseClaim, items []flow.Item, slices []flow.Slice, history flow.ReleaseHistory) (ReleaseBrief, error) {
+func ReleaseContext(c flow.ReleaseClaim, items []flow.Item, boardSlices []flow.Slice, history flow.ReleaseHistory) (ReleaseBrief, error) {
 	p := ReleaseBrief{Claim: c, PRs: []ReleasePR{}, History: history}
 	if p.History.Attempts == nil {
 		p.History.Attempts = []flow.ReleaseAttempt{}
@@ -361,8 +370,8 @@ func ReleaseContext(c flow.ReleaseClaim, items []flow.Item, slices []flow.Slice,
 			break
 		}
 	}
-	byID := make(map[string]flow.Slice, len(slices))
-	for _, sl := range slices {
+	byID := make(map[string]flow.Slice, len(boardSlices))
+	for _, sl := range boardSlices {
 		byID[sl.ID] = sl
 	}
 	for _, it := range items {
@@ -370,7 +379,21 @@ func ReleaseContext(c flow.ReleaseClaim, items []flow.Item, slices []flow.Slice,
 			continue
 		}
 		p.Item = ReleaseItem{BriefItem: makeBriefItem(it), Tier: it.ConfirmedTier}
-		for _, id := range flow.ReleaseSliceIDs(it.Slices, func(id string) bool { return byID[id].Status == flow.SliceDropped }) {
+		ids := flow.ReleaseSliceIDs(it.Slices, func(id string) bool { return byID[id].Status == flow.SliceDropped })
+		if c.SliceID != "" {
+			sl, ok := byID[c.SliceID]
+			if !ok || sl.ItemID != it.ID {
+				return p, fmt.Errorf("claimed release slice %s was not on the board", c.SliceID)
+			}
+			p.Slice = &ReleaseSlice{ID: sl.ID, Title: sl.Title, Repo: sl.Repo, Criteria: append([]string{}, sl.Criteria...), Dependents: []string{}}
+			for _, id := range it.Slices {
+				if slices.Contains(byID[id].After, sl.ID) {
+					p.Slice.Dependents = append(p.Slice.Dependents, id)
+				}
+			}
+			ids = []string{sl.ID}
+		}
+		for _, id := range ids {
 			pr := byID[id].PR
 			if pr == nil {
 				return p, fmt.Errorf("release slice %s has no PR", id)

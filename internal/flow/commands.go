@@ -1433,8 +1433,12 @@ func (e *Engine) FlagRun(ctx context.Context, actor, requestID, runID string, as
 				return fail(CodeInvalid, "planning approval is requested by proposing a plan")
 			}
 			owner := d.s.runAskOwner(r, r.ItemID, owner)
+			subject := Subject{Kind: SubjectItem, ID: r.ItemID}
+			if r.ReleaseSlice != "" {
+				subject = Subject{Kind: SubjectSlice, ID: r.ReleaseSlice}
+			}
 			d.emit(EvRunClosed, runClosed{RunID: r.ID, Reason: CloseFlagged})
-			d.raiseFlag(Subject{Kind: SubjectItem, ID: r.ItemID}, ask, owner, question)
+			d.raiseFlag(subject, ask, owner, question)
 			return nil
 		}
 		sl := d.s.Slices[r.SliceID]

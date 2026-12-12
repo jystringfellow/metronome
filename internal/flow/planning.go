@@ -74,6 +74,7 @@ type itemClaimed struct {
 	Workstream string         `json:"workstream"`
 	RunID      string         `json:"run_id"`
 	ItemID     string         `json:"item_id"`
+	SliceID    string         `json:"slice_id,omitempty"`
 	RunnerID   string         `json:"runner_id"`
 	LeaseUntil time.Time      `json:"lease_until"`
 }
@@ -88,6 +89,7 @@ type ItemClaim struct {
 	Workstream string    `json:"workstream"`
 	RunID      string    `json:"run_id"`
 	ItemID     string    `json:"item_id"`
+	SliceID    string    `json:"slice_id,omitempty"`
 	LeaseUntil time.Time `json:"lease_until"`
 }
 
@@ -105,7 +107,7 @@ func itemClaimFrom(r Result, eventType, stage string) (ItemClaim, bool) {
 				if p.Workstream == "" {
 					p.Workstream = DefaultWorkstream
 				}
-				return ItemClaim{SkillPin: p.SkillPin, BundleHash: p.BundleHash, Stage: stage, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, Workstream: p.Workstream, RunID: p.RunID, ItemID: p.ItemID, LeaseUntil: p.LeaseUntil.UTC()}, true
+				return ItemClaim{SkillPin: p.SkillPin, BundleHash: p.BundleHash, Stage: stage, RunAs: p.RunAs, AssignedTo: p.AssignedTo, AssignedBy: p.AssignedBy, Workstream: p.Workstream, RunID: p.RunID, ItemID: p.ItemID, SliceID: p.SliceID, LeaseUntil: p.LeaseUntil.UTC()}, true
 			}
 		}
 	}

@@ -41,7 +41,11 @@ func (a *app) claimRelease(ctx context.Context, runner, ws, item string, assigne
 		return b, err
 	}
 	var history flow.ReleaseHistory
-	if err := a.client.Get(ctx, "/v1/items/"+escapePathSegment(claim.ItemID)+"/release-history", &history); err != nil {
+	historyPath := "/v1/items/" + escapePathSegment(claim.ItemID) + "/release-history"
+	if claim.SliceID != "" {
+		historyPath += "?slice=" + url.QueryEscape(claim.SliceID)
+	}
+	if err := a.client.Get(ctx, historyPath, &history); err != nil {
 		return b, err
 	}
 	p, err := api.ReleaseContext(claim, board.Items, board.Slices, history)
@@ -55,7 +59,12 @@ func (a *app) claimRelease(ctx context.Context, runner, ws, item string, assigne
 func writeReleaseText(w io.Writer, p releaseBrief) error {
 	var text strings.Builder
 	writeCriteriaMetadata(&text, p.Item.CriteriaMetadata)
-	fmt.Fprintf(&text, "run %s claimed item %s for release; lease until %s\n", p.Claim.RunID, p.Item.ID, p.Claim.LeaseUntil.Local().Format("3:04PM"))
+	if p.Slice != nil {
+		fmt.Fprintf(&text, "run %s claimed slice %s of item %s for release; lease until %s\n", p.Claim.RunID, p.Slice.ID, p.Item.ID, p.Claim.LeaseUntil.Local().Format("3:04PM"))
+		fmt.Fprintf(&text, "dependents waiting on this release: %s\n", strings.Join(p.Slice.Dependents, ", "))
+	} else {
+		fmt.Fprintf(&text, "run %s claimed item %s for release; lease until %s\n", p.Claim.RunID, p.Item.ID, p.Claim.LeaseUntil.Local().Format("3:04PM"))
+	}
 	fmt.Fprintf(&text, "workstream: %s\nowner: %s\ntier: %d\n", p.Claim.Workstream, sourceMetadata(p.Item.Owner), p.Item.Tier)
 	if p.Claim.RunAs != "" {
 		fmt.Fprintf(&text, "run as: %s\n", sourceMetadata(p.Claim.RunAs))

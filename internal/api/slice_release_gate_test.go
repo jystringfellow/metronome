@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -88,7 +89,8 @@ func sliceGateStore(t *testing.T) *store.Memory {
 	return gated
 }
 
-func TestBoardNamesSliceReleaseWait(t *testing.T) {
+func mergedMarkedSlice(t *testing.T) (*flow.Engine, *httptest.Server) {
+	t.Helper()
 	eng, err := flow.NewEngine(t.Context(), operatedConfig(), sliceGateStore(t), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +106,7 @@ func TestBoardNamesSliceReleaseWait(t *testing.T) {
 	}
 	tier := 0
 	must(eng.SetMergeSettings(ctx, "operator", "", flow.DefaultWorkstream, flow.PartialMergeSettings{LandBeforeDependents: new(true)}))
-	must(eng.SyncBacklog(ctx, "test", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Publish", Owner: "owner", PredictedTier: &tier}}))
+	must(eng.SyncBacklog(ctx, "test", "", "", []flow.BacklogItem{{Ref: "ACME-1", Title: "Publish", Owner: "owner", PredictedTier: &tier}, {Ref: "ACME-2", Title: "Other", Owner: "owner"}}))
 	must(eng.StartPlan(ctx, "owner", "", "", "I1"))
 	must(eng.ProposePlan(ctx, "planner", "", "I1", []flow.SliceSpec{
 		{Title: "Publish the package", Repo: "acme/app", Release: true},
@@ -122,7 +124,11 @@ func TestBoardNamesSliceReleaseWait(t *testing.T) {
 	must(eng.ReadyForReview(ctx, "github", "", "I1.1"))
 	must(eng.PRApproved(ctx, "github", "", "I1.1", "abc", "owner"))
 	must(eng.PRMerged(ctx, "github", "", "I1.1", ""))
+	return eng, server
+}
 
+func TestBoardNamesSliceReleaseWait(t *testing.T) {
+	_, server := mergedMarkedSlice(t)
 	resp, body := request(t, server, "GET", "/v1/board")
 	var board struct {
 		Slices []flow.Slice `json:"slices"`
@@ -143,6 +149,63 @@ func TestBoardNamesSliceReleaseWait(t *testing.T) {
 			if !slices.Equal(sl.WaitsFor, []string{"release of I1.1"}) || !slices.Equal(sl.WaitsOn, []string{"I1.1"}) {
 				t.Fatal(sl.WaitsFor, sl.WaitsOn)
 			}
+		}
+	}
+}
+
+func TestSliceReleaseBrief(t *testing.T) {
+	eng, server := mergedMarkedSlice(t)
+	result, err := eng.ClaimRelease(t.Context(), "owner", "", flow.ReleaseClaimRequest{Runner: "deploy", Item: "I1"})
+	claim, ok := flow.ReleaseClaimFrom(result)
+	if err != nil || !ok || claim.SliceID != "I1.1" {
+		t.Fatal(claim, err)
+	}
+	resp, body := request(t, server, "GET", "/v1/runs/"+claim.RunID+"/brief")
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(body, &keys); err != nil || resp.StatusCode != 200 {
+		t.Fatal(resp.StatusCode, string(body))
+	}
+	if names := slices.Sorted(maps.Keys(keys)); !slices.Equal(names, []string{"claim", "history", "item", "prs", "slice"}) {
+		t.Fatal(names)
+	}
+	var brief api.ReleaseBrief
+	if err := json.Unmarshal(body, &brief); err != nil {
+		t.Fatal(err)
+	}
+	if len(brief.PRs) != 1 || brief.PRs[0].SliceID != "I1.1" || brief.PRs[0].Number != 7 || brief.Slice == nil || brief.Slice.ID != "I1.1" || brief.Slice.Repo != "acme/app" ||
+		!slices.Equal(brief.Slice.Dependents, []string{"I1.2"}) || brief.Item.ID != "I1" || brief.Claim.SliceID != "I1.1" || brief.History.Attempts == nil {
+		t.Fatal(string(body))
+	}
+}
+
+func TestSliceReleaseHistoryRoute(t *testing.T) {
+	eng, server := mergedMarkedSlice(t)
+	result, err := eng.ClaimRelease(t.Context(), "owner", "", flow.ReleaseClaimRequest{Runner: "deploy"})
+	claim, ok := flow.ReleaseClaimFrom(result)
+	if err != nil || !ok || claim.SliceID != "I1.1" {
+		t.Fatal(claim, err)
+	}
+	grant, err := eng.RunGrant(result.RunToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := flow.ReleaseReport{Outcome: "released", Summary: "Published", Evidence: "https://example.com/releases/1"}
+	if _, err := eng.ReportRelease(flow.WithRunGrant(t.Context(), grant), "deploy", "", claim.RunID, report); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{"/v1/items/I1/release-history?slice=I1.1": 1, "/v1/items/I1/release-history": 0} {
+		resp, body := request(t, server, "GET", path)
+		var history flow.ReleaseHistory
+		if err := json.Unmarshal(body, &history); err != nil || resp.StatusCode != 200 || len(history.Attempts) != want {
+			t.Fatal(path, resp.StatusCode, string(body))
+		}
+		if want == 1 && (history.Attempts[0].RunID != claim.RunID || history.Attempts[0].Outcome != "released") {
+			t.Fatal(string(body))
+		}
+	}
+	for _, path := range []string{"/v1/items/I2/release-history?slice=I1.1", "/v1/items/I1/release-history?slice=I9.1"} {
+		if resp, body := request(t, server, "GET", path); resp.StatusCode != 404 {
+			t.Fatal(path, resp.StatusCode, string(body))
 		}
 	}
 }

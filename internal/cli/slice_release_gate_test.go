@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jystringfellow/metronome/internal/api"
 	"github.com/jystringfellow/metronome/internal/flow"
 	"github.com/jystringfellow/metronome/internal/store"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type recordedPost struct {
@@ -121,13 +123,11 @@ func sliceGateStore(t *testing.T) *store.Memory {
 	return gated
 }
 
-func TestListWorkNamesSliceReleaseWait(t *testing.T) {
+func mergedMarkedSliceEnv(t *testing.T, tier int, slices ...flow.SliceSpec) *env {
+	t.Helper()
 	e := newEnvWithStore(t, sliceGateStore(t))
 	e.ok("operator", "workstream", "set", "default", "--land-before-dependents", "on")
-	item := flow.BacklogItem{Ref: "ACME-1", Title: "Publish", Owner: "pat", PredictedTier: intp(0), Slices: []flow.SliceSpec{
-		{Title: "Publish the package", Repo: "acme/app", Release: true},
-		{Title: "Consume the package", Repo: "acme/app", After: []int{1}},
-	}}
+	item := flow.BacklogItem{Ref: "ACME-1", Title: "Publish", Owner: "pat", PredictedTier: intp(tier), Slices: slices}
 	e.ok("pat", "backlog", "sync", e.file("gate-items.json", api.BacklogRequest{Items: []flow.BacklogItem{item}}))
 	e.ok("pat", "plan", "start", "I1")
 	e.ok("pat", "plan", "approve", "I1")
@@ -135,6 +135,16 @@ func TestListWorkNamesSliceReleaseWait(t *testing.T) {
 	e.ok("builder", "submit", "R1", "--branch", "feature")
 	e.ok("github", "github", "pr-opened", "--slice", "I1.1", "--repo", "acme/app", "--number", "42", "--head", "abc")
 	e.ok("github", "github", "merged", "--slice", "I1.1", "--by", "pat")
+	return e
+}
+
+var publishThenConsume = []flow.SliceSpec{
+	{Title: "Publish the package", Repo: "acme/app", Release: true, Criteria: []string{"Package published"}},
+	{Title: "Consume the package", Repo: "acme/app", After: []int{1}},
+}
+
+func TestListWorkNamesSliceReleaseWait(t *testing.T) {
+	e := mergedMarkedSliceEnv(t, 0, publishThenConsume...)
 	p := startMCP(t, e.deps(), mcpArgs("pat", "--runner", "r2")...)
 	var work struct {
 		Slices []struct {
@@ -146,5 +156,52 @@ func TestListWorkNamesSliceReleaseWait(t *testing.T) {
 	p.ok("list_work", map[string]any{"workstream": "default"}, &work)
 	if len(work.Slices) != 1 || work.Slices[0].ID != "I1.2" || len(work.Slices[0].WaitsFor) != 1 || work.Slices[0].WaitsFor[0] != "release of I1.1" {
 		t.Fatalf("list_work slices = %+v", work.Slices)
+	}
+}
+
+func TestNextSliceReleaseBrief(t *testing.T) {
+	e := mergedMarkedSliceEnv(t, 0, publishThenConsume...)
+	var gets []string
+	next := e.http.Transport
+	e.http = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet {
+			gets = append(gets, req.URL.RequestURI())
+		}
+		return next.RoundTrip(req)
+	})}
+	out := e.ok("deploy", "--request-id", "slice-release", "next", "--stage", "release", "--runner", "deploy", "--json")
+	var b api.ReleaseBrief
+	if err := json.Unmarshal([]byte(out), &b); err != nil || b.Claim.SliceID != "I1.1" || b.Slice == nil || b.Slice.ID != "I1.1" || len(b.PRs) != 1 || b.PRs[0].Number != 42 ||
+		!slices.Equal(b.Slice.Dependents, []string{"I1.2"}) || !slices.Equal(b.Slice.Criteria, []string{"Package published"}) {
+		t.Fatal(out, err)
+	}
+	if !slices.Contains(gets, "/v1/items/I1/release-history?slice=I1.1") {
+		t.Fatal(gets)
+	}
+	e.requireServedBrief(out, e.claimToken("deploy", "/v1/release/claims", "slice-release", api.ReleaseClaimRequest{Runner: "deploy"}))
+	text := e.ok("deploy", "--request-id", "slice-release", "next", "--stage", "release", "--runner", "deploy")
+	for _, want := range []string{"claimed slice I1.1 of item I1 for release", "dependents waiting on this release: I1.2"} {
+		if !strings.Contains(text, want) {
+			t.Fatal(want, text)
+		}
+	}
+}
+
+func TestPrepareFinishReleaseRefusesSliceWait(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tier  int
+		specs []flow.SliceSpec
+	}{
+		{"executing", 0, publishThenConsume},
+		{"releasing", 2, []flow.SliceSpec{{Title: "Publish the package", Repo: "acme/app", Release: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := mergedMarkedSliceEnv(t, tc.tier, tc.specs...)
+			result := runItemWrite(t, e, "", itemWriteTest{tool: "finish_release", args: map[string]any{"item_id": "I1"}, noForm: true, conflict: true})
+			if text := result.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "item I1 waits on the release of slice I1.1") {
+				t.Fatal(text)
+			}
+		})
 	}
 }
