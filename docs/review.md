@@ -63,7 +63,10 @@ Merge decisions still count the listed checks, so merging respects the repositor
   refuses the merge with `required checks are not green`.
 
 On the human-review path, GitHub reports a PR with pending required statuses as `BLOCKED`. When the poller has
-recorded pending approval gates, it treats that block as explained by the gates rather than refusing the review ask.
+recorded pending approval gates, it treats that block as explained by the gates rather than refusing the review ask,
+unless the PR also has an unresolved review conversation and its review decision does not ask for review, in which
+case it still refuses with `PR is blocked for a reason other than required review`. The PR reaches `review_ready`
+for team notices when its other checks turned green, read from the required-check data with the gates left out.
 
 ### Validation and display
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,7 +15,7 @@ import (
 )
 
 const (
-	requiredChecksPrefix = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$number) checkSuite{`
+	requiredChecksPrefix = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{`
 	requiredChecksSuffix = `workflowRun{databaseId workflow{name}}}} ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$number)}}}}}}}}}}`
 	requiredChecksQuery  = requiredChecksPrefix + requiredChecksSuffix
 	mergeChecksQuery     = requiredChecksPrefix + `app{databaseId} ` + requiredChecksSuffix
@@ -185,8 +186,12 @@ func (snap *Snapshot) applyRequiredChecks(obs []checkObs) {
 		state, failedAt, unrerunnable, scope.Runs = foldChecks(latest, func(check checkObs) bool { return check.required })
 		slices.Sort(failing)
 		slices.Sort(pending)
+		maps.DeleteFunc(latest, func(_ [4]string, check checkObs) bool { return !check.required })
 	} else {
 		failing, pending = nil, nil
+	}
+	if setAside && state == ChecksSuccess {
+		snap.ChecksGreenAt = checksCompletion(latest)
 	}
 	snap.HeadChecks, snap.FailedAt, snap.Unrerunnable = state, failedAt, unrerunnable
 	snap.ChecksRead, snap.AnyRequired, snap.RerunScope, snap.RerunBaseline = true, anyRequired, scope, baseline
@@ -197,7 +202,7 @@ func (snap *Snapshot) applyRequiredChecks(obs []checkObs) {
 type requiredCheckNode struct {
 	Typename                                 string `json:"__typename"`
 	Name, Context, Status, Conclusion, State string
-	StartedAt, CreatedAt                     time.Time
+	StartedAt, CompletedAt, CreatedAt        time.Time
 	IsRequired                               *bool
 	CheckSuite                               struct {
 		App         struct{ DatabaseID int64 }
@@ -287,13 +292,13 @@ func parseRequiredChecks(data []byte, head string) ([]checkObs, error) {
 			if node.IsRequired == nil || (node.Typename != "CheckRun" && node.Typename != "StatusContext") {
 				return nil, errors.New("required-check response has an unreadable check")
 			}
-			started := node.StartedAt
+			started, completed := node.StartedAt, node.CompletedAt
 			if node.Typename == "StatusContext" {
-				started = node.CreatedAt
+				started, completed = node.CreatedAt, node.CreatedAt
 			}
 			run := node.CheckSuite.WorkflowRun
 			obs = append(obs, checkObs{typename: node.Typename, name: node.Name, context: node.Context,
-				status: node.Status, conclusion: node.Conclusion, state: node.State, started: started,
+				status: node.Status, conclusion: node.Conclusion, state: node.State, started: started, completed: completed,
 				required: *node.IsRequired, runID: run.DatabaseID, workflow: run.Workflow.Name, appID: node.CheckSuite.App.DatabaseID})
 		}
 	}

@@ -366,6 +366,10 @@ func HumanReviewReadiness(settings flow.ReviewSettings, merge flow.MergeSettings
 			}
 		}
 	}
+	if snap.MergeState == "BLOCKED" && len(snap.ApprovalWaiting) > 0 && snap.ReviewDecision != "REVIEW_REQUIRED" && snap.ReviewDecision != "CHANGES_REQUESTED" &&
+		slices.ContainsFunc(activity.Threads, func(thread Thread) bool { return !thread.Resolved }) {
+		return reviewNotReady("PR is blocked for a reason other than required review")
+	}
 	if snap.ReviewDecisionUnknown || activity.ReviewDecisionUnknown || activity.ReviewDecision != snap.ReviewDecision || snap.ReviewsIncomplete || read.stage == readFirst || read.Err != nil || read.Truncated || activity.Truncated {
 		return HumanReviewResult{Readiness: ReadinessUnknown}
 	}
