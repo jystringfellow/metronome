@@ -390,7 +390,8 @@ it does not block claims. The first slice claim closes any outstanding notice.
   of Ready if Plan is full). The next planner receives the reason.
 - For an item without `started` whose backlog entry lists slices, the plan is those authored slices. It
   cannot be declined or withdrawn, even after a hand proposal replaces it; to change the plan, edit the
-  backlog item. Its approval ask does not list the commands. Authored slices do not block send-back on
+  backlog item. Its approval ask does not list the commands. The workstream's plan gate approves it
+  automatically below its threshold, as it does a run-token proposal. Authored slices do not block send-back on
   started items.
 
 Unless the item is unstarted with authored slices, the board's item dialog lists approval and decline
@@ -2382,6 +2383,38 @@ planning with earlier PR work. A taken Azure Boards item with `prs_complete` is 
 PR is observed merged or closed; other items naming PRs go to adoption. An observed reopen or a missing
 lookup blocks the offer while Ready. Metronome does not check for or unwind reopenings after Plan starts.
 An open ask or proposal blocks a claim, except that the baseline auto-approval notice does not block an amend.
+
+### Start authored items automatically
+
+Items whose backlog entry lists slices are never offered to planners, so by default a person or an agent
+starts each one with `metronome plan start` or the MCP `start_plan` tool. A workstream owner or operator can
+turn on `plan_auto_start` instead: `metronome workstream set NAME --plan-auto-start on|off`. It is off by
+default, takes effect without a restart, and a run token cannot change it.
+
+While it is on, whenever Plan has room Metronome starts the highest-ranked Ready item with authored slices,
+exactly as `plan start` would: the authored slices become the proposed plan for the owner, at the item's
+predicted tier, and the plan gate decides who approves. It repeats in rank order until Plan reaches its limit
+or no item qualifies, and checks again on every tick and after every command that records events, so a freed slot, a raised
+limit or a newly intaken item is picked up promptly. It never starts:
+
+- an item with an open ask, or with a pending action proposal (which always targets an open ask);
+- an item held for a runner by `metronome assign`;
+- an item that names PRs, which goes to adoption instead;
+- an item marked `started` in its source, or with no authored slices, which planners claim as usual;
+- an item whose owner has no role in the workstream when sign-in is on;
+- anything while Plan is at its limit (including a limit of 0) or while the workstream is archived.
+
+Each automatic start is a `plan_started` event with actor `metronome` and `"reason": "plan_auto_start"`,
+so the board activity and the log show that no person started it. Turning the setting on or off is a
+`workstream_plan_auto_start_set` event.
+
+The plan gate treats an authored plan the same way whether `plan start` or `plan_auto_start` proposed it.
+With `human_from_tier: N`, a plan below tier N is approved automatically with the plan gate as the actor,
+and the owner gets the usual verify notice; at tier N or above, and under `always`, the owner gets the
+usual approval ask. A defaulted tier always needs a person. Authored plans still cannot be declined or
+withdrawn; to change one, edit the backlog item. The setting does not change what planner dispatchers
+claim: they keep claiming Ready items without authored slices, `started` items and items already in Plan,
+and they compete with automatic starts for the same Plan slots in rank order.
 
 The planning brief has four sections:
 

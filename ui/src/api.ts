@@ -9,7 +9,7 @@ export { stages } from './derive';
 type Counts = Record<Lowercase<Stage>, number>;
 export type Gate = { approval?: string; human_from_tier?: number };
 export type Member = { actor: string; file: boolean; runtime: boolean; active: boolean; reason: string };
-export type Workstream = { owners?: string[]; collaborators?: string[]; review?: { command?: string; approval_checks?: string[] }; archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; members?: Member[]; access_requesters?: string[]; access_pending?: number };
+export type Workstream = { owners?: string[]; collaborators?: string[]; review?: { command?: string; approval_checks?: string[] }; archived?: boolean; archived_at?: string; name: string; groups?: string[]; usage: Counts; limits: Counts; plan_gate?: Gate; plan_auto_start?: boolean; members?: Member[]; access_requesters?: string[]; access_pending?: number };
 export type AccessRequest = { id: string; workstream: string; requester: string; message?: string; addressees: string[];
   status: 'pending' | 'approved' | 'declined' | 'withdrawn'; requested_at: string; decided_by?: string; decided_at?: string; reason?: string };
 export type AccessRequests = { requests: AccessRequest[]; can_decide: boolean };

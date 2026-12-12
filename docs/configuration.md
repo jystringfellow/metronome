@@ -882,6 +882,19 @@ for chart checks and image upgrades.
   Automatic approval establishes `PlanConfirmedTier` for `merge.auto_tiers` just like human approval;
   `human_from_tier: 2` can compose with `merge.auto_tiers: [0,1]`. Send-back clears confirmation and
   adoption never establishes it. The other execution, review and release gates still apply.
+  The gate applies to backlog-authored plans as well as run-token proposals: when `plan start` or
+  `plan_auto_start` proposes an item's authored slices, a tier below the gate's threshold is approved
+  automatically, with the plan gate recorded as the actor and a verify notice sent to the owner. Imported
+  plans and hand proposals always wait for a person.
+- `plan_auto_start` is not an instance-file field. It is a runtime workstream setting, off by default, that an
+  owner or operator changes with `metronome workstream set NAME --plan-auto-start on|off` or
+  `POST /v1/workstreams/{name}/plan-auto-start` with `{"plan_auto_start":true}`; a run token cannot change it.
+  It is workstream-only, so `--inherit` and `workstream_defaults` do not apply. `workstream list --json`,
+  `/v1/workstreams` and `/v1/board` show it as `plan_auto_start`, and the board shows
+  `Plan auto-start: on` beside the plan gate. While it is on, whenever Plan has room Metronome starts the
+  highest-ranked Ready item whose backlog entry lists slices, exactly as `plan start` would, and repeats
+  until Plan is full or no item qualifies. What it starts and never starts, and how it composes with the
+  plan gate and planner dispatchers, is described in [starting authored items automatically](runners.md#start-authored-items-automatically).
 - `intake`: optional single command. `every` is a required positive Go duration (e.g. `10m`), `command` is a
   required nonempty argument array, and `actor` and `github_owner` are optional. `github_owner` selects
   the GitHub App installation for the child in discovery mode (see [GitHub App authentication](github-app.md)).

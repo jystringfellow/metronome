@@ -462,7 +462,7 @@ export function App() {
             </Stack>
             {selected && board && full && <Stack direction="row" alignItems="center" gap={1.5} flexWrap="wrap">
               <Typography variant="body2" color="text.secondary">
-                Plan gate: {planGateText(selected.plan_gate)} · {full.items.filter(entry => entry.status === 'done').length} done · {full.items.filter(entry => entry.status === 'dropped').length} dropped items · {full.slices.filter(slice => slice.status === 'merged').length} merged slices · {full.slices.filter(slice => slice.status === 'dropped').length} dropped slices not shown
+                Plan gate: {planGateText(selected.plan_gate)}{selected.plan_auto_start ? ' · Plan auto-start: on' : ''} · {full.items.filter(entry => entry.status === 'done').length} done · {full.items.filter(entry => entry.status === 'dropped').length} dropped items · {full.slices.filter(slice => slice.status === 'merged').length} merged slices · {full.slices.filter(slice => slice.status === 'dropped').length} dropped slices not shown
               </Typography>
               <ApprovalChecks workstream={selected} />
               <LastActivity event={snapshot?.events.activity.get(selected.name)} lookup={lookup!} />
@@ -578,7 +578,7 @@ function OverviewCard({ entry, selection, preferences, identity, activity, looku
       <Star name={ws.name} preferences={preferences} />
     </Stack>
     <Capacity stream={ws} />
-    <Typography variant="body2" color="text.secondary">Plan gate: {planGateText(ws.plan_gate)}</Typography>
+    <Typography variant="body2" color="text.secondary">Plan gate: {planGateText(ws.plan_gate)}{ws.plan_auto_start ? ' · Plan auto-start: on' : ''}</Typography>
     <ApprovalChecks workstream={ws} />
     <Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
       {ws.usage.ready} ready · {runs} running · {asks} {asks === 1 ? 'ask' : 'asks'}{identity ? ` · ${mineCount} mine` : ''}

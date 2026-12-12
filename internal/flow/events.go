@@ -151,6 +151,7 @@ type planStarted struct {
 	Workstream string `json:"workstream"`
 	PlanPreconditions
 	ExpectedAuthored *PlanStartAuthored `json:"expected_authored,omitempty"`
+	Reason           string             `json:"reason,omitempty"`
 }
 
 type planDropped struct {
@@ -480,6 +481,16 @@ func (s *State) apply(e Event) error {
 			return err
 		}
 		ws.OwnerOnClaim = p.OwnerOnClaim
+	case EvWorkstreamPlanAutoStartSet:
+		var p planAutoStartSet
+		if err := json.Unmarshal(e.Data, &p); err != nil {
+			return err
+		}
+		ws := s.Workstreams[p.Workstream]
+		if ws == nil {
+			return errUnknown("workstream", p.Workstream)
+		}
+		ws.PlanAutoStart = p.PlanAutoStart
 	case EvWorkstreamAdoptLabelSet:
 		var p adoptLabelSet
 		if err := json.Unmarshal(e.Data, &p); err != nil {

@@ -247,10 +247,19 @@ func (e *Engine) tickLocked(ctx context.Context, now time.Time, requestID string
 	d.holdRelease = ctx.Value(instanceConfigKey{}) == true
 	d.tick()
 	result, err := e.commit(ctx, d)
-	if err == nil && requestID != "" {
+	if err != nil {
+		return result, err
+	}
+	if requestID != "" {
 		result.Events = result.Events[1:]
 	}
-	return result, err
+	started, err := e.autoStartPlansLocked(ctx, now)
+	result.Events = append(result.Events, started.Events...)
+	result.Notes = append(result.Notes, started.Notes...)
+	if err != nil {
+		result.Notes = append(result.Notes, fmt.Sprintf("automatic plan start will retry on the next tick: %v", err))
+	}
+	return result, nil
 }
 
 func (e *Engine) execute(ctx context.Context, actor, requestID string, fn func(d *decider) error) (Result, error) {
@@ -398,7 +407,7 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 		if err := fn(d); err != nil {
 			return Result{}, err
 		}
-		return e.commit(ctx, d)
+		return e.commitThenAutoStart(ctx, d)
 	}
 	tickCtx := ctx
 	if AuthFrom(ctx) != nil {
@@ -413,7 +422,7 @@ func (e *Engine) executeScoped(ctx context.Context, actor, requestID, management
 	if err := fn(d); err != nil {
 		return Result{}, err
 	}
-	return e.commit(ctx, d)
+	return e.commitThenAutoStart(ctx, d)
 }
 
 func (e *Engine) Seen(requestID string) bool {
