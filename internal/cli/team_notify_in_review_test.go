@@ -972,3 +972,58 @@ func TestTeamNotifyApprovalChecksReleaseReviewNotices(t *testing.T) {
 		}
 	}
 }
+
+// The required build completes at greenAt while the "Approval count" gate stays
+// pending, so the green time comes only from the required-check read.
+type approvalGateCheckData struct {
+	github.Source
+	*teamPRReads
+	greenAt time.Time
+}
+
+func (s *approvalGateCheckData) RequiredChecks(ctx context.Context, pr *github.Snapshot) error {
+	build := fmt.Sprintf(`{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","startedAt":%q,"completedAt":%q,"isRequired":true,"checkSuite":{"workflowRun":{"databaseId":1,"workflow":{"name":"CI"}}}}`,
+		s.greenAt.Add(-time.Minute).Format(time.RFC3339Nano), s.greenAt.Format(time.RFC3339Nano))
+	gate := fmt.Sprintf(`{"__typename":"StatusContext","context":"Approval count","state":"PENDING","createdAt":%q,"isRequired":true}`, s.greenAt.Format(time.RFC3339Nano))
+	page := fmt.Sprintf(`{"data":{"repository":{"pullRequest":{"headRefOid":%q,"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[%s,%s]}}}}]}}}}}`,
+		pr.HeadSHA, pr.HeadSHA, build, gate)
+	return github.GH{Run: func(context.Context, ...string) ([]byte, error) { return []byte(page), nil }}.RequiredChecks(ctx, pr)
+}
+
+func TestTeamNotifyApprovalChecksReviewReadyReachesAtNonGateGreen(t *testing.T) {
+	for _, greenAfterSince := range []bool{true, false} {
+		t.Run(fmt.Sprintf("green_after_since=%t", greenAfterSince), func(t *testing.T) {
+			f := newTeamNotifyFixture(t, 5)
+			pr := f.add("acme/app", 1, false, github.ChecksSuccess)
+			pr.Mergeable = "MERGEABLE"
+			f.admitInReview(pr)
+			first := f.registered("acme/app#1").FirstSeenAt
+			review := flow.PartialReviewSettings{ApprovalChecks: new([]string{"Approval count"}), RequiredAIReviewers: new([]string{"ai"})}
+			if _, err := f.engine.SetReviewSettings(t.Context(), "operator", "", "default", review); err != nil {
+				t.Fatal(err)
+			}
+			reviews := f.app.reviews.(*teamReviewSource)
+			reviews.activity.ReviewBodies = []github.ReviewBody{{Comment: github.Comment{ID: "review", Author: github.Author{Login: "ai[bot]", Bot: true}, CreatedAt: first}, State: github.ReviewCommented, CommitSHA: pr.HeadSHA}}
+			pr.HeadChecks, pr.MergeState, pr.ChecksGreenAt = github.ChecksPending, "BLOCKED", time.Time{}
+			since := first.Add(30 * time.Minute)
+			checks := &approvalGateCheckData{teamPRReads: f.source, greenAt: since.Add(15 * time.Minute)}
+			if !greenAfterSince {
+				checks.greenAt = since.Add(-15 * time.Minute)
+			}
+			f.app.prs = checks
+			f.now = since.Add(time.Hour)
+			f.cfg.TeamNotify.Stages = []string{"review_ready"}
+			f.cfg.TeamNotify.StagesSince = since
+			if !greenAfterSince {
+				if notices := f.round(f.loop(), nil); len(notices) != 0 {
+					t.Fatalf("review_ready reached before stages_since was noticed: %+v", notices)
+				}
+				return
+			}
+			f.stage(f.loop(), "acme/app#1", "review_ready")
+			if !pr.ChecksGreenAt.IsZero() || pr.HeadChecks != github.ChecksPending {
+				t.Fatal("notifier mutated the full rollup")
+			}
+		})
+	}
+}
