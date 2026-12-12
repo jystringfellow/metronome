@@ -1,5 +1,5 @@
 import { Autocomplete, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Stack, TextField, Typography } from '@mui/material';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { readAccess, readPeopleSuggestions, type AccessRequest, type AccessRequests, type Workstream } from './api';
 import { addedBy, type BoardEvent } from './events';
 import { ActionBusy, ActionForm, ActionScope, sameAction, useActionScope, useRetry, type Action, type ActionStep, type BoardActions } from './BoardActions';
@@ -125,11 +125,11 @@ const addPersonField = '[data-add-person] input[name="actor"]';
 // target holds focus across two consecutive frames (the re-render has landed) or the window ends. Don't reclaim once
 // focus has left the people dialog (a close restoring focus to its trigger must win); body, the dialog's focus
 // sentinel, or the removed submit control all read as "nobody holds it yet", so those still refocus the target.
-const refocus = (selector: string) => {
+const refocus = (selector: string, fallback?: string) => {
   let held = 0;
   let frames = 0;
   const settle = () => {
-    const target = document.querySelector<HTMLElement>(selector);
+    const target = document.querySelector<HTMLElement>(selector) ?? (fallback ? document.querySelector<HTMLElement>(fallback) : null);
     const active = document.activeElement;
     if (target && target === active) {
       if (++held >= 2) return;
@@ -200,9 +200,19 @@ function PeopleDialog({ workstream, actions, revision, events, open, onClose }: 
   const lastOwner = rows.filter(person => person.owner).length === 1;
   // Closing unmounts the ActionScope, which aborts the in-flight request and drops its result, so stay open until it settles.
   const close = () => { if (!busy) onClose(); };
+  const managed = useRef(manage);
+  // Losing management (demoting or removing yourself) unmounts the control that held focus, so land on your row's
+  // role text, or the heading once your row is gone, rather than leaving focus on the page body.
+  useEffect(() => {
+    const lost = managed.current && !manage;
+    managed.current = manage;
+    const active = document.activeElement;
+    if (!lost || !open || !actions || (active && active !== document.body && !active.matches('[role="dialog"]'))) return;
+    refocus(`[data-dialog="people"] [data-person="${CSS.escape(actions.actor)}"] [data-role-text]`, `#${CSS.escape(title)}`);
+  }, [manage, open, actions, title]);
   return <Dialog open={open} onClose={close} aria-labelledby={title} data-dialog="people" fullWidth maxWidth="sm">
     <Stack direction="row" alignItems="center" justifyContent="space-between" pr={1}>
-      <DialogTitle id={title}>People in <span className="mono">{workstream.name}</span></DialogTitle>
+      <DialogTitle id={title} tabIndex={-1}>People in <span className="mono">{workstream.name}</span></DialogTitle>
       <IconButton aria-label="Close" disabled={busy} onClick={close}><span aria-hidden="true">×</span></IconButton>
     </Stack>
     <DialogContent>
@@ -324,7 +334,7 @@ function PersonRow({ person, workstream, you, manage, lastOwner, operator, added
       slotProps={{ select: { native: true }, htmlInput: { 'aria-label': `Role for ${person.actor}`, 'aria-describedby': lastOwner ? note : undefined, 'data-role-select': person.actor } }}>
       <option value="owner">Owner</option>
       <option value="collaborator">Collaborator</option>
-    </TextField> : <Typography variant="body2" data-role-text>{roles.join(', ')}{person.inactive && ` (inactive: ${person.inactive})`}</Typography>}
+    </TextField> : <Typography variant="body2" data-role-text tabIndex={-1}>{roles.join(', ')}{person.inactive && ` (inactive: ${person.inactive})`}</Typography>}
     {editable && roleRetry && <ActionButton action={roleRetry} label="Change role" accessibleName={`Change role for ${person.actor}`} variant="outlined" />}
     {editable && confirmSelf &&
       <Stack role="group" aria-label="Confirm demoting yourself" data-confirm-self={person.actor} direction="row" alignItems="center" gap={1} flexWrap="wrap" sx={{ width: '100%' }}>

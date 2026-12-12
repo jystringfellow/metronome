@@ -1148,10 +1148,28 @@ func TestBoardPagePeopleSelfChange(t *testing.T) {
 	chooseOption(page, `[data-role-select="pat"]`, "collaborator")
 	page.waitFor(`document.querySelector('[data-confirm-self="pat"]')`)
 	page.click(`[data-confirm-self="pat"] [data-confirm-self-apply]`)
-	page.waitFor(personRole("pat", "Collaborator"))
+	page.waitFor(personRole("pat", "Collaborator") + ` && !` + roleSelect("pat") + ` && document.activeElement === ` + personRow("pat") + `.querySelector('[data-role-text]')`)
 	fixture.eng.View(func(st *flow.State) {
 		if owners := st.Workstreams["default"].Owners; len(owners) != 1 || owners[0] != "sam" {
 			t.Fatalf("owners after self-demote %v", owners)
 		}
 	})
+}
+
+// TestBoardPagePeopleSelfRemoveFocus checks that removing yourself, which unmounts the add-person field the removal
+// would otherwise refocus, lands focus on the dialog heading instead of the page body.
+func TestBoardPagePeopleSelfRemoveFocus(t *testing.T) {
+	boardBrowserPath(t)
+	fixture := newBoardSessionBrowser(t, true, false, func(cfg *flow.Config) { cfg.SignIn = true; cfg.Operators = append(cfg.Operators, "planner") })
+	boardRequireResult(t)(fixture.eng.AddOwner(t.Context(), "operator", "", "default", "sam"))
+	page := fixture.page
+	page.open("/?workstream=default")
+	fixture.signIn()
+	page.waitFor(managesPeople)
+	openPeople(page)
+	page.waitFor(personRole("pat", "Owner") + ` && ` + personRole("sam", "Owner"))
+	page.click(`[data-remove="pat"]`)
+	page.waitFor(`document.querySelector('[data-confirm-remove="pat"] [data-action]')`)
+	page.click(`[data-confirm-remove="pat"] [data-action]`)
+	page.waitFor(`!` + personRow("pat") + ` && document.activeElement === ` + peopleDialog + `?.querySelector('h2')`)
 }
